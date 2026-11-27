@@ -779,6 +779,11 @@ jobs:
       - name: Self-test QeliMac platform adapters
         working-directory: qeli-mac
         run: dotnet exec QeliMac/bin/Release/net10.0/QeliMac.dll selftest
+      - name: Test QeliMac dashboard and log layout headlessly
+        working-directory: qeli-mac
+        run: |
+          dotnet build QeliMac/QeliMac.csproj -c Release -p:QeliBuildTools=true --artifacts-path "$RUNNER_TEMP/qeli-mac-ui"
+          dotnet exec "$RUNNER_TEMP/qeli-mac-ui/bin/QeliMac/release/QeliMac.dll" ui-memory-selftest
       - name: Render macOS build assets without privileged recovery
         working-directory: qeli-mac
         shell: bash

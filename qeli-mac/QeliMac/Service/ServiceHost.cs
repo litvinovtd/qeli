@@ -35,7 +35,7 @@ public static class ServiceHostRunner
         {
             lifecycle.Observe(status, extra);
             lifecycle.Publish((state, detail) => ServiceState.WriteStatus(state, detail,
-                tunnel.BytesUp, tunnel.BytesDown, tunnel.ConnectedSince));
+                tunnel.BytesUp, tunnel.BytesDown, tunnel.ConnectedSince, addresses: tunnel.TunnelAddresses));
         };
         tunnel.ConnectionDropped += msg => ServiceState.AppendLog($"Connection lost: {msg}");
         bool executableRemoved = false;
@@ -69,7 +69,7 @@ public static class ServiceHostRunner
             lifecycle.Publish((state, detail) => ServiceState.WriteStatus(state,
                 executableRemoved && state == VpnStatus.Disconnected
                     ? "Qeli.app was removed; connection disabled" : detail,
-                tunnel.BytesUp, tunnel.BytesDown, tunnel.ConnectedSince));
+                tunnel.BytesUp, tunnel.BytesDown, tunnel.ConnectedSince, addresses: tunnel.TunnelAddresses));
             stop.Wait(1000);
         }
 

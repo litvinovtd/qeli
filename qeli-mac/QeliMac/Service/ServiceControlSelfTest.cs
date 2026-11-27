@@ -122,6 +122,50 @@ internal static class ServiceControlSelfTest
         Check("Stopped marker roundtrips through the status codec", DesktopServiceStatus.Decode<ServiceStatus>(
             JsonSerializer.SerializeToUtf8Bytes(idle)).Stopped);
         Check("missing status is unknown rather than disconnected",ServiceObservation.Resolve(null, now).Status == VpnStatus.Error);
+
+        var addresses = new DesktopTunnelAddresses("192.0.2.8", "2001:db8::8");
+        var dual = DesktopServiceStatus.Decode<ServiceStatus>(ServiceState.EncodeStatus(
+            VpnStatus.Connected, "degraded: see log", now, 6_000, 12_000, now.AddMinutes(-1), addresses: addresses));
+        Check("daemon publishes per-family addresses independently of diagnostic text",
+            ServiceObservation.Resolve(dual, now).Snapshot?.Addresses == addresses);
+        foreach (var state in new[] { VpnStatus.Connecting, VpnStatus.Disconnected, VpnStatus.Error })
+        {
+            var stopped = DesktopServiceStatus.Decode<ServiceStatus>(
+                ServiceState.EncodeStatus(state, "old addresses", now, addresses: addresses));
+            Check(state + " never publishes former addresses", stopped.Addresses == DesktopTunnelAddresses.Empty);
+        }
+        var legacy = DesktopServiceStatus.Decode<ServiceStatus>(JsonSerializer.SerializeToUtf8Bytes(
+            new { Status = "Connected", Time = now, Extra = "192.0.2.8, 2001:db8::8" }));
+        Check("legacy heartbeat without typed addresses still decodes", legacy.Addresses == DesktopTunnelAddresses.Empty);
+        var stats = new TunnelStats();
+        Check("initial daemon heartbeat displays addresses without reporting fake zero speed",
+            stats.ObserveService(dual, now) is { Rate: null } initial && initial.Addresses == addresses);
+        dual.Time = now.AddSeconds(1); dual.BytesUp += 4_000; dual.BytesDown += 3_000;
+        Check("daemon rates use heartbeat elapsed time",
+            stats.ObserveService(dual, dual.Time)?.Rate == new TrafficHistory.Rate(4_000, 3_000));
+        Check("reading identical daemon heartbeat does not append or reset history",
+            stats.ObserveService(dual, dual.Time.AddMilliseconds(500))?.Rate == new TrafficHistory.Rate(4_000, 3_000)
+            && stats.History.Samples.Count == 1);
+        Check("stale daemon heartbeat cannot expose addresses or fake zero rate",
+            TunnelStats.FreshConnectedService(dual, dual.Time.AddSeconds(6)) is null
+            && stats.ObserveService(dual, dual.Time.AddSeconds(6)) is null && stats.History.Samples.Count == 1);
+        dual.Time = now.AddSeconds(8); dual.BytesUp += 22_000;
+        Check("fresh heartbeat after a gap keeps the graph and rebaselines",
+            stats.ObserveService(dual, dual.Time) is { Rate: null } && stats.History.Samples.Count == 1);
+        dual.Time = now.AddSeconds(9); dual.Since = now.AddSeconds(9);
+        Check("new daemon session starts a fresh graph",
+            stats.ObserveService(dual, dual.Time) is { Rate: null } && stats.History.Samples.Count == 0);
+        var local = stats.ObserveLocal(1000, 0, 0, now, addresses);
+        Check("local mode accepts typed tunnel addresses", local.Addresses == addresses && local.Rate is null);
+        for (int i = 1; i <= TrafficHistory.Capacity + 5; i++)
+            local = stats.ObserveLocal((i + 1) * 1000, i * 1024, i * 2048, now, addresses);
+        Check("local graph holds a bounded 120-sample history with both directions",
+            stats.History.Samples.Count == TrafficHistory.Capacity && local.Rate == new TrafficHistory.Rate(1024, 2048));
+        stats.History.Pause();
+        Check("disconnect preserves graph without spanning downtime",
+            stats.ObserveLocal(200_000, 200_000, 300_000, now, addresses).Rate is null
+            && stats.History.Samples.Count == TrafficHistory.Capacity);
+
         foreach (var invalid in new[] { "99", "1", "connected", "future-state" })
         {
             status = new() { Status = invalid, Time = now };
