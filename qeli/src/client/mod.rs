@@ -11034,6 +11034,15 @@ pub(crate) async fn run_udp_tunnel(
         None
     };
     let socket = crate::protocol::obfs::ObfsUdp::new(raw_socket, obfs_key);
+    let socket_error = |error, phase, operation| {
+        crate::transport_core::SocketFailure::wrap(
+            error,
+            phase,
+            operation,
+            socket.raw_socket().local_addr().ok(),
+            socket.raw_socket().peer_addr().ok(),
+        )
+    };
 
     let quic_enabled = config.obfuscation.quic.enabled;
     if quic_enabled {
@@ -11103,7 +11112,10 @@ pub(crate) async fn run_udp_tunnel(
             } else {
                 junk
             };
-            socket.send(&send_data).await?;
+            socket
+                .send(&send_data)
+                .await
+                .map_err(|error| socket_error(error, "udp-prelude", "send"))?;
         }
         log::info!(
             "UDP: Sent {} AWG junk datagram(s) before ClientHello",
@@ -11151,7 +11163,10 @@ pub(crate) async fn run_udp_tunnel(
             } else {
                 frag.clone()
             };
-            socket.send(&send_data).await?;
+            socket
+                .send(&send_data)
+                .await
+                .map_err(|error| socket_error(error, "udp-client-hello", "send"))?;
         }
         ch_sends += 1;
         if ch_sends == 1 {
@@ -11182,7 +11197,7 @@ pub(crate) async fn run_udp_tunnel(
             let round = (HS_RETRANSMIT_INTERVAL + jitter).min(hs_deadline - now);
             let n = match tokio::time::timeout(round, socket.recv(&mut recv_buf)).await {
                 Err(_) => break, // round elapsed — retransmit ClientHello
-                Ok(res) => res?,
+                Ok(res) => res.map_err(|error| socket_error(error, "udp-server-hello", "recv"))?,
             };
             let payload = if quic_enabled {
                 unwrap_quic(&recv_buf[..n])
@@ -11326,7 +11341,8 @@ pub(crate) async fn run_udp_tunnel(
                 .max(Duration::from_secs(2)),
             socket.recv(&mut recv_buf),
         )
-        .await??;
+        .await?
+        .map_err(|error| socket_error(error, "udp-legacy-proof", "recv"))?;
         let auth_raw = if quic_enabled {
             let quic_pkt = unwrap_quic(&recv_buf[..n2])
                 .map_err(|e| anyhow::anyhow!("UDP: failed to parse QUIC auth response: {:?}", e))?;
@@ -11422,7 +11438,10 @@ pub(crate) async fn run_udp_tunnel(
         } else {
             auth_packet.clone()
         };
-        socket.send(&wire).await?;
+        socket
+            .send(&wire)
+            .await
+            .map_err(|error| socket_error(error, "udp-auth", "send"))?;
         auth_sends += 1;
         if auth_sends == 1 {
             log::info!("UDP: Sent auth credentials");
@@ -11443,7 +11462,7 @@ pub(crate) async fn run_udp_tunnel(
             let round = (HS_RETRANSMIT_INTERVAL + jitter).min(hs_deadline - now);
             let n3 = match tokio::time::timeout(round, socket.recv(&mut recv_buf)).await {
                 Err(_) => break, // round elapsed — retransmit auth
-                Ok(res) => res?,
+                Ok(res) => res.map_err(|error| socket_error(error, "udp-auth-ok", "recv"))?,
             };
             let raw = if quic_enabled {
                 match unwrap_quic(&recv_buf[..n3]) {

@@ -304,6 +304,8 @@ pub mod platform_capability {
     /// The adapter understands ABI 1.15 NOTICE/KICK events and terminal KICK semantics.
     /// This opt-in keeps a newer native core safe when loaded by an older GUI.
     pub const MANAGEMENT_EVENTS: u64 = 1 << 15;
+    /// Receive a JSON Error payload for socket failures; other errors remain UTF-8.
+    pub const SOCKET_ERROR_DETAILS: u64 = 1 << 16;
     pub const ROAMING_PATH: u64 = PATH_TRANSACTIONS | PATH_SOCKET_BINDING;
     pub const SYSTEM_PLAN: u64 = ROUTES | DNS | KILL_SWITCH;
 }
@@ -896,6 +898,47 @@ fn validate_cidr(route: &str) -> Result<(), CoreError> {
 pub struct CoreFault {
     pub code: ErrorCode,
     pub message: String,
+    pub(crate) socket: Option<SocketFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SocketFailure {
+    pub os_error: i32,
+    pub phase: &'static str,
+    pub operation: &'static str,
+    pub local: Option<std::net::SocketAddr>,
+    pub remote: Option<std::net::SocketAddr>,
+}
+
+impl std::fmt::Display for SocketFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.phase, self.operation)
+    }
+}
+
+impl SocketFailure {
+    #[cfg(any(feature = "client", feature = "transport-core-ffi"))]
+    pub(crate) fn wrap(
+        error: std::io::Error,
+        phase: &'static str,
+        operation: &'static str,
+        local: Option<std::net::SocketAddr>,
+        remote: Option<std::net::SocketAddr>,
+    ) -> anyhow::Error {
+        if !cfg!(windows) {
+            return error.into();
+        }
+        let Some(os_error) = error.raw_os_error() else {
+            return error.into();
+        };
+        anyhow::Error::new(error).context(Self {
+            os_error,
+            phase,
+            operation,
+            local,
+            remote,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1467,6 +1510,7 @@ impl ClientCore {
                 Some(CoreFault {
                     code: ErrorCode::PlatformRejected,
                     message,
+                    socket: None,
                 }),
             );
             self.push_event(EventKind::StateChanged, None, None, None, None);
@@ -1912,6 +1956,7 @@ impl ClientCore {
                 Some(CoreFault {
                     code: ErrorCode::PlatformRejected,
                     message,
+                    socket: None,
                 }),
             );
             self.push_event(EventKind::StateChanged, None, None, None, None);
@@ -2579,7 +2624,11 @@ impl ClientCore {
             )
         )
     ))]
-    pub(crate) fn publish_runtime_failure(&mut self, message: String) {
+    pub(crate) fn publish_runtime_failure(
+        &mut self,
+        message: String,
+        socket: Option<SocketFailure>,
+    ) {
         let required = 2;
         self.discard_queued_path_events();
         while self.events.len().saturating_add(required) > self.event_capacity {
@@ -2619,6 +2668,9 @@ impl ClientCore {
             Some(CoreFault {
                 code: ErrorCode::PlatformRejected,
                 message,
+                socket: socket.filter(|_| {
+                    self.platform_capabilities & platform_capability::SOCKET_ERROR_DETAILS != 0
+                }),
             }),
         );
         self.push_event(EventKind::StateChanged, None, None, None, None);
@@ -3064,7 +3116,7 @@ mod tests {
         core.push_event(EventKind::StateChanged, None, None, None, None);
         core.push_event(EventKind::StateChanged, None, None, None, None);
 
-        core.publish_runtime_failure("carrier failed".to_string());
+        core.publish_runtime_failure("carrier failed".to_string(), None);
 
         assert_eq!(core.state(), ClientState::Failed);
         let error = core
@@ -3102,7 +3154,7 @@ mod tests {
     fn late_network_plan_ack_cannot_revive_a_failed_runtime() {
         let mut core = started_core(DEFAULT_EVENT_CAPACITY);
         core.publish_network_plan(plan(7)).unwrap();
-        core.publish_runtime_failure("platform ACK timed out".to_string());
+        core.publish_runtime_failure("platform ACK timed out".to_string(), None);
 
         assert_eq!(core.state(), ClientState::Failed);
         assert!(matches!(

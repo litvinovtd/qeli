@@ -396,8 +396,25 @@ async fn connect_tcp(socket: Socket, address: SocketAddr) -> anyhow::Result<toki
 }
 
 fn connect_udp(socket: Socket, address: SocketAddr) -> anyhow::Result<tokio::net::UdpSocket> {
-    socket.connect(&address.into())?;
-    Ok(tokio::net::UdpSocket::from_std(socket.into())?)
+    socket.connect(&address.into()).map_err(|error| {
+        super::SocketFailure::wrap(
+            error,
+            "udp-carrier",
+            "connect",
+            socket
+                .local_addr()
+                .ok()
+                .and_then(|address| address.as_socket()),
+            Some(address),
+        )
+    })?;
+    let local = socket
+        .local_addr()
+        .ok()
+        .and_then(|address| address.as_socket());
+    tokio::net::UdpSocket::from_std(socket.into()).map_err(|error| {
+        super::SocketFailure::wrap(error, "udp-carrier", "register", local, Some(address))
+    })
 }
 
 fn connect_is_pending(error: &io::Error) -> bool {

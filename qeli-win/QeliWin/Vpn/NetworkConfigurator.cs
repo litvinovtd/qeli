@@ -192,6 +192,56 @@ public sealed class NetworkConfigurator : IDisposable
             : (path.Gateway, path.InterfaceIndex);
     }
 
+    // Look at the route an ordinary UDP socket would use, not a physical alternative
+    // that would require installing a new route. Never write routes or touch the firewall.
+    internal static string? ObserveDialRoute(IPAddress destination, string? local, ulong ownTun)
+    {
+        IPAddress? source = null;
+        if (!string.IsNullOrWhiteSpace(local) &&
+            (!IPAddress.TryParse(local, out source) || source.AddressFamily != destination.AddressFamily))
+            return null;
+
+        try
+        {
+            uint ownIndex = 0;
+            if (ownTun != 0 && ConvertInterfaceLuidToIndex(ref ownTun, out ownIndex) != 0)
+                return null; // The owned interface is changing; do not mistake it for egress.
+            var selected = source is null ? BestRouteFor(destination) : null;
+            foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                try
+                {
+                    if (adapter.OperationalStatus != OperationalStatus.Up
+                        || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                        continue;
+                    string name = adapter.Name + " " + adapter.Description;
+                    if (name.Contains("qeli", StringComparison.OrdinalIgnoreCase)
+                        || (source is null && (adapter.NetworkInterfaceType == NetworkInterfaceType.Tunnel
+                            || name.Contains("wintun", StringComparison.OrdinalIgnoreCase)
+                            || name.Contains("windivert", StringComparison.OrdinalIgnoreCase)
+                            || name.Contains("utun", StringComparison.OrdinalIgnoreCase))))
+                        continue;
+                    var properties = adapter.GetIPProperties();
+                    int index = destination.AddressFamily == AddressFamily.InterNetwork
+                        ? properties.GetIPv4Properties()?.Index ?? -1
+                        : properties.GetIPv6Properties()?.Index ?? -1;
+                    if (index <= 0 || (uint)index == ownIndex || (source is null && selected?.InterfaceIndex != (uint)index))
+                        continue;
+                    if (source is not null && !properties.UnicastAddresses.Any(a => a.Address.Equals(source)))
+                        continue;
+                    var route = source is null ? selected : BestRouteFor(destination, source, (uint)index);
+                    if (route?.InterfaceIndex != (uint)index || route.Source is not { } address
+                        || !UsablePhysicalAddress(address) || (source is not null && !address.Equals(source)))
+                        continue;
+                    return $"if={index} source={address} gateway={route.Gateway?.ToString() ?? "on-link"}";
+                }
+                catch (NetworkInformationException) { /* Adapter disappeared during the read. */ }
+            }
+        }
+        catch (NetworkInformationException) { /* Network state is temporarily unknown. */ }
+        return null;
+    }
+
     /// <summary>Capture a bounded physical path while the tunnel's old host routes still
     /// exist. Each GetBestRoute2 query is constrained to one live non-Qeli interface, so an
     /// old /32 or /128 pin cannot hide a newly available Ethernet/Wi-Fi path.</summary>

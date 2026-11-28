@@ -1059,10 +1059,44 @@ public abstract class VpnTunnelBase
         }
     }
 
+    private sealed class NativeSocketException(string message, NativeTransportCore.SocketFailure failure,
+        string? route) : IOException(message)
+    {
+        internal NativeTransportCore.SocketFailure Failure { get; } = failure;
+        internal string? Route { get; } = route;
+    }
+
+    protected virtual bool UseNativeSocketErrorDetails => false;
+    protected virtual string? ObserveCarrierRoute(VpnConfig config, IPAddress destination) => null;
+
+    // Observe only: no route writes, no teardown, and no change to the configured retry budget.
+    internal static bool WaitForCarrierRoute(long delayMs, string? failedRoute,
+        Func<string?> readRoute, Func<long> tick, Func<int, bool> wait, Action<string> restored)
+    {
+        long start = tick();
+        bool pathWasUnavailable = failedRoute is null;
+        while (true)
+        {
+            long elapsed = tick() - start;
+            if (elapsed >= delayMs) return false;
+            string? route = readRoute();
+            pathWasUnavailable |= route is null;
+            // A route entry that never changed is not evidence that a host-unreachable
+            // condition cleared. Keep backoff in that case and avoid a fast retry loop.
+            if (elapsed >= 1500 && route != null && (pathWasUnavailable || route != failedRoute))
+            {
+                restored(route);
+                return false;
+            }
+            if (wait((int)Math.Min(500, delayMs - elapsed))) return true;
+        }
+    }
+
     private string? RunReconnectLoop(VpnConfig config, CancellationToken ct)
     {
         long attempt = 0;         // consecutive UNSTABLE attempts → backoff + max-retries
         bool firstAttempt = true; // very first connect: no reconnect gating / delay / status change
+        NativeSocketException? lastSocketFailure = null;
         long baseMs = config.ReconnectBaseDelaySecs * 1000;
         long maxMs = config.ReconnectMaxDelaySecs * 1000;
         string? reconnectStateFailure = null;
@@ -1089,9 +1123,17 @@ public abstract class VpnTunnelBase
                     Status(VpnStatus.Connecting);
                     long delayMs = decision.GetProperty("delay_ms").GetInt64();
                     Log($"Reconnect attempt {Math.Max(1, attempt)} in {delayMs / 1000.0:F1}s");
-                    if (ct.WaitHandle.WaitOne((int)delayMs)) break;
+                    bool cancelled = lastSocketFailure is { Failure.RouteUnavailable: true } failed
+                        ? WaitForCarrierRoute(delayMs, failed.Route,
+                            () => ObserveCarrierRoute(config, failed.Failure.Remote!.Address),
+                            () => Environment.TickCount64,
+                            ms => ct.WaitHandle.WaitOne(ms),
+                            route => Log($"Carrier route available again ({route}); reconnecting now"))
+                        : ct.WaitHandle.WaitOne((int)delayMs);
+                    if (cancelled || ct.IsCancellationRequested) break;
                 }
                 firstAttempt = false;
+                lastSocketFailure = null;
                 startedAt = Environment.TickCount64;
                 Interlocked.Exchange(ref _attemptConnectedAtTick, -1);
                 Interlocked.Exchange(ref _attemptEndedAtTick, -1);
@@ -1132,6 +1174,7 @@ public abstract class VpnTunnelBase
             }
             catch (Exception e) when (!ct.IsCancellationRequested)
             {
+                lastSocketFailure = e as NativeSocketException;
                 bool wasForced = _forcedReconnectInFlight;
                 if (wasForced)
                 {
@@ -1443,7 +1486,8 @@ public abstract class VpnTunnelBase
             Log("Native core has no PATH_REFRESH support; same-network NAT failure uses reconnect fallback");
         }
         ulong handle = NativeTransportCore.New(config.ToTransportCoreIni(), NativeTunFdOwnership,
-            NativeWintunOwnership, NativeIpv6Capabilities(config), roamingCapabilities);
+            NativeWintunOwnership, NativeIpv6Capabilities(config), roamingCapabilities,
+            socketErrorDetails: UseNativeSocketErrorDetails);
         Interlocked.Exchange(ref _nativeHandle, unchecked((long)handle));
         lock (_nativeRoamingGate)
         {
@@ -1458,6 +1502,8 @@ public abstract class VpnTunnelBase
         Task? uplink = null;
         Task? downlink = null;
         string? nativeError = null;
+        NativeTransportCore.SocketFailure? socketFailure = null;
+        string? socketFailureRoute = null;
         bool handshakeComplete = false;
         long nextStats = 0;
         try
@@ -1651,13 +1697,20 @@ public abstract class VpnTunnelBase
                         }
 
                         case NativeTransportCore.EventError:
-                            nativeError = string.IsNullOrWhiteSpace(nativeEvent.Payload)
-                                ? $"native transport error {nativeEvent.ErrorCode}"
-                                : nativeEvent.Payload;
+                            (nativeError, socketFailure) = NativeTransportCore.DecodeFailure(nativeEvent);
                             ObserveFailure(nativeError);
                             Log($"ERROR: native transport {nativeEvent.ErrorCode}: {nativeError}");
                             if (ServerIdentityPolicy.IsKeyMismatch(nativeError))
                                 throw new SecurityException(nativeError);
+                            if (socketFailure is { } socket)
+                            {
+                                socketFailureRoute = socket.Remote is { } peer
+                                    ? ObserveCarrierRoute(config, peer.Address) : null;
+                                Log($"UDP socket failure: os_error={socket.OsError} phase={socket.Phase} " +
+                                    $"operation={socket.Operation} local={socket.Local?.ToString() ?? "unknown"} " +
+                                    $"remote={socket.Remote?.ToString() ?? "unknown"}; " +
+                                    $"route at failure: {socketFailureRoute ?? "unavailable or unknown"}");
+                            }
                             break;
                     }
                 }
@@ -1679,6 +1732,8 @@ public abstract class VpnTunnelBase
             }
             if (handshakeComplete) return;
             int rc = runner.GetAwaiter().GetResult();
+            if (socketFailure is { } failure && (rc != NativeTransportCore.Ok || !_userRequestedDisconnect))
+                throw new NativeSocketException(nativeError ?? $"native transport stopped ({rc})", failure, socketFailureRoute);
             if (rc != NativeTransportCore.Ok)
                 throw new IOException(nativeError ?? $"native transport stopped ({rc})");
             if (!_userRequestedDisconnect)

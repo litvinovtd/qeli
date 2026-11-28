@@ -51,6 +51,10 @@ public sealed class VpnTunnel : VpnTunnelBase
     // in place, but keeping this capability enabled is required for the normal system-TUN
     // path when an authenticated NetworkPlan changes under persist_tun.
     protected override bool SupportsPlanReplacementGuard => true;
+    protected override bool UseNativeSocketErrorDetails => true;
+
+    protected override string? ObserveCarrierRoute(VpnConfig config, IPAddress destination) =>
+        NetworkConfigurator.ObserveDialRoute(destination, config.LocalAddress, (_tun as WintunAdapter)?.Luid ?? 0);
 
     protected override ulong NativeIpv6Capabilities(VpnConfig config) =>
         NativeIpv6SystemPlanCapabilities | NativeIpv6KillSwitchCapability;

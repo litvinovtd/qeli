@@ -15,7 +15,7 @@
 ))]
 
 use super::carrier::{self, ConnectedCarrier};
-use super::{ClientCore, ClientState, NetworkPlan, RuntimeCounters};
+use super::{ClientCore, ClientState, NetworkPlan, RuntimeCounters, SocketFailure};
 use crate::client::{
     run_tcp_tunnel, run_udp_tunnel, ClientPlatform, IdentityVerifier, StreamConnectRequest,
     StreamConnector, TunnelSetup,
@@ -136,6 +136,9 @@ impl NativeCoreAdapter {
             };
             match carrier::connect_to(socket, config, address, candidate_budget).await {
                 Ok(connected) => return Ok(connected),
+                Err(error) if error.downcast_ref::<SocketFailure>().is_some() => {
+                    return Err(error.context(format!("all carrier candidates failed: {address}")));
+                }
                 Err(error) => failures.push(format!("{address}: {error}")),
             }
             if config.server.protocol == "udp" {
@@ -847,13 +850,22 @@ fn finish_generation(
     if cancelled || matches!(core.state, ClientState::Stopping | ClientState::Stopped) {
         return;
     }
+    let socket = error
+        .and_then(|error| error.downcast_ref::<SocketFailure>())
+        .cloned();
     let message: String = error
-        .map(ToString::to_string)
+        .map(|error| {
+            if socket.is_some() {
+                format!("{error:#}")
+            } else {
+                error.to_string()
+            }
+        })
         .unwrap_or_else(|| "transport disconnected".into())
         .chars()
         .take(512)
         .collect();
-    core.publish_runtime_failure(message);
+    core.publish_runtime_failure(message, socket);
 }
 
 fn lock_core(shared: &Arc<Mutex<ClientCore>>) -> MutexGuard<'_, ClientCore> {
