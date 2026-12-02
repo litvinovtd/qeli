@@ -113,9 +113,9 @@ Something went wrong? → **[Troubleshooting (EN)](docs/eng/manuals/TROUBLESHOOT
 
 ## Status
 
-Release preparation for **qeli 0.8.5 Beta** has begun. See the
-[bilingual release notes](release/RELEASE_NOTES_0.8.5.md) for development status.
-The [published 0.8.4 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.4)
+Release preparation for **qeli 0.8.6 Beta** has begun. See the
+[bilingual release notes](release/RELEASE_NOTES_0.8.6.md) for development status.
+The [published 0.8.5 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.5)
 remains available for download.
 
 Pre-1.0 / beta — the data plane is stable and covered by unit + end-to-end tests, but the

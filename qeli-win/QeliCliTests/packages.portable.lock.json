@@ -312,7 +312,7 @@
       "qeli-cli": {
         "type": "Project",
         "dependencies": {
-          "QeliWindowsRuntime": "[0.8.5, )"
+          "QeliWindowsRuntime": "[0.8.6, )"
         }
       },
       "qelishared": {
@@ -322,7 +322,7 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.Hosting.WindowsServices": "[10.0.15, )",
-          "QeliShared": "[0.8.5, )",
+          "QeliShared": "[0.8.6, )",
           "System.Security.Cryptography.ProtectedData": "[10.0.15, )",
           "System.ServiceProcess.ServiceController": "[10.0.15, )"
         }
