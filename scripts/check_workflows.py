@@ -7,6 +7,7 @@ import io
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import tarfile
@@ -84,6 +85,32 @@ def install(directory: Path, pin: dict) -> Path:
     return destination
 
 
+def lint_workflows(tool: Path, root: Path, paths: list[Path]) -> bool:
+    lint = [str(tool.resolve()), "-shellcheck=", "-pyflakes="]
+    ordinary = []
+    docker_input = None
+    for path in paths:
+        if path.name == "docker-publish.yml":
+            source = path.read_text(encoding="utf-8")
+            # actionlint 1.7.12 predates the Actions queue property. Recognize only
+            # the exact supported concurrency block and preserve the line numbers.
+            block = (r"(?m)(^    concurrency:\n      group: docker-publish\n)"
+                     r"      queue: max(?: #[^\n]*)?\n(?=    \S)")
+            compatible, matched = re.subn(block, r"\1      # Actions queue: max\n", source)
+            if matched == 1:
+                docker_input = (path, compatible)
+                continue
+        ordinary.append(str(path.resolve()))
+    if ordinary and subprocess.run([*lint, *ordinary], cwd=root, check=False, timeout=120).returncode:
+        return False
+    if docker_input:
+        path, source = docker_input
+        result = subprocess.run([*lint, "-stdin-filename", str(path.resolve()), "-"],
+                                input=source.encode("utf-8"), cwd=root, check=False, timeout=120)
+        return result.returncode == 0
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -96,9 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         pin = selected_pin()
         tool = args.actionlint if args.actionlint is not None else install(args.install_dir, pin)
         verify_binary(tool, pin)
-        result = subprocess.run([str(tool.resolve()), "-shellcheck=", "-pyflakes=", *[str(p.resolve()) for p in paths]],
-                                cwd=args.root, check=False, timeout=120)
-        if result.returncode:
+        if not lint_workflows(tool, args.root, paths):
             return 1
     except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.TimeoutExpired) as error:
         print(f"workflow lint refused: {error}", file=sys.stderr)

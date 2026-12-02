@@ -57,7 +57,7 @@ class RefTests(unittest.TestCase):
         self.assertNotIn("type=raw,value=latest", workflow)
         self.assertIn("github.event_name != 'release' && !inputs.latest_only", workflow)
         self.assertNotIn("!contains(github.ref_name, '-')", workflow)
-        self.assertIn("concurrency:\n      group: docker-publish\n      cancel-in-progress: false", workflow)
+        self.assertIn("concurrency:\n      group: docker-publish\n      queue: max", workflow)
         self.assertIn("concurrency:\n      group: docker-latest\n      cancel-in-progress: false", workflow)
         self.assertIn("fetch-depth: 0", workflow)
         self.assertIn("scripts/docker_publish_ref.py --require-published-stable", workflow)

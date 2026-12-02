@@ -117,6 +117,7 @@ class PromotionTests(unittest.TestCase):
         self.assertIn("github.event_name != 'release' && !inputs.latest_only", workflow)
         self.assertIn("needs.publish.result == 'success' && github.ref_type == 'tag'", workflow)
         promotion = workflow.split("\n  latest:\n", 1)[1]
+        self.assertIn("group: docker-latest\n      cancel-in-progress: false", promotion)
         self.assertNotIn("docker/build-push-action", promotion)
         self.assertNotIn("id-token: write", promotion)
         self.assertIn("scripts/docker_latest.py", promotion)

@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     concurrency:
       group: docker-publish
-      cancel-in-progress: false
+      queue: max # Keep pending version builds instead of replacing them.
     outputs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
