@@ -1,0 +1,1323 @@
+//! Authorize pairs over their existing authenticated server sessions.
+
+use super::{ProfileRuntime, SessionMap, SessionShared};
+use crate::config::users::UsersDb;
+use crate::protocol::control_v2::{
+    self,
+    peer::{self, Addresses, Direction, ExchangeId, KeyPin, Message, RequestId},
+};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{atomic::Ordering, Arc};
+use std::time::{Duration, Instant};
+
+const MAX_EXCHANGES: usize = 128;
+const MAX_PER_SESSION: usize = 4;
+const INVITATION_LIFETIME: Duration = Duration::from_secs(8);
+const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Participant {
+    address: IpAddr,
+    session_id: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Exchange {
+    initiator: Participant,
+    invited: Participant,
+    proposal_id: RequestId,
+    initiator_key: KeyPin,
+    initiator_endpoint: SocketAddr,
+    acceptance: Option<(RequestId, KeyPin, SocketAddr)>,
+    round: u32,
+    pending_renewals: [Option<RequestId>; 2],
+    completed_renewals: [Option<RequestId>; 2],
+    deadline: Instant,
+    last_proposal_reply: Instant,
+    last_acceptance_reply: Instant,
+}
+
+impl Exchange {
+    fn contains(self, session_id: u64) -> bool {
+        [self.initiator.session_id, self.invited.session_id].contains(&session_id)
+    }
+
+    fn observed_ip(self, session_id: u64) -> Option<IpAddr> {
+        if self.initiator.session_id == session_id {
+            Some(self.initiator_endpoint.ip())
+        } else if self.invited.session_id == session_id {
+            self.acceptance.map(|(_, _, endpoint)| endpoint.ip())
+        } else {
+            None
+        }
+    }
+
+    fn grant(self, id: ExchangeId, local: Participant, now: Instant) -> Option<Message> {
+        let (accept_id, accepted_key, invited_endpoint) = self.acceptance?;
+        let valid_seconds = self.deadline.saturating_duration_since(now).as_secs() as u8;
+        if valid_seconds == 0 {
+            return None;
+        }
+        let (peer, request_id, local_key, peer_key) = if local == self.initiator {
+            (
+                self.invited,
+                self.proposal_id,
+                self.initiator_key,
+                accepted_key,
+            )
+        } else {
+            (self.initiator, accept_id, accepted_key, self.initiator_key)
+        };
+        Some(Message::Grant {
+            id,
+            endpoint: if local == self.initiator {
+                invited_endpoint
+            } else {
+                self.initiator_endpoint
+            },
+            request_id,
+            addresses: Addresses {
+                local: local.address,
+                peer: peer.address,
+            },
+            local_key,
+            peer_key,
+            valid_seconds,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Exchanges(HashMap<ExchangeId, Exchange>);
+
+#[derive(Clone, Copy)]
+struct Policy<'a> {
+    profile: &'a str,
+    reserved: &'a [IpAddr],
+    users: &'a UsersDb,
+}
+
+impl Policy<'_> {
+    fn allows_physical_address(self, map: &SessionMap, observed: IpAddr) -> bool {
+        peer::valid_lease(observed)
+            && !self.reserved.contains(&observed)
+            && !map.by_address.contains_key(&observed)
+    }
+
+    fn participant(&self, map: &SessionMap, address: IpAddr) -> Option<Arc<SessionShared>> {
+        if self.reserved.contains(&address) {
+            return None;
+        }
+        let session = map.get_by_address(address)?;
+        if !session.peer_authorization
+            || !session.ndp_ready.load(Ordering::Acquire)
+            || !map.is_current_owner(session)
+            || !session.dst_acl.is_unrestricted()
+            || session.bandwidth_limit_mbps.load(Ordering::Acquire) != 0
+        {
+            return None;
+        }
+        let user = self.users.find_user(&session.username)?;
+        // Direct payload bypasses the server's ACL, counters and quota sweeper.
+        (user.allowed_on_profile(self.profile)
+            && user.data_limit_gb == 0
+            && user.expire_at.is_none()
+            && user.effective_bandwidth_limit(&self.users.groups) == 0
+            && super::acl::effective_allowed_networks(user, &self.users.groups).is_empty())
+        .then(|| session.clone())
+    }
+}
+
+type Delivery = (Arc<SessionShared>, Message);
+
+impl SessionMap {
+    fn peer_message(
+        &mut self,
+        policy: Policy<'_>,
+        actor_id: u64,
+        observed: IpAddr,
+        message: Message,
+        now: Instant,
+    ) -> Vec<Delivery> {
+        self.peer_exchanges
+            .0
+            .retain(|_, exchange| now < exchange.deadline);
+        // An IPv4 peer accepted by a dual-stack listener can appear as v4-mapped IPv6.
+        let observed = observed.to_canonical();
+        match message {
+            Message::Propose {
+                request_id,
+                addresses,
+                local_key,
+                listen_port,
+            } if policy.allows_physical_address(self, observed) => self
+                .peer_invitation(
+                    policy,
+                    actor_id,
+                    request_id,
+                    addresses,
+                    local_key,
+                    SocketAddr::new(observed, listen_port),
+                    now,
+                )
+                .into_iter()
+                .collect(),
+            Message::Accept {
+                id,
+                request_id,
+                local_key,
+                listen_port,
+            } if policy.allows_physical_address(self, observed) => self
+                .peer_acceptance(
+                    policy,
+                    actor_id,
+                    id,
+                    request_id,
+                    local_key,
+                    SocketAddr::new(observed, listen_port),
+                    now,
+                )
+                .into_iter()
+                .flatten()
+                .collect(),
+            Message::Renew {
+                id,
+                round,
+                request_id,
+            } => self.peer_renewal(policy, actor_id, observed, id, round, request_id, now),
+            _ => Vec::new(),
+        }
+    }
+
+    fn peer_invitation(
+        &mut self,
+        policy: Policy<'_>,
+        actor_id: u64,
+        request_id: RequestId,
+        addresses: Addresses,
+        key: KeyPin,
+        endpoint: SocketAddr,
+        now: Instant,
+    ) -> Option<Delivery> {
+        let initiator = policy.participant(self, addresses.local)?;
+        if actor_id != initiator.session_id {
+            return None;
+        }
+        let invited = policy.participant(self, addresses.peer)?;
+        if actor_id == invited.session_id {
+            return None;
+        }
+        let first = Participant {
+            address: addresses.local,
+            session_id: actor_id,
+        };
+        let second = Participant {
+            address: addresses.peer,
+            session_id: invited.session_id,
+        };
+        let pending = &mut self.peer_exchanges.0;
+        let id = if let Some((&id, existing)) = pending.iter_mut().find(|(_, existing)| {
+            (existing.initiator == first && existing.invited == second)
+                || (existing.initiator == second && existing.invited == first)
+        }) {
+            if existing.initiator != first
+                || existing.proposal_id != request_id
+                || existing.initiator_endpoint != endpoint
+                || existing.initiator_key != key
+                || now.saturating_duration_since(existing.last_proposal_reply) < RETRY_INTERVAL
+            {
+                return None;
+            }
+            existing.last_proposal_reply = now;
+            if existing.acceptance.is_some() {
+                if existing.round != 0 {
+                    return None;
+                }
+                // The invitee may have received its grant while the initiator's
+                // copy was lost. Either endpoint can recover its own grant.
+                return Some((initiator, existing.grant(id, first, now)?));
+            }
+            id
+        } else {
+            if pending.len() >= MAX_EXCHANGES
+                || [actor_id, invited.session_id].into_iter().any(|id| {
+                    pending
+                        .values()
+                        .filter(|exchange| exchange.contains(id))
+                        .count()
+                        >= MAX_PER_SESSION
+                })
+            {
+                return None;
+            }
+            let id: ExchangeId = rand::random();
+            if id == [0; 16] || pending.contains_key(&id) {
+                return None;
+            }
+            pending.insert(
+                id,
+                Exchange {
+                    initiator: first,
+                    invited: second,
+                    proposal_id: request_id,
+                    initiator_key: key,
+                    initiator_endpoint: endpoint,
+                    acceptance: None,
+                    round: 0,
+                    pending_renewals: [None; 2],
+                    completed_renewals: [None; 2],
+                    deadline: now + INVITATION_LIFETIME,
+                    last_proposal_reply: now,
+                    last_acceptance_reply: now,
+                },
+            );
+            id
+        };
+        Some((
+            invited,
+            Message::Invite {
+                id,
+                addresses: Addresses {
+                    local: addresses.peer,
+                    peer: addresses.local,
+                },
+            },
+        ))
+    }
+
+    fn peer_acceptance(
+        &mut self,
+        policy: Policy<'_>,
+        actor_id: u64,
+        id: ExchangeId,
+        request_id: RequestId,
+        key: KeyPin,
+        endpoint: SocketAddr,
+        now: Instant,
+    ) -> Option<[Delivery; 2]> {
+        let exchange = *self.peer_exchanges.0.get(&id)?;
+        if exchange.invited.session_id != actor_id || exchange.initiator_key == key {
+            return None;
+        }
+        // Lookup each exact lease and re-apply the live policy while holding the same map lock.
+        let Some([initiator, invited]) = self.live_pair(policy, exchange) else {
+            for (recipient, frame) in self.revoke_pair(id) {
+                send(&recipient, frame);
+            }
+            return None;
+        };
+        let stored = self.peer_exchanges.0.get_mut(&id)?;
+        if let Some(accepted) = stored.acceptance {
+            if accepted != (request_id, key, endpoint)
+                || now.saturating_duration_since(stored.last_acceptance_reply) < RETRY_INTERVAL
+            {
+                return None;
+            }
+        } else {
+            stored.acceptance = Some((request_id, key, endpoint));
+            stored.deadline = now + Duration::from_secs(u64::from(peer::MAX_GRANT_SECONDS));
+            stored.last_proposal_reply = now;
+        }
+        if stored.round != 0 {
+            return None;
+        } // recovery of Grant is only valid for initial consent
+        stored.last_acceptance_reply = now;
+        Some([
+            (initiator, stored.grant(id, exchange.initiator, now)?),
+            (invited, stored.grant(id, exchange.invited, now)?),
+        ])
+    }
+    fn peer_renewal(
+        &mut self,
+        policy: Policy<'_>,
+        actor_id: u64,
+        observed: IpAddr,
+        id: ExchangeId,
+        round: u32,
+        request_id: RequestId,
+        now: Instant,
+    ) -> Vec<Delivery> {
+        let Some(old) = self.peer_exchanges.0.get(&id).copied() else {
+            return Vec::new();
+        };
+        if old.acceptance.is_none() {
+            return Vec::new();
+        }
+        let Some(expected_ip) = old.observed_ip(actor_id) else {
+            return Vec::new();
+        };
+        let role = usize::from(actor_id == old.invited.session_id);
+        let Some(pair) = self.live_pair(policy, old) else {
+            return self.revoke_pair(id);
+        };
+        if expected_ip != observed {
+            // Roaming changed the authenticated underlay. Both owners must authorize a new pair.
+            return self.revoke_pair(id);
+        }
+        let stored = self
+            .peer_exchanges
+            .0
+            .get_mut(&id)
+            .expect("exchange in current session map");
+        let reply_clock = if role == 0 {
+            &mut stored.last_proposal_reply
+        } else {
+            &mut stored.last_acceptance_reply
+        };
+        if now.saturating_duration_since(*reply_clock) < RETRY_INTERVAL {
+            return Vec::new();
+        }
+        if round == stored.round && stored.completed_renewals[role] == Some(request_id) {
+            let ttl = stored.deadline.saturating_duration_since(now).as_secs() as u8;
+            if ttl == 0 {
+                return Vec::new();
+            }
+            *reply_clock = now;
+            return vec![(
+                pair[role].clone(),
+                Message::Refresh {
+                    id,
+                    round,
+                    request_id,
+                    valid_seconds: ttl,
+                },
+            )];
+        }
+        if stored.round.checked_add(1) != Some(round)
+            || stored.completed_renewals.contains(&Some(request_id))
+            || stored.pending_renewals[role].is_some_and(|existing| existing != request_id)
+        {
+            return Vec::new();
+        }
+        *reply_clock = now;
+        stored.pending_renewals[role] = Some(request_id);
+        let [Some(a), Some(b)] = stored.pending_renewals else {
+            return Vec::new();
+        };
+        if a == b {
+            return self.revoke_pair(id);
+        }
+        stored.completed_renewals = stored.pending_renewals;
+        stored.pending_renewals = [None; 2];
+        stored.round = round;
+        stored.deadline = now + Duration::from_secs(u64::from(peer::MAX_GRANT_SECONDS));
+        pair.into_iter()
+            .zip([a, b])
+            .map(|(session, request_id)| {
+                (
+                    session,
+                    Message::Refresh {
+                        id,
+                        round,
+                        request_id,
+                        valid_seconds: peer::MAX_GRANT_SECONDS,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn live_pair(&self, policy: Policy<'_>, exchange: Exchange) -> Option<[Arc<SessionShared>; 2]> {
+        if !policy.allows_physical_address(self, exchange.initiator_endpoint.ip())
+            || exchange.acceptance.is_some_and(|(_, _, endpoint)| {
+                !policy.allows_physical_address(self, endpoint.ip())
+            })
+        {
+            return None;
+        }
+        let live = |p: Participant| {
+            policy
+                .participant(self, p.address)
+                .filter(|s| s.session_id == p.session_id)
+        };
+        Some([live(exchange.initiator)?, live(exchange.invited)?])
+    }
+
+    fn revoke_pair(&mut self, id: ExchangeId) -> Vec<Delivery> {
+        let Some(exchange) = self.peer_exchanges.0.remove(&id) else {
+            return Vec::new();
+        };
+        if exchange.acceptance.is_none() {
+            return Vec::new();
+        }
+        [exchange.initiator, exchange.invited]
+            .into_iter()
+            .filter_map(|p| {
+                let session = self.get_by_address(p.address)?;
+                (session.session_id == p.session_id)
+                    .then(|| (session.clone(), Message::Revoke { id }))
+            })
+            .collect()
+    }
+
+    #[cfg(any(test, feature = "experimental-roaming"))]
+    fn peer_address_changed(&mut self, session_id: u64, observed: IpAddr) -> Vec<Delivery> {
+        let changed = self
+            .peer_exchanges
+            .0
+            .iter()
+            .filter_map(|(id, exchange)| {
+                exchange
+                    .observed_ip(session_id)
+                    .is_some_and(|original| original != observed.to_canonical())
+                    .then_some(*id)
+            })
+            .collect::<Vec<_>>();
+        changed
+            .into_iter()
+            .flat_map(|id| self.revoke_pair(id))
+            .collect()
+    }
+}
+
+pub(super) fn profile_policy(
+    config: &crate::config::server::ServerConfig,
+) -> HashMap<String, Arc<std::sync::atomic::AtomicBool>> {
+    config
+        .profiles
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| {
+            let enabled =
+                p.routing.peer_direct && p.routing.client_to_client && p.tun.device_type == "tun";
+            (
+                p.name.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(enabled)),
+            )
+        })
+        .collect()
+}
+
+pub(super) async fn reload_policy(
+    state: &super::ServerState,
+    config: &crate::config::server::ServerConfig,
+) {
+    for (name, enabled) in &state.peer_direct_policy {
+        let desired = config.profiles.iter().find(|p| p.name == *name);
+        if desired.is_some_and(|p| p.enabled && p.routing.peer_direct) {
+            if !enabled.load(Ordering::Acquire) {
+                log::info!(
+                    "profile '{}': restart the worker to enable routing.peer_direct",
+                    name
+                );
+            }
+            continue;
+        }
+        if !enabled.swap(false, Ordering::AcqRel) {
+            continue;
+        }
+        let active = state.profiles.read().await.get(name).cloned();
+        if let Some(profile) = active {
+            disable_direct(&profile).await;
+        }
+    }
+}
+
+async fn disable_direct(profile: &ProfileRuntime) {
+    let mut sessions = profile.sessions.write().await;
+    let ids = sessions
+        .peer_exchanges
+        .0
+        .keys()
+        .copied()
+        .collect::<Vec<_>>();
+    for id in ids {
+        for (recipient, frame) in sessions.revoke_pair(id) {
+            send(&recipient, frame);
+        }
+    }
+}
+
+/// Run after an administrative policy change, including nonterminal bandwidth/expiry updates.
+pub(super) async fn reconcile(profile: &ProfileRuntime) {
+    let users = profile.peer_users.read().await;
+    let mut sessions = profile.sessions.write().await;
+    let policy = Policy {
+        profile: &profile.name,
+        reserved: &profile.tun_addresses,
+        users: &users,
+    };
+    let revoked: Vec<_> = sessions
+        .peer_exchanges
+        .0
+        .iter()
+        .filter_map(|(id, exchange)| {
+            sessions
+                .live_pair(policy, *exchange)
+                .is_none()
+                .then_some(*id)
+        })
+        .collect();
+    for id in revoked {
+        for (recipient, frame) in sessions.revoke_pair(id) {
+            send(&recipient, frame);
+        }
+    }
+}
+
+/// A committed CID can preserve its authenticated primary session while changing WAN
+/// addresses. An outstanding offer or grant may only refer to the current endpoint.
+#[cfg(feature = "experimental-roaming")]
+pub(super) async fn observed_path_changed(
+    profile: &ProfileRuntime,
+    session_id: u64,
+    observed: IpAddr,
+) {
+    let mut sessions = profile.sessions.write().await;
+    for (recipient, frame) in sessions.peer_address_changed(session_id, observed) {
+        send(&recipient, frame);
+    }
+}
+
+fn send(session: &SessionShared, message: Message) {
+    let Ok(frame) = message.encode(rand::random::<u32>().max(1)) else {
+        return;
+    };
+    let Some((writer, pool)) = session.pick_stream(0) else {
+        return;
+    };
+    let Some(mut packet) = pool
+        .try_acquire()
+        .filter(|packet| frame.len() <= packet.capacity())
+    else {
+        return;
+    };
+    packet.as_vec_mut().extend_from_slice(&frame);
+    // UDP loss and full queues are recovered by retrying the same Propose/Accept.
+    // An Accept retry uses the original deadline and only the remaining validity.
+    let _ = writer.try_send(packet);
+}
+
+/// Called only after checking an observation token, its source tuple and age.
+/// Repeat live policy and lease checks before either primary-session message.
+pub(super) fn observed(
+    profile: &ProfileRuntime,
+    id: ExchangeId,
+    reporter: u64,
+    round: u32,
+    result: super::peer_observation::Reply,
+    now: Instant,
+) {
+    let Ok(sessions) = profile.sessions.try_read() else {
+        return;
+    };
+    if !profile.peer_direct_enabled.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(users) = profile.peer_users.try_read() else {
+        return;
+    };
+    let Some(exchange) = sessions.peer_exchanges.0.get(&id).copied() else {
+        return;
+    };
+    if exchange.round != round
+        || exchange.deadline <= now
+        || !exchange.contains(reporter)
+        || exchange.acceptance.is_none()
+    {
+        return;
+    }
+    let policy = Policy {
+        profile: &profile.name,
+        reserved: &profile.tun_addresses,
+        users: &users,
+    };
+    let Some(pair) = sessions.live_pair(policy, exchange) else {
+        return;
+    };
+    let role = usize::from(reporter == exchange.invited.session_id);
+    match result {
+        super::peer_observation::Reply::Confirm(token) => send(
+            &pair[role],
+            Message::Observe {
+                id,
+                round,
+                token,
+                confirm: true,
+            },
+        ),
+        super::peer_observation::Reply::Publish(port) => {
+            send(&pair[1 - role], Message::ObservedPort { id, round, port })
+        }
+    }
+}
+
+pub(super) fn retire(map: &mut SessionMap, session_id: u64) {
+    map.peer_exchanges.0.retain(|id, exchange| {
+        if !exchange.contains(session_id) {
+            return true;
+        }
+        if exchange.acceptance.is_some() {
+            let survivor = if exchange.initiator.session_id == session_id {
+                exchange.invited
+            } else {
+                exchange.initiator
+            };
+            if let Some(session) = map.by_address.get(&survivor.address).filter(|session| {
+                session.session_id == survivor.session_id
+                    && !session.is_revoked()
+                    && !session.closing.load(Ordering::Acquire)
+            }) {
+                send(session, Message::Revoke { id: *id });
+            }
+        }
+        false
+    });
+}
+
+pub(super) async fn handle_message(
+    profile: &ProfileRuntime,
+    session_id: u64,
+    observed: IpAddr,
+    message: Message,
+) {
+    let mut sessions = profile.sessions.write().await;
+    if !profile.peer_direct_enabled.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(users) = profile.peer_users.try_read() else {
+        return;
+    };
+    let policy = Policy {
+        profile: &profile.name,
+        reserved: &profile.tun_addresses,
+        users: &users,
+    };
+    if let Message::RequestObservation { id, round } = message {
+        let now = Instant::now();
+        let Some(exchange) = sessions.peer_exchanges.0.get(&id).copied() else {
+            return;
+        };
+        if exchange.round != round
+            || exchange.deadline <= now
+            || exchange.acceptance.is_none()
+            || exchange.observed_ip(session_id) != Some(observed.to_canonical())
+        {
+            return;
+        }
+        let Some(pair) = sessions.live_pair(policy, exchange) else {
+            return;
+        };
+        let role = usize::from(session_id == exchange.invited.session_id);
+        if let Some((confirm, token)) = profile.peer_observer.issue(
+            id,
+            session_id,
+            observed.to_canonical(),
+            round,
+            now,
+            exchange.deadline,
+        ) {
+            send(
+                &pair[role],
+                Message::Observe {
+                    id,
+                    round,
+                    confirm,
+                    token,
+                },
+            );
+        }
+        return;
+    }
+    for (recipient, response) in
+        sessions.peer_message(policy, session_id, observed, message, Instant::now())
+    {
+        send(&recipient, response);
+    }
+}
+
+pub(super) async fn handle_frame(
+    profile: &ProfileRuntime,
+    session_id: u64,
+    observed: IpAddr,
+    bytes: &[u8],
+) -> bool {
+    if !control_v2::is_control_v2(bytes) || !bytes.get(3).copied().is_some_and(peer::is_peer_type) {
+        return false;
+    }
+    if let Ok(Some(message)) = control_v2::decode(bytes)
+        .and_then(|frame| Message::decode(frame, Direction::ClientToServer))
+    {
+        handle_message(profile, session_id, observed, message).await;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::users::UserEntry;
+    use crate::server::client_route_tests::{empty_map, session};
+
+    const OFFER: RequestId = [0x52; 16];
+    const CONSENT: RequestId = [0x71; 16];
+    const FIRST: KeyPin = [0x21; 32];
+    const SECOND: KeyPin = [0x31; 32];
+
+    struct Fixture {
+        map: SessionMap,
+        users: UsersDb,
+        now: Instant,
+        pair: Addresses,
+    }
+
+    impl Fixture {
+        fn new(first: &str, second: &str) -> Self {
+            let pair = Addresses {
+                local: first.parse().unwrap(),
+                peer: second.parse().unwrap(),
+            };
+            let mut fixture = Self {
+                map: empty_map(),
+                users: UsersDb::default(),
+                now: Instant::now(),
+                pair,
+            };
+            fixture.add(1, pair.local);
+            fixture.add(2, pair.peer);
+            fixture
+        }
+
+        fn add(&mut self, id: u64, address: IpAddr) {
+            let mut endpoint = session(id, address);
+            Arc::get_mut(&mut endpoint).unwrap().peer_authorization = true;
+            self.users.users.push(UserEntry {
+                username: endpoint.username.clone(),
+                enabled: true,
+                ..UserEntry::default()
+            });
+            self.map.insert(endpoint);
+        }
+
+        fn receive(&mut self, actor: u64, message: Message, after: Duration) -> Vec<Delivery> {
+            let policy = Policy {
+                profile: "test",
+                reserved: &[],
+                users: &self.users,
+            };
+            self.map.peer_message(
+                policy,
+                actor,
+                IpAddr::from([198, 51, 100, actor as u8]),
+                message,
+                self.now + after,
+            )
+        }
+
+        fn propose(&mut self, actor: u64, after: Duration) -> Vec<Delivery> {
+            self.receive(
+                actor,
+                Message::Propose {
+                    listen_port: 45444,
+                    request_id: OFFER,
+                    addresses: self.pair,
+                    local_key: FIRST,
+                },
+                after,
+            )
+        }
+
+        fn invite(&mut self) -> ExchangeId {
+            let invited = self.propose(1, Duration::ZERO);
+            assert_eq!(invited.len(), 1);
+            assert_eq!(invited[0].0.session_id, 2);
+            match invited[0].1 {
+                Message::Invite { id, addresses } => {
+                    assert_eq!(
+                        addresses,
+                        Addresses {
+                            local: self.pair.peer,
+                            peer: self.pair.local
+                        }
+                    );
+                    id
+                }
+                _ => panic!("expected peer invitation"),
+            }
+        }
+    }
+
+    #[test]
+    fn both_live_peers_receive_grants_only_after_the_invited_sessions_acceptance() {
+        for (first, second) in [("10.76.0.2", "10.76.0.3"), ("fd76::2", "fd76::3")] {
+            let mut f = Fixture::new(first, second);
+            assert!(f.propose(2, Duration::ZERO).is_empty());
+            let id = f.invite();
+            let accept = Message::Accept {
+                listen_port: 45444,
+                id,
+                request_id: CONSENT,
+                local_key: SECOND,
+            };
+            assert!(f.receive(1, accept, Duration::ZERO).is_empty());
+            assert!(f
+                .receive(
+                    2,
+                    Message::Accept {
+                        listen_port: 45444,
+                        id,
+                        request_id: CONSENT,
+                        local_key: FIRST
+                    },
+                    Duration::ZERO
+                )
+                .is_empty());
+            let grants = f.receive(2, accept, Duration::from_secs(1));
+            assert_eq!(grants.len(), 2);
+            for (
+                (recipient, message),
+                (session_id, request_id, local, peer, local_key, peer_key),
+            ) in grants.iter().zip([
+                (1, OFFER, f.pair.local, f.pair.peer, FIRST, SECOND),
+                (2, CONSENT, f.pair.peer, f.pair.local, SECOND, FIRST),
+            ]) {
+                assert_eq!(recipient.session_id, session_id);
+                assert!(
+                    *message
+                        == Message::Grant {
+                            id,
+                            request_id,
+                            addresses: Addresses { local, peer },
+                            local_key,
+                            peer_key,
+                            endpoint: SocketAddr::new(
+                                IpAddr::from([198, 51, 100, if session_id == 1 { 2 } else { 1 }]),
+                                45444
+                            ),
+                            valid_seconds: peer::MAX_GRANT_SECONDS
+                        }
+                );
+                assert!(message.encode(1).is_ok());
+            }
+            assert!(f.receive(2, accept, Duration::from_millis(1050)).is_empty());
+            let retry = f.receive(2, accept, Duration::from_secs(3));
+            assert_eq!(retry.len(), 2);
+            assert!(matches!(
+                retry[0].1,
+                Message::Grant {
+                    valid_seconds: 28,
+                    ..
+                }
+            ));
+            let recovered = f.propose(1, Duration::from_secs(4));
+            assert_eq!(recovered.len(), 1);
+            assert_eq!(recovered[0].0.session_id, 1);
+            assert!(
+                matches!(recovered[0].1, Message::Grant { id: recovered_id, valid_seconds: 27, .. } if recovered_id == id)
+            );
+            assert!(f.receive(2, accept, Duration::from_secs(31)).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn peer_direct_reload_withdraws_permission_across_profile_generations() {
+        let startup = crate::config::parse_server_config(
+            "[profile:pair]\nrouting.client_to_client = true\nrouting.peer_direct = true\n",
+        )
+        .unwrap();
+        let state = super::super::test_api_state(startup.clone(), std::path::Path::new("unused"));
+        let flag = state.peer_direct_policy["pair"].clone();
+        assert!(flag.load(Ordering::Acquire));
+        let mut config = startup.clone();
+        config.profiles[0].routing.peer_direct = false;
+        reload_policy(&state, &config).await;
+        assert!(!flag.load(Ordering::Acquire));
+        reload_policy(&state, &startup).await;
+        assert!(!state.peer_direct_policy["pair"].load(Ordering::Acquire));
+        assert!(profile_policy(&startup)["pair"].load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn bilateral_renewal_binds_both_challenges_and_rechecks_policy() {
+        let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
+        let id = f.invite();
+        let accept = Message::Accept {
+            id,
+            request_id: CONSENT,
+            local_key: SECOND,
+            listen_port: 48001,
+        };
+        let grants = f.receive(2, accept, Duration::ZERO);
+        assert!(
+            matches!(grants[0].1, Message::Grant { endpoint, .. } if endpoint == "198.51.100.2:48001".parse().unwrap())
+        );
+        assert!(
+            matches!(grants[1].1, Message::Grant { endpoint, .. } if endpoint == "198.51.100.1:45444".parse().unwrap())
+        );
+        let renew = |round, nonce| Message::Renew {
+            id,
+            round,
+            request_id: [nonce; 16],
+        };
+        let original_deadline = f.map.peer_exchanges.0[&id].deadline;
+        assert!(f
+            .receive(3, renew(1, 21), Duration::from_secs(16))
+            .is_empty());
+        assert!(f
+            .receive(1, renew(1, 21), Duration::from_secs(16))
+            .is_empty());
+        assert!(f
+            .receive(1, renew(1, 22), Duration::from_secs(17))
+            .is_empty());
+        assert_eq!(f.map.peer_exchanges.0[&id].deadline, original_deadline);
+        let result = f.receive(2, renew(1, 32), Duration::from_secs(18));
+        assert_eq!(result.len(), 2);
+        for ((session, msg), (owner, nonce)) in result.into_iter().zip([(1, 21), (2, 32)]) {
+            assert_eq!(session.session_id, owner);
+            assert!(
+                matches!(msg, Message::Refresh { id: returned, round: 1, request_id, valid_seconds: 30 } if returned == id && request_id == [nonce; 16])
+            );
+        }
+        assert!(f.receive(2, accept, Duration::from_secs(19)).is_empty());
+        let recovered = f.receive(1, renew(1, 21), Duration::from_secs(21));
+        assert_eq!(recovered.len(), 1);
+        assert!(matches!(
+            recovered[0].1,
+            Message::Refresh {
+                valid_seconds: 27,
+                ..
+            }
+        ));
+        assert!(f
+            .receive(2, renew(2, 21), Duration::from_secs(22))
+            .is_empty());
+        f.users.users[1].data_limit_gb = 1;
+        let revoked = f.receive(1, renew(2, 45), Duration::from_secs(23));
+        assert_eq!(revoked.len(), 2);
+        assert!(revoked
+            .iter()
+            .all(|(_, msg)| *msg == Message::Revoke { id }));
+        assert!(f.map.peer_exchanges.0.is_empty());
+    }
+
+    #[test]
+    fn renewal_from_changed_observed_address_requires_a_new_grant() {
+        let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
+        let id = f.invite();
+        assert_eq!(
+            f.receive(
+                2,
+                Message::Accept {
+                    id,
+                    request_id: CONSENT,
+                    local_key: SECOND,
+                    listen_port: 48001
+                },
+                Duration::ZERO
+            )
+            .len(),
+            2
+        );
+        let policy = Policy {
+            profile: "test",
+            reserved: &[],
+            users: &f.users,
+        };
+        let results = f.map.peer_message(
+            policy,
+            1,
+            "198.51.100.70".parse().unwrap(),
+            Message::Renew {
+                id,
+                round: 1,
+                request_id: [0x61; 16],
+            },
+            f.now + Duration::from_secs(18),
+        );
+        assert_eq!(results.len(), 2);
+        assert!(results
+            .iter()
+            .all(|(_, msg)| *msg == Message::Revoke { id }));
+        assert!(f.map.peer_exchanges.0.is_empty());
+    }
+
+    #[test]
+    fn a_committed_move_retires_offers_and_grants_but_duplicate_paths_do_not() {
+        let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
+        let moving_to = "198.51.100.70".parse().unwrap();
+        let pending = f.invite();
+        assert!(f.map.peer_address_changed(1, moving_to).is_empty());
+        assert!(!f.map.peer_exchanges.0.contains_key(&pending));
+        let id = f.invite();
+        assert_eq!(
+            f.receive(
+                2,
+                Message::Accept {
+                    id,
+                    request_id: CONSENT,
+                    local_key: SECOND,
+                    listen_port: 48001
+                },
+                Duration::ZERO
+            )
+            .len(),
+            2
+        );
+        assert!(f
+            .map
+            .peer_address_changed(2, "::ffff:198.51.100.2".parse().unwrap())
+            .is_empty());
+        assert!(f.map.peer_address_changed(9, moving_to).is_empty());
+        let revoked = f.map.peer_address_changed(2, moving_to);
+        assert_eq!(revoked.len(), 2);
+        assert!(revoked
+            .iter()
+            .all(|(_, msg)| *msg == Message::Revoke { id }));
+        assert!(f.map.peer_address_changed(2, moving_to).is_empty());
+    }
+
+    #[test]
+    fn tunnel_addresses_cannot_be_substituted_for_physical_endpoints() {
+        let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
+        let reserved = ["10.76.0.1".parse().unwrap()];
+        let policy = Policy {
+            profile: "test",
+            reserved: &reserved,
+            users: &f.users,
+        };
+        let proposal = Message::Propose {
+            request_id: OFFER,
+            addresses: f.pair,
+            local_key: FIRST,
+            listen_port: 45444,
+        };
+        for observed in [reserved[0], f.pair.local, f.pair.peer] {
+            assert!(f
+                .map
+                .peer_message(policy, 1, observed, proposal, f.now)
+                .is_empty());
+            assert!(f.map.peer_exchanges.0.is_empty());
+        }
+    }
+
+    #[test]
+    fn neither_endpoint_can_rebind_an_existing_grant_to_a_new_request() {
+        let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
+        let id = f.invite();
+        let accept = Message::Accept {
+            listen_port: 45444,
+            id,
+            request_id: CONSENT,
+            local_key: SECOND,
+        };
+        assert_eq!(f.receive(2, accept, Duration::ZERO).len(), 2);
+
+        let new_proposal = Message::Propose {
+            listen_port: 45444,
+            request_id: [0x81; 16],
+            addresses: f.pair,
+            local_key: FIRST,
+        };
+        assert!(f.receive(1, new_proposal, RETRY_INTERVAL).is_empty());
+        let changed_consent = Message::Accept {
+            listen_port: 45444,
+            id,
+            request_id: [0x83; 16],
+            local_key: SECOND,
+        };
+        assert!(f.receive(2, changed_consent, RETRY_INTERVAL).is_empty());
+        let retried = f.receive(2, accept, RETRY_INTERVAL);
+        assert!(matches!(
+            retried.as_slice(),
+            [
+                (
+                    _,
+                    Message::Grant {
+                        request_id: OFFER,
+                        ..
+                    }
+                ),
+                (
+                    _,
+                    Message::Grant {
+                        request_id: CONSENT,
+                        ..
+                    }
+                ),
+            ]
+        ));
+
+        let later = Duration::from_secs(u64::from(peer::MAX_GRANT_SECONDS));
+        let invited = f.receive(1, new_proposal, later);
+        let [(_, Message::Invite { id: new_id, .. })] = invited.as_slice() else {
+            panic!("new proposal should create a fresh invitation after expiry");
+        };
+        assert_ne!(*new_id, id);
+        assert!(f.receive(2, accept, later).is_empty());
+        let accepted = f.receive(
+            2,
+            Message::Accept {
+                listen_port: 45444,
+                id: *new_id,
+                request_id: [0x83; 16],
+                local_key: SECOND,
+            },
+            later,
+        );
+        assert!(matches!(accepted.as_slice(), [
+            (_, Message::Grant { request_id: a, .. }),
+            (_, Message::Grant { request_id: b, .. }),
+        ] if a == &[0x81; 16] && b == &[0x83; 16]));
+    }
+
+    #[test]
+    fn acceptance_rechecks_live_policy_for_both_sides_and_cannot_survive_reassignment() {
+        let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
+        let id = f.invite();
+        f.users.users[0].data_limit_gb = 1;
+        assert!(f
+            .receive(
+                2,
+                Message::Accept {
+                    listen_port: 45444,
+                    id,
+                    request_id: CONSENT,
+                    local_key: SECOND
+                },
+                Duration::ZERO
+            )
+            .is_empty());
+        f.users.users[0].data_limit_gb = 0;
+        assert!(f
+            .receive(
+                2,
+                Message::Accept {
+                    listen_port: 45444,
+                    id,
+                    request_id: CONSENT,
+                    local_key: SECOND
+                },
+                Duration::ZERO
+            )
+            .is_empty());
+
+        let id = f.invite();
+        f.add(3, f.pair.peer);
+        assert!(f.map.peer_exchanges.0.is_empty());
+        assert!(f
+            .receive(
+                3,
+                Message::Accept {
+                    listen_port: 45444,
+                    id,
+                    request_id: CONSENT,
+                    local_key: SECOND
+                },
+                Duration::ZERO
+            )
+            .is_empty());
+
+        f.users
+            .users
+            .last_mut()
+            .unwrap()
+            .allowed_networks
+            .push("10.76.0.0/24".into());
+        assert!(f.propose(1, Duration::ZERO).is_empty());
+        f.users.users.last_mut().unwrap().allowed_networks.clear();
+        let pending = f.propose(1, Duration::ZERO);
+        let Message::Invite { id, .. } = pending[0].1 else {
+            panic!("expected new proposal")
+        };
+        f.users
+            .users
+            .last_mut()
+            .unwrap()
+            .profiles
+            .push("other".into());
+        assert!(f
+            .receive(
+                3,
+                Message::Accept {
+                    listen_port: 45444,
+                    id,
+                    request_id: CONSENT,
+                    local_key: SECOND
+                },
+                Duration::ZERO
+            )
+            .is_empty());
+    }
+
+    #[test]
+    fn pending_offers_expire_and_cannot_exceed_the_per_session_budget() {
+        let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
+        let id = f.invite();
+        assert!(f.propose(1, Duration::from_millis(499)).is_empty());
+        let replay = f.propose(1, RETRY_INTERVAL);
+        assert!(matches!(replay[0].1, Message::Invite { id: repeated, .. } if repeated == id));
+        for index in 1..=MAX_PER_SESSION {
+            f.pair.peer = IpAddr::from([10, 76, 0, (index + 3) as u8]);
+            f.add((index + 2) as u64, f.pair.peer);
+            assert_eq!(
+                f.propose(1, RETRY_INTERVAL).len(),
+                usize::from(index < MAX_PER_SESSION)
+            );
+        }
+        assert_eq!(f.map.peer_exchanges.0.len(), MAX_PER_SESSION);
+        assert!(f
+            .receive(
+                2,
+                Message::Accept {
+                    listen_port: 45444,
+                    id,
+                    request_id: CONSENT,
+                    local_key: SECOND
+                },
+                INVITATION_LIFETIME + RETRY_INTERVAL
+            )
+            .is_empty());
+        assert_eq!(f.propose(1, INVITATION_LIFETIME + RETRY_INTERVAL).len(), 1);
+        assert_eq!(f.map.peer_exchanges.0.len(), 1);
+    }
+
+    #[test]
+    fn retiring_a_granted_session_queues_revocation_for_the_surviving_owner() {
+        use crate::server::handler::StreamHandle;
+        use tokio::sync::{mpsc, watch};
+
+        let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
+        let first = f.map.get_by_address(f.pair.local).unwrap();
+        let (writer, mut outgoing) = mpsc::channel(2);
+        first.streams.lock().unwrap().push(StreamHandle {
+            logical_slot_id: 0,
+            ready: true,
+            stream_id: 1,
+            codec: Arc::new(std::sync::Mutex::new(crate::protocol::PacketCodec::new(
+                [1; 32],
+            ))),
+            writer,
+            terminal_management: mpsc::channel(1).0,
+            kick_tx: mpsc::channel(1).0,
+            retire_tx: watch::channel(false).0,
+            shutdown_tx: watch::channel(false).0,
+        });
+        let id = f.invite();
+        assert_eq!(
+            f.receive(
+                2,
+                Message::Accept {
+                    listen_port: 45444,
+                    id,
+                    request_id: CONSENT,
+                    local_key: SECOND
+                },
+                Duration::ZERO
+            )
+            .len(),
+            2
+        );
+        f.map.remove(f.pair.peer);
+        let queued = outgoing
+            .try_recv()
+            .expect("revocation sent to the surviving owner");
+        let frame = control_v2::decode(&queued).unwrap();
+        assert!(
+            Message::decode(frame, Direction::ServerToClient).unwrap()
+                == Some(Message::Revoke { id })
+        );
+        assert!(f.map.peer_exchanges.0.is_empty());
+        assert!(outgoing.try_recv().is_err());
+    }
+}

@@ -46,6 +46,10 @@ pub const FIELDS: &[Field] = &[
     field!("udp_payload_size", "int", "0", "UdpPayloadSize", "udpPayloadSize", "udpPayloadSize"),
     field!("gateway", "bool", "true", "AddDefaultGateway", "addDefaultGateway", "addDefaultGateway"),
     field!("pull_routes", "bool", "true", "PullRoutes", "pullRoutes", "pullRoutes"),
+    #[cfg(feature = "experimental-peer-client")]
+    field!("experimental_peer", "string", "", "-", "-", "-"),
+    #[cfg(feature = "experimental-peer-client")]
+    field!("experimental_peer_port", "int", "45444", "-", "-", "-"),
     field!("ipv6", "string", "auto", "Ipv6Policy", "ipv6", "ipv6Policy"),
     field!("roaming", "string", "auto", "RoamingPolicy", "roaming", "roamingPolicy"),
     field!("route_local", "bool", "false", "RouteLocalNetworks", "routeLocalNetworks", "routeLocalNetworks"),

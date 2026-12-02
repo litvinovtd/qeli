@@ -2,8 +2,33 @@
 from pathlib import Path
 import argparse, json, re
 ROOT = Path(__file__).resolve().parents[1]
+
+def schema_fields():
+    """Keep the build guard attached to its field even in platform-independent projections."""
+    text = (ROOT / 'qeli/src/config/editor/schema.rs').read_text(encoding='utf-8')
+    table = text.split('pub const FIELDS: &[Field] = &[', 1)[1].split('];', 1)[0]
+    fields = []
+    feature = None
+    for line in table.splitlines():
+        line = line.strip()
+        if not line or line.startswith('//'):
+            continue
+        if guard := re.fullmatch(r'#\[cfg\(feature = "([a-z0-9-]+)"\)\]', line):
+            if feature is not None:
+                raise ValueError(f'overlapping schema build guards: {line}')
+            feature = guard[1]
+        elif field := re.fullmatch(r'field!\((.*)\),', line):
+            fields.append((feature, json.loads('[' + field[1] + ']')))
+            feature = None
+        else:
+            raise ValueError(f'unrecognized Rust editor schema entry: {line}')
+    if feature is not None:
+        raise ValueError('schema ends with a build guard without a field')
+    return fields
+
 def generate():
-    fields = [json.loads('['+m+']') for m in re.findall(r'field!\(([^\n]+)\)', (ROOT/'qeli/src/config/editor/schema.rs').read_text()) if m.startswith('"')]
+    declarations = schema_fields()
+    fields = [field for _feature, field in declarations]
     cs_source=(ROOT/'qeli-shared/QeliShared/Model/VpnConfig.cs').read_text(encoding='utf-8')
     kt_source=(ROOT/'qeli-android/app/src/main/kotlin/com/qeli/model/Config.kt').read_text(encoding='utf-8')
     sw_source=(ROOT/'qeli-ios/QeliCore/Model/VPNConfig.swift').read_text(encoding='utf-8')
@@ -138,13 +163,15 @@ def generate():
             groups.setdefault(shape, []).append(field[0])
         counts = [sum(f[i] != "-" for f in fields) for i in (3,4,5)]
         logging_count = sum(f[0].startswith('logging.') for f in fields)
-        qeli_count = len(fields) - logging_count
+        standard = sum(feature is None and not field[0].startswith('logging.') for feature, field in declarations)
+        gated = [field[0] for feature, field in declarations if feature == 'experimental-peer-client']
+        gated_names = ', '.join(f'`{key}`' for key in gated)
         if lang == "ru":
             lines = [f"## Покрытие моделей: все {len(fields)} полей", "",
                 "Этот блок генерируется из `editor/schema.rs`; M — типизированное свойство модели,",
                 "S — значение сохраняется в исходном документе ядра и/или `carriedKeys`.",
                 "Это не перечень контролов формы: поле без отдельного UI остаётся доступно через INI.",
-                f"Общий парсер распознаёт ключи: `[qeli]` — {qeli_count}, `[logging]` — {logging_count}.", "",
+                f"В обычной сборке доступны {standard} ключей `[qeli]` и {logging_count} ключа `[logging]`. Сборка с `experimental-peer-client` дополнительно распознаёт {gated_names}.", "",
                 f"Ключей с типизированным представлением: C# {counts[0]}, Kotlin {counts[1]}, Swift {counts[2]}; остальные поля сохраняются как S.", "",
                 "| Ключи схемы | C# (Windows/macOS) | Kotlin | Swift |", "|---|:-:|:-:|:-:|"]
         else:
@@ -152,7 +179,7 @@ def generate():
                 "This block is generated from `editor/schema.rs`: M is a typed model property;",
                 "S is preserved in the core source document and/or `carriedKeys`.",
                 "This is not a form-control inventory: fields without a dedicated UI remain available through INI.",
-                f"All {qeli_count} `[qeli]` keys and {logging_count} `[logging]` keys are recognized by the shared parser.", "",
+                f"The standard build recognizes {standard} `[qeli]` keys and {logging_count} `[logging]` keys. Enabling `experimental-peer-client` also recognizes {gated_names}.", "",
                 f"Keys mapped to typed properties: C# {counts[0]}, Kotlin {counts[1]}, Swift {counts[2]}; remaining fields are preserved as S.", "",
                 "| Schema keys | C# (Windows/macOS) | Kotlin | Swift |", "|---|:-:|:-:|:-:|"]
         for shape, keys in groups.items():

@@ -226,6 +226,10 @@ jobs:
       # rejects panic=abort because it would make every catch_unwind boundary ineffective.
       - name: Configuration document and policy service tests
         run: cargo test --locked --features transport-core-ffi --test config_editor
+      - name: Experimental direct peer transport and profile tests
+        run: |
+          cargo test --locked --features experimental-peer-control,experimental-peer-client --lib peer_
+          cargo test --locked --features experimental-peer-control,experimental-peer-client --test config_editor
       - name: Generated native configuration adapters are current
         run: python3 ../scripts/gen_config_bindings.py --check
       - name: Transport-core C ABI tests

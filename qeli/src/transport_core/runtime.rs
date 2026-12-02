@@ -63,6 +63,8 @@ pub(crate) struct RuntimeInput {
 
 #[derive(Clone)]
 pub(crate) struct NativeCoreAdapter {
+    #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+    peer_primary: Option<Arc<crate::client::peer_socket::PeerPrimary>>,
     core: Arc<Mutex<ClientCore>>,
     cancel: Arc<AtomicBool>,
     counters: Arc<RuntimeCounters>,
@@ -276,6 +278,13 @@ impl NativeCoreAdapter {
     }
 
     fn note_carrier(&self, carrier: &ConnectedCarrier) {
+        #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+        if let Some(primary) = &self.peer_primary {
+            match carrier {
+                ConnectedCarrier::Tcp(s) => primary.initial(s),
+                ConnectedCarrier::Udp(s) => primary.initial(s),
+            }
+        }
         let peer = match carrier {
             ConnectedCarrier::Tcp(stream) => stream.peer_addr().ok(),
             ConnectedCarrier::Udp(socket) => socket.peer_addr().ok(),
@@ -319,8 +328,14 @@ impl PathController for NativeCoreAdapter {
         candidate: &super::path::PreparedPathCandidate,
         socket_fd: i64,
     ) -> anyhow::Result<PathAckFuture> {
-        self.path_controller
-            .bind_candidate_socket(candidate, socket_fd)
+        let result = self
+            .path_controller
+            .bind_candidate_socket(candidate, socket_fd)?;
+        #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+        if let Some(primary) = &self.peer_primary {
+            primary.binding_candidate(candidate.candidate_id, socket_fd);
+        }
+        Ok(result)
     }
 
     fn commit_candidate_path(
@@ -335,8 +350,17 @@ impl PathController for NativeCoreAdapter {
             .filter_map(|entry| entry.address.parse::<IpAddr>().ok())
             .collect::<Vec<_>>();
         let active_addresses = self.carrier_addresses.clone();
+        #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+        let peer_primary = self
+            .peer_primary
+            .clone()
+            .map(|primary| (primary, candidate.candidate_id));
         Ok(Box::pin(async move {
             commit.await?;
+            #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+            if let Some((primary, id)) = peer_primary {
+                primary.committed(id);
+            }
             *active_addresses
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = addresses;
@@ -349,11 +373,43 @@ impl PathController for NativeCoreAdapter {
         candidate: &super::path::PreparedPathCandidate,
         reason: &str,
     ) -> anyhow::Result<PathAckFuture> {
+        #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+        if let Some(primary) = &self.peer_primary {
+            primary.aborted(candidate.candidate_id);
+        }
         self.path_controller.abort_candidate_path(candidate, reason)
     }
 }
 
 impl ClientPlatform for NativeCoreAdapter {
+    #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+    fn peer_underlay(
+        &self,
+        config: &ClientConfig,
+    ) -> Option<crate::client::peer_socket::PeerUnderlay> {
+        let primary = self.peer_primary.as_ref()?;
+        if self.platform_capabilities() & super::platform_capability::SOCKET_PROTECT == 0 {
+            return None;
+        }
+        let adapter = self.clone();
+        Some(primary.underlay(
+            config.routing.experimental_peer_port,
+            Arc::new(move |socket| {
+                let adapter = adapter.clone();
+                Box::pin(async move {
+                    anyhow::ensure!(
+                        !adapter.cancel.load(Ordering::Acquire)
+                            && adapter.platform_capabilities()
+                                & super::platform_capability::SOCKET_PROTECT
+                                != 0,
+                        "Android socket protection is unavailable"
+                    );
+                    adapter.protect_socket(&socket).await?;
+                    Ok(socket)
+                })
+            }),
+        ))
+    }
     fn next_generation(&mut self) -> u64 {
         self.lock().last_plan_generation.saturating_add(1)
     }
@@ -588,6 +644,11 @@ async fn run_async(core: Arc<Mutex<ClientCore>>, input: RuntimeInput) -> anyhow:
     };
 
     let mut adapter = NativeCoreAdapter {
+        #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+        peer_primary: config
+            .routing
+            .experimental_peer
+            .map(|_| Arc::new(crate::client::peer_socket::PeerPrimary::new())),
         core: core.clone(),
         cancel: cancel.clone(),
         counters: counters.clone(),
@@ -890,6 +951,8 @@ mod tests {
         while core.poll_event().is_some() {}
         let core = Arc::new(Mutex::new(core));
         let adapter = NativeCoreAdapter {
+            #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+            peer_primary: None,
             core: core.clone(),
             cancel: Arc::new(AtomicBool::new(false)),
             counters: Arc::new(RuntimeCounters::default()),

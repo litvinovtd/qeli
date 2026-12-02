@@ -10,6 +10,16 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
+pub mod peer;
+#[cfg(any(
+    feature = "experimental-peer-control",
+    all(
+        feature = "experimental-peer-client",
+        any(target_os = "linux", target_os = "android")
+    )
+))]
+pub(crate) mod peer_observation;
+
 pub const MAGIC: [u8; 2] = [0xC1, 0x9C];
 pub const VERSION: u8 = 2;
 /// magic(2), version(1), type(1), flags(1), message id(4), part index(2),
@@ -127,6 +137,8 @@ pub enum ControlV2Error {
     Conflict,
     #[error("invalid CONTROL_V2 management payload: {0}")]
     InvalidManagementPayload(String),
+    #[error("invalid CONTROL_V2 peer authorization message")]
+    InvalidPeerAuthorization,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +176,7 @@ fn validate_metadata(frame: &Frame<'_>) -> Result<(), ControlV2Error> {
     {
         return Err(ControlV2Error::InvalidStatusFrame);
     }
-    Ok(())
+    peer::validate_frame(*frame)
 }
 
 impl Frame<'_> {

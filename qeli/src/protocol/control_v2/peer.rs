@@ -1,0 +1,860 @@
+//! Fixed-size authorization messages for a pair of existing VPN leases.
+//!
+//! These records belong inside an authenticated CONTROL_V2 session. A decoded
+//! message is only syntactically valid. The runtime must still check negotiated
+//! support, live lease ownership, policy and the pending exchange. An invitation
+//! contains no certificate pin or physical network endpoint. A grant is scoped
+//! to its recipient's pending request or acceptance and has a short lifetime.
+
+use super::{ControlV2Error, Frame};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+const PROPOSE: u8 = 0x30;
+const INVITE: u8 = 0x31;
+const ACCEPT: u8 = 0x32;
+const GRANT: u8 = 0x33;
+const REVOKE: u8 = 0x34;
+const RENEW: u8 = 0x35;
+const REFRESH: u8 = 0x36;
+const OBSERVE: u8 = 0x37;
+const OBSERVED_PORT: u8 = 0x38;
+const REQUEST_OBSERVATION: u8 = 0x39;
+pub const MIN_PEER_PORT: u16 = 1024;
+pub const MAX_GRANT_SECONDS: u8 = 30;
+
+/// A server-generated, single-exchange identifier scoped to the current sessions.
+pub type ExchangeId = [u8; 16];
+/// An endpoint's random challenge, renewed for each new proposal or acceptance.
+pub type RequestId = [u8; 16];
+/// SHA-256 of the DER SubjectPublicKeyInfo of a peer's direct-transport key.
+pub type KeyPin = [u8; 32];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Addresses {
+    pub local: IpAddr,
+    pub peer: IpAddr,
+}
+
+impl Addresses {
+    pub(crate) fn is_valid(self) -> bool {
+        self.local.is_ipv4() == self.peer.is_ipv4()
+            && self.local != self.peer
+            && valid_lease(self.local)
+            && valid_lease(self.peer)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    ClientToServer,
+    ServerToClient,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Message {
+    Propose {
+        /// A fresh, random ID per proposal. Retransmissions reuse the same ID.
+        request_id: RequestId,
+        addresses: Addresses,
+        local_key: KeyPin,
+        listen_port: u16,
+    },
+    Invite {
+        id: ExchangeId,
+        addresses: Addresses,
+    },
+    Accept {
+        id: ExchangeId,
+        request_id: RequestId,
+        local_key: KeyPin,
+        listen_port: u16,
+    },
+    Grant {
+        id: ExchangeId,
+        /// Echo this recipient's own fresh proposal or acceptance challenge.
+        request_id: RequestId,
+        addresses: Addresses,
+        local_key: KeyPin,
+        peer_key: KeyPin,
+        endpoint: SocketAddr,
+        valid_seconds: u8,
+    },
+    Revoke {
+        id: ExchangeId,
+    },
+    /// Opaque capability for one outbound observation on the direct UDP socket.
+    Observe {
+        id: ExchangeId,
+        round: u32,
+        confirm: bool,
+        token: [u8; 32],
+    },
+    /// The IP stays pinned to the authenticated primary carrier.
+    ObservedPort {
+        id: ExchangeId,
+        round: u32,
+        port: u16,
+    },
+    RequestObservation {
+        id: ExchangeId,
+        round: u32,
+    },
+    /// Both current session owners must independently consent to each next round.
+    Renew {
+        id: ExchangeId,
+        round: u32,
+        request_id: RequestId,
+    },
+    Refresh {
+        id: ExchangeId,
+        round: u32,
+        request_id: RequestId,
+        valid_seconds: u8,
+    },
+}
+
+impl Message {
+    /// Encode one unfragmented, ordinary-priority control record.
+    pub fn encode(self, message_id: u32) -> Result<Vec<u8>, ControlV2Error> {
+        let mut payload = Vec::new();
+        let message_type = match self {
+            Self::Propose {
+                request_id,
+                addresses,
+                local_key,
+                listen_port,
+            } => {
+                payload.extend_from_slice(&request_id);
+                write_addresses(&mut payload, addresses)?;
+                payload.extend_from_slice(&local_key);
+                payload.extend_from_slice(&listen_port.to_be_bytes());
+                PROPOSE
+            }
+            Self::Invite { id, addresses } => {
+                payload.extend_from_slice(&id);
+                write_addresses(&mut payload, addresses)?;
+                INVITE
+            }
+            Self::Accept {
+                id,
+                request_id,
+                local_key,
+                listen_port,
+            } => {
+                payload.extend_from_slice(&id);
+                payload.extend_from_slice(&request_id);
+                payload.extend_from_slice(&local_key);
+                payload.extend_from_slice(&listen_port.to_be_bytes());
+                ACCEPT
+            }
+            Self::Grant {
+                id,
+                request_id,
+                addresses,
+                local_key,
+                peer_key,
+                endpoint,
+                valid_seconds,
+            } => {
+                payload.extend_from_slice(&id);
+                payload.extend_from_slice(&request_id);
+                write_addresses(&mut payload, addresses)?;
+                payload.extend_from_slice(&local_key);
+                payload.extend_from_slice(&peer_key);
+                match endpoint {
+                    SocketAddr::V4(address) => {
+                        payload.push(4);
+                        payload.extend_from_slice(&address.ip().octets());
+                    }
+                    SocketAddr::V6(address)
+                        if address.scope_id() == 0 && address.flowinfo() == 0 =>
+                    {
+                        payload.push(6);
+                        payload.extend_from_slice(&address.ip().octets());
+                    }
+                    _ => return Err(ControlV2Error::InvalidPeerAuthorization),
+                }
+                payload.extend_from_slice(&endpoint.port().to_be_bytes());
+                payload.push(valid_seconds);
+                GRANT
+            }
+            Self::Renew {
+                id,
+                round,
+                request_id,
+            }
+            | Self::Refresh {
+                id,
+                round,
+                request_id,
+                ..
+            } => {
+                payload.extend_from_slice(&id);
+                payload.extend_from_slice(&round.to_be_bytes());
+                payload.extend_from_slice(&request_id);
+                if let Self::Refresh { valid_seconds, .. } = self {
+                    payload.push(valid_seconds);
+                    REFRESH
+                } else {
+                    RENEW
+                }
+            }
+            Self::Revoke { id } => {
+                payload.extend_from_slice(&id);
+                REVOKE
+            }
+            Self::Observe {
+                id,
+                round,
+                confirm,
+                token,
+            } => {
+                payload.extend_from_slice(&id);
+                payload.extend_from_slice(&round.to_be_bytes());
+                payload.push(u8::from(confirm));
+                payload.extend_from_slice(&token);
+                OBSERVE
+            }
+            Self::ObservedPort { id, round, port } => {
+                payload.extend_from_slice(&id);
+                payload.extend_from_slice(&round.to_be_bytes());
+                payload.extend_from_slice(&port.to_be_bytes());
+                OBSERVED_PORT
+            }
+            Self::RequestObservation { id, round } => {
+                payload.extend_from_slice(&id);
+                payload.extend_from_slice(&round.to_be_bytes());
+                REQUEST_OBSERVATION
+            }
+        };
+        Frame {
+            message_type,
+            flags: 0,
+            message_id,
+            part_index: 0,
+            part_count: 1,
+            payload: &payload,
+        }
+        .encode()
+    }
+
+    /// Enforce message direction after the caller has checked capability negotiation.
+    pub fn decode(frame: Frame<'_>, direction: Direction) -> Result<Option<Self>, ControlV2Error> {
+        let message = parse_frame(frame)?;
+        if let Some(message) = message {
+            let expected = match message {
+                Self::Propose { .. }
+                | Self::Accept { .. }
+                | Self::Renew { .. }
+                | Self::RequestObservation { .. } => Direction::ClientToServer,
+                _ => Direction::ServerToClient,
+            };
+            if expected != direction {
+                return Err(ControlV2Error::InvalidPeerAuthorization);
+            }
+        }
+        Ok(message)
+    }
+}
+
+pub(super) fn validate_frame(frame: Frame<'_>) -> Result<(), ControlV2Error> {
+    parse_frame(frame).map(|_| ())
+}
+
+pub(crate) fn is_peer_type(message_type: u8) -> bool {
+    matches!(
+        message_type,
+        PROPOSE
+            | INVITE
+            | ACCEPT
+            | GRANT
+            | REVOKE
+            | RENEW
+            | REFRESH
+            | OBSERVE
+            | OBSERVED_PORT
+            | REQUEST_OBSERVATION
+    )
+}
+
+fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
+    use ControlV2Error::InvalidPeerAuthorization as Invalid;
+
+    if !is_peer_type(frame.message_type) {
+        return Ok(None);
+    }
+    if frame.flags != 0 || frame.message_id == 0 || frame.part_index != 0 || frame.part_count != 1 {
+        return Err(Invalid);
+    }
+
+    let mut payload = frame.payload;
+    let message = match frame.message_type {
+        PROPOSE => Message::Propose {
+            request_id: take_nonzero(&mut payload)?,
+            addresses: read_addresses(&mut payload)?,
+            local_key: take_nonzero(&mut payload)?,
+            listen_port: read_port(&mut payload)?,
+        },
+        INVITE => Message::Invite {
+            id: take_nonzero(&mut payload)?,
+            addresses: read_addresses(&mut payload)?,
+        },
+        ACCEPT => Message::Accept {
+            id: take_nonzero(&mut payload)?,
+            request_id: take_nonzero(&mut payload)?,
+            local_key: take_nonzero(&mut payload)?,
+            listen_port: read_port(&mut payload)?,
+        },
+        GRANT => {
+            let id = take_nonzero(&mut payload)?;
+            let request_id = take_nonzero(&mut payload)?;
+            let addresses = read_addresses(&mut payload)?;
+            let local_key = take_nonzero(&mut payload)?;
+            let peer_key = take_nonzero(&mut payload)?;
+            let ip = match take(&mut payload)? {
+                [4] => IpAddr::V4(Ipv4Addr::from(take::<4>(&mut payload)?)),
+                [6] => IpAddr::V6(Ipv6Addr::from(take::<16>(&mut payload)?)),
+                _ => return Err(Invalid),
+            };
+            if !valid_lease(ip) {
+                return Err(Invalid);
+            }
+            let endpoint = SocketAddr::new(ip, read_port(&mut payload)?);
+            let [valid_seconds] = take(&mut payload)?;
+            if !(1..=MAX_GRANT_SECONDS).contains(&valid_seconds) || local_key == peer_key {
+                return Err(Invalid);
+            }
+            Message::Grant {
+                id,
+                request_id,
+                addresses,
+                local_key,
+                peer_key,
+                endpoint,
+                valid_seconds,
+            }
+        }
+        RENEW | REFRESH => {
+            let id = take_nonzero(&mut payload)?;
+            let round = u32::from_be_bytes(take_nonzero(&mut payload)?);
+            let request_id = take_nonzero(&mut payload)?;
+            if frame.message_type == RENEW {
+                Message::Renew {
+                    id,
+                    round,
+                    request_id,
+                }
+            } else {
+                let [valid_seconds] = take(&mut payload)?;
+                if !(1..=MAX_GRANT_SECONDS).contains(&valid_seconds) {
+                    return Err(Invalid);
+                }
+                Message::Refresh {
+                    id,
+                    round,
+                    request_id,
+                    valid_seconds,
+                }
+            }
+        }
+        REVOKE => Message::Revoke {
+            id: take_nonzero(&mut payload)?,
+        },
+        OBSERVE => Message::Observe {
+            id: take_nonzero(&mut payload)?,
+            round: u32::from_be_bytes(take(&mut payload)?),
+            confirm: match take(&mut payload)? {
+                [0] => false,
+                [1] => true,
+                _ => return Err(Invalid),
+            },
+            token: take_nonzero(&mut payload)?,
+        },
+        OBSERVED_PORT => Message::ObservedPort {
+            id: take_nonzero(&mut payload)?,
+            round: u32::from_be_bytes(take(&mut payload)?),
+            port: read_port(&mut payload)?,
+        },
+        REQUEST_OBSERVATION => Message::RequestObservation {
+            id: take_nonzero(&mut payload)?,
+            round: u32::from_be_bytes(take(&mut payload)?),
+        },
+        _ => return Ok(None),
+    };
+    if !payload.is_empty() {
+        return Err(Invalid);
+    }
+    Ok(Some(message))
+}
+
+fn take<const N: usize>(payload: &mut &[u8]) -> Result<[u8; N], ControlV2Error> {
+    let (value, rest) = payload
+        .split_first_chunk()
+        .ok_or(ControlV2Error::InvalidPeerAuthorization)?;
+    *payload = rest;
+    Ok(*value)
+}
+
+fn take_nonzero<const N: usize>(payload: &mut &[u8]) -> Result<[u8; N], ControlV2Error> {
+    let value = take(payload)?;
+    if value == [0; N] {
+        return Err(ControlV2Error::InvalidPeerAuthorization);
+    }
+    Ok(value)
+}
+
+fn read_port(payload: &mut &[u8]) -> Result<u16, ControlV2Error> {
+    let port = u16::from_be_bytes(take(payload)?);
+    if port < MIN_PEER_PORT {
+        return Err(ControlV2Error::InvalidPeerAuthorization);
+    }
+    Ok(port)
+}
+
+fn read_addresses(payload: &mut &[u8]) -> Result<Addresses, ControlV2Error> {
+    let (local, peer) = match take(payload)? {
+        [4] => (
+            Ipv4Addr::from(take::<4>(payload)?).into(),
+            Ipv4Addr::from(take::<4>(payload)?).into(),
+        ),
+        [6] => (
+            Ipv6Addr::from(take::<16>(payload)?).into(),
+            Ipv6Addr::from(take::<16>(payload)?).into(),
+        ),
+        _ => return Err(ControlV2Error::InvalidPeerAuthorization),
+    };
+    let addresses = Addresses { local, peer };
+    if !addresses.is_valid() {
+        return Err(ControlV2Error::InvalidPeerAuthorization);
+    }
+    Ok(addresses)
+}
+
+fn write_addresses(payload: &mut Vec<u8>, addresses: Addresses) -> Result<(), ControlV2Error> {
+    match (addresses.local, addresses.peer) {
+        (IpAddr::V4(local), IpAddr::V4(peer)) => {
+            payload.push(4);
+            payload.extend_from_slice(&local.octets());
+            payload.extend_from_slice(&peer.octets());
+        }
+        (IpAddr::V6(local), IpAddr::V6(peer)) => {
+            payload.push(6);
+            payload.extend_from_slice(&local.octets());
+            payload.extend_from_slice(&peer.octets());
+        }
+        _ => return Err(ControlV2Error::InvalidPeerAuthorization),
+    }
+    Ok(())
+}
+
+pub(crate) fn valid_lease(address: IpAddr) -> bool {
+    if address.is_unspecified() || address.is_loopback() || address.is_multicast() {
+        return false;
+    }
+    match address {
+        IpAddr::V4(address) => !address.is_broadcast() && !address.is_link_local(),
+        IpAddr::V6(address) => {
+            !address.is_unicast_link_local() && address.to_ipv4_mapped().is_none()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{control_v2, PacketCodec};
+
+    const ID: ExchangeId = [0x51; 16];
+    const REQUEST: RequestId = [0x73; 16];
+    const FIRST: KeyPin = [0x21; 32];
+    const SECOND: KeyPin = [0x31; 32];
+
+    fn addresses(local: &str, peer: &str) -> Addresses {
+        Addresses {
+            local: local.parse().unwrap(),
+            peer: peer.parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn all_messages_round_trip_through_control_v2_with_the_expected_direction() {
+        use Direction::{ClientToServer, ServerToClient};
+
+        for pair in [
+            addresses("10.76.0.2", "10.76.0.3"),
+            addresses("fd76::2", "fd76::3"),
+        ] {
+            let cases = [
+                (
+                    Message::Propose {
+                        listen_port: 45444,
+                        request_id: REQUEST,
+                        addresses: pair,
+                        local_key: FIRST,
+                    },
+                    ClientToServer,
+                    PROPOSE,
+                ),
+                (
+                    Message::Invite {
+                        id: ID,
+                        addresses: pair,
+                    },
+                    ServerToClient,
+                    INVITE,
+                ),
+                (
+                    Message::Accept {
+                        id: ID,
+                        listen_port: 45444,
+                        request_id: REQUEST,
+                        local_key: SECOND,
+                    },
+                    ClientToServer,
+                    ACCEPT,
+                ),
+                (
+                    Message::Grant {
+                        id: ID,
+                        request_id: REQUEST,
+                        addresses: pair,
+                        local_key: FIRST,
+                        peer_key: SECOND,
+                        endpoint: if pair.local.is_ipv4() {
+                            "198.51.100.2:45444"
+                        } else {
+                            "[2001:db8::2]:45444"
+                        }
+                        .parse()
+                        .unwrap(),
+                        valid_seconds: MAX_GRANT_SECONDS,
+                    },
+                    ServerToClient,
+                    GRANT,
+                ),
+                (Message::Revoke { id: ID }, ServerToClient, REVOKE),
+                (
+                    Message::Observe {
+                        id: ID,
+                        round: 0,
+                        confirm: true,
+                        token: FIRST,
+                    },
+                    ServerToClient,
+                    OBSERVE,
+                ),
+                (
+                    Message::ObservedPort {
+                        id: ID,
+                        round: 7,
+                        port: 53123,
+                    },
+                    ServerToClient,
+                    OBSERVED_PORT,
+                ),
+                (
+                    Message::RequestObservation { id: ID, round: 0 },
+                    ClientToServer,
+                    REQUEST_OBSERVATION,
+                ),
+                (
+                    Message::Renew {
+                        id: ID,
+                        round: 1,
+                        request_id: REQUEST,
+                    },
+                    ClientToServer,
+                    RENEW,
+                ),
+                (
+                    Message::Refresh {
+                        id: ID,
+                        round: 1,
+                        request_id: REQUEST,
+                        valid_seconds: 30,
+                    },
+                    ServerToClient,
+                    REFRESH,
+                ),
+            ];
+            for (message, direction, tag) in cases {
+                let bytes = message.encode(19).unwrap();
+                let frame = control_v2::decode(&bytes).unwrap();
+                assert_eq!(frame.message_type, tag);
+                assert_eq!(frame.message_id, 19);
+                assert_eq!((frame.flags, frame.part_index, frame.part_count), (0, 0, 1));
+                assert!(bytes.len() <= 164);
+                assert!(Message::decode(frame, direction).unwrap() == Some(message));
+                let opposite = if direction == ClientToServer {
+                    ServerToClient
+                } else {
+                    ClientToServer
+                };
+                assert!(matches!(
+                    Message::decode(frame, opposite),
+                    Err(ControlV2Error::InvalidPeerAuthorization)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn proposal_has_a_canonical_ipv4_wire_layout() {
+        let message = Message::Propose {
+            listen_port: 45444,
+            request_id: REQUEST,
+            addresses: addresses("10.76.0.2", "10.76.0.3"),
+            local_key: FIRST,
+        };
+        let mut expected = vec![0xc1, 0x9c, 2, 0x30, 0, 0, 0, 0, 19, 0, 0, 0, 1, 0, 59];
+        expected.extend_from_slice(&REQUEST);
+        expected.extend_from_slice(&[4, 10, 76, 0, 2, 10, 76, 0, 3]);
+        expected.extend_from_slice(&FIRST);
+        expected.extend_from_slice(&45444_u16.to_be_bytes());
+        assert_eq!(message.encode(19).unwrap(), expected);
+
+        // The authenticated PacketCodec used by both carriers binds this message
+        // to the current session independently of the peer-specific fields.
+        let key = [0xa1; 32];
+        let encrypted = PacketCodec::new_raw(key)
+            .encrypt_packet(&expected, &[])
+            .unwrap();
+        let mut other_session = PacketCodec::new_raw([0xa2; 32]);
+        assert!(other_session.decrypt_packet(&encrypted).is_err());
+        let mut receiver = PacketCodec::new_raw(key);
+        let decoded = receiver.decrypt_packet(&encrypted).unwrap();
+        assert!(
+            Message::decode(
+                control_v2::decode(&decoded).unwrap(),
+                Direction::ClientToServer
+            )
+            .unwrap()
+                == Some(message)
+        );
+        assert!(receiver.decrypt_packet(&encrypted).is_err());
+    }
+
+    #[test]
+    fn endpoint_and_renewal_fields_reject_unsafe_or_ambiguous_values() {
+        let pair = addresses("10.76.0.2", "10.76.0.3");
+        for endpoint in [
+            "127.0.0.1:45444",
+            "[ff02::1]:45444",
+            "[::ffff:198.51.100.2]:45444",
+            "198.51.100.2:0",
+            "[2001:db8::2]:443",
+        ] {
+            let grant = Message::Grant {
+                id: ID,
+                request_id: REQUEST,
+                addresses: pair,
+                local_key: FIRST,
+                peer_key: SECOND,
+                valid_seconds: MAX_GRANT_SECONDS,
+                endpoint: endpoint.parse().unwrap(),
+            };
+            assert_eq!(
+                grant.encode(8),
+                Err(ControlV2Error::InvalidPeerAuthorization)
+            );
+        }
+        for invalid in [
+            Message::Propose {
+                request_id: REQUEST,
+                addresses: pair,
+                local_key: FIRST,
+                listen_port: 80,
+            },
+            Message::Accept {
+                id: ID,
+                request_id: REQUEST,
+                local_key: SECOND,
+                listen_port: 0,
+            },
+            Message::Renew {
+                id: ID,
+                round: 0,
+                request_id: REQUEST,
+            },
+            Message::Renew {
+                id: ID,
+                round: 1,
+                request_id: [0; 16],
+            },
+            Message::Refresh {
+                id: ID,
+                round: 1,
+                request_id: REQUEST,
+                valid_seconds: 0,
+            },
+        ] {
+            assert_eq!(
+                invalid.encode(8),
+                Err(ControlV2Error::InvalidPeerAuthorization)
+            );
+        }
+    }
+
+    #[test]
+    fn common_decoder_rejects_trailing_truncated_and_fragmented_peer_bodies() {
+        let request = Message::Propose {
+            listen_port: 45444,
+            request_id: REQUEST,
+            addresses: addresses("10.76.0.2", "10.76.0.3"),
+            local_key: FIRST,
+        }
+        .encode(42)
+        .unwrap();
+        for len in 0..request.len() {
+            assert!(control_v2::decode(&request[..len]).is_err());
+        }
+        for (index, replacement) in [(4, control_v2::FLAG_ACK_REQUIRED), (12, 2), (31, 5)] {
+            let mut invalid = request.clone();
+            invalid[index] = replacement;
+            assert_eq!(
+                control_v2::decode(&invalid),
+                Err(ControlV2Error::InvalidPeerAuthorization)
+            );
+        }
+
+        for extra in [false, true] {
+            let mut invalid = request.clone();
+            if extra {
+                invalid.push(0);
+            } else {
+                invalid.pop();
+            }
+            let payload_bytes = invalid.len() - control_v2::HEADER_LEN;
+            invalid[13..15].copy_from_slice(&(payload_bytes as u16).to_be_bytes());
+            assert_eq!(
+                control_v2::decode(&invalid),
+                Err(ControlV2Error::InvalidPeerAuthorization)
+            );
+        }
+        let ack = control_v2::ack(42);
+        assert!(
+            Message::decode(control_v2::decode(&ack).unwrap(), Direction::ClientToServer)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn invalid_identity_address_and_lifetime_are_rejected_on_encode() {
+        use ControlV2Error::InvalidPeerAuthorization as Invalid;
+
+        let valid = addresses("10.76.0.2", "10.76.0.3");
+        for bad in [
+            "0.0.0.0",
+            "127.0.0.1",
+            "224.0.0.1",
+            "169.254.1.1",
+            "255.255.255.255",
+            "10.76.0.2",
+            "fd76::3",
+        ] {
+            let message = Message::Propose {
+                listen_port: 45444,
+                request_id: REQUEST,
+                addresses: addresses("10.76.0.2", bad),
+                local_key: FIRST,
+            };
+            assert_eq!(message.encode(1), Err(Invalid), "{bad}");
+        }
+        for bad in ["::", "::1", "ff02::1", "fe80::2", "::ffff:10.76.0.2"] {
+            let message = Message::Propose {
+                listen_port: 45444,
+                request_id: REQUEST,
+                addresses: addresses(bad, "fd76::3"),
+                local_key: FIRST,
+            };
+            assert_eq!(message.encode(1), Err(Invalid), "{bad}");
+        }
+        let request = Message::Propose {
+            listen_port: 45444,
+            request_id: REQUEST,
+            addresses: valid,
+            local_key: FIRST,
+        };
+        assert_eq!(request.encode(0), Err(Invalid));
+        assert_eq!(Message::Revoke { id: [0; 16] }.encode(1), Err(Invalid));
+        assert_eq!(
+            Message::Accept {
+                id: ID,
+                listen_port: 45444,
+                request_id: REQUEST,
+                local_key: [0; 32]
+            }
+            .encode(1),
+            Err(Invalid)
+        );
+        for (peer_key, ttl) in [(FIRST, 1), (SECOND, 0), (SECOND, MAX_GRANT_SECONDS + 1)] {
+            let grant = Message::Grant {
+                id: ID,
+                request_id: REQUEST,
+                addresses: valid,
+                local_key: FIRST,
+                peer_key,
+                endpoint: "198.51.100.2:45444".parse().unwrap(),
+                valid_seconds: ttl,
+            };
+            assert_eq!(grant.encode(1), Err(Invalid));
+        }
+    }
+
+    #[test]
+    fn both_roles_require_a_nonzero_challenge_and_old_wire_layouts_fail_closed() {
+        let pair = addresses("10.76.0.2", "10.76.0.3");
+        let cases = [
+            (
+                Message::Propose {
+                    listen_port: 45444,
+                    request_id: REQUEST,
+                    addresses: pair,
+                    local_key: FIRST,
+                },
+                0,
+            ),
+            (
+                Message::Accept {
+                    id: ID,
+                    listen_port: 45444,
+                    request_id: REQUEST,
+                    local_key: SECOND,
+                },
+                16,
+            ),
+            (
+                Message::Grant {
+                    id: ID,
+                    request_id: REQUEST,
+                    addresses: pair,
+                    local_key: FIRST,
+                    peer_key: SECOND,
+                    endpoint: "198.51.100.2:45444".parse().unwrap(),
+                    valid_seconds: 30,
+                },
+                16,
+            ),
+        ];
+        for (msg, offset) in cases {
+            let bytes = msg.encode(73).unwrap();
+            let from = control_v2::HEADER_LEN + offset;
+            let mut zero = bytes.clone();
+            zero[from..from + 16].fill(0);
+            assert_eq!(
+                control_v2::decode(&zero),
+                Err(ControlV2Error::InvalidPeerAuthorization)
+            );
+
+            let mut legacy = bytes;
+            legacy.drain(from..from + 16);
+            let payload_len = (legacy.len() - control_v2::HEADER_LEN) as u16;
+            legacy[13..15].copy_from_slice(&payload_len.to_be_bytes());
+            assert_eq!(
+                control_v2::decode(&legacy),
+                Err(ControlV2Error::InvalidPeerAuthorization)
+            );
+        }
+    }
+}

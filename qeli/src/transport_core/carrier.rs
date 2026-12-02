@@ -380,7 +380,10 @@ pub(crate) fn canonical_carrier_ip(address: IpAddr) -> IpAddr {
     }
 }
 
-async fn connect_tcp(socket: Socket, address: SocketAddr) -> anyhow::Result<tokio::net::TcpStream> {
+pub(crate) async fn connect_tcp(
+    socket: Socket,
+    address: SocketAddr,
+) -> anyhow::Result<tokio::net::TcpStream> {
     match socket.connect(&address.into()) {
         Ok(()) => {}
         Err(error) if connect_is_pending(&error) => {}

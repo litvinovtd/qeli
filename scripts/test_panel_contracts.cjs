@@ -61,6 +61,25 @@ async function main() {
     p.tun.ip_mode='dual';model.onIpModeChange(0);assert(p.routing.nat.enabled);assert(p.dhcp.enabled);
     assert(!JSON.stringify(model.cfg).includes('networkDraft'));
   });
+  await check('direct peer consent clears only on the edited profile when its prerequisites change', () => {
+    const {model}=component('config.html','configPage');
+    const profile=()=>({tun:{device_type:'tun'},routing:{client_to_client:true,peer_direct:true}});
+    const first=profile(), second=profile();
+    model.cfg={profiles:[first,second]};
+    model.onPeerRoutingChange(0);
+    assert.equal(first.routing.peer_direct,true);
+    first.routing.client_to_client=false;
+    model.onPeerRoutingChange(0);
+    assert.equal(first.routing.peer_direct,false);
+    first.routing.client_to_client=true;
+    model.onPeerRoutingChange(0);
+    assert.equal(first.routing.peer_direct,false);
+    first.routing.peer_direct=true;
+    first.tun.device_type='tap';
+    model.onPeerRoutingChange(0);
+    assert.equal(first.routing.peer_direct,false);
+    assert.equal(second.routing.peer_direct,true);
+  });
   await check('Quick Start accepts a server-approved same-port bind and rejects unavailable preview', async () => {
     let writes=0,previews=0;const {model,context}=component('quickstart.html','quickstartPage',{restartServer:async()=>true,
       apiFetch:async(u,o)=>{

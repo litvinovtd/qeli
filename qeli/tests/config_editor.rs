@@ -11,17 +11,71 @@ fn ok(request: Value) -> Value {
 }
 const BASE: &str = "[qeli]\nserver = vpn.example.com:443\nuser = alice\npass = secret\n";
 #[test]
-fn native_schema_has_all_86_profile_fields() {
+fn native_schema_exposes_exactly_the_enabled_profile_fields() {
     let r = ok(json!({"op":"schema"}));
+    let keys: Vec<_> = r["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["key"].as_str().unwrap())
+        .collect();
+    let enabled = cfg!(feature = "experimental-peer-client");
     assert_eq!(
-        r["fields"]
+        keys.iter()
+            .filter(|key| key.starts_with("logging."))
+            .count(),
+        3
+    );
+    assert_eq!(keys.len(), if enabled { 91 } else { 89 });
+    for key in ["experimental_peer", "experimental_peer_port"] {
+        assert_eq!(keys.contains(&key), enabled, "{key}");
+    }
+}
+
+#[test]
+fn peer_fields_roundtrip_through_native_editor_and_stay_local() {
+    let source = format!(
+        "{BASE}key = {}\nexperimental_peer = fd77::3\nexperimental_peer_port = 47821\n",
+        "ab".repeat(32)
+    );
+    let imported = ok(json!({"op":"import","source":source}));
+    let exported = ok(json!({"op":"export","source":imported["source"],
+        "values":{"experimental_peer":"fd77::3","experimental_peer_port":"47821","user":"bob"}}));
+    let text = exported["text"].as_str().unwrap();
+    for line in [
+        "user = bob",
+        "experimental_peer = fd77::3",
+        "experimental_peer_port = 47821",
+    ] {
+        assert!(text.lines().any(|value| value == line), "{line}");
+    }
+    if cfg!(feature = "experimental-peer-client") {
+        assert!(imported["diagnostics"].as_array().unwrap().is_empty());
+        assert_eq!(imported["values"]["experimental_peer_port"], 47821);
+        ok(json!({"op":"runtime","source":text}));
+        let uri = ok(json!({"op":"uri","source":text}));
+        let shared = ok(json!({"op":"import","source":uri["text"]}));
+        assert_eq!(shared["values"]["experimental_peer"], "");
+        assert_eq!(shared["values"]["experimental_peer_port"], 45444);
+        for invalid in [1023, 65536] {
+            assert_eq!(
+                call(
+                    json!({"op":"runtime","source":text,"patch":{"experimental_peer_port":invalid}})
+                )["ok"],
+                false
+            );
+        }
+    } else {
+        let unknown: Vec<_> = imported["diagnostics"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|v| !v["key"].as_str().unwrap().starts_with("logging."))
-            .count(),
-        86
-    );
+            .filter(|v| v["code"] == "unknown")
+            .map(|v| v["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(unknown, ["experimental_peer", "experimental_peer_port"]);
+        assert_eq!(call(json!({"op":"runtime","source":text}))["ok"], false);
+    }
 }
 #[test]
 fn draft_roundtrip_preserves_absence_and_explicit_empty() {
@@ -784,7 +838,14 @@ fn share_requires_a_portable_inline_password() {
 fn every_schema_field_survives_runtime_projection() {
     let schema = ok(json!({"op":"schema"}));
     let fields = schema["fields"].as_array().unwrap();
-    assert_eq!(fields.len(), 89);
+    assert_eq!(
+        fields.len(),
+        if cfg!(feature = "experimental-peer-client") {
+            91
+        } else {
+            89
+        }
+    );
     for field in fields {
         let key = field["key"].as_str().unwrap();
         let kind = field["kind"].as_str().unwrap();
@@ -801,6 +862,8 @@ fn every_schema_field_survives_runtime_projection() {
             "reality_sid" => "0123456789abcdef".to_string(),
             "mtu" => "1400".to_string(),
             "udp_payload_size" => "1472".to_string(),
+            "experimental_peer" => "10.77.0.3".to_string(),
+            "experimental_peer_port" => "47821".to_string(),
             "dns" => "system".to_string(),
             "dns_servers" => "1.1.1.1".to_string(),
             "apps_mode" => "include".to_string(),

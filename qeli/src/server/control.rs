@@ -397,8 +397,18 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
             })
             .await;
         }
+        #[cfg(feature = "experimental-peer-control")]
+        super::peer_control::reconcile(&profile).await;
     }
     count
+}
+
+#[cfg(feature = "experimental-peer-control")]
+async fn reconcile_peer_policies(state: &ServerState) {
+    let profiles: Vec<_> = state.profiles.read().await.values().cloned().collect();
+    for profile in profiles {
+        super::peer_control::reconcile(&profile).await;
+    }
 }
 
 /// Snapshot worker-lifetime roaming outcomes without exposing session locators, CIDs or proofs.
@@ -808,6 +818,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     }
                 }
             };
+            #[cfg(feature = "experimental-peer-control")]
+            reconcile_peer_policies(state).await;
             if !found {
                 return Response {
                     ok: false,
@@ -992,6 +1004,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     }
                 }
             };
+            #[cfg(feature = "experimental-peer-control")]
+            reconcile_peer_policies(state).await;
 
             if !found {
                 return Response {

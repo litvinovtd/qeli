@@ -17,6 +17,35 @@ mod network_task;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "openwrt_status_tests.rs"]
 mod openwrt_status_tests;
+#[cfg(all(
+    feature = "experimental-peer-client",
+    any(target_os = "linux", target_os = "android")
+))]
+mod peer_control;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    feature = "experimental-peer-client"
+))]
+mod peer_direct;
+#[cfg(target_os = "linux")]
+mod peer_reverse;
+#[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+mod peer_socket;
+#[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+#[path = "peer_socket_android.rs"]
+pub(crate) mod peer_socket;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    feature = "experimental-peer-client"
+))]
+mod peer_wire;
+#[cfg(all(
+    feature = "experimental-peer-client",
+    any(target_os = "linux", target_os = "android")
+))]
+use peer_control::{
+    peer_consent_session, peer_control_output, receive_peer_control, SharedPeerConsent,
+};
 #[cfg(target_os = "linux")]
 mod plan_publication;
 #[cfg(all(target_os = "linux", feature = "experimental-roaming"))]
@@ -234,6 +263,43 @@ fn is_supported_inner_packet(
     )
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    feature = "experimental-peer-client"
+))]
+fn deliver_peer_packet(
+    tun: &TunWriter,
+    runtime: &RuntimeCounters,
+    family: crate::transport_core::NetworkFamilyMode,
+    mtu: usize,
+    bytes: &[u8],
+) -> bool {
+    if bytes.len() > mtu || !is_supported_inner_packet(bytes, family) {
+        return false;
+    }
+    let Some(mut packet) = tun.try_acquire() else {
+        runtime.udp.note_internal_drop(InternalDrop::PoolExhausted);
+        return false;
+    };
+    if bytes.len() > packet.capacity() {
+        runtime.udp.note_internal_drop(InternalDrop::Oversize);
+        return false;
+    }
+    packet.as_vec_mut().extend_from_slice(bytes);
+    if let Err(error) = tun.try_send(packet) {
+        if matches!(error, std::sync::mpsc::TrySendError::Full(_)) {
+            runtime.udp.note_internal_drop(InternalDrop::QueueFull);
+        }
+        return false;
+    }
+    runtime.rx_packets.fetch_add(1, Ordering::Relaxed);
+    runtime
+        .rx_bytes
+        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+    trace::record(trace::Dir::Rx, "client.peer", bytes.len(), 0);
+    true
+}
+
 #[cfg(target_os = "linux")]
 fn tap_gateway_facts(
     addresses: &[crate::transport_core::NetworkAddress],
@@ -281,6 +347,23 @@ fn tap_gateway_facts(
 /// connected to and pin that.
 #[cfg(target_os = "linux")]
 static CONNECTED_PEER: std::sync::Mutex<Option<std::net::IpAddr>> = std::sync::Mutex::new(None);
+
+#[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+static OBSERVATION_RELAY: std::sync::Mutex<Option<std::net::SocketAddr>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+fn note_connected_socket(address: std::net::SocketAddr) {
+    note_connected_peer(address.ip());
+    #[cfg(feature = "experimental-peer-client")]
+    {
+        *crate::util::lock_or_recover(&OBSERVATION_RELAY, "peer::observer") =
+            Some(std::net::SocketAddr::new(
+                crate::transport_core::carrier::canonical_carrier_ip(address.ip()),
+                address.port(),
+            ));
+    }
+}
 
 #[cfg(target_os = "linux")]
 #[derive(Default)]
@@ -359,6 +442,10 @@ static CARRIER_CANDIDATES: std::sync::Mutex<CarrierCandidateState> =
 
 #[cfg(target_os = "linux")]
 fn note_connected_peer(ip: std::net::IpAddr) {
+    #[cfg(feature = "experimental-peer-client")]
+    {
+        *crate::util::lock_or_recover(&OBSERVATION_RELAY, "peer::observer") = None;
+    }
     let ip = crate::transport_core::carrier::canonical_carrier_ip(ip);
     if let Ok(mut g) = CONNECTED_PEER.lock() {
         *g = Some(ip);
@@ -367,6 +454,10 @@ fn note_connected_peer(ip: std::net::IpAddr) {
 
 #[cfg(target_os = "linux")]
 fn reset_carrier_candidates(rotation: usize) {
+    #[cfg(feature = "experimental-peer-client")]
+    {
+        *crate::util::lock_or_recover(&OBSERVATION_RELAY, "peer::observer") = None;
+    }
     if let Ok(mut state) = CARRIER_CANDIDATES.lock() {
         state.reset(rotation);
     }
@@ -1531,6 +1622,8 @@ impl LinuxPathController {
                 })?;
                 mark_carrier_candidates_pinned(&[address]);
                 note_connected_peer(address);
+                #[cfg(feature = "experimental-peer-client")]
+                peer_socket::primary_path_committed();
                 *current = None;
                 Ok(())
             }
@@ -1756,6 +1849,13 @@ pub(crate) trait PathController: Send + Sync {
 }
 
 pub(crate) trait ClientPlatform {
+    #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+    fn peer_underlay(
+        &self,
+        _config: &crate::config::client::ClientConfig,
+    ) -> Option<peer_socket::PeerUnderlay> {
+        None
+    }
     fn next_generation(&mut self) -> u64;
     fn platform_capabilities(&self) -> u64;
     #[cfg(feature = "experimental-roaming")]
@@ -2137,6 +2237,19 @@ impl ClientStatusReporter {
                     &counters.tcp_carriers.diagnostics_json()).ok(),
             },
         });
+        #[cfg(all(
+            feature = "experimental-peer-client",
+            any(target_os = "linux", target_os = "android")
+        ))]
+        let body = {
+            let mut body = body;
+            if let Some(peer) =
+                crate::util::lock_or_recover(&counters.peer, "peer diagnostics").as_ref()
+            {
+                body["stats"]["peer_direct"] = peer.snapshot();
+            }
+            body
+        };
         // Keep the state lock until enqueue: an older sampled state must never be
         // submitted after a newer event. The worker performs all file I/O unlocked.
         sender.submit(body);
@@ -3088,6 +3201,8 @@ async fn run_client_inner(
                 // The same worker owns admission and all recovery, including blocking
                 // journal locks/I/O. Once admitted, stop must join its actual outcome.
                 let lease = network_lease::acquire(&recovery_tun, ks_on)?;
+                #[cfg(target_os = "linux")]
+                peer_reverse::ReversePath::recover_stale()?;
                 if !attach_existing {
                     // Physical routes outlive the TUN fd. Repair them before resolving
                     // or dialing the server; attached interfaces retain their routes.
@@ -3997,7 +4112,7 @@ async fn connect_tcp_candidates(
         }
         match tokio::time::timeout(slice, socket.connect(address)).await {
             Ok(Ok(stream)) => {
-                note_connected_peer(address.ip());
+                note_connected_socket(address);
                 if index > 0 {
                     log::info!("{label} connected through fallback carrier {address}");
                 }
@@ -4493,6 +4608,11 @@ struct StreamPump {
     /// task. Off for every other mode (no heavy outer AEAD → a pipeline hop would
     /// only add latency).
     pipeline_rx: bool,
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    peer_consent: SharedPeerConsent,
     management_v1: bool,
     management_reassembler: Arc<std::sync::Mutex<crate::protocol::control_v2::Reassembler>>,
     management_tx: tokio::sync::watch::Sender<Option<crate::protocol::control_v2::ManagementEvent>>,
@@ -5312,6 +5432,11 @@ struct ClientTcpRxMetrics<'a> {
 
 #[derive(Clone, Copy)]
 struct ClientManagementRx<'a> {
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    peer_consent: &'a SharedPeerConsent,
     #[cfg(feature = "experimental-roaming")]
     slot_probe: Option<&'a SlotProbeRequest>,
     negotiated: bool,
@@ -5347,6 +5472,13 @@ fn deliver_client_tcp_plaintext(
     // Terminal management bypasses the recordizer's morphology queue. Consume that direct,
     // authenticated record before asking the mux decoder to interpret it as PACKET_MUX_V1.
     // Recordized NOTICE/legacy management is still handled inside the decoded packet loop.
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    if receive_peer_control(management.peer_consent, record.as_ref()) {
+        return true;
+    }
     if consume_authenticated_management(
         record.as_ref(),
         management.negotiated,
@@ -5369,6 +5501,13 @@ fn deliver_client_tcp_plaintext(
         };
         drop(record);
         for bytes in packets {
+            #[cfg(all(
+                feature = "experimental-peer-client",
+                any(target_os = "linux", target_os = "android")
+            ))]
+            if receive_peer_control(management.peer_consent, &bytes) {
+                continue;
+            }
             if consume_authenticated_management(
                 &bytes,
                 management.negotiated,
@@ -5505,6 +5644,11 @@ mod tcp_downlink_tests {
             tun,
             crate::transport_core::NetworkFamilyMode::Ipv4,
             ClientManagementRx {
+                #[cfg(all(
+                    feature = "experimental-peer-client",
+                    any(target_os = "linux", target_os = "android")
+                ))]
+                peer_consent: &None,
                 #[cfg(feature = "experimental-roaming")]
                 slot_probe: None,
                 negotiated: false,
@@ -5827,6 +5971,11 @@ where
         let record_pool = tun_write_tx.clone();
         let recordizer_config = cfg.recordizer.clone();
         let management_v1 = cfg.management_v1;
+        #[cfg(all(
+            feature = "experimental-peer-client",
+            any(target_os = "linux", target_os = "android")
+        ))]
+        let peer_consent = cfg.peer_consent.clone();
         #[cfg(feature = "experimental-roaming")]
         let slot_probe = cfg.slot_probe.clone();
         let management_reassembler = cfg.management_reassembler.clone();
@@ -5863,6 +6012,11 @@ where
                 .clone()
                 .map(crate::protocol::recordizer::Reassembler::new);
             let inner_management_reassembler = management_reassembler.clone();
+            #[cfg(all(
+                feature = "experimental-peer-client",
+                any(target_os = "linux", target_os = "android")
+            ))]
+            let inner_peer_consent = peer_consent.clone();
             let inner_management_tx = management_tx.clone();
             let inner_management_terminal_tx = management_terminal_tx.clone();
             // Stage B: inner ChaCha decrypt → TUN. Ends when the reader drops
@@ -5882,6 +6036,11 @@ where
                                 &inner_tun,
                                 family_mode,
                                 ClientManagementRx {
+                                    #[cfg(all(
+                                        feature = "experimental-peer-client",
+                                        any(target_os = "linux", target_os = "android")
+                                    ))]
+                                    peer_consent: &inner_peer_consent,
                                     negotiated: management_v1,
                                     reassembler: &inner_management_reassembler,
                                     sender: &inner_management_tx,
@@ -5944,6 +6103,8 @@ where
                                             tun,
                                             family_mode,
                                             ClientManagementRx {
+                                                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                                                peer_consent: &peer_consent,
                                                 negotiated: management_v1,
                                                 reassembler: &management_reassembler,
                                                 sender: &management_tx,
@@ -6640,6 +6801,16 @@ where
     let (tap_gateway_ipv4, tap_ipv4_prefix_len, tap_gateway_ipv6, tap_ipv6_prefix_len) =
         (None, 0, None, 0);
     // Validate data-plane parameters before acquiring platform resources or invoking hooks.
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    let peer_consent = peer_consent_session(
+        config,
+        &plan.addresses,
+        server_capabilities,
+        client_capabilities,
+    );
     let tunnel = core.prepare_tunnel(config, plan).await?;
     run_pending_post_up(core).await;
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
@@ -6754,6 +6925,22 @@ where
     #[cfg(target_os = "ios")]
     let mut tun_pump = tunnel.packet_tun;
     let tun_write_tx = tun_pump.sender_to_tun();
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    let peer_underlay = peer_socket::PeerUnderlay::for_session(config, &tun_name);
+    #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+    let peer_underlay = core.peer_underlay(config);
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        feature = "experimental-peer-client"
+    ))]
+    let mut direct_paths = peer_direct::DirectPaths::new(
+        peer_consent.clone(),
+        peer_underlay,
+        tun_write_tx.clone(),
+        negotiated_family_mode,
+        tun_mtu as usize,
+        runtime_counters.clone(),
+    );
     let cancel = core.cancel_token();
     // Keep one timer across select iterations. Recreating `sleep(100ms)` inside the loop
     // lets continuous packet readiness cancel it forever and can starve stop/reconnect.
@@ -6862,6 +7049,11 @@ where
         // side; pipeline its two decrypt layers across cores. Other modes decrypt
         // inline (unchanged path).
         pipeline_rx: config.obfuscation.mode == "reality-tls",
+        #[cfg(all(
+            feature = "experimental-peer-client",
+            any(target_os = "linux", target_os = "android")
+        ))]
+        peer_consent: peer_consent.clone(),
         management_v1,
         management_reassembler,
         management_tx,
@@ -7562,6 +7754,17 @@ where
 
             _ = cancel_tick.tick() => {
                 if cancel.load(Ordering::Acquire) { break; }
+                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                if let Some(frame) = peer_control_output(&peer_consent) {
+                    // This is advisory control. Use a live stream's ordinary bounded queue,
+                    // preserving the reserved queue for terminal events and their ACKs.
+                    let writers = crate::util::lock_or_recover(&outs, "client::outs");
+                    if let Some(writer) = writers.iter().find(|s| !s.is_closed() && s.sender.capacity() > 0) {
+                        let _ = writer.try_send(ClientUplink::Owned(frame));
+                    }
+                }
+                #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                direct_paths.refresh();
             }
 
             packet = tun_pump.recv_from_tun() => {
@@ -7584,6 +7787,8 @@ where
                 runtime_counters
                     .tx_bytes
                     .fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
+                #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                if direct_paths.try_send(ip_packet.as_ref()) { continue; }
                 // Pin by flow hash, lazily dropping any dead stream (closed channel)
                 // and re-pinning onto a live one. Resume-capable sessions hash over the
                 // negotiated stable slot namespace, so losing/restoring another carrier does
@@ -7606,6 +7811,11 @@ where
         }
     }
 
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        feature = "experimental-peer-client"
+    ))]
+    direct_paths.shutdown().await;
     // Only an intentional application shutdown is terminal. A carrier failure must retain the
     // server session so hard resume can reuse the existing NetworkPlan and TUN.
     #[cfg(feature = "experimental-roaming")]
@@ -9761,7 +9971,7 @@ async fn connect_udp_candidates(
         };
         match socket.connect(address).await {
             Ok(()) => {
-                note_connected_peer(address.ip());
+                note_connected_socket(address);
                 return Ok(socket);
             }
             Err(error) => failures.push(format!("{address}: {error}")),
@@ -11834,6 +12044,16 @@ pub(crate) async fn run_udp_tunnel(
         .map_err(|error| {
             anyhow::anyhow!("UDP record budget cannot carry control traffic: {error}")
         })?;
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    let peer_consent = peer_consent_session(
+        config,
+        &plan.addresses,
+        server_capabilities,
+        negotiated_capabilities,
+    );
     let tun_setup = core.prepare_tunnel(config, plan).await?;
     run_pending_post_up(core).await;
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
@@ -11940,6 +12160,22 @@ pub(crate) async fn run_udp_tunnel(
     #[cfg(target_os = "ios")]
     let mut tun_pump = tun_setup.packet_tun;
     let tun_write_tx = tun_pump.sender_to_tun();
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    let peer_underlay = peer_socket::PeerUnderlay::for_session(config, &tun_name);
+    #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+    let peer_underlay = core.peer_underlay(config);
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        feature = "experimental-peer-client"
+    ))]
+    let mut direct_paths = peer_direct::DirectPaths::new(
+        peer_consent.clone(),
+        peer_underlay,
+        tun_write_tx.clone(),
+        negotiated_family_mode,
+        tun_mtu as usize,
+        runtime_counters.clone(),
+    );
     let cancel = core.cancel_token();
     // Persistent for the same reason as the TCP cancellation tick: high packet rates must
     // never postpone teardown by continually resetting a newly-created sleep future.
@@ -11957,6 +12193,11 @@ pub(crate) async fn run_udp_tunnel(
     let mut udp_buffer_tick = tokio::time::interval(Duration::from_secs(1));
     udp_buffer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_activity = tokio::time::Instant::now();
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        feature = "experimental-peer-client"
+    ))]
+    let mut last_peer_payload = 0;
     // Last datagram RECEIVED from the server (RX-only) — for dead-link detection,
     // independent of our own heartbeats. (UDP has no connection state, so this is
     // the only way to notice a vanished server.)
@@ -12345,6 +12586,14 @@ pub(crate) async fn run_udp_tunnel(
             }
 
             _ = udp_buffer_tick.tick() => {
+                #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                direct_paths.refresh();
+                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                if let Some(frame) = peer_control_output(&peer_consent) {
+                    // This record uses the current authenticated carrier, including its CID wrapper.
+                    let _ = send_client_udp_terminal_control(&frame, &mut client_tx, &socket,
+                        udp_framing, &mut quic_pn, &mut wire_record, &mut quic_record).await;
+                }
                 if last_path_diagnostic.elapsed() >= Duration::from_secs(10) {
                     let current = runtime_counters.udp.path.snapshot();
                     if current != previous_path_diagnostic {
@@ -12860,6 +13109,8 @@ pub(crate) async fn run_udp_tunnel(
                 runtime_counters
                     .tx_bytes
                     .fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
+                #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                if direct_paths.try_send(ip_packet.as_ref()) { continue; }
                 last_activity = tokio::time::Instant::now();
                 last_tx_inst = last_activity;
                 heartbeat_deadline = tokio::time::Instant::now()
@@ -12925,6 +13176,8 @@ pub(crate) async fn run_udp_tunnel(
                         runtime_counters
                             .tx_bytes
                             .fetch_add(next_packet.len() as u64, Ordering::Relaxed);
+                        #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                        if direct_paths.try_send(next_packet.as_ref()) { continue; }
                         last_activity = tokio::time::Instant::now();
                         last_tx_inst = last_activity;
                         heartbeat_deadline = tokio::time::Instant::now()
@@ -13701,6 +13954,12 @@ pub(crate) async fn run_udp_tunnel(
                         // carrier datagrams suppress reconnect indefinitely.
                         last_activity = tokio::time::Instant::now();
                         last_rx_inst = last_activity;
+                        #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                        let eligible_peer = if receive_is_draining { &None } else { &peer_consent };
+                        #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                        if receive_peer_control(eligible_peer, record.as_ref()) {
+                            continue;
+                        }
                         let direct_management = consume_authenticated_management(
                             record.as_ref(),
                             management_v1,
@@ -13734,6 +13993,10 @@ pub(crate) async fn run_udp_tunnel(
                             let mut pool_exhausted_drops = 0_u64;
                             let mut oversize_drops = 0_u64;
                             let decode_result = reassembler.decode_with(&record, |bytes| {
+                                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                                if receive_peer_control(eligible_peer, bytes) {
+                                    return;
+                                }
                                 let management = consume_authenticated_management(
                                     bytes,
                                     management_v1,
@@ -14051,6 +14314,14 @@ pub(crate) async fn run_udp_tunnel(
                         break;
                     }
                 }
+                #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                if idle_timeout.as_secs() > 0 {
+                    let observed = direct_paths.payload_activity();
+                    if observed != last_peer_payload {
+                        last_activity = tokio::time::Instant::now();
+                        last_peer_payload = observed;
+                    }
+                }
                 if idle_timeout.as_secs() > 0 && last_activity.elapsed() > idle_timeout {
                     log::debug!("Idle timeout reached");
                     break;
@@ -14059,6 +14330,11 @@ pub(crate) async fn run_udp_tunnel(
         }
     }
 
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        feature = "experimental-peer-client"
+    ))]
+    direct_paths.shutdown().await;
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
     let connect_was_in_flight = candidate_connect_task.is_some();
     // Join candidate connect and path-monitor workers before inspecting/rolling back the
@@ -15217,6 +15493,11 @@ mod tcp_task_shutdown_tests {
                 cover_budget,
                 uplink_queue_capacity: 4096,
                 pipeline_rx,
+                #[cfg(all(
+                    feature = "experimental-peer-client",
+                    any(target_os = "linux", target_os = "android")
+                ))]
+                peer_consent: None,
                 management_v1: final_kick,
                 management_reassembler: Arc::new(std::sync::Mutex::new(
                     crate::protocol::control_v2::Reassembler::new(),

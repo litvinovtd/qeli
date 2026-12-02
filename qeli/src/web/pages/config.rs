@@ -20,7 +20,15 @@ pub async fn config_page(State(state): State<Arc<ServerState>>, headers: HeaderM
         .replace("{{assetver}}", &crate::server::web::assets::asset_ver())
         .replace("{{page}}", "config")
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
-        .replace("{{content}}", CONFIG_PAGE);
+        .replace("{{content}}", CONFIG_PAGE)
+        .replace(
+            "{{peerDirectSupported}}",
+            if cfg!(feature = "experimental-peer-control") {
+                "true"
+            } else {
+                "false"
+            },
+        );
 
     Html(html).into_response()
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Qualify the shipped Windows C ABI without opening Wintun or changing OS routes."""
-import argparse, ctypes as c, hashlib, json, socket, struct, threading, time
+import argparse, ctypes as c, hashlib, json, re, socket, struct, threading, time
 from pathlib import Path
 
 
@@ -10,6 +10,12 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     library = args.library.resolve()
+    header = Path(__file__).resolve().parents[1] / 'qeli/include/qeli_transport_core.h'
+    versions = re.findall(r'^#define QELI_CLIENT_ABI_VERSION UINT32_C\((0x[0-9a-fA-F]{8})\)$',
+                          header.read_text(encoding='utf-8'), re.MULTILINE)
+    if len(versions) != 1:
+        raise ValueError(f'expected one public ABI version in {header}')
+    expected_version = int(versions[0], 16)
     dll = c.CDLL(str(library))
     checks, handles = [], set()
     completed = False
@@ -19,6 +25,7 @@ def main():
         'new': (c.c_int, [c.c_char_p, size, u64, c.c_uint32, c.POINTER(u64)]),
         'start': (c.c_int, [u64]), 'stop': (c.c_int, [u64]), 'free': (c.c_int, [u64]),
         'state': (c.c_int, [u64, c.POINTER(c.c_uint32)]),
+        'carrier_diagnostics': (c.c_int, [u64, ptr, size, c.POINTER(size)]),
         'stats': (c.c_int, [u64, ptr]), 'set_device_id': (c.c_int, [u64, c.c_char_p, size]),
         'poll_event': (c.c_int, [u64, ptr, ptr, size, c.POINTER(size)]),
         'publish_handshake_network': (c.c_int, [u64, c.c_char_p, size, c.POINTER(u64)]),
@@ -64,11 +71,24 @@ def main():
             events.append(event)
         raise AssertionError('event queue did not quiesce')
     try:
-        check('ABI 1.16 and declared capabilities', functions['abi_version']() == 0x10010 and functions['core_capabilities']() & 0x100)
+        capabilities = functions['core_capabilities']()
+        check('ABI matches public header and declares carrier diagnostics',
+              functions['abi_version']() == expected_version and capabilities & 0x100 and capabilities & (1 << 16))
         out = u64(99)
         check('null configuration rejected before allocation', functions['new'](None, 1, 7, 0, c.byref(out)) == -1)
         check('invalid UTF8 returns no handle', functions['new'](b'\xff', 1, 7, 0, c.byref(out)) == -2 and out.value == 0)
         h = create(7 | (1<<4)); check('Created state', state(h) == (0,0))
+        needed = size()
+        check('carrier diagnostics size query is bounded',
+              functions['carrier_diagnostics'](h,None,0,c.byref(needed)) == -6 and 0 < needed.value <= 65536)
+        buffer = (c.c_ubyte * needed.value)()
+        copied = size()
+        check('carrier diagnostics snapshot fits the queried size',
+              functions['carrier_diagnostics'](h,buffer,len(buffer),c.byref(copied)) == 0 and copied.value == len(buffer))
+        snapshot = json.loads(bytes(buffer))
+        check('created handle exposes schema 1 with no live carriers',
+              snapshot['schema'] == 1 and snapshot['supported'] is True
+              and snapshot['runtime_available'] is False and snapshot['carriers'] == [])
         check('device identity requires sixteen nonzero bytes', functions['set_device_id'](h, b'\0'*16, 16) == -1 and functions['set_device_id'](h, b'\1'*16, 16) == 0)
         check('start transitions once', functions['start'](h) == 0 and functions['start'](h) == -3)
         auth = {'client_ip':'10.8.0.2','server_ip':'10.8.0.1','prefix':24,'mtu':1400,'dns':'10.8.0.1','dns_port':53,'routes':[]}

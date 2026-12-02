@@ -39,6 +39,7 @@ pub mod server_capability {
     pub const TCP_SLOT_PROBE_V1: u64 = 1 << 12;
     pub const UDP_MANUAL_PAYLOAD_V1: u64 = 1 << 13;
     pub const UDP_MANUAL_PAYLOAD_AUTH_V1: u64 = 1 << 14;
+    pub const PEER_AUTHORIZATION_V1: u64 = 1 << 15;
     pub const ROAMING_RESERVED: u64 =
         UDP_ROAM_V1 | TCP_RESUME_V1 | TCP_HANDOVER_V1 | TCP_RESUME_V2 | TCP_HANDOVER_V2;
 }
@@ -61,6 +62,7 @@ pub mod client_capability {
     pub const TCP_SLOT_PROBE_V1: u64 = 1 << 11;
     pub const UDP_MANUAL_PAYLOAD_V1: u64 = 1 << 12;
     pub const UDP_MANUAL_PAYLOAD_AUTH_V1: u64 = 1 << 13;
+    pub const PEER_AUTHORIZATION_V1: u64 = 1 << 14;
     pub const ROAMING_RESERVED: u64 =
         UDP_ROAM_V1 | TCP_RESUME_V1 | TCP_HANDOVER_V1 | TCP_RESUME_V2 | TCP_HANDOVER_V2;
 }
@@ -95,6 +97,26 @@ impl ServerCapabilities {
     pub const fn contains(self, required: u64) -> bool {
         self.bits & required == required
     }
+
+    pub const fn with_peer_authorization(mut self, profile_allows: bool) -> Self {
+        self.bits &= !server_capability::PEER_AUTHORIZATION_V1;
+        if cfg!(feature = "experimental-peer-control")
+            && profile_allows
+            && self.contains(server_capability::CONTROL_V2)
+        {
+            self.bits |= server_capability::PEER_AUTHORIZATION_V1;
+        }
+        self
+    }
+}
+
+pub fn peer_authorization_negotiated(
+    server: ServerCapabilities,
+    client: Option<ClientCapabilities>,
+) -> bool {
+    let client_required = client_capability::CONTROL_V2 | client_capability::PEER_AUTHORIZATION_V1;
+    server.contains(server_capability::CONTROL_V2 | server_capability::PEER_AUTHORIZATION_V1)
+        && client.is_some_and(|client| client.core_bits & client_required == client_required)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,6 +347,18 @@ pub fn negotiate_client_capabilities(
 
     let roaming_path = crate::transport_core::platform_capability::ROAMING_PATH;
     let mut core_bits = implemented_client_core_capabilities();
+    #[cfg(feature = "experimental-peer-client")]
+    if (cfg!(target_os = "linux")
+        || (cfg!(all(target_os = "android", feature = "transport-core-ffi"))
+            && platform_bits & crate::transport_core::platform_capability::SOCKET_PROTECT != 0))
+        && config.routing.experimental_peer.is_some()
+        && config.tun.device_type.eq_ignore_ascii_case("tun")
+        && config.auth.server_public_key.is_some()
+        && config.auth.bind_static_to_session
+        && server.contains(server_capability::CONTROL_V2 | server_capability::PEER_AUTHORIZATION_V1)
+    {
+        core_bits |= client_capability::PEER_AUTHORIZATION_V1;
+    }
     let explicit_mtu_blocks_ipv6 = config.tun.mtu > 0 && config.tun.mtu < 1280;
     if explicit_mtu_blocks_ipv6 {
         if config.routing.ipv6 == ClientIpv6Policy::Required {
@@ -675,6 +709,86 @@ pub fn split_client_capabilities(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_authorization_requires_experimental_server_profile_and_client_opt_in() {
+        let client = ClientCapabilities {
+            core_bits: client_capability::CONTROL_V2 | client_capability::PEER_AUTHORIZATION_V1,
+            ..ClientCapabilities::default()
+        };
+        for stock in [
+            implemented_server_capabilities(),
+            implemented_udp_server_capabilities(),
+        ] {
+            assert!(!peer_authorization_negotiated(stock, Some(client)));
+            assert!(!peer_authorization_negotiated(
+                stock.with_peer_authorization(false),
+                Some(client)
+            ));
+            assert!(!peer_authorization_negotiated(
+                stock
+                    .with_peer_authorization(true)
+                    .with_peer_authorization(false),
+                Some(client)
+            ));
+            assert!(!peer_authorization_negotiated(
+                stock.with_peer_authorization(true),
+                None
+            ));
+            let supported = cfg!(all(
+                feature = "experimental-peer-control",
+                feature = "experimental-roaming"
+            ));
+            assert_eq!(
+                peer_authorization_negotiated(stock.with_peer_authorization(true), Some(client)),
+                supported
+            );
+        }
+        assert_eq!(
+            implemented_client_core_capabilities() & client_capability::PEER_AUTHORIZATION_V1,
+            0
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "experimental-peer-client")]
+    fn peer_consent_needs_the_local_lease_policy_and_pinned_server_session() {
+        let doc = crate::config::format::IniDoc::parse("[qeli]\nserver=10.77.0.1:443\n").unwrap();
+        let mut cfg = crate::config::client::ClientConfig::from_ini(&doc).unwrap();
+        let server = ServerCapabilities {
+            bits: server_capability::AUTH_EXT_V1
+                | server_capability::CONTROL_V2
+                | server_capability::PEER_AUTHORIZATION_V1,
+        };
+        let negotiated = |cfg: &crate::config::client::ClientConfig, server| {
+            peer_authorization_negotiated(
+                server,
+                negotiate_client_capabilities(cfg, Some(server), 0).unwrap(),
+            )
+        };
+        assert!(!negotiated(&cfg, server));
+        cfg.routing.experimental_peer = Some("10.77.0.3".parse().unwrap());
+        assert!(!negotiated(&cfg, server));
+        cfg.auth.server_public_key = Some("12".repeat(32));
+        assert_eq!(negotiated(&cfg, server), cfg!(target_os = "linux"));
+        // Platform bits, even all of them, cannot opt an unsupported OS into peer exchange.
+        assert_eq!(
+            peer_authorization_negotiated(
+                server,
+                negotiate_client_capabilities(&cfg, Some(server), u64::MAX).unwrap()
+            ),
+            cfg!(any(
+                target_os = "linux",
+                all(target_os = "android", feature = "transport-core-ffi")
+            ))
+        );
+        assert!(!negotiated(&cfg, implemented_server_capabilities()));
+        cfg.auth.bind_static_to_session = false;
+        assert!(!negotiated(&cfg, server));
+        cfg.auth.bind_static_to_session = true;
+        cfg.tun.device_type = "tap".into();
+        assert!(!negotiated(&cfg, server));
+    }
 
     #[test]
     fn server_trailer_preserves_both_legacy_proof_shapes() {

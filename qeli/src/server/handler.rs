@@ -512,6 +512,8 @@ pub fn note_client_info(
 pub struct SessionShared {
     /// Published only after kernel routes and the primary AuthOK have committed.
     pub(crate) ndp_ready: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "experimental-peer-control")]
+    pub(crate) peer_authorization: bool,
     pub session_id: u64,
     pub username: String,
     /// Per-device key (`username:hex(device_id)` or just `username`). Sessions are
@@ -1481,6 +1483,11 @@ where
 
             let session = Arc::new(SessionShared {
                 ndp_ready: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(feature = "experimental-peer-control")]
+                peer_authorization: crate::protocol::capabilities::peer_authorization_negotiated(
+                    profile.carrier_capabilities(false),
+                    capabilities,
+                ),
                 session_id,
                 username: username.clone(),
                 device_key: dkey.clone(),
@@ -1517,11 +1524,7 @@ where
                 tcp_control_v2: crate::protocol::capabilities::control_v2_supported(capabilities),
                 #[cfg(feature = "experimental-roaming")]
                 management_v1: crate::protocol::capabilities::management_v1_negotiated(
-                    Some(
-                        crate::protocol::capabilities::server_capabilities_for_profile(
-                            pcfg.roaming.enabled,
-                        ),
-                    ),
+                    Some(profile.carrier_capabilities(false)),
                     capabilities,
                 ),
                 #[cfg(feature = "experimental-roaming")]
@@ -1933,7 +1936,7 @@ async fn qeli_handshake<S: AsyncRead + AsyncWrite + Unpin>(
             &shared.0,
             &transcript_hash,
             hide_identity,
-            crate::protocol::capabilities::server_capabilities_for_profile(pcfg.roaming.enabled),
+            profile.carrier_capabilities(false),
         );
         let encrypted = server_tx.encrypt_packet(&auth_msg, &[])?;
         stream.write_all_flush(&encrypted).await?;
@@ -2540,12 +2543,17 @@ async fn supersede_sessions(sessions: &[Arc<SessionShared>]) {
 
 async fn forward_server_uplink_packet(
     packet: ServerTunPacket,
+    #[cfg(feature = "experimental-peer-control")] addr: SocketAddr,
     profile: &Arc<ProfileRuntime>,
     session: &Arc<SessionShared>,
     tun_tx: &TunIngress,
     bytes_recv: &AtomicU64,
     stream_id: u64,
 ) -> bool {
+    #[cfg(feature = "experimental-peer-control")]
+    if super::peer_control::handle_frame(profile, session.session_id, addr.ip(), &packet).await {
+        return true;
+    }
     if let Some(keep_reading) = handle_server_control(&packet, session, session.peer) {
         return keep_reading;
     }
@@ -3086,6 +3094,10 @@ async fn run_stream<R, W>(
                                 // undecryptable traffic must not keep a dead session
                                 // (and its pool IP) alive past the rx-dead reaper.
                                 last_rx.store(now, Ordering::Relaxed);
+                                #[cfg(feature = "experimental-peer-control")]
+                                if super::peer_control::handle_frame(&profile_r, session_r.session_id, addr_r.ip(), &plaintext).await {
+                                    continue;
+                                }
                                 // Priority terminal controls bypass PACKET_MUX_V1. Recognize a
                                 // direct authenticated ACK/CLOSE before the recordizer; ordinary
                                 // recordized controls are still consumed by
@@ -3117,6 +3129,8 @@ async fn run_stream<R, W>(
                                     for packet in packets {
                                         if !forward_server_uplink_packet(
                                             ServerTunPacket::Fragment(packet),
+                                            #[cfg(feature = "experimental-peer-control")]
+                                            addr_r,
                                             &profile_r,
                                             &session_r,
                                             &tun_tx,

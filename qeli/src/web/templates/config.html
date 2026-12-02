@@ -632,7 +632,7 @@
             <div>
               <label class="field-label">Device type</label>
               <p class="field-desc">TUN — IP-level (L3, the usual choice). TAP — local Ethernet framing for IPv4/IPv6 and ARP/NDP. The qeli wire remains L3; TAP is not a transparent Ethernet bridge and does not carry VLAN/STP/LLDP or arbitrary EtherTypes.</p>
-              <select class="inp" x-model="cfg.profiles[activeTab].tun.device_type" @change="markDirty()">
+              <select class="inp" x-model="cfg.profiles[activeTab].tun.device_type" @change="onPeerRoutingChange(activeTab)">
                 <option value="tun">TUN (IP)</option>
                 <option value="tap">TAP (IP over Ethernet)</option>
               </select>
@@ -764,7 +764,7 @@
           <div class="section-hdr">Routing</div>
           <div class="space-y-3">
             <div class="field-toggle">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.client_to_client = !cfg.profiles[activeTab].routing.client_to_client, markDirty()]">
+              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.client_to_client = !cfg.profiles[activeTab].routing.client_to_client, onPeerRoutingChange(activeTab)]">
                 <div class="toggle" :class="cfg.profiles[activeTab].routing.client_to_client ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].routing.client_to_client ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
@@ -774,6 +774,10 @@
                 <div class="text-xs text-slate-500">Allow connected clients to communicate with each other</div>
               </div>
             </div>
+            <label class="field-toggle" x-show="{{peerDirectSupported}} && cfg.profiles[activeTab].routing.client_to_client && cfg.profiles[activeTab].tun.device_type === 'tun'">
+              <input type="checkbox" x-model="cfg.profiles[activeTab].routing.peer_direct" @change="markDirty()">
+              <span class="text-sm font-medium text-white">Allow direct connections between consenting peers</span>
+            </label>
             <div class="field-toggle" x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'">
               <div class="flex-1">
                 <div class="text-sm font-medium text-white">IPv6 forwarding / NAT66</div>
@@ -1984,6 +1988,11 @@ function configPage() {
     suspendedNdp(pi) {
       const draft = this.networkDrafts.get(this.cfg.profiles?.[pi]);
       return !!(draft?.ndp || (draft?.ipv6 && draft.ipv6.ndp_proxy !== 'off'));
+    },
+    onPeerRoutingChange(pi) {
+      const profile = this.cfg.profiles[pi];
+      if (!profile.routing.client_to_client || profile.tun.device_type !== 'tun') profile.routing.peer_direct = false;
+      this.markDirty();
     },
     onIpv6RoutingModeChange(pi) {
       const p = this.cfg.profiles?.[pi];

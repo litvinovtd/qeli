@@ -49,8 +49,12 @@ class ServerConfigExampleTests(unittest.TestCase):
     def test_ru_and_english_examples_are_unambiguous_ini(self):
         for lang in ("ru", "eng"):
             text = (ROOT / f"docs/{lang}/manuals/CONFIG.md").read_text(encoding="utf-8")
-            # Includes migration, NDP source/refresh, macOS dev_node and manual UDP payload.
-            self.assertEqual(len(ini_examples(text)), 42, lang)
+            examples = ini_examples(text)
+            self.assertEqual(len(examples), 43, lang)
+            peer_examples = [example for example in examples if re.search(r"(?m)^\s*routing\.peer_direct\s*=", example)]
+            self.assertEqual(len(peer_examples), 1, lang)
+            for key in ("routing.client_to_client", "routing.peer_direct"):
+                self.assertRegex(peer_examples[0], rf"(?m)^\s*{re.escape(key)}\s*=\s*true\s*$", lang)
             check_examples(text)
 
     def test_valid_secret_and_shell_punctuation_are_preserved(self):

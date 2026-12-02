@@ -990,12 +990,23 @@ pub struct CoreStats {
     pub last_roam_latency_ms: u64,
 }
 
+#[cfg(all(
+    feature = "experimental-peer-client",
+    any(target_os = "linux", target_os = "android")
+))]
+pub(crate) mod peer_metrics;
+
 /// Lock-free counters shared with a running native packet pump.
 ///
 /// The ABI stats path reads these without taking a lock on every packet. A fresh generation
 /// receives a fresh owner, so a cancelled predecessor cannot write into its successor's totals.
 #[derive(Default)]
 pub(crate) struct RuntimeCounters {
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    pub(crate) peer: std::sync::Mutex<Option<Arc<peer_metrics::PeerMetrics>>>,
     #[cfg(any(feature = "client", test))]
     pub tcp_carriers: tcp_carrier_metrics::Registry,
     pub tx_packets: portable_atomic::AtomicU64,
@@ -2679,7 +2690,22 @@ impl ClientCore {
         #[cfg(any(feature = "client", test))]
         {
             if let Some(runtime) = &self.runtime_counters {
-                return runtime.tcp_carriers.diagnostics_json();
+                let bytes = runtime.tcp_carriers.diagnostics_json();
+                #[cfg(all(
+                    feature = "experimental-peer-client",
+                    any(target_os = "linux", target_os = "android")
+                ))]
+                if let Some(peer) =
+                    crate::util::lock_or_recover(&runtime.peer, "peer diagnostics").as_ref()
+                {
+                    if let Ok(serde_json::Value::Object(mut object)) =
+                        serde_json::from_slice(&bytes)
+                    {
+                        object.insert("peer_direct".into(), peer.snapshot());
+                        return serde_json::Value::Object(object).to_string().into_bytes();
+                    }
+                }
+                return bytes;
             }
             if let Some(finished) = &self.last_carrier_diagnostics {
                 return finished.clone();

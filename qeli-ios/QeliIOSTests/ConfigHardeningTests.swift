@@ -440,6 +440,8 @@ final class ConfigHardeningTests: XCTestCase {
                 case "pass": value = "secret"
                 case "tun.tx_queue_len": value = "500"
                 case "udp_payload_size": value = "1472"
+                case "experimental_peer": value = "fd77::3"
+                case "experimental_peer_port": value = "47821"
                 case "pull_routes": value = "false"
                 case "windows_disable_sharing": value = "true"
                 case "windows_persistent_adapter": value = "true"
@@ -454,7 +456,13 @@ final class ConfigHardeningTests: XCTestCase {
         var config = try VPNConfig.fromINI(source)
         config.password = "edited"
         let raw = try XCTUnwrap(ConfigCore.call(["version":1,"op":"import","source":config.toINI()])["raw"] as? [String:[String]])
-        XCTAssertEqual(fields.count,89)
+        let peerEnabled = fields.contains { ($0["key"] as? String) == "experimental_peer" }
+        XCTAssertEqual(peerEnabled, fields.contains { ($0["key"] as? String) == "experimental_peer_port" })
+        XCTAssertEqual(fields.count, peerEnabled ? 91 : 89)
+        if peerEnabled {
+            XCTAssertEqual(raw["experimental_peer"], ["fd77::3"])
+            XCTAssertEqual(raw["experimental_peer_port"], ["47821"])
+        }
         for field in fields { XCTAssertNotNil(raw[field["key"] as! String]) }
         XCTAssertEqual(raw["pass"],["edited"])
         XCTAssertEqual(raw["pull_routes"],["false"])

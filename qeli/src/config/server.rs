@@ -1126,6 +1126,9 @@ pub struct RoutingConfig {
     // scalars before tables (TOML serialization ordering)
     #[serde(default = "default_false")]
     pub client_to_client: bool,
+    /// Allow mutually consenting, unrestricted TUN clients to negotiate a direct transport.
+    #[serde(default)]
+    pub peer_direct: bool,
     #[serde(default = "default_true")]
     pub forward_private: bool,
     /// Command run once after this profile's TUN + NAT are up (Linux only, root).

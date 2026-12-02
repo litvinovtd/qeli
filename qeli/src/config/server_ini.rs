@@ -447,6 +447,9 @@ fn profile_to(p: &ProfileConfig) -> Section {
         "routing.client_to_client",
         p.routing.client_to_client,
     );
+    if p.routing.peer_direct {
+        put(&mut s, "routing.peer_direct", true);
+    }
     put(&mut s, "routing.forward_private", p.routing.forward_private);
     put(&mut s, "routing.nat.enabled", p.routing.nat.enabled);
     put_str(&mut s, "routing.nat.interface", &p.routing.nat.interface);
@@ -895,6 +898,7 @@ fn profile_from(s: &Section) -> ProfileConfig {
     // routing
     p.routing.client_to_client =
         s.bool_or("routing.client_to_client", base.routing.client_to_client);
+    p.routing.peer_direct = s.bool_or("routing.peer_direct", base.routing.peer_direct);
     p.routing.forward_private = s.bool_or("routing.forward_private", base.routing.forward_private);
     p.routing.nat.enabled = s.bool_or("routing.nat.enabled", base.routing.nat.enabled);
     p.routing.nat.interface = s
@@ -1768,6 +1772,29 @@ routing.ipv6.ndp_proxy_announce_interval_secs = 60
         let plain = parse_route("192.168.0.0/24").unwrap();
         assert_eq!(plain.cidr, "192.168.0.0/24");
         assert!(plain.description.is_none());
+    }
+
+    #[test]
+    fn peer_direct_requires_explicit_server_opt_in_and_round_trips() {
+        let legacy = "[profile:pair]\nrouting.client_to_client = true\n";
+        let old = crate::config::parse_server_config(legacy).unwrap();
+        assert!(!old.profiles[0].routing.peer_direct);
+        assert!(!old.to_ini_string().contains("routing.peer_direct"));
+        let configured =
+            crate::config::parse_server_config(&format!("{legacy}routing.peer_direct = true\n"))
+                .unwrap();
+        let saved = configured.to_ini_string();
+        assert!(saved.contains("routing.peer_direct = true"));
+        assert!(
+            crate::config::parse_server_config(&saved).unwrap().profiles[0]
+                .routing
+                .peer_direct
+        );
+        let (_, warnings) = crate::config::parse_server_config_reporting(&format!(
+            "{legacy}routing.peer_direct = invalid\n"
+        ))
+        .unwrap();
+        assert!(!warnings.is_empty());
     }
 
     #[test]

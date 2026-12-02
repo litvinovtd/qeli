@@ -121,6 +121,13 @@ fn teardown_preserves_referenced_chain_when_jump_deletion_does_not_work() {
             move |command| {
                 let args = arguments(command);
                 observed.lock().unwrap().push(args.clone());
+                if args == ["-S", "QELI_KS_qtest"] {
+                    return Action::Reply(Ok(std::process::Output {
+                        status: std::process::ExitStatus::from_raw(0),
+                        stdout: b"-N QELI_KS_qtest\n-A QELI_KS_qtest -j DROP\n".to_vec(),
+                        stderr: vec![],
+                    }));
+                }
                 assert!(
                     matches!(args[0].as_str(), "-C" | "-D"),
                     "no flush/delete of referenced chain: {args:?}"
