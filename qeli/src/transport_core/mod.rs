@@ -917,7 +917,6 @@ impl std::fmt::Display for SocketFailure {
 }
 
 impl SocketFailure {
-    #[cfg(any(feature = "client", feature = "transport-core-ffi"))]
     pub(crate) fn wrap(
         error: std::io::Error,
         phase: &'static str,
