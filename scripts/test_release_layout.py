@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import ast
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import tempfile
 import unittest
 
@@ -12,7 +13,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ReleaseLayoutTests(unittest.TestCase):
     def test_release_root_contains_only_release_notes(self):
-        files = [p for p in (ROOT / 'release').iterdir() if p.is_file()]
+        # Check the repository layout. Local release inputs can be ignored by Git.
+        tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'release'], cwd=ROOT)
+        files = []
+        for entry in tracked.decode('utf-8').split('\0'):
+            path = PurePosixPath(entry)
+            if path.parent == PurePosixPath('release'):
+                files.append(path)
         self.assertTrue(files)
         for path in files:
             self.assertRegex(path.name, r'^RELEASE_NOTES_\d+\.\d+\.\d+\.md$')
