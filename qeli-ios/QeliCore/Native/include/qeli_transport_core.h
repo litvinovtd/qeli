@@ -92,7 +92,10 @@ enum qeli_client_platform_capability {
     QELI_PLATFORM_PATH_TRANSACTIONS = UINT64_C(1) << 12,
     QELI_PLATFORM_PATH_SOCKET_BINDING = UINT64_C(1) << 13,
     QELI_PLATFORM_PATH_REFRESH = UINT64_C(1) << 14,
-    QELI_PLATFORM_MANAGEMENT_EVENTS = UINT64_C(1) << 15
+    QELI_PLATFORM_MANAGEMENT_EVENTS = UINT64_C(1) << 15,
+    /* Optional JSON Error payload {message,socket:{os_error,phase,operation,local,remote}}.
+     * Callers must continue to accept the original UTF-8 payload for other errors/cores. */
+    QELI_PLATFORM_SOCKET_ERROR_DETAILS = UINT64_C(1) << 16
 };
 
 enum qeli_client_core_capability {
