@@ -1928,6 +1928,7 @@ failed roam.
 | `gateway` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | full tunnel; common CLI/GUI default `true`; `gateway=false` explicitly selects split tunnel |
 | `pull_routes` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | Accept server-pushed routes; false preserves local routes, gateway and protected tunnel DNS routes; carried in qeli:// |
 | `peer_direct` | `false` | ✓* | — | — | ✓* | — | Allow automatic direct paths within the profile. Consent stays in the local INI. |
+| `peer_direct_transport` | `auto` | ✓* | — | — | ✓* | — | Direct transport policy. Accepts `auto`, `prefer_tcp`, `udp_only`, and `tcp_only`. |
 | `windows_disable_sharing` | `false` | — | ✓ | — | — | — | Disable Microsoft sharing and LLDP/LLTD discovery bindings only on the owned Wintun, with GUID/LUID and readback checks; not used by WinDivert |
 | `windows_persistent_adapter` | `false` | — | ✓ | — | — | — | Profile opt-in for experimental permanent Wintun, honored only in app-wide Per profile mode. App default Off; global mode does not edit the flag. Explicit removal, session IP/DNS/route rollback; not `persist_tun`/WinDivert. Other clients preserve it inactive. Reboot qualification pending; see below |
 | `route_local` | `false` | ✓ | ✓ | ✓ | ✓ | ✓ | pull IPv4 RFC1918 into the tunnel; does not alter IPv6 policy |

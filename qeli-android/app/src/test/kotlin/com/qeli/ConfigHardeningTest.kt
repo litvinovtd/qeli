@@ -270,6 +270,7 @@ class ConfigHardeningTest {
                         "tun.tx_queue_len" -> "500"
                         "udp_payload_size" -> "1472"
                         "peer_direct" -> "true"
+                        "peer_direct_transport" -> "prefer_tcp"
                         "pull_routes" -> "false"
                         "windows_disable_sharing" -> "true"
                         "windows_persistent_adapter" -> "true"
@@ -285,9 +286,10 @@ class ConfigHardeningTest {
         val saved = VpnConfig.fromIni(source).copy(password="edited").toIni()
         val raw = ConfigCore.call(org.json.JSONObject().put("version",1).put("op","import").put("source",saved)).getJSONObject("raw")
         val peerEnabled = entries.any { it.getString("key") == "peer_direct" }
-        assertEquals(if (peerEnabled) 90 else 89, entries.size)
+        assertEquals(if (peerEnabled) 91 else 89, entries.size)
         if (peerEnabled) {
             assertEquals("true", raw.getJSONArray("peer_direct").getString(0))
+            assertEquals("prefer_tcp", raw.getJSONArray("peer_direct_transport").getString(0))
         }
         for (field in entries) assertTrue(field.getString("key"), raw.has(field.getString("key")))
         assertEquals("edited", raw.getJSONArray("pass").getString(0))

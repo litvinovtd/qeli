@@ -45,6 +45,7 @@ mod peer_wire;
 ))]
 use peer_control::{
     peer_consent_session, peer_control_output, receive_peer_control, SharedPeerConsent,
+    UDP_PEER_CONTROL_BUDGET,
 };
 #[cfg(target_os = "linux")]
 mod plan_publication;
@@ -7012,6 +7013,7 @@ where
         negotiated_family_mode,
         tun_mtu as usize,
         runtime_counters.clone(),
+        config.routing.peer_direct_transport,
     );
     let cancel = core.cancel_token();
     // Keep one timer across select iterations. Recreating `sleep(100ms)` inside the loop
@@ -12335,6 +12337,7 @@ pub(crate) async fn run_udp_tunnel(
         negotiated_family_mode,
         tun_mtu as usize,
         runtime_counters.clone(),
+        config.routing.peer_direct_transport,
     );
     let cancel = core.cancel_token();
     // Persistent for the same reason as the TCP cancellation tick: high packet rates must
@@ -12743,17 +12746,24 @@ pub(crate) async fn run_udp_tunnel(
 
             _ = cancel_tick.tick() => {
                 if cancel.load(Ordering::Acquire) { break; }
+                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                for _ in 0..UDP_PEER_CONTROL_BUDGET {
+                    // Bound work per tick without sharing one slow slot among
+                    // every office. The consent scheduler only emits due frames.
+                    let Some(frame) = peer_control_output(&peer_consent).or_else(|| direct_paths.keepalive()) else {
+                        break;
+                    };
+                    if !send_client_udp_terminal_control(&frame, &mut client_tx, &socket,
+                        udp_framing, &mut quic_pn, &mut wire_record, &mut quic_record).await
+                    {
+                        break;
+                    }
+                }
             }
 
             _ = udp_buffer_tick.tick() => {
                 #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
                 direct_paths.refresh().await;
-                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
-                if let Some(frame) = peer_control_output(&peer_consent).or_else(|| direct_paths.keepalive()) {
-                    // This record uses the current authenticated carrier, including its CID wrapper.
-                    let _ = send_client_udp_terminal_control(&frame, &mut client_tx, &socket,
-                        udp_framing, &mut quic_pn, &mut wire_record, &mut quic_record).await;
-                }
                 if last_path_diagnostic.elapsed() >= Duration::from_secs(10) {
                     let current = runtime_counters.udp.path.snapshot();
                     if current != previous_path_diagnostic {

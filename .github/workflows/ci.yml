@@ -228,6 +228,12 @@ jobs:
         run: |
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five-idle
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" udp five-idle
+      - name: Recover direct office TCP and UDP and check transport policies
+        timeout-minutes: 8
+        run: |
+          sudo python3 -B ../scripts/p2p_profile_lan_recovery.py "$PWD/target/release/qeli" tcp
+          sudo python3 -B ../scripts/p2p_profile_lan_recovery.py "$PWD/target/release/qeli" udp
+          sudo python3 -B ../scripts/p2p_profile_lan_recovery.py "$PWD/target/release/qeli" udp policies
       - name: Replace a stalled relay TCP socket after validating its candidate
         timeout-minutes: 7
         run: |

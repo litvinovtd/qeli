@@ -157,6 +157,15 @@ async fn native_peer_udp_recovers_lost_flight_and_rejects_replayed_and_corrupt_d
 
 #[tokio::test]
 async fn native_peer_udp_recovers_when_initiator_retries_before_responder() {
+    retry_udp_with_delayed_flight(false).await;
+}
+
+#[tokio::test]
+async fn native_peer_udp_ignores_the_order_of_old_and_new_client_hellos() {
+    retry_udp_with_delayed_flight(true).await;
+}
+
+async fn retry_udp_with_delayed_flight(delay_hello: bool) {
     let (a, b) = pair();
     let (left, towards_left, towards_right, right) = (
         udp_socket().await,
@@ -172,15 +181,32 @@ async fn native_peer_udp_recovers_when_initiator_retries_before_responder() {
         let restored = restored.clone();
         tokio::spawn(async move {
             let mut first_response = Some(first_response);
+            let mut delayed = Vec::new();
             let (mut l, mut r) = ([0; 1201], [0; 1201]);
             loop {
                 tokio::select! {
                     n = towards_left.recv(&mut l) => {
-                        towards_right.send(&l[..n.unwrap()]).await.unwrap();
+                        let packet = &l[..n.unwrap()];
+                        if delay_hello && !restored.load(Ordering::Acquire) {
+                            delayed.push(packet.to_vec());
+                            if packet.get(17).zip(packet.get(18)).is_some_and(|(index, count)| index + 1 == *count) {
+                                if let Some(notify) = first_response.take() {
+                                    let _ = notify.send(());
+                                }
+                            }
+                        } else {
+                            towards_right.send(packet).await.unwrap();
+                        }
                     }
                     n = towards_right.recv(&mut r) => {
                         let packet = &r[..n.unwrap()];
                         if restored.load(Ordering::Acquire) {
+                            if packet.starts_with(b"QPH1") && packet.get(16) == Some(&1) && !delayed.is_empty() {
+                                for old in delayed.drain(..) {
+                                    towards_right.send(&old).await.unwrap();
+                                }
+                                tokio::time::sleep(Duration::from_millis(40)).await;
+                            }
                             towards_left.send(packet).await.unwrap();
                         } else if packet.starts_with(b"QPH1") && packet.get(16) == Some(&1) {
                             if let Some(notify) = first_response.take() {
@@ -198,8 +224,8 @@ async fn native_peer_udp_recovers_when_initiator_retries_before_responder() {
         let a = a.clone();
         async move { authenticate_udp(left, &a).await }
     });
-    // Drop the first response and restart only the initiator. The responder
-    // must finish the new attempt within its original handshake window.
+    // Restart only the initiator. Depending on the case, either the first
+    // response is lost or the first ClientHello arrives after the new one.
     tokio::time::timeout(Duration::from_secs(2), seen)
         .await
         .unwrap()

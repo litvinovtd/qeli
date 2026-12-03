@@ -4,6 +4,7 @@
 use super::peer_control::{PeerConsent, PeerGrant, SessionConsent, SharedPeerConsent};
 use super::peer_socket::{PeerSockets, PeerUnderlay, Reservation};
 use super::{peer_wire, TunWriter};
+use crate::config::client::PeerDirectTransport;
 use crate::protocol::control_v2::peer::{Addresses, LanScope};
 use crate::protocol::ip::parse_ip_packet;
 use crate::transport_core::peer_metrics::PeerMetrics as Counts;
@@ -43,6 +44,15 @@ const UNAVAILABLE_SLOT_LIMIT: Duration = Duration::from_secs(16);
 enum Carrier {
     Udp,
     Tcp,
+}
+
+fn preferred_carriers(transport: PeerDirectTransport) -> &'static [Carrier] {
+    match transport {
+        PeerDirectTransport::Auto => &[Carrier::Udp, Carrier::Tcp],
+        PeerDirectTransport::PreferTcp => &[Carrier::Tcp, Carrier::Udp],
+        PeerDirectTransport::UdpOnly => &[Carrier::Udp],
+        PeerDirectTransport::TcpOnly => &[Carrier::Tcp],
+    }
 }
 
 impl Carrier {
@@ -262,11 +272,12 @@ impl Outlet {
 // Report the highest eligible path independently of which queue has capacity.
 fn admit(
     outlets: &[Mutex<Option<Arc<Outlet>>>; 2],
+    transport: PeerDirectTransport,
     packet: &[u8],
     now: Instant,
 ) -> (Option<Carrier>, bool) {
     let mut preferred = None;
-    for carrier in [Carrier::Udp, Carrier::Tcp] {
+    for &carrier in preferred_carriers(transport) {
         let slot = lock_or_recover(&outlets[carrier.index()], "peer::outlet");
         if let Some(out) = slot.as_ref().filter(|out| !out.queue.is_closed()) {
             let mut proof = lock_or_recover(&out.proof, "peer::proof");
@@ -291,6 +302,7 @@ struct Sink {
     counters: Arc<RuntimeCounters>,
     activity: AtomicU64,
     recovery: mpsc::Sender<Vec<u8>>,
+    transport: PeerDirectTransport,
 }
 
 struct Pair {
@@ -481,8 +493,9 @@ impl Controller {
             .current
             .as_ref()
             .filter(|pair| pair.authorized(&consent, now));
-        let (preferred, admitted) =
-            authorized.map_or((None, false), |pair| admit(&pair.outlets, packet, now));
+        let (preferred, admitted) = authorized.map_or((None, false), |pair| {
+            admit(&pair.outlets, c.sink.transport, packet, now)
+        });
         drop(consent);
         if !admitted {
             c.stats
@@ -555,6 +568,7 @@ impl DirectPaths {
         family: NetworkFamilyMode,
         mtu: usize,
         counters: Arc<RuntimeCounters>,
+        transport: PeerDirectTransport,
     ) -> Self {
         *lock_or_recover(&counters.auto_peers, "peer diagnostics") = None;
         let (Some(consent), Some(underlay)) = (consent, underlay) else {
@@ -568,6 +582,7 @@ impl DirectPaths {
             counters,
             activity: AtomicU64::new(0),
             recovery: recover,
+            transport,
         });
         Self(Some(PathSession {
             consent,
@@ -836,10 +851,21 @@ async fn run_pair(underlay: &PeerUnderlay, sockets: &PeerSockets, pair: &Arc<Pai
     // Both futures borrow the same socket-policy owner. Cancelling run_pair drops
     // every attempt and authenticated writer before the allowance is removed.
     let lanes = async {
+        let carriers = preferred_carriers(pair.sink.transport);
         tokio::join!(
-            lane_loop(Carrier::Udp, sockets, pair, &auth),
-            lane_loop(Carrier::Tcp, sockets, pair, &auth),
-            observe(&sockets.outbound, &sockets.udp, pair)
+            async {
+                if carriers.contains(&Carrier::Udp) {
+                    tokio::join!(
+                        lane_loop(Carrier::Udp, sockets, pair, &auth),
+                        observe(&sockets.outbound, &sockets.udp, pair)
+                    );
+                }
+            },
+            async {
+                if carriers.contains(&Carrier::Tcp) {
+                    lane_loop(Carrier::Tcp, sockets, pair, &auth).await;
+                }
+            }
         );
     };
     let recheck = async {
@@ -1264,14 +1290,40 @@ mod tests {
         let (udp, mut udp_rx) = lane();
         let (tcp, mut tcp_rx) = lane();
         let slots = [udp, tcp];
-        assert_eq!(admit(&slots, b"udp", now), (Some(Carrier::Udp), true));
-        assert_eq!(admit(&slots, b"tcp", now), (Some(Carrier::Udp), true));
-        assert_eq!(admit(&slots, b"relay", now), (Some(Carrier::Udp), false));
+        let auto = PeerDirectTransport::Auto;
+        assert_eq!(admit(&slots, auto, b"udp", now), (Some(Carrier::Udp), true));
+        assert_eq!(admit(&slots, auto, b"tcp", now), (Some(Carrier::Udp), true));
+        assert_eq!(
+            admit(&slots, auto, b"relay", now),
+            (Some(Carrier::Udp), false)
+        );
         assert_eq!(udp_rx.try_recv().unwrap(), b"udp");
         assert_eq!(tcp_rx.try_recv().unwrap(), b"tcp");
+        let prefer_tcp = PeerDirectTransport::PreferTcp;
+        assert_eq!(
+            admit(&slots, prefer_tcp, b"preferred", now),
+            (Some(Carrier::Tcp), true)
+        );
+        assert_eq!(
+            admit(&slots, prefer_tcp, b"spill", now),
+            (Some(Carrier::Tcp), true)
+        );
+        assert_eq!(
+            admit(&slots, PeerDirectTransport::TcpOnly, b"relay", now),
+            (Some(Carrier::Tcp), false)
+        );
+        assert_eq!(tcp_rx.try_recv().unwrap(), b"preferred");
+        assert_eq!(udp_rx.try_recv().unwrap(), b"spill");
         drop(udp_rx);
-        assert_eq!(admit(&slots, b"tcp", now), (Some(Carrier::Tcp), true));
-        assert_eq!(admit(&slots, b"relay", now + PROOF_TTL), (None, false));
+        assert_eq!(
+            admit(&slots, PeerDirectTransport::UdpOnly, b"relay", now),
+            (None, false)
+        );
+        assert_eq!(admit(&slots, auto, b"tcp", now), (Some(Carrier::Tcp), true));
+        assert_eq!(
+            admit(&slots, auto, b"relay", now + PROOF_TTL),
+            (None, false)
+        );
     }
 
     fn v4(src: Ipv4Addr, dst: Ipv4Addr, header_len: usize) -> Vec<u8> {

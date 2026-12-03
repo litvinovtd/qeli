@@ -257,6 +257,44 @@ impl std::str::FromStr for ClientRoamingPolicy {
     }
 }
 
+#[cfg(feature = "experimental-peer-client")]
+#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerDirectTransport {
+    #[default]
+    Auto,
+    PreferTcp,
+    UdpOnly,
+    TcpOnly,
+}
+
+#[cfg(feature = "experimental-peer-client")]
+impl PeerDirectTransport {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::PreferTcp => "prefer_tcp",
+            Self::UdpOnly => "udp_only",
+            Self::TcpOnly => "tcp_only",
+        }
+    }
+}
+
+#[cfg(feature = "experimental-peer-client")]
+impl std::str::FromStr for PeerDirectTransport {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim() {
+            "auto" => Ok(Self::Auto),
+            "prefer_tcp" => Ok(Self::PreferTcp),
+            "udp_only" => Ok(Self::UdpOnly),
+            "tcp_only" => Ok(Self::TcpOnly),
+            _ => Err("peer_direct_transport must be auto, prefer_tcp, udp_only or tcp_only"),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct ClientRoutingConfig {
     /// Inner IPv6 acceptance policy (`auto|required|off`).
@@ -276,6 +314,9 @@ pub struct ClientRoutingConfig {
     #[cfg(feature = "experimental-peer-client")]
     #[serde(default)]
     pub peer_direct: bool,
+    #[cfg(feature = "experimental-peer-client")]
+    #[serde(default)]
+    pub peer_direct_transport: PeerDirectTransport,
     #[serde(default)]
     pub include: Vec<String>,
     #[serde(default)]
@@ -844,6 +885,10 @@ impl ClientConfig {
             cfg.routing.peer_direct = value
                 .parse::<bool>()
                 .map_err(|_| anyhow::anyhow!("peer_direct must be true or false"))?;
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if let Some(value) = q.get("peer_direct_transport") {
+            cfg.routing.peer_direct_transport = value.parse().map_err(anyhow::Error::msg)?;
         }
         if let Some(d) = q.get("dns").filter(|s| !s.is_empty()) {
             cfg.dns.mode = d.to_string();
@@ -1769,6 +1814,13 @@ impl ClientConfig {
         if self.routing.peer_direct {
             q.set("peer_direct", "true");
         }
+        #[cfg(feature = "experimental-peer-client")]
+        if self.routing.peer_direct_transport != PeerDirectTransport::Auto {
+            q.set(
+                "peer_direct_transport",
+                self.routing.peer_direct_transport.as_str(),
+            );
+        }
         if self.routing.gateway_nat {
             q.set("gateway_nat", "true");
         }
@@ -2200,6 +2252,31 @@ sni    = www.cloudflare.com
                 .peer_direct
         );
         assert!(parse("peer_direct=auto").is_err());
+        assert_eq!(
+            auto.routing.peer_direct_transport,
+            PeerDirectTransport::Auto
+        );
+        for policy in [
+            PeerDirectTransport::PreferTcp,
+            PeerDirectTransport::UdpOnly,
+            PeerDirectTransport::TcpOnly,
+        ] {
+            let config = parse(&format!(
+                "peer_direct=true\npeer_direct_transport={}",
+                policy.as_str()
+            ))
+            .unwrap();
+            let roundtrip =
+                ClientConfig::from_ini(&IniDoc::parse(&config.to_ini_string()).unwrap()).unwrap();
+            assert_eq!(roundtrip.routing.peer_direct_transport, policy);
+            assert_eq!(
+                ClientConfig::from_link(&config.to_link(None))
+                    .routing
+                    .peer_direct_transport,
+                PeerDirectTransport::Auto
+            );
+        }
+        assert!(parse("peer_direct_transport=udp").is_err());
     }
 
     #[test]

@@ -23,7 +23,7 @@ const CHUNK: usize = UDP_BUDGET - HEADER - TAG;
 const MAX_PARTS: usize = 8;
 const MAX_FLIGHT: usize = MAX_PARTS * CHUNK;
 const MAX_TURNS: u8 = 8;
-const MAX_SUPERSEDED_ATTEMPTS: usize = 3;
+const MAX_HANDSHAKE_ATTEMPTS: usize = 4;
 const KNOCK: u8 = 255;
 const RETRY: Duration = Duration::from_millis(240);
 type Attempt = [u8; 12];
@@ -180,6 +180,135 @@ async fn transmit(socket: &UdpSocket, datagrams: &[Vec<u8>]) -> Result<()> {
     Ok(())
 }
 
+struct Handshake {
+    conn: rustls::Connection,
+    attempt: Attempt,
+    expected: u8,
+    assembly: Assembly,
+    outgoing: Vec<Vec<u8>>,
+    sent_confirmation: bool,
+    remote_confirmation: Vec<u8>,
+}
+
+impl Handshake {
+    fn new(auth: &Credentials, attempt: Attempt, tx_auth: &Admission) -> Result<Self> {
+        let mut conn = tls::datagram_session(auth)?;
+        conn.set_buffer_limit(Some(MAX_FLIGHT));
+        let outgoing = if auth.initiator {
+            take_flight(&mut conn, tx_auth, attempt, 0)?
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            conn,
+            attempt,
+            expected: u8::from(auth.initiator),
+            assembly: Assembly::default(),
+            outgoing,
+            sent_confirmation: false,
+            remote_confirmation: Vec::new(),
+        })
+    }
+
+    fn advance(&mut self, part: Part<'_>, auth: &Credentials, tx_auth: &Admission) -> Result<bool> {
+        let Some(flight) = self.assembly.insert(part)? else {
+            return Ok(false);
+        };
+        let mut wire = flight.as_slice();
+        while !wire.is_empty() {
+            ensure!(
+                self.conn.read_tls(&mut wire)? > 0,
+                "incomplete UDP TLS flight"
+            );
+            let state = self.conn.process_new_packets()?;
+            ensure!(!state.peer_has_closed(), "peer closed UDP TLS handshake");
+        }
+        if !self.conn.is_handshaking() {
+            ensure!(
+                self.conn.alpn_protocol() == Some(tls::UDP_ALPN),
+                "peer UDP ALPN mismatch"
+            );
+            if !self.sent_confirmation {
+                self.conn
+                    .writer()
+                    .write_all(&auth.confirmation(auth.initiator))?;
+                self.sent_confirmation = true;
+            }
+            loop {
+                let mut plaintext = [0; 18];
+                match self.conn.reader().read(&mut plaintext) {
+                    Ok(0) => bail!("peer closed UDP TLS confirmation"),
+                    Ok(n) => {
+                        self.remote_confirmation.extend_from_slice(&plaintext[..n]);
+                        ensure!(
+                            self.remote_confirmation.len() <= 17,
+                            "oversized UDP TLS confirmation"
+                        );
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        ensure!(self.expected < MAX_TURNS, "too many UDP TLS flights");
+        self.outgoing = take_flight(&mut self.conn, tx_auth, self.attempt, self.expected + 1)?;
+        if self.remote_confirmation.len() == 17 {
+            ensure!(
+                self.sent_confirmation
+                    && self.remote_confirmation == auth.confirmation(!auth.initiator),
+                "peer UDP grant mismatch"
+            );
+        } else {
+            ensure!(!self.outgoing.is_empty(), "UDP TLS handshake stalled");
+        }
+        Ok(true)
+    }
+
+    fn complete(
+        self,
+        socket: Arc<UdpSocket>,
+        auth: &Credentials,
+        rx_auth: Admission,
+    ) -> Result<(Sender, Receiver)> {
+        // Keep only the winning transcript's last response for authenticated retries.
+        let last = (!self.outgoing.is_empty()).then(|| LastFlight {
+            bytes: self.outgoing,
+            rx_auth,
+            attempt: self.attempt,
+            sequence: self.expected,
+            next: Instant::now() + RETRY,
+            until: Instant::now() + HANDSHAKE_BUDGET,
+        });
+        let mut keys = Zeroizing::new([0u8; 64]);
+        self.conn.export_keying_material(
+            &mut keys[..],
+            b"EXPORTER-qeli-peer-udp-data-v1",
+            Some(&auth.id),
+        )?;
+        let (a, b) = keys.split_at(32);
+        let (tx, rx) = if auth.initiator { (a, b) } else { (b, a) };
+        let tx: &[u8; 32] = tx.try_into().expect("32-byte directional key");
+        let rx: &[u8; 32] = rx.try_into().expect("32-byte directional key");
+        let sender = DatagramSender {
+            socket: socket.clone(),
+            frag: Zeroizing::new(derive_data_frag_key(tx)),
+            codec: PacketCodec::new(*tx),
+            next_id: 0,
+        };
+        let receiver = DatagramReceiver {
+            socket,
+            last,
+            frag: Zeroizing::new(derive_data_frag_key(rx)),
+            codec: PacketCodec::new(*rx),
+            reassembler: data_frag::DataReassembler::new(),
+        };
+        Ok((
+            Sender::Udp(Box::new(sender)),
+            Receiver::Udp(Box::new(receiver)),
+        ))
+    }
+}
+
 pub(super) async fn authenticate(
     socket: Arc<UdpSocket>,
     auth: &Credentials,
@@ -187,21 +316,15 @@ pub(super) async fn authenticate(
     socket.peer_addr()?;
     let tx_auth = admission(auth, auth.initiator)?;
     let rx_auth = admission(auth, !auth.initiator)?;
-    let mut conn = tls::datagram_session(auth)?;
-    conn.set_buffer_limit(Some(MAX_FLIGHT));
-    let mut attempt: Attempt = if auth.initiator {
-        rand::random()
-    } else {
-        [0; 12]
-    };
-    let mut outgoing = if auth.initiator {
+    let mut handshakes = Vec::<Handshake>::new();
+    let knock = if auth.initiator {
+        let attempt = rand::random();
         ensure!(attempt != [0; 12], "empty UDP handshake nonce");
-        take_flight(&mut conn, &tx_auth, attempt, 0)?
+        handshakes.push(Handshake::new(auth, attempt, &tx_auth)?);
+        Vec::new()
     } else {
-        // Open the initiator's NAT path even when both gateways block unsolicited
-        // inbound packets. The knock is fixed-size and never triggers a reply.
         vec![Part {
-            attempt,
+            attempt: [0; 12],
             sequence: KNOCK,
             index: 0,
             count: 1,
@@ -209,18 +332,21 @@ pub(super) async fn authenticate(
         }
         .encode(&tx_auth)]
     };
+    let mut opened = handshakes.len();
     let mut tick = tokio::time::interval(RETRY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut expected = u8::from(auth.initiator);
-    let mut assembly = Assembly::default();
-    let mut pending_hello = ([0; 12], Assembly::default());
-    let mut superseded = Vec::new();
-    let mut sent_confirmation = false;
-    let mut remote_confirmation = Vec::new();
     let mut tmp = [0; UDP_BUDGET + 1];
     loop {
         let n = tokio::select! {
-            _ = tick.tick() => { transmit(&socket, &outgoing).await?; continue; }
+            _ = tick.tick() => {
+                if handshakes.iter().all(|handshake| handshake.outgoing.is_empty()) {
+                    transmit(&socket, &knock).await?;
+                }
+                for handshake in &handshakes {
+                    transmit(&socket, &handshake.outgoing).await?;
+                }
+                continue;
+            }
             received = socket.recv(&mut tmp) => match received {
                 Ok(n) => n,
                 Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => continue,
@@ -233,122 +359,43 @@ pub(super) async fn authenticate(
         if part.attempt == [0; 12] {
             continue;
         }
-        let flight = if !auth.initiator && part.sequence == 0 && part.attempt != attempt {
-            // NAT can pass a previous ClientHello just as an initiator times out.
-            // A complete, admission-checked hello for its next attempt can replace
-            // the unfinished transcript without waiting for our own deadline.
-            let next = part.attempt;
-            if superseded.contains(&next) || superseded.len() == MAX_SUPERSEDED_ATTEMPTS {
-                continue;
+        let index = match handshakes
+            .iter()
+            .position(|handshake| handshake.attempt == part.attempt)
+        {
+            Some(index) => index,
+            None if !auth.initiator && part.sequence == 0 && opened < MAX_HANDSHAKE_ATTEMPTS => {
+                // Attempt IDs are random, so arrival order cannot tell us which
+                // ClientHello is newer. A delayed hello must not replace a live
+                // transcript. Bound the total candidate work to this timeout.
+                let index = handshakes.len();
+                handshakes.push(Handshake::new(auth, part.attempt, &tx_auth)?);
+                opened += 1;
+                index
             }
-            if pending_hello.0 != next {
-                pending_hello = (next, Assembly::default());
-            }
-            let Some(flight) = pending_hello.1.insert(part)? else {
-                continue;
-            };
-            if attempt != [0; 12] {
-                log::debug!("peer UDP initiator restarted before confirmation");
-                superseded.push(attempt);
-                conn = tls::datagram_session(auth)?;
-                conn.set_buffer_limit(Some(MAX_FLIGHT));
-                expected = 0;
-                assembly = Assembly::default();
-                sent_confirmation = false;
-                remote_confirmation.clear();
-            }
-            attempt = next;
-            flight
-        } else {
-            if part.sequence != expected || part.attempt != attempt {
-                continue;
-            }
-            let Some(flight) = assembly.insert(part)? else {
-                continue;
-            };
-            flight
+            None => continue,
         };
-        let mut wire = flight.as_slice();
-        while !wire.is_empty() {
-            ensure!(conn.read_tls(&mut wire)? > 0, "incomplete UDP TLS flight");
-            let state = conn.process_new_packets()?;
-            ensure!(!state.peer_has_closed(), "peer closed UDP TLS handshake");
+        let handshake = &mut handshakes[index];
+        if handshake.expected != part.sequence {
+            continue;
         }
-        if !conn.is_handshaking() {
-            ensure!(
-                conn.alpn_protocol() == Some(tls::UDP_ALPN),
-                "peer UDP ALPN mismatch"
-            );
-            if !sent_confirmation {
-                conn.writer()
-                    .write_all(&auth.confirmation(auth.initiator))?;
-                sent_confirmation = true;
+        match handshake.advance(part, auth, &tx_auth) {
+            Ok(false) => continue,
+            Ok(true) => {}
+            Err(error) if !auth.initiator => {
+                log::debug!("peer UDP candidate rejected: {error}");
+                handshakes.swap_remove(index);
+                continue;
             }
-            // Exhaust queued plaintext without treating WouldBlock as handshake failure.
-            loop {
-                let mut plaintext = [0; 18];
-                match conn.reader().read(&mut plaintext) {
-                    Ok(0) => bail!("peer closed UDP TLS confirmation"),
-                    Ok(n) => {
-                        remote_confirmation.extend_from_slice(&plaintext[..n]);
-                        ensure!(
-                            remote_confirmation.len() <= 17,
-                            "oversized UDP TLS confirmation"
-                        );
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(error) => return Err(error.into()),
-                }
-            }
+            Err(error) => return Err(error),
         }
-        ensure!(expected < MAX_TURNS, "too many UDP TLS flights");
-        outgoing = take_flight(&mut conn, &tx_auth, attempt, expected + 1)?;
-        transmit(&socket, &outgoing).await?;
-        if remote_confirmation.len() == 17 {
-            ensure!(
-                sent_confirmation && remote_confirmation == auth.confirmation(!auth.initiator),
-                "peer UDP grant mismatch"
-            );
-            // Recover a lost final response if the peer repeats its last fully
-            // authenticated flight after the receiver has started consuming packets.
-            let last = (!outgoing.is_empty()).then(|| LastFlight {
-                bytes: outgoing,
-                rx_auth,
-                attempt,
-                sequence: expected,
-                next: Instant::now() + RETRY,
-                until: Instant::now() + HANDSHAKE_BUDGET,
-            });
-            let mut keys = Zeroizing::new([0u8; 64]);
-            conn.export_keying_material(
-                &mut keys[..],
-                b"EXPORTER-qeli-peer-udp-data-v1",
-                Some(&auth.id),
-            )?;
-            let (a, b) = keys.split_at(32);
-            let (tx, rx) = if auth.initiator { (a, b) } else { (b, a) };
-            let tx: &[u8; 32] = tx.try_into().expect("32-byte directional key");
-            let rx: &[u8; 32] = rx.try_into().expect("32-byte directional key");
-            let sender = DatagramSender {
-                socket: socket.clone(),
-                frag: Zeroizing::new(derive_data_frag_key(tx)),
-                codec: PacketCodec::new(*tx),
-                next_id: 0,
-            };
-            let receiver = DatagramReceiver {
-                socket,
-                last,
-                frag: Zeroizing::new(derive_data_frag_key(rx)),
-                codec: PacketCodec::new(*rx),
-                reassembler: data_frag::DataReassembler::new(),
-            };
-            return Ok((
-                Sender::Udp(Box::new(sender)),
-                Receiver::Udp(Box::new(receiver)),
-            ));
+        transmit(&socket, &handshake.outgoing).await?;
+        if handshake.remote_confirmation.len() == 17 {
+            return handshakes
+                .swap_remove(index)
+                .complete(socket, auth, rx_auth);
         }
-        ensure!(!outgoing.is_empty(), "UDP TLS handshake stalled");
-        expected += 2;
+        handshake.expected += 2;
         tick.reset();
     }
 }

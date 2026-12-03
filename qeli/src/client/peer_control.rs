@@ -276,26 +276,34 @@ pub(super) fn peer_control_output(state: &SharedPeerConsent) -> Option<Vec<u8>> 
             .encode(rand::random::<u32>().max(1))
             .ok();
     }
-    // Give each pair a chance to send when multiple renewals or invitations coincide.
-    for _ in 0..session.pairs.len() {
-        let pair = session.pairs.pop_front()?;
-        let message = {
-            let mut consent = lock_or_recover(&pair, "peer::pair");
-            consent.poll(now).or_else(|| match consent.state {
-                State::Granted {
-                    id, round, until, ..
-                } if now < until => consent.observation.request(id, round, now),
-                _ => None,
-            })
-        };
-        session.pairs.push_back(pair);
-        if let Some(message) = message {
-            return message.encode(rand::random::<u32>().max(1)).ok();
+    // NAT observations are advisory. A burst of observations must not delay
+    // grants or renewals that are already due for a different pair.
+    for observe in [false, true] {
+        for _ in 0..session.pairs.len() {
+            let pair = session.pairs.pop_front()?;
+            let message = {
+                let mut consent = lock_or_recover(&pair, "peer::pair");
+                if observe {
+                    match consent.state {
+                        State::Granted {
+                            id, round, until, ..
+                        } if now < until => consent.observation.request(id, round, now),
+                        _ => None,
+                    }
+                } else {
+                    consent.poll(now)
+                }
+            };
+            session.pairs.push_back(pair);
+            if let Some(message) = message {
+                return message.encode(rand::random::<u32>().max(1)).ok();
+            }
         }
     }
     None
 }
 
+pub(super) const UDP_PEER_CONTROL_BUDGET: usize = 8;
 const OFFER_LIFETIME: Duration = Duration::from_secs(8);
 const MAX_SENDS: u8 = 4;
 const RENEW_AHEAD: Duration = Duration::from_secs(12);
@@ -972,6 +980,38 @@ mod tests {
         *lan = Some(scope);
         client.receive(message, start);
         client.grant(start).unwrap()
+    }
+
+    #[test]
+    fn peer_udp_scheduler_serves_a_burst_of_idle_offices_before_observation() {
+        let start = Instant::now() - Duration::from_secs(18);
+        let peers = 48;
+        let mut session = SessionConsent::default();
+        for office in 1..=peers {
+            let mut client = client();
+            client.addresses.peer = IpAddr::from([10, 7, 1, office]);
+            let grant = idle_lan_grant(&mut client, start);
+            client.note_verified_lan_path(&grant, start);
+            let _ = client.observation.next_probe(start);
+            session.pairs.push_back(Arc::new(Mutex::new(client)));
+        }
+        let session = Some(Arc::new(Mutex::new(session)));
+        for _ in 0..usize::from(peers).div_ceil(UDP_PEER_CONTROL_BUDGET) {
+            for _ in 0..UDP_PEER_CONTROL_BUDGET {
+                let bytes = peer_control_output(&session).unwrap();
+                let frame = control_v2::decode(&bytes).unwrap();
+                assert!(matches!(
+                    Message::decode(frame, peer::Direction::ClientToServer).unwrap(),
+                    Some(Message::Renew { round: 1, .. })
+                ));
+            }
+        }
+        let bytes = peer_control_output(&session).unwrap();
+        let frame = control_v2::decode(&bytes).unwrap();
+        assert!(matches!(
+            Message::decode(frame, peer::Direction::ClientToServer).unwrap(),
+            Some(Message::RequestObservation { .. })
+        ));
     }
 
     #[test]

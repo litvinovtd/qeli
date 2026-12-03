@@ -71,7 +71,9 @@ A server worker waits 30 seconds before issuing LAN grants after startup. After 
 
 ### Idle renewal and path recovery
 
-After the first successful bidirectional check over UDP or TCP, both office gateways request LAN grant renewals even without application traffic. Each grant lasts up to 30 seconds. The server renews it while both sessions remain active and the profile policy permits direct forwarding. The existing direct-peer settings cover idle renewal. Control messages keep the main tunnel active, and probes check direct reachability and help maintain NAT mappings.
+After the first successful bidirectional check over UDP or TCP, both office gateways request LAN grant renewals even without application traffic. Each grant lasts up to 30 seconds. The server renews it while both sessions remain active and the profile policy permits direct forwarding. Both gateways need idle renewal support. The existing direct-peer settings cover it. Control messages keep the main tunnel active, and probes check direct reachability and help maintain NAT mappings.
+
+Gateways request renewal as the grant approaches its deadline. The main UDP tunnel drains due requests in small groups and prioritizes grant renewal over optional NAT observation. Direct-path probes check socket liveness on a separate schedule.
 
 If direct UDP fails, traffic uses verified TCP. If both direct paths are unavailable, traffic uses the server through the same TUN. The gateways keep the valid LAN grant, continue retrying, and move traffic back automatically after a bidirectional path check. TCP can recover first while UDP is still unavailable. If the initiator starts a new UDP handshake during recovery, the responding gateway can switch to it within the current timeout after checking the complete `ClientHello`. The new path completes mutual authentication.
 
@@ -94,9 +96,33 @@ With five independent NATs that allowed inbound TCP to the negotiated ports and 
 1. The first eligible packets go through the server. The server checks the two current VPN lease owners, their consent and the profile policy. It then tells the sender it can request a direct path for this pair. Both clients automatically reserve local ports.
 2. With mutual consent, the server grants the pair up to 30 seconds and supplies key fingerprints and the pair's external addresses and ports. Ordinary pairs renew while carrying traffic. Verified LAN pairs also renew while idle. Short authenticated messages on the main channel keep the server session active. The client creates pairs on demand. New negotiations are rate-limited. Traffic uses the server while a pair is pending, or when sockets or other resources are unavailable.
 3. The clients attempt UDP and TCP in parallel. TCP uses mutual TLS 1.3. On UDP, mutual TLS 1.3 establishes separate keys for encrypted datagrams. Each path must prove delivery both ways. A direct path uses its own framing and datagram budget independently of the primary connection's camouflage and PMTU settings.
-4. The preference is **verified UDP → verified TCP → server** for packets between the two authorized VPN addresses. The sender waits for the receiver to confirm readiness. Qeli samples packets of different sizes and checks admission to the receiving TUN queue. A missed acknowledgment takes that path out of rotation for new packets. Recovery verifies the size that failed and waits for one real packet to reach the remote TUN queue. Qeli tries to return queued, unsent packets to the server through a bounded queue. Packets already sent over a failed path may be lost. Apps with short timeouts can still close a connection while the TUN and VPN addresses remain in place.
+4. Qeli selects a verified path according to the sender's policy. The sender waits for the receiver to confirm readiness. Qeli samples packets of different sizes and checks admission to the receiving TUN queue. A missed acknowledgment takes that path out of rotation for new packets. Recovery verifies the size that failed and waits for one real packet to reach the remote TUN queue. Qeli tries to return queued, unsent packets to the server through a bounded queue. Packets already sent over a failed path may be lost. Apps with short timeouts can still close a connection while the TUN and VPN addresses remain in place.
 
 Clients renew grants through the server. During a temporary loss of server reachability, direct forwarding depends on a valid grant and a retained main session. If the main and direct paths both become unavailable, traffic resumes when a path recovers.
+
+### Direct transport selection
+
+`peer_direct = true` enables direct connections. Set `peer_direct_transport` in the `[qeli]` section to choose a policy for that device.
+
+| Value | Preference order |
+|---|---|
+| `auto` (default) | Verified UDP → verified TCP → server |
+| `prefer_tcp` | Verified TCP → verified UDP → server |
+| `udp_only` | Verified UDP → server |
+| `tcp_only` | Verified TCP → server |
+
+The preference applies in the sending direction, so a gateway using `auto` and a gateway using `prefer_tcp` can choose different direct transports in each direction. A strict policy prevents the peer handshake on the excluded transport. If the two policies have no direct transport in common, both directions use the server. Link export keeps the policy local to the INI. The client settings `proto` and `mode` configure the main connection to the server.
+
+If the preferred path's queue is full, an individual packet can use the next eligible path. Use the byte counters to verify where packets actually went.
+
+### Encryption and trust
+
+Both direct transports use mutual TLS 1.3 authentication. Each gateway checks the other gateway's public key against the SHA-256 fingerprint in its grant and verifies an ECDSA P-256 signature with SHA-256. Both gateways also confirm the grant identifier. Each endpoint validates the assigned VPN addresses and authorized LAN prefixes when sending and receiving packets.
+
+- **TCP.** Application data travels in TLS 1.3 records. `rustls` negotiates AES-256-GCM, AES-128-GCM or ChaCha20-Poly1305. [rustls cipher suites](https://github.com/rustls/rustls/blob/v/0.23.46/rustls/src/crypto/ring/mod.rs).
+- **UDP.** Qeli derives a separate 256-bit key for each direction from the TLS 1.3 handshake. ChaCha20-Poly1305 encrypts and authenticates datagrams. The receive window rejects duplicate and excessively old packets. Renewing a grant keeps the active UDP channel. A new handshake establishes new keys. [TLS 1.3 exporters](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.5).
+
+In normal operation, direct data is encrypted between gateways and bypasses the server. The server remains a trusted party because it supplies the public-key fingerprints and external addresses to both gateways. Peers learn each other's external addresses, and an on-path observer can see addresses, traffic volume and timing. Server forwarding uses the main tunnel's encryption settings. [Threat model](../reference/THREAT-MODEL.md).
 
 ### Recovering the main TCP carrier
 
