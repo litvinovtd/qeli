@@ -2,6 +2,17 @@
 //! Exit 1 alone is not absence: iptables also uses it for backend/permission failures.
 use std::process::Output;
 
+#[cfg(all(target_os = "linux", feature = "client"))]
+pub(crate) fn xtables_lock_busy(output: &Output) -> bool {
+    let text = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    output.status.code() == Some(4)
+        && text.contains("xtables lock")
+        && (text.contains("holding") || text.contains("resource temporarily unavailable"))
+        && !text.contains("permission denied")
+        && !text.contains("you must be root")
+        && !text.contains("couldn't load")
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Query<'a> {
     Rule {

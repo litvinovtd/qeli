@@ -25,7 +25,7 @@ can apply it; separately exposed controls are identified in the notes.
 
 | Keys | CLI | Windows | macOS | Android | iOS | Current contract / change |
 |---|:-:|:-:|:-:|:-:|:-:|---|
-| `experimental_peer` `experimental_peer_port` | N→A | N→C | N→C | N→A | N→C | A/C in this row assumes a core built with `experimental-peer-client`. Linux and Android apply the local settings. The other platform editors retain them in INI. Standard builds report these fields as unknown during profile validation. Sharing a `qeli://` link omits consent and the port. |
+| `experimental_peer` `experimental_peer_port` | N→A | N→C | N→C | N→A | N→C | Stock Linux amd64/arm64 and Android builds apply these local settings. Support requires the `experimental-peer-client` Cargo feature. Without it, the editor preserves the fields in an INI draft and strict validation reports them as unknown. Sharing a `qeli://` link omits consent and the port. |
 | `udp_payload_size` | N→A | N→A | N→A | N→A | N→A | 0.8.5: `0` automatic; `548..65507` manual outer UDP limit including wrappers, without active PMTU probes in either direction. Inner MTU is unchanged; TCP preserves but ignores it. Requires an updated server. |
 | `server` `proto` `user` `pass` `key` `bind_static` `mode` `sni` `obfs_key` `front` `reality_sid` `quic` `awg` `jc` `jmin` `jmax` `mtu` `mtu_probe` `gateway` `route_local` `include` `exclude` `dns` `ipv6` `allow_ipv6_leak` `allow_ipv4_leak` | A→A | A→A | A→A | A→A | A→A | IPv6 is negotiated inside authenticated capabilities/NetworkPlan v2. The `auto`, `required`, and `off` modes and symmetric leak controls are shared across all adapters. The shared `gateway` default is `true`; explicit `false` enables split tunnel. |
 | `pull_routes` | N→A | N→A | N→A | N→A | N→A | 0.8.3: default `true`; `false` ignores only server routes, preserving local routes, independent full tunnel and protected DNS. INI/URI/model parity. |
@@ -98,7 +98,7 @@ A/B verification. See the [migration status](../plans/CLIENT-CONFIG-CORE.md).
 This block is generated from `editor/schema.rs`: M is a typed model property;
 S is preserved in the core source document and/or `carriedKeys`.
 This is not a form-control inventory: fields without a dedicated UI remain available through INI.
-The standard build recognizes 86 `[qeli]` keys and 3 `[logging]` keys. Enabling `experimental-peer-client` also recognizes `experimental_peer`, `experimental_peer_port`.
+A build without direct peer support recognizes 86 `[qeli]` keys and 3 `[logging]` keys. Enabling `experimental-peer-client` also recognizes `experimental_peer`, `experimental_peer_port`.
 
 Keys mapped to typed properties: C# 66, Kotlin 60, Swift 59; remaining fields are preserved as S.
 

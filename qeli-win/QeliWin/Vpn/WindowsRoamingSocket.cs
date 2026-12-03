@@ -19,6 +19,21 @@ internal static class WindowsRoamingSocket
     private const int IpUnicastIf = 31;
     private const int Ipv6UnicastIf = 31;
 
+    private const int SolSocket = 0xffff;
+    private const int SoProtocolInfoW = 0x2005;
+
+    // The WDK's WSAPROTOCOL_INFOW is 628 bytes on both Win32 and Win64.
+    // The address family follows WSAPROTOCOLCHAIN and iVersion.
+    [StructLayout(LayoutKind.Explicit, Size = 628)]
+    private struct ProtocolInfoW
+    {
+        [FieldOffset(76)] internal int AddressFamily;
+    }
+
+    [DllImport("Ws2_32.dll", SetLastError = true)]
+    private static extern int getsockopt(UIntPtr socket, int level, int name,
+        out ProtocolInfoW value, ref int length);
+
     [DllImport("Ws2_32.dll", SetLastError = true)]
     private static extern int getsockname(UIntPtr socket, byte[] name, ref int nameLength);
 
@@ -83,13 +98,15 @@ internal static class WindowsRoamingSocket
 
     private static int SocketFamily(UIntPtr socket)
     {
-        var address = new byte[28];
-        int length = address.Length;
-        if (getsockname(socket, address, ref length) == SocketError)
+        // BIND_SOCKET is called on a fresh Rust socket. Winsock rejects
+        // getsockname until the socket has a local address.
+        int length = Marshal.SizeOf<ProtocolInfoW>();
+        if (getsockopt(socket, SolSocket, SoProtocolInfoW, out ProtocolInfoW info, ref length)
+            == SocketError)
             throw new SocketException(WSAGetLastError());
-        if (length < 2)
-            throw new InvalidOperationException("getsockname returned a truncated address");
-        int family = BinaryPrimitives.ReadUInt16LittleEndian(address);
+        if (length != Marshal.SizeOf<ProtocolInfoW>())
+            throw new InvalidOperationException("getsockopt returned incomplete protocol information");
+        int family = info.AddressFamily;
         if (family is not (AfInet or AfInet6))
             throw new InvalidOperationException($"unsupported roaming socket family {family}");
         return family;
@@ -171,6 +188,36 @@ internal static class WindowsRoamingSocket
 
     internal static void RunSelfTest(Action<string, bool> check)
     {
+        foreach (var (address, index) in new[]
+        {
+            (IPAddress.Loopback, NetworkInterface.LoopbackInterfaceIndex),
+            (IPAddress.IPv6Loopback, NetworkInterface.IPv6LoopbackInterfaceIndex),
+        })
+        {
+            if (address.AddressFamily == AddressFamily.InterNetworkV6 && !Socket.OSSupportsIPv6)
+                continue;
+            foreach (var (type, protocol) in new[]
+            {
+                (SocketType.Stream, ProtocolType.Tcp),
+                (SocketType.Dgram, ProtocolType.Udp),
+            })
+            {
+                using var socket = new Socket(address.AddressFamily, type, protocol);
+                Bind(socket.Handle.ToInt64(), checked((uint)index), address);
+                // Native bind does not update the managed Socket's endpoint cache.
+                var name = new byte[28];
+                int length = name.Length;
+                bool bound = getsockname(ToSocket(socket.Handle.ToInt64()), name, ref length)
+                    != SocketError;
+                int expectedFamily = address.AddressFamily == AddressFamily.InterNetwork ? AfInet : AfInet6;
+                check($"roaming socket: bind fresh {address.AddressFamily} {type} to the loopback interface",
+                    bound && BinaryPrimitives.ReadUInt16LittleEndian(name) == expectedFamily
+                    && BinaryPrimitives.ReadUInt16BigEndian(name.AsSpan(2)) != 0
+                    && name.AsSpan(expectedFamily == AfInet ? 4 : 8, address.GetAddressBytes().Length)
+                        .SequenceEqual(address.GetAddressBytes()));
+            }
+        }
+
         var ipv4 = BuildInterfaceOption(AddressFamily.InterNetwork, 0x01020304);
         check("roaming socket: IPv4 interface index uses network byte order",
             ipv4 == (IpProtoIp, IpUnicastIf, ipv4.value)

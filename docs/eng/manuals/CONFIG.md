@@ -1928,7 +1928,7 @@ failed roam.
 | `gateway` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | full tunnel; common CLI/GUI default `true`; `gateway=false` explicitly selects split tunnel |
 | `pull_routes` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | Accept server-pushed routes; false preserves local routes, gateway and protected tunnel DNS routes; carried in qeli:// |
 | `experimental_peer` | — | ✓* | — | — | ✓* | — | One peer VPN address. Empty disables the direct path. Requires a build with `experimental-peer-client`. Consent is local to the INI profile. |
-| `experimental_peer_port` | `45444` | ✓* | — | — | ✓* | — | Local port for direct UDP and TCP, from 1024 to 65535. Applies with a configured peer in the experimental build. |
+| `experimental_peer_port` | `45444` | ✓* | — | — | ✓* | — | Local port for direct UDP and TCP, from 1024 to 65535. Applies when the build supports direct paths and a peer is configured. |
 | `windows_disable_sharing` | `false` | — | ✓ | — | — | — | Disable Microsoft sharing and LLDP/LLTD discovery bindings only on the owned Wintun, with GUID/LUID and readback checks; not used by WinDivert |
 | `windows_persistent_adapter` | `false` | — | ✓ | — | — | — | Profile opt-in for experimental permanent Wintun, honored only in app-wide Per profile mode. App default Off; global mode does not edit the flag. Explicit removal, session IP/DNS/route rollback; not `persist_tun`/WinDivert. Other clients preserve it inactive. Reboot qualification pending; see below |
 | `route_local` | `false` | ✓ | ✓ | ✓ | ✓ | ✓ | pull IPv4 RFC1918 into the tunnel; does not alter IPv6 policy |
@@ -2058,9 +2058,9 @@ else, only takes effect on UDP; an explicit `mtu` does not disable probing.
 
 <a id="direct-peer"></a>
 
-### Direct connections between two clients of the same profile in experimental builds
+### Direct connections between two clients of the same profile
 
-Build the server with the `experimental-peer-control` Cargo feature and both clients with `experimental-peer-client`. Before switching back to a standard client, remove `experimental_peer` and `experimental_peer_port` from the local INI. The standard editor preserves these keys in a draft and reports them as unknown at startup. Enable both settings in the `[profile:name]` section of the same server TUN profile.
+The stock Linux amd64/arm64 and Android recipes include direct peer support. For custom builds, use the `experimental-peer-control` Cargo feature on the server and `experimental-peer-client` on both clients. Remove `experimental_peer` and `experimental_peer_port` before using the INI on a client without direct peer support. Enable both settings in the `[profile:name]` section of the same server TUN profile.
 
 ```ini
 routing.client_to_client = true
@@ -2079,9 +2079,11 @@ The server reports the source address it sees. Clients on the same LAN can conne
 
 The server checks both live sessions and their policies. For example, a traffic quota or bandwidth limit requires traffic to pass through the server for accounting. A client logs `peer consent granted` when the pair receives permission for up to 30 seconds. Clients request renewal while exchanging traffic. On a direct channel, both clients prove possession of their authorized keys and check delivery in both directions.
 
-For traffic between the two configured VPN addresses, the client prefers verified UDP, followed by verified TCP. If both are unavailable or permission expires, packets use the existing server session. The TUN and inner addresses stay in place. Packets may be lost during failure detection, and an inner TCP connection may pause until it retransmits. Look for `peer payload path=udp`, `peer payload path=tcp` and `peer payload path=server` in the log for path choices and cumulative byte counters. With the Linux kill switch enabled, Qeli opens scoped physical-interface permissions for the pair's direct sockets. Direct channels are disabled in standard builds.
+For traffic between the two configured VPN addresses, the client prefers verified UDP, followed by verified TCP. If both are unavailable or permission expires, packets use the existing server session. The TUN and inner addresses stay in place. Packets may be lost during failure detection, and an inner TCP connection may pause until it retransmits. Look for `peer payload path=udp`, `peer payload path=tcp` and `peer payload path=server` in the log for path choices and cumulative byte counters. With the Linux kill switch enabled, Qeli opens scoped physical-interface permissions for the pair's direct sockets.
 
 In the standard Linux client status JSON file (`QELI_CLIENT_STATUS`), `stats.peer_direct` shows the peer's VPN address, preferred path, reason and cumulative UDP, TCP and relay admission bytes. An individual packet can use a fallback when a queue is full. On the physical network, direct TCP uses TLS 1.3. Direct UDP uses mutual TLS 1.3 authentication and separate keys for Qeli's encrypted datagrams.
+
+For the standalone Linux binary, install `nftables` if the direct IPv4 path has strict `rp_filter`. The DEB package and Docker image include it.
 
 On Linux the firewall permission is scoped to the physical interface, peer endpoint and Qeli sockets. On a host with `gateway_nat = true`, the permission applies to local output only. Forwarded LAN packets still pass through the usual kill switch. When traffic stops, the clients release their direct sockets as the grant expires. The next packet starts negotiation over the server again.
 

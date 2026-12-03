@@ -548,7 +548,7 @@ jobs:
           workspaces: qeli
       - name: Build current host configuration and transport core
         working-directory: .
-        run: python scripts/build_client_core.py --github-env
+        run: python scripts/build_client_core.py --android-host-config --github-env
       - name: Install pinned native Android build dependencies
         working-directory: .
         shell: bash

@@ -37,7 +37,7 @@ class NativeRecipeTests(unittest.TestCase):
         self.assertIn("deb: deb-portable", makefile)
         self.assertNotIn("cargo build --locked --release", makefile)
         self.assertIn(
-            "cargo zigbuild --locked --release --features jemalloc --bin $(PACKAGE_NAME)",
+            "cargo zigbuild --locked --release --features jemalloc,experimental-peer-control,experimental-peer-client --bin $(PACKAGE_NAME)",
             makefile,
         )
 
@@ -98,6 +98,8 @@ class NativeRecipeTests(unittest.TestCase):
             self.assertNotIn("/opt/qeli-src", command)
             self.assertNotIn("/root/qeli-src", command)
             self.assertIn("/var/tmp/qeli-native-repro/", command)
+        self.assertIn("--features transport-core-ffi,experimental-peer-client --lib", builds[-1])
+        self.assertTrue(all("experimental-peer-client" not in name for name in builds[:-1]))
         self.assertNotEqual(desktop.REMOTE_SOURCE, android.REMOTE_SOURCE)
 
     def test_independent_artifacts_still_have_distinct_storage(self):

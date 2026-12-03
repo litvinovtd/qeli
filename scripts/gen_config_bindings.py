@@ -171,7 +171,7 @@ def generate():
                 "Этот блок генерируется из `editor/schema.rs`; M — типизированное свойство модели,",
                 "S — значение сохраняется в исходном документе ядра и/или `carriedKeys`.",
                 "Это не перечень контролов формы: поле без отдельного UI остаётся доступно через INI.",
-                f"В обычной сборке доступны {standard} ключей `[qeli]` и {logging_count} ключа `[logging]`. Сборка с `experimental-peer-client` дополнительно распознаёт {gated_names}.", "",
+                f"В сборке без поддержки прямой связи доступны {standard} ключей `[qeli]` и {logging_count} ключа `[logging]`. Сборка с `experimental-peer-client` дополнительно распознаёт {gated_names}.", "",
                 f"Ключей с типизированным представлением: C# {counts[0]}, Kotlin {counts[1]}, Swift {counts[2]}; остальные поля сохраняются как S.", "",
                 "| Ключи схемы | C# (Windows/macOS) | Kotlin | Swift |", "|---|:-:|:-:|:-:|"]
         else:
@@ -179,7 +179,7 @@ def generate():
                 "This block is generated from `editor/schema.rs`: M is a typed model property;",
                 "S is preserved in the core source document and/or `carriedKeys`.",
                 "This is not a form-control inventory: fields without a dedicated UI remain available through INI.",
-                f"The standard build recognizes {standard} `[qeli]` keys and {logging_count} `[logging]` keys. Enabling `experimental-peer-client` also recognizes {gated_names}.", "",
+                f"A build without direct peer support recognizes {standard} `[qeli]` keys and {logging_count} `[logging]` keys. Enabling `experimental-peer-client` also recognizes {gated_names}.", "",
                 f"Keys mapped to typed properties: C# {counts[0]}, Kotlin {counts[1]}, Swift {counts[2]}; remaining fields are preserved as S.", "",
                 "| Schema keys | C# (Windows/macOS) | Kotlin | Swift |", "|---|:-:|:-:|:-:|"]
         for shape, keys in groups.items():

@@ -191,3 +191,45 @@ fn teardown_preserves_chain_if_hook_inventory_is_unknown_even_when_chain_is_read
     );
     assert_eq!(inspected.load(Ordering::Relaxed), 4);
 }
+
+#[test]
+fn owner_retries_only_explicit_xtables_lock_contention() {
+    use std::process::{ExitStatus, Output};
+
+    for (diagnostic, expected_calls, successful) in [
+        (
+            "Another app is currently holding the xtables lock",
+            2,
+            true,
+        ),
+        ("Can't lock /run/xtables.lock: Permission denied", 1, false),
+        ("A different xtables backend operation failed", 1, false),
+    ] {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let recorded = calls.clone();
+        with_commands(
+            move |_| {
+                let attempt = recorded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let (code, stderr) = if attempt == 0 {
+                    (4, diagnostic)
+                } else {
+                    (0, "")
+                };
+                use std::os::unix::process::ExitStatusExt;
+                Action::Reply(Ok(Output {
+                    status: ExitStatus::from_raw(code << 8),
+                    stdout: Vec::new(),
+                    stderr: stderr.as_bytes().to_vec(),
+                }))
+            },
+            || {
+                let result = Context::fixture().ipt("qeli-test-ip6tables", &["-C", "OUTPUT"]);
+                assert_eq!(result.unwrap().status.success(), successful);
+                assert_eq!(
+                    calls.load(std::sync::atomic::Ordering::Relaxed),
+                    expected_calls
+                );
+            },
+        );
+    }
+}

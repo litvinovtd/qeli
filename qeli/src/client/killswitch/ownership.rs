@@ -219,17 +219,35 @@ impl Context {
         Ok(())
     }
     pub(super) fn ipt(&self, path: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
-        self.check().map_err(std::io::Error::other)?;
-        self.check_budget()?;
-        let result = match self.budget {
-            Some(budget) => crate::system_command::Command::new(path)
-                .args(args)
-                .output_until(budget.until),
-            None => super::ipt(path, args),
-        };
-        self.check().map_err(std::io::Error::other)?;
-        self.check_budget()?;
-        result
+        let mut retries_left = 4;
+        loop {
+            self.check().map_err(std::io::Error::other)?;
+            self.check_budget()?;
+            let result = match self.budget {
+                Some(budget) => crate::system_command::Command::new(path)
+                    .args(args)
+                    .output_until(budget.until),
+                None => super::ipt(path, args),
+            };
+            self.check().map_err(std::io::Error::other)?;
+            self.check_budget()?;
+            // This specific error is returned before xtables runs the command.
+            // A timeout or any other failure can have an ambiguous outcome.
+            if retries_left == 0
+                || !result
+                    .as_ref()
+                    .is_ok_and(crate::firewall_check::xtables_lock_busy)
+            {
+                return result;
+            }
+            retries_left -= 1;
+            let backoff = std::time::Duration::from_millis(50);
+            let delay = match self.budget {
+                Some(budget) => backoff.min(budget.remaining()?),
+                None => backoff,
+            };
+            std::thread::sleep(delay);
+        }
     }
     pub(super) fn present_checked(&self, path: &str, args: &[&str]) -> anyhow::Result<bool> {
         let output = self.ipt(path, args)?;

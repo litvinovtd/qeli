@@ -50,7 +50,7 @@ deb: deb-portable
 
 # Release build: pinned glibc ABI. Needs cargo-zigbuild + zig on PATH.
 binary-portable:
-	cargo zigbuild --locked --release --features jemalloc --bin $(PACKAGE_NAME) --target $(ZIG_TARGET)
+	cargo zigbuild --locked --release --features jemalloc,experimental-peer-control,experimental-peer-client --bin $(PACKAGE_NAME) --target $(ZIG_TARGET)
 	$(MAKE) check-abi BINARY=$(ZIG_BINARY)
 
 deb-portable: binary-portable

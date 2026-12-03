@@ -1,15 +1,7 @@
 //! Bounded firewall installation with readback, actionable errors and lock-only retry.
 use std::{io, process::Output};
 
-fn lock_busy(output: &Output) -> bool {
-    let text = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-    output.status.code() == Some(4)
-        && text.contains("xtables lock")
-        && (text.contains("holding") || text.contains("resource temporarily unavailable"))
-        && !text.contains("permission denied")
-        && !text.contains("you must be root")
-        && !text.contains("couldn't load")
-}
+use crate::firewall_check::xtables_lock_busy as lock_busy;
 
 fn category(output: &Output) -> &'static str {
     let text = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
