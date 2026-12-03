@@ -497,7 +497,9 @@ impl Controller {
 
     fn holds_unusable_slot(&mut self, now: Instant) -> bool {
         if self.current.as_ref().is_none_or(|pair| {
-            !pair.live()
+            let consent = lock_or_recover(&pair.consent, "peer::consent");
+            !pair.authorized(&consent, now)
+                || consent.keeps_lan_grant(now)
                 || pair.outlets.iter().any(|slot| {
                     lock_or_recover(slot, "peer::outlet")
                         .as_ref()
@@ -628,8 +630,11 @@ impl DirectPaths {
         let session = self.0.as_mut()?;
         let now = Instant::now();
         let current = session.sink.activity.load(Ordering::Relaxed);
-        if current == session.last_keepalive.1
-            || now.saturating_duration_since(session.last_keepalive.0) < KEEPALIVE_PERIOD
+        if now.saturating_duration_since(session.last_keepalive.0) < KEEPALIVE_PERIOD
+            || (current == session.last_keepalive.1
+                && !session.controllers.iter().any(|controller| {
+                    lock_or_recover(&controller.consent, "peer::consent").keeps_lan_grant(now)
+                }))
         {
             return None;
         }
@@ -1079,7 +1084,15 @@ async fn pump(
                         };
                         let _ = respond.try_send(bytes);
                     }
-                    PONG | READY_PONG => proof.answer(token, bytes.len(), kind == READY_PONG, now),
+                    PONG | READY_PONG => {
+                        proof.answer(token, bytes.len(), kind == READY_PONG, now);
+                        if pair.grant.lan.is_some()
+                            && proof.ready(now)
+                            && !consent.keeps_lan_grant(now)
+                        {
+                            consent.note_verified_lan_path(&pair.grant, now);
+                        }
+                    }
                     SAMPLE_ACK => proof.acknowledge(token, now),
                     SIZE_CHECK if proof.verified(now) => {
                         let _ = respond.try_send(control_frame(SIZE_ACK, token, SHORT_PROBE));

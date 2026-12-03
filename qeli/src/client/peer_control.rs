@@ -357,6 +357,7 @@ enum State {
         lan: Option<LanScope>,
         round: u32,
         until: Instant,
+        verified_lan: bool,
     },
 }
 
@@ -414,7 +415,7 @@ impl PeerConsent {
         self.addresses
     }
 
-    /// Only actual traffic for the exact authorized pair creates renewal demand.
+    /// Record traffic demand for this exact pair, separately from LAN persistence.
     pub(super) fn note_demand(&mut self, now: Instant) {
         self.last_demand = Some(now);
     }
@@ -422,6 +423,18 @@ impl PeerConsent {
     fn has_demand(&self, now: Instant) -> bool {
         self.last_demand
             .is_some_and(|seen| now.saturating_duration_since(seen) < DEMAND_WINDOW)
+    }
+
+    pub(super) fn note_verified_lan_path(&mut self, grant: &PeerGrant, now: Instant) {
+        if grant.lan.is_some() && self.permits(grant, now) {
+            if let State::Granted { verified_lan, .. } = &mut self.state {
+                *verified_lan = true;
+            }
+        }
+    }
+
+    pub(super) fn keeps_lan_grant(&self, now: Instant) -> bool {
+        matches!(self.state, State::Granted { verified_lan: true, until, .. } if now < until)
     }
 
     pub(super) fn idle(&mut self, now: Instant) -> bool {
@@ -443,7 +456,8 @@ impl PeerConsent {
     }
 
     /// Called by the session's existing supervisor. At most four frames per offer, including
-    /// the initial frame. A quiet or unavailable peer never starts a recurring probe timer.
+    /// the initial frame. Only traffic starts an offer. A verified LAN grant can
+    /// renew during idle periods, but always needs a fresh bilateral server reply.
     pub(crate) fn poll(&mut self, now: Instant) -> Option<Message> {
         self.expire(now);
         if let State::Granted {
@@ -455,7 +469,9 @@ impl PeerConsent {
                     return Some(Message::GrantAck { id });
                 }
             }
-            if until.saturating_duration_since(now) > RENEW_AHEAD || !self.has_demand(now) {
+            if until.saturating_duration_since(now) > RENEW_AHEAD
+                || !(self.has_demand(now) || self.keeps_lan_grant(now))
+            {
                 return None;
             }
             if self.renewal.is_none() {
@@ -574,6 +590,7 @@ impl PeerConsent {
                         lan,
                         round: 0,
                         until,
+                        verified_lan: false,
                     };
                 }
             }
@@ -932,6 +949,90 @@ mod tests {
         assert!(
             matches!(client.poll(time(52)), Some(Message::Propose { request_id: fresh, .. }) if fresh != initial)
         );
+    }
+
+    fn idle_lan_grant(client: &mut PeerConsent, start: Instant) -> PeerGrant {
+        let (initial, _) = sent(client, start);
+        let mut message = grant(client, initial, ID, MAX_GRANT_SECONDS);
+        let Message::Grant { lan, .. } = &mut message else {
+            unreachable!();
+        };
+        let mut scope = LanScope {
+            local: Default::default(),
+            peer: Default::default(),
+        };
+        scope
+            .local
+            .insert("192.168.10.0/24".parse().unwrap())
+            .unwrap();
+        scope
+            .peer
+            .insert("192.168.20.0/24".parse().unwrap())
+            .unwrap();
+        *lan = Some(scope);
+        client.receive(message, start);
+        client.grant(start).unwrap()
+    }
+
+    #[test]
+    fn peer_verified_lan_renews_without_traffic_until_revoked() {
+        let mut client = client();
+        let start = Instant::now();
+        let grant = idle_lan_grant(&mut client, start);
+        let first = start + Duration::from_secs(18);
+        assert!(
+            client.poll(first).is_none(),
+            "receiving a grant is not path verification"
+        );
+        client.note_verified_lan_path(&grant, first);
+
+        let mut last_refresh = None;
+        for expected_round in 1..=4 {
+            let now = start + Duration::from_secs(18 * u64::from(expected_round));
+            let Some(Message::Renew {
+                id,
+                round,
+                request_id,
+            }) = client.poll(now)
+            else {
+                panic!("a verified LAN grant must renew without traffic");
+            };
+            assert_eq!((id, round), (ID, expected_round));
+            let refresh = Message::Refresh {
+                id,
+                round,
+                request_id,
+                valid_seconds: MAX_GRANT_SECONDS,
+            };
+            client.receive(refresh, now + Duration::from_secs(1));
+            assert!(client.permits(&grant, now + Duration::from_secs(29)));
+            last_refresh = Some(refresh);
+        }
+
+        let revoked = start + Duration::from_secs(76);
+        client.receive(Message::Revoke { id: ID }, revoked);
+        client.receive(last_refresh.unwrap(), revoked);
+        client.note_verified_lan_path(&grant, revoked);
+        assert!(!client.permits(&grant, revoked));
+        assert!(!client.keeps_lan_grant(revoked));
+        assert!(client.poll(revoked + Duration::from_secs(30)).is_none());
+    }
+
+    #[test]
+    fn peer_verified_lan_expires_without_a_server_reply() {
+        let mut client = client();
+        let start = Instant::now();
+        let grant = idle_lan_grant(&mut client, start);
+        client.note_verified_lan_path(&grant, start);
+        assert!(matches!(
+            client.poll(start + Duration::from_secs(18)),
+            Some(Message::Renew { .. })
+        ));
+        let expired = start + Duration::from_secs(u64::from(MAX_GRANT_SECONDS));
+        assert!(!client.permits(&grant, expired));
+        assert!(client.poll(expired).is_none());
+        assert!(client.idle(expired));
+        assert!(!client.keeps_lan_grant(expired));
     }
 
     #[test]

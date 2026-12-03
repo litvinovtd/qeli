@@ -69,6 +69,14 @@ Traffic starts on the relay. The client then prefers verified UDP, followed by v
 
 A server worker waits 30 seconds before issuing LAN grants after startup. After a revocation, the server waits for the old grant to expire before assigning a conflicting prefix to a different gateway. Unrelated pairs can negotiate during that interval. A successful reload can disable LAN grants. Enabling them requires a worker restart.
 
+### Idle renewal and path recovery
+
+After the first successful bidirectional check over UDP or TCP, both office gateways request LAN grant renewals even without application traffic. Each grant lasts up to 30 seconds. The server renews it while both sessions remain active and the profile policy permits direct forwarding. The existing direct-peer settings cover idle renewal. Control messages keep the main tunnel active, and probes check direct reachability and help maintain NAT mappings.
+
+If direct UDP fails, traffic uses verified TCP. If both direct paths are unavailable, traffic uses the server through the same TUN. The gateways keep the valid LAN grant, continue retrying, and move traffic back automatically after a bidirectional path check. TCP can recover first while UDP is still unavailable. If the initiator starts a new UDP handshake during recovery, the responding gateway can switch to it within the current timeout after checking the complete `ClientHello`. The new path completes mutual authentication.
+
+Receiving a revocation stops direct forwarding. If a gateway drops without notice, probes mark the direct path unavailable and the server revokes the grant when it detects the loss of that gateway's main session. If the server becomes unreachable, the direct path can work until the last confirmed grant expires while the client keeps its session. Once the session ends or the grant expires, direct forwarding requires a new negotiation.
+
 ### Five or more offices
 
 For five offices, assign different networks such as `192.168.10.0/24` through `192.168.50.0/24` in steps of ten. Each office has its own `client_subnet`. For all-to-all connectivity, add a separate `route` to every remote office subnet in each account. Hosts need a route to those networks through their own Qeli gateway. Update the remote routes when adding an office. Peer addresses and external ports are discovered automatically.
@@ -77,16 +85,18 @@ The gateways themselves can use dynamic VPN addresses. If they need fixed addres
 
 Simultaneous traffic creates ten pairs for five offices and fifteen for six. Each pair verifies its path independently. If two offices cannot communicate directly, their packets use the server while other pairs keep their healthy paths. The Android report shows up to 64 peer rows and the total count to fit its size budget.
 
-In the lab, all 10 pairs across five offices and all 15 across six carried traffic over direct UDP. The five-office test also passed behind independent NATs that allowed inbound TCP to the negotiated ports. When direct UDP and TCP failed for one pair, its open connection continued over the server. Other pairs stayed direct, and a new pair negotiated after the failed pair's grant was released. A dual-stack profile also carried direct IPv6 traffic between the gateways' VPN addresses.
+In the lab, all 10 pairs across five offices and all 15 across six carried traffic over direct UDP. A dual-stack profile also carried direct IPv6 traffic between the gateways' VPN addresses. When both direct paths failed for one pair, the other pairs stayed direct and a new pair negotiated while the affected pair used the server.
+
+With five independent NATs that allowed inbound TCP to the negotiated ports and with the kill switch enabled, all 10 pairs persisted through 70 seconds without application traffic. With UDP unavailable, the first packets after idle used direct TCP. After blocking both direct paths, the test verified server forwarding, then direct TCP recovery, then UDP recovery. All pairs returned to UDP within 4.1–9.9 seconds in all eight lab cycles. Open application TCP connections and the TUN interfaces survived. The lab tested the main tunnel over TCP and UDP separately.
 
 ## What happens after connection
 
 1. The first eligible packets go through the server. The server checks the two current VPN lease owners, their consent and the profile policy. It then tells the sender it can request a direct path for this pair. Both clients automatically reserve local ports.
-2. With mutual consent, the server grants the pair up to 30 seconds and supplies key fingerprints and the pair's external addresses and ports. Active pairs renew their grants. During direct payload exchange, clients send short authenticated messages on the main channel so the server can track session activity. Idle grants expire and their sockets are released. The client creates pairs on demand. New negotiations are rate-limited. Traffic uses the server while a pair is pending, or when sockets or other resources are unavailable.
+2. With mutual consent, the server grants the pair up to 30 seconds and supplies key fingerprints and the pair's external addresses and ports. Ordinary pairs renew while carrying traffic. Verified LAN pairs also renew while idle. Short authenticated messages on the main channel keep the server session active. The client creates pairs on demand. New negotiations are rate-limited. Traffic uses the server while a pair is pending, or when sockets or other resources are unavailable.
 3. The clients attempt UDP and TCP in parallel. TCP uses mutual TLS 1.3. On UDP, mutual TLS 1.3 establishes separate keys for encrypted datagrams. Each path must prove delivery both ways. A direct path uses its own framing and datagram budget independently of the primary connection's camouflage and PMTU settings.
 4. The preference is **verified UDP → verified TCP → server** for packets between the two authorized VPN addresses. The sender waits for the receiver to confirm readiness. Qeli samples packets of different sizes and checks admission to the receiving TUN queue. A missed acknowledgment takes that path out of rotation for new packets. Recovery verifies the size that failed and waits for one real packet to reach the remote TUN queue. Qeli tries to return queued, unsent packets to the server through a bounded queue. Packets already sent over a failed path may be lost. Apps with short timeouts can still close a connection while the TUN and VPN addresses remain in place.
 
-Clients renew grants through the server. If the main session goes down, direct traffic may continue until the current grant expires. If the server path is still unavailable at that point, the pair loses connectivity until the main channel recovers.
+Clients renew grants through the server. During a temporary loss of server reachability, direct forwarding depends on a valid grant and a retained main session. If the main and direct paths both become unavailable, traffic resumes when a path recovers.
 
 ### Recovering the main TCP carrier
 
@@ -124,7 +134,7 @@ On Linux, use the client log at `info` level or run the client with `QELI_CLIENT
 
 If there is no `stats.peer_direct_peers` and no path message, check build support and negotiation, the local VPN address family and traffic to the selected peer.
 
-To check fallback, block only direct UDP and then direct TCP in an isolated test with separate management access. Keep the main server path available. Check counters and the state of one already-open connection throughout the test. CI tests the automatic mode with four clients on a routed IPv4 network and behind independent NAT gateways. The separate lab test above covers automatic discovery behind NAT.
+To check fallback, block only direct UDP and then direct TCP in an isolated test with separate management access. Keep the main server path available. Remove the blocks in reverse order and check that each path's counters increase. Verify that an open connection continues transferring data after each switch. To check renewal, pause application traffic for longer than a single grant and use the counters to verify the path of the first packets. CI tests automatic discovery with four clients and separately tests idle renewal, gateway loss and revocation with five offices.
 
 To disable the feature on one device, set `peer_direct = false` and reconnect. To disable it for the profile, set `routing.peer_direct = false` and apply the valid configuration. A successful reload revokes outstanding grants without a restart. If a revoke is lost, the grant expires on its own. Leave `routing.client_to_client = true` if both clients should still be able to communicate through the server. Restart the worker to enable direct connections again. On a TCP profile, the optional UDP observer socket can remain bound until a restart, with probe handling disabled in the meantime.
 

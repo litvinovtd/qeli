@@ -156,6 +156,73 @@ async fn native_peer_udp_recovers_lost_flight_and_rejects_replayed_and_corrupt_d
 }
 
 #[tokio::test]
+async fn native_peer_udp_recovers_when_initiator_retries_before_responder() {
+    let (a, b) = pair();
+    let (left, towards_left, towards_right, right) = (
+        udp_socket().await,
+        udp_socket().await,
+        udp_socket().await,
+        udp_socket().await,
+    );
+    connect_pair(&left, &towards_left).await;
+    connect_pair(&right, &towards_right).await;
+    let (first_response, seen) = tokio::sync::oneshot::channel();
+    let restored = Arc::new(AtomicBool::new(false));
+    let forward = {
+        let restored = restored.clone();
+        tokio::spawn(async move {
+            let mut first_response = Some(first_response);
+            let (mut l, mut r) = ([0; 1201], [0; 1201]);
+            loop {
+                tokio::select! {
+                    n = towards_left.recv(&mut l) => {
+                        towards_right.send(&l[..n.unwrap()]).await.unwrap();
+                    }
+                    n = towards_right.recv(&mut r) => {
+                        let packet = &r[..n.unwrap()];
+                        if restored.load(Ordering::Acquire) {
+                            towards_left.send(packet).await.unwrap();
+                        } else if packet.starts_with(b"QPH1") && packet.get(16) == Some(&1) {
+                            if let Some(notify) = first_response.take() {
+                                let _ = notify.send(());
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    };
+    let responder = tokio::spawn(async move { authenticate_udp(right, &b).await });
+    let first = tokio::spawn({
+        let left = left.clone();
+        let a = a.clone();
+        async move { authenticate_udp(left, &a).await }
+    });
+    // Drop the first response and restart only the initiator. The responder
+    // must finish the new attempt within its original handshake window.
+    tokio::time::timeout(Duration::from_secs(2), seen)
+        .await
+        .unwrap()
+        .unwrap();
+    first.abort();
+    assert!(matches!(first.await, Err(error) if error.is_cancelled()));
+    restored.store(true, Ordering::Release);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let ((mut send_a, mut recv_a), (mut send_b, mut recv_b)) = {
+            let (left, right) = tokio::join!(authenticate_udp(left, &a), responder);
+            (left.unwrap(), right.unwrap().unwrap())
+        };
+        send_a.send(b"retry").await.unwrap();
+        assert_eq!(recv_b.recv().await.unwrap(), b"retry");
+        send_b.send(b"ack").await.unwrap();
+        assert_eq!(recv_a.recv().await.unwrap(), b"ack");
+    })
+    .await
+    .unwrap();
+    forward.abort();
+}
+
+#[tokio::test]
 async fn native_peer_udp_rejects_unpinned_identity_and_old_epoch_data() {
     let (a, mut b) = pair();
     b.peer[0] ^= 1;

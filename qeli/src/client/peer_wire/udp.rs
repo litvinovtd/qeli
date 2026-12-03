@@ -23,6 +23,7 @@ const CHUNK: usize = UDP_BUDGET - HEADER - TAG;
 const MAX_PARTS: usize = 8;
 const MAX_FLIGHT: usize = MAX_PARTS * CHUNK;
 const MAX_TURNS: u8 = 8;
+const MAX_SUPERSEDED_ATTEMPTS: usize = 3;
 const KNOCK: u8 = 255;
 const RETRY: Duration = Duration::from_millis(240);
 type Attempt = [u8; 12];
@@ -212,6 +213,8 @@ pub(super) async fn authenticate(
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut expected = u8::from(auth.initiator);
     let mut assembly = Assembly::default();
+    let mut pending_hello = ([0; 12], Assembly::default());
+    let mut superseded = Vec::new();
     let mut sent_confirmation = false;
     let mut remote_confirmation = Vec::new();
     let mut tmp = [0; UDP_BUDGET + 1];
@@ -227,17 +230,43 @@ pub(super) async fn authenticate(
         let Some(part) = Part::parse(&tmp[..n], &rx_auth) else {
             continue;
         };
-        if part.sequence != expected || part.attempt == [0; 12] {
+        if part.attempt == [0; 12] {
             continue;
         }
-        if attempt == [0; 12] {
-            attempt = part.attempt;
-        }
-        if part.attempt != attempt {
-            continue;
-        }
-        let Some(flight) = assembly.insert(part)? else {
-            continue;
+        let flight = if !auth.initiator && part.sequence == 0 && part.attempt != attempt {
+            // NAT can pass a previous ClientHello just as an initiator times out.
+            // A complete, admission-checked hello for its next attempt can replace
+            // the unfinished transcript without waiting for our own deadline.
+            let next = part.attempt;
+            if superseded.contains(&next) || superseded.len() == MAX_SUPERSEDED_ATTEMPTS {
+                continue;
+            }
+            if pending_hello.0 != next {
+                pending_hello = (next, Assembly::default());
+            }
+            let Some(flight) = pending_hello.1.insert(part)? else {
+                continue;
+            };
+            if attempt != [0; 12] {
+                log::debug!("peer UDP initiator restarted before confirmation");
+                superseded.push(attempt);
+                conn = tls::datagram_session(auth)?;
+                conn.set_buffer_limit(Some(MAX_FLIGHT));
+                expected = 0;
+                assembly = Assembly::default();
+                sent_confirmation = false;
+                remote_confirmation.clear();
+            }
+            attempt = next;
+            flight
+        } else {
+            if part.sequence != expected || part.attempt != attempt {
+                continue;
+            }
+            let Some(flight) = assembly.insert(part)? else {
+                continue;
+            };
+            flight
         };
         let mut wire = flight.as_slice();
         while !wire.is_empty() {

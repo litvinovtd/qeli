@@ -172,6 +172,15 @@ class OfficeMesh(LanFixture):
         self.dual = dual
         super().__init__(work, binary, primary, False, self.client_names)
 
+    def xtables_lock(self, node):
+        # iptables defaults to a host-wide lock even for separate network namespaces.
+        return self.work / f"{node}.xtables.lock"
+
+    def wait_kill_switch(self, name):
+        check = self.ns(name, "env", f"XTABLES_LOCKFILE={self.xtables_lock(name)}",
+                        "iptables", "-w", "2", "-C", "OUTPUT", "-j", "QELI_KS_" + TUN)
+        wait(lambda: run(*check, check=False).returncode == 0, 8, f"kill switch for {name}")
+
     def start(self, node, label, *args, **env):
         if self.dual and label == "server":
             with (self.work / "server.conf").open("a") as profile:
@@ -180,6 +189,7 @@ class OfficeMesh(LanFixture):
         if self.dual and label in self.client_names:
             profile = self.work / f"{label}.conf"
             profile.write_text(profile.read_text().replace("ipv6 = off", "ipv6 = required"))
+        env["XTABLES_LOCKFILE"] = str(self.xtables_lock(node))
         return super().start(node, label, *args, **env)
 
     def verify_mesh(self):
@@ -189,7 +199,7 @@ class OfficeMesh(LanFixture):
         pairs = tuple(combinations(names, 2))
         identities = {name: wait(lambda: self.identity(name), 20, f"VPN IP for {name}") for name in names}
         for name in names:
-            run(*self.ns(name, "iptables", "-C", "OUTPUT", "-j", "QELI_KS_" + TUN))
+            self.wait_kill_switch(name)
         flows = {}
         checked_echo = ECHO.replace("sock, _ = listener.accept()", "sock, addr = listener.accept()\n"
                                     "        print('ACCEPT', addr[0], flush=True)")
@@ -217,18 +227,26 @@ class OfficeMesh(LanFixture):
         wait(lambda: all(path(a, b, "udp") for a, b in pairs[:-1]), 85, "initial office mesh UDP")
         print(json.dumps({"offices": len(names), "initial_direct_udp_pairs": len(pairs) - 1}), flush=True)
 
+        def ab_ids():
+            return tuple(self.peers(src).get(identities[dst][0], {}).get("peer_id")
+                         for src, dst in (("a", "b"), ("b", "a")))
+
+        initial_ab_ids = ab_ids()
+        assert all(initial_ab_ids)
+
         self.cut("udp", True)
         wait(lambda: path("a", "b", "tcp"), 22, "only pair ab uses TCP")
         self.cut("tcp", True)
         wait(lambda: path("a", "b", "server"), 15, "only pair ab uses relay")
-        if isinstance(self, NatOfficeMesh):
-            wait(lambda: identities["b"][0] not in self.peers("a"), 24, "ab retires its unavailable grant")
         assert all(path(a, b, "udp") for a, b in pairs[:-1] if (a, b) != ("a", "b"))
         start_flow(*late)
         wait(lambda: path(*late, "udp"), 20, "new pair while ab relies on relay")
+        # A previously verified office grant keeps its identity during fallback.
+        assert ab_ids() == initial_ab_ids
         self.cut("udp", False)
         self.cut("tcp", False)
         wait(lambda: all(path(a, b, "udp") for a, b in pairs), 40, "complete office mesh UDP")
+        assert ab_ids() == initial_ab_ids
         assert all(self.identity(name) == identities[name] for name in names)
         for (a, b), initial in flows.items():
             current = self.flow(a + b)
@@ -265,22 +283,136 @@ class NatOfficeMesh(OfficeMesh):
         NatFixture.setup(self)
 
 
+class IdleOfficeMesh(NatOfficeMesh):
+    def __init__(self, work, binary, primary):
+        super().__init__(work, binary, primary, 5, False)
+        self.gateways = {}
+
+    def start(self, node, label, *args, **env):
+        if label == "server":
+            with (self.work / "server.conf").open("a") as profile:
+                # Shorter than the 18-second LAN grant renewal interval. Idle
+                # peers keep the server session active through peer control alone.
+                profile.write("perf.connection.idle_timeout_secs = 12\nobf.heartbeat.enabled = false\n")
+        process = super().start(node, label, *args, **env)
+        if node == label and label in self.client_names:
+            self.gateways[label] = process
+        return process
+
+    def verify_idle(self):
+        self.setup()
+        self.configure()
+        names = self.client_names
+        pairs = tuple(combinations(names, 2))
+        addresses = {name: wait(lambda: self.identity(name), 20, f"VPN IP for {name}")[0] for name in names}
+        for name in names:
+            self.wait_kill_switch(name)
+        for name in names[1:]:
+            self.start("h" + name, "idle-echo-" + name, sys.executable, "-u", "-c", ECHO,
+                       self.hosts[name], str(ECHO_PORT))
+        for name in names[1:]:
+            wait(lambda: "READY" in (self.work / f"idle-echo-{name}.log").read_text(), 6, "LAN listener")
+        flows = [self.start("h" + a, f"flow-{a}{b}", sys.executable, "-u", "-c", FLOW,
+                            self.hosts[b], str(ECHO_PORT)) for a, b in pairs]
+
+        def direct_rows(links):
+            reports = {name: self.peers(name) for name in names}
+            return {(src, dst): reports[src].get(addresses[dst], {})
+                    for a, b in links for src, dst in ((a, b), (b, a))}
+
+        def all_udp(links):
+            rows = direct_rows(links)
+            return rows if all(row.get("path") == "udp" and row.get("udp_tx_bytes", 0) > 32768
+                               for row in rows.values()) else None
+
+        wait(lambda: all_udp(pairs), 80, "all ten LAN pairs reach direct UDP")
+        for flow in flows:
+            flow.terminate()
+        for flow in flows:
+            flow.wait(timeout=5)
+        # TCP can still send FIN/RST and ACKs as the application flows close.
+        time.sleep(3)
+        before = wait(lambda: all_udp(pairs), 5, "stable paths before idle")
+        # A session can reconnect during startup, before any direct ports
+        # have been verified. Pin each TUN at the start of the idle interval.
+        identities = {name: self.identity(name) for name in names}
+        assert all(identities[name] and identities[name][0] == addresses[name] for name in names), identities
+        payload_keys = ("udp_tx_bytes", "udp_rx_bytes", "tcp_tx_bytes", "tcp_rx_bytes", "relay_admitted_bytes")
+        idle_start = time.monotonic()
+        while time.monotonic() - idle_start < 70:
+            current = direct_rows(pairs)
+            for link, baseline in before.items():
+                row = current[link]
+                assert row.get("peer_id") == baseline["peer_id"] and row.get("path") == "udp", (link, row)
+                assert all(row[k] == baseline[k] for k in payload_keys), (link, baseline, row)
+            for name in names:
+                identity = self.identity(name)
+                assert identity == identities[name], (name, identities[name], identity)
+            time.sleep(1)
+
+        for a, b in pairs:
+            run(*self.ns("h" + a, "ping", "-n", "-c", "1", "-W", "2", self.hosts[b]))
+        def first_packets_direct():
+            return all(row.get("peer_id") == before[link]["peer_id"]
+                       and row.get("udp_tx_bytes", 0) > before[link]["udp_tx_bytes"]
+                       and row.get("udp_rx_bytes", 0) > before[link]["udp_rx_bytes"]
+                       and row.get("relay_admitted_bytes") == before[link]["relay_admitted_bytes"]
+                       for link, row in direct_rows(pairs).items())
+        wait(first_packets_direct, 8, "the first packet of every pair uses direct UDP after idle")
+        print(json.dumps({"case": "idle", "primary": self.primary, "direct_pairs": len(pairs),
+                          "idle_seconds": 70, "payload_during_idle": False,
+                          "same_pairs": True, "first_packets_direct": True}), flush=True)
+
+        # Abrupt loss exercises server-side retirement even without an explicit peer Release.
+        disconnect_start = time.monotonic()
+        self.gateways["b"].kill()
+        self.gateways["b"].wait(timeout=5)
+        survivors = tuple(name for name in names if name != "b")
+        remaining = tuple(combinations(survivors, 2))
+        # A dead UDP session has no EOF. With heartbeat off, allow the 12-second
+        # inactivity threshold, the 30-second reaper cadence and status propagation.
+        disconnect_limit = 48 if self.primary == "udp" else 23
+        wait(lambda: all(addresses["b"] not in self.peers(name) for name in survivors),
+             disconnect_limit, "all surviving offices drop their pair with the disconnected office")
+        assert all(row["peer_id"] == before[link]["peer_id"] for link, row in all_udp(remaining).items())
+        print(json.dumps({"case": "peer_disconnected", "seconds": round(time.monotonic() - disconnect_start, 1),
+                          "removed_pairs": 4,
+                          "remaining_direct_pairs": len(remaining)}), flush=True)
+
+        config = self.work / "server.conf"
+        config.write_text(config.read_text().replace("routing.peer_direct_lan = true",
+                                                     "routing.peer_direct_lan = false"))
+        self.server.send_signal(signal.SIGHUP)
+        wait(lambda: all(not row for row in direct_rows(remaining).values()),
+             20, "server revokes the six remaining office pairs")
+        for a, b in remaining:
+            run(*self.ns("h" + a, "ping", "-n", "-c", "1", "-W", "2", self.hosts[b]))
+        assert all(not row for row in direct_rows(remaining).values())
+        assert all(self.identity(name) == identities[name] for name in survivors)
+        print(json.dumps({"case": "server_revoked", "removed_pairs": len(remaining),
+                          "relay_reachable": True, "same_tun": True}), flush=True)
+
+
 if __name__ == "__main__":
     primary = sys.argv[2] if len(sys.argv) > 2 else "tcp"
     assert primary in ("tcp", "udp")
     variant = sys.argv[3:]
-    assert variant in ([], ["overlap"], ["nat"], ["five"], ["five-nat"], ["six-dual"])
+    assert variant in ([], ["overlap"], ["nat"], ["five"], ["five-nat"], ["six-dual"], ["five-idle"])
     fixture_class = NatLanFixture if variant == ["nat"] else LanFixture
     with tempfile.TemporaryDirectory(prefix="qeli-direct-lan-") as directory:
         args = (Path(directory), Path(sys.argv[1]).resolve(), primary)
-        if variant in (["five"], ["five-nat"], ["six-dual"]):
+        if variant in (["five"], ["five-nat"], ["six-dual"], ["five-idle"]):
             dual = variant == ["six-dual"]
             for name, address in (("e", "198.18.26.2"), ("f", "198.18.27.2")):
                 if name != "f" or dual:
                     IPS[name] = address
-            mesh = NatOfficeMesh if variant == ["five-nat"] else OfficeMesh
-            fixture = mesh(*args, 6 if dual else 5, dual)
-            verify = fixture.verify_mesh
+            if variant == ["five-idle"]:
+                fixture = IdleOfficeMesh(*args)
+                verify = fixture.verify_idle
+            else:
+                mesh = NatOfficeMesh if variant == ["five-nat"] else OfficeMesh
+                fixture = mesh(*args, 6 if dual else 5, dual)
+                verify = fixture.verify_mesh
         else:
             fixture = fixture_class(*args, variant == ["overlap"])
             verify = fixture.verify_lan

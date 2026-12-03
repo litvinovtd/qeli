@@ -223,6 +223,11 @@ jobs:
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five-nat
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp six-dual
+      - name: Renew idle office LANs until disconnect or server revocation
+        timeout-minutes: 7
+        run: |
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five-idle
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" udp five-idle
       - name: Replace a stalled relay TCP socket after validating its candidate
         timeout-minutes: 7
         run: |
