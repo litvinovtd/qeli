@@ -10,7 +10,7 @@ Qeli clients on the same profile can exchange packets directly using their assig
 |---|---|
 | Server | Stock Linux amd64/arm64 and the Docker build recipe. Custom builds require `experimental-peer-control`. |
 | Client | Stock Linux amd64/arm64 and Android. Custom builds require `experimental-peer-client` and Linux or Android platform integration. |
-| Other clients | Windows GUI, CLI and service, macOS, iOS and stock OpenWrt and Keenetic use the server path. Builds without direct peer support require an INI without `peer_direct`. |
+| Other clients | Windows GUI, CLI and service, macOS, iOS and stock OpenWrt and Keenetic use the server path. Builds without direct peer support require an INI without `peer_direct` and `peer_direct_transport`. |
 
 Clients must connect to the **same active TUN profile** with the pinned server key (`key`) and `bind_static = true`. Both dynamic and static VPN addresses work. Dual-stack clients can establish separate IPv4 and IPv6 pairs. For a direct path, update the server and both clients to builds with a compatible protocol version. With mixed versions, the main tunnel stays available and the pair uses server forwarding.
 
@@ -65,7 +65,7 @@ route = 192.168.10.0/24
 
 Keep the existing account credentials. On both gateways, keep the pinned key, enable `forward = true`, and set `peer_direct = true`. Keep `gateway_nat = false` and `exit_node = false`. LAN hosts need a route to the other office through their local gateway. Host IPs are preserved. Qeli discovers the WAN endpoints and ports automatically.
 
-Traffic starts on the relay. The client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. Up to eight private IPv4 prefixes per gateway can use a direct grant. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes use ordinary server routing.
+Traffic starts on the relay. In `auto` mode, the client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. Up to eight private IPv4 prefixes per gateway can use a direct grant. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes use ordinary server routing.
 
 A server worker waits 30 seconds before issuing LAN grants after startup. After a revocation, the server waits for the old grant to expire before assigning a conflicting prefix to a different gateway. Unrelated pairs can negotiate during that interval. A successful reload can disable LAN grants. Enabling them requires a worker restart.
 
@@ -75,7 +75,7 @@ After the first successful bidirectional check over UDP or TCP, both office gate
 
 Gateways request renewal as the grant approaches its deadline. The main UDP tunnel drains due requests in small groups and prioritizes grant renewal over optional NAT observation. Direct-path probes check socket liveness on a separate schedule.
 
-If direct UDP fails, traffic uses verified TCP. If both direct paths are unavailable, traffic uses the server through the same TUN. The gateways keep the valid LAN grant, continue retrying, and move traffic back automatically after a bidirectional path check. TCP can recover first while UDP is still unavailable. If the initiator starts a new UDP handshake during recovery, the responding gateway can switch to it within the current timeout after checking the complete `ClientHello`. The new path completes mutual authentication.
+If a direct path fails, traffic moves to the next path allowed by the policy. If no direct path is available, traffic uses the server through the same TUN. The gateways keep the valid LAN grant, continue retrying, and move traffic back automatically after a bidirectional path check. In `auto` mode, TCP can recover first while UDP is still unavailable. During UDP recovery, the responding gateway tracks several handshake attempts within one timeout. It handles a delayed `ClientHello` separately so that the current attempt can complete mutual authentication.
 
 Receiving a revocation stops direct forwarding. If a gateway drops without notice, probes mark the direct path unavailable and the server revokes the grant when it detects the loss of that gateway's main session. If the server becomes unreachable, the direct path can work until the last confirmed grant expires while the client keeps its session. Once the session ends or the grant expires, direct forwarding requires a new negotiation.
 
@@ -89,13 +89,13 @@ Simultaneous traffic creates ten pairs for five offices and fifteen for six. Eac
 
 In the lab, all 10 pairs across five offices and all 15 across six carried traffic over direct UDP. A dual-stack profile also carried direct IPv6 traffic between the gateways' VPN addresses. When both direct paths failed for one pair, the other pairs stayed direct and a new pair negotiated while the affected pair used the server.
 
-With five independent NATs that allowed inbound TCP to the negotiated ports and with the kill switch enabled, all 10 pairs persisted through 70 seconds without application traffic. With UDP unavailable, the first packets after idle used direct TCP. After blocking both direct paths, the test verified server forwarding, then direct TCP recovery, then UDP recovery. All pairs returned to UDP within 4.1–9.9 seconds in all eight lab cycles. Open application TCP connections and the TUN interfaces survived. The lab tested the main tunnel over TCP and UDP separately.
+With five independent NATs that allowed inbound TCP to the negotiated ports and with the kill switch enabled, all 10 pairs persisted through 70 seconds without application traffic. With UDP unavailable, the first packets after idle used direct TCP. After blocking both direct paths, the test verified server forwarding, then direct TCP recovery, then UDP recovery. All pairs returned to UDP within 3.8–10.0 seconds in all eight lab cycles. Open application TCP connections and the TUN interfaces survived. The lab tested the main tunnel over TCP and UDP separately.
 
 ## What happens after connection
 
 1. The first eligible packets go through the server. The server checks the two current VPN lease owners, their consent and the profile policy. It then tells the sender it can request a direct path for this pair. Both clients automatically reserve local ports.
 2. With mutual consent, the server grants the pair up to 30 seconds and supplies key fingerprints and the pair's external addresses and ports. Ordinary pairs renew while carrying traffic. Verified LAN pairs also renew while idle. Short authenticated messages on the main channel keep the server session active. The client creates pairs on demand. New negotiations are rate-limited. Traffic uses the server while a pair is pending, or when sockets or other resources are unavailable.
-3. The clients attempt UDP and TCP in parallel. TCP uses mutual TLS 1.3. On UDP, mutual TLS 1.3 establishes separate keys for encrypted datagrams. Each path must prove delivery both ways. A direct path uses its own framing and datagram budget independently of the primary connection's camouflage and PMTU settings.
+3. If the policy allows UDP and TCP, the clients attempt them in parallel. TCP uses mutual TLS 1.3. On UDP, mutual TLS 1.3 establishes separate keys for encrypted datagrams. Each path must prove delivery both ways. A direct path uses its own framing and datagram budget.
 4. Qeli selects a verified path according to the sender's policy. The sender waits for the receiver to confirm readiness. Qeli samples packets of different sizes and checks admission to the receiving TUN queue. A missed acknowledgment takes that path out of rotation for new packets. Recovery verifies the size that failed and waits for one real packet to reach the remote TUN queue. Qeli tries to return queued, unsent packets to the server through a bounded queue. Packets already sent over a failed path may be lost. Apps with short timeouts can still close a connection while the TUN and VPN addresses remain in place.
 
 Clients renew grants through the server. During a temporary loss of server reachability, direct forwarding depends on a valid grant and a retained main session. If the main and direct paths both become unavailable, traffic resumes when a path recovers.
