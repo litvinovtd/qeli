@@ -450,6 +450,9 @@ fn profile_to(p: &ProfileConfig) -> Section {
     if p.routing.peer_direct {
         put(&mut s, "routing.peer_direct", true);
     }
+    if p.routing.peer_direct_lan {
+        put(&mut s, "routing.peer_direct_lan", true);
+    }
     put(&mut s, "routing.forward_private", p.routing.forward_private);
     put(&mut s, "routing.nat.enabled", p.routing.nat.enabled);
     put_str(&mut s, "routing.nat.interface", &p.routing.nat.interface);
@@ -899,6 +902,7 @@ fn profile_from(s: &Section) -> ProfileConfig {
     p.routing.client_to_client =
         s.bool_or("routing.client_to_client", base.routing.client_to_client);
     p.routing.peer_direct = s.bool_or("routing.peer_direct", base.routing.peer_direct);
+    p.routing.peer_direct_lan = s.bool_or("routing.peer_direct_lan", base.routing.peer_direct_lan);
     p.routing.forward_private = s.bool_or("routing.forward_private", base.routing.forward_private);
     p.routing.nat.enabled = s.bool_or("routing.nat.enabled", base.routing.nat.enabled);
     p.routing.nat.interface = s

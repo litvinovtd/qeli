@@ -5062,6 +5062,11 @@ async fn handle_udp_auth(
     let session = std::sync::Arc::new(crate::server::handler::SessionShared {
         ndp_ready: std::sync::atomic::AtomicBool::new(false),
         #[cfg(feature = "experimental-peer-control")]
+        peer_discovery: crate::server::peer_control::Discovery::negotiated(
+            profile.carrier_capabilities(true),
+            capabilities,
+        ),
+        #[cfg(feature = "experimental-peer-control")]
         peer_authorization: crate::protocol::capabilities::peer_authorization_negotiated(
             profile.carrier_capabilities(true),
             capabilities,

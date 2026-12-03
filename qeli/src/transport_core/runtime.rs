@@ -385,30 +385,27 @@ impl ClientPlatform for NativeCoreAdapter {
     #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
     fn peer_underlay(
         &self,
-        config: &ClientConfig,
+        _config: &ClientConfig,
     ) -> Option<crate::client::peer_socket::PeerUnderlay> {
         let primary = self.peer_primary.as_ref()?;
         if self.platform_capabilities() & super::platform_capability::SOCKET_PROTECT == 0 {
             return None;
         }
         let adapter = self.clone();
-        Some(primary.underlay(
-            config.routing.experimental_peer_port,
-            Arc::new(move |socket| {
-                let adapter = adapter.clone();
-                Box::pin(async move {
-                    anyhow::ensure!(
-                        !adapter.cancel.load(Ordering::Acquire)
-                            && adapter.platform_capabilities()
-                                & super::platform_capability::SOCKET_PROTECT
-                                != 0,
-                        "Android socket protection is unavailable"
-                    );
-                    adapter.protect_socket(&socket).await?;
-                    Ok(socket)
-                })
-            }),
-        ))
+        Some(primary.underlay(Arc::new(move |socket| {
+            let adapter = adapter.clone();
+            Box::pin(async move {
+                anyhow::ensure!(
+                    !adapter.cancel.load(Ordering::Acquire)
+                        && adapter.platform_capabilities()
+                            & super::platform_capability::SOCKET_PROTECT
+                            != 0,
+                    "Android socket protection is unavailable"
+                );
+                adapter.protect_socket(&socket).await?;
+                Ok(socket)
+            })
+        })))
     }
     fn next_generation(&mut self) -> u64 {
         self.lock().last_plan_generation.saturating_add(1)
@@ -647,8 +644,8 @@ async fn run_async(core: Arc<Mutex<ClientCore>>, input: RuntimeInput) -> anyhow:
         #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
         peer_primary: config
             .routing
-            .experimental_peer
-            .map(|_| Arc::new(crate::client::peer_socket::PeerPrimary::new())),
+            .peer_direct
+            .then(|| Arc::new(crate::client::peer_socket::PeerPrimary::new())),
         core: core.clone(),
         cancel: cancel.clone(),
         counters: counters.clone(),

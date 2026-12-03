@@ -1834,7 +1834,7 @@ class VpnServiceImpl : VpnService() {
                 var lastTelemetryAt = previousAt
                 var lastCarrierDiagnosticsAt = previousAt
                 val monitorDirectPeer = config.carriedKeys.any { (key, value) ->
-                    key.equals("experimental_peer", ignoreCase = true) && value.isNotBlank()
+                    key.equals("peer_direct", ignoreCase = true) && value == "true"
                 }
                 var udpReadyLogged = false
                 while (currentCoroutineContext().isActive && transportCore === core) {

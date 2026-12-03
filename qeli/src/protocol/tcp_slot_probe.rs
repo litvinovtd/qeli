@@ -140,3 +140,90 @@ mod budget_tests {
         tokio::join!(server_side, client_side);
     }
 }
+
+// The client-side detector verifies actual bidirectional record delivery on a
+// fresh authenticated carrier. This tiny pre-commit exchange is independent of
+// the server's throughput comparison for degraded downlink slots.
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "server", feature = "experimental-peer-client")
+))]
+pub(crate) const RECOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "server", feature = "experimental-peer-client")
+))]
+const RECOVERY_MAGIC: &[u8] = b"QELI-TCP-ACK-RECOVERY";
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "server", feature = "experimental-peer-client")
+))]
+const RECOVERY_CHALLENGE: usize = 768;
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn recovery_payload(record: &[u8]) -> Option<&[u8]> {
+    let payload = record.strip_prefix(RECOVERY_MAGIC)?;
+    (payload.len() == RECOVERY_CHALLENGE).then_some(payload)
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+pub(crate) async fn confirm_recovery<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    framing: Framing,
+    tx: &mut PacketCodec,
+    rx: &mut PacketCodec,
+) -> anyhow::Result<()> {
+    use rand::RngExt;
+    let mut challenge = RECOVERY_MAGIC.to_vec();
+    challenge.extend_from_slice(&rand::rng().random::<[u8; RECOVERY_CHALLENGE]>());
+    tokio::time::timeout(RECOVERY_BUDGET, async {
+        stream
+            .write_all_flush(&tx.encrypt_packet(&challenge, &[])?)
+            .await?;
+        let reply = rx.decrypt_packet(&read_record(stream, framing).await?)?;
+        anyhow::ensure!(
+            reply == challenge[RECOVERY_MAGIC.len()..],
+            "TCP recovery challenge mismatch"
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("TCP recovery data confirmation timed out"))?
+}
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "experimental-peer-client",
+    feature = "server"
+))]
+mod recovery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tcp_ack_recovery_rejects_an_authenticated_wrong_echo() {
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let client_side = async {
+            let mut tx = PacketCodec::new([1; 32]);
+            let mut rx = PacketCodec::new([2; 32]);
+            let error = confirm_recovery(&mut client, Framing::Tls, &mut tx, &mut rx)
+                .await
+                .expect_err("candidate echo must match");
+            assert!(error.to_string().contains("challenge mismatch"));
+        };
+        let server_side = async {
+            let mut rx = PacketCodec::new([1; 32]);
+            let mut tx = PacketCodec::new([2; 32]);
+            let request = rx
+                .decrypt_packet(&read_record(&mut server, Framing::Tls).await.unwrap())
+                .unwrap();
+            let mut payload = recovery_payload(&request).unwrap().to_vec();
+            payload[0] ^= 1;
+            server
+                .write_all_flush(&tx.encrypt_packet(&payload, &[]).unwrap())
+                .await
+                .unwrap();
+        };
+        tokio::join!(client_side, server_side);
+    }
+}

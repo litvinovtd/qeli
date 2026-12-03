@@ -172,7 +172,7 @@ class ClientConfigKeyContractTests(unittest.TestCase):
         self.assertEqual({gate for gate, _ in declarations}, {None, "experimental-peer-client"})
         self.assertEqual(sum(not key.startswith("logging.") for key in standard), 86)
         self.assertEqual(len(standard), 89)
-        self.assertEqual(gated, {"experimental_peer": "", "experimental_peer_port": "45444"})
+        self.assertEqual(gated, {"peer_direct": "false"})
         expected = standard | gated
         self.assertEqual(len(expected), len(declarations))
         for lang in ("ru", "eng"):
@@ -218,7 +218,7 @@ class ClientConfigKeyContractTests(unittest.TestCase):
         expected = rust_runtime_contract(peer_client=False)
         self.assertEqual(fixture_keys, expected)
         self.assertEqual(asserted_keys, expected)
-        self.assertEqual(rust_runtime_contract() - expected, {"experimental_peer", "experimental_peer_port"})
+        self.assertEqual(rust_runtime_contract() - expected, {"peer_direct"})
 
     def test_every_platform_recognizes_the_exact_rust_and_gui_key_union(self):
         expected = rust_contract()
@@ -230,7 +230,7 @@ class ClientConfigKeyContractTests(unittest.TestCase):
         # plus all generated/maintained mirrors must not make the equality checks vacuous.
         # Full IPv6 adds ipv6/leak controls/lan_subnet_ipv6 and the shared REALITY core adds
         # its three transport-owned settings; roaming adds one shared session-policy key.
-        self.assertEqual(len(expected), 88)
+        self.assertEqual(len(expected), 87)
 
     def test_literal_dotted_queue_key_is_carried_without_logging_aliases(self):
         self.assertIn("tun.tx_queue_len", rust_runtime_contract())

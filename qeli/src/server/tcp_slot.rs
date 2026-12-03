@@ -1,7 +1,7 @@
 //! Linux TCP_INFO for the accepted socket, independent of its protocol wrapper.
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -85,23 +85,11 @@ fn parse_tcp_info(bytes: &[u8]) -> Option<TcpInfo> {
 }
 
 fn sample(socket: &OwnedFd) -> Option<TcpInfo> {
-    let mut bytes = [0u8; 232];
-    let mut len = bytes.len() as libc::socklen_t;
-    // SAFETY: the owned TCP fd remains open during the call. The kernel may
-    // write up to len bytes to the initialized buffer and updates len in place.
-    let result = unsafe {
-        libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::IPPROTO_TCP,
-            libc::TCP_INFO,
-            bytes.as_mut_ptr().cast(),
-            &mut len,
-        )
-    };
-    if result != 0 {
-        return None;
-    }
-    parse_tcp_info(bytes.get(..len as usize)?)
+    let mut bytes = [0; 232];
+    parse_tcp_info(crate::transport_core::linux_tcp_info::read(
+        socket.as_fd(),
+        &mut bytes,
+    )?)
 }
 
 fn current() -> Option<TcpInfo> {

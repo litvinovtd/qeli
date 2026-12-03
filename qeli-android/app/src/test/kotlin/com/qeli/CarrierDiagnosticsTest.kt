@@ -107,6 +107,26 @@ class CarrierDiagnosticsTest {
     }
 
     @Test
+    fun `automatic peer reports track each connection and omit both addresses`() {
+        val sampler = CarrierDiagnosticsSampler()
+        fun sample(elapsed: Long, first: JSONObject, swapped: Boolean = false): CarrierDiagnosticsSample {
+            val one = first.put("peer_id", 1)
+            val two = peer("udp", "udp_verified").put("peer_id", 2)
+            val peers = if (swapped) JSONArray().put(two).put(one) else JSONArray().put(one).put(two)
+            return sampler.sample(snapshot(elapsed, 1000).put("peer_direct_peers", peers).toString(),
+                includeCarrierLines = false)
+        }
+        val both = sample(1000, peer("udp", "udp_verified"))
+        assertTrue(both.lines.size == 2)
+        assertFalse(both.snapshot!!.contains("10.77.0.3"))
+        assertFalse(both.snapshot!!.contains("secret.example"))
+        assertTrue(sample(2000, peer("udp", "udp_verified"), swapped = true).lines.isEmpty())
+        val fallback = sample(3000, peer("tcp", "udp_unavailable_tcp_verified"), swapped = true)
+        assertTrue(fallback.lines.single().contains("path=tcp"))
+        assertTrue(fallback.lines.single().contains("peer_id=1"))
+    }
+
+    @Test
     fun `a malformed peer record does not discard the carrier snapshot`() {
         for (invalid in listOf(
             peer("udp", "no_live_grant"),

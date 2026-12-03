@@ -272,13 +272,10 @@ pub struct ClientRoutingConfig {
     /// Accept server-pushed routes. Does not disable local routing or tunnel DNS.
     #[serde(default = "default_true")]
     pub pull_routes: bool,
-    /// Local consent for exactly one VPN lease in an experimental build.
+    /// Permit server-coordinated direct carriers for this connection.
     #[cfg(feature = "experimental-peer-client")]
     #[serde(default)]
-    pub experimental_peer: Option<std::net::IpAddr>,
-    #[cfg(feature = "experimental-peer-client")]
-    #[serde(default = "default_peer_port")]
-    pub experimental_peer_port: u16,
+    pub peer_direct: bool,
     #[serde(default)]
     pub include: Vec<String>,
     #[serde(default)]
@@ -368,11 +365,6 @@ impl Default for ClientRoutingConfig {
         // Match serde's per-field defaults even for direct Rust construction.
         serde_json::from_str("{}").expect("routing defaults")
     }
-}
-
-#[cfg(feature = "experimental-peer-client")]
-fn default_peer_port() -> u16 {
-    45444
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -848,23 +840,10 @@ impl ClientConfig {
         cfg.routing.add_default_gateway = q.bool_or("gateway", cfg.routing.add_default_gateway);
         cfg.routing.pull_routes = q.bool_or("pull_routes", cfg.routing.pull_routes);
         #[cfg(feature = "experimental-peer-client")]
-        if let Some(value) = q.get("experimental_peer_port") {
-            cfg.routing.experimental_peer_port = value
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port >= 1024)
-                .ok_or_else(|| anyhow::anyhow!("experimental_peer_port must be 1024..65535"))?;
-        }
-        #[cfg(feature = "experimental-peer-client")]
-        if let Some(raw) = q.get("experimental_peer").filter(|raw| !raw.is_empty()) {
-            let address = raw
-                .parse()
-                .map_err(|_| anyhow::anyhow!("experimental_peer requires one VPN IP address"))?;
-            anyhow::ensure!(
-                crate::protocol::control_v2::peer::valid_lease(address),
-                "experimental_peer requires a unicast VPN lease"
-            );
-            cfg.routing.experimental_peer = Some(address);
+        if let Some(value) = q.get("peer_direct") {
+            cfg.routing.peer_direct = value
+                .parse::<bool>()
+                .map_err(|_| anyhow::anyhow!("peer_direct must be true or false"))?;
         }
         if let Some(d) = q.get("dns").filter(|s| !s.is_empty()) {
             cfg.dns.mode = d.to_string();
@@ -1787,15 +1766,8 @@ impl ClientConfig {
             q.set("pull_routes", "false");
         }
         #[cfg(feature = "experimental-peer-client")]
-        if let Some(peer) = self.routing.experimental_peer {
-            q.set("experimental_peer", peer.to_string());
-        }
-        #[cfg(feature = "experimental-peer-client")]
-        if self.routing.experimental_peer_port != default_peer_port() {
-            q.set(
-                "experimental_peer_port",
-                self.routing.experimental_peer_port.to_string(),
-            );
+        if self.routing.peer_direct {
+            q.set("peer_direct", "true");
         }
         if self.routing.gateway_nat {
             q.set("gateway_nat", "true");
@@ -2206,43 +2178,28 @@ sni    = www.cloudflare.com
     }
     #[test]
     #[cfg(feature = "experimental-peer-client")]
-    fn experimental_peer_stays_local_to_the_profile() {
+    fn peer_direct_stays_local_to_the_profile() {
         let parse = |value: &str| {
             ClientConfig::from_ini(
                 &IniDoc::parse(&format!("[qeli]\nserver = vpn.example:443\n{value}")).unwrap(),
             )
         };
-        assert!(parse("").unwrap().routing.experimental_peer.is_none());
-        assert_eq!(parse("").unwrap().routing.experimental_peer_port, 45444);
-        for value in ["0", "1023", "65536", "auto"] {
-            assert!(parse(&format!("experimental_peer_port={value}")).is_err());
-        }
-        for port in [1024, 50001, 65535] {
-            let cfg = parse(&format!("experimental_peer_port={port}")).unwrap();
-            let saved =
-                ClientConfig::from_ini(&IniDoc::parse(&cfg.to_ini_string()).unwrap()).unwrap();
-            assert_eq!(saved.routing.experimental_peer_port, port);
-            assert_eq!(
-                ClientConfig::from_link(&cfg.to_link(None))
-                    .routing
-                    .experimental_peer_port,
-                45444
-            );
-        }
-        for value in ["10.77.0.3", "fd77::3"] {
-            let cfg = parse(&format!("experimental_peer={value}")).unwrap();
-            let stored =
-                ClientConfig::from_ini(&IniDoc::parse(&cfg.to_ini_string()).unwrap()).unwrap();
-            assert_eq!(
-                stored.routing.experimental_peer,
-                Some(value.parse().unwrap())
-            );
-            let shared = ClientConfig::from_link(&cfg.to_link(None));
-            assert!(shared.routing.experimental_peer.is_none());
-        }
-        for value in ["10.77.0.0/24", "peer.example", "::", "224.1.2.3", "fe80::1"] {
-            assert!(parse(&format!("experimental_peer={value}")).is_err());
-        }
+        assert!(!parse("").unwrap().routing.peer_direct);
+        assert!(!parse("peer_direct=false").unwrap().routing.peer_direct);
+        let auto = parse("peer_direct=true").unwrap();
+        assert!(auto.routing.peer_direct);
+        assert!(
+            ClientConfig::from_ini(&IniDoc::parse(&auto.to_ini_string()).unwrap())
+                .unwrap()
+                .routing
+                .peer_direct
+        );
+        assert!(
+            !ClientConfig::from_link(&auto.to_link(None))
+                .routing
+                .peer_direct
+        );
+        assert!(parse("peer_direct=auto").is_err());
     }
 
     #[test]

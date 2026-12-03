@@ -31,6 +31,9 @@ use zeroize::Zeroize;
 
 pub(crate) mod server_identity;
 
+#[cfg(all(target_os = "linux", feature = "experimental-roaming", any(feature = "server", feature = "experimental-peer-client")))]
+pub(crate) mod linux_tcp_info;
+
 #[cfg(any(feature = "client", feature = "server", feature = "transport-core-ffi"))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod buffer_pool;
@@ -1006,7 +1009,7 @@ pub(crate) struct RuntimeCounters {
         feature = "experimental-peer-client",
         any(target_os = "linux", target_os = "android")
     ))]
-    pub(crate) peer: std::sync::Mutex<Option<Arc<peer_metrics::PeerMetrics>>>,
+    pub(crate) auto_peers: std::sync::Mutex<Option<Vec<Arc<peer_metrics::PeerMetrics>>>>,
     #[cfg(any(feature = "client", test))]
     pub tcp_carriers: tcp_carrier_metrics::Registry,
     pub tx_packets: portable_atomic::AtomicU64,
@@ -1022,6 +1025,24 @@ pub(crate) struct RuntimeCounters {
 
 #[cfg(any(feature = "client", test))]
 impl RuntimeCounters {
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    pub(crate) fn add_peer_diagnostics(
+        &self,
+        object: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+        if let Some(peers) =
+            crate::util::lock_or_recover(&self.auto_peers, "peer diagnostics").as_ref()
+        {
+            object.insert(
+                "peer_direct_peers".into(),
+                serde_json::Value::Array(peers.iter().map(|peer| peer.snapshot()).collect()),
+            );
+        }
+    }
+
     fn carrier_diagnostics_json(&self, finished: bool) -> Vec<u8> {
         let bytes = if finished {
             self.tcp_carriers.finished_json()
@@ -1032,11 +1053,9 @@ impl RuntimeCounters {
             feature = "experimental-peer-client",
             any(target_os = "linux", target_os = "android")
         ))]
-        if let Some(peer) = crate::util::lock_or_recover(&self.peer, "peer diagnostics").as_ref() {
-            if let Ok(serde_json::Value::Object(mut object)) = serde_json::from_slice(&bytes) {
-                object.insert("peer_direct".into(), peer.snapshot());
-                return serde_json::Value::Object(object).to_string().into_bytes();
-            }
+        if let Ok(serde_json::Value::Object(mut object)) = serde_json::from_slice(&bytes) {
+            self.add_peer_diagnostics(&mut object);
+            return serde_json::Value::Object(object).to_string().into_bytes();
         }
         bytes
     }
@@ -1050,23 +1069,27 @@ mod peer_diagnostics_tests {
     #[test]
     fn peer_diagnostics_survive_terminal_snapshot() {
         let counters = RuntimeCounters::default();
-        let peer = Arc::new(peer_metrics::PeerMetrics::new("10.77.0.3".parse().unwrap()));
+        let peer = Arc::new(peer_metrics::PeerMetrics::new(
+            "10.77.0.3".parse().unwrap(),
+            1,
+        ));
         peer.tx[0].store(120, Ordering::Relaxed);
         peer.previous.store(1, Ordering::Relaxed);
-        *crate::util::lock_or_recover(&counters.peer, "peer diagnostics") = Some(peer.clone());
+        *crate::util::lock_or_recover(&counters.auto_peers, "peer diagnostics") =
+            Some(vec![peer.clone()]);
         let live: serde_json::Value =
             serde_json::from_slice(&counters.carrier_diagnostics_json(false)).unwrap();
-        assert_eq!(live["peer_direct"]["path"], "udp");
+        assert_eq!(live["peer_direct_peers"][0]["path"], "udp");
         peer.previous.store(5, Ordering::Relaxed);
         let finished: serde_json::Value =
             serde_json::from_slice(&counters.carrier_diagnostics_json(true)).unwrap();
         assert_eq!(finished["finished"], true);
-        assert_eq!(finished["peer_direct"]["path"], "shutdown");
-        assert_eq!(finished["peer_direct"]["udp_tx_bytes"], 120);
+        assert_eq!(finished["peer_direct_peers"][0]["path"], "shutdown");
+        assert_eq!(finished["peer_direct_peers"][0]["udp_tx_bytes"], 120);
         let next: serde_json::Value =
             serde_json::from_slice(&RuntimeCounters::default().carrier_diagnostics_json(false))
                 .unwrap();
-        assert!(next.get("peer_direct").is_none());
+        assert!(next.get("peer_direct_peers").is_none());
     }
 }
 

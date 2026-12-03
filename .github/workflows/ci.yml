@@ -204,13 +204,26 @@ jobs:
           grep -F "release qeli server builds require --features jemalloc" "$log"
       - name: Build release server and direct peer client with distribution features
         run: cargo build --locked --bin qeli --release --features jemalloc,experimental-peer-control,experimental-peer-client
-      - name: Isolated direct UDP to TCP to server with kill switch
-        timeout-minutes: 8
+      - name: Concurrent auto-discovered peers with kill switch
+        timeout-minutes: 10
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends iproute2 iptables nftables tcpdump conntrack
-          sudo bash ../scripts/p2p_profile_netns_prototype.sh "$PWD/target/release/qeli" \
-            --native-direct --nat-kill-switch --transport tcp --verify-status
+          sudo apt-get install -y --no-install-recommends iproute2 iptables nftables
+          sudo python3 -B ../scripts/p2p_profile_auto_netns.py "$PWD/target/release/qeli"
+          sudo python3 -B ../scripts/p2p_profile_auto_nat.py "$PWD/target/release/qeli"
+          sudo python3 -B ../scripts/p2p_profile_auto_failover.py "$PWD/target/release/qeli"
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" udp
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp overlap
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp nat
+          sudo python3 -B ../scripts/p2p_profile_slot_capacity.py "$PWD/target/release/qeli"
+      - name: Replace a stalled relay TCP socket after validating its candidate
+        timeout-minutes: 7
+        run: |
+          sudo python3 -B ../scripts/p2p_tcp_ack_recovery_netns.py "$PWD/target/release/qeli" fake-tls good
+          sudo python3 -B ../scripts/p2p_tcp_ack_recovery_netns.py "$PWD/target/release/qeli" reality-tls good
+          sudo python3 -B ../scripts/p2p_tcp_ack_recovery_netns.py "$PWD/target/release/qeli" fake-tls blocked
+          sudo python3 -B ../scripts/p2p_tcp_ack_recovery_netns.py "$PWD/target/release/qeli" reality-tls blocked
       - name: Server library without client feature
         env:
           RUSTFLAGS: -D warnings

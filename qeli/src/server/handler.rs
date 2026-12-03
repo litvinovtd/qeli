@@ -514,6 +514,8 @@ pub struct SessionShared {
     pub(crate) ndp_ready: std::sync::atomic::AtomicBool,
     #[cfg(feature = "experimental-peer-control")]
     pub(crate) peer_authorization: bool,
+    #[cfg(feature = "experimental-peer-control")]
+    pub(crate) peer_discovery: Option<super::peer_control::Discovery>,
     pub session_id: u64,
     pub username: String,
     /// Per-device key (`username:hex(device_id)` or just `username`). Sessions are
@@ -1483,6 +1485,11 @@ where
 
             let session = Arc::new(SessionShared {
                 ndp_ready: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(feature = "experimental-peer-control")]
+                peer_discovery: crate::server::peer_control::Discovery::negotiated(
+                    profile.carrier_capabilities(false),
+                    capabilities,
+                ),
                 #[cfg(feature = "experimental-peer-control")]
                 peer_authorization: crate::protocol::capabilities::peer_authorization_negotiated(
                     profile.carrier_capabilities(false),
@@ -2958,6 +2965,17 @@ async fn run_stream<R, W>(
                     )
                     .await??;
                     plaintext = server_rx.decrypt_packet(&record)?;
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(challenge) = crate::protocol::tcp_slot_probe::recovery_payload(&plaintext) {
+                    use crate::protocol::tcp_slot_probe::RECOVERY_BUDGET;
+                    let reply = lock_or_recover(&server_tx, "tcp::recovery_reply")
+                        .encrypt_packet(challenge, &[])?;
+                    plaintext = tokio::time::timeout(RECOVERY_BUDGET, async {
+                        write_half.write_all_flush(&reply).await?;
+                        let record = read_record(&mut read_half, framing).await?;
+                        Ok::<_, anyhow::Error>(server_rx.decrypt_packet(&record)?)
+                    }).await??;
                 }
                 if plaintext != crate::protocol::roaming::TCP_RESUME_COMMIT {
                     anyhow::bail!("unexpected TCP resume commit confirmation");

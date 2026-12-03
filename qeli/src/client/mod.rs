@@ -55,6 +55,8 @@ pub mod route;
 #[cfg(target_os = "linux")]
 mod status_writer;
 mod tcp_attach;
+#[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+mod tcp_ack_recovery;
 #[cfg(target_os = "linux")]
 mod tun_recovery;
 
@@ -2243,10 +2245,8 @@ impl ClientStatusReporter {
         ))]
         let body = {
             let mut body = body;
-            if let Some(peer) =
-                crate::util::lock_or_recover(&counters.peer, "peer diagnostics").as_ref()
-            {
-                body["stats"]["peer_direct"] = peer.snapshot();
+            if let Some(stats) = body["stats"].as_object_mut() {
+                counters.add_peer_diagnostics(stats);
             }
             body
         };
@@ -4332,6 +4332,13 @@ async fn connect_reality(
             ))
         }
     };
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    let ack_socket = if config.routing.peer_direct && config.server.local_port == 0 {
+        use std::os::fd::AsFd;
+        stream.as_fd().try_clone_to_owned().ok()
+    } else {
+        None
+    };
     let tls = crate::protocol::realtls::stream::RealTlsStream::new(stream, est);
     let h2 = tokio::time::timeout(
         to,
@@ -4346,6 +4353,12 @@ async fn connect_reality(
     })?
     .map_err(|error| anyhow::anyhow!("reality-tls HTTP/2 carrier failed: {error}"))?;
     log::info!("REALITY-TLS carrier: genuine HTTP/2 stream");
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    let h2 = {
+        let mut h2 = h2;
+        h2.ack_socket = ack_socket;
+        h2
+    };
     Ok(h2)
 }
 
@@ -4659,12 +4672,33 @@ struct ClientTerminalControl {
     written: tokio::sync::oneshot::Sender<()>,
 }
 
+struct AckSocket {
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    socket: Option<std::os::fd::OwnedFd>,
+}
+
+fn split_tracked_tcp<S: crate::protocol::obfs::SplitStream>(
+    mut stream: S,
+    tracking: bool,
+) -> (S::R, S::W, AckSocket) {
+    #[cfg(not(all(target_os = "linux", feature = "experimental-peer-client")))]
+    let _ = (&mut stream, tracking);
+    let socket = AckSocket {
+        #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+        socket: stream.take_ack_socket(tracking),
+    };
+    let (reader, writer) = stream.split_io();
+    (reader, writer, socket)
+}
+
 #[derive(Clone)]
 struct ClientStreamSender {
     logical_slot_id: u32,
     sender: mpsc::Sender<QueuedUplink>,
     terminal_sender: mpsc::Sender<ClientTerminalControl>,
     metrics: Option<Arc<CarrierMetrics>>,
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    ack_monitor: Option<tcp_ack_recovery::SharedMonitor>,
 }
 
 const TCP_RETIRED_STREAM_LINGER: Duration = Duration::from_secs(6);
@@ -4701,6 +4735,20 @@ async fn finish_retired_tcp_streams(retired: Vec<ClientStreamSender>, budget: Du
 }
 
 impl ClientStreamSender {
+    fn with_ack_socket(self, socket: AckSocket) -> Self {
+        #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+        {
+            let mut output = self;
+            output.ack_monitor = socket.socket.map(tcp_ack_recovery::Monitor::shared);
+            output
+        }
+        #[cfg(not(all(target_os = "linux", feature = "experimental-peer-client")))]
+        {
+            let _ = socket;
+            self
+        }
+    }
+
     fn try_send(
         &self,
         packet: ClientUplink,
@@ -4827,6 +4875,8 @@ mod tcp_uplink_tests {
                 sender,
                 terminal_sender,
                 metrics: None,
+                #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                ack_monitor: None,
             },
             receiver,
         )
@@ -4871,6 +4921,8 @@ mod tcp_uplink_tests {
             sender,
             terminal_sender,
             metrics: None,
+            #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+            ack_monitor: None,
         }];
         let counters = UplinkCounters::default();
         // Two 64-packet reader bursts collide on one pinned carrier before it drains.
@@ -5173,18 +5225,24 @@ mod tcp_resume_client_tests {
                 sender: old_zero,
                 terminal_sender: terminal_sender.clone(),
                 metrics: None,
+                #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                ack_monitor: None,
             },
             ClientStreamSender {
                 logical_slot_id: 1,
                 sender: old_one,
                 terminal_sender: terminal_sender.clone(),
                 metrics: None,
+                #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                ack_monitor: None,
             },
             ClientStreamSender {
                 logical_slot_id: 2,
                 sender: old_two,
                 terminal_sender: terminal_sender.clone(),
                 metrics: None,
+                #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                ack_monitor: None,
             },
         ];
         let retired = publish_tcp_path_handover(
@@ -5194,6 +5252,8 @@ mod tcp_resume_client_tests {
                 sender: new_zero,
                 terminal_sender,
                 metrics: None,
+                #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                ack_monitor: None,
             },
         );
         assert_eq!(retired, 3);
@@ -5212,6 +5272,8 @@ mod tcp_resume_client_tests {
                 sender,
                 terminal_sender: terminal_sender.clone(),
                 metrics: None,
+                #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                ack_monitor: None,
             }
         };
         let mut outputs = vec![sender(0), sender(1), sender(2), sender(3)];
@@ -5333,6 +5395,14 @@ mod tcp_resume_client_tests {
         );
         assert!(decode_hex_array::<16>("ab").is_none());
         assert!(decode_hex_array::<16>(&"zz".repeat(16)).is_none());
+    }
+}
+
+impl std::ops::Deref for ClientUplink {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_ref()
     }
 }
 
@@ -5922,6 +5992,8 @@ where
         sender: out_tx,
         terminal_sender: terminal_tx.clone(),
         metrics: Some(carrier_metrics.clone()),
+        #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+        ack_monitor: None,
     };
     let base = tokio::time::Instant::now();
     let last_rx = Arc::new(AtomicU64::new(0));
@@ -6962,7 +7034,15 @@ where
     // / connection drop). The writer stays in the select loop (writes inside a
     // branch body run to completion and are never cancelled).
     stream.set_opportunistic_batching(recordizer.as_ref().is_some_and(|mux| mux.opportunistic));
-    let (primary_r, primary_w) = stream.split_io();
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    let ack_recovery_enabled = tcp_resume.is_some()
+        && peer_consent.is_some()
+        && config.server.local_port == 0
+        && server_capabilities.is_some_and(|caps| caps.contains(
+            crate::protocol::capabilities::server_capability::TCP_ACK_RECOVERY_V1));
+    #[cfg(not(all(target_os = "linux", feature = "experimental-peer-client")))]
+    let ack_recovery_enabled = false;
+    let (primary_r, primary_w, ack_socket) = split_tracked_tcp(stream, ack_recovery_enabled);
     // Plain mode uses raw records directly. Current reality-tls uses the same
     // private raw framing inside genuine HTTP/2; legacy camouflage modes retain
     // their TLS-dressed inner records.
@@ -7060,7 +7140,7 @@ where
     };
 
     // Stream #0 = the primary (already authenticated) connection.
-    crate::util::lock_or_recover(&outs, "client::outs").push(spawn_stream(
+    let primary = spawn_stream(
         primary_r,
         primary_w,
         client_rx,
@@ -7076,7 +7156,8 @@ where
         last_live_lost_at.clone(),
         stream_tasks.clone(),
         pump.clone(),
-    ));
+    ).with_ack_socket(ack_socket);
+    crate::util::lock_or_recover(&outs, "client::outs").push(primary);
 
     // Report our tunnel MTU (#13). The stream writer takes plaintext and encrypts it, so the
     // control frame goes out the same authenticated path as a packet — no special casing, and
@@ -7139,7 +7220,7 @@ where
                             .as_ref()
                             .is_some_and(|mux| mux.opportunistic),
                     );
-                    let (r, w) = s.split_io();
+                    let (r, w, ack_socket) = split_tracked_tcp(s, ack_recovery_enabled);
                     crate::util::lock_or_recover(&outs, "client::outs").push(spawn_stream(
                         r,
                         w,
@@ -7156,7 +7237,7 @@ where
                         last_live_lost_at.clone(),
                         stream_tasks.clone(),
                         pump.clone(),
-                    ));
+                    ).with_ack_socket(ack_socket));
                 }
                 Err(e) => log::warn!("bonded stream #{} attach failed: {e:#}", idx),
             }
@@ -7239,7 +7320,7 @@ where
                                 .as_ref()
                                 .is_some_and(|mux| mux.opportunistic),
                         );
-                        let (r, w) = s.split_io();
+                        let (r, w, ack_socket) = split_tracked_tcp(s, ack_recovery_enabled);
                         crate::util::lock_or_recover(&outs_r, "client::outs_r").push(spawn_stream(
                             r,
                             w,
@@ -7256,7 +7337,7 @@ where
                             last_live_lost_at_r.clone(),
                             stream_tasks_r.clone(),
                             pump_r.clone(),
-                        ));
+                        ).with_ack_socket(ack_socket));
                         idx = idx.saturating_add(1);
                         desired_r.store(cur + 1, Ordering::Release);
                         grace = 1;
@@ -7301,6 +7382,10 @@ where
         let handover_enabled_m = tcp_handover_enabled;
         stream_tasks.spawn(async move {
             let mut restore_cursor = 0;
+            #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+            let mut next_recovery_attempt = tokio::time::Instant::now();
+            #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+            let mut recovery_cursor = 0u32;
             let mut tick = tokio::time::interval(TCP_RESUME_MAINTENANCE_TICK);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -7341,8 +7426,21 @@ where
                 } else {
                     None
                 };
+                #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                let recovery = if complete && probe.is_none() && ack_recovery_enabled
+                    && tokio::time::Instant::now() >= next_recovery_attempt
+                {
+                    let outputs = crate::util::lock_or_recover(&outs_m, "client::tcp_recovery");
+                    outputs.iter().filter(|out| out.logical_slot_id < desired as u32 && !out.is_closed())
+                        .filter_map(|out| tcp_ack_recovery::Ticket::check(out.logical_slot_id, out.ack_monitor.as_ref()?))
+                        .min_by_key(|ticket| ticket.slot.wrapping_sub(recovery_cursor))
+                } else { None };
                 #[cfg(feature = "experimental-roaming")]
-                if complete && probe.is_none() {
+                let replacement_slot = probe.map(|request| request.slot);
+                #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                let replacement_slot = replacement_slot.or(recovery.as_ref().map(|ticket| ticket.slot));
+                #[cfg(feature = "experimental-roaming")]
+                if complete && replacement_slot.is_none() {
                     continue;
                 }
                 #[cfg(not(feature = "experimental-roaming"))]
@@ -7362,8 +7460,8 @@ where
                         active.contains_key(&slot)
                     });
                     #[cfg(feature = "experimental-roaming")]
-                    let missing = match probe {
-                        Some(request) => active.contains_key(&request.slot).then_some(request.slot),
+                    let missing = match replacement_slot {
+                        Some(slot) => active.contains_key(&slot).then_some(slot),
                         None => missing,
                     };
                     drop(active);
@@ -7383,8 +7481,37 @@ where
                     raw_index as u32
                 };
 
+                #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                if let Some(ticket) = &recovery {
+                    recovery_cursor = ticket.slot.wrapping_add(1);
+                    next_recovery_attempt = tokio::time::Instant::now() + tcp_ack_recovery::RETRY_INTERVAL;
+                }
                 let attempt = async {
                     let timeout = Duration::from_secs(cfg_m.server.connection_timeout_secs.max(1));
+                    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                    if let Some(ticket) = &recovery {
+                        let progress = tcp_attach::AttachProgress::default();
+                        let (mut stream, mut pending) = tokio::time::timeout(
+                            timeout.min(tcp_ack_recovery::PREPARE_BUDGET), async {
+                                let mut stream = conn_m(StreamConnectRequest::default()).await?;
+                                let pending = tcp_prepare_attach_handshake(
+                                    &mut stream, &cfg_m, &token_m, logical_slot_id,
+                                    resume_m.as_deref(), false, identity_m.clone(), &progress,
+                                ).await?;
+                                Ok::<_, anyhow::Error>((stream, pending))
+                            }
+                        ).await.map_err(|_| anyhow::anyhow!("TCP recovery preparation timed out at {}", progress.stage()))??;
+                        crate::protocol::tcp_slot_probe::confirm_recovery(
+                            &mut stream, pending.framing, &mut pending.tx, &mut pending.rx,
+                        ).await?;
+                        anyhow::ensure!(ticket.still_stalled(), "TCP slot resumed ACK progress during recovery");
+                        let (rx, tx) = tokio::time::timeout(
+                            timeout.min(tcp_attach::PROBE_COMMIT_TIMEOUT),
+                            finish_tcp_secondary_handshake(&mut stream, pending, &progress),
+                        ).await.map_err(|_| anyhow::anyhow!("TCP recovery commit timed out at {}", progress.stage()))??;
+                        log::info!("TCP ACK recovery committed verified replacement for slot {logical_slot_id}");
+                        return Ok((stream, rx, tx));
+                    }
                     #[cfg(feature = "experimental-roaming")]
                     if let Some(request) = probe {
                         let progress = tcp_attach::AttachProgress::default();
@@ -7464,7 +7591,7 @@ where
                                 .as_ref()
                                 .is_some_and(|mux| mux.opportunistic),
                         );
-                        let (reader, writer) = stream.split_io();
+                        let (reader, writer, ack_socket) = split_tracked_tcp(stream, ack_recovery_enabled);
                         let replacement = spawn_stream(
                             reader,
                             writer,
@@ -7481,7 +7608,7 @@ where
                             last_live_lost_at_m.clone(),
                             stream_tasks_m.clone(),
                             pump_m.clone(),
-                        );
+                        ).with_ack_socket(ack_socket);
                         let mut outputs = crate::util::lock_or_recover(&outs_m, "client::outs_m");
                         let retired = replace_tcp_slot_output(&mut outputs, replacement);
                         log::info!(
@@ -7629,7 +7756,7 @@ where
                 match attempt {
                     Ok((mut stream, rx, tx)) => {
                         stream.set_opportunistic_batching(pump_h.recordizer.as_ref().is_some_and(|mux| mux.opportunistic));
-                        let (reader, writer) = stream.split_io();
+                        let (reader, writer, ack_socket) = split_tracked_tcp(stream, ack_recovery_enabled);
                         let replacement = spawn_stream(
                             reader,
                             writer,
@@ -7646,7 +7773,7 @@ where
                             last_live_lost_at_h.clone(),
                             stream_tasks_h.clone(),
                             pump_h.clone(),
-                        );
+                        ).with_ack_socket(ack_socket);
                         let mut outputs = crate::util::lock_or_recover(&outs_h, "client::outs_h");
                         let retired = publish_tcp_path_handover(&mut outputs, replacement);
                         log::info!(
@@ -7755,7 +7882,7 @@ where
             _ = cancel_tick.tick() => {
                 if cancel.load(Ordering::Acquire) { break; }
                 #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
-                if let Some(frame) = peer_control_output(&peer_consent) {
+                if let Some(frame) = peer_control_output(&peer_consent).or_else(|| direct_paths.keepalive()) {
                     // This is advisory control. Use a live stream's ordinary bounded queue,
                     // preserving the reserved queue for terminal events and their ACKs.
                     let writers = crate::util::lock_or_recover(&outs, "client::outs");
@@ -7764,10 +7891,21 @@ where
                     }
                 }
                 #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
-                direct_paths.refresh();
+                direct_paths.refresh().await;
             }
 
-            packet = tun_pump.recv_from_tun() => {
+            packet = async {
+                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                {
+                    tokio::select! {
+                        biased;
+                        recovered = direct_paths.recv_fallback() => Some(ClientUplink::Owned(recovered)),
+                        fresh = tun_pump.recv_from_tun() => fresh.map(ClientUplink::Tun),
+                    }
+                }
+                #[cfg(not(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android"))))]
+                tun_pump.recv_from_tun().await.map(ClientUplink::Tun)
+            } => {
                 let Some(ip_packet) = packet else {
                     log::warn!("TCP: TUN reader stopped — reconnecting");
                     break;
@@ -7782,13 +7920,13 @@ where
                     }
                     continue;
                 }
-                trace::record(trace::Dir::Tx, "client.tcp", ip_packet.len(), 0);
-                runtime_counters.tx_packets.fetch_add(1, Ordering::Relaxed);
-                runtime_counters
-                    .tx_bytes
-                    .fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
-                #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
-                if direct_paths.try_send(ip_packet.as_ref()) { continue; }
+                if matches!(&ip_packet, ClientUplink::Tun(_)) {
+                    trace::record(trace::Dir::Tx, "client.tcp", ip_packet.len(), 0);
+                    runtime_counters.tx_packets.fetch_add(1, Ordering::Relaxed);
+                    runtime_counters.tx_bytes.fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
+                    #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                    if direct_paths.try_send(ip_packet.as_ref()) { continue; }
+                }
                 // Pin by flow hash, lazily dropping any dead stream (closed channel)
                 // and re-pinning onto a live one. Resume-capable sessions hash over the
                 // negotiated stable slot namespace, so losing/restoring another carrier does
@@ -7802,7 +7940,7 @@ where
                     drop(ip_packet);
                     ClientUplink::Bonded(packet)
                 } else {
-                    ClientUplink::Tun(ip_packet)
+                    ip_packet
                 };
                 queue_tcp_uplink(&mut g, pkt, h, stable_stream_width, &runtime_counters.tcp_uplink);
             }
@@ -12587,9 +12725,9 @@ pub(crate) async fn run_udp_tunnel(
 
             _ = udp_buffer_tick.tick() => {
                 #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
-                direct_paths.refresh();
+                direct_paths.refresh().await;
                 #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
-                if let Some(frame) = peer_control_output(&peer_consent) {
+                if let Some(frame) = peer_control_output(&peer_consent).or_else(|| direct_paths.keepalive()) {
                     // This record uses the current authenticated carrier, including its CID wrapper.
                     let _ = send_client_udp_terminal_control(&frame, &mut client_tx, &socket,
                         udp_framing, &mut quic_pn, &mut wire_record, &mut quic_record).await;
@@ -13055,7 +13193,18 @@ pub(crate) async fn run_udp_tunnel(
                 }
             }
 
-            packet = tun_pump.recv_from_tun() => {
+            packet = async {
+                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                {
+                    tokio::select! {
+                        biased;
+                        recovered = direct_paths.recv_fallback() => Some(ClientUplink::Owned(recovered)),
+                        fresh = tun_pump.recv_from_tun() => fresh.map(ClientUplink::Tun),
+                    }
+                }
+                #[cfg(not(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android"))))]
+                tun_pump.recv_from_tun().await.map(ClientUplink::Tun)
+            } => {
                 if last_pmtu_data_activity.elapsed() > Duration::from_secs(30) {
                     live_mtu_due.reset_immediately();
                 }
@@ -13104,13 +13253,13 @@ pub(crate) async fn run_udp_tunnel(
                     }
                     continue;
                 }
-                trace::record(trace::Dir::Tx, "client.udp", ip_packet.len(), 0);
-                runtime_counters.tx_packets.fetch_add(1, Ordering::Relaxed);
-                runtime_counters
-                    .tx_bytes
-                    .fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
-                #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
-                if direct_paths.try_send(ip_packet.as_ref()) { continue; }
+                if matches!(&ip_packet, ClientUplink::Tun(_)) {
+                    trace::record(trace::Dir::Tx, "client.udp", ip_packet.len(), 0);
+                    runtime_counters.tx_packets.fetch_add(1, Ordering::Relaxed);
+                    runtime_counters.tx_bytes.fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
+                    #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                    if direct_paths.try_send(ip_packet.as_ref()) { continue; }
+                }
                 last_activity = tokio::time::Instant::now();
                 last_tx_inst = last_activity;
                 heartbeat_deadline = tokio::time::Instant::now()
@@ -16027,6 +16176,8 @@ mod retired_tcp_stream_tests {
                 sender,
                 terminal_sender,
                 metrics: None,
+                #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+                ack_monitor: None,
             },
             receiver,
         )

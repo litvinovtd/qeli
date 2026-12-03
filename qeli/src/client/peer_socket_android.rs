@@ -97,10 +97,9 @@ impl PeerPrimary {
     pub(crate) fn aborted(&self, id: u64) {
         drop(self.take(id));
     }
-    pub(crate) fn underlay(&self, local_port: u16, protect: Protect) -> PeerUnderlay {
+    pub(crate) fn underlay(&self, protect: Protect) -> PeerUnderlay {
         PeerUnderlay {
             primary: self.binding.subscribe(),
-            local_port,
             protect,
         }
     }
@@ -109,14 +108,29 @@ impl PeerPrimary {
 #[derive(Clone)]
 pub(crate) struct PeerUnderlay {
     primary: watch::Receiver<Option<Binding>>,
-    local_port: u16,
     protect: Protect,
 }
 
 pub(super) struct PeerSockets {
-    pub udp: Option<Arc<UdpSocket>>,
-    pub listener: Option<Arc<TcpListener>>,
+    pub udp: Arc<UdpSocket>,
+    pub listener: Arc<TcpListener>,
     pub outbound: PeerConnector,
+}
+
+pub(super) struct Reservation {
+    connector: PeerConnector,
+    udp: Arc<UdpSocket>,
+    listener: Arc<TcpListener>,
+}
+
+impl Reservation {
+    pub(super) fn port(&self) -> u16 {
+        self.connector.local_port
+    }
+
+    pub(super) fn current(&self) -> bool {
+        self.connector.current()
+    }
 }
 
 #[derive(Clone)]
@@ -124,6 +138,7 @@ pub(super) struct PeerConnector {
     policy: PeerUnderlay,
     binding: Binding,
     peer: SocketAddr,
+    local_port: u16,
 }
 pub(super) struct ObservedUdpGuard;
 
@@ -131,7 +146,51 @@ impl PeerUnderlay {
     pub(super) async fn still_current(&self, connector: &PeerConnector) -> bool {
         *self.primary.borrow() == Some(connector.binding)
     }
-    pub(super) async fn open(&self, remote: SocketAddr) -> Result<PeerSockets> {
+    pub(super) async fn reserve(&self) -> Result<Reservation> {
+        let binding = (*self.primary.borrow()).context("no committed protected Android carrier")?;
+        let mut connector = PeerConnector {
+            binding,
+            policy: self.clone(),
+            peer: SocketAddr::new(binding.source, 0),
+            local_port: 0,
+        };
+        for _ in 0..4 {
+            let tcp = connector.socket(Type::STREAM, Protocol::TCP, 0).await?;
+            connector.local_port = tcp
+                .local_addr()?
+                .as_socket()
+                .context("missing local TCP peer port")?
+                .port();
+            if connector.local_port < crate::protocol::control_v2::peer::MIN_PEER_PORT {
+                continue;
+            }
+            match connector.udp().await {
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse) =>
+                {
+                    continue
+                }
+                result => {
+                    let udp = result?;
+                    tcp.listen(8)?;
+                    return Ok(Reservation {
+                        connector,
+                        udp,
+                        listener: Arc::new(TcpListener::from_std(tcp.into())?),
+                    });
+                }
+            }
+        }
+        anyhow::bail!("no free shared TCP and UDP peer port")
+    }
+
+    pub(super) async fn open(
+        &self,
+        remote: SocketAddr,
+        reserved: &Reservation,
+    ) -> Result<PeerSockets> {
         let binding = (*self.primary.borrow()).context("no committed protected Android carrier")?;
         ensure!(
             crate::protocol::control_v2::peer::valid_lease(remote.ip())
@@ -141,22 +200,16 @@ impl PeerUnderlay {
                 && remote.ip() != binding.source,
             "invalid Android peer endpoint"
         );
-        let outbound = PeerConnector {
-            policy: self.clone(),
-            binding,
-            peer: remote,
-        };
-        let (udp, listener) = tokio::join!(outbound.udp(), outbound.listener());
-        let (udp, listener) = match (udp, listener) {
-            (Err(udp), Err(tcp)) => {
-                anyhow::bail!("no usable protected Android peer sockets: UDP {udp}, TCP {tcp}")
-            }
-            (udp, tcp) => (udp.ok(), tcp.ok()),
-        };
+        ensure!(
+            reserved.connector.binding == binding,
+            "reserved Android binding is no longer current"
+        );
+        let mut outbound = reserved.connector.clone();
+        outbound.peer = remote;
         Ok(PeerSockets {
-            udp,
-            listener,
             outbound,
+            udp: reserved.udp.clone(),
+            listener: reserved.listener.clone(),
         })
     }
 }
@@ -208,21 +261,14 @@ impl PeerConnector {
     }
     pub(super) async fn udp(&self) -> Result<Arc<UdpSocket>> {
         let socket = self
-            .socket(Type::DGRAM, Protocol::UDP, self.policy.local_port)
+            .socket(Type::DGRAM, Protocol::UDP, self.local_port)
             .await?;
         Ok(Arc::new(UdpSocket::from_std(socket.into())?))
-    }
-    pub(super) async fn listener(&self) -> Result<Arc<TcpListener>> {
-        let socket = self
-            .socket(Type::STREAM, Protocol::TCP, self.policy.local_port)
-            .await?;
-        socket.listen(8)?;
-        Ok(Arc::new(TcpListener::from_std(socket.into())?))
     }
     pub(super) async fn connect(&self, remote: SocketAddr) -> Result<TcpStream> {
         ensure!(remote == self.peer, "Android peer TCP endpoint changed");
         let socket = self
-            .socket(Type::STREAM, Protocol::TCP, self.policy.local_port)
+            .socket(Type::STREAM, Protocol::TCP, self.local_port)
             .await?;
         let result = crate::transport_core::carrier::connect_tcp(socket, remote).await;
         if result
@@ -243,9 +289,9 @@ impl PeerConnector {
     }
     pub(super) fn verify_accepted(&self, stream: &TcpStream) -> bool {
         self.current()
-            && stream
-                .local_addr()
-                .is_ok_and(|local| local.ip() == self.binding.source)
+            && stream.local_addr().is_ok_and(|local| {
+                local.ip() == self.binding.source && local.port() == self.local_port
+            })
             && SockRef::from(stream)
                 .mark()
                 .is_ok_and(|mark| mark == self.binding.mark)

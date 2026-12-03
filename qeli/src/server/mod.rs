@@ -181,13 +181,28 @@ impl TunIngress {
                 return Ok(());
             }
             if profile.config.routing.client_to_client {
-                sessions.client_relay_destination(
+                let destination = sessions.client_relay_destination(
                     source_session_id,
                     meta.source,
                     exit_access,
                     meta.destination,
                     &profile.tun_addresses,
-                )
+                );
+                #[cfg(feature = "experimental-peer-control")]
+                if destination.is_some()
+                    && profile
+                        .peer_direct_enabled
+                        .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    peer_control::hint(
+                        profile,
+                        &sessions,
+                        source_session_id,
+                        meta.source,
+                        meta.destination,
+                    );
+                }
+                destination
             } else {
                 None
             }
@@ -687,6 +702,8 @@ mod client_route_tests {
             ndp_ready: std::sync::atomic::AtomicBool::new(true),
             #[cfg(feature = "experimental-peer-control")]
             peer_authorization: false,
+            #[cfg(feature = "experimental-peer-control")]
+            peer_discovery: None,
             session_id: id,
             username: format!("test-{id}"),
             device_key: format!("device-{id}"),
@@ -1105,6 +1122,10 @@ pub struct ProfileRuntime {
     #[cfg(feature = "experimental-peer-control")]
     peer_direct_enabled: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "experimental-peer-control")]
+    peer_lan_enabled: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "experimental-peer-control")]
+    peer_lan_pool: Option<ipnet::Ipv4Net>,
+    #[cfg(feature = "experimental-peer-control")]
     peer_observer: peer_observation::Registry,
     /// Profile-wide exact ownership of TCP sessions retained during roaming grace.
     #[cfg(feature = "experimental-roaming")]
@@ -1162,7 +1183,19 @@ impl ProfileRuntime {
             .load(std::sync::atomic::Ordering::Acquire);
         #[cfg(not(feature = "experimental-peer-control"))]
         let enabled = false;
-        caps.with_peer_authorization(enabled)
+        let caps = caps.with_peer_authorization(enabled);
+        #[cfg(feature = "experimental-peer-control")]
+        if enabled
+            && self
+                .peer_lan_enabled
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return crate::protocol::capabilities::ServerCapabilities {
+                bits: caps.bits | crate::protocol::capabilities::server_capability::PEER_LAN_V1,
+                ..caps
+            };
+        }
+        caps
     }
 }
 
@@ -2216,6 +2249,11 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
         }
         if !seen.insert(&p.name) {
             anyhow::bail!("duplicate profile name: '{}'", p.name);
+        }
+        if p.routing.peer_direct_lan
+            && (!p.routing.peer_direct || p.tun.ip_mode == crate::config::server::IpMode::Ipv6)
+        {
+            anyhow::bail!("profile '{}': routing.peer_direct_lan requires routing.peer_direct and an IPv4 or dual TUN profile", p.name);
         }
         if p.routing.peer_direct {
             if !p.routing.client_to_client || p.tun.device_type != "tun" {
@@ -6598,7 +6636,7 @@ async fn run_profile_generation(
         pool: Arc::new(Mutex::new(pool)),
         sessions: Arc::new(RwLock::new(SessionMap {
             #[cfg(feature = "experimental-peer-control")]
-            peer_exchanges: peer_control::Exchanges::default(),
+            peer_exchanges: peer_control::Exchanges::new(pcfg.routing.peer_direct_lan),
             by_ip: HashMap::new(),
             by_address: HashMap::new(),
             by_token: HashMap::new(),
@@ -6612,6 +6650,10 @@ async fn run_profile_generation(
             .get(&name)
             .cloned()
             .unwrap_or_default(),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_lan_enabled: std::sync::atomic::AtomicBool::new(pcfg.routing.peer_direct_lan),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_lan_pool: pcfg.pool.cidr.parse().ok(),
         #[cfg(feature = "experimental-peer-control")]
         peer_observer: Default::default(),
         #[cfg(feature = "experimental-roaming")]
@@ -6650,6 +6692,11 @@ async fn run_profile_generation(
         .await
         .insert(name.clone(), profile.clone());
     teardown.registered_profile = Some(profile.clone());
+
+    #[cfg(feature = "experimental-peer-control")]
+    if pcfg.routing.peer_direct {
+        service_set.spawn(peer_control::sweep_provisional(profile.clone()));
+    }
 
     if let Some(proxy) = ndp_proxy {
         let ndp_profile = profile.clone();

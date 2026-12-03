@@ -1717,7 +1717,7 @@ def main():
     consent_modes.add_argument('--one-sided', action='store_true', help='enable peer consent on the first client only')
     consent_modes.add_argument('--no-client-opt-in', action='store_true', help='use two normal relay-only clients')
     parser.add_argument('--udp-cid', action='store_true', help='require UDP roaming on both consent clients')
-    parser.add_argument('--native-direct', action='store_true', help='measure native direct UDP, TCP and relay')
+    parser.add_argument('--native-direct', action='store_true', help='historical qualification of binaries with a manually selected peer')
     parser.add_argument('--port-forward', action='store_true', help='forward the native peer port on both NATs')
     parser.add_argument('--remap-udp', action='store_true', help='require two distinct translated native UDP ports')
     parser.add_argument('--block-observation', action='store_true', help='drop only the UDP locator datagrams')

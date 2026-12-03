@@ -623,7 +623,7 @@
             <div>
               <label class="field-label">Inner IP mode</label>
               <p class="field-desc">Address families carried inside the tunnel; independent of the outer listener address.</p>
-              <select class="inp" x-model="cfg.profiles[activeTab].tun.ip_mode" @change="onIpModeChange(activeTab)">
+              <select class="inp" x-model="cfg.profiles[activeTab].tun.ip_mode" @change="[onIpModeChange(activeTab), onPeerRoutingChange(activeTab)]">
                 <option value="ipv4">IPv4 only</option>
                 <option value="dual">IPv4 + IPv6</option>
                 <option value="ipv6">IPv6 only</option>
@@ -775,8 +775,13 @@
               </div>
             </div>
             <label class="field-toggle" x-show="{{peerDirectSupported}} && cfg.profiles[activeTab].routing.client_to_client && cfg.profiles[activeTab].tun.device_type === 'tun'">
-              <input type="checkbox" x-model="cfg.profiles[activeTab].routing.peer_direct" @change="markDirty()">
+              <input type="checkbox" x-model="cfg.profiles[activeTab].routing.peer_direct" @change="onPeerRoutingChange(activeTab)">
               <span class="text-sm font-medium text-white">Allow direct connections between consenting peers</span>
+            </label>
+            <label class="flex items-center gap-2"
+                   x-show="cfg.profiles[activeTab].routing.peer_direct && cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
+              <input type="checkbox" x-model="cfg.profiles[activeTab].routing.peer_direct_lan" @change="markDirty()">
+              <span class="text-sm font-medium text-white">Allow direct routing between client IPv4 LANs</span>
             </label>
             <div class="field-toggle" x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'">
               <div class="flex-1">
@@ -1992,6 +1997,7 @@ function configPage() {
     onPeerRoutingChange(pi) {
       const profile = this.cfg.profiles[pi];
       if (!profile.routing.client_to_client || profile.tun.device_type !== 'tun') profile.routing.peer_direct = false;
+      if (!profile.routing.peer_direct || profile.tun.ip_mode === 'ipv6') profile.routing.peer_direct_lan = false;
       this.markDirty();
     },
     onIpv6RoutingModeChange(pi) {

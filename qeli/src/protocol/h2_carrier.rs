@@ -90,6 +90,8 @@ pub struct Carrier {
     application: DuplexStream,
     opportunistic: Arc<AtomicBool>,
     _tasks: Tasks,
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    pub(crate) ack_socket: Option<std::os::fd::OwnedFd>,
 }
 
 impl crate::protocol::obfs::SplitStream for Carrier {
@@ -97,6 +99,10 @@ impl crate::protocol::obfs::SplitStream for Carrier {
     type W = WriteHalf<Self>;
     fn set_opportunistic_batching(&mut self, enabled: bool) {
         self.opportunistic.store(enabled, Ordering::Release);
+    }
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    fn take_ack_socket(&mut self, enabled: bool) -> Option<std::os::fd::OwnedFd> {
+        self.ack_socket.take().filter(|_| enabled)
     }
     fn split_io(self) -> (Self::R, Self::W) {
         tokio::io::split(self)
@@ -345,6 +351,8 @@ fn bridge(
         application,
         opportunistic,
         _tasks: tasks,
+        #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+        ack_socket: None,
     })
 }
 

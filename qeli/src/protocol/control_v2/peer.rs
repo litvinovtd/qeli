@@ -1,4 +1,4 @@
-//! Fixed-size authorization messages for a pair of existing VPN leases.
+//! Bounded authorization messages for a pair of existing VPN leases.
 //!
 //! These records belong inside an authenticated CONTROL_V2 session. A decoded
 //! message is only syntactically valid. The runtime must still check negotiated
@@ -7,6 +7,7 @@
 //! to its recipient's pending request or acceptance and has a short lifetime.
 
 use super::{ControlV2Error, Frame};
+use ipnet::Ipv4Net;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 const PROPOSE: u8 = 0x30;
@@ -19,7 +20,20 @@ const REFRESH: u8 = 0x36;
 const OBSERVE: u8 = 0x37;
 const OBSERVED_PORT: u8 = 0x38;
 const REQUEST_OBSERVATION: u8 = 0x39;
+const HINT: u8 = 0x3a;
+const KEEPALIVE: u8 = 0x3b;
+const LAN_GRANT: u8 = 0x3c;
+const GRANT_ACK: u8 = 0x3d;
+const RELEASE: u8 = 0x3e;
 pub const MIN_PEER_PORT: u16 = 1024;
+#[cfg(any(
+    feature = "experimental-peer-control",
+    all(
+        feature = "experimental-peer-client",
+        any(target_os = "linux", target_os = "android")
+    )
+))]
+pub(crate) const MAX_PAIRS_PER_SESSION: usize = 4;
 pub const MAX_GRANT_SECONDS: u8 = 30;
 
 /// A server-generated, single-exchange identifier scoped to the current sessions.
@@ -44,6 +58,112 @@ impl Addresses {
     }
 }
 
+/// One IPv4 LAN scope per side of a grant, bounded for a single control record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LanPrefixes([Option<Ipv4Net>; 8]);
+
+impl LanPrefixes {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = Ipv4Net> + '_ {
+        self.0.iter().flatten().copied()
+    }
+
+    pub(crate) fn insert(&mut self, network: Ipv4Net) -> Option<()> {
+        if !valid_lan_prefix(network) {
+            return None;
+        }
+        if !self.0.contains(&Some(network)) {
+            *self.0.iter_mut().find(|entry| entry.is_none())? = Some(network);
+            self.0
+                .sort_unstable_by_key(|entry| (entry.is_none(), *entry));
+        }
+        Some(())
+    }
+
+    fn contains(&self, address: IpAddr) -> bool {
+        matches!(address, IpAddr::V4(ip) if self.iter().any(|net| net.contains(&ip)))
+    }
+
+    #[cfg(feature = "experimental-peer-control")]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0[0].is_none()
+    }
+}
+
+fn valid_lan_prefix(network: Ipv4Net) -> bool {
+    network.addr() == network.network()
+        && network.network().is_private()
+        && network.broadcast().is_private()
+        && network.prefix_len() >= 8
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LanScope {
+    pub local: LanPrefixes,
+    pub peer: LanPrefixes,
+}
+
+impl LanScope {
+    fn valid(self, addresses: Addresses) -> bool {
+        let IpAddr::V4(local) = addresses.local else {
+            return false;
+        };
+        let IpAddr::V4(peer) = addresses.peer else {
+            return false;
+        };
+        self.local.0[0].is_some()
+            && self.peer.0[0].is_some()
+            && !self.local.contains(local.into())
+            && !self.local.contains(peer.into())
+            && !self.peer.contains(local.into())
+            && !self.peer.contains(peer.into())
+            && !self.local.iter().any(|left| {
+                self.peer
+                    .iter()
+                    .any(|right| left.contains(&right.network()) || right.contains(&left.network()))
+            })
+    }
+
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    pub(crate) fn matches(&self, local: IpAddr, peer: IpAddr) -> bool {
+        let host = |prefixes: &LanPrefixes, address| {
+            matches!(address, IpAddr::V4(ip) if valid_lease(address) && prefixes.iter().any(|net| {
+                net.contains(&ip) && (net.prefix_len() >= 31 || (ip != net.network() && ip != net.broadcast()))
+            }))
+        };
+        host(&self.local, local) && host(&self.peer, peer)
+    }
+}
+
+fn write_prefixes(output: &mut Vec<u8>, prefixes: LanPrefixes) {
+    output.push(prefixes.iter().count() as u8);
+    for network in prefixes.iter() {
+        output.extend_from_slice(&network.network().octets());
+        output.push(network.prefix_len());
+    }
+}
+
+fn read_prefixes(input: &mut &[u8]) -> Result<LanPrefixes, ControlV2Error> {
+    use ControlV2Error::InvalidPeerAuthorization as Invalid;
+    let [count] = take(input)?;
+    let mut prefixes = LanPrefixes::default();
+    if !(1..=prefixes.0.len()).contains(&usize::from(count)) {
+        return Err(Invalid);
+    }
+    for _ in 0..count {
+        let address = Ipv4Addr::from(take::<4>(input)?);
+        let [length] = take(input)?;
+        let network = Ipv4Net::new(address, length).map_err(|_| Invalid)?;
+        prefixes.insert(network).ok_or(Invalid)?;
+    }
+    if prefixes.iter().count() != usize::from(count) {
+        return Err(Invalid);
+    }
+    Ok(prefixes)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     ClientToServer,
@@ -52,6 +172,13 @@ pub enum Direction {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Message {
+    /// Keep the authenticated relay session available during active direct forwarding.
+    KeepAlive,
+    /// An authenticated hint that this relayed packet reached a current VPN lease.
+    /// May prompt a proposal. It confers no authority and carries no WAN endpoint.
+    Hint {
+        addresses: Addresses,
+    },
     Propose {
         /// A fresh, random ID per proposal. Retransmissions reuse the same ID.
         request_id: RequestId,
@@ -77,9 +204,18 @@ pub enum Message {
         local_key: KeyPin,
         peer_key: KeyPin,
         endpoint: SocketAddr,
+        lan: Option<LanScope>,
         valid_seconds: u8,
     },
     Revoke {
+        id: ExchangeId,
+    },
+    GrantAck {
+        id: ExchangeId,
+    },
+    /// Either authenticated participant may release the current grant. The
+    /// server forwards the release to the other participant.
+    Release {
         id: ExchangeId,
     },
     /// Opaque capability for one outbound observation on the direct UDP socket.
@@ -118,6 +254,11 @@ impl Message {
     pub fn encode(self, message_id: u32) -> Result<Vec<u8>, ControlV2Error> {
         let mut payload = Vec::new();
         let message_type = match self {
+            Self::KeepAlive => KEEPALIVE,
+            Self::Hint { addresses } => {
+                write_addresses(&mut payload, addresses)?;
+                HINT
+            }
             Self::Propose {
                 request_id,
                 addresses,
@@ -154,6 +295,7 @@ impl Message {
                 local_key,
                 peer_key,
                 endpoint,
+                lan,
                 valid_seconds,
             } => {
                 payload.extend_from_slice(&id);
@@ -176,7 +318,16 @@ impl Message {
                 }
                 payload.extend_from_slice(&endpoint.port().to_be_bytes());
                 payload.push(valid_seconds);
-                GRANT
+                if let Some(lan) = lan {
+                    if !lan.valid(addresses) {
+                        return Err(ControlV2Error::InvalidPeerAuthorization);
+                    }
+                    write_prefixes(&mut payload, lan.local);
+                    write_prefixes(&mut payload, lan.peer);
+                    LAN_GRANT
+                } else {
+                    GRANT
+                }
             }
             Self::Renew {
                 id,
@@ -199,9 +350,13 @@ impl Message {
                     RENEW
                 }
             }
-            Self::Revoke { id } => {
+            Self::Revoke { id } | Self::GrantAck { id } | Self::Release { id } => {
                 payload.extend_from_slice(&id);
-                REVOKE
+                match self {
+                    Self::GrantAck { .. } => GRANT_ACK,
+                    Self::Release { .. } => RELEASE,
+                    _ => REVOKE,
+                }
             }
             Self::Observe {
                 id,
@@ -243,13 +398,15 @@ impl Message {
         let message = parse_frame(frame)?;
         if let Some(message) = message {
             let expected = match message {
-                Self::Propose { .. }
+                Self::KeepAlive
+                | Self::GrantAck { .. }
+                | Self::Propose { .. }
                 | Self::Accept { .. }
                 | Self::Renew { .. }
                 | Self::RequestObservation { .. } => Direction::ClientToServer,
                 _ => Direction::ServerToClient,
             };
-            if expected != direction {
+            if expected != direction && !matches!(message, Self::Release { .. }) {
                 return Err(ControlV2Error::InvalidPeerAuthorization);
             }
         }
@@ -268,12 +425,17 @@ pub(crate) fn is_peer_type(message_type: u8) -> bool {
             | INVITE
             | ACCEPT
             | GRANT
+            | LAN_GRANT
+            | GRANT_ACK
+            | RELEASE
             | REVOKE
             | RENEW
             | REFRESH
             | OBSERVE
             | OBSERVED_PORT
             | REQUEST_OBSERVATION
+            | HINT
+            | KEEPALIVE
     )
 }
 
@@ -289,6 +451,10 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
 
     let mut payload = frame.payload;
     let message = match frame.message_type {
+        KEEPALIVE => Message::KeepAlive,
+        HINT => Message::Hint {
+            addresses: read_addresses(&mut payload)?,
+        },
         PROPOSE => Message::Propose {
             request_id: take_nonzero(&mut payload)?,
             addresses: read_addresses(&mut payload)?,
@@ -305,7 +471,7 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
             local_key: take_nonzero(&mut payload)?,
             listen_port: read_port(&mut payload)?,
         },
-        GRANT => {
+        GRANT | LAN_GRANT => {
             let id = take_nonzero(&mut payload)?;
             let request_id = take_nonzero(&mut payload)?;
             let addresses = read_addresses(&mut payload)?;
@@ -324,7 +490,20 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
             if !(1..=MAX_GRANT_SECONDS).contains(&valid_seconds) || local_key == peer_key {
                 return Err(Invalid);
             }
+            let lan = if frame.message_type == LAN_GRANT {
+                let scope = LanScope {
+                    local: read_prefixes(&mut payload)?,
+                    peer: read_prefixes(&mut payload)?,
+                };
+                if !scope.valid(addresses) {
+                    return Err(Invalid);
+                }
+                Some(scope)
+            } else {
+                None
+            };
             Message::Grant {
+                lan,
                 id,
                 request_id,
                 addresses,
@@ -357,9 +536,14 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
                 }
             }
         }
-        REVOKE => Message::Revoke {
-            id: take_nonzero(&mut payload)?,
-        },
+        REVOKE | GRANT_ACK | RELEASE => {
+            let id = take_nonzero(&mut payload)?;
+            match frame.message_type {
+                GRANT_ACK => Message::GrantAck { id },
+                RELEASE => Message::Release { id },
+                _ => Message::Revoke { id },
+            }
+        }
         OBSERVE => Message::Observe {
             id: take_nonzero(&mut payload)?,
             round: u32::from_be_bytes(take(&mut payload)?),
@@ -469,6 +653,54 @@ mod tests {
     const FIRST: KeyPin = [0x21; 32];
     const SECOND: KeyPin = [0x31; 32];
 
+    #[test]
+    fn peer_lan_grant_round_trips_only_for_disjoint_private_networks() {
+        let pair = addresses("10.77.0.2", "10.77.0.3");
+        let prefixes = |network: &str| {
+            let mut prefixes = LanPrefixes::default();
+            prefixes.insert(network.parse().unwrap()).unwrap();
+            prefixes
+        };
+        let left = prefixes("192.168.10.0/24");
+        let right = prefixes("192.168.20.0/24");
+        let grant = |scope| Message::Grant {
+            id: ID,
+            request_id: REQUEST,
+            addresses: pair,
+            local_key: FIRST,
+            peer_key: SECOND,
+            endpoint: "198.51.100.2:45444".parse().unwrap(),
+            lan: Some(scope),
+            valid_seconds: MAX_GRANT_SECONDS,
+        };
+        let message = grant(LanScope {
+            local: left,
+            peer: right,
+        });
+        let packet = message.encode(1).unwrap();
+        let frame = control_v2::decode(&packet).unwrap();
+        assert_eq!(frame.message_type, LAN_GRANT);
+        assert!(Message::decode(frame, Direction::ServerToClient).unwrap() == Some(message));
+        assert!(Message::decode(frame, Direction::ClientToServer).is_err());
+        assert!(grant(LanScope {
+            local: left,
+            peer: prefixes("192.168.10.0/25")
+        })
+        .encode(1)
+        .is_err());
+        assert!(grant(LanScope {
+            local: prefixes("10.77.0.0/24"),
+            peer: right
+        })
+        .encode(1)
+        .is_err());
+        for unsafe_network in ["0.0.0.0/0", "224.0.0.0/8", "192.168.7.1/24"] {
+            assert!(LanPrefixes::default()
+                .insert(unsafe_network.parse().unwrap())
+                .is_none());
+        }
+    }
+
     fn addresses(local: &str, peer: &str) -> Addresses {
         Addresses {
             local: local.parse().unwrap(),
@@ -485,6 +717,8 @@ mod tests {
             addresses("fd76::2", "fd76::3"),
         ] {
             let cases = [
+                (Message::KeepAlive, ClientToServer, KEEPALIVE),
+                (Message::Hint { addresses: pair }, ServerToClient, HINT),
                 (
                     Message::Propose {
                         listen_port: 45444,
@@ -527,6 +761,7 @@ mod tests {
                         }
                         .parse()
                         .unwrap(),
+                        lan: None,
                         valid_seconds: MAX_GRANT_SECONDS,
                     },
                     ServerToClient,
@@ -650,6 +885,7 @@ mod tests {
                 addresses: pair,
                 local_key: FIRST,
                 peer_key: SECOND,
+                lan: None,
                 valid_seconds: MAX_GRANT_SECONDS,
                 endpoint: endpoint.parse().unwrap(),
             };
@@ -796,6 +1032,7 @@ mod tests {
                 local_key: FIRST,
                 peer_key,
                 endpoint: "198.51.100.2:45444".parse().unwrap(),
+                lan: None,
                 valid_seconds: ttl,
             };
             assert_eq!(grant.encode(1), Err(Invalid));
@@ -832,6 +1069,7 @@ mod tests {
                     local_key: FIRST,
                     peer_key: SECOND,
                     endpoint: "198.51.100.2:45444".parse().unwrap(),
+                    lan: None,
                     valid_seconds: 30,
                 },
                 16,

@@ -1,16 +1,16 @@
 //! Direct carriers share the primary session's TUN. Only the exact authorized
 //! lease pair is eligible, and lack of an authenticated, responsive path leaves
 //! the original packet with the ordinary relay writer.
-use super::peer_control::{PeerConsent, PeerGrant, SharedPeerConsent};
-use super::peer_socket::{PeerSockets, PeerUnderlay};
+use super::peer_control::{PeerConsent, PeerGrant, SessionConsent, SharedPeerConsent};
+use super::peer_socket::{PeerSockets, PeerUnderlay, Reservation};
 use super::{peer_wire, TunWriter};
-use crate::protocol::control_v2::peer::Addresses;
+use crate::protocol::control_v2::peer::{Addresses, LanScope};
 use crate::protocol::ip::parse_ip_packet;
 use crate::transport_core::peer_metrics::PeerMetrics as Counts;
 use crate::transport_core::{NetworkFamilyMode, RuntimeCounters};
 use crate::util::lock_or_recover;
 use anyhow::{ensure, Result};
-use portable_atomic::{AtomicBool, Ordering};
+use portable_atomic::{AtomicBool, AtomicU64, Ordering};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,8 +25,19 @@ const TCP_TRY_BUDGET: Duration = Duration::from_secs(5);
 const BINDING_RECHECK: Duration = Duration::from_secs(15);
 const PING: u8 = 1;
 const PONG: u8 = 2;
+const READY_PONG: u8 = 3;
+const SAMPLE: u8 = 4;
+const SAMPLE_ACK: u8 = 5;
+const SIZE_CHECK: u8 = 6;
+const SIZE_ACK: u8 = 7;
 const SHORT_PROBE: usize = 9;
 const CAPACITY_PROBE: usize = 1280;
+const SAMPLE_BANDS: usize = 8;
+const SAMPLE_PERIOD: Duration = Duration::from_millis(400);
+const SAMPLE_TTL: Duration = Duration::from_millis(1500);
+const RECOVERY_QUEUE: usize = 64;
+const KEEPALIVE_PERIOD: Duration = Duration::from_secs(3);
+const UNAVAILABLE_SLOT_LIMIT: Duration = Duration::from_secs(16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Carrier {
@@ -60,11 +71,30 @@ impl Counts {
 
     fn report(&self) {
         let (path, reason) = self.path();
-        log::info!("peer payload path={path} reason={reason} udp_tx_bytes={} udp_rx_bytes={} tcp_tx_bytes={} tcp_rx_bytes={} relay_admitted_bytes={}",
-            self.tx[0].load(Ordering::Relaxed), self.rx[0].load(Ordering::Relaxed),
+        log::info!("peer payload path={path} reason={reason} peer_id={} udp_tx_bytes={} udp_rx_bytes={} tcp_tx_bytes={} tcp_rx_bytes={} relay_admitted_bytes={}",
+            self.peer_id, self.tx[0].load(Ordering::Relaxed), self.rx[0].load(Ordering::Relaxed),
             self.tx[1].load(Ordering::Relaxed), self.rx[1].load(Ordering::Relaxed),
             self.relay.load(Ordering::Relaxed));
     }
+}
+
+#[derive(Clone, Copy)]
+struct DeliverySample {
+    token: u64,
+    frame_bytes: usize,
+    deadline: Instant,
+}
+
+#[derive(Default)]
+struct SampleBand {
+    pending: Option<DeliverySample>,
+    next: Option<Instant>,
+}
+
+struct Verification {
+    frame_bytes: usize,
+    token: u64,
+    rounds: u8,
 }
 
 #[derive(Default)]
@@ -72,16 +102,25 @@ struct Proof {
     pending: Option<(u64, usize)>,
     confirmed: Option<Instant>,
     consecutive: u8,
+    receiver_ready: bool,
+    samples: [SampleBand; SAMPLE_BANDS],
+    verifying: Option<Verification>,
 }
 
 impl Proof {
-    fn ready(&self, now: Instant) -> bool {
+    fn verified(&self, now: Instant) -> bool {
         self.consecutive >= 2
             && self
                 .confirmed
                 .is_some_and(|last| now.saturating_duration_since(last) < PROOF_TTL)
     }
-    fn answer(&mut self, nonce: u64, size: usize, now: Instant) {
+
+    fn ready(&mut self, now: Instant) -> bool {
+        self.check_delivery(now);
+        self.verified(now) && self.receiver_ready && self.verifying.is_none()
+    }
+
+    fn answer(&mut self, nonce: u64, size: usize, accepts_data: bool, now: Instant) {
         if self.pending == Some((nonce, size)) {
             self.consecutive = if self
                 .confirmed
@@ -93,6 +132,73 @@ impl Proof {
             };
             self.pending = None;
             self.confirmed = Some(now);
+            self.receiver_ready = accepts_data;
+        }
+    }
+
+    fn check_delivery(&mut self, now: Instant) {
+        let missed = self
+            .samples
+            .iter()
+            .filter_map(|band| band.pending)
+            .find(|sample| now >= sample.deadline);
+        if let Some(sample) = missed {
+            self.samples = Default::default();
+            self.verifying = Some(Verification {
+                frame_bytes: sample.frame_bytes,
+                token: rand::random(),
+                rounds: 0,
+            });
+        }
+    }
+
+    /// Limit acknowledgement traffic while sampling each range of packet sizes independently.
+    fn sample(&mut self, packet: &[u8], now: Instant) -> Option<Vec<u8>> {
+        let frame_bytes = packet.len() + SHORT_PROBE;
+        let band = &mut self.samples[(packet.len() / 256).min(SAMPLE_BANDS - 1)];
+        if band.pending.is_some() || band.next.is_some_and(|next| now < next) {
+            return None;
+        }
+        let token = rand::random();
+        band.pending = Some(DeliverySample {
+            token,
+            frame_bytes,
+            deadline: now + SAMPLE_TTL,
+        });
+        band.next = Some(now + SAMPLE_PERIOD);
+        let mut frame = Vec::with_capacity(frame_bytes);
+        frame.push(SAMPLE);
+        frame.extend_from_slice(&u64::to_be_bytes(token));
+        frame.extend_from_slice(packet);
+        Some(frame)
+    }
+
+    fn acknowledge(&mut self, token: u64, now: Instant) {
+        self.check_delivery(now);
+        if let Some(band) = self
+            .samples
+            .iter_mut()
+            .find(|band| band.pending.is_some_and(|sample| sample.token == token))
+        {
+            band.pending = None;
+        }
+    }
+
+    fn size_probe(&mut self, now: Instant) -> Option<Vec<u8>> {
+        self.check_delivery(now);
+        let probe = self.verifying.as_ref()?;
+        Some(control_frame(SIZE_CHECK, probe.token, probe.frame_bytes))
+    }
+
+    fn size_answer(&mut self, token: u64) {
+        let Some(probe) = self.verifying.as_mut().filter(|probe| probe.token == token) else {
+            return;
+        };
+        probe.rounds += 1;
+        if probe.rounds >= 2 {
+            self.verifying = None;
+        } else {
+            probe.token = rand::random();
         }
     }
 }
@@ -133,6 +239,8 @@ struct Sink {
     family: NetworkFamilyMode,
     mtu: usize,
     counters: Arc<RuntimeCounters>,
+    activity: AtomicU64,
+    recovery: mpsc::Sender<Vec<u8>>,
 }
 
 struct Pair {
@@ -145,6 +253,13 @@ struct Pair {
 }
 
 impl Pair {
+    fn recover_unsent(&self, packet: Vec<u8>) {
+        let len = packet.len();
+        if self.live() && self.sink.recovery.try_send(packet).is_ok() {
+            self.stats.relay.fetch_add(len as u64, Ordering::Relaxed);
+        }
+    }
+
     fn authorized(&self, consent: &PeerConsent, now: Instant) -> bool {
         !self.retired.load(Ordering::Acquire) && consent.permits(&self.grant, now)
     }
@@ -158,19 +273,26 @@ impl Pair {
 
 /// Check the declared IP length and both inner addresses. An IPv4 options or
 /// IPv6 routing/Home Address option may change the interpreted source or destination.
-fn eligible(packet: &[u8], pair: Addresses, mtu: usize, outbound: bool) -> bool {
-    if packet.len() > mtu.min(peer_wire::MAX_BODY) {
+fn eligible(
+    packet: &[u8],
+    pair: Addresses,
+    lan: Option<&LanScope>,
+    mtu: usize,
+    outbound: bool,
+) -> bool {
+    if packet.len() > mtu.min(peer_wire::MAX_BODY - SHORT_PROBE) {
         return false;
     }
     let Ok(ip) = parse_ip_packet(packet) else {
         return false;
     };
-    if (ip.source, ip.destination)
-        != if outbound {
-            (pair.local, pair.peer)
-        } else {
-            (pair.peer, pair.local)
-        }
+    let (local, remote) = if outbound {
+        (ip.source, ip.destination)
+    } else {
+        (ip.destination, ip.source)
+    };
+    if (local, remote) != (pair.local, pair.peer)
+        && !lan.is_some_and(|scope| scope.matches(local, remote))
     {
         return false;
     }
@@ -234,53 +356,43 @@ fn eligible(packet: &[u8], pair: Addresses, mtu: usize, outbound: bool) -> bool 
 
 struct Controller {
     consent: Arc<Mutex<PeerConsent>>,
+    reservation: Arc<Reservation>,
     pair: Addresses,
     sink: Arc<Sink>,
     current: Option<Arc<Pair>>,
+    unavailable_since: Option<Instant>,
     stats: Arc<Counts>,
     updates: watch::Sender<Option<Arc<Pair>>>,
     task: Option<JoinHandle<()>>,
 }
 
-pub(super) struct DirectPaths(Option<Controller>);
-
-impl DirectPaths {
-    pub(super) fn new(
-        consent: SharedPeerConsent,
-        underlay: Option<PeerUnderlay>,
-        tun: TunWriter,
-        family: NetworkFamilyMode,
-        mtu: usize,
-        counters: Arc<RuntimeCounters>,
+impl Controller {
+    fn new(
+        consent: Arc<Mutex<PeerConsent>>,
+        underlay: PeerUnderlay,
+        id: u64,
+        reservation: Reservation,
+        sink: Arc<Sink>,
     ) -> Self {
-        let (Some(consent), Some(underlay)) = (consent, underlay) else {
-            *lock_or_recover(&counters.peer, "peer diagnostics") = None;
-            return Self(None);
-        };
-        let pair = lock_or_recover(&consent, "peer::consent").addresses();
-        let stats = Arc::new(Counts::new(pair.peer));
-        *lock_or_recover(&counters.peer, "peer diagnostics") = Some(stats.clone());
+        let pair = lock_or_recover(&consent, "peer::pair").addresses();
+        let reservation = Arc::new(reservation);
+        let stats = Arc::new(Counts::new(pair.peer, id));
         let (updates, rx) = watch::channel(None);
-        Self(Some(Controller {
+        Self {
             consent,
+            reservation: reservation.clone(),
             pair,
-            sink: Arc::new(Sink {
-                tun,
-                family,
-                mtu,
-                counters,
-            }),
-            current: None,
+            sink,
             stats,
             updates,
-            task: Some(tokio::spawn(supervise(underlay, rx))),
-        }))
+            current: None,
+            unavailable_since: None,
+            task: Some(tokio::spawn(supervise(underlay, reservation, rx))),
+        }
     }
 
-    pub(super) fn refresh(&mut self) {
-        let Some(c) = &mut self.0 else {
-            return;
-        };
+    fn refresh(&mut self) {
+        let c = self;
         let consent = lock_or_recover(&c.consent, "peer::consent");
         let now = Instant::now();
         if c.current
@@ -310,13 +422,8 @@ impl DirectPaths {
         c.updates.send_replace(c.current.clone());
     }
 
-    pub(super) fn try_send(&self, packet: &[u8]) -> bool {
-        let Some(c) = &self.0 else {
-            return false;
-        };
-        if !eligible(packet, c.pair, c.sink.mtu, true) {
-            return false;
-        }
+    fn try_send(&self, packet: &[u8]) -> bool {
+        let c = self;
         let mut consent = lock_or_recover(&c.consent, "peer::consent");
         let now = Instant::now();
         consent.note_demand(now);
@@ -338,57 +445,286 @@ impl DirectPaths {
         admitted
     }
 
-    /// Sample payload progress in both directions for the session idle timer.
-    /// Authentication, path probes and unsuccessful queue operations are excluded.
-    pub(super) fn payload_activity(&self) -> u64 {
-        let Some(c) = &self.0 else {
-            return 0;
+    fn holds_unusable_slot(&mut self, now: Instant) -> bool {
+        if self.current.as_ref().is_none_or(|pair| {
+            !pair.live()
+                || pair.outlets.iter().any(|slot| {
+                    lock_or_recover(slot, "peer::outlet")
+                        .as_ref()
+                        .is_some_and(|path| path.ready(now))
+                })
+        }) {
+            self.unavailable_since = None;
+            return false;
+        }
+        now.saturating_duration_since(*self.unavailable_since.get_or_insert(now))
+            >= UNAVAILABLE_SLOT_LIMIT
+    }
+
+    fn retire(&mut self) {
+        self.stats.previous.store(5, Ordering::Relaxed);
+        if let Some(old) = self.current.take() {
+            old.retired.store(true, Ordering::Release);
+        }
+    }
+
+    fn close(mut self) -> Option<JoinHandle<()>> {
+        self.retire();
+        self.stats.report();
+        drop(self.updates);
+        self.task.take()
+    }
+}
+
+struct BindingTask {
+    addresses: Addresses,
+    task: JoinHandle<Result<Reservation>>,
+}
+
+struct PathSession {
+    consent: Arc<Mutex<SessionConsent>>,
+    underlay: PeerUnderlay,
+    sink: Arc<Sink>,
+    controllers: Vec<Controller>,
+    binding: Vec<BindingTask>,
+    next_peer_id: u64,
+    last_keepalive: (Instant, u64),
+    recovery: mpsc::Receiver<Vec<u8>>,
+    closing: Vec<JoinHandle<()>>,
+}
+
+pub(super) struct DirectPaths(Option<PathSession>);
+
+impl DirectPaths {
+    pub(super) fn new(
+        consent: SharedPeerConsent,
+        underlay: Option<PeerUnderlay>,
+        tun: TunWriter,
+        family: NetworkFamilyMode,
+        mtu: usize,
+        counters: Arc<RuntimeCounters>,
+    ) -> Self {
+        *lock_or_recover(&counters.auto_peers, "peer diagnostics") = None;
+        let (Some(consent), Some(underlay)) = (consent, underlay) else {
+            return Self(None);
         };
-        c.stats
-            .tx
+        let (recover, recovery) = mpsc::channel(RECOVERY_QUEUE);
+        let sink = Arc::new(Sink {
+            tun,
+            family,
+            mtu,
+            counters,
+            activity: AtomicU64::new(0),
+            recovery: recover,
+        });
+        Self(Some(PathSession {
+            consent,
+            underlay,
+            sink,
+            controllers: Vec::new(),
+            binding: Vec::new(),
+            next_peer_id: 1,
+            last_keepalive: (Instant::now(), 0),
+            recovery,
+            closing: Vec::new(),
+        }))
+    }
+
+    pub(super) async fn refresh(&mut self) {
+        let Some(s) = &mut self.0 else {
+            return;
+        };
+        s.refresh_reservations().await;
+        for controller in &mut s.controllers {
+            controller.refresh();
+        }
+    }
+
+    pub(super) fn try_send(&self, packet: &[u8]) -> bool {
+        let Some(s) = &self.0 else {
+            return false;
+        };
+        let Ok(ip) = parse_ip_packet(packet) else {
+            return false;
+        };
+        let pair = Addresses {
+            local: ip.source,
+            peer: ip.destination,
+        };
+        s.controllers
             .iter()
-            .chain(&c.stats.rx)
-            .fold(0u64, |sum, bytes| {
-                sum.wrapping_add(bytes.load(Ordering::Relaxed))
+            .find(|c| {
+                let lan = c
+                    .current
+                    .as_ref()
+                    .and_then(|current| current.grant.lan.as_ref());
+                (c.pair == pair
+                    || lan.is_some_and(|scope| scope.matches(ip.source, ip.destination)))
+                    && eligible(packet, c.pair, lan, s.sink.mtu, true)
             })
+            .is_some_and(|c| c.try_send(packet))
+    }
+
+    pub(super) async fn recv_fallback(&mut self) -> Vec<u8> {
+        if let Some(session) = self.0.as_mut() {
+            if let Some(packet) = session.recovery.recv().await {
+                return packet;
+            }
+        }
+        std::future::pending().await
+    }
+
+    pub(super) fn keepalive(&mut self) -> Option<Vec<u8>> {
+        let session = self.0.as_mut()?;
+        let now = Instant::now();
+        let current = session.sink.activity.load(Ordering::Relaxed);
+        if current == session.last_keepalive.1
+            || now.saturating_duration_since(session.last_keepalive.0) < KEEPALIVE_PERIOD
+        {
+            return None;
+        }
+        session.last_keepalive = (now, current);
+        crate::protocol::control_v2::peer::Message::KeepAlive
+            .encode(rand::random::<u32>().max(1))
+            .ok()
+    }
+
+    /// Count successful peer payload in both directions, including retired paths.
+    pub(super) fn payload_activity(&self) -> u64 {
+        self.0
+            .as_ref()
+            .map_or(0, |s| s.sink.activity.load(Ordering::Relaxed))
     }
 
     pub(super) async fn shutdown(&mut self) {
-        if let Some(mut c) = self.0.take() {
-            if let Some(old) = c.current.take() {
-                old.retired.store(true, Ordering::Release);
+        if let Some(s) = self.0.take() {
+            for bind in &s.binding {
+                bind.task.abort();
             }
-            drop(c.updates);
-            if let Some(task) = c.task.take() {
+            let tasks = s
+                .controllers
+                .into_iter()
+                .filter_map(Controller::close)
+                .chain(s.closing)
+                .collect::<Vec<_>>();
+            for bind in s.binding {
+                let _ = bind.task.await;
+            }
+            for task in tasks {
                 let _ = task.await;
             }
-            c.stats.previous.store(5, Ordering::Relaxed);
-            c.stats.report();
+        }
+    }
+}
+
+impl PathSession {
+    async fn refresh_reservations(&mut self) {
+        let now = Instant::now();
+        self.closing.retain(|task| !task.is_finished());
+        let mut changed = false;
+        let lifecycle = lock_or_recover(&self.consent, "peer::session").lifecycle;
+        let mut index = 0;
+        while index < self.controllers.len() {
+            let controller = &mut self.controllers[index];
+            let evict = lifecycle && controller.holds_unusable_slot(now);
+            if evict
+                || !controller.reservation.current()
+                || lock_or_recover(&controller.consent, "peer::pair").idle(now)
+            {
+                let controller = self.controllers.swap_remove(index);
+                lock_or_recover(&self.consent, "peer::session").remove_pair(
+                    &controller.consent,
+                    evict,
+                    now,
+                );
+                self.closing.extend(controller.close());
+                changed = true;
+            } else {
+                index += 1;
+            }
+        }
+        let mut index = 0;
+        while index < self.binding.len() {
+            if !self.binding[index].task.is_finished() {
+                index += 1;
+                continue;
+            }
+            let binding = self.binding.swap_remove(index);
+            let reservation = match binding.task.await {
+                Ok(Ok(reservation)) => Some(reservation),
+                Ok(Err(error)) => {
+                    log::debug!("peer socket reservation unavailable: {error}");
+                    None
+                }
+                Err(_) => None,
+            };
+            let pair = lock_or_recover(&self.consent, "peer::session").finish_reservation(
+                binding.addresses,
+                reservation.as_ref().map(Reservation::port),
+                now,
+            );
+            if let (Some(pair), Some(reservation)) = (pair, reservation) {
+                self.controllers.push(Controller::new(
+                    pair,
+                    self.underlay.clone(),
+                    self.next_peer_id,
+                    reservation,
+                    self.sink.clone(),
+                ));
+                self.next_peer_id += 1;
+                changed = true;
+            }
+        }
+        let capacity = crate::protocol::control_v2::peer::MAX_PAIRS_PER_SESSION
+            .saturating_sub(self.controllers.len() + self.binding.len() + self.closing.len());
+        for addresses in lock_or_recover(&self.consent, "peer::session")
+            .intents(now)
+            .filter(|pair| !self.binding.iter().any(|b| b.addresses == *pair))
+            .take(capacity)
+            .collect::<Vec<_>>()
+        {
+            let underlay = self.underlay.clone();
+            self.binding.push(BindingTask {
+                addresses,
+                task: tokio::spawn(async move {
+                    tokio::time::timeout(Duration::from_secs(5), underlay.reserve()).await?
+                }),
+            });
+        }
+        if changed {
+            *lock_or_recover(&self.sink.counters.auto_peers, "peer diagnostics") =
+                Some(self.controllers.iter().map(|c| c.stats.clone()).collect());
         }
     }
 }
 
 impl Drop for DirectPaths {
     fn drop(&mut self) {
-        if let Some(c) = &mut self.0 {
-            c.stats.previous.store(5, Ordering::Relaxed);
-            if let Some(old) = &c.current {
-                old.retired.store(true, Ordering::Release);
+        if let Some(s) = &mut self.0 {
+            for bind in &s.binding {
+                bind.task.abort();
             }
-            if let Some(task) = c.task.take() {
-                task.abort();
+            for controller in &mut s.controllers {
+                controller.retire();
+                if let Some(task) = controller.task.take() {
+                    task.abort();
+                }
             }
         }
     }
 }
 
-async fn supervise(underlay: PeerUnderlay, mut updates: watch::Receiver<Option<Arc<Pair>>>) {
+async fn supervise(
+    underlay: PeerUnderlay,
+    reservation: Arc<Reservation>,
+    mut updates: watch::Receiver<Option<Arc<Pair>>>,
+) {
     loop {
         let next = updates.borrow_and_update().clone();
         if let Some(pair) = next.filter(|p| p.live()) {
             // Let policy installation finish even if the grant is revoked during
             // a blocking firewall command, then remove it before opening the next one.
-            match underlay.open(pair.grant.endpoint).await {
+            match underlay.open(pair.grant.endpoint, &reservation).await {
                 Ok(sockets) => {
                     let mut closed = false;
                     if pair.live() && !updates.has_changed().unwrap_or(true) {
@@ -448,11 +784,10 @@ async fn run_pair(underlay: &PeerUnderlay, sockets: &PeerSockets, pair: &Arc<Pai
     // Both futures borrow the same socket-policy owner. Cancelling run_pair drops
     // every attempt and authenticated writer before the allowance is removed.
     let lanes = async {
-        let (bound_udp, udp_rx) = watch::channel(sockets.udp.clone());
         tokio::join!(
-            lane_loop(Carrier::Udp, sockets, pair, &auth, Some(&bound_udp)),
-            lane_loop(Carrier::Tcp, sockets, pair, &auth, None),
-            observe(&sockets.outbound, udp_rx, pair)
+            lane_loop(Carrier::Udp, sockets, pair, &auth),
+            lane_loop(Carrier::Tcp, sockets, pair, &auth),
+            observe(&sockets.outbound, &sockets.udp, pair)
         );
     };
     let recheck = async {
@@ -483,7 +818,7 @@ async fn run_pair(underlay: &PeerUnderlay, sockets: &PeerSockets, pair: &Arc<Pai
 
 async fn observe(
     connector: &super::peer_socket::PeerConnector,
-    mut udp: watch::Receiver<Option<Arc<tokio::net::UdpSocket>>>,
+    udp: &tokio::net::UdpSocket,
     pair: &Pair,
 ) {
     let changed = lock_or_recover(&pair.consent, "peer::observe")
@@ -493,25 +828,15 @@ async fn observe(
         let Some(relay) = connector.observation_relay() else {
             return;
         };
-        let socket = udp.borrow_and_update().clone();
-        let retry = if let Some(socket) = socket {
-            let (token, retry) = lock_or_recover(&pair.consent, "peer::observe")
-                .observation_probe(&pair.grant, Instant::now());
-            if let Some(token) = token {
-                // Linux/Android allow a connected UDP socket to send a datagram
-                // to a specific other destination. The observer never replies to it.
-                let bytes = crate::protocol::control_v2::peer_observation::encode(&token);
-                let _ =
-                    tokio::time::timeout(Duration::from_millis(300), socket.send_to(&bytes, relay))
-                        .await;
-            }
-            retry
-        } else {
-            None
-        };
+        let (token, retry) = lock_or_recover(&pair.consent, "peer::observe")
+            .observation_probe(&pair.grant, Instant::now());
+        if let Some(token) = token {
+            let bytes = crate::protocol::control_v2::peer_observation::encode(&token);
+            let _ =
+                tokio::time::timeout(Duration::from_millis(300), udp.send_to(&bytes, relay)).await;
+        }
         tokio::select! {
-            _ = changed.notified() => {},
-            res = udp.changed() => if res.is_err() { return },
+            _ = changed.notified() => {}
             _ = async { if let Some(at) = retry { tokio::time::sleep_until(at.into()).await; } else { std::future::pending::<()>().await; } } => {}
         }
     }
@@ -557,12 +882,9 @@ async fn lane_loop(
     sockets: &PeerSockets,
     pair: &Arc<Pair>,
     auth: &peer_wire::Credentials,
-    bound_udp: Option<&watch::Sender<Option<Arc<tokio::net::UdpSocket>>>>,
 ) {
     let mut attempt = 0u32;
     let announced = pair.grant.endpoint;
-    let mut udp = sockets.udp.clone();
-    let mut listener = sockets.listener.clone();
     while pair.live() {
         let mut endpoint = announced;
         // A server-observed NAT mapping can depend on the destination. If it
@@ -592,13 +914,7 @@ async fn lane_loop(
         let connected = match which {
             Carrier::Udp => {
                 async {
-                    if udp.is_none() {
-                        udp = Some(sockets.outbound.udp().await?);
-                        if let Some(bound) = bound_udp {
-                            bound.send_replace(udp.clone());
-                        }
-                    }
-                    let socket = udp.as_ref().expect("assigned UDP socket");
+                    let socket = &sockets.udp;
                     socket.connect(endpoint).await?;
                     peer_wire::authenticate_udp(socket.clone(), auth).await
                 }
@@ -606,12 +922,7 @@ async fn lane_loop(
             }
             Carrier::Tcp => {
                 async {
-                    // While another local service owns this port, do not claim TCP
-                    // reachability on its behalf. Retry the bind with normal backoff.
-                    if listener.is_none() {
-                        listener = Some(sockets.outbound.listener().await?);
-                    }
-                    let listener = listener.as_ref().expect("assigned TCP listener");
+                    let listener = &sockets.listener;
                     tokio::time::timeout(
                         TCP_TRY_BUDGET,
                         dial_or_accept(sockets, listener, endpoint, auth, attempt),
@@ -631,7 +942,6 @@ async fn lane_loop(
                 *lock_or_recover(&pair.outlets[which.index()], "peer::outlet") =
                     Some(outlet.clone());
                 let result = pump(which, pair, &outlet, send, recv, rx).await;
-                *lock_or_recover(&pair.outlets[which.index()], "peer::outlet") = None;
                 if let Err(error) = result {
                     log::debug!("peer {} channel retired: {error}", which.name());
                 }
@@ -649,14 +959,46 @@ async fn lane_loop(
     }
 }
 
+fn control_frame(kind: u8, token: u64, size: usize) -> Vec<u8> {
+    let mut frame = vec![0; size];
+    frame[0] = kind;
+    frame[1..SHORT_PROBE].copy_from_slice(&token.to_be_bytes());
+    frame
+}
+
 fn probe_message(bytes: &[u8]) -> Option<(u8, u64)> {
-    if !matches!(bytes.len(), SHORT_PROBE | CAPACITY_PROBE)
-        || !matches!(bytes[0], PING | PONG)
-        || !bytes[SHORT_PROBE..].iter().all(|&b| b == 0)
-    {
+    let (&kind, _) = bytes.split_first()?;
+    let size_valid = match kind {
+        PING | PONG | READY_PONG => matches!(bytes.len(), SHORT_PROBE | CAPACITY_PROBE),
+        SIZE_CHECK => (SHORT_PROBE + 20..=peer_wire::MAX_BODY).contains(&bytes.len()),
+        SAMPLE_ACK | SIZE_ACK => bytes.len() == SHORT_PROBE,
+        _ => false,
+    };
+    if !size_valid || !bytes[SHORT_PROBE..].iter().all(|&b| b == 0) {
         return None;
     }
-    Some((bytes[0], u64::from_be_bytes(bytes[1..9].try_into().ok()?)))
+    Some((
+        kind,
+        u64::from_be_bytes(bytes[1..SHORT_PROBE].try_into().ok()?),
+    ))
+}
+
+struct Unsent<'a> {
+    which: Carrier,
+    queue: mpsc::Receiver<Vec<u8>>,
+    pair: &'a Pair,
+}
+
+impl Drop for Unsent<'_> {
+    fn drop(&mut self) {
+        // Admission holds this lock across reserve and send. Detach first, so
+        // a pre-existing queue permit cannot fill the queue after the drain.
+        *lock_or_recover(&self.pair.outlets[self.which.index()], "peer::outlet") = None;
+        self.queue.close();
+        while let Ok(packet) = self.queue.try_recv() {
+            self.pair.recover_unsent(packet);
+        }
+    }
 }
 
 async fn pump(
@@ -665,23 +1007,60 @@ async fn pump(
     out: &Outlet,
     mut send: peer_wire::Sender,
     mut recv: peer_wire::Receiver,
-    mut data: mpsc::Receiver<Vec<u8>>,
+    data: mpsc::Receiver<Vec<u8>>,
 ) -> Result<()> {
-    let (respond, mut responses) = mpsc::channel::<Vec<u8>>(4);
+    let mut unsent = Unsent {
+        which,
+        queue: data,
+        pair,
+    };
+    let (respond, mut responses) = mpsc::channel::<Vec<u8>>(16);
     let read = async {
         loop {
             let mut bytes = recv.recv().await?;
             let mut consent = lock_or_recover(&pair.consent, "peer::consent");
             let now = Instant::now();
             ensure!(pair.authorized(&consent, now), "grant retired");
-            if let Some((kind, nonce)) = probe_message(&bytes) {
-                if kind == PING {
-                    bytes[0] = PONG;
-                    let _ = respond.try_send(bytes);
-                } else {
-                    lock_or_recover(&out.proof, "peer::proof").answer(nonce, bytes.len(), now);
+            if let Some((kind, token)) = probe_message(&bytes) {
+                let mut proof = lock_or_recover(&out.proof, "peer::proof");
+                match kind {
+                    PING => {
+                        bytes[0] = if proof.verified(now) {
+                            READY_PONG
+                        } else {
+                            PONG
+                        };
+                        let _ = respond.try_send(bytes);
+                    }
+                    PONG | READY_PONG => proof.answer(token, bytes.len(), kind == READY_PONG, now),
+                    SAMPLE_ACK => proof.acknowledge(token, now),
+                    SIZE_CHECK if proof.verified(now) => {
+                        let _ = respond.try_send(control_frame(SIZE_ACK, token, SHORT_PROBE));
+                    }
+                    SIZE_ACK => proof.size_answer(token),
+                    _ => {}
                 }
-            } else if out.ready(now) && eligible(&bytes, pair.grant.addresses, pair.sink.mtu, false)
+                continue;
+            }
+            let (packet, sample) = if bytes.first() == Some(&SAMPLE) {
+                let Some(header) = bytes.first_chunk::<SHORT_PROBE>() else {
+                    continue;
+                };
+                (
+                    &bytes[SHORT_PROBE..],
+                    Some(u64::from_be_bytes(header[1..].try_into()?)),
+                )
+            } else {
+                (bytes.as_slice(), None)
+            };
+            if lock_or_recover(&out.proof, "peer::proof").verified(now)
+                && eligible(
+                    packet,
+                    pair.grant.addresses,
+                    pair.grant.lan.as_ref(),
+                    pair.sink.mtu,
+                    false,
+                )
             {
                 consent.note_demand(now);
                 if super::deliver_peer_packet(
@@ -689,9 +1068,15 @@ async fn pump(
                     &pair.sink.counters,
                     pair.sink.family,
                     pair.sink.mtu,
-                    &bytes,
+                    packet,
                 ) {
-                    pair.stats.rx[which.index()].fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                    if let Some(token) = sample {
+                        let _ = respond.try_send(control_frame(SAMPLE_ACK, token, SHORT_PROBE));
+                    }
+                    pair.stats.rx[which.index()].fetch_add(packet.len() as u64, Ordering::Relaxed);
+                    pair.sink
+                        .activity
+                        .fetch_add(packet.len() as u64, Ordering::Relaxed);
                 }
             }
         }
@@ -704,31 +1089,67 @@ async fn pump(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut proofs_sent = 0u32;
         loop {
-            let (body, is_data) = tokio::select! {
-                _ = tick.tick() => {
-                    let now = Instant::now();
-                    let mut proof = lock_or_recover(&out.proof,"peer::proof");
-                    ensure!(now.saturating_duration_since(proof.confirmed.unwrap_or(start)) < PROOF_TTL,"peer path probe timed out");
-                    let (nonce,size) = *proof.pending.get_or_insert_with(|| {
-                        let size = if proofs_sent.is_multiple_of(10) { CAPACITY_PROBE } else { SHORT_PROBE };
-                        proofs_sent = proofs_sent.wrapping_add(1);
-                        (rand::random(),size)
-                    });
-                    let mut bytes = vec![0;size];
-                    bytes[0]=PING;
-                    bytes[1..9].copy_from_slice(&nonce.to_be_bytes());
-                    (bytes,false)
-                }
-                Some(response) = responses.recv() => (response,false),
-                Some(bytes) = data.recv() => (bytes,true),
+            enum Work {
+                Probe,
+                Response(Vec<u8>),
+                Data(Vec<u8>),
+            }
+            let work = tokio::select! {
+                _ = tick.tick() => Work::Probe,
+                Some(response) = responses.recv() => Work::Response(response),
+                Some(packet) = unsent.queue.recv() => Work::Data(packet),
             };
             ensure!(pair.live(), "grant retired");
-            if is_data && !out.ready(Instant::now()) {
-                continue;
-            }
-            tokio::time::timeout(WRITE_TIMEOUT, send.send(&body)).await??;
-            if is_data {
-                pair.stats.tx[which.index()].fetch_add(body.len() as u64, Ordering::Relaxed);
+            match work {
+                Work::Probe => {
+                    let (probe, check) = {
+                        let now = Instant::now();
+                        let mut proof = lock_or_recover(&out.proof, "peer::proof");
+                        ensure!(
+                            now.saturating_duration_since(proof.confirmed.unwrap_or(start))
+                                < PROOF_TTL,
+                            "peer path probe timed out"
+                        );
+                        let (nonce, size) = *proof.pending.get_or_insert_with(|| {
+                            let size = if proofs_sent.is_multiple_of(10) {
+                                CAPACITY_PROBE
+                            } else {
+                                SHORT_PROBE
+                            };
+                            proofs_sent = proofs_sent.wrapping_add(1);
+                            (rand::random(), size)
+                        });
+                        (control_frame(PING, nonce, size), proof.size_probe(now))
+                    };
+                    tokio::time::timeout(WRITE_TIMEOUT, send.send(&probe)).await??;
+                    if let Some(check) = check {
+                        ensure!(pair.live(), "grant retired");
+                        tokio::time::timeout(WRITE_TIMEOUT, send.send(&check)).await??;
+                    }
+                }
+                Work::Response(response) => {
+                    tokio::time::timeout(WRITE_TIMEOUT, send.send(&response)).await??
+                }
+                Work::Data(packet) => {
+                    let now = Instant::now();
+                    let framed = {
+                        let mut proof = lock_or_recover(&out.proof, "peer::proof");
+                        if !proof.ready(now) {
+                            drop(proof);
+                            pair.recover_unsent(packet);
+                            continue;
+                        }
+                        proof.sample(&packet, now)
+                    };
+                    // A timed-out write may have reached the peer. Only the untouched
+                    // queue is returned to the relay, so a UDP datagram is never replayed here.
+                    let bytes = framed.as_deref().unwrap_or(&packet);
+                    tokio::time::timeout(WRITE_TIMEOUT, send.send(bytes)).await??;
+                    pair.stats.tx[which.index()].fetch_add(packet.len() as u64, Ordering::Relaxed);
+                    pair.sink
+                        .activity
+                        .fetch_add(packet.len() as u64, Ordering::Relaxed);
+                }
             }
         }
         #[allow(unreachable_code)]
@@ -739,6 +1160,10 @@ async fn pump(
 
 #[cfg(test)]
 mod tests {
+    fn eligible(packet: &[u8], pair: Addresses, mtu: usize, outbound: bool) -> bool {
+        super::eligible(packet, pair, None, mtu, outbound)
+    }
+
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -765,9 +1190,10 @@ mod tests {
             let out = Arc::new(Outlet {
                 queue,
                 proof: Mutex::new(Proof {
-                    pending: None,
                     confirmed: Some(now),
                     consecutive: 2,
+                    receiver_ready: true,
+                    ..Default::default()
                 }),
             });
             (Mutex::new(Some(out)), rx)
@@ -864,21 +1290,53 @@ mod tests {
         let now = Instant::now();
         let mut proof = Proof {
             pending: Some((13, CAPACITY_PROBE)),
-            confirmed: None,
-            consecutive: 0,
+            ..Default::default()
         };
-        proof.answer(13, SHORT_PROBE, now);
-        proof.answer(14, CAPACITY_PROBE, now);
+        proof.answer(13, SHORT_PROBE, true, now);
+        proof.answer(14, CAPACITY_PROBE, true, now);
         assert!(!proof.ready(now));
-        proof.answer(13, CAPACITY_PROBE, now);
+        proof.answer(13, CAPACITY_PROBE, false, now);
         assert!(!proof.ready(now));
-        proof.answer(13, CAPACITY_PROBE, now);
+        proof.answer(13, CAPACITY_PROBE, true, now);
         assert!(!proof.ready(now));
         proof.pending = Some((15, SHORT_PROBE));
-        proof.answer(15, SHORT_PROBE, now);
+        proof.answer(15, SHORT_PROBE, false, now);
+        assert!(proof.verified(now));
+        assert!(!proof.ready(now));
+        proof.pending = Some((16, SHORT_PROBE));
+        proof.answer(16, SHORT_PROBE, true, now);
         assert!(proof.ready(now));
-        proof.answer(13, CAPACITY_PROBE, now + Duration::from_secs(2));
+        proof.answer(13, CAPACITY_PROBE, true, now + Duration::from_secs(2));
         assert!(!proof.ready(now + PROOF_TTL));
+    }
+
+    #[test]
+    fn peer_payload_timeout_fails_over_even_with_live_small_probes() {
+        let now = Instant::now();
+        let mut proof = Proof {
+            confirmed: Some(now),
+            consecutive: 2,
+            receiver_ready: true,
+            ..Default::default()
+        };
+        let short = proof.sample(&[5; 100], now).unwrap();
+        let long = proof.sample(&[6; 900], now).unwrap();
+        assert_eq!(long.len(), 909);
+        let token = u64::from_be_bytes(short[1..SHORT_PROBE].try_into().unwrap());
+        proof.acknowledge(token, now + Duration::from_millis(100));
+        assert!(proof.ready(now));
+        let later = now + SAMPLE_TTL;
+        assert!(proof.verified(later));
+        assert!(!proof.ready(later));
+        let check = proof.size_probe(later).unwrap();
+        assert_eq!(check.len(), long.len());
+        let (_, first) = probe_message(&check).unwrap();
+        proof.size_answer(first);
+        proof.size_answer(first);
+        assert!(!proof.ready(later));
+        let (_, second) = probe_message(&proof.size_probe(later).unwrap()).unwrap();
+        proof.size_answer(second);
+        assert!(proof.ready(later));
     }
 
     #[test]

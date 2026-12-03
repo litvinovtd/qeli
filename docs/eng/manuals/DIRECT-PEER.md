@@ -2,7 +2,7 @@
 
 [Русская версия](../../ru/manuals/DIRECT-PEER.md)
 
-Two Qeli clients can exchange packets directly using their VPN addresses. The server still authenticates both clients, authorizes the pair and forwards their traffic whenever the direct path is unavailable. Internet traffic and traffic to other clients or subnets follow their usual routes. This feature is experimental and disabled by default.
+Qeli clients on the same profile can exchange packets directly using their assigned VPN addresses. The server resolves the destination address to a live session and authorizes pairs on demand. Server forwarding remains available throughout. The feature is experimental and disabled by default.
 
 ## Availability
 
@@ -10,9 +10,9 @@ Two Qeli clients can exchange packets directly using their VPN addresses. The se
 |---|---|
 | Server | Stock Linux amd64/arm64 and the Docker build recipe. Custom builds require `experimental-peer-control`. |
 | Client | Stock Linux amd64/arm64 and Android. Custom builds require `experimental-peer-client` and Linux or Android platform integration. |
-| Other clients | Windows GUI, CLI and service, macOS, iOS and stock OpenWrt and Keenetic use the server path. Remove both `experimental_peer*` keys from the INI before running it on a build without direct peer support. |
+| Other clients | Windows GUI, CLI and service, macOS, iOS and stock OpenWrt and Keenetic use the server path. Builds without direct peer support require an INI without `peer_direct`. |
 
-Both clients must be connected to the **same active TUN profile**. Configure one peer VPN address, the pinned server public key (`key`) and `bind_static = true`. The client needs exactly one assigned local VPN address in the selected peer's address family. A dual-stack client can select one IPv4 or IPv6 pair. For a stable configuration, the administrator can assign unique VPN addresses with `static_ip` or `static_ipv6` in the corresponding user records.
+Clients must connect to the **same active TUN profile** with the pinned server key (`key`) and `bind_static = true`. Both dynamic and static VPN addresses work. Dual-stack clients can establish separate IPv4 and IPv6 pairs. For a direct path, update the server and both clients to builds with a compatible protocol version. With mixed versions, the main tunnel stays available and the pair uses server forwarding.
 
 Both accounts must allow forwarding within the profile. A destination ACL, bandwidth limit, traffic quota or account expiration setting makes the account ineligible for a direct grant. Group settings count for destination ACLs and bandwidth limits. Server traffic statistics cover packets forwarded by the server. They exclude direct payload.
 
@@ -36,41 +36,73 @@ Both accounts must allow forwarding within the profile. A destination ACL, bandw
    sudo systemctl restart qeli
    ```
 
-2. Find the assigned VPN addresses of both clients. For example, client A has `10.77.0.2` and B has `10.77.0.3`. Add each client's settings to its existing `[qeli]` section. Keep the server address, credentials, correct `key` and profile camouflage settings.
+2. Add the following line to the existing `[qeli]` section of each consenting client.
 
-   | Client A | Client B |
-   |---|---|
-   | `bind_static = true` | `bind_static = true` |
-   | `experimental_peer = 10.77.0.3` | `experimental_peer = 10.77.0.2` |
-   | `experimental_peer_port = 45444` | `experimental_peer_port = 45444` |
+   ```ini
+   peer_direct = true
+   ```
 
-   `experimental_peer_port` is optional. It selects the local UDP and TCP listening port, from `1024` to `65535`. The two devices can use different ports. Assign different free ports to profiles sharing the same physical address.
-
-3. On Linux, edit the INI used by `qeli client --config` or by your service. On Android, open **Edit profile** and add the keys to the INI text, or use **Import config file** to load a complete INI. A `qeli://` link and its QR code carry the ordinary connection settings. Configure peer consent and the port locally after importing a link.
-4. Reconnect both clients. Access the chosen service at the peer's **VPN address**. As a basic check, run `ping 10.77.0.3` from A if B accepts ICMP. Open a TCP connection or transfer a file to test application traffic. A successful ping establishes reachability over the VPN. The log and counters identify the path.
+   On Linux, edit the INI used by `qeli client --config` or the service. On Android, add the key to the INI in **Edit profile** or import a complete INI. Consent remains on the device. It is omitted from `qeli://` links and QR codes.
+3. Reconnect the clients. Access services at the VPN addresses assigned by the server. For example, `ping 10.77.0.3` checks reachability if the destination allows ICMP. Send payload and read the counters to identify the path.
 
 With split tunneling, make sure the route to the peer's VPN address goes through the TUN. Direct peer configuration does not add that route. The service on the receiving device needs to listen on its VPN address and be allowed by the local firewall.
 
+## Direct routing between IPv4 networks behind Linux gateways
+
+Give each office its own account and non-overlapping LAN. On the server TUN profile, enable `routing.client_to_client = true`, `routing.peer_direct = true`, and `routing.peer_direct_lan = true`. The third option is **Allow direct routing between client IPv4 LANs** in the panel. It is off by default.
+
+Add each LAN as a `client_subnet` in the users file, and push the remote LAN as a `route`:
+
+```ini
+[user:office-a]
+client_subnet = 192.168.10.0/24
+route = 192.168.20.0/24
+
+[user:office-b]
+client_subnet = 192.168.20.0/24
+route = 192.168.10.0/24
+```
+
+Keep the existing account credentials. On both gateways, keep the pinned key, enable `forward = true`, and set `peer_direct = true`. LAN hosts need a route to the other office through their local gateway. Host IPs are preserved. Qeli discovers the WAN endpoints and ports automatically.
+
+Traffic starts on the relay. The client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. Up to eight private IPv4 prefixes per gateway can use a direct grant. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes use ordinary server routing.
+
+A server worker waits 30 seconds before issuing LAN grants after startup. After a revocation it may delay new grants until the previous grant expires, allowing for clients that miss the revocation. A successful reload can disable LAN grants. Enabling them requires a worker restart.
+
 ## What happens after connection
 
-1. The first eligible packets go through the server. Traffic to the selected peer starts negotiation. The server checks both current sessions, their addresses and restrictions. The second client consents if its INI selects the first.
-2. The server issues a grant valid for up to 30 seconds. It gives the clients the pair's public-key fingerprints, the external addresses it sees on their primary sessions and the advertised ports. Both clients renew the grant while carrying traffic. During idle periods the grant expires and the sockets close. The next exchange starts via the server.
+1. The first eligible packets go through the server. The server checks the two current VPN lease owners, their consent and the profile policy. It then tells the sender it can request a direct path for this pair. Both clients automatically reserve local ports.
+2. With mutual consent, the server grants the pair up to 30 seconds and supplies key fingerprints and the pair's external addresses and ports. Active pairs renew their grants. During direct payload exchange, clients send short authenticated messages on the main channel so the server can track session activity. Idle grants expire and their sockets are released. A client handles up to four pairs concurrently. Traffic beyond that limit uses the server.
 3. The clients attempt UDP and TCP in parallel. TCP uses mutual TLS 1.3. On UDP, mutual TLS 1.3 establishes separate keys for encrypted datagrams. Each path must prove delivery both ways. A direct path uses its own framing and datagram budget independently of the primary connection's camouflage and PMTU settings.
-4. The preference is **verified UDP → verified TCP → server**, for packets between the two authorized VPN addresses. A packet can use a fallback if a queue is full. The TUN and inner addresses stay in place while the main session is running. Packets already sent via a failing path may be lost. Inner TCP can resume via retransmission, and applications with short timeouts can still close the connection.
+4. The preference is **verified UDP → verified TCP → server** for packets between the two authorized VPN addresses. The sender waits for the receiver to confirm readiness. Qeli samples packets of different sizes and checks admission to the receiving TUN queue. A missed acknowledgment takes that path out of rotation for new packets. Recovery verifies the size that failed. Qeli tries to return queued, unsent packets to the server through a bounded queue. Packets already sent over a failed path may be lost. Apps with short timeouts can still close a connection while the TUN and VPN addresses remain in place.
+
+Clients renew grants through the server. If the main session goes down, direct traffic may continue until the current grant expires. If the server path is still unavailable at that point, the pair loses connectivity until the main channel recovers.
+
+### Recovering the main TCP carrier
+
+With `peer_direct` enabled on Linux, the client can replace a TCP socket to the server when the kernel keeps retransmitting without acknowledgement progress. This requires `roaming.enabled = true` on the server profile, TCP recovery support on both sides, and an automatically selected client source port. Qeli first confirms a bidirectional data exchange on a fresh authenticated socket. If the check fails or acknowledgements resume on the previous socket, the current carrier stays active. A successful replacement keeps the session, TUN and addresses. Forwarding still depends on an available network path.
 
 ## NAT, firewall and kill switch
 
 - **UDP.** The client attempts the advertised port and, when available, the translated UDP port learned from two one-time probes sent from the direct socket to the server. For a TCP profile, the observer listens on the same address and port over UDP if available. To use discovery in a container with mapped ports, publish that port for UDP too. A server UDP profile uses its existing listener. Clients can try the advertised port when there is no observer.
-- **TCP.** The client attempts the peer's advertised TCP port. There is no separate discovery of a rewritten inbound TCP port. If you need a port forward, keep the same external and internal TCP port number as advertised. Allow inbound access where needed for the pair.
+- **TCP.** The client attempts the peer's advertised TCP port. There is no separate discovery of a rewritten inbound TCP port. Automatic mode selects a port per pair. If inbound TCP requires a fixed port forward, the direct TCP path may remain unavailable. Qeli then continues to forward through the server.
 - **Two NATs or CGNAT.** When mappings depend on the destination, the port seen by the server may differ from the port a peer can reach. TCP is available as a fallback if reachable, followed by server forwarding. Two clients behind one public IPv4 need NAT loopback to reach each other through that address. A local address can work if the server sees it on the primary session. There is no separate LAN-address exchange.
 - **Linux.** In a full tunnel with `kill_switch = true`, Qeli scopes its physical network exception to marked sockets of the pair on the selected interface. With `gateway_nat = true`, it applies to local OUTPUT. Forwarded LAN traffic remains subject to the ordinary FORWARD policy. Strict IPv4 `rp_filter` requires `nft` from `nftables`. The DEB package and Docker recipe include the dependency. Install it separately for the standalone binary.
 - **Android.** Keep **Always-on VPN** and **Block connections without VPN** enabled when you need the kill switch. Qeli protects its own outer sockets on the same network as the primary tunnel. App exclusions do not grant an app access to the direct path.
 
-The VPN server knows which clients form the pair. Each participant learns the other's external address as seen by the server. Use this mode with a trusted peer and server. Direct paths depend on a working server connection. This is a pair of VPN addresses, with no mesh routing, group addresses, TAP, or direct routing to networks behind a client.
+The VPN server knows which clients form the pair. Each participant learns the other's external address as seen by the server. Use this mode with a trusted peer and server. Direct paths depend on a working server connection. The standard mode covers the two VPN addresses. Direct routing behind Linux gateways is available with the separate IPv4 profile option above. Mesh routing, group addresses, and TAP remain outside these modes.
+
+### Testing automatic direct paths behind NAT
+
+In the Linux lab, four clients obtained dynamic VPN addresses through four independent IPv4 NAT gateways. With no port forwards and the kill switch enabled, two pairs used direct paths concurrently and one switched **UDP → TCP → server → UDP**. The test passed with both TCP and UDP as the primary server transport. The other direct pair stayed on UDP.
+
+Reachability depends on both gateways' mappings and filters. In the verified setup, gateways dropped packets to their own ports when there was no matching translation. In the setup that accepted those packets, the direct paths could not be verified and traffic continued through the server. Joining the profile with `peer_direct` enabled permits a request for a direct path. A path is selected after delivery has been verified.
+
+In the mixed test, Android 14 behind emulator NAT opened two direct UDP paths to Linux clients behind separate NATs. For the TCP stage, one Linux gateway admitted inbound TCP from the emulator and preserved the negotiated port. Blocking the paths switched one pair **UDP → TCP → server → UDP** while the other stayed on UDP. Both existing application TCP connections and all three TUN interfaces survived. The Android kill switch blocked the excluded app's test request before and after the transitions.
 
 ## Check the path and disable the feature
 
-On Linux, use the client log at `info` level or run the client with `QELI_CLIENT_STATUS` pointing to a status file in a private directory. `stats.peer_direct` contains `vpn_address`, `path`, `reason` and counters. On Android, open **Log**. A `peer payload path=…` entry appears when the preferred path or its reason changes. The app samples about once per second for profiles with a configured peer. In the exported report, `carrier_metrics.peer_direct` contains the counters. Export while connected or turn off **Clear log after disconnect** to retain the final sample. The report omits peer addresses and keys. A transition between samples can be missed.
+On Linux, use the client log at `info` level or run the client with `QELI_CLIENT_STATUS` pointing to a status file in a private directory. `stats.peer_direct_peers` contains `vpn_address`, `path`, `reason` and counters. On Android, open **Log**. A `peer payload path=…` entry appears when the preferred path or its reason changes. The app samples about once per second for profiles with direct paths enabled. In the exported report, `carrier_metrics.peer_direct_peers` contains the counters. Export while connected or turn off **Clear log after disconnect** to retain the final sample. The report omits peer addresses and keys. A transition between samples can be missed.
 
 | Log entry or counter | What to check |
 |---|---|
@@ -80,11 +112,11 @@ On Linux, use the client log at `info` level or run the client with `QELI_CLIENT
 | `peer payload path=server reason=no_verified_direct_path` | Check the peer port, firewalls, NAT, TCP reachability and outer IP family on the physical network. |
 | `relay_admitted_bytes` | Eligible bytes handed to the ordinary path. This does not confirm delivery at the server or peer. |
 
-If there is no `stats.peer_direct` and no path message, check build support and negotiation, the local VPN address family and traffic to the selected peer.
+If there is no `stats.peer_direct_peers` and no path message, check build support and negotiation, the local VPN address family and traffic to the selected peer.
 
-To check fallback, block only direct UDP and then direct TCP in an isolated test with separate management access. Keep the main server path available. Check counters and the state of one already-open connection throughout the test. CI runs this check on Linux behind two NATs with the kill switch enabled.
+To check fallback, block only direct UDP and then direct TCP in an isolated test with separate management access. Keep the main server path available. Check counters and the state of one already-open connection throughout the test. CI tests the automatic mode with four clients on a routed IPv4 network and behind independent NAT gateways. The separate lab test above covers automatic discovery behind NAT.
 
-To disable the feature on one device, remove `experimental_peer` and `experimental_peer_port` and reconnect. To disable it for the profile, set `routing.peer_direct = false` and apply the valid configuration. A successful reload revokes outstanding grants without a restart. If a revoke is lost, the grant expires on its own. Leave `routing.client_to_client = true` if both clients should still be able to communicate through the server. Restart the worker to enable direct connections again. On a TCP profile, the optional UDP observer socket can remain bound until a restart, with probe handling disabled in the meantime.
+To disable the feature on one device, set `peer_direct = false` and reconnect. To disable it for the profile, set `routing.peer_direct = false` and apply the valid configuration. A successful reload revokes outstanding grants without a restart. If a revoke is lost, the grant expires on its own. Leave `routing.client_to_client = true` if both clients should still be able to communicate through the server. Restart the worker to enable direct connections again. On a TCP profile, the optional UDP observer socket can remain bound until a restart, with probe handling disabled in the meantime.
 
 After an abrupt exit, the Linux 0.8.6 client checks surviving temporary rules against its ownership journal at startup and removes matching rules, including in builds without direct peer support. For recovery, start it in the same network namespace and with the same `STATE_DIRECTORY`. Stop the 0.8.6 client cleanly before downgrading.
 

@@ -1129,6 +1129,9 @@ pub struct RoutingConfig {
     /// Allow mutually consenting, unrestricted TUN clients to negotiate a direct transport.
     #[serde(default)]
     pub peer_direct: bool,
+    /// Permit direct IPv4 LAN routing from live client_subnet ownership.
+    #[serde(default)]
+    pub peer_direct_lan: bool,
     #[serde(default = "default_true")]
     pub forward_private: bool,
     /// Command run once after this profile's TUN + NAT are up (Linux only, root).

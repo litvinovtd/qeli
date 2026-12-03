@@ -19,8 +19,8 @@ use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
-const TCP_ALPN: &[u8] = b"qeli-peer-tcp/1";
-pub(super) const UDP_ALPN: &[u8] = b"qeli-peer-udp/1";
+const TCP_ALPN: &[u8] = b"qeli-peer-tcp/2";
+pub(super) const UDP_ALPN: &[u8] = b"qeli-peer-udp/2";
 
 pub(super) fn identity(key: &rcgen::KeyPair) -> Result<Identity> {
     let signer =

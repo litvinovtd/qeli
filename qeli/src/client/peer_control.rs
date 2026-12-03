@@ -1,17 +1,19 @@
-//! Consent for one explicitly selected VPN peer on one authenticated Qeli session.
+//! Consent for direct paths on one authenticated Qeli session.
 //! Permission prepares a peer transport. It never changes forwarding on its own.
 
 use crate::protocol::capabilities::{
-    peer_authorization_negotiated, ClientCapabilities, ServerCapabilities,
+    peer_discovery_negotiated, ClientCapabilities, ServerCapabilities,
 };
 use crate::protocol::control_v2::peer::{
-    Addresses, ExchangeId, KeyPin, Message, MAX_GRANT_SECONDS,
+    Addresses, ExchangeId, KeyPin, LanScope, Message, MAX_GRANT_SECONDS,
 };
 use crate::protocol::control_v2::{self, peer};
 use crate::transport_core::NetworkAddress;
+use crate::util::lock_or_recover;
 use rand::{rngs::SysRng, TryRng};
 use rcgen::{KeyPair, PublicKeyData};
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,7 +21,201 @@ use zeroize::Zeroizing;
 #[path = "peer_observation.rs"]
 mod observation;
 
-pub(super) type SharedPeerConsent = Option<Arc<Mutex<PeerConsent>>>;
+pub(super) type SharedPeerConsent = Option<Arc<Mutex<SessionConsent>>>;
+
+/// Hints are advisory. A pair still needs fresh individual consent and a server grant.
+pub(super) struct Intent {
+    pub(super) addresses: Addresses,
+    seen: Instant,
+    invite: Option<Message>,
+    outbound: bool,
+}
+
+#[derive(Default)]
+pub(super) struct SessionConsent {
+    leases: Vec<IpAddr>,
+    lan_enabled: bool,
+    pub(super) lifecycle: bool,
+    releases: VecDeque<ExchangeId>,
+    unavailable: VecDeque<(Addresses, Instant)>,
+    pub(super) pairs: VecDeque<Arc<Mutex<PeerConsent>>>,
+    intents: Vec<Intent>,
+    retired: VecDeque<ExchangeId>,
+}
+
+impl SessionConsent {
+    fn find(&self, addresses: Addresses) -> Option<&Arc<Mutex<PeerConsent>>> {
+        self.pairs
+            .iter()
+            .find(|pair| lock_or_recover(pair, "peer::pair").addresses == addresses)
+    }
+
+    pub(super) fn intents(&mut self, now: Instant) -> impl Iterator<Item = Addresses> + '_ {
+        self.intents
+            .retain(|i| now.saturating_duration_since(i.seen) < OFFER_LIFETIME);
+        self.intents.iter().map(|i| i.addresses)
+    }
+
+    pub(super) fn finish_reservation(
+        &mut self,
+        addresses: Addresses,
+        port: Option<u16>,
+        now: Instant,
+    ) -> Option<Arc<Mutex<PeerConsent>>> {
+        let index = self.intents.iter().position(|i| i.addresses == addresses)?;
+        let intent = self.intents.remove(index);
+        let port = port?;
+        if now.saturating_duration_since(intent.seen) >= OFFER_LIFETIME {
+            return None;
+        }
+        let mut consent = PeerConsent::new(addresses.local, addresses.peer, port)
+            .map_err(|error| log::debug!("peer consent creation failed: {error}"))
+            .ok()?;
+        consent.lifecycle = self.lifecycle;
+        if intent.outbound {
+            consent.note_demand(now);
+        }
+        if let Some(message) = intent.invite {
+            consent.receive(message, now);
+        }
+        let consent = Arc::new(Mutex::new(consent));
+        self.pairs.push_back(consent.clone());
+        Some(consent)
+    }
+
+    pub(super) fn remove_pair(
+        &mut self,
+        pair: &Arc<Mutex<PeerConsent>>,
+        cooldown: bool,
+        now: Instant,
+    ) {
+        if self.lifecycle {
+            let consent = lock_or_recover(pair, "peer::pair");
+            if let Some((id, _)) = consent.authorization(now) {
+                if self.releases.len() < peer::MAX_PAIRS_PER_SESSION {
+                    self.releases.push_back(id);
+                }
+                self.remember_retired(id);
+            }
+            if cooldown {
+                self.unavailable
+                    .retain(|(addresses, until)| *addresses != consent.addresses && *until > now);
+                if self.unavailable.len() == 16 {
+                    self.unavailable.pop_front();
+                }
+                self.unavailable
+                    .push_back((consent.addresses, now + RETRY_AFTER));
+            }
+        }
+        self.pairs.retain(|known| !Arc::ptr_eq(known, pair));
+    }
+
+    fn remember_retired(&mut self, id: ExchangeId) {
+        if !self.retired.contains(&id) {
+            if self.retired.len() == 32 {
+                self.retired.pop_front();
+            }
+            self.retired.push_back(id);
+        }
+    }
+
+    fn receive(&mut self, message: Message, now: Instant) {
+        match message {
+            Message::Hint { addresses } | Message::Invite { addresses, .. } => {
+                if !addresses.is_valid()
+                    || !self.leases.contains(&addresses.local)
+                    || self.leases.contains(&addresses.peer)
+                    || self
+                        .unavailable
+                        .iter()
+                        .any(|(pair, until)| *pair == addresses && now < *until)
+                {
+                    return;
+                }
+                let invite = match message {
+                    Message::Invite { id, .. } if !self.retired.contains(&id) => Some(message),
+                    Message::Invite { .. } => return,
+                    _ => None,
+                };
+                if let Some(pair) = self.find(addresses) {
+                    if let Some(invite) = invite {
+                        receive_for_pair(pair, invite, now);
+                    }
+                    return;
+                }
+                if let Some(intent) = self.intents.iter_mut().find(|i| i.addresses == addresses) {
+                    if let Some(invite) = invite {
+                        intent.invite = Some(invite);
+                    } else {
+                        intent.outbound = true;
+                    }
+                    return;
+                }
+                // Install at most one socket reservation per pair, even under crossed offers.
+                if self.pairs.len() + self.intents.len() < peer::MAX_PAIRS_PER_SESSION {
+                    self.intents.push(Intent {
+                        addresses,
+                        seen: now,
+                        invite,
+                        outbound: invite.is_none(),
+                    });
+                }
+            }
+            Message::Grant {
+                addresses, id, lan, ..
+            } => {
+                if (lan.is_none() || self.lan_enabled) && !self.retired.contains(&id) {
+                    if let Some(pair) = self.find(addresses) {
+                        receive_for_pair(pair, message, now);
+                    }
+                }
+            }
+            Message::Release { .. } if !self.lifecycle => {}
+            Message::Revoke { id } | Message::Release { id } => {
+                // Revocation can overtake a grant on another carrier. It must not cancel
+                // unrelated proposals whose server-side ID is not yet known.
+                self.remember_retired(id);
+                self.intents.retain(|intent| {
+                    !matches!(intent.invite, Some(Message::Invite { id: pending, .. }) if pending == id)
+                });
+                self.receive_for_exchange(id, message, now);
+            }
+            Message::Refresh { id, .. }
+            | Message::Observe { id, .. }
+            | Message::ObservedPort { id, .. } => self.receive_for_exchange(id, message, now),
+            _ => {}
+        }
+    }
+
+    fn receive_for_exchange(&self, id: ExchangeId, message: Message, now: Instant) {
+        for pair in &self.pairs {
+            let mut consent = lock_or_recover(pair, "peer::pair");
+            let exchange = match consent.state {
+                State::Pending(p) => p.exchange,
+                State::Granted { id, .. } => Some(id),
+                State::Dormant => None,
+            };
+            if exchange == Some(id) {
+                apply_message(&mut consent, message, now);
+                break;
+            }
+        }
+    }
+}
+
+fn receive_for_pair(pair: &Mutex<PeerConsent>, message: Message, now: Instant) {
+    apply_message(&mut lock_or_recover(pair, "peer::pair"), message, now);
+}
+
+fn apply_message(consent: &mut PeerConsent, message: Message, now: Instant) {
+    let before = consent.authorization(now);
+    consent.receive(message, now);
+    match (before, consent.authorization(now)) {
+        (None, Some(_)) => log::info!("peer consent granted for {}", consent.addresses.peer),
+        (Some(_), None) => log::info!("peer consent revoked for {}", consent.addresses.peer),
+        _ => {}
+    }
+}
 
 pub(super) fn peer_consent_session(
     config: &crate::config::client::ClientConfig,
@@ -27,25 +223,30 @@ pub(super) fn peer_consent_session(
     server: Option<ServerCapabilities>,
     client: Option<ClientCapabilities>,
 ) -> SharedPeerConsent {
-    let peer = config.routing.experimental_peer?;
-    if !peer_authorization_negotiated(server?, client) {
+    if !config.routing.peer_direct || !peer_discovery_negotiated(server?, client) {
         return None;
     }
-    let mut same_family = leases
+    let leases: Vec<_> = leases
         .iter()
-        .filter_map(|lease| lease.address.parse::<IpAddr>().ok())
-        .filter(|address| address.is_ipv4() == peer.is_ipv4());
-    let local = same_family.next()?;
-    if same_family.next().is_some() {
-        return None;
-    }
-    match PeerConsent::new(local, peer, config.routing.experimental_peer_port) {
-        Ok(consent) => Some(Arc::new(Mutex::new(consent))),
-        Err(error) => {
-            log::debug!("peer consent unavailable for this session: {error}");
-            None
-        }
-    }
+        .filter_map(|lease| lease.address.parse().ok())
+        .collect();
+    (!leases.is_empty()).then(|| {
+        Arc::new(Mutex::new(SessionConsent {
+            leases,
+            lan_enabled: server.is_some_and(|caps| {
+                caps.contains(crate::protocol::capabilities::server_capability::PEER_LAN_V1)
+            }) && client.is_some_and(|caps| {
+                caps.core_bits & crate::protocol::capabilities::client_capability::PEER_LAN_V1 != 0
+            }),
+            lifecycle: server.is_some_and(|caps| {
+                caps.contains(crate::protocol::capabilities::server_capability::PEER_LIFECYCLE_V1)
+            }) && client.is_some_and(|caps| {
+                caps.core_bits & crate::protocol::capabilities::client_capability::PEER_LIFECYCLE_V1
+                    != 0
+            }),
+            ..Default::default()
+        }))
+    })
 }
 
 /// After record authentication, keep peer-control frames out of both the TUN and
@@ -58,35 +259,38 @@ pub(super) fn receive_peer_control(state: &SharedPeerConsent, bytes: &[u8]) -> b
         if let Ok(Some(message)) = control_v2::decode(bytes)
             .and_then(|frame| Message::decode(frame, peer::Direction::ServerToClient))
         {
-            let mut state = crate::util::lock_or_recover(state, "client::peer_control");
-            let now = Instant::now();
-            let before = state.authorization(now);
-            state.receive(message, now);
-            match (before, state.authorization(now)) {
-                (None, Some(_)) => log::info!("peer consent granted for {}", state.addresses.peer),
-                (Some(_), None) => log::info!("peer consent revoked for {}", state.addresses.peer),
-                _ => {}
-            }
+            lock_or_recover(state, "peer::session").receive(message, Instant::now());
         }
     }
     true
 }
 
 pub(super) fn peer_control_output(state: &SharedPeerConsent) -> Option<Vec<u8>> {
-    let mut consent = crate::util::lock_or_recover(state.as_deref()?, "client::peer_control");
+    let mut session = lock_or_recover(state.as_deref()?, "peer::session");
     let now = Instant::now();
-    let message = consent.poll(now).or_else(|| {
-        if let State::Granted {
-            id, round, until, ..
-        } = consent.state
-        {
-            if now < until {
-                return consent.observation.request(id, round, now);
-            }
+    if let Some(id) = session.releases.pop_front() {
+        return Message::Release { id }
+            .encode(rand::random::<u32>().max(1))
+            .ok();
+    }
+    // Give each pair a chance to send when multiple renewals or invitations coincide.
+    for _ in 0..session.pairs.len() {
+        let pair = session.pairs.pop_front()?;
+        let message = {
+            let mut consent = lock_or_recover(&pair, "peer::pair");
+            consent.poll(now).or_else(|| match consent.state {
+                State::Granted {
+                    id, round, until, ..
+                } if now < until => consent.observation.request(id, round, now),
+                _ => None,
+            })
+        };
+        session.pairs.push_back(pair);
+        if let Some(message) = message {
+            return message.encode(rand::random::<u32>().max(1)).ok();
         }
-        None
-    })?;
-    message.encode(rand::random::<u32>().max(1)).ok()
+    }
+    None
 }
 
 const OFFER_LIFETIME: Duration = Duration::from_secs(8);
@@ -103,6 +307,7 @@ pub(super) struct PeerGrant {
     pub(super) key: Arc<Zeroizing<KeyPair>>,
     pub(super) peer_key: KeyPin,
     pub(super) endpoint: SocketAddr,
+    pub(super) lan: Option<LanScope>,
 }
 
 #[derive(Clone, Copy)]
@@ -146,6 +351,7 @@ enum State {
         id: ExchangeId,
         peer_key: KeyPin,
         endpoint: SocketAddr,
+        lan: Option<LanScope>,
         round: u32,
         until: Instant,
     },
@@ -161,6 +367,8 @@ pub(crate) struct PeerConsent {
     last_demand: Option<Instant>,
     retry_after: Option<Instant>,
     renewal: Option<Pending>,
+    lifecycle: bool,
+    ack: Option<Pending>,
     state: State,
     last_retired: Option<ExchangeId>,
 }
@@ -182,6 +390,8 @@ impl PeerConsent {
             last_demand: None,
             retry_after: None,
             renewal: None,
+            lifecycle: false,
+            ack: None,
             state: State::Dormant,
             last_retired: None,
         })
@@ -211,6 +421,11 @@ impl PeerConsent {
             .is_some_and(|seen| now.saturating_duration_since(seen) < DEMAND_WINDOW)
     }
 
+    pub(super) fn idle(&mut self, now: Instant) -> bool {
+        self.expire(now);
+        matches!(self.state, State::Dormant) && !self.has_demand(now)
+    }
+
     fn expire(&mut self, now: Instant) {
         let retired = match self.state {
             State::Pending(pending) if now >= pending.started + OFFER_LIFETIME => pending.exchange,
@@ -232,6 +447,11 @@ impl PeerConsent {
             id, round, until, ..
         } = self.state
         {
+            if let Some(ack) = &mut self.ack {
+                if ack.exchange == Some(id) && ack.send_due(now) {
+                    return Some(Message::GrantAck { id });
+                }
+            }
             if until.saturating_duration_since(now) > RENEW_AHEAD || !self.has_demand(now) {
                 return None;
             }
@@ -307,6 +527,7 @@ impl PeerConsent {
                 local_key,
                 peer_key,
                 endpoint,
+                lan,
                 valid_seconds,
             } => {
                 let State::Pending(pending) = self.state else {
@@ -334,10 +555,20 @@ impl PeerConsent {
                 if now < until {
                     self.observation = Default::default();
                     self.observation_changed.notify_one();
+                    if self.lifecycle {
+                        self.ack = Some(Pending {
+                            exchange: Some(id),
+                            request: [0; 16],
+                            started: now,
+                            next_send: now,
+                            sends: 0,
+                        });
+                    }
                     self.state = State::Granted {
                         id,
                         peer_key,
                         endpoint,
+                        lan,
                         round: 0,
                         until,
                     };
@@ -397,7 +628,7 @@ impl PeerConsent {
                     self.observation.observed(port);
                 }
             }
-            Message::Revoke { id } => {
+            Message::Revoke { id } | Message::Release { id } => {
                 self.last_retired = Some(id);
                 let applies = match self.state {
                     // The ID for an outbound proposal is not known until its first grant.
@@ -409,7 +640,12 @@ impl PeerConsent {
                 if applies {
                     self.state = State::Dormant;
                     self.renewal = None;
-                    self.retry_after = Some(now + RETRY_AFTER);
+                    let delay = if matches!(message, Message::Release { .. }) {
+                        Duration::from_secs(2)
+                    } else {
+                        RETRY_AFTER
+                    };
+                    self.retry_after = Some(now + delay);
                 }
             }
             _ => {}
@@ -419,8 +655,8 @@ impl PeerConsent {
     pub(super) fn permits(&self, grant: &PeerGrant, now: Instant) -> bool {
         self.addresses == grant.addresses
             && Arc::ptr_eq(&self.key, &grant.key)
-            && matches!(self.state, State::Granted { id, peer_key, endpoint, until, .. }
-                if now < until && id == grant.id && peer_key == grant.peer_key && endpoint == grant.endpoint)
+            && matches!(self.state, State::Granted { id, peer_key, endpoint, lan, until, .. }
+                if now < until && id == grant.id && peer_key == grant.peer_key && endpoint == grant.endpoint && lan == grant.lan)
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -451,12 +687,14 @@ impl PeerConsent {
                 id,
                 peer_key,
                 endpoint,
+                lan,
                 until,
                 ..
             } if now < until => Some(PeerGrant {
                 id,
                 peer_key,
                 endpoint,
+                lan,
                 addresses: self.addresses,
                 key: self.key.clone(),
             }),
@@ -484,6 +722,63 @@ mod tests {
     const ID: ExchangeId = [0x41; 16];
     const OTHER_ID: ExchangeId = [0x42; 16];
     const PEER_KEY: KeyPin = [0x91; 32];
+
+    #[test]
+    fn peer_discovery_requires_a_current_local_lease_and_bounds_concurrent_pairs() {
+        let local = "10.77.0.2".parse().unwrap();
+        let other_local = "fd77::2".parse().unwrap();
+        let mut state = SessionConsent {
+            leases: vec![local, other_local],
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let unrelated = Addresses {
+            local: "10.77.0.9".parse().unwrap(),
+            peer: "10.77.0.3".parse().unwrap(),
+        };
+        state.receive(
+            Message::Hint {
+                addresses: unrelated,
+            },
+            now,
+        );
+        assert!(state.intents.is_empty());
+        for last in 3..9 {
+            let addresses = Addresses {
+                local,
+                peer: std::net::Ipv4Addr::new(10, 77, 0, last).into(),
+            };
+            state.receive(Message::Hint { addresses }, now);
+            state.receive(Message::Hint { addresses }, now);
+        }
+        assert_eq!(state.intents.len(), peer::MAX_PAIRS_PER_SESSION);
+        let first = state.intents[0].addresses;
+        let second = state.intents[1].addresses;
+        state.receive(
+            Message::Invite {
+                id: [7; 16],
+                addresses: first,
+            },
+            now,
+        );
+        let first_pair = state.finish_reservation(first, Some(43001), now).unwrap();
+        let second_pair = state.finish_reservation(second, Some(43002), now).unwrap();
+        assert!(
+            matches!(lock_or_recover(&first_pair, "test").poll(now), Some(Message::Accept { id, listen_port: 43001, .. }) if id == [7;16])
+        );
+        assert!(
+            matches!(lock_or_recover(&second_pair, "test").poll(now), Some(Message::Propose { addresses, listen_port: 43002, .. }) if addresses == second)
+        );
+        state.receive(Message::Revoke { id: [7; 16] }, now);
+        assert!(matches!(
+            lock_or_recover(&first_pair, "test").state,
+            State::Dormant
+        ));
+        assert!(matches!(
+            lock_or_recover(&second_pair, "test").state,
+            State::Pending(_)
+        ));
+    }
 
     fn client() -> PeerConsent {
         PeerConsent::new(
@@ -526,6 +821,7 @@ mod tests {
             local_key: client.local_pin(),
             peer_key: PEER_KEY,
             endpoint: "198.51.100.2:45444".parse().unwrap(),
+            lan: None,
             valid_seconds,
         }
     }
@@ -671,6 +967,7 @@ mod tests {
             local_key,
             peer_key,
             endpoint,
+            lan,
             valid_seconds,
         } = valid
         else {
@@ -688,6 +985,7 @@ mod tests {
                 local_key,
                 peer_key,
                 endpoint,
+                lan,
                 valid_seconds,
             },
             Message::Grant {
@@ -697,6 +995,7 @@ mod tests {
                 local_key: peer_key,
                 peer_key: local_key,
                 endpoint,
+                lan,
                 valid_seconds,
             },
             Message::Grant {
@@ -706,6 +1005,7 @@ mod tests {
                 local_key,
                 peer_key: local_key,
                 endpoint,
+                lan,
                 valid_seconds,
             },
         ] {

@@ -25,7 +25,7 @@ fail-closed. Текущие GUI-клиенты сохраняют любой и�
 
 | Ключи | CLI | Windows | macOS | Android | iOS | Текущий контракт / изменение |
 |---|:-:|:-:|:-:|:-:|:-:|---|
-| `experimental_peer` `experimental_peer_port` | N→A | N→C | N→C | N→A | N→C | Штатные сборки Linux amd64/arm64 и Android применяют эти локальные настройки. Поддержка зависит от Cargo-функции `experimental-peer-client`. Редактор сборки без неё сохраняет поля в черновом INI, а строгая проверка профиля считает их неизвестными. В `qeli://` согласие и порт не переносятся. [Руководство](../manuals/DIRECT-PEER.md). |
+| `peer_direct` | N→A | N→C | N→C | N→A | N→C | Штатные сборки Linux amd64/arm64 и Android применяют эти локальные настройки. Поддержка зависит от Cargo-функции `experimental-peer-client`. Редактор сборки без неё сохраняет поля в черновом INI, а строгая проверка профиля считает их неизвестными. Ссылки `qeli://` не передают согласие. [Руководство](../manuals/DIRECT-PEER.md). |
 | `udp_payload_size` | N→A | N→A | N→A | N→A | N→A | 0.8.5: `0` — авто; `548..65507` — ручной внешний UDP-лимит с обёртками, без активных PMTU-проб в обе стороны. Не меняет внутренний MTU; TCP сохраняет, но не применяет. Нужен обновлённый сервер. |
 | `server` `proto` `user` `pass` `key` `bind_static` `mode` `sni` `obfs_key` `front` `reality_sid` `quic` `awg` `jc` `jmin` `jmax` `mtu` `mtu_probe` `gateway` `route_local` `include` `exclude` `dns` `ipv6` `allow_ipv6_leak` `allow_ipv4_leak` | A→A | A→A | A→A | A→A | A→A | IPv6 согласуется внутри аутентифицированных capabilities/NetworkPlan v2. Режимы `auto`, `required` и `off`, а также симметричные leak-controls едины для всех адаптеров; общий default `gateway=true`; явный `false` включает split tunnel. |
 | `pull_routes` | N→A | N→A | N→A | N→A | N→A | 0.8.3: default `true`; `false` отклоняет только серверные маршруты, сохраняя локальные, независимый full tunnel и защищённый DNS. Общий INI/URI/model контракт. |
@@ -95,12 +95,12 @@ CLI применяет `level`, `file`, `time_format`. Windows/macOS испол�
 локальным C#/JVM прогоном. См. [статус переноса](../plans/CLIENT-CONFIG-CORE.md).
 
 <!-- generated-model-coverage -->
-## Покрытие моделей: все 91 полей
+## Покрытие моделей: все 90 полей
 
 Этот блок генерируется из `editor/schema.rs`; M — типизированное свойство модели,
 S — значение сохраняется в исходном документе ядра и/или `carriedKeys`.
 Это не перечень контролов формы: поле без отдельного UI остаётся доступно через INI.
-В сборке без поддержки прямой связи доступны 86 ключей `[qeli]` и 3 ключа `[logging]`. Сборка с `experimental-peer-client` дополнительно распознаёт `experimental_peer`, `experimental_peer_port`.
+В сборке без поддержки прямой связи доступны 86 ключей `[qeli]` и 3 ключа `[logging]`. Сборка с `experimental-peer-client` дополнительно распознаёт `peer_direct`.
 
 Ключей с типизированным представлением: C# 66, Kotlin 60, Swift 59; остальные поля сохраняются как S.
 
@@ -108,7 +108,7 @@ S — значение сохраняется в исходном докумен
 |---|:-:|:-:|:-:|
 | `server` `proto` `user` `pass` `key` `bind_static` `allow_unpinned_tofu` `mode` `obfs_key` `front` `sni` `reality_sid` `quic` `awg` `jc` `jmin` `jmax` `mtu` `mtu_probe` `udp_payload_size` `gateway` `pull_routes` `ipv6` `roaming` `route_local` `allow_ipv4_leak` `allow_ipv6_leak` `include` `exclude` `dns` `dns_servers` `apps_mode` `apps` `route_file` `reconnect` `reconnect_retries` `reconnect_base_delay` `reconnect_max_delay` `timeout` `padding` `padding_min` `padding_max` `heartbeat` `heartbeat_interval` `heartbeat_size` `heartbeat_jitter` `shaping` `shaping_gap_mean` `shaping_gap_min` `shaping_gap_max` `shaping_budget` `shaping_min_size` `shaping_max_size` `shaping_stealth` `shaping_stealth_mbps` `logging.level` | M | M | M |
 | `name` `persist_tun` `windows_disable_sharing` `windows_persistent_adapter` `forward` `local` `lport` `metric` `dev_node` | M | S | S |
-| `experimental_peer` `experimental_peer_port` `dev` `device_type` `dev_attach` `tun.tx_queue_len` `autostart` `exit_node` `gateway_nat` `lan_subnet` `lan_subnet_ipv6` `post_up` `post_down` `password_file` `password_command` `keepalive` `tcp_nodelay` `recv_buffer_size` `send_buffer_size` `reality_compact` `reality_split` `reality_split_delay` | S | S | S |
+| `peer_direct` `dev` `device_type` `dev_attach` `tun.tx_queue_len` `autostart` `exit_node` `gateway_nat` `lan_subnet` `lan_subnet_ipv6` `post_up` `post_down` `password_file` `password_command` `keepalive` `tcp_nodelay` `recv_buffer_size` `send_buffer_size` `reality_compact` `reality_split` `reality_split_delay` | S | S | S |
 | `kill_switch` | M | M | S |
 | `allow_lan` `logging.file` `logging.time_format` | S | M | M |
 <!-- /generated-model-coverage -->

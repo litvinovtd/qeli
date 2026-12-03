@@ -85,6 +85,17 @@ internal object CarrierDiagnostics {
                 cleanRows.put(clean)
             }
             input.optJSONObject("peer_direct")?.let(::sanitizePeer)?.let { output.put("peer_direct", it) }
+            input.optJSONArray("peer_direct_peers")?.takeIf { it.length() <= 4 }?.let { peers ->
+                val cleanPeers = JSONArray()
+                val peerIds = HashSet<Long>()
+                for (index in 0 until peers.length()) {
+                    val row = peers.optJSONObject(index) ?: continue
+                    val clean = sanitizePeer(row) ?: continue
+                    val id = runCatching { number(row, "peer_id") }.getOrNull() ?: continue
+                    if (id > 0 && peerIds.add(id)) cleanPeers.put(clean.put("peer_id", id))
+                }
+                output.put("peer_direct_peers", cleanPeers)
+            }
             output.put("carriers", cleanRows).toString().also {
                 require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
             }
@@ -112,6 +123,7 @@ internal class CarrierDiagnosticsSampler {
     private var lastSnapshot: String? = null
     private var lastPeerRun: Long? = null
     private var lastPeerPath: Pair<String, String>? = null
+    private var lastAutomaticPaths = emptyMap<Long, Pair<String, String>>()
 
     @Synchronized
     fun sample(raw: String?, includeCarrierLines: Boolean = true): CarrierDiagnosticsSample {
@@ -122,6 +134,7 @@ internal class CarrierDiagnosticsSampler {
             lastSnapshot = null
             lastPeerRun = null
             lastPeerPath = null
+            lastAutomaticPaths = emptyMap()
             return CarrierDiagnosticsSample(null, emptyList())
         }
         val snapshot = JSONObject(clean)
@@ -140,6 +153,21 @@ internal class CarrierDiagnosticsSampler {
             val totals = CarrierDiagnostics.peerCounters.joinToString(" ") { key -> "$key=${peer.getLong(key)}" }
             lines += "peer payload path=$path reason=$reason $totals"
         }
+        val nextAutomaticPaths = mutableMapOf<Long, Pair<String, String>>()
+        snapshot.optJSONArray("peer_direct_peers")?.let { peers ->
+            for (index in 0 until peers.length()) {
+                val row = peers.getJSONObject(index)
+                val id = row.getLong("peer_id")
+                val path = row.getString("path")
+                val reason = row.getString("reason")
+                nextAutomaticPaths[id] = path to reason
+                if (currentRun != lastPeerRun || lastAutomaticPaths[id] != (path to reason)) {
+                    val totals = CarrierDiagnostics.peerCounters.joinToString(" ") { key -> "$key=${row.getLong(key)}" }
+                    lines += "peer payload path=$path reason=$reason peer_id=$id $totals"
+                }
+            }
+        }
+        lastAutomaticPaths = nextAutomaticPaths
         lastPeerRun = currentRun
         lastPeerPath = peerPath
         if (!includeCarrierLines) {

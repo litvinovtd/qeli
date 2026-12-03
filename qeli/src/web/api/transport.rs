@@ -164,6 +164,7 @@ pub async fn health(
                 "ipv6_ndp_proxy_interface": profile.routing.ipv6.ndp_proxy_interface,
                 "client_to_client": profile.routing.client_to_client,
                 "peer_direct": profile.routing.peer_direct,
+                "peer_direct_lan": profile.routing.peer_direct_lan,
                 "advertised_routes": profile.routing.advertised_routes.len(),
             },
             "dns": {

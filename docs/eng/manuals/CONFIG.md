@@ -1927,8 +1927,7 @@ failed roam.
 | `udp_payload_size` | `0` | ✓ | ✓ | ✓ | ✓ | ✓ | `0` automatic; `548..65507` manual outer UDP payload, no active probes in either direction; not the inner MTU |
 | `gateway` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | full tunnel; common CLI/GUI default `true`; `gateway=false` explicitly selects split tunnel |
 | `pull_routes` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | Accept server-pushed routes; false preserves local routes, gateway and protected tunnel DNS routes; carried in qeli:// |
-| `experimental_peer` | — | ✓* | — | — | ✓* | — | One peer VPN address. Empty disables the direct path. Requires a build with `experimental-peer-client`. Consent is local to the INI profile. |
-| `experimental_peer_port` | `45444` | ✓* | — | — | ✓* | — | Local port for direct UDP and TCP, from 1024 to 65535. Applies when the build supports direct paths and a peer is configured. |
+| `peer_direct` | `false` | ✓* | — | — | ✓* | — | Allow automatic direct paths within the profile. Consent stays in the local INI. |
 | `windows_disable_sharing` | `false` | — | ✓ | — | — | — | Disable Microsoft sharing and LLDP/LLTD discovery bindings only on the owned Wintun, with GUID/LUID and readback checks; not used by WinDivert |
 | `windows_persistent_adapter` | `false` | — | ✓ | — | — | — | Profile opt-in for experimental permanent Wintun, honored only in app-wide Per profile mode. App default Off; global mode does not edit the flag. Explicit removal, session IP/DNS/route rollback; not `persist_tun`/WinDivert. Other clients preserve it inactive. Reboot qualification pending; see below |
 | `route_local` | `false` | ✓ | ✓ | ✓ | ✓ | ✓ | pull IPv4 RFC1918 into the tunnel; does not alter IPv6 policy |
@@ -2058,13 +2057,15 @@ else, only takes effect on UDP; an explicit `mtu` does not disable probing.
 
 <a id="direct-peer"></a>
 
-### Direct connections between two clients of the same profile
+The server option `routing.peer_direct_lan` enables direct forwarding between private IPv4 LANs routed through Linux gateways. [Setup and limitations](DIRECT-PEER.md#direct-routing-between-ipv4-networks-behind-linux-gateways).
+
+### Direct connections within one profile
 
 `routing.peer_direct` defaults to false. Enabling it requires a TUN profile,
-`routing.client_to_client = true` and a worker restart. Both clients must set
-`experimental_peer` to the other's VPN address and use `key` and
-`bind_static = true`. `experimental_peer_port` sets the local UDP and TCP port
-and defaults to `45444`. These settings belong to the local INI profile.
+`routing.client_to_client = true` and a worker restart. Set `peer_direct = true`
+in each consenting client's `[qeli]` section and use a pinned `key` with
+`bind_static = true`. The server finds peers by their assigned VPN addresses.
+Clients reserve ports automatically, with up to four concurrent pairs per client.
 
 Stock Linux amd64/arm64 and Android builds support direct paths. The Docker
 server recipe includes support too. Traffic goes through the server when either

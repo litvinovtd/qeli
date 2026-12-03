@@ -21,17 +21,32 @@ pub(super) fn primary_path_committed() {
 #[derive(Clone)]
 pub(super) struct PeerUnderlay {
     tun: String,
-    port: u16,
     source: Option<IpAddr>,
     kill_switch: bool,
 }
 
 pub(super) struct PeerSockets {
-    pub udp: Option<Arc<UdpSocket>>,
-    pub listener: Option<Arc<TcpListener>>,
+    pub udp: Arc<UdpSocket>,
+    pub listener: Arc<TcpListener>,
     pub outbound: PeerConnector,
     _reverse: Option<super::peer_reverse::ReversePath>,
     _policy: Option<killswitch::peer_allowance::Allowance>,
+}
+
+pub(super) struct Reservation {
+    connector: PeerConnector,
+    udp: Arc<UdpSocket>,
+    listener: Arc<TcpListener>,
+}
+
+impl Reservation {
+    pub(super) fn port(&self) -> u16 {
+        self.connector.local_port
+    }
+
+    pub(super) fn current(&self) -> bool {
+        !self.connector.primary_path.has_changed().unwrap_or(true)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -79,12 +94,6 @@ impl PeerConnector {
     pub(super) async fn udp(&self) -> anyhow::Result<Arc<UdpSocket>> {
         let socket = self.socket(Type::DGRAM, Protocol::UDP, self.local_port)?;
         Ok(Arc::new(UdpSocket::from_std(socket.into())?))
-    }
-
-    pub(super) async fn listener(&self) -> anyhow::Result<Arc<TcpListener>> {
-        let socket = self.socket(Type::STREAM, Protocol::TCP, self.local_port)?;
-        socket.listen(8)?;
-        Ok(Arc::new(TcpListener::from_std(socket.into())?))
     }
 
     pub(super) async fn connect(&self, remote: SocketAddr) -> anyhow::Result<TcpStream> {
@@ -172,11 +181,12 @@ impl PeerConnector {
 
 impl PeerUnderlay {
     pub(super) fn for_session(config: &ClientConfig, tun: &str) -> Option<Self> {
-        config.routing.experimental_peer?;
+        if !config.routing.peer_direct {
+            return None;
+        }
         (*super::CONNECTED_PEER.lock().ok()?)?;
         Some(Self {
             tun: tun.into(),
-            port: config.routing.experimental_peer_port,
             source: config
                 .server
                 .local_address
@@ -186,27 +196,13 @@ impl PeerUnderlay {
         })
     }
 
-    async fn binding(&self, remote: SocketAddr) -> anyhow::Result<Binding> {
+    async fn binding(&self, remote: Option<SocketAddr>) -> anyhow::Result<Binding> {
         let settings = self.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-            anyhow::ensure!(
-                remote.port() >= 1024
-                    && crate::protocol::control_v2::peer::valid_lease(remote.ip()),
-                "invalid peer underlay endpoint"
-            );
             let relay = (*crate::util::lock_or_recover(&super::CONNECTED_PEER, "peer::relay"))
                 .ok_or_else(|| anyhow::anyhow!("no committed physical relay"))?;
             let path = route::hook_physical_path_for(relay, &settings.tun, settings.source)
                 .ok_or_else(|| anyhow::anyhow!("could not identify physical relay path"))?;
-            anyhow::ensure!(
-                remote.ip() != relay
-                    && !path
-                        .gateway
-                        .as_deref()
-                        .and_then(|gateway| gateway.parse::<IpAddr>().ok())
-                        .is_some_and(|gateway| gateway == remote.ip()),
-                "peer endpoint overlaps the relay or the local gateway"
-            );
             anyhow::ensure!(
                 path.device != "lo" && killswitch::valid_ifname(&path.device),
                 "invalid physical interface"
@@ -215,10 +211,18 @@ impl PeerUnderlay {
                 .source
                 .or_else(|| path.source?.parse().ok())
                 .ok_or_else(|| anyhow::anyhow!("could not identify carrier source address"))?;
-            anyhow::ensure!(
-                local.is_ipv4() == remote.is_ipv4() && local != remote.ip(),
-                "incompatible underlay addresses"
-            );
+            if let Some(remote) = remote {
+                anyhow::ensure!(
+                    remote.port() >= crate::protocol::control_v2::peer::MIN_PEER_PORT
+                        && crate::protocol::control_v2::peer::valid_lease(remote.ip())
+                        && remote.ip() != relay
+                        && remote.ip() != local
+                        && local.is_ipv4() == remote.is_ipv4()
+                        && path.gateway.as_deref().and_then(|ip| ip.parse().ok())
+                            != Some(remote.ip()),
+                    "invalid peer underlay endpoint"
+                );
+            }
             let name = std::ffi::CString::new(path.device.as_str())?;
             // SAFETY: name is NUL terminated and remains alive for this call.
             let ifindex = unsafe { libc::if_nametoindex(name.as_ptr()) };
@@ -234,34 +238,77 @@ impl PeerUnderlay {
     }
 
     pub(super) async fn still_current(&self, connector: &PeerConnector) -> bool {
-        self.binding(connector.peer)
+        self.binding(Some(connector.peer))
             .await
             .is_ok_and(|binding| binding == connector.binding)
     }
 
-    pub(super) async fn open(&self, remote: SocketAddr) -> anyhow::Result<PeerSockets> {
-        let primary_path = COMMITTED_PATH.subscribe();
-        let binding = self.binding(remote).await?;
-        let mark = rand::random::<u32>().max(1);
-        let connector = PeerConnector {
+    fn connector(&self, binding: Binding, peer: SocketAddr) -> PeerConnector {
+        PeerConnector {
             binding,
-            primary_path,
-            mark,
-            peer: remote,
-            local_port: self.port,
+            primary_path: COMMITTED_PATH.subscribe(),
+            mark: rand::random::<u32>().max(1),
+            peer,
+            local_port: 0,
             observer: *crate::util::lock_or_recover(&super::OBSERVATION_RELAY, "peer::observer"),
             protected_tun: self.kill_switch.then(|| self.tun.clone()),
-        };
-        let (udp, listener) = available_binds(connector.udp().await, connector.listener().await)?;
+        }
+    }
+
+    pub(super) async fn reserve(&self) -> anyhow::Result<Reservation> {
+        let primary = COMMITTED_PATH.subscribe();
+        let binding = self.binding(None).await?;
+        let unassigned = SocketAddr::new(binding.local, 0);
+        let mut connector = self.connector(binding, unassigned);
+        connector.primary_path = primary;
+        for _ in 0..4 {
+            let tcp = connector.socket(Type::STREAM, Protocol::TCP, 0)?;
+            connector.local_port = tcp
+                .local_addr()?
+                .as_socket()
+                .ok_or_else(|| anyhow::anyhow!("missing local TCP peer port"))?
+                .port();
+            if connector.local_port < crate::protocol::control_v2::peer::MIN_PEER_PORT {
+                continue;
+            }
+            match connector.udp().await {
+                Err(error) if port_in_use(&error) => continue,
+                result => {
+                    let udp = result?;
+                    tcp.listen(8)?;
+                    return Ok(Reservation {
+                        connector,
+                        udp,
+                        listener: Arc::new(TcpListener::from_std(tcp.into())?),
+                    });
+                }
+            }
+        }
+        anyhow::bail!("no free shared TCP and UDP peer port")
+    }
+
+    pub(super) async fn open(
+        &self,
+        remote: SocketAddr,
+        reserved: &Reservation,
+    ) -> anyhow::Result<PeerSockets> {
+        let binding = self.binding(Some(remote)).await?;
+        anyhow::ensure!(
+            reserved.connector.binding == binding && reserved.current(),
+            "reserved peer binding is no longer current"
+        );
+        let mut connector = reserved.connector.clone();
+        connector.peer = remote;
         let settings = self.clone();
-        let binding = connector.binding.clone();
+        let mark = connector.mark;
+        let port = connector.local_port;
         let (policy, reverse) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let policy = if settings.kill_switch {
                 Some(killswitch::peer_allowance::Allowance::open(
                     &settings.tun,
                     &binding.device,
                     binding.local,
-                    settings.port,
+                    port,
                     remote,
                     mark,
                 )?)
@@ -272,7 +319,7 @@ impl PeerUnderlay {
                 binding.local,
                 remote,
                 remote,
-                settings.port,
+                port,
                 &binding.device,
                 binding.gateway.as_deref(),
                 mark,
@@ -281,8 +328,8 @@ impl PeerUnderlay {
         })
         .await??;
         Ok(PeerSockets {
-            udp,
-            listener,
+            udp: reserved.udp.clone(),
+            listener: reserved.listener.clone(),
             outbound: connector,
             _reverse: reverse,
             _policy: policy,
@@ -290,14 +337,10 @@ impl PeerUnderlay {
     }
 }
 
-fn available_binds<U, T>(
-    udp: anyhow::Result<U>,
-    tcp: anyhow::Result<T>,
-) -> anyhow::Result<(Option<U>, Option<T>)> {
-    match (udp, tcp) {
-        (Err(udp), Err(tcp)) => anyhow::bail!("peer UDP and TCP ports unavailable: {udp}, {tcp}"),
-        (udp, tcp) => Ok((udp.ok(), tcp.ok())),
-    }
+fn port_in_use(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
 }
 
 #[cfg(test)]
@@ -312,30 +355,5 @@ mod tests {
         assert!(old.has_changed().unwrap());
         old.changed().await.unwrap();
         assert!(!COMMITTED_PATH.subscribe().has_changed().unwrap());
-    }
-
-    #[test]
-    fn peer_port_collisions_only_disable_the_occupied_protocol() -> anyhow::Result<()> {
-        use std::net::{TcpListener, UdpSocket};
-        let held_udp = UdpSocket::bind("127.0.0.1:0")?;
-        let address = held_udp.local_addr()?;
-        let try_both = || {
-            available_binds(
-                UdpSocket::bind(address).map_err(Into::into),
-                TcpListener::bind(address).map_err(Into::into),
-            )
-        };
-        let (udp, tcp) = try_both()?;
-        assert!(udp.is_none());
-        let held_tcp = tcp.expect("TCP still available next to occupied UDP");
-        assert!(try_both().is_err());
-        drop(held_udp);
-        let (udp, tcp) = try_both()?;
-        assert!(udp.is_some() && tcp.is_none());
-        drop(udp);
-        drop(held_tcp);
-        let (udp, tcp) = try_both()?;
-        assert!(udp.is_some() && tcp.is_some());
-        Ok(())
     }
 }
