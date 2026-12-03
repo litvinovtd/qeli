@@ -21,6 +21,7 @@ internal static class WindowsRoamingSocket
 
     private const int SolSocket = 0xffff;
     private const int SoProtocolInfoW = 0x2005;
+    private const int SoExclusiveAddrUse = -5;
 
     // The WDK's WSAPROTOCOL_INFOW is 628 bytes on both Win32 and Win64.
     // The address family follows WSAPROTOCOLCHAIN and iVersion.
@@ -47,11 +48,12 @@ internal static class WindowsRoamingSocket
     [DllImport("Ws2_32.dll")]
     private static extern int WSAGetLastError();
 
-    internal static void Bind(long socketHandle, uint interfaceIndex, IPAddress localAddress)
+    internal static void Bind(long socketHandle, uint interfaceIndex, IPAddress localAddress,
+        ushort localPort = 0)
     {
         UIntPtr socket = ToSocket(socketHandle);
         int socketFamily = SocketFamily(socket);
-        Bind(socket, socketFamily, interfaceIndex, localAddress);
+        Bind(socket, socketFamily, interfaceIndex, localAddress, localPort);
     }
 
     internal static void Bind(long socketHandle, uint interfaceIndex,
@@ -65,11 +67,11 @@ internal static class WindowsRoamingSocket
                 address.AddressFamily == family)
             ?? throw new InvalidOperationException(
                 $"roaming path has no local address for socket family {socketFamily}");
-        Bind(socket, socketFamily, interfaceIndex, localAddress);
+        Bind(socket, socketFamily, interfaceIndex, localAddress, 0);
     }
 
     private static void Bind(UIntPtr socket, int socketFamily,
-        uint interfaceIndex, IPAddress localAddress)
+        uint interfaceIndex, IPAddress localAddress, ushort localPort)
     {
         if (interfaceIndex == 0)
             throw new ArgumentOutOfRangeException(nameof(interfaceIndex));
@@ -91,7 +93,15 @@ internal static class WindowsRoamingSocket
             == SocketError)
             throw new SocketException(WSAGetLastError());
 
-        byte[] address = BuildSockaddr(localAddress);
+        if (localPort != 0)
+        {
+            // A published peer receive port must have one owner. TCP dials
+            // use an ephemeral port, separately from the exclusive listener.
+            byte[] exclusive = BitConverter.GetBytes(1);
+            if (setsockopt(socket, SolSocket, SoExclusiveAddrUse, exclusive, exclusive.Length) == SocketError)
+                throw new SocketException(WSAGetLastError());
+        }
+        byte[] address = BuildSockaddr(localAddress, localPort);
         if (bind(socket, address, address.Length) == SocketError)
             throw new SocketException(WSAGetLastError());
     }
@@ -171,19 +181,45 @@ internal static class WindowsRoamingSocket
         throw new ArgumentException("interface option family must be IPv4 or IPv6", nameof(family));
     }
 
-    private static byte[] BuildSockaddr(IPAddress address)
+    private static byte[] BuildSockaddr(IPAddress address, ushort port = 0)
     {
         bool ipv6 = address.AddressFamily == AddressFamily.InterNetworkV6;
         if (!ipv6 && address.AddressFamily != AddressFamily.InterNetwork)
             throw new ArgumentException("sockaddr family must be IPv4 or IPv6", nameof(address));
         var sockaddr = new byte[ipv6 ? 28 : 16];
         BinaryPrimitives.WriteUInt16LittleEndian(sockaddr, ipv6 ? (ushort)AfInet6 : (ushort)AfInet);
-        // Port and IPv6 flow-info stay zero: Rust handed us an unconnected candidate and
-        // owns connect()/the optional configured local-port policy.
+        BinaryPrimitives.WriteUInt16BigEndian(sockaddr.AsSpan(2), port);
         address.GetAddressBytes().CopyTo(sockaddr, ipv6 ? 8 : 4);
         if (ipv6)
             BinaryPrimitives.WriteUInt32LittleEndian(sockaddr.AsSpan(24), checked((uint)address.ScopeId));
         return sockaddr;
+    }
+
+    private static void VerifyExclusivePort(Action<string, bool> check, IPAddress address,
+        uint index, SocketType type, ProtocolType protocol)
+    {
+        ushort port;
+        using (var probe = new Socket(address.AddressFamily, type, protocol))
+        {
+            probe.Bind(new IPEndPoint(address, 0));
+            port = checked((ushort)((IPEndPoint)probe.LocalEndPoint!).Port);
+        }
+        using var owner = new Socket(address.AddressFamily, type, protocol);
+        Bind(owner.Handle.ToInt64(), index, address, port);
+        var name = new byte[28];
+        int length = name.Length;
+        bool exact = getsockname(ToSocket(owner.Handle.ToInt64()), name, ref length) != SocketError
+            && BinaryPrimitives.ReadUInt16BigEndian(name.AsSpan(2)) == port;
+        if (protocol == ProtocolType.Tcp) owner.Listen(1);
+        check($"peer socket: reserve exact {address.AddressFamily} {type} port", exact);
+
+        using var competing = new Socket(address.AddressFamily, type, protocol);
+        competing.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        bool blocked = false;
+        try { competing.Bind(new IPEndPoint(address, port)); }
+        catch (SocketException error) when (error.SocketErrorCode is System.Net.Sockets.SocketError.AddressAlreadyInUse
+            or System.Net.Sockets.SocketError.AccessDenied) { blocked = true; }
+        check($"peer socket: another {address.AddressFamily} {type} socket cannot share the port", blocked);
     }
 
     internal static void RunSelfTest(Action<string, bool> check)
@@ -215,6 +251,7 @@ internal static class WindowsRoamingSocket
                     && BinaryPrimitives.ReadUInt16BigEndian(name.AsSpan(2)) != 0
                     && name.AsSpan(expectedFamily == AfInet ? 4 : 8, address.GetAddressBytes().Length)
                         .SequenceEqual(address.GetAddressBytes()));
+                VerifyExclusivePort(check, address, checked((uint)index), type, protocol);
             }
         }
 
