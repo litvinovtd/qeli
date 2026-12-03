@@ -21,6 +21,26 @@ internal object CarrierDiagnostics {
         "last_local_finish_ago_ms", "last_write_progress_ago_ms", "pending_no_write_progress_ms",
     )
 
+    val peerCounters = listOf(
+        "udp_tx_bytes", "udp_rx_bytes", "tcp_tx_bytes", "tcp_rx_bytes", "relay_admitted_bytes",
+    )
+    private val peerPaths = mapOf(
+        "udp" to setOf("udp_verified"),
+        "tcp" to setOf("udp_unavailable_tcp_verified"),
+        "server" to setOf("no_verified_direct_path", "no_live_grant"),
+        "shutdown" to setOf("session_closed"),
+    )
+
+    private fun sanitizePeer(input: JSONObject): JSONObject? = runCatching {
+        val path = input.getString("path")
+        val reason = input.getString("reason")
+        require(peerPaths[path]?.contains(reason) == true)
+        // The peer address and any future native fields do not belong in reports.
+        JSONObject().put("path", path).put("reason", reason).apply {
+            for (key in peerCounters) put(key, number(input, key))
+        }
+    }.getOrNull()
+
     fun sanitize(raw: String?): String? {
         if (raw == null || raw.length > MAX_BYTES || raw.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return null
         return runCatching {
@@ -64,6 +84,7 @@ internal object CarrierDiagnostics {
                 clean.put("activity", activity).put("progress_boundary", "carrier_io_acceptance")
                 cleanRows.put(clean)
             }
+            input.optJSONObject("peer_direct")?.let(::sanitizePeer)?.let { output.put("peer_direct", it) }
             output.put("carriers", cleanRows).toString().also {
                 require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
             }
@@ -89,14 +110,18 @@ internal class CarrierDiagnosticsSampler {
     private var elapsedMs = 0L
     private var previous = emptyMap<Long, Previous>()
     private var lastSnapshot: String? = null
+    private var lastPeerRun: Long? = null
+    private var lastPeerPath: Pair<String, String>? = null
 
     @Synchronized
-    fun sample(raw: String?): CarrierDiagnosticsSample {
+    fun sample(raw: String?, includeCarrierLines: Boolean = true): CarrierDiagnosticsSample {
         val clean = CarrierDiagnostics.sanitize(raw)
         if (clean == null) {
             runId = null
             previous = emptyMap()
             lastSnapshot = null
+            lastPeerRun = null
+            lastPeerPath = null
             return CarrierDiagnosticsSample(null, emptyList())
         }
         val snapshot = JSONObject(clean)
@@ -106,6 +131,20 @@ internal class CarrierDiagnosticsSampler {
             // A frozen terminal sample or repeated poll is not a new observation. Do not
             // invent a zero-rate point, replay closed events, or move the sample clock back.
             return CarrierDiagnosticsSample(lastSnapshot, emptyList())
+        }
+        val lines = mutableListOf<String>()
+        val peer = snapshot.optJSONObject("peer_direct")
+        val peerPath = peer?.let { it.getString("path") to it.getString("reason") }
+        if (peer != null && peerPath != null && (currentRun != lastPeerRun || peerPath != lastPeerPath)) {
+            val (path, reason) = peerPath
+            val totals = CarrierDiagnostics.peerCounters.joinToString(" ") { key -> "$key=${peer.getLong(key)}" }
+            lines += "peer payload path=$path reason=$reason $totals"
+        }
+        lastPeerRun = currentRun
+        lastPeerPath = peerPath
+        if (!includeCarrierLines) {
+            // Fast peer polls leave the slower TCP carrier rate baseline intact.
+            return CarrierDiagnosticsSample(clean, lines)
         }
         val sameRun = currentRun == runId
         val deltaMs = if (sameRun) now - elapsedMs else 0L
@@ -129,7 +168,7 @@ internal class CarrierDiagnosticsSampler {
         candidates.sortWith(compareByDescending<Pair<JSONObject, Previous?>> { it.first.getString("activity") == "degraded" }
             .thenByDescending { it.first.optLong("backlog_episode_ms", 0) })
         val limit = if (candidates.size > 3) 2 else 3
-        val lines = candidates.take(limit).map { (row, before) ->
+        lines += candidates.take(limit).map { (row, before) ->
             val finished = row.getLong("local_finished_bytes")
             val rate = if (before != null && deltaMs > 0 && finished >= before.finishedBytes) {
                 ((finished - before.finishedBytes).toDouble() * 1000.0 / deltaMs).toLong().toString()
@@ -144,7 +183,7 @@ internal class CarrierDiagnosticsSampler {
                 "local_finished=${row.getLong("local_finished_packets")}/${finished}B local_Bps=$rate " +
                 "sampled_no_write_progress_ms=${age("pending_no_write_progress_ms")} " +
                 "(includes queued control; local completion, not peer ACK)"
-        }.toMutableList()
+        }
         if (candidates.size > limit) {
             lines += "TCP carrier diagnostics: ${candidates.size} active/changed, " +
                 "${candidates.count { it.first.getString("activity") == "degraded" }} degraded; " +

@@ -1020,6 +1020,56 @@ pub(crate) struct RuntimeCounters {
     pub tcp_downlink: client_downlink::DownlinkCounters,
 }
 
+#[cfg(any(feature = "client", test))]
+impl RuntimeCounters {
+    fn carrier_diagnostics_json(&self, finished: bool) -> Vec<u8> {
+        let bytes = if finished {
+            self.tcp_carriers.finished_json()
+        } else {
+            self.tcp_carriers.diagnostics_json()
+        };
+        #[cfg(all(
+            feature = "experimental-peer-client",
+            any(target_os = "linux", target_os = "android")
+        ))]
+        if let Some(peer) = crate::util::lock_or_recover(&self.peer, "peer diagnostics").as_ref() {
+            if let Ok(serde_json::Value::Object(mut object)) = serde_json::from_slice(&bytes) {
+                object.insert("peer_direct".into(), peer.snapshot());
+                return serde_json::Value::Object(object).to_string().into_bytes();
+            }
+        }
+        bytes
+    }
+}
+
+#[cfg(all(test, feature = "experimental-peer-client", target_os = "linux"))]
+mod peer_diagnostics_tests {
+    use super::*;
+    use portable_atomic::Ordering;
+
+    #[test]
+    fn peer_diagnostics_survive_terminal_snapshot() {
+        let counters = RuntimeCounters::default();
+        let peer = Arc::new(peer_metrics::PeerMetrics::new("10.77.0.3".parse().unwrap()));
+        peer.tx[0].store(120, Ordering::Relaxed);
+        peer.previous.store(1, Ordering::Relaxed);
+        *crate::util::lock_or_recover(&counters.peer, "peer diagnostics") = Some(peer.clone());
+        let live: serde_json::Value =
+            serde_json::from_slice(&counters.carrier_diagnostics_json(false)).unwrap();
+        assert_eq!(live["peer_direct"]["path"], "udp");
+        peer.previous.store(5, Ordering::Relaxed);
+        let finished: serde_json::Value =
+            serde_json::from_slice(&counters.carrier_diagnostics_json(true)).unwrap();
+        assert_eq!(finished["finished"], true);
+        assert_eq!(finished["peer_direct"]["path"], "shutdown");
+        assert_eq!(finished["peer_direct"]["udp_tx_bytes"], 120);
+        let next: serde_json::Value =
+            serde_json::from_slice(&RuntimeCounters::default().carrier_diagnostics_json(false))
+                .unwrap();
+        assert!(next.get("peer_direct").is_none());
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CoreOptions {
     pub platform_capabilities: u64,
@@ -2690,22 +2740,7 @@ impl ClientCore {
         #[cfg(any(feature = "client", test))]
         {
             if let Some(runtime) = &self.runtime_counters {
-                let bytes = runtime.tcp_carriers.diagnostics_json();
-                #[cfg(all(
-                    feature = "experimental-peer-client",
-                    any(target_os = "linux", target_os = "android")
-                ))]
-                if let Some(peer) =
-                    crate::util::lock_or_recover(&runtime.peer, "peer diagnostics").as_ref()
-                {
-                    if let Ok(serde_json::Value::Object(mut object)) =
-                        serde_json::from_slice(&bytes)
-                    {
-                        object.insert("peer_direct".into(), peer.snapshot());
-                        return serde_json::Value::Object(object).to_string().into_bytes();
-                    }
-                }
-                return bytes;
+                return runtime.carrier_diagnostics_json(false);
             }
             if let Some(finished) = &self.last_carrier_diagnostics {
                 return finished.clone();

@@ -78,6 +78,48 @@ class CarrierDiagnosticsTest {
         assertTrue(result.lines.single().contains("local_Bps=unavailable"))
     }
 
+    private fun peer(path: String, reason: String, udpBytes: Long = 100): JSONObject = JSONObject()
+        .put("path", path).put("reason", reason)
+        .put("vpn_address", "10.77.0.3").put("wan_address", "secret.example")
+        .put("udp_tx_bytes", udpBytes).put("udp_rx_bytes", 60)
+        .put("tcp_tx_bytes", 40).put("tcp_rx_bytes", 20).put("relay_admitted_bytes", 10)
+
+    @Test
+    fun `direct peer samples log transitions and export numeric totals without addresses`() {
+        val sampler = CarrierDiagnosticsSampler()
+        fun sample(elapsed: Long, path: String, reason: String) = sampler.sample(
+            snapshot(elapsed, 1000).put("peer_direct", peer(path, reason)).toString(),
+            includeCarrierLines = false,
+        )
+        val udp = sample(1000, "udp", "udp_verified")
+        assertTrue(udp.lines.single().contains("path=udp"))
+        assertFalse(udp.snapshot!!.contains("10.77.0.3"))
+        assertFalse(udp.snapshot!!.contains("secret.example"))
+        assertTrue(sample(2000, "udp", "udp_verified").lines.isEmpty())
+        assertTrue(sample(3000, "tcp", "udp_unavailable_tcp_verified").lines.single().contains("path=tcp"))
+        assertTrue(sample(4000, "server", "no_verified_direct_path").lines.single().contains("path=server"))
+        val terminal = snapshot(5000, 1000).put("finished", true).put("runtime_available", false)
+            .put("peer_direct", peer("shutdown", "session_closed", udpBytes = 125))
+        val finished = sampler.sample(terminal.toString())
+        assertTrue(finished.lines.first().contains("path=shutdown"))
+        assertTrue(finished.lines.first().contains("udp_tx_bytes=125"))
+        assertTrue(JSONObject(finished.snapshot!!).getJSONObject("peer_direct").getLong("udp_tx_bytes") == 125L)
+    }
+
+    @Test
+    fun `a malformed peer record does not discard the carrier snapshot`() {
+        for (invalid in listOf(
+            peer("udp", "no_live_grant"),
+            peer("udp", "udp_verified", udpBytes = -1),
+            peer("udp", "udp_verified").put("tcp_tx_bytes", "private"),
+        )) {
+            val clean = JSONObject(CarrierDiagnostics.sanitize(snapshot(1000, 1000)
+                .put("peer_direct", invalid).toString())!!)
+            assertFalse(clean.has("peer_direct"))
+            assertTrue(clean.getJSONArray("carriers").length() == 1)
+        }
+    }
+
     @Test
     fun `carrier count and negative ages are bounded`() {
         val input = snapshot(1000, 1000)

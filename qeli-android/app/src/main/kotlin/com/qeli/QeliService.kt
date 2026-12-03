@@ -1815,10 +1815,12 @@ class VpnServiceImpl : VpnService() {
         val carrierAddresses = resolvePhysicalCarrierAddresses(config, carrierGeneration)
         debugLog("Physical carrier candidates: ${carrierAddresses.joinToString(", ")}")
         val carrierDiagnosticsSampler = CarrierDiagnosticsSampler()
-        fun captureCarrierDiagnostics(finalSample: Boolean = false) {
+        fun captureCarrierDiagnostics(finalSample: Boolean = false, includeCarrierLines: Boolean = true) {
             synchronized(diagnosticLogLock) {
                 if (diagnosticLogClosed || transportCore !== core) return
-                val sample = carrierDiagnosticsSampler.sample(runCatching { core.carrierDiagnostics() }.getOrNull())
+                val sample = carrierDiagnosticsSampler.sample(
+                    runCatching { core.carrierDiagnostics() }.getOrNull(), includeCarrierLines,
+                )
                 diagnosticJournal.updateCarrierDiagnostics(sample.snapshot, preserveLastOnUnavailable = finalSample)
                 sample.lines.forEach { broadcastLog(it) }
             }
@@ -1831,6 +1833,9 @@ class VpnServiceImpl : VpnService() {
                 var reportedInternalDrops = previous.udpInternalDrops
                 var lastTelemetryAt = previousAt
                 var lastCarrierDiagnosticsAt = previousAt
+                val monitorDirectPeer = config.carriedKeys.any { (key, value) ->
+                    key.equals("experimental_peer", ignoreCase = true) && value.isNotBlank()
+                }
                 var udpReadyLogged = false
                 while (currentCoroutineContext().isActive && transportCore === core) {
                     delay(1000)
@@ -1839,6 +1844,8 @@ class VpnServiceImpl : VpnService() {
                     if (now - lastCarrierDiagnosticsAt >= 20_000) {
                         captureCarrierDiagnostics()
                         lastCarrierDiagnosticsAt = now
+                    } else if (monitorDirectPeer) {
+                        captureCarrierDiagnostics(includeCarrierLines = false)
                     }
                     val elapsed = (now - previousAt).coerceAtLeast(1)
                     liveBytesUp = current.txBytes
