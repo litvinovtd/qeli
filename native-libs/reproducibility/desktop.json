@@ -21,9 +21,9 @@
   },
   "recipe": "qeli-native-repro-v1",
   "schema": 1,
-  "source_commit": "e23b703a617a21c8f17b2bfa01d7d87f4a31187c",
-  "source_date_epoch": 1796232537,
-  "source_digest": "33b73521430ac8d2944b29db841c5576def254abaa8b593ecea85887dae1ea95",
+  "source_commit": "ab20479f180e8af30dbafafb65c0c7988d9a2b2f",
+  "source_date_epoch": 1796291533,
+  "source_digest": "ba1e46dba6400230589d41a1368ec0f169a13752743d2a31489072380fe80fe3",
   "source_dirty": false,
   "toolchain": {
     "cargo": "cargo 1.97.0 (c980f4866 2026-06-30)",

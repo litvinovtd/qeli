@@ -1,7 +1,7 @@
-9e30c4da1f0030793caa4547d5101669513009ae8c49a39c58d2d12fcf76ec37 *native-libs/android/arm64-v8a/libqeli.so
-9e30c4da1f0030793caa4547d5101669513009ae8c49a39c58d2d12fcf76ec37 *qeli-android/app/src/main/jniLibs/arm64-v8a/libqeli.so
-5039e3921fbb7a074058c5c09556a28863a651e76e79af329590654a2cfb0801 *native-libs/android/x86_64/libqeli.so
-5039e3921fbb7a074058c5c09556a28863a651e76e79af329590654a2cfb0801 *qeli-android/app/src/main/jniLibs/x86_64/libqeli.so
+1ee95d33b98614460e937cc5bfdfd5da29ba3c105597adfc88d7ac93e1280de8 *native-libs/android/arm64-v8a/libqeli.so
+1ee95d33b98614460e937cc5bfdfd5da29ba3c105597adfc88d7ac93e1280de8 *qeli-android/app/src/main/jniLibs/arm64-v8a/libqeli.so
+f0e3b5fa42721efd4fbc6a3ae0d778edbb594d211ab12a2437b4bc651a91fecd *native-libs/android/x86_64/libqeli.so
+f0e3b5fa42721efd4fbc6a3ae0d778edbb594d211ab12a2437b4bc651a91fecd *qeli-android/app/src/main/jniLibs/x86_64/libqeli.so
 6430e208f1c105c5a1387875404f8163dd30c46bc2a69b75cf98095478aff8e3 *native-libs/windows-x64/qeli.dll
 6430e208f1c105c5a1387875404f8163dd30c46bc2a69b75cf98095478aff8e3 *qeli-win/QeliWin/native/qeli.dll
 7a32e8d9c891db77eb32a1d71d758e351cdc984f28f2863b2641ada306147ec6 *native-libs/macos-universal/libqeli.dylib
