@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from p2p_profile_auto_netns import Fixture, IPS, NODES, run
+from p2p_profile_auto_netns import Fixture, IPS, run
 
 
 class NatFixture(Fixture):
@@ -28,8 +28,7 @@ class NatFixture(Fixture):
             run("ip", "netns", "add", namespace)
             self.created.append(namespace)
             run("ip", "-n", namespace, "link", "set", "lo", "up")
-        for node in NODES:
-            address = IPS[node]
+        for node, address in self.ips.items():
             gateway = address.removesuffix("2") + "1"
             outside = f"n{node}" if node in self.private else node
             self.link(outside, "wan", address, "r", f"to_{node}", gateway)
@@ -43,7 +42,7 @@ class NatFixture(Fixture):
             run(*self.ns(outside, "sysctl", "-qw", "net.ipv4.ip_forward=1"))
             inbound = ""
             if self.forward_tcp:
-                peers = ", ".join(IPS[n] for n in self.private if n != node)
+                peers = ", ".join(self.ips[n] for n in self.private if n != node)
                 inbound = f'iifname "wan" ip saddr {{ {peers} }} ip daddr {address} tcp dport 1024-65535 counter name forwarded dnat to {local};'
             run(*self.ns(outside, "nft", "-f", "-"), input=f"""
 table ip peer_nat {{

@@ -197,11 +197,7 @@ fn owner_retries_only_explicit_xtables_lock_contention() {
     use std::process::{ExitStatus, Output};
 
     for (diagnostic, expected_calls, successful) in [
-        (
-            "Another app is currently holding the xtables lock",
-            2,
-            true,
-        ),
+        ("Another app is currently holding the xtables lock", 2, true),
         ("Can't lock /run/xtables.lock: Permission denied", 1, false),
         ("A different xtables backend operation failed", 1, false),
     ] {

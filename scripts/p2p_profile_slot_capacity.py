@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the documented four-pair budget under sustained traffic through the relay."""
+"""Verify discovery can proceed while several other pairs fall back to the relay."""
 import json
 from pathlib import Path
 import re

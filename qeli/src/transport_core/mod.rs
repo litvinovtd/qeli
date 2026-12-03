@@ -31,7 +31,11 @@ use zeroize::Zeroize;
 
 pub(crate) mod server_identity;
 
-#[cfg(all(target_os = "linux", feature = "experimental-roaming", any(feature = "server", feature = "experimental-peer-client")))]
+#[cfg(all(
+    target_os = "linux",
+    feature = "experimental-roaming",
+    any(feature = "server", feature = "experimental-peer-client")
+))]
 pub(crate) mod linux_tcp_info;
 
 #[cfg(any(feature = "client", feature = "server", feature = "transport-core-ffi"))]
@@ -1032,14 +1036,22 @@ impl RuntimeCounters {
     pub(crate) fn add_peer_diagnostics(
         &self,
         object: &mut serde_json::Map<String, serde_json::Value>,
+        limit: usize,
     ) {
         if let Some(peers) =
             crate::util::lock_or_recover(&self.auto_peers, "peer diagnostics").as_ref()
         {
             object.insert(
                 "peer_direct_peers".into(),
-                serde_json::Value::Array(peers.iter().map(|peer| peer.snapshot()).collect()),
+                serde_json::Value::Array(
+                    peers
+                        .iter()
+                        .take(limit)
+                        .map(|peer| peer.snapshot())
+                        .collect(),
+                ),
             );
+            object.insert("peer_direct_peer_count".into(), peers.len().into());
         }
     }
 
@@ -1054,7 +1066,8 @@ impl RuntimeCounters {
             any(target_os = "linux", target_os = "android")
         ))]
         if let Ok(serde_json::Value::Object(mut object)) = serde_json::from_slice(&bytes) {
-            self.add_peer_diagnostics(&mut object);
+            // The FFI response has a 64 KiB budget shared with carrier diagnostics.
+            self.add_peer_diagnostics(&mut object, 64);
             return serde_json::Value::Object(object).to_string().into_bytes();
         }
         bytes

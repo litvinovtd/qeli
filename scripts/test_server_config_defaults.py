@@ -124,7 +124,7 @@ def documented_scalar_defaults(text):
 
 class ServerDefaultDocumentationTests(unittest.TestCase):
     def test_all_explicit_scalar_reader_defaults_match_both_references(self):
-        self.assertEqual(len(inventory),139,"update reader extractor/coverage when source changes")
+        self.assertEqual(len(inventory),140,"update reader extractor/coverage when source changes")
         peer = inventory["profile.routing.peer_direct"]
         self.assertEqual((peer["field"], peer["accessor"], peer["value"]), ("routing.peer_direct", "bool_or", "false"))
         self.assertFalse({k:v["error"] for k,v in inventory.items() if v["error"]})

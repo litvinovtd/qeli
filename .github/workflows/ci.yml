@@ -217,6 +217,12 @@ jobs:
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp overlap
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp nat
           sudo python3 -B ../scripts/p2p_profile_slot_capacity.py "$PWD/target/release/qeli"
+      - name: Route the full office mesh with five and six gateways
+        timeout-minutes: 7
+        run: |
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five-nat
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp six-dual
       - name: Replace a stalled relay TCP socket after validating its candidate
         timeout-minutes: 7
         run: |

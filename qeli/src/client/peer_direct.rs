@@ -95,6 +95,7 @@ struct Verification {
     frame_bytes: usize,
     token: u64,
     rounds: u8,
+    trial: Option<DeliverySample>,
 }
 
 #[derive(Default)]
@@ -137,6 +138,14 @@ impl Proof {
     }
 
     fn check_delivery(&mut self, now: Instant) {
+        if let Some(probe) = self.verifying.as_mut() {
+            if probe.trial.is_some_and(|trial| now >= trial.deadline) {
+                probe.trial = None;
+                probe.rounds = 0;
+                probe.token = rand::random();
+            }
+            return;
+        }
         let missed = self
             .samples
             .iter()
@@ -148,6 +157,7 @@ impl Proof {
                 frame_bytes: sample.frame_bytes,
                 token: rand::random(),
                 rounds: 0,
+                trial: None,
             });
         }
     }
@@ -166,15 +176,20 @@ impl Proof {
             deadline: now + SAMPLE_TTL,
         });
         band.next = Some(now + SAMPLE_PERIOD);
-        let mut frame = Vec::with_capacity(frame_bytes);
-        frame.push(SAMPLE);
-        frame.extend_from_slice(&u64::to_be_bytes(token));
-        frame.extend_from_slice(packet);
-        Some(frame)
+        Some(sample_frame(packet, token))
     }
 
     fn acknowledge(&mut self, token: u64, now: Instant) {
         self.check_delivery(now);
+        if self
+            .verifying
+            .as_ref()
+            .and_then(|probe| probe.trial)
+            .is_some_and(|trial| trial.token == token)
+        {
+            self.verifying = None;
+            return;
+        }
         if let Some(band) = self
             .samples
             .iter_mut()
@@ -186,21 +201,51 @@ impl Proof {
 
     fn size_probe(&mut self, now: Instant) -> Option<Vec<u8>> {
         self.check_delivery(now);
-        let probe = self.verifying.as_ref()?;
+        let probe = self.verifying.as_ref().filter(|probe| probe.rounds < 2)?;
         Some(control_frame(SIZE_CHECK, probe.token, probe.frame_bytes))
     }
 
     fn size_answer(&mut self, token: u64) {
-        let Some(probe) = self.verifying.as_mut().filter(|probe| probe.token == token) else {
+        let Some(probe) = self
+            .verifying
+            .as_mut()
+            .filter(|probe| probe.rounds < 2 && probe.token == token)
+        else {
             return;
         };
         probe.rounds += 1;
-        if probe.rounds >= 2 {
-            self.verifying = None;
-        } else {
-            probe.token = rand::random();
-        }
+        probe.token = rand::random();
     }
+
+    fn trial_ready(&self, len: usize, now: Instant) -> bool {
+        self.verified(now)
+            && self.receiver_ready
+            && self.verifying.as_ref().is_some_and(|probe| {
+                probe.rounds == 2 && probe.trial.is_none() && len + SHORT_PROBE >= probe.frame_bytes
+            })
+    }
+
+    fn trial(&mut self, packet: &[u8], now: Instant) -> Option<Vec<u8>> {
+        if !self.trial_ready(packet.len(), now) {
+            return None;
+        }
+        let probe = self.verifying.as_mut()?;
+        let token = rand::random();
+        probe.trial = Some(DeliverySample {
+            token,
+            frame_bytes: packet.len() + SHORT_PROBE,
+            deadline: now + SAMPLE_TTL,
+        });
+        Some(sample_frame(packet, token))
+    }
+}
+
+fn sample_frame(packet: &[u8], token: u64) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(packet.len() + SHORT_PROBE);
+    frame.push(SAMPLE);
+    frame.extend_from_slice(&token.to_be_bytes());
+    frame.extend_from_slice(packet);
+    frame
 }
 
 struct Outlet {
@@ -223,8 +268,13 @@ fn admit(
     let mut preferred = None;
     for carrier in [Carrier::Udp, Carrier::Tcp] {
         let slot = lock_or_recover(&outlets[carrier.index()], "peer::outlet");
-        if let Some(out) = slot.as_ref().filter(|out| out.ready(now)) {
-            preferred.get_or_insert(carrier);
+        if let Some(out) = slot.as_ref().filter(|out| !out.queue.is_closed()) {
+            let mut proof = lock_or_recover(&out.proof, "peer::proof");
+            if proof.ready(now) {
+                preferred.get_or_insert(carrier);
+            } else if !proof.trial_ready(packet.len(), now) {
+                continue;
+            }
             if let Ok(permit) = out.queue.try_reserve() {
                 permit.send(packet.to_vec());
                 return (preferred, true);
@@ -675,12 +725,9 @@ impl PathSession {
                 changed = true;
             }
         }
-        let capacity = crate::protocol::control_v2::peer::MAX_PAIRS_PER_SESSION
-            .saturating_sub(self.controllers.len() + self.binding.len() + self.closing.len());
         for addresses in lock_or_recover(&self.consent, "peer::session")
             .intents(now)
             .filter(|pair| !self.binding.iter().any(|b| b.addresses == *pair))
-            .take(capacity)
             .collect::<Vec<_>>()
         {
             let underlay = self.underlay.clone();
@@ -1134,12 +1181,15 @@ async fn pump(
                     let now = Instant::now();
                     let framed = {
                         let mut proof = lock_or_recover(&out.proof, "peer::proof");
-                        if !proof.ready(now) {
+                        if proof.ready(now) {
+                            proof.sample(&packet, now)
+                        } else if let Some(trial) = proof.trial(&packet, now) {
+                            Some(trial)
+                        } else {
                             drop(proof);
                             pair.recover_unsent(packet);
                             continue;
                         }
-                        proof.sample(&packet, now)
                     };
                     // A timed-out write may have reached the peer. Only the untouched
                     // queue is returned to the relay, so a UDP datagram is never replayed here.
@@ -1336,7 +1386,31 @@ mod tests {
         assert!(!proof.ready(later));
         let (_, second) = probe_message(&proof.size_probe(later).unwrap()).unwrap();
         proof.size_answer(second);
-        assert!(proof.ready(later));
+        assert!(!proof.ready(later));
+        assert!(proof.trial(&[0; 100], later).is_none());
+        let trial = proof.trial(&[6; 900], later).unwrap();
+        assert!(proof.trial(&[6; 900], later).is_none());
+        // A healthy socket with a full TUN queue never emits a payload ACK.
+        let reset = later + SAMPLE_TTL;
+        proof.confirmed = Some(reset);
+        assert!(!proof.ready(reset));
+        assert!(proof.size_probe(reset).is_some());
+        assert!(!proof.trial_ready(900, reset));
+        for _ in 0..2 {
+            let (_, token) = probe_message(&proof.size_probe(reset).unwrap()).unwrap();
+            proof.size_answer(token);
+        }
+        let next = proof.trial(&[6; 900], reset).unwrap();
+        proof.acknowledge(
+            u64::from_be_bytes(trial[1..SHORT_PROBE].try_into().unwrap()),
+            reset,
+        );
+        assert!(!proof.ready(reset));
+        proof.acknowledge(
+            u64::from_be_bytes(next[1..SHORT_PROBE].try_into().unwrap()),
+            reset,
+        );
+        assert!(proof.ready(reset));
     }
 
     #[test]

@@ -63,24 +63,34 @@ client_subnet = 192.168.20.0/24
 route = 192.168.10.0/24
 ```
 
-Keep the existing account credentials. On both gateways, keep the pinned key, enable `forward = true`, and set `peer_direct = true`. LAN hosts need a route to the other office through their local gateway. Host IPs are preserved. Qeli discovers the WAN endpoints and ports automatically.
+Keep the existing account credentials. On both gateways, keep the pinned key, enable `forward = true`, and set `peer_direct = true`. Keep `gateway_nat = false` and `exit_node = false`. LAN hosts need a route to the other office through their local gateway. Host IPs are preserved. Qeli discovers the WAN endpoints and ports automatically.
 
 Traffic starts on the relay. The client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. Up to eight private IPv4 prefixes per gateway can use a direct grant. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes use ordinary server routing.
 
-A server worker waits 30 seconds before issuing LAN grants after startup. After a revocation it may delay new grants until the previous grant expires, allowing for clients that miss the revocation. A successful reload can disable LAN grants. Enabling them requires a worker restart.
+A server worker waits 30 seconds before issuing LAN grants after startup. After a revocation, the server waits for the old grant to expire before assigning a conflicting prefix to a different gateway. Unrelated pairs can negotiate during that interval. A successful reload can disable LAN grants. Enabling them requires a worker restart.
+
+### Five or more offices
+
+For five offices, assign different networks such as `192.168.10.0/24` through `192.168.50.0/24` in steps of ten. Each office has its own `client_subnet`. For all-to-all connectivity, add a separate `route` to every remote office subnet in each account. Hosts need a route to those networks through their own Qeli gateway. Update the remote routes when adding an office. Peer addresses and external ports are discovered automatically.
+
+The gateways themselves can use dynamic VPN addresses. If they need fixed addresses, reserve them in the profile with `pool.reservation.<user>`. The pool excludes those addresses from dynamic assignment.
+
+Simultaneous traffic creates ten pairs for five offices and fifteen for six. Each pair verifies its path independently. If two offices cannot communicate directly, their packets use the server while other pairs keep their healthy paths. The Android report shows up to 64 peer rows and the total count to fit its size budget.
+
+In the lab, all 10 pairs across five offices and all 15 across six carried traffic over direct UDP. The five-office test also passed behind independent NATs that allowed inbound TCP to the negotiated ports. When direct UDP and TCP failed for one pair, its open connection continued over the server. Other pairs stayed direct, and a new pair negotiated after the failed pair's grant was released. A dual-stack profile also carried direct IPv6 traffic between the gateways' VPN addresses.
 
 ## What happens after connection
 
 1. The first eligible packets go through the server. The server checks the two current VPN lease owners, their consent and the profile policy. It then tells the sender it can request a direct path for this pair. Both clients automatically reserve local ports.
-2. With mutual consent, the server grants the pair up to 30 seconds and supplies key fingerprints and the pair's external addresses and ports. Active pairs renew their grants. During direct payload exchange, clients send short authenticated messages on the main channel so the server can track session activity. Idle grants expire and their sockets are released. A client handles up to four pairs concurrently. Traffic beyond that limit uses the server.
+2. With mutual consent, the server grants the pair up to 30 seconds and supplies key fingerprints and the pair's external addresses and ports. Active pairs renew their grants. During direct payload exchange, clients send short authenticated messages on the main channel so the server can track session activity. Idle grants expire and their sockets are released. The client creates pairs on demand. New negotiations are rate-limited. Traffic uses the server while a pair is pending, or when sockets or other resources are unavailable.
 3. The clients attempt UDP and TCP in parallel. TCP uses mutual TLS 1.3. On UDP, mutual TLS 1.3 establishes separate keys for encrypted datagrams. Each path must prove delivery both ways. A direct path uses its own framing and datagram budget independently of the primary connection's camouflage and PMTU settings.
-4. The preference is **verified UDP → verified TCP → server** for packets between the two authorized VPN addresses. The sender waits for the receiver to confirm readiness. Qeli samples packets of different sizes and checks admission to the receiving TUN queue. A missed acknowledgment takes that path out of rotation for new packets. Recovery verifies the size that failed. Qeli tries to return queued, unsent packets to the server through a bounded queue. Packets already sent over a failed path may be lost. Apps with short timeouts can still close a connection while the TUN and VPN addresses remain in place.
+4. The preference is **verified UDP → verified TCP → server** for packets between the two authorized VPN addresses. The sender waits for the receiver to confirm readiness. Qeli samples packets of different sizes and checks admission to the receiving TUN queue. A missed acknowledgment takes that path out of rotation for new packets. Recovery verifies the size that failed and waits for one real packet to reach the remote TUN queue. Qeli tries to return queued, unsent packets to the server through a bounded queue. Packets already sent over a failed path may be lost. Apps with short timeouts can still close a connection while the TUN and VPN addresses remain in place.
 
 Clients renew grants through the server. If the main session goes down, direct traffic may continue until the current grant expires. If the server path is still unavailable at that point, the pair loses connectivity until the main channel recovers.
 
 ### Recovering the main TCP carrier
 
-With `peer_direct` enabled on Linux, the client can replace a TCP socket to the server when the kernel keeps retransmitting without acknowledgement progress. This requires `roaming.enabled = true` on the server profile, TCP recovery support on both sides, and an automatically selected client source port. Qeli first confirms a bidirectional data exchange on a fresh authenticated socket. If the check fails or acknowledgements resume on the previous socket, the current carrier stays active. A successful replacement keeps the session, TUN and addresses. Forwarding still depends on an available network path.
+With `peer_direct` enabled on Linux, the client can replace a TCP socket to the server when the kernel keeps retransmitting without acknowledgement progress. This requires `roaming.enabled = true` on the server profile, TCP recovery support on both sides, and an automatically selected client source port. Qeli first confirms a bidirectional data exchange on a fresh authenticated socket. If the check fails or acknowledgements resume on the previous socket, the current carrier stays active. A successful replacement keeps the session, TUN and addresses. Leave `lport = 0` to select the source port automatically. The server waits for the client to confirm receipt of the commit acknowledgement before retiring the old socket. Forwarding still depends on an available network path.
 
 ## NAT, firewall and kill switch
 

@@ -14,10 +14,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{atomic::Ordering, Arc};
 use std::time::{Duration, Instant};
 
-const MAX_EXCHANGES: usize = 128;
-use peer::MAX_PAIRS_PER_SESSION as MAX_PER_SESSION;
 const MAX_RECENT_HINTS: usize = 16;
 const HINT_INTERVAL: Duration = Duration::from_secs(2);
+const HINT_REPEAT: Duration = Duration::from_secs(8);
 const GRANT_ACK_WINDOW: Duration = Duration::from_secs(8);
 
 /// Bounded, per-session advisory traffic. No state in the grant table is allocated
@@ -58,11 +57,18 @@ impl Discovery {
         };
         while recent
             .front()
-            .is_some_and(|(_, seen)| now.duration_since(*seen) >= HINT_INTERVAL)
+            .is_some_and(|(_, seen)| now.saturating_duration_since(*seen) >= HINT_REPEAT)
         {
             recent.pop_front();
         }
-        if recent.len() >= MAX_RECENT_HINTS || recent.iter().any(|(known, _)| *known == pair) {
+        if recent
+            .iter()
+            .rev()
+            .take_while(|(_, seen)| now.saturating_duration_since(*seen) < HINT_INTERVAL)
+            .count()
+            >= MAX_RECENT_HINTS
+            || recent.iter().any(|(known, _)| *known == pair)
+        {
             return false;
         }
         recent.push_back((pair, now));
@@ -241,30 +247,76 @@ impl Exchange {
 }
 
 #[derive(Default)]
-pub(super) struct Exchanges(HashMap<ExchangeId, Exchange>, Option<Instant>);
+pub(super) struct Exchanges {
+    active: HashMap<ExchangeId, Exchange>,
+    startup_hold_until: Option<Instant>,
+    revoked_prefixes: HashMap<(u64, Ipv4Net), Instant>,
+    recent_proposals: HashMap<u64, VecDeque<Instant>>,
+}
 
 impl Exchanges {
     pub(super) fn new(lan_enabled: bool) -> Self {
         let mut exchanges = Self::default();
         if lan_enabled {
             // A previous worker might still have live routed grants at the gateways.
-            exchanges.1 =
+            exchanges.startup_hold_until =
                 Some(Instant::now() + Duration::from_secs(u64::from(peer::MAX_GRANT_SECONDS)));
         }
         exchanges
     }
 
     fn lan_ready(&self, now: Instant) -> bool {
-        self.1.is_none_or(|until| now >= until)
+        self.startup_hold_until.is_none_or(|until| now >= until)
     }
 
     fn hold_revoked_scope(&mut self, exchange: Exchange) {
-        if exchange.lan.is_some() && exchange.acceptance.is_some() {
-            self.1 = Some(
-                self.1
-                    .map_or(exchange.deadline, |until| until.max(exchange.deadline)),
-            );
+        if let Some(scope) = exchange.lan.filter(|_| exchange.acceptance.is_some()) {
+            for (owner, prefixes) in [
+                (exchange.initiator.session_id, scope.local),
+                (exchange.invited.session_id, scope.peer),
+            ] {
+                for net in prefixes.iter() {
+                    let deadline = self
+                        .revoked_prefixes
+                        .entry((owner, net))
+                        .or_insert(exchange.deadline);
+                    *deadline = (*deadline).max(exchange.deadline);
+                }
+            }
         }
+    }
+
+    fn allows_scope(&self, scope: LanScope, owners: [u64; 2], now: Instant) -> bool {
+        self.lan_ready(now)
+            && [(owners[0], scope.local), (owners[1], scope.peer)]
+                .into_iter()
+                .all(|(owner, prefixes)| {
+                    !self
+                        .revoked_prefixes
+                        .iter()
+                        .any(|(&(old_owner, old_net), &until)| {
+                            old_owner != owner
+                                && now < until
+                                && prefixes.iter().any(|net| overlaps(net, old_net))
+                        })
+                })
+    }
+
+    fn admit_proposal(&mut self, owners: [u64; 2], now: Instant) -> bool {
+        for owner in owners {
+            let recent = self.recent_proposals.entry(owner).or_default();
+            recent.retain(|seen| now.saturating_duration_since(*seen) < HINT_INTERVAL);
+            if recent.len() >= MAX_RECENT_HINTS {
+                return false;
+            }
+        }
+        for owner in owners {
+            self.recent_proposals
+                .entry(owner)
+                .or_default()
+                .push_back(now);
+        }
+        true
     }
 }
 
@@ -415,7 +467,7 @@ impl SessionMap {
         now: Instant,
     ) -> Vec<Delivery> {
         self.peer_exchanges
-            .0
+            .active
             .retain(|_, exchange| now < exchange.deadline);
         // An IPv4 peer accepted by a dual-stack listener can appear as v4-mapped IPv6.
         let observed = observed.to_canonical();
@@ -463,7 +515,7 @@ impl SessionMap {
             Message::GrantAck { id } => {
                 if let Some(exchange) = self
                     .peer_exchanges
-                    .0
+                    .active
                     .get_mut(&id)
                     .filter(|entry| entry.observed_ip(actor_id) == Some(observed))
                 {
@@ -481,7 +533,7 @@ impl SessionMap {
                 Vec::new()
             }
             Message::Release { id } => {
-                if self.peer_exchanges.0.get(&id).is_some_and(|entry| {
+                if self.peer_exchanges.active.get(&id).is_some_and(|entry| {
                     entry.observed_ip(actor_id) == Some(observed)
                         && self
                             .get_by_address(if entry.initiator.session_id == actor_id {
@@ -530,7 +582,7 @@ impl SessionMap {
             address: addresses.peer,
             session_id: invited.session_id,
         };
-        let pending = &mut self.peer_exchanges.0;
+        let pending = &mut self.peer_exchanges.active;
         let id = if let Some((&id, existing)) = pending.iter_mut().find(|(_, existing)| {
             (existing.initiator == first && existing.invited == second)
                 || (existing.initiator == second && existing.invited == first)
@@ -554,22 +606,19 @@ impl SessionMap {
             }
             id
         } else {
-            if pending.len() >= MAX_EXCHANGES
-                || [actor_id, invited.session_id].into_iter().any(|id| {
-                    pending
-                        .values()
-                        .filter(|exchange| exchange.contains(id))
-                        .count()
-                        >= MAX_PER_SESSION
-                })
+            // Bound new work per authenticated session, including work triggered
+            // by other peers. Existing pairs and retries don't consume this budget.
+            if !self
+                .peer_exchanges
+                .admit_proposal([actor_id, invited.session_id], now)
             {
                 return None;
             }
             let id: ExchangeId = rand::random();
-            if id == [0; 16] || pending.contains_key(&id) {
+            if id == [0; 16] || self.peer_exchanges.active.contains_key(&id) {
                 return None;
             }
-            pending.insert(
+            self.peer_exchanges.active.insert(
                 id,
                 Exchange {
                     initiator: first,
@@ -612,7 +661,7 @@ impl SessionMap {
         endpoint: SocketAddr,
         now: Instant,
     ) -> Option<[Delivery; 2]> {
-        let exchange = *self.peer_exchanges.0.get(&id)?;
+        let exchange = *self.peer_exchanges.active.get(&id)?;
         if exchange.invited.session_id != actor_id || exchange.initiator_key == key {
             return None;
         }
@@ -623,43 +672,47 @@ impl SessionMap {
             }
             return None;
         };
-        let lan = policy.scope(self, &initiator, &invited).filter(|scope| {
+        let lan = (exchange.initiator.address.is_ipv4() && exchange.invited.address.is_ipv4())
+            .then(|| policy.scope(self, &initiator, &invited)).flatten().filter(|scope| {
             [exchange.initiator_endpoint.ip(), endpoint.ip()].into_iter().all(|ip| {
                 !matches!(ip, IpAddr::V4(ip) if scope.local.iter().chain(scope.peer.iter()).any(|net| net.contains(&ip)))
             })
         });
         if exchange.acceptance.is_none()
             && lan.is_some_and(|scope| {
-                !self.peer_exchanges.lan_ready(now)
-                    || self.peer_exchanges.0.values().any(|old| {
-                        if old.deadline <= now || old.acceptance.is_none() {
-                            return false;
-                        }
-                        let Some(previous) = old.lan else {
-                            return false;
-                        };
-                        let new = [
-                            (initiator.session_id, scope.local),
-                            (invited.session_id, scope.peer),
-                        ];
-                        let previous = [
-                            (old.initiator.session_id, previous.local),
-                            (old.invited.session_id, previous.peer),
-                        ];
-                        new.iter().any(|(owner, prefix)| {
-                            previous.iter().any(|(old_owner, old_prefix)| {
-                                owner != old_owner
-                                    && prefix.iter().any(|net| {
-                                        old_prefix.iter().any(|old_net| overlaps(net, old_net))
-                                    })
-                            })
+                !self.peer_exchanges.allows_scope(
+                    scope,
+                    [initiator.session_id, invited.session_id],
+                    now,
+                ) || self.peer_exchanges.active.values().any(|old| {
+                    if old.deadline <= now || old.acceptance.is_none() {
+                        return false;
+                    }
+                    let Some(previous) = old.lan else {
+                        return false;
+                    };
+                    let new = [
+                        (initiator.session_id, scope.local),
+                        (invited.session_id, scope.peer),
+                    ];
+                    let previous = [
+                        (old.initiator.session_id, previous.local),
+                        (old.invited.session_id, previous.peer),
+                    ];
+                    new.iter().any(|(owner, prefix)| {
+                        previous.iter().any(|(old_owner, old_prefix)| {
+                            owner != old_owner
+                                && prefix.iter().any(|net| {
+                                    old_prefix.iter().any(|old_net| overlaps(net, old_net))
+                                })
                         })
                     })
+                })
             })
         {
             return None;
         }
-        let stored = self.peer_exchanges.0.get_mut(&id)?;
+        let stored = self.peer_exchanges.active.get_mut(&id)?;
         if let Some(accepted) = stored.acceptance {
             if accepted != (request_id, key, endpoint)
                 || now.saturating_duration_since(stored.last_acceptance_reply) < RETRY_INTERVAL
@@ -702,7 +755,7 @@ impl SessionMap {
         request_id: RequestId,
         now: Instant,
     ) -> Vec<Delivery> {
-        let Some(old) = self.peer_exchanges.0.get(&id).copied() else {
+        let Some(old) = self.peer_exchanges.active.get(&id).copied() else {
             return Vec::new();
         };
         if old.acceptance.is_none() {
@@ -721,7 +774,7 @@ impl SessionMap {
         }
         let stored = self
             .peer_exchanges
-            .0
+            .active
             .get_mut(&id)
             .expect("exchange in current session map");
         let reply_clock = if role == 0 {
@@ -822,7 +875,7 @@ impl SessionMap {
     }
 
     fn revoke_pair(&mut self, id: ExchangeId) -> Vec<Delivery> {
-        let Some(exchange) = self.peer_exchanges.0.remove(&id) else {
+        let Some(exchange) = self.peer_exchanges.active.remove(&id) else {
             return Vec::new();
         };
         self.peer_exchanges.hold_revoked_scope(exchange);
@@ -843,7 +896,7 @@ impl SessionMap {
     fn peer_address_changed(&mut self, session_id: u64, observed: IpAddr) -> Vec<Delivery> {
         let changed = self
             .peer_exchanges
-            .0
+            .active
             .iter()
             .filter_map(|(id, exchange)| {
                 exchange
@@ -866,9 +919,25 @@ pub(super) async fn sweep_provisional(profile: Arc<ProfileRuntime>) -> anyhow::R
         tick.tick().await;
         let now = Instant::now();
         let mut sessions = profile.sessions.write().await;
+        sessions
+            .peer_exchanges
+            .active
+            .retain(|_, exchange| now < exchange.deadline);
+        sessions
+            .peer_exchanges
+            .revoked_prefixes
+            .retain(|_, until| now < *until);
+        sessions
+            .peer_exchanges
+            .recent_proposals
+            .retain(|_, recent| {
+                recent
+                    .back()
+                    .is_some_and(|seen| now.saturating_duration_since(*seen) < HINT_INTERVAL)
+            });
         let incomplete = sessions
             .peer_exchanges
-            .0
+            .active
             .iter()
             .filter_map(|(id, exchange)| {
                 exchange
@@ -945,7 +1014,7 @@ async fn disable_direct(profile: &ProfileRuntime) {
     let mut sessions = profile.sessions.write().await;
     let ids = sessions
         .peer_exchanges
-        .0
+        .active
         .keys()
         .copied()
         .collect::<Vec<_>>();
@@ -963,7 +1032,7 @@ pub(super) async fn reconcile(profile: &ProfileRuntime) {
     let policy = Policy::profile(profile, &users);
     let revoked: Vec<_> = sessions
         .peer_exchanges
-        .0
+        .active
         .iter()
         .filter_map(|(id, exchange)| {
             sessions
@@ -1031,7 +1100,7 @@ pub(super) fn observed(
     let Ok(users) = profile.peer_users.try_read() else {
         return;
     };
-    let Some(exchange) = sessions.peer_exchanges.0.get(&id).copied() else {
+    let Some(exchange) = sessions.peer_exchanges.active.get(&id).copied() else {
         return;
     };
     if exchange.round != round
@@ -1063,8 +1132,9 @@ pub(super) fn observed(
 }
 
 pub(super) fn retire(map: &mut SessionMap, session_id: u64) {
+    map.peer_exchanges.recent_proposals.remove(&session_id);
     let mut retired = Vec::new();
-    map.peer_exchanges.0.retain(|id, exchange| {
+    map.peer_exchanges.active.retain(|id, exchange| {
         if !exchange.contains(session_id) {
             return true;
         }
@@ -1110,7 +1180,7 @@ pub(super) async fn handle_message(
     let policy = Policy::profile(profile, &users);
     if let Message::RequestObservation { id, round } = message {
         let now = Instant::now();
-        let Some(exchange) = sessions.peer_exchanges.0.get(&id).copied() else {
+        let Some(exchange) = sessions.peer_exchanges.active.get(&id).copied() else {
             return;
         };
         if exchange.round != round
@@ -1376,7 +1446,7 @@ mod tests {
             round,
             request_id: [nonce; 16],
         };
-        let original_deadline = f.map.peer_exchanges.0[&id].deadline;
+        let original_deadline = f.map.peer_exchanges.active[&id].deadline;
         assert!(f
             .receive(3, renew(1, 21), Duration::from_secs(16))
             .is_empty());
@@ -1386,7 +1456,7 @@ mod tests {
         assert!(f
             .receive(1, renew(1, 22), Duration::from_secs(17))
             .is_empty());
-        assert_eq!(f.map.peer_exchanges.0[&id].deadline, original_deadline);
+        assert_eq!(f.map.peer_exchanges.active[&id].deadline, original_deadline);
         let result = f.receive(2, renew(1, 32), Duration::from_secs(18));
         assert_eq!(result.len(), 2);
         for ((session, msg), (owner, nonce)) in result.into_iter().zip([(1, 21), (2, 32)]) {
@@ -1414,7 +1484,7 @@ mod tests {
         assert!(revoked
             .iter()
             .all(|(_, msg)| *msg == Message::Revoke { id }));
-        assert!(f.map.peer_exchanges.0.is_empty());
+        assert!(f.map.peer_exchanges.active.is_empty());
     }
 
     #[test]
@@ -1456,7 +1526,7 @@ mod tests {
         assert!(results
             .iter()
             .all(|(_, msg)| *msg == Message::Revoke { id }));
-        assert!(f.map.peer_exchanges.0.is_empty());
+        assert!(f.map.peer_exchanges.active.is_empty());
     }
 
     #[test]
@@ -1465,7 +1535,7 @@ mod tests {
         let moving_to = "198.51.100.70".parse().unwrap();
         let pending = f.invite();
         assert!(f.map.peer_address_changed(1, moving_to).is_empty());
-        assert!(!f.map.peer_exchanges.0.contains_key(&pending));
+        assert!(!f.map.peer_exchanges.active.contains_key(&pending));
         let id = f.invite();
         assert_eq!(
             f.receive(
@@ -1515,7 +1585,7 @@ mod tests {
                 .map
                 .peer_message(policy, 1, observed, proposal, f.now)
                 .is_empty());
-            assert!(f.map.peer_exchanges.0.is_empty());
+            assert!(f.map.peer_exchanges.active.is_empty());
         }
     }
 
@@ -1622,7 +1692,7 @@ mod tests {
 
         let id = f.invite();
         f.add(3, f.pair.peer);
-        assert!(f.map.peer_exchanges.0.is_empty());
+        assert!(f.map.peer_exchanges.active.is_empty());
         assert!(f
             .receive(
                 3,
@@ -1669,21 +1739,23 @@ mod tests {
     }
 
     #[test]
-    fn pending_offers_expire_and_cannot_exceed_the_per_session_budget() {
+    fn peer_pending_offers_expire_and_new_offers_are_rate_limited() {
         let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
         let id = f.invite();
         assert!(f.propose(1, Duration::from_millis(499)).is_empty());
         let replay = f.propose(1, RETRY_INTERVAL);
         assert!(matches!(replay[0].1, Message::Invite { id: repeated, .. } if repeated == id));
-        for index in 1..=MAX_PER_SESSION {
+        for index in 1..=MAX_RECENT_HINTS {
             f.pair.peer = IpAddr::from([10, 76, 0, (index + 3) as u8]);
             f.add((index + 2) as u64, f.pair.peer);
             assert_eq!(
                 f.propose(1, RETRY_INTERVAL).len(),
-                usize::from(index < MAX_PER_SESSION)
+                usize::from(index < MAX_RECENT_HINTS)
             );
         }
-        assert_eq!(f.map.peer_exchanges.0.len(), MAX_PER_SESSION);
+        assert_eq!(f.map.peer_exchanges.active.len(), MAX_RECENT_HINTS);
+        assert_eq!(f.propose(1, HINT_INTERVAL + RETRY_INTERVAL).len(), 1);
+        assert_eq!(f.map.peer_exchanges.active.len(), MAX_RECENT_HINTS + 1);
         assert!(f
             .receive(
                 2,
@@ -1697,7 +1769,32 @@ mod tests {
             )
             .is_empty());
         assert_eq!(f.propose(1, INVITATION_LIFETIME + RETRY_INTERVAL).len(), 1);
-        assert_eq!(f.map.peer_exchanges.0.len(), 1);
+        assert_eq!(f.map.peer_exchanges.active.len(), 1);
+    }
+
+    #[test]
+    fn peer_revoked_prefix_only_holds_a_conflicting_new_owner() {
+        let now = Instant::now();
+        let until = now + Duration::from_secs(30);
+        let old: Ipv4Net = "192.168.10.0/24".parse().unwrap();
+        let mut exchanges = Exchanges::default();
+        exchanges.revoked_prefixes.insert((1, old), until);
+        let scope = |net: &str| {
+            let mut scope = LanScope {
+                local: LanPrefixes::default(),
+                peer: LanPrefixes::default(),
+            };
+            scope.local.insert(net.parse().unwrap()).unwrap();
+            scope
+                .peer
+                .insert("192.168.40.0/24".parse().unwrap())
+                .unwrap();
+            scope
+        };
+        assert!(exchanges.allows_scope(scope("192.168.30.0/24"), [3, 4], now));
+        assert!(exchanges.allows_scope(scope("192.168.10.0/24"), [1, 4], now));
+        assert!(!exchanges.allows_scope(scope("192.168.10.128/25"), [3, 4], now));
+        assert!(exchanges.allows_scope(scope("192.168.10.128/25"), [3, 4], until));
     }
 
     #[test]
@@ -1745,7 +1842,7 @@ mod tests {
             Message::decode(frame, Direction::ServerToClient).unwrap()
                 == Some(Message::Revoke { id })
         );
-        assert!(f.map.peer_exchanges.0.is_empty());
+        assert!(f.map.peer_exchanges.active.is_empty());
         assert!(outgoing.try_recv().is_err());
     }
 }

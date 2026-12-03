@@ -45,6 +45,7 @@ pub mod server_capability {
     pub const PEER_LAN_V1: u64 = 1 << 18;
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 19;
     pub const TCP_ACK_RECOVERY_V1: u64 = 1 << 20;
+    pub const TCP_ACK_RECOVERY_V2: u64 = 1 << 21;
     pub const ROAMING_RESERVED: u64 =
         UDP_ROAM_V1 | TCP_RESUME_V1 | TCP_HANDOVER_V1 | TCP_RESUME_V2 | TCP_HANDOVER_V2;
 }
@@ -185,7 +186,8 @@ pub const fn implemented_server_capabilities() -> ServerCapabilities {
         feature = "server",
         target_os = "linux"
     ))]
-    let bits = bits | server_capability::TCP_ACK_RECOVERY_V1;
+    let bits =
+        bits | server_capability::TCP_ACK_RECOVERY_V1 | server_capability::TCP_ACK_RECOVERY_V2;
     ServerCapabilities { bits }
 }
 
@@ -195,7 +197,8 @@ pub const fn server_capabilities_for_profile(roaming_enabled: bool) -> ServerCap
     if !roaming_enabled {
         capabilities.bits &= !(server_capability::ROAMING_RESERVED
             | server_capability::TCP_SLOT_PROBE_V1
-            | server_capability::TCP_ACK_RECOVERY_V1);
+            | server_capability::TCP_ACK_RECOVERY_V1
+            | server_capability::TCP_ACK_RECOVERY_V2);
     }
     capabilities
 }
@@ -211,7 +214,9 @@ pub const fn implemented_udp_server_capabilities() -> ServerCapabilities {
     {
         ServerCapabilities {
             bits: (capabilities.bits
-                & !(server_capability::TCP_SLOT_PROBE_V1 | server_capability::TCP_ACK_RECOVERY_V1))
+                & !(server_capability::TCP_SLOT_PROBE_V1
+                    | server_capability::TCP_ACK_RECOVERY_V1
+                    | server_capability::TCP_ACK_RECOVERY_V2))
                 | server_capability::UDP_ROAM_V1,
         }
     }
@@ -227,7 +232,8 @@ pub const fn udp_server_capabilities_for_profile(roaming_enabled: bool) -> Serve
     if !roaming_enabled {
         capabilities.bits &= !(server_capability::ROAMING_RESERVED
             | server_capability::TCP_SLOT_PROBE_V1
-            | server_capability::TCP_ACK_RECOVERY_V1);
+            | server_capability::TCP_ACK_RECOVERY_V1
+            | server_capability::TCP_ACK_RECOVERY_V2);
     }
     capabilities
 }

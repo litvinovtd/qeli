@@ -54,9 +54,9 @@ mod roaming_linux;
 pub mod route;
 #[cfg(target_os = "linux")]
 mod status_writer;
-mod tcp_attach;
 #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
 mod tcp_ack_recovery;
+mod tcp_attach;
 #[cfg(target_os = "linux")]
 mod tun_recovery;
 
@@ -2246,7 +2246,7 @@ impl ClientStatusReporter {
         let body = {
             let mut body = body;
             if let Some(stats) = body["stats"].as_object_mut() {
-                counters.add_peer_diagnostics(stats);
+                counters.add_peer_diagnostics(stats, usize::MAX);
             }
             body
         };
@@ -7038,8 +7038,9 @@ where
     let ack_recovery_enabled = tcp_resume.is_some()
         && peer_consent.is_some()
         && config.server.local_port == 0
-        && server_capabilities.is_some_and(|caps| caps.contains(
-            crate::protocol::capabilities::server_capability::TCP_ACK_RECOVERY_V1));
+        && server_capabilities.is_some_and(|caps| {
+            caps.contains(crate::protocol::capabilities::server_capability::TCP_ACK_RECOVERY_V2)
+        });
     #[cfg(not(all(target_os = "linux", feature = "experimental-peer-client")))]
     let ack_recovery_enabled = false;
     let (primary_r, primary_w, ack_socket) = split_tracked_tcp(stream, ack_recovery_enabled);
@@ -7156,7 +7157,8 @@ where
         last_live_lost_at.clone(),
         stream_tasks.clone(),
         pump.clone(),
-    ).with_ack_socket(ack_socket);
+    )
+    .with_ack_socket(ack_socket);
     crate::util::lock_or_recover(&outs, "client::outs").push(primary);
 
     // Report our tunnel MTU (#13). The stream writer takes plaintext and encrypts it, so the
@@ -7221,23 +7223,26 @@ where
                             .is_some_and(|mux| mux.opportunistic),
                     );
                     let (r, w, ack_socket) = split_tracked_tcp(s, ack_recovery_enabled);
-                    crate::util::lock_or_recover(&outs, "client::outs").push(spawn_stream(
-                        r,
-                        w,
-                        rx,
-                        tx,
-                        tun_write_tx.clone(),
-                        dead_tx.clone(),
-                        total_tx.clone(),
-                        total_rx.clone(),
-                        runtime_counters.clone(),
-                        live.clone(),
-                        idx as u32,
-                        active_slots.clone(),
-                        last_live_lost_at.clone(),
-                        stream_tasks.clone(),
-                        pump.clone(),
-                    ).with_ack_socket(ack_socket));
+                    crate::util::lock_or_recover(&outs, "client::outs").push(
+                        spawn_stream(
+                            r,
+                            w,
+                            rx,
+                            tx,
+                            tun_write_tx.clone(),
+                            dead_tx.clone(),
+                            total_tx.clone(),
+                            total_rx.clone(),
+                            runtime_counters.clone(),
+                            live.clone(),
+                            idx as u32,
+                            active_slots.clone(),
+                            last_live_lost_at.clone(),
+                            stream_tasks.clone(),
+                            pump.clone(),
+                        )
+                        .with_ack_socket(ack_socket),
+                    );
                 }
                 Err(e) => log::warn!("bonded stream #{} attach failed: {e:#}", idx),
             }
@@ -7321,23 +7326,26 @@ where
                                 .is_some_and(|mux| mux.opportunistic),
                         );
                         let (r, w, ack_socket) = split_tracked_tcp(s, ack_recovery_enabled);
-                        crate::util::lock_or_recover(&outs_r, "client::outs_r").push(spawn_stream(
-                            r,
-                            w,
-                            rx,
-                            tx,
-                            tww.clone(),
-                            dead_r.clone(),
-                            total_r.clone(),
-                            total_rx_r.clone(),
-                            runtime_r.clone(),
-                            live_r.clone(),
-                            idx,
-                            active_slots_r.clone(),
-                            last_live_lost_at_r.clone(),
-                            stream_tasks_r.clone(),
-                            pump_r.clone(),
-                        ).with_ack_socket(ack_socket));
+                        crate::util::lock_or_recover(&outs_r, "client::outs_r").push(
+                            spawn_stream(
+                                r,
+                                w,
+                                rx,
+                                tx,
+                                tww.clone(),
+                                dead_r.clone(),
+                                total_r.clone(),
+                                total_rx_r.clone(),
+                                runtime_r.clone(),
+                                live_r.clone(),
+                                idx,
+                                active_slots_r.clone(),
+                                last_live_lost_at_r.clone(),
+                                stream_tasks_r.clone(),
+                                pump_r.clone(),
+                            )
+                            .with_ack_socket(ack_socket),
+                        );
                         idx = idx.saturating_add(1);
                         desired_r.store(cur + 1, Ordering::Release);
                         grace = 1;
@@ -7505,6 +7513,7 @@ where
                             &mut stream, pending.framing, &mut pending.tx, &mut pending.rx,
                         ).await?;
                         anyhow::ensure!(ticket.still_stalled(), "TCP slot resumed ACK progress during recovery");
+                        pending.recovery_receipt = true;
                         let (rx, tx) = tokio::time::timeout(
                             timeout.min(tcp_attach::PROBE_COMMIT_TIMEOUT),
                             finish_tcp_secondary_handshake(&mut stream, pending, &progress),
@@ -8028,6 +8037,8 @@ struct TcpSecondaryHandshake {
     tx: PacketCodec,
     framing: Framing,
     resume_pending: bool,
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    recovery_receipt: bool,
 }
 
 impl TcpSecondaryAttach<'_> {
@@ -8240,6 +8251,13 @@ async fn finish_tcp_secondary_handshake<S: AsyncRead + AsyncWrite + Unpin>(
     if ack != crate::protocol::roaming::TCP_RESUME_COMMIT_ACK {
         anyhow::bail!("TCP resume commit rejected by server");
     }
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    if pending.recovery_receipt {
+        let receipt = pending
+            .tx
+            .encrypt_packet(crate::protocol::tcp_slot_probe::RECOVERY_ACK_RECEIVED, &[])?;
+        stream.write_all_flush(&receipt).await?;
+    }
     Ok((pending.rx, pending.tx))
 }
 
@@ -8309,6 +8327,8 @@ async fn tcp_secondary_handshake<S: AsyncRead + AsyncWrite + Unpin>(
             tx: client_tx,
             framing: Framing::Raw,
             resume_pending,
+            #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+            recovery_receipt: false,
         });
     }
 
@@ -8428,6 +8448,8 @@ async fn tcp_secondary_handshake<S: AsyncRead + AsyncWrite + Unpin>(
         tx: client_tx,
         framing: Framing::Tls,
         resume_pending,
+        #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+        recovery_receipt: false,
     })
 }
 

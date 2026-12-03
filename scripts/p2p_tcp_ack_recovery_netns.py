@@ -77,13 +77,11 @@ class RecoveryFixture(Fixture):
 
     def control_path(self, mode, old_port):
         a, b = IPS["b"], IPS["s"]
-        if mode == "open":
-            rules = ""
-        else:
-            change = "" if mode == "cut" else f"tcp sport != {old_port}"
-            reverse = "" if mode == "cut" else f"tcp dport != {old_port}"
-            rules = (f"ip saddr {a} ip daddr {b} meta l4proto tcp {change} counter drop;\n"
-                     f"ip saddr {b} ip daddr {a} meta l4proto tcp {reverse} counter drop;")
+        comparison = {"cut": None, "reject": "!=", "candidate_only": "=="}[mode]
+        change = f"tcp sport {comparison} {old_port}" if comparison else ""
+        reverse = f"tcp dport {comparison} {old_port}" if comparison else ""
+        rules = (f"ip saddr {a} ip daddr {b} meta l4proto tcp {change} counter drop;\n"
+                 f"ip saddr {b} ip daddr {a} meta l4proto tcp {reverse} counter drop;")
         commands = ("delete table ip control_test\n" if mode != "cut" else "")
         commands += f"""
 table ip control_test {{
@@ -123,13 +121,11 @@ table ip control_test {{
         time.sleep(outage)
         before = self.flow("b")["seq"]
         assert self.clients["b"].poll() is None
-        self.control_path("reject" if self.reject else "open", original[0])
-        if self.reject:
-            # Prove delivery through the surviving relay socket, even while the
-            # existing direct grant can still be valid.
-            self.cut("udp", True)
-            self.cut("tcp", True)
+        # Isolate application delivery to the intended relay socket in both cases.
+        self.cut("udp", True)
+        self.cut("tcp", True)
         began = time.monotonic()
+        self.control_path("reject" if self.reject else "candidate_only", original[0])
         self.start("a", "new-ping", "ping", "-n", "-c", "80", "-i", "0.5", "-W", "1", b_addr)
         wait(lambda: "bytes from" in (self.work / "new-ping.log").read_text(), 65, "fresh traffic failed")
         fresh = round(time.monotonic() - began, 3)

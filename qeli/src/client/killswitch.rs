@@ -67,8 +67,10 @@ pub(crate) mod ipv6_state;
 // Old binaries and external administrators do not participate in that lease.
 static OPERATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+#[path = "killswitch/peer_allowance.rs"]
 pub(super) mod peer_allowance;
 #[cfg(target_os = "linux")]
+#[path = "killswitch/peer_output.rs"]
 mod peer_output;
 // Timing fixtures must control who waits for OPERATION; unrelated fixtures are not contenders.
 #[cfg(all(test, target_os = "linux"))]

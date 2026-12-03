@@ -2065,7 +2065,7 @@ The server option `routing.peer_direct_lan` enables direct forwarding between pr
 `routing.client_to_client = true` and a worker restart. Set `peer_direct = true`
 in each consenting client's `[qeli]` section and use a pinned `key` with
 `bind_static = true`. The server finds peers by their assigned VPN addresses.
-Clients reserve ports automatically, with up to four concurrent pairs per client.
+Clients reserve ports on demand. Concurrent direct paths depend on gateway resources and peer reachability.
 
 Stock Linux amd64/arm64 and Android builds support direct paths. The Docker
 server recipe includes support too. Traffic goes through the server when either
@@ -3987,6 +3987,7 @@ Server-side routing for the profile (client-side routing keys are in the "Client
 | `enabled` | `true` | whether this profile is active. `true` = bound and served; `false` = kept in the config but **skipped at startup** (turn an interface off without deleting it). Omitting the key keeps the profile enabled. At least one profile must remain enabled; `check-config`, server startup and panel saves reject an INI with every profile disabled |
 | `routing.client_to_client` | `false` | allow client↔client traffic within the tunnel subnet. **Enforced** server-side: when `false` (the default) a packet whose source IP is one client and whose destination is another client is dropped — clients are isolated. Internet traffic (external source) is unaffected |
 | `routing.peer_direct` | `false` | Enables the experimental direct peer feature on supported builds for TUN profiles that allow `routing.client_to_client`. [Configuration and diagnostics](#direct-peer) |
+| `routing.peer_direct_lan` | `false` | Allows direct forwarding between private IPv4 LANs behind Linux gateways. Requires `routing.peer_direct` and an IPv4 or dual-stack TUN. |
 | `routing.forward_private` | `true` | with NAT44 disabled, enable source-preserving IPv4 transit through the server; with `routing.nat.enabled = true`, this key adds no separate LAN permits; inactive in IPv6-only mode |
 | `routing.nat.enabled` | `false` | IPv4 NAT44/MASQUERADE for client Internet traffic; rejected in IPv6-only mode. TUN traffic to destinations outside RFC1918 through any interface other than the selected WAN is dropped even with `FORWARD ACCEPT`; RFC1918 destinations (`10/8`, `172.16/12`, `192.168/16`) retain the administrator firewall policy and can leave another interface without NAT. For LANs using other address ranges, use source-preserving routing without NAT or the selected WAN |
 | `routing.nat.interface` | `eth0` | IPv4 NAT WAN; empty and the historical `eth0` default mean auto. Auto requires a readable, unambiguous default-route listing: ECMP, equal-best metrics, command failure and no usable listing are refused without a `route get` fallback. A different explicit name must exist in the worker network namespace; its routing is administrator-managed. WAN is selected for the profile generation; changing the default route does not automatically move NAT44 — see [operations](OPERATIONS.md). |

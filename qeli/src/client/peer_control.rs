@@ -40,7 +40,8 @@ pub(super) struct SessionConsent {
     unavailable: VecDeque<(Addresses, Instant)>,
     pub(super) pairs: VecDeque<Arc<Mutex<PeerConsent>>>,
     intents: Vec<Intent>,
-    retired: VecDeque<ExchangeId>,
+    retired: VecDeque<(ExchangeId, Instant)>,
+    new_intents: VecDeque<Instant>,
 }
 
 impl SessionConsent {
@@ -92,17 +93,12 @@ impl SessionConsent {
         if self.lifecycle {
             let consent = lock_or_recover(pair, "peer::pair");
             if let Some((id, _)) = consent.authorization(now) {
-                if self.releases.len() < peer::MAX_PAIRS_PER_SESSION {
-                    self.releases.push_back(id);
-                }
-                self.remember_retired(id);
+                self.releases.push_back(id);
+                self.remember_retired(id, now);
             }
             if cooldown {
                 self.unavailable
                     .retain(|(addresses, until)| *addresses != consent.addresses && *until > now);
-                if self.unavailable.len() == 16 {
-                    self.unavailable.pop_front();
-                }
                 self.unavailable
                     .push_back((consent.addresses, now + RETRY_AFTER));
             }
@@ -110,16 +106,20 @@ impl SessionConsent {
         self.pairs.retain(|known| !Arc::ptr_eq(known, pair));
     }
 
-    fn remember_retired(&mut self, id: ExchangeId) {
-        if !self.retired.contains(&id) {
-            if self.retired.len() == 32 {
-                self.retired.pop_front();
-            }
-            self.retired.push_back(id);
+    fn is_retired(&self, id: ExchangeId) -> bool {
+        self.retired.iter().any(|(old, _)| *old == id)
+    }
+
+    fn remember_retired(&mut self, id: ExchangeId, now: Instant) {
+        self.retired.retain(|(_, until)| now < *until);
+        if !self.is_retired(id) {
+            self.retired
+                .push_back((id, now + Duration::from_secs(u64::from(MAX_GRANT_SECONDS))));
         }
     }
 
     fn receive(&mut self, message: Message, now: Instant) {
+        self.retired.retain(|(_, until)| now < *until);
         match message {
             Message::Hint { addresses } | Message::Invite { addresses, .. } => {
                 if !addresses.is_valid()
@@ -133,7 +133,7 @@ impl SessionConsent {
                     return;
                 }
                 let invite = match message {
-                    Message::Invite { id, .. } if !self.retired.contains(&id) => Some(message),
+                    Message::Invite { id, .. } if !self.is_retired(id) => Some(message),
                     Message::Invite { .. } => return,
                     _ => None,
                 };
@@ -152,7 +152,10 @@ impl SessionConsent {
                     return;
                 }
                 // Install at most one socket reservation per pair, even under crossed offers.
-                if self.pairs.len() + self.intents.len() < peer::MAX_PAIRS_PER_SESSION {
+                self.new_intents
+                    .retain(|seen| now.saturating_duration_since(*seen) < Duration::from_secs(2));
+                if self.new_intents.len() < 16 {
+                    self.new_intents.push_back(now);
                     self.intents.push(Intent {
                         addresses,
                         seen: now,
@@ -164,7 +167,7 @@ impl SessionConsent {
             Message::Grant {
                 addresses, id, lan, ..
             } => {
-                if (lan.is_none() || self.lan_enabled) && !self.retired.contains(&id) {
+                if (lan.is_none() || self.lan_enabled) && !self.is_retired(id) {
                     if let Some(pair) = self.find(addresses) {
                         receive_for_pair(pair, message, now);
                     }
@@ -174,7 +177,7 @@ impl SessionConsent {
             Message::Revoke { id } | Message::Release { id } => {
                 // Revocation can overtake a grant on another carrier. It must not cancel
                 // unrelated proposals whose server-side ID is not yet known.
-                self.remember_retired(id);
+                self.remember_retired(id, now);
                 self.intents.retain(|intent| {
                     !matches!(intent.invite, Some(Message::Invite { id: pending, .. }) if pending == id)
                 });
@@ -724,7 +727,7 @@ mod tests {
     const PEER_KEY: KeyPin = [0x91; 32];
 
     #[test]
-    fn peer_discovery_requires_a_current_local_lease_and_bounds_concurrent_pairs() {
+    fn peer_discovery_requires_a_current_lease_and_deduplicates_many_pairs() {
         let local = "10.77.0.2".parse().unwrap();
         let other_local = "fd77::2".parse().unwrap();
         let mut state = SessionConsent {
@@ -751,7 +754,7 @@ mod tests {
             state.receive(Message::Hint { addresses }, now);
             state.receive(Message::Hint { addresses }, now);
         }
-        assert_eq!(state.intents.len(), peer::MAX_PAIRS_PER_SESSION);
+        assert_eq!(state.intents.len(), 6);
         let first = state.intents[0].addresses;
         let second = state.intents[1].addresses;
         state.receive(

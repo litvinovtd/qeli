@@ -9,6 +9,7 @@ internal data class CarrierDiagnosticsSample(val snapshot: String?, val lines: L
 internal object CarrierDiagnostics {
     const val MAX_BYTES = 64 * 1024
     const val MAX_CARRIERS = 32
+    private const val MAX_PEER_ROWS = 64
     private val counters = listOf(
         "carrier_id", "logical_slot", "accepted_packets", "accepted_bytes",
         "local_finished_packets", "local_finished_bytes", "cancelled_packets", "cancelled_bytes",
@@ -85,16 +86,18 @@ internal object CarrierDiagnostics {
                 cleanRows.put(clean)
             }
             input.optJSONObject("peer_direct")?.let(::sanitizePeer)?.let { output.put("peer_direct", it) }
-            input.optJSONArray("peer_direct_peers")?.takeIf { it.length() <= 4 }?.let { peers ->
+            input.optJSONArray("peer_direct_peers")?.let { peers ->
                 val cleanPeers = JSONArray()
                 val peerIds = HashSet<Long>()
-                for (index in 0 until peers.length()) {
+                for (index in 0 until minOf(peers.length(), MAX_PEER_ROWS)) {
                     val row = peers.optJSONObject(index) ?: continue
                     val clean = sanitizePeer(row) ?: continue
                     val id = runCatching { number(row, "peer_id") }.getOrNull() ?: continue
                     if (id > 0 && peerIds.add(id)) cleanPeers.put(clean.put("peer_id", id))
                 }
                 output.put("peer_direct_peers", cleanPeers)
+                val count = input.optLong("peer_direct_peer_count", peers.length().toLong())
+                output.put("peer_direct_peer_count", maxOf(count, cleanPeers.length().toLong()))
             }
             output.put("carriers", cleanRows).toString().also {
                 require(it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)

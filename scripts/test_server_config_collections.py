@@ -115,8 +115,9 @@ def reference_defaults(text):
 class ServerCollectionDocumentationTests(unittest.TestCase):
     def test_complete_reader_key_inventory_has_reference_defaults(self):
         keys = {root + "." + key for root, values in reader_keys().items() for key in values}
-        self.assertEqual(len(keys), 184, "review coverage when reader keys change")
+        self.assertEqual(len(keys), 185, "review coverage when reader keys change")
         self.assertIn("profile.routing.peer_direct", keys)
+        self.assertIn("profile.routing.peer_direct_lan", keys)
         self.assertIn("user.created_at", keys)
         defaults = remaining_defaults()
         # The sole consumed obsolete setting warns and has no operational default.

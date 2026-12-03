@@ -815,7 +815,8 @@
 
       // ── config: routing ──
       'Client-to-client routing': 'Маршрутизация клиент-клиент',
-      'Allow direct connections between consenting peers': 'Разрешить прямую связь между клиентами, которые выбрали друг друга',
+      'Allow direct connections between consenting peers': 'Разрешить прямую связь между клиентами, включившими её',
+      'Allow direct routing between client IPv4 LANs': 'Разрешить прямую маршрутизацию между IPv4-сетями клиентов',
       'Allow connected clients to communicate with each other': 'Разрешить подключённым клиентам общаться между собой',
       'Forward private networks': 'Проброс приватных сетей',
       'Route traffic to 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 through VPN': 'Маршрутизировать 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 через VPN',

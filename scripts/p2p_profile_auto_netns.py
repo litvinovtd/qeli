@@ -67,11 +67,15 @@ def wait(predicate, seconds, failure):
 
 
 class Fixture:
+    client_names = tuple("abcd")
+    peer_disabled = {"d"}
+
     def __init__(self, work, binary, primary):
         self.work = work
         self.binary = str(binary)
         self.primary = primary
-        self.names = {name: f"qp{os.getpid():x}{name}" for name in (*NODES, "r")}
+        self.ips = IPS.copy()
+        self.names = {name: f"qp{os.getpid():x}{name}" for name in (*self.ips, "r")}
         self.created = []
         self.processes = []
 
@@ -93,7 +97,7 @@ class Fixture:
             run("ip", "netns", "add", namespace)
             self.created.append(namespace)
             run("ip", "-n", namespace, "link", "set", "lo", "up")
-        for node, address in IPS.items():
+        for node, address in self.ips.items():
             route_if = f"to_{node}"
             router = address.removesuffix("2") + "1"
             run("ip", "link", "add", "wan", "netns", self.names[node], "type", "veth",
@@ -117,7 +121,7 @@ enabled = false
 level = info
 [profile:pair]
 identity_key = {self.work}/identity.key
-bind.address = {IPS['s']}
+bind.address = {self.ips['s']}
 bind.port = {RELAY_PORT}
 bind.transport = {self.primary}
 tun.name = psrv0
@@ -132,12 +136,12 @@ obf.mode = fake-tls
 """)
         output = run(self.binary, "show-identity", "-c", str(config)).stdout
         key, = re.findall(r"(?m)^pair\s+\S+\s+([0-9a-f]{64})\s*$", output)
-        for name in ("a", "b", "c", "d"):
+        for name in self.client_names:
             password = secrets.token_hex(18)
             run(self.binary, "add-client", name, "--password-stdin", "--profiles", "pair",
                 "-c", str(config), input=password + "\n")
             (self.work / f"{name}.conf").write_text(f"""[qeli]
-server = {IPS['s']}:{RELAY_PORT}
+server = {self.ips['s']}:{RELAY_PORT}
 proto = {self.primary}
 user = {name}
 pass = {password}
@@ -149,7 +153,7 @@ gateway = true
 kill_switch = true
 ipv6 = off
 dns = off
-peer_direct = {"false" if name == "d" else "true"}
+peer_direct = {"false" if name in self.peer_disabled else "true"}
 [logging]
 level = info
 """)
@@ -157,7 +161,7 @@ level = info
                    QELI_CONTROL_SOCKET=str(self.work / "control.sock"))
         wait(lambda: f":{RELAY_PORT}" in run(*self.ns("s", "ss", "-Hlnt" if self.primary == "tcp" else "-Hlnu")).stdout,
              12, "server did not start")
-        for name in ("a", "b", "c", "d"):
+        for name in self.client_names:
             self.start(name, name, self.binary, "client", "-c", str(self.work / f"{name}.conf"),
                        QELI_DEVICE_ID_FILE=str(self.work / f"{name}.device"),
                        QELI_CLIENT_STATUS=str(self.work / f"{name}.status"),

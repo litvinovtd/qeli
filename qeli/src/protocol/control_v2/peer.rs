@@ -26,14 +26,6 @@ const LAN_GRANT: u8 = 0x3c;
 const GRANT_ACK: u8 = 0x3d;
 const RELEASE: u8 = 0x3e;
 pub const MIN_PEER_PORT: u16 = 1024;
-#[cfg(any(
-    feature = "experimental-peer-control",
-    all(
-        feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android")
-    )
-))]
-pub(crate) const MAX_PAIRS_PER_SESSION: usize = 4;
 pub const MAX_GRANT_SECONDS: u8 = 30;
 
 /// A server-generated, single-exchange identifier scoped to the current sessions.

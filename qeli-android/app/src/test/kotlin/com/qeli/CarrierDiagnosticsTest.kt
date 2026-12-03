@@ -127,6 +127,17 @@ class CarrierDiagnosticsTest {
     }
 
     @Test
+    fun `many peers retain their path rows and the total count`() {
+        val peers = JSONArray()
+        repeat(64) { peers.put(peer("udp", "udp_verified").put("peer_id", it + 1)) }
+        val clean = JSONObject(CarrierDiagnostics.sanitize(snapshot(1000, 1000)
+            .put("peer_direct_peers", peers).put("peer_direct_peer_count", 70).toString())!!)
+        assertTrue(clean.getJSONArray("peer_direct_peers").length() == 64)
+        assertTrue(clean.getLong("peer_direct_peer_count") == 70L)
+        assertFalse(clean.toString().contains("10.77.0.3"))
+    }
+
+    @Test
     fun `a malformed peer record does not discard the carrier snapshot`() {
         for (invalid in listOf(
             peer("udp", "no_live_grant"),

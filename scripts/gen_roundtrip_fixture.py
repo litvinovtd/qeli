@@ -65,6 +65,7 @@ pool.reservation.alice = 10.{n}.0.50
 pool.ipv6.reservation.alice = fd42:{n}::50
 routing.client_to_client = true
 routing.peer_direct = {peer_direct}
+routing.peer_direct_lan = {peer_direct}
 routing.forward_private = false
 routing.nat.enabled = true
 routing.nat.interface = eth7

@@ -2935,6 +2935,10 @@ async fn run_stream<R, W>(
         if let StreamAttach::Resume { reservation } = stream_attach {
             #[cfg(target_os = "linux")]
             let mut slot_attempt = None;
+            #[cfg(target_os = "linux")]
+            let mut receipt_required = false;
+            #[cfg(not(target_os = "linux"))]
+            let receipt_required = false;
             let client_commit = async {
                 let record = tokio::time::timeout(
                     TCP_RESUME_COMMIT_TIMEOUT,
@@ -2967,18 +2971,36 @@ async fn run_stream<R, W>(
                     plaintext = server_rx.decrypt_packet(&record)?;
                 }
                 #[cfg(target_os = "linux")]
-                if let Some(challenge) = crate::protocol::tcp_slot_probe::recovery_payload(&plaintext) {
+                if let Some((challenge, receipt)) =
+                    crate::protocol::tcp_slot_probe::recovery_payload(&plaintext)
+                {
                     use crate::protocol::tcp_slot_probe::RECOVERY_BUDGET;
+                    receipt_required = receipt;
                     let reply = lock_or_recover(&server_tx, "tcp::recovery_reply")
                         .encrypt_packet(challenge, &[])?;
                     plaintext = tokio::time::timeout(RECOVERY_BUDGET, async {
                         write_half.write_all_flush(&reply).await?;
                         let record = read_record(&mut read_half, framing).await?;
                         Ok::<_, anyhow::Error>(server_rx.decrypt_packet(&record)?)
-                    }).await??;
+                    })
+                    .await??;
                 }
                 if plaintext != crate::protocol::roaming::TCP_RESUME_COMMIT {
                     anyhow::bail!("unexpected TCP resume commit confirmation");
+                }
+                // The old carrier remains usable while a recovery client is still
+                // waiting for its COMMIT_ACK. The authenticated receipt is ordered
+                // before the client's first data on the candidate stream.
+                #[cfg(target_os = "linux")]
+                if receipt_required {
+                    crate::protocol::tcp_slot_probe::await_recovery_receipt(
+                        &mut read_half,
+                        &mut write_half,
+                        &server_tx,
+                        &mut server_rx,
+                        framing,
+                    )
+                    .await?;
                 }
                 Ok::<(), anyhow::Error>(())
             }
@@ -3021,26 +3043,28 @@ async fn run_stream<R, W>(
             if let Some(attempt) = slot_attempt.take() {
                 attempt.committed();
             }
-            let commit_ack = {
-                let mut codec = lock_or_recover(&server_tx, "handler::join_commit_ack");
-                codec.encrypt_packet(crate::protocol::roaming::TCP_RESUME_COMMIT_ACK, &[])
-            };
-            let commit_ack_result = match commit_ack {
-                Ok(bytes) => write_half
-                    .write_all_flush(&bytes)
-                    .await
-                    .map_err(anyhow::Error::from),
-                Err(error) => Err(anyhow::Error::from(error)),
-            };
-            if let Err(error) = commit_ack_result {
-                profile.tcp_roaming_metrics.note_failure();
-                log::warn!(
-                    "TCP resume for '{}' committed but its final acknowledgement failed: {}",
-                    crate::util::log_identity(&session.username),
-                    error
-                );
-                detach_stream(&profile, &session, stream_id, addr).await;
-                return;
+            if !receipt_required {
+                let commit_ack = {
+                    let mut codec = lock_or_recover(&server_tx, "handler::join_commit_ack");
+                    codec.encrypt_packet(crate::protocol::roaming::TCP_RESUME_COMMIT_ACK, &[])
+                };
+                let commit_ack_result = match commit_ack {
+                    Ok(bytes) => write_half
+                        .write_all_flush(&bytes)
+                        .await
+                        .map_err(anyhow::Error::from),
+                    Err(error) => Err(anyhow::Error::from(error)),
+                };
+                if let Err(error) = commit_ack_result {
+                    profile.tcp_roaming_metrics.note_failure();
+                    log::warn!(
+                        "TCP resume for '{}' committed but its final acknowledgement failed: {}",
+                        crate::util::log_identity(&session.username),
+                        error
+                    );
+                    detach_stream(&profile, &session, stream_id, addr).await;
+                    return;
+                }
             }
             profile.tcp_roaming_metrics.note_commit();
             log::info!(

@@ -511,7 +511,7 @@ leak verification are documented in the [IPv6 guide](IPV6.md).
   allowlist, public_host, admin password), Logging, **Server identity keys**
   (show each profile's pinned key + **Rotate**).
 - **Direct peer connections:** in Routing, enable **Client-to-client routing**
-  for the TUN profile, then **Allow direct connections between consenting peers**.
+  for the TUN profile, then **Allow direct connections between consenting peers**. For LANs behind gateways, enable **Allow direct routing between client IPv4 LANs** as well.
   Use **Apply & Restart**. Each client configures its own consent in its INI.
   [Direct peer guide](DIRECT-PEER.md).
 - **Administrator-managed IPv6 (0.8.2):** in Config, select a profile with `tun.ip_mode = dual`

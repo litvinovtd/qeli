@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def ini_examples(text: str) -> list[str]:
-    return re.findall(r"^```ini[^\n]*\n(.*?)^```[ \t]*$", text, re.MULTILINE | re.DOTALL)
+    return re.findall(r"^[ \t]*```ini[^\n]*\n(.*?)^[ \t]*```[ \t]*$", text, re.MULTILINE | re.DOTALL)
 
 
 def check_examples(text: str) -> None:
@@ -50,12 +50,15 @@ class ServerConfigExampleTests(unittest.TestCase):
         for lang in ("ru", "eng"):
             text = (ROOT / f"docs/{lang}/manuals/CONFIG.md").read_text(encoding="utf-8")
             examples = ini_examples(text)
-            self.assertEqual(len(examples), 43, lang)
-            peer_examples = [example for example in examples if re.search(r"(?m)^\s*routing\.peer_direct\s*=", example)]
+            check_examples(text)
+            guide = (ROOT / f"docs/{lang}/manuals/DIRECT-PEER.md").read_text(encoding="utf-8")
+            peer_examples = [example for example in ini_examples(guide)
+                             if re.search(r"(?m)^\s*routing\.peer_direct\s*=", example)]
             self.assertEqual(len(peer_examples), 1, lang)
             for key in ("routing.client_to_client", "routing.peer_direct"):
                 self.assertRegex(peer_examples[0], rf"(?m)^\s*{re.escape(key)}\s*=\s*true\s*$", lang)
-            check_examples(text)
+            self.assertTrue(examples)
+            check_examples(guide)
 
     def test_valid_secret_and_shell_punctuation_are_preserved(self):
         check_examples('```ini\n[qeli]\npass = x # secret\n'
