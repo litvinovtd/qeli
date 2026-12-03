@@ -12,6 +12,7 @@ means, and how to fix it. All strings are verbatim as they appear in the log.
 
 > For the dedicated inner/outer IPv6, `off/manual/route/nat66`, NDP proxy, PMTU, DNS and leak checklist, see the
 > [IPv6 guide](IPV6.md).
+> For direct peer connections in 0.8.6, see [how to check consent and the path](DIRECT-PEER.md#check-the-path-and-disable-the-feature).
 
 > Error strings in the code are **in English** (that's how they print). Each one
 > below has an explanation and a fix. If a line from your log isn't here, search by

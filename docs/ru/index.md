@@ -29,6 +29,7 @@
 |---|---|
 | [GETTING-STARTED.md](manuals/GETTING-STARTED.md) | Установка и первый запуск, пошагово с нуля |
 | [CONFIG.md](manuals/CONFIG.md) | Полный справочник flat-INI конфигурации сервера и клиентов |
+| [DIRECT-PEER.md](manuals/DIRECT-PEER.md) | Прямая связь клиентов одного профиля, настройка и проверка |
 | [OPERATIONS.md](manuals/OPERATIONS.md) | Совместимость, обновление, откат, резервное копирование и firewall |
 | [PANEL.md](manuals/PANEL.md) | Установка и использование веб-панели |
 | [IPV6.md](manuals/IPV6.md) | IPv4/IPv6/dual-stack, `off/manual/route/nat66`, NDP proxy и диагностика |

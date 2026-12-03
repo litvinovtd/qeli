@@ -2060,36 +2060,20 @@ else, only takes effect on UDP; an explicit `mtu` does not disable probing.
 
 ### Direct connections between two clients of the same profile
 
-The stock Linux amd64/arm64 and Android recipes include direct peer support. For custom builds, use the `experimental-peer-control` Cargo feature on the server and `experimental-peer-client` on both clients. Remove `experimental_peer` and `experimental_peer_port` before using the INI on a client without direct peer support. Enable both settings in the `[profile:name]` section of the same server TUN profile.
+`routing.peer_direct` defaults to false. Enabling it requires a TUN profile,
+`routing.client_to_client = true` and a worker restart. Both clients must set
+`experimental_peer` to the other's VPN address and use `key` and
+`bind_static = true`. `experimental_peer_port` sets the local UDP and TCP port
+and defaults to `45444`. These settings belong to the local INI profile.
 
-```ini
-routing.client_to_client = true
-routing.peer_direct = true
-```
+Stock Linux amd64/arm64 and Android builds support direct paths. The Docker
+server recipe includes support too. Traffic goes through the server when either
+account has a destination ACL, bandwidth limit, quota or expiration setting.
+Qeli prefers verified UDP, followed by TCP. If both are unavailable, it uses the
+existing server session.
 
-The `routing.peer_direct` setting defaults to false. Restart an existing profile to enable it. When the server successfully reloads a configuration that turns the option off, it revokes outstanding grants. Both clients must pin the server identity with `key` and use `bind_static = true`. Giving consent discloses each participant's external address to the other.
-
-In each client's `[qeli]` section, set `experimental_peer` to **the other client's assigned VPN address**. For example, the client at `10.77.0.2` sets `experimental_peer = 10.77.0.3`, and the client at `10.77.0.3` sets `experimental_peer = 10.77.0.2`. Consent is local to the INI profile. When importing a `qeli://` link, configure it separately.
-
-The `experimental_peer_port` setting selects the local UDP and TCP port for direct connections. It defaults to `45444` and accepts values from `1024` to `65535`. Assign distinct ports to profiles sharing the same physical interface address on one host. The first packet between the clients travels through the server and starts peer negotiation. The server tells each peer the address it observes on the other client's authenticated session and the port that client advertises.
-
-To discover a translated UDP port, the client sends a probe to the server from the socket it will use to reach its peer. Two one-time challenges bind the observed port to the authorized pair. The other client receives the result over its authenticated server session. On a TCP profile, discovery uses UDP on the profile address and port when available. If discovery is unavailable, the clients can still try their advertised ports. A NAT that assigns different mappings for different destinations can require direct TCP or the server path.
-
-The server reports the source address it sees. Clients on the same LAN can connect using local addresses when the server also sees those addresses. If an Internet server sees both clients behind one public IPv4 address, connecting through that address requires NAT loopback (hairpin NAT) on their router. Otherwise, forwarding through the server remains available.
-
-The server checks both live sessions and their policies. For example, a traffic quota or bandwidth limit requires traffic to pass through the server for accounting. A client logs `peer consent granted` when the pair receives permission for up to 30 seconds. Clients request renewal while exchanging traffic. On a direct channel, both clients prove possession of their authorized keys and check delivery in both directions.
-
-For traffic between the two configured VPN addresses, the client prefers verified UDP, followed by verified TCP. If both are unavailable or permission expires, packets use the existing server session. The TUN and inner addresses stay in place. Packets may be lost during failure detection, and an inner TCP connection may pause until it retransmits. Look for `peer payload path=udp`, `peer payload path=tcp` and `peer payload path=server` in the log for path choices and cumulative byte counters. With the Linux kill switch enabled, Qeli opens scoped physical-interface permissions for the pair's direct sockets.
-
-In the standard Linux client status JSON file (`QELI_CLIENT_STATUS`), `stats.peer_direct` shows the peer's VPN address, preferred path, reason and cumulative UDP, TCP and relay admission bytes. An individual packet can use a fallback when a queue is full. On the physical network, direct TCP uses TLS 1.3. Direct UDP uses mutual TLS 1.3 authentication and separate keys for Qeli's encrypted datagrams.
-
-For the standalone Linux binary, install `nftables` if the direct IPv4 path has strict `rp_filter`. The DEB package and Docker image include it.
-
-On Linux the firewall permission is scoped to the physical interface, peer endpoint and Qeli sockets. On a host with `gateway_nat = true`, the permission applies to local output only. Forwarded LAN packets still pass through the usual kill switch. When traffic stops, the clients release their direct sockets as the grant expires. The next packet starts negotiation over the server again.
-
-After an abrupt exit, the Linux client in this version checks its ownership journal and removes matching rules on startup, including in builds without direct peer support. Before downgrading to an older version, stop the current client cleanly. Crash recovery uses the same network namespace and `STATE_DIRECTORY` as the original process.
-
-In an Android build with this feature, the VPN service must bind each direct socket to the physical network and acknowledge `VpnService.protect()`. The core also verifies the network of an accepted TCP socket. System Always-on VPN and “Block connections without VPN” continue to govern application traffic. Windows, macOS and iOS use server forwarding.
+The [direct peer guide](DIRECT-PEER.md) covers setup in the panel and INI,
+mutual consent, NAT, the kill switch, counters and disabling the feature.
 
 <a id="client-tun-tx-queue"></a>
 
@@ -4001,7 +3985,7 @@ Server-side routing for the profile (client-side routing keys are in the "Client
 |---|---|---|
 | `enabled` | `true` | whether this profile is active. `true` = bound and served; `false` = kept in the config but **skipped at startup** (turn an interface off without deleting it). Omitting the key keeps the profile enabled. At least one profile must remain enabled; `check-config`, server startup and panel saves reject an INI with every profile disabled |
 | `routing.client_to_client` | `false` | allow client↔client traffic within the tunnel subnet. **Enforced** server-side: when `false` (the default) a packet whose source IP is one client and whose destination is another client is dropped — clients are isolated. Internet traffic (external source) is unaffected |
-| `routing.peer_direct` | `false` | Enables negotiated direct peer paths in experimental builds for TUN profiles that allow `routing.client_to_client`. [Configuration and diagnostics](#direct-peer) |
+| `routing.peer_direct` | `false` | Enables the experimental direct peer feature on supported builds for TUN profiles that allow `routing.client_to_client`. [Configuration and diagnostics](#direct-peer) |
 | `routing.forward_private` | `true` | with NAT44 disabled, enable source-preserving IPv4 transit through the server; with `routing.nat.enabled = true`, this key adds no separate LAN permits; inactive in IPv6-only mode |
 | `routing.nat.enabled` | `false` | IPv4 NAT44/MASQUERADE for client Internet traffic; rejected in IPv6-only mode. TUN traffic to destinations outside RFC1918 through any interface other than the selected WAN is dropped even with `FORWARD ACCEPT`; RFC1918 destinations (`10/8`, `172.16/12`, `192.168/16`) retain the administrator firewall policy and can leave another interface without NAT. For LANs using other address ranges, use source-preserving routing without NAT or the selected WAN |
 | `routing.nat.interface` | `eth0` | IPv4 NAT WAN; empty and the historical `eth0` default mean auto. Auto requires a readable, unambiguous default-route listing: ECMP, equal-best metrics, command failure and no usable listing are refused without a `route get` fallback. A different explicit name must exist in the worker network namespace; its routing is administrator-managed. WAN is selected for the profile generation; changing the default route does not automatically move NAT44 — see [operations](OPERATIONS.md). |

@@ -68,10 +68,12 @@ some are explicit engineering trade-offs.
    wire, not a compromised endpoint.
 
 5. **Server-operator trust.** The server sees the destination address of traffic
-   it forwards. With a [direct connection](../manuals/CONFIG.md#direct-peer), the
+   it forwards. With a [direct connection](../manuals/DIRECT-PEER.md), the
    clients learn each other's external addresses and exchange packets directly.
    The server sees the pair's control messages. Each client trusts the server to
    confirm which key belongs to the other participant. Use a server you trust.
+Direct sockets have their own encryption and framing. Camouflage settings for
+the primary server connection do not apply to them.
 
 6. **The `plain` wire mode is not anti-DPI.** It is a bare encrypted tunnel
    (high-entropy from byte 0) intended for already-trusted networks or

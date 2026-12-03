@@ -510,6 +510,10 @@ identity keys), а для TCP-режимов — предупреждение п
 - **Global** — Authentication (вкл. `bind_static_to_session` H-1), Web UI (вкл. TLS,
   allowlist, public_host, admin-пароль), Logging, **Server identity keys** (показ
   pinned-ключа каждого профиля + кнопка **Rotate**).
+- **Прямая связь клиентов:** в разделе Routing включите **Маршрутизация клиент-клиент**
+  для TUN-профиля, затем **Разрешить прямую связь между клиентами, которые выбрали друг друга**.
+  Выберите **Apply & Restart**. Каждый клиент отдельно задаёт согласие в своём INI.
+  [Руководство по прямой связи](DIRECT-PEER.md).
 - **Ручная IPv6-маршрутизация (0.8.2):** в Config выберите профиль с `tun.ip_mode = dual`
   или `ipv6`, затем Routing → `IPv6 forwarding / NAT66` → `manual`. В поле
   `Upstream IPv6 NDP proxy` доступны `off`, `auto`, `required`; для on-link префикса

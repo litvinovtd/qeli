@@ -29,6 +29,7 @@ Practical installation, configuration and operations guides.
 |---|---|
 | [GETTING-STARTED.md](manuals/GETTING-STARTED.md) | Installation and first run, step by step |
 | [CONFIG.md](manuals/CONFIG.md) | Complete flat-INI server and client configuration reference |
+| [DIRECT-PEER.md](manuals/DIRECT-PEER.md) | Direct connections within one profile, setup and verification |
 | [OPERATIONS.md](manuals/OPERATIONS.md) | Compatibility, upgrades, rollback, backup and firewall operations |
 | [PANEL.md](manuals/PANEL.md) | Web panel installation and use |
 | [IPV6.md](manuals/IPV6.md) | IPv4/IPv6/dual-stack setup, `off/manual/route/nat66`, NDP proxy and diagnostics |
