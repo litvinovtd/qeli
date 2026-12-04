@@ -2596,6 +2596,8 @@ mod tests {
         assert!(f.map.peer_exchanges.active.is_empty());
         assert!(outgoing.try_recv().is_err());
 
+        // Simulate dropping the first frame and returning the writer's pooled buffer.
+        drop(queued);
         // The first frame may never reach the survivor. Retry the same exchange and do not
         // wait for an ACK from the departed session or accept one in the survivor's place.
         let pending = f.map.peer_exchanges.policy_revokes.get_mut(&id).unwrap();
