@@ -35,7 +35,7 @@ const SAMPLE_ACK: u8 = 5;
 const SIZE_CHECK: u8 = 6;
 const SIZE_ACK: u8 = 7;
 const SHORT_PROBE: usize = 9;
-const CAPACITY_PROBE: usize = 1280;
+const LEGACY_CAPACITY_PROBE: usize = 1280;
 const SAMPLE_BANDS: usize = 8;
 const SAMPLE_PERIOD: Duration = Duration::from_millis(400);
 const SAMPLE_TTL: Duration = Duration::from_millis(1500);
@@ -102,6 +102,20 @@ struct SampleBand {
     verifying: Option<Verification>,
 }
 
+impl SampleBand {
+    fn reject(&mut self, frame_bytes: usize) {
+        let frame_bytes = self.verifying.as_ref().map_or(frame_bytes, |previous| {
+            previous.frame_bytes.min(frame_bytes)
+        });
+        self.verifying = Some(Verification {
+            frame_bytes,
+            token: rand::random(),
+            rounds: 0,
+            trial: None,
+        });
+    }
+}
+
 struct Verification {
     frame_bytes: usize,
     token: u64,
@@ -111,7 +125,7 @@ struct Verification {
 
 #[derive(Default)]
 struct Proof {
-    pending: Option<(u64, usize)>,
+    pending: Option<u64>,
     confirmed: Option<Instant>,
     consecutive: u8,
     receiver_ready: bool,
@@ -174,11 +188,15 @@ impl Proof {
 
     fn ready_for(&mut self, bytes: usize, now: Instant) -> bool {
         self.check_delivery(now);
-        self.ready(now) && self.samples[Self::band(bytes)].verifying.is_none()
+        self.ready(now)
+            && self.samples[Self::band(bytes)]
+                .verifying
+                .as_ref()
+                .is_none_or(|probe| bytes + SHORT_PROBE < probe.frame_bytes)
     }
 
     fn answer(&mut self, nonce: u64, size: usize, accepts_data: bool, now: Instant) {
-        if self.pending == Some((nonce, size)) {
+        if self.pending == Some(nonce) && size == SHORT_PROBE {
             self.consecutive = if self.confirmed.is_some_and(|last| self.fresh(last, now)) {
                 self.consecutive.saturating_add(1)
             } else {
@@ -193,22 +211,28 @@ impl Proof {
 
     fn check_delivery(&mut self, now: Instant) {
         for band in &mut self.samples {
-            if let Some(probe) = band.verifying.as_mut() {
-                if probe.trial.is_some_and(|trial| now >= trial.deadline) {
-                    probe.trial = None;
-                    probe.rounds = 0;
-                    probe.token = rand::random();
-                }
-            } else if let Some(sample) = band.pending.filter(|sample| now >= sample.deadline) {
-                band.pending = None;
-                band.verifying = Some(Verification {
-                    frame_bytes: sample.frame_bytes,
-                    token: rand::random(),
-                    rounds: 0,
-                    trial: None,
-                });
+            let expired_trial = band.verifying.as_ref().and_then(|probe| {
+                probe
+                    .trial
+                    .filter(|trial| now >= trial.deadline)
+                    .map(|_| probe.frame_bytes)
+            });
+            let expired_sample = band.pending.take_if(|sample| now >= sample.deadline);
+            if let Some(bytes) = expired_sample
+                .map(|sample| sample.frame_bytes)
+                .or(expired_trial)
+            {
+                band.reject(bytes);
             }
         }
+    }
+
+    fn reject_datagram_size(&mut self, packet_bytes: usize) {
+        let frame_bytes = packet_bytes + SHORT_PROBE;
+        let band = &mut self.samples[Self::band(packet_bytes)];
+        band.pending
+            .take_if(|sample| sample.frame_bytes == frame_bytes);
+        band.reject(frame_bytes);
     }
 
     /// Limit acknowledgement traffic while sampling each range of packet sizes independently.
@@ -371,7 +395,8 @@ struct Pair {
 impl Pair {
     fn recover_unsent(&self, packet: Vec<u8>) {
         let len = packet.len();
-        if self.live() && self.sink.recovery.try_send(packet).is_ok() {
+        // The recovery queue belongs to the primary session, independent of this grant.
+        if self.sink.recovery.try_send(packet).is_ok() {
             self.stats.relay.fetch_add(len as u64, Ordering::Relaxed);
         }
     }
@@ -820,7 +845,8 @@ impl DirectPaths {
     }
 
     pub(super) async fn shutdown(&mut self) {
-        if let Some(s) = self.0.take() {
+        if let Some(mut s) = self.0.take() {
+            s.recovery.close();
             for bind in &s.binding {
                 bind.task.abort();
             }
@@ -923,6 +949,7 @@ impl PathSession {
 impl Drop for DirectPaths {
     fn drop(&mut self) {
         if let Some(s) = &mut self.0 {
+            s.recovery.close();
             for bind in &s.binding {
                 bind.task.abort();
             }
@@ -1234,7 +1261,7 @@ fn control_frame(kind: u8, token: u64, size: usize) -> Vec<u8> {
 fn probe_message(bytes: &[u8]) -> Option<(u8, u64)> {
     let (&kind, _) = bytes.split_first()?;
     let size_valid = match kind {
-        PING | PONG | READY_PONG => matches!(bytes.len(), SHORT_PROBE | CAPACITY_PROBE),
+        PING | PONG | READY_PONG => matches!(bytes.len(), SHORT_PROBE | LEGACY_CAPACITY_PROBE),
         SIZE_CHECK => (SHORT_PROBE + 20..=peer_wire::MAX_BODY).contains(&bytes.len()),
         SAMPLE_ACK | SIZE_ACK => bytes.len() == SHORT_PROBE,
         _ => false,
@@ -1264,6 +1291,18 @@ impl Drop for Unsent<'_> {
             self.pair.recover_unsent(packet);
         }
     }
+}
+
+fn is_udp_size_error(which: Carrier, error: &anyhow::Error) -> bool {
+    #[cfg(target_os = "windows")]
+    const MESSAGE_TOO_LARGE: i32 = 10040; // WSAEMSGSIZE
+    #[cfg(not(target_os = "windows"))]
+    const MESSAGE_TOO_LARGE: i32 = libc::EMSGSIZE;
+    which == Carrier::Udp
+        && error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::raw_os_error)
+            == Some(MESSAGE_TOO_LARGE)
 }
 
 async fn pump(
@@ -1361,7 +1400,6 @@ async fn pump(
         let start = Instant::now();
         let mut tick = tokio::time::interval(PROBE_PERIOD);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut proofs_sent = 0u32;
         let mut last_probe: Option<Instant> = None;
         loop {
             enum Work {
@@ -1374,7 +1412,12 @@ async fn pump(
                 Some(response) = responses.recv() => Work::Response(response),
                 Some(packet) = unsent.queue.recv() => Work::Data(packet),
             };
-            ensure!(pair.live(), "grant retired");
+            if !pair.live() {
+                if let Work::Data(packet) = work {
+                    pair.recover_unsent(packet);
+                }
+                anyhow::bail!("grant retired");
+            }
             match work {
                 Work::Probe => {
                     let (probe, check) = {
@@ -1393,25 +1436,33 @@ async fn pump(
                             continue;
                         }
                         last_probe = Some(now);
-                        let (nonce, size) = *proof.pending.get_or_insert_with(|| {
-                            let size = if !idle && proofs_sent.is_multiple_of(10) {
-                                CAPACITY_PROBE
-                            } else {
-                                SHORT_PROBE
-                            };
-                            proofs_sent = proofs_sent.wrapping_add(1);
-                            (rand::random(), size)
-                        });
-                        (control_frame(PING, nonce, size), proof.size_probe(now))
+                        let nonce = *proof.pending.get_or_insert_with(rand::random);
+                        (
+                            control_frame(PING, nonce, SHORT_PROBE),
+                            proof.size_probe(now),
+                        )
                     };
                     tokio::time::timeout(WRITE_TIMEOUT, send.send(&probe)).await??;
                     if let Some(check) = check {
                         ensure!(pair.live(), "grant retired");
-                        tokio::time::timeout(WRITE_TIMEOUT, send.send(&check)).await??;
+                        if let Err(error) =
+                            tokio::time::timeout(WRITE_TIMEOUT, send.send(&check)).await?
+                        {
+                            if !is_udp_size_error(which, &error) {
+                                return Err(error);
+                            }
+                        }
                     }
                 }
                 Work::Response(response) => {
-                    tokio::time::timeout(WRITE_TIMEOUT, send.send(&response)).await??
+                    if let Err(error) =
+                        tokio::time::timeout(WRITE_TIMEOUT, send.send(&response)).await?
+                    {
+                        // Older peers can still request a padded liveness response.
+                        if response.len() <= SHORT_PROBE || !is_udp_size_error(which, &error) {
+                            return Err(error);
+                        }
+                    }
                 }
                 Work::Data(packet) => {
                     let now = Instant::now();
@@ -1431,7 +1482,16 @@ async fn pump(
                     // A timed-out write may have reached the peer. Only the untouched
                     // queue is returned to the relay, so a UDP datagram is never replayed here.
                     let bytes = framed.as_deref().unwrap_or(&packet);
-                    tokio::time::timeout(WRITE_TIMEOUT, send.send(bytes)).await??;
+                    if let Err(error) =
+                        tokio::time::timeout(WRITE_TIMEOUT, send.send(bytes)).await?
+                    {
+                        if !is_udp_size_error(which, &error) {
+                            return Err(error);
+                        }
+                        lock_or_recover(&out.proof, "peer::proof")
+                            .reject_datagram_size(packet.len());
+                        continue;
+                    }
                     pair.stats.tx[which.index()].fetch_add(packet.len() as u64, Ordering::Relaxed);
                     pair.sink
                         .activity
@@ -1453,6 +1513,57 @@ mod tests {
 
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn peer_retired_grant_recovers_untouched_packets_only_while_relay_is_open() {
+        use crate::transport_core::buffer_pool::BufferPool;
+        use zeroize::Zeroizing;
+
+        let local = "10.76.0.2".parse().unwrap();
+        let peer = "10.76.0.3".parse().unwrap();
+        let (tun, _read) = std::sync::mpsc::sync_channel(1);
+        let (recovery, mut relay) = mpsc::channel(1);
+        let pair = Pair {
+            grant: PeerGrant {
+                id: [1; 16],
+                addresses: Addresses { local, peer },
+                key: Arc::new(Zeroizing::new(rcgen::KeyPair::generate().unwrap())),
+                peer_key: [2; 32],
+                endpoint: "192.0.2.3:45444".parse().unwrap(),
+                lan: None,
+                cipher: PeerCipher::Auto,
+                details: false,
+            },
+            retired: AtomicBool::new(true),
+            last_tx_len: AtomicUsize::new(0),
+            consent: Arc::new(Mutex::new(PeerConsent::new(local, peer, 45444).unwrap())),
+            outlets: Default::default(),
+            stats: Arc::new(Counts::new(peer, 1)),
+            sink: Arc::new(Sink {
+                tun: TunWriter::from_parts(tun, BufferPool::new(1, 2048).unwrap()),
+                family: NetworkFamilyMode::Ipv4,
+                mtu: 1280,
+                counters: Arc::new(RuntimeCounters::default()),
+                activity: AtomicU64::new(0),
+                recovery,
+                transport: PeerDirectTransport::Auto,
+            }),
+        };
+        let (write, queue) = mpsc::channel(2);
+        write.try_send(vec![1, 2, 3]).unwrap();
+        write.try_send(vec![4, 5]).unwrap();
+        drop(Unsent {
+            which: Carrier::Udp,
+            queue,
+            pair: &pair,
+        });
+        assert_eq!(relay.try_recv().unwrap(), [1, 2, 3]);
+        assert_eq!(pair.stats.relay.load(Ordering::Relaxed), 3);
+        relay.close();
+        pair.recover_unsent(vec![6]);
+        assert!(relay.try_recv().is_err());
+        assert_eq!(pair.stats.relay.load(Ordering::Relaxed), 3);
+    }
 
     #[test]
     fn peer_sustained_total_path_loss_bounds_underlay_rechecks() {
@@ -1600,27 +1711,59 @@ mod tests {
     }
 
     #[test]
+    fn peer_small_packets_inside_a_failed_band_keep_the_direct_path() {
+        let now = Instant::now();
+        let mut proof = Proof {
+            confirmed: Some(now),
+            consecutive: 2,
+            receiver_ready: true,
+            ..Default::default()
+        };
+        assert_eq!(Proof::band(850), Proof::band(990));
+        proof.sample(&[0; 990], now).unwrap();
+        let later = now + SAMPLE_TTL;
+        assert!(proof.ready_for(850, later));
+        assert!(!proof.ready_for(990, later));
+        let small = proof.sample(&[0; 850], later).unwrap();
+        proof.acknowledge(
+            u64::from_be_bytes(small[1..SHORT_PROBE].try_into().unwrap()),
+            later,
+        );
+        assert!(!proof.ready_for(990, later));
+        assert_eq!(proof.size_probe(later).unwrap().len(), 990 + SHORT_PROBE);
+        proof.reject_datagram_size(875);
+        assert!(proof.ready_for(850, later));
+        assert!(!proof.ready_for(875, later));
+        assert_eq!(proof.size_probe(later).unwrap().len(), 875 + SHORT_PROBE);
+    }
+
+    #[test]
     fn direct_paths_require_a_fresh_matching_response_in_both_directions() {
         let now = Instant::now();
         let mut proof = Proof {
-            pending: Some((13, CAPACITY_PROBE)),
+            pending: Some(13),
             ..Default::default()
         };
+        proof.answer(13, LEGACY_CAPACITY_PROBE, true, now);
+        proof.answer(14, SHORT_PROBE, true, now);
+        assert!(!proof.ready(now));
+        proof.answer(13, SHORT_PROBE, false, now);
+        assert!(!proof.ready(now));
         proof.answer(13, SHORT_PROBE, true, now);
-        proof.answer(14, CAPACITY_PROBE, true, now);
         assert!(!proof.ready(now));
-        proof.answer(13, CAPACITY_PROBE, false, now);
-        assert!(!proof.ready(now));
-        proof.answer(13, CAPACITY_PROBE, true, now);
-        assert!(!proof.ready(now));
-        proof.pending = Some((15, SHORT_PROBE));
+        proof.pending = Some(15);
         proof.answer(15, SHORT_PROBE, false, now);
         assert!(proof.verified(now));
         assert!(!proof.ready(now));
-        proof.pending = Some((16, SHORT_PROBE));
+        proof.pending = Some(16);
         proof.answer(16, SHORT_PROBE, true, now);
         assert!(proof.ready(now));
-        proof.answer(13, CAPACITY_PROBE, true, now + Duration::from_secs(2));
+        proof.answer(
+            13,
+            LEGACY_CAPACITY_PROBE,
+            true,
+            now + Duration::from_secs(2),
+        );
         assert!(!proof.ready(now + PROOF_TTL));
     }
 
@@ -1711,7 +1854,7 @@ mod tests {
             !proof.verified(wake + PROOF_TTL),
             "resume has a bounded confirmation window"
         );
-        proof.pending = Some((1, SHORT_PROBE));
+        proof.pending = Some(1);
         proof.answer(1, SHORT_PROBE, true, wake + PROBE_PERIOD);
         assert!(proof.wake_until.is_none());
         assert!(!proof.verified(wake + PROBE_PERIOD + PROOF_TTL));
@@ -1719,7 +1862,7 @@ mod tests {
 
     #[test]
     fn direct_paths_control_frames_have_bounded_exact_encodings() {
-        for size in [SHORT_PROBE, CAPACITY_PROBE] {
+        for size in [SHORT_PROBE, LEGACY_CAPACITY_PROBE] {
             let mut packet = vec![0; size];
             packet[0] = PING;
             packet[1..9].copy_from_slice(&13u64.to_be_bytes());

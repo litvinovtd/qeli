@@ -78,12 +78,12 @@ class PanelFixture(NatFixture):
     def pending(self):
         return next((entry[3] for entry in self.get()['paused'] if entry[:2] == ['a', 'b']), None)
 
-    def drop_worker_to_b(self, enabled):
+    def drop_worker_to_peer(self, enabled, peer="b"):
         if enabled:
             run(*self.ns('s', 'nft', '-f', '-'), input=f'''
 table ip peer_pause_test {{
     chain output {{ type filter hook output priority -100; policy accept;
-        ip daddr {self.ips['b']} udp sport {RELAY_PORT} counter drop;
+        ip daddr {self.ips[peer]} udp sport {RELAY_PORT} counter drop;
     }}
 }}
 ''')
@@ -142,7 +142,7 @@ table ip peer_pause_test {{
         assert not self.request('/api/transport/peers', 'POST', dict(command, seconds=1))[1]['ok']
         drop_revoke = self.primary == 'udp' and self.legacy is None
         if drop_revoke:
-            self.drop_worker_to_b(True)
+            self.drop_worker_to_peer(True)
         try:
             assert self.request('/api/transport/peers', 'POST', command)[1]['ok']
             if drop_revoke or self.legacy is not None:
@@ -156,7 +156,7 @@ table ip peer_pause_test {{
                            for expr in record.get('rule', {}).get('expr', [])), records
         finally:
             if drop_revoke:
-                self.drop_worker_to_b(False)
+                self.drop_worker_to_peer(False)
         wait(lambda: self.pair() is None and self.peers('a').get(b[0], {}).get('path') == 'server'
              and self.flow('b')['seq'] > initial['seq'] + 10, 20, 'paused pair revokes the grant and traffic continues')
         wait(lambda: self.pending() == 0, 32 if self.legacy is not None else 12,
@@ -169,7 +169,7 @@ table ip peer_pause_test {{
         policy_url = '/api/users/b/peer-policy'
         assert self.request(policy_url, auth=False)[0] == 401
         if drop_revoke:
-            self.drop_worker_to_b(True)
+            self.drop_worker_to_peer(True)
         try:
             applied = self.request('/api/users/b', 'PUT', {'peer_direct_disabled': True})[1]
             assert applied['ok'] and applied['reload_requested'], applied
@@ -179,7 +179,7 @@ table ip peer_pause_test {{
                 assert self.get()['policy_revoking_secs'] > 0
         finally:
             if drop_revoke:
-                self.drop_worker_to_b(False)
+                self.drop_worker_to_peer(False)
         wait(lambda: self.get()['policy_revoking_secs'] == 0,
              12 if self.legacy is None else 32, 'account revocation acknowledged or expired')
         wait(lambda: self.pair() is None and self.peers('a').get(b[0], {}).get('path') == 'server',
@@ -193,10 +193,28 @@ table ip peer_pause_test {{
             self.verify_rejected_reload(policy_url)
         assert self.identity('a') == a and self.identity('b') == b
         assert self.flow('b')['port'] == initial['port']
+        retired_retried = False
+        if drop_revoke:
+            wait(lambda: (self.pair() or {}).get('remaining_secs', 0) > 15,
+                 25, 'use a fresh grant to distinguish retry from expiry')
+            self.drop_worker_to_peer(True, 'a')
+            try:
+                kicked = self.request('/api/clients/b/kick', 'POST', {'profile':'pair'})[1]
+                assert kicked['ok'], kicked
+                assert self.pair() is None
+                assert self.get()['policy_revoking_secs'] > 10
+            finally:
+                self.drop_worker_to_peer(False)
+            wait(lambda: self.get()['policy_revoking_secs'] == 0, 7,
+                 'survivor acknowledged a retried revoke before expiry')
+            assert self.identity('a') == a
+            assert self.pair('c') is not None
+            retired_retried = True
         return {'primary':self.primary, 'paths':paths['stages'], 'report_paths':['udp','tcp','server','udp'],
                 'policy_pause_resume':True, 'user_policy_persistent':True,
                 'worker_reload_rejection_checked':self.legacy is None,
                 'lost_revocation_retried':drop_revoke, 'account_revocation_retried':drop_revoke, 'legacy_peer_without_telemetry':self.legacy is not None,
+                'retired_session_revocation_retried':retired_retried,
                 'same_flow':True, 'same_tun':True, 'panel_auth_required':True, 'bad_duration_rejected':True}
 
 

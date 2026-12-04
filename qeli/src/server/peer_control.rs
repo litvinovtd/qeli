@@ -433,6 +433,26 @@ impl Exchanges {
                 })
     }
 
+    fn track_policy_revoke(
+        &mut self,
+        id: ExchangeId,
+        until: Instant,
+        waiting: [Option<Participant>; 2],
+    ) {
+        if self.policy_revokes.len() < MAX_POLICY_REVOKES {
+            self.policy_revokes.insert(
+                id,
+                PendingRevoke {
+                    until,
+                    waiting,
+                    retries: MAX_REVOKE_RETRIES,
+                },
+            );
+        } else {
+            self.untracked_policy_until = self.untracked_policy_until.max(Some(until));
+        }
+    }
+
     fn pair_paused(&self, a: &str, b: &str, now: Instant) -> bool {
         let (first, second) = if a <= b { (a, b) } else { (b, a) };
         lock_or_recover(&self.paused_pairs.0, "peer::pauses")
@@ -1167,21 +1187,11 @@ impl SessionMap {
             .copied()
             .filter(|exchange| exchange.acceptance.is_some() && exchange.deadline > now)
         {
-            if self.peer_exchanges.policy_revokes.len() < MAX_POLICY_REVOKES {
-                self.peer_exchanges.policy_revokes.insert(
-                    id,
-                    PendingRevoke {
-                        until: exchange.deadline,
-                        waiting: [Some(exchange.initiator), Some(exchange.invited)],
-                        retries: MAX_REVOKE_RETRIES,
-                    },
-                );
-            } else {
-                self.peer_exchanges.untracked_policy_until = self
-                    .peer_exchanges
-                    .untracked_policy_until
-                    .max(Some(exchange.deadline));
-            }
+            self.peer_exchanges.track_policy_revoke(
+                id,
+                exchange.deadline,
+                [Some(exchange.initiator), Some(exchange.invited)],
+            );
         }
         self.revoke_pair(id)
     }
@@ -1682,30 +1692,35 @@ pub(super) fn observed(
 
 pub(super) fn retire(map: &mut SessionMap, session_id: u64) {
     map.peer_exchanges.recent_proposals.remove(&session_id);
+    let now = Instant::now();
     let mut retired = Vec::new();
     map.peer_exchanges.active.retain(|id, exchange| {
         if !exchange.contains(session_id) {
             return true;
         }
-        if exchange.acceptance.is_some() {
-            let survivor = if exchange.initiator.session_id == session_id {
-                exchange.invited
-            } else {
-                exchange.initiator
-            };
-            if let Some(session) = map.by_address.get(&survivor.address).filter(|session| {
-                session.session_id == survivor.session_id
-                    && !session.is_revoked()
-                    && !session.closing.load(Ordering::Acquire)
-            }) {
-                send(session, Message::Revoke { id: *id });
-            }
-        }
-        retired.push(*exchange);
+        retired.push((*id, *exchange));
         false
     });
-    for exchange in retired {
+    for (id, exchange) in retired {
         map.peer_exchanges.hold_revoked_scope(exchange);
+        if exchange.acceptance.is_none() || now >= exchange.deadline {
+            continue;
+        }
+        let survivor = if exchange.initiator.session_id == session_id {
+            exchange.invited
+        } else {
+            exchange.initiator
+        };
+        let Some(session) = map.by_address.get(&survivor.address).filter(|session| {
+            session.session_id == survivor.session_id
+                && !session.is_revoked()
+                && !session.closing.load(Ordering::Acquire)
+        }) else {
+            continue;
+        };
+        map.peer_exchanges
+            .track_policy_revoke(id, exchange.deadline, [Some(survivor), None]);
+        send(session, Message::Revoke { id });
     }
 }
 
@@ -2580,5 +2595,23 @@ mod tests {
         );
         assert!(f.map.peer_exchanges.active.is_empty());
         assert!(outgoing.try_recv().is_err());
+
+        // The first frame may never reach the survivor. Retry the same exchange and do not
+        // wait for an ACK from the departed session or accept one in the survivor's place.
+        let pending = f.map.peer_exchanges.policy_revokes.get_mut(&id).unwrap();
+        assert!(!pending.acknowledge(2));
+        assert_eq!(pending.retries, MAX_REVOKE_RETRIES);
+        retry_revokes(&mut f.map, Instant::now());
+        let retry = outgoing.try_recv().expect("lost revoke retried");
+        assert_eq!(
+            Message::decode(
+                control_v2::decode(&retry).unwrap(),
+                Direction::ServerToClient
+            )
+            .unwrap(),
+            Some(Message::Revoke { id }),
+        );
+        let pending = f.map.peer_exchanges.policy_revokes.get_mut(&id).unwrap();
+        assert!(pending.acknowledge(1));
     }
 }

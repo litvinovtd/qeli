@@ -28,7 +28,7 @@ experimental direct connections. The native macOS universal library includes dir
 then server forwarding. The INI also supports `prefer_tcp`, `udp_only` and
 `tcp_only`. The panel shows directional paths, supports pair pauses and allows
 administrators to disable direct forwarding for an account. It is disabled by default. Linux gateways can route directly between the private IPv4 LANs of multiple offices. Qeli verifies a new socket before replacing a stalled main TCP connection. Android shows direct path changes in the log and includes counters in the diagnostic report.
-The panel and INI can select AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305 for direct TCP/UDP. Peers with incompatible cipher policies use server forwarding. Delivery recovery tracks packet-size bands, and compatible idle peers probe less frequently.
+The panel and INI can select AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305 for direct TCP/UDP. Peers with incompatible cipher policies use server forwarding. Short probes track path availability. Larger packet failures are handled independently, including within a size band. Untouched packets can return through the server after revocation while the main VPN session is active. The server retries revocation to the remaining peer after a session ends. Compatible idle peers probe less frequently.
 
 Direct traffic is encrypted, uses its own format without primary tunnel masking, and is excluded from the server traffic totals. Both clients and the server need compatible support. Disabling direct peers via reload releases the extra UDP socket on a TCP profile.
 

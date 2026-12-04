@@ -35,7 +35,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 mode = Path(sys.argv[2]).read_text().strip()
             except FileNotFoundError:
                 mode = ''
-            sizes = [('small', 100), ('large', 900)]
+            sizes = [('small', 800), ('large', 900)]
             if mode:
                 sizes = [item for item in sizes if item[0] == mode]
             for kind, size in sizes:
@@ -131,7 +131,7 @@ table ip {name} {{
         useful("udp")
         a_to_b = f'ip saddr {IPS["a"]} ip daddr {IPS["b"]}'
         b_to_a = f'ip saddr {IPS["b"]} ip daddr {IPS["a"]}'
-        self.filter_links("blackhole_size", [f"{a_to_b} meta l4proto udp ip length 800-1050"])
+        self.filter_links("blackhole_size", [f"{a_to_b} meta l4proto udp ip length > 940"])
         started = time.monotonic()
         def counts_b():
             return self.peers("a").get(ids["b"][0], {})
@@ -145,10 +145,17 @@ table ip {name} {{
         small_only.write_text("small")
         try:
             before = self.sample()
+            wait(lambda: direct("b") == "udp", 8, "smaller packets in the failed band use UDP")
             udp_before = counts_b().get("udp_tx_bytes", 0)
-            wait(lambda: self.sample().get("small", 0) > before.get("small", 0) + 25
-                 and counts_b().get("udp_tx_bytes", 0) > udp_before + 25 * 100,
-                 10, "small direct payload continues without another large packet")
+            tcp_before = counts_b().get("tcp_tx_bytes", 0)
+            # Run beyond the old ten-probe cycle. A size failure must not retire the lane.
+            short_until = time.monotonic() + 14
+            while time.monotonic() < short_until:
+                assert direct("b") == "udp", counts_b()
+                time.sleep(0.2)
+            assert self.sample().get("small", 0) > before.get("small", 0) + 25
+            assert counts_b().get("udp_tx_bytes", 0) > udp_before + 25 * 800
+            assert counts_b().get("tcp_tx_bytes", 0) == tcp_before
             after = self.sample()
             delta = {key: after[key] - before[key] for key in after}
             assert delta["large_sent"] <= 1, delta
