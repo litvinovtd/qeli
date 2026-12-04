@@ -105,7 +105,8 @@ table ip {name} {{
         for name in "bc":
             self.start(name, f"echo-{name}", sys.executable, "-u", "-c", ECHO, ids[name][0], str(ECHO_PORT))
             wait(lambda: "READY" in (self.work / f"echo-{name}.log").read_text(), 6, "TCP echo listener")
-            self.start("a", f"flow-{name}", sys.executable, "-u", "-c", FLOW, ids[name][0], str(ECHO_PORT))
+            flow = FLOW.replace(".digest() * 128", ".digest() * 16") if name == "b" else FLOW
+            self.start("a", f"flow-{name}", sys.executable, "-u", "-c", flow, ids[name][0], str(ECHO_PORT))
         self.start("b", "udp", sys.executable, "-u", "-c", UDP_ECHO, ids["b"][0])
         wait(lambda: "READY" in (self.work / "udp.log").read_text(), 6, "UDP echo listener")
         small_only = self.work / "small-only"
@@ -145,7 +146,9 @@ table ip {name} {{
         small_only.write_text("small")
         try:
             before = self.sample()
-            wait(lambda: direct("b") == "udp", 8, "smaller packets in the failed band use UDP")
+            wait(lambda: direct("b") == "udp" and self.sample().get("small", 0) > before.get("small", 0) + 18,
+                 8, "smaller packets in the failed band use UDP after the last large send drains")
+            before = self.sample()
             udp_before = counts_b().get("udp_tx_bytes", 0)
             tcp_before = counts_b().get("tcp_tx_bytes", 0)
             # Run beyond the old ten-probe cycle. A size failure must not retire the lane.

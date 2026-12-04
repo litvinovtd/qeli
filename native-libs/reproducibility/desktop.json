@@ -2,11 +2,11 @@
   "artifacts": {
     "native-libs/macos-universal/libqeli.dylib": {
       "consumed": {
-        "qeli-mac/QeliMac/native/libqeli.dylib": "b7e2e57ab80ffb48ab5848c18454ea521aeeedb2b062601b2fd68333caa4ae31"
+        "qeli-mac/QeliMac/native/libqeli.dylib": "fec67e5772714be3f6981681d8a409aeda73c520c2b8e6d5dc03821db475f88b"
       },
-      "final_sha256": "b7e2e57ab80ffb48ab5848c18454ea521aeeedb2b062601b2fd68333caa4ae31",
-      "pass_a_sha256": "b7e2e57ab80ffb48ab5848c18454ea521aeeedb2b062601b2fd68333caa4ae31",
-      "pass_b_sha256": "b7e2e57ab80ffb48ab5848c18454ea521aeeedb2b062601b2fd68333caa4ae31",
+      "final_sha256": "fec67e5772714be3f6981681d8a409aeda73c520c2b8e6d5dc03821db475f88b",
+      "pass_a_sha256": "fec67e5772714be3f6981681d8a409aeda73c520c2b8e6d5dc03821db475f88b",
+      "pass_b_sha256": "fec67e5772714be3f6981681d8a409aeda73c520c2b8e6d5dc03821db475f88b",
       "reproducible": true
     },
     "native-libs/windows-x64/qeli.dll": {
@@ -21,9 +21,9 @@
   },
   "recipe": "qeli-native-repro-v1",
   "schema": 1,
-  "source_commit": "81e4ff2cf25c98ca5fa678106fe5d36466b0ed34",
-  "source_date_epoch": 1796377009,
-  "source_digest": "7f68fb33933312c5a2b1ca85b84b8053558d2c7f3788b072f051d289d8616d82",
+  "source_commit": "c428e304a020f40978fb32f7a88135951e9e3583",
+  "source_date_epoch": 1796383460,
+  "source_digest": "6d838009a90bae41fd7b8e4b037437b5074e4731f6545a2280a4a7ba2ce87ec4",
   "source_dirty": false,
   "toolchain": {
     "cargo": "cargo 1.97.0 (c980f4866 2026-06-30)",
