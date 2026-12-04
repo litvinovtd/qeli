@@ -116,10 +116,13 @@ table ip peer_pause_test {{
         assert response.get('ok') and self.cookie, response
         snapshot = self.get()
         assert snapshot['enabled'] and snapshot['observer_ready']
+        assert snapshot['policy_revoking_secs'] == 0
         assert self.get(999999)['pairs'] == []
         row = wait(lambda: self.direct('udp'), 20, 'new clients report both UDP directions through panel')
         assert all(e['report']['udp_bytes'] for e in row['endpoints'] if e['telemetry_supported'])
         assert row['status'] == 'authorized'
+        if self.legacy is None:
+            assert all(e['report']['udp_cipher'] == 'chacha20_poly1305' for e in row['endpoints'])
         assert all(role['vpn_address'].startswith('10.77.0.') for role in row['endpoints'])
         self.cut('udp', True)
         tcp = wait(lambda: self.direct('tcp'), 30, 'panel shows TCP fallback')
@@ -165,10 +168,20 @@ table ip peer_pause_test {{
         assert not self.request('/api/users/b', 'PUT', {'peer_direct_disabled':'true'})[1]['ok']
         policy_url = '/api/users/b/peer-policy'
         assert self.request(policy_url, auth=False)[0] == 401
-        applied = self.request('/api/users/b', 'PUT', {'peer_direct_disabled': True})[1]
-        assert applied['ok'] and applied['reload_requested'], applied
-        wait(lambda: self.request(policy_url)[1].get('effective_disabled') is True,
-             15, 'worker confirms the saved account policy')
+        if drop_revoke:
+            self.drop_worker_to_b(True)
+        try:
+            applied = self.request('/api/users/b', 'PUT', {'peer_direct_disabled': True})[1]
+            assert applied['ok'] and applied['reload_requested'], applied
+            wait(lambda: self.request(policy_url)[1].get('effective_disabled') is True,
+                 15, 'worker confirms the saved account policy')
+            if drop_revoke:
+                assert self.get()['policy_revoking_secs'] > 0
+        finally:
+            if drop_revoke:
+                self.drop_worker_to_b(False)
+        wait(lambda: self.get()['policy_revoking_secs'] == 0,
+             12 if self.legacy is None else 32, 'account revocation acknowledged or expired')
         wait(lambda: self.pair() is None and self.peers('a').get(b[0], {}).get('path') == 'server',
              20, 'persistent account policy revokes the live pair')
         assert 'peer_direct_disabled = true' in (self.work/'users.conf').read_text()
@@ -183,7 +196,7 @@ table ip peer_pause_test {{
         return {'primary':self.primary, 'paths':paths['stages'], 'report_paths':['udp','tcp','server','udp'],
                 'policy_pause_resume':True, 'user_policy_persistent':True,
                 'worker_reload_rejection_checked':self.legacy is None,
-                'lost_revocation_retried':drop_revoke, 'legacy_peer_without_telemetry':self.legacy is not None,
+                'lost_revocation_retried':drop_revoke, 'account_revocation_retried':drop_revoke, 'legacy_peer_without_telemetry':self.legacy is not None,
                 'same_flow':True, 'same_tun':True, 'panel_auth_required':True, 'bad_duration_rejected':True}
 
 

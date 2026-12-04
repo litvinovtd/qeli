@@ -194,8 +194,8 @@ pub(crate) struct PeerUnderlay {
 }
 
 pub(super) struct PeerSockets {
-    pub udp: Arc<UdpSocket>,
-    pub listener: Arc<TcpListener>,
+    pub udp: Option<Arc<UdpSocket>>,
+    pub listener: Option<Arc<TcpListener>>,
     pub outbound: PeerConnector,
     _udp_permit: Option<Permit>,
     _tcp_permit: Option<Permit>,
@@ -203,8 +203,8 @@ pub(super) struct PeerSockets {
 
 pub(super) struct Reservation {
     connector: PeerConnector,
-    udp: Arc<UdpSocket>,
-    listener: Arc<TcpListener>,
+    udp: Option<Arc<UdpSocket>>,
+    listener: Option<Arc<TcpListener>>,
 }
 
 impl Reservation {
@@ -232,53 +232,33 @@ impl PeerUnderlay {
         *self.primary.borrow() == Some(connector.binding)
     }
 
-    pub(super) async fn reserve(&self) -> Result<Reservation> {
+    pub(super) async fn reserve(&self, transport: PeerDirectTransport) -> Result<Reservation> {
         let binding = (*self.primary.borrow()).context("no committed Windows carrier")?;
-        for _ in 0..4 {
-            let tcp = binding.socket(Type::STREAM, Protocol::TCP, 0)?;
-            let port = tcp
-                .local_addr()?
-                .as_socket()
-                .context("missing Windows peer port")?
-                .port();
-            if port < crate::protocol::control_v2::peer::MIN_PEER_PORT {
-                continue;
-            }
-            let udp = match binding.socket(Type::DGRAM, Protocol::UDP, port) {
-                Err(error)
-                    if error.downcast_ref::<io::Error>().is_some_and(|error| {
-                        matches!(error.raw_os_error(), Some(10013 | 10048))
-                    }) =>
-                {
-                    continue
-                }
-                result => result?,
-            };
-            tcp.listen(8)?;
-            let connector = PeerConnector {
-                underlay: self.clone(),
-                binding,
-                peer: binding.source,
-                port,
-            };
-            ensure!(
-                connector.current(),
-                "Windows physical carrier changed while reserving a peer port"
-            );
-            return Ok(Reservation {
-                connector,
-                udp: Arc::new(UdpSocket::from_std(udp.into())?),
-                listener: Arc::new(TcpListener::from_std(tcp.into())?),
-            });
-        }
-        anyhow::bail!("no free shared Windows TCP and UDP peer port")
+        let ports = super::peer_ports::reserve(transport, |kind, protocol, port| {
+            std::future::ready(binding.socket(kind, protocol, port))
+        })
+        .await?;
+        let connector = PeerConnector {
+            underlay: self.clone(),
+            binding,
+            peer: binding.source,
+            port: ports.port,
+        };
+        ensure!(
+            connector.current(),
+            "Windows physical carrier changed while reserving a peer port"
+        );
+        Ok(Reservation {
+            connector,
+            udp: ports.udp,
+            listener: ports.listener,
+        })
     }
 
     pub(super) async fn open(
         &self,
         remote: SocketAddr,
         reserved: &Reservation,
-        transport: PeerDirectTransport,
     ) -> Result<PeerSockets> {
         let mut outbound = reserved.connector.clone();
         ensure!(
@@ -292,17 +272,13 @@ impl PeerUnderlay {
             "invalid Windows peer endpoint"
         );
         outbound.peer = remote;
-        let udp_permit = if transport != PeerDirectTransport::TcpOnly {
-            outbound
-                .permit(reserved.udp.as_ref(), 17, remote, false)
-                .await?
+        let udp_permit = if let Some(udp) = &reserved.udp {
+            outbound.permit(udp.as_ref(), 17, remote, false).await?
         } else {
             None
         };
-        let tcp_permit = if transport != PeerDirectTransport::UdpOnly {
-            outbound
-                .permit(reserved.listener.as_ref(), 6, remote, true)
-                .await?
+        let tcp_permit = if let Some(listener) = &reserved.listener {
+            outbound.permit(listener.as_ref(), 6, remote, true).await?
         } else {
             None
         };

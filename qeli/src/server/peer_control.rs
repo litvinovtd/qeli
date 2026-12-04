@@ -31,6 +31,7 @@ pub(crate) struct Discovery {
     telemetry: bool,
     revoke_ack: bool,
     cipher: bool,
+    details: bool,
 }
 
 impl Discovery {
@@ -64,6 +65,10 @@ impl Discovery {
             cipher: both(
                 server_capability::PEER_CIPHER_V1,
                 client_capability::PEER_CIPHER_V1,
+            ),
+            details: both(
+                server_capability::PEER_DETAILS_V1,
+                client_capability::PEER_DETAILS_V1,
             ),
         })
     }
@@ -198,6 +203,7 @@ const MAX_PAUSED_PAIRS: usize = 128;
 const PEER_PAGE_SIZE: usize = 24;
 const MIN_REPORT_STALE_AFTER: Duration = Duration::from_secs(30);
 const MAX_TRACKED_REVOKES_PER_PAUSE: usize = 32;
+const MAX_POLICY_REVOKES: usize = 512;
 const MAX_REVOKE_RETRIES: u8 = 4;
 const REVOKE_SEND_BUDGET: usize = 64;
 
@@ -219,6 +225,33 @@ struct PendingRevoke {
     until: Instant,
     waiting: [Option<Participant>; 2],
     retries: u8,
+}
+
+impl PendingRevoke {
+    fn acknowledge(&mut self, actor_id: u64) -> bool {
+        for waiting in &mut self.waiting {
+            if waiting.is_some_and(|p| p.session_id == actor_id) {
+                *waiting = None;
+            }
+        }
+        self.waiting.iter().all(Option::is_none)
+    }
+
+    fn take_retry(
+        &mut self,
+        id: ExchangeId,
+        budget: &mut usize,
+        out: &mut Vec<(ExchangeId, Participant)>,
+    ) {
+        if *budget < 2 || self.retries == 0 {
+            return;
+        }
+        self.retries -= 1;
+        for participant in self.waiting.iter().flatten() {
+            out.push((id, *participant));
+            *budget -= 1;
+        }
+    }
 }
 
 impl PairPause {
@@ -244,12 +277,7 @@ impl PairPauses {
             let Some(revoke) = pause.revokes.get_mut(&id).filter(|r| r.until > now) else {
                 continue;
             };
-            for waiting in &mut revoke.waiting {
-                if waiting.is_some_and(|p| p.session_id == actor_id) {
-                    *waiting = None;
-                }
-            }
-            if revoke.waiting.iter().all(Option::is_none) {
+            if revoke.acknowledge(actor_id) {
                 pause.revokes.remove(&id);
             }
             break;
@@ -263,6 +291,9 @@ struct Exchange {
     invited: Participant,
     proposal_id: RequestId,
     cipher: PeerCipher,
+    details: bool,
+    initiator_preference: Option<PeerCipher>,
+    invited_preference: Option<PeerCipher>,
     initiator_key: KeyPin,
     initiator_endpoint: SocketAddr,
     acceptance: Option<(RequestId, KeyPin, SocketAddr)>,
@@ -333,6 +364,7 @@ impl Exchange {
                 }
             }),
             cipher: self.cipher,
+            details: self.details,
             valid_seconds,
         })
     }
@@ -345,6 +377,8 @@ pub(super) struct Exchanges {
     revoked_prefixes: HashMap<(u64, Ipv4Net), Instant>,
     recent_proposals: HashMap<u64, VecDeque<Instant>>,
     paused_pairs: PairPauses,
+    policy_revokes: HashMap<ExchangeId, PendingRevoke>,
+    untracked_policy_until: Option<Instant>,
     last_rejection: Option<(Instant, &'static str)>,
 }
 
@@ -563,6 +597,20 @@ fn private_lan_network(raw: &str) -> Option<Ipv4Net> {
         .then_some(net)
 }
 
+fn cipher_conflicts(
+    configured: PeerCipher,
+    first: Option<PeerCipher>,
+    second: Option<PeerCipher>,
+) -> bool {
+    if configured != PeerCipher::Auto {
+        return [first, second]
+            .into_iter()
+            .flatten()
+            .any(|cipher| cipher != PeerCipher::Auto && cipher != configured);
+    }
+    matches!((first, second), (Some(first), Some(second)) if first != second)
+}
+
 fn overlaps(left: Ipv4Net, right: Ipv4Net) -> bool {
     left.contains(&right.network()) || right.contains(&left.network())
 }
@@ -580,7 +628,15 @@ impl SessionMap {
     ) -> Vec<Delivery> {
         // An IPv4 peer accepted by a dual-stack listener can appear as v4-mapped IPv6.
         let observed = observed.to_canonical();
-        if let Message::Telemetry { id, report } = message {
+        if let Message::Telemetry { id, mut report } = message {
+            if !self
+                .peer_exchanges
+                .active
+                .get(&id)
+                .is_some_and(|grant| grant.details)
+            {
+                report.ciphers = [None, None];
+            }
             self.store_peer_report(policy, id, actor_id, observed, report, now);
             return Vec::new();
         }
@@ -593,6 +649,7 @@ impl SessionMap {
                 addresses,
                 local_key,
                 listen_port,
+                cipher,
             } if policy.allows_physical_address(self, observed) => self
                 .peer_invitation(
                     policy,
@@ -601,6 +658,7 @@ impl SessionMap {
                     addresses,
                     local_key,
                     SocketAddr::new(observed, listen_port),
+                    cipher,
                     now,
                 )
                 .into_iter()
@@ -610,6 +668,7 @@ impl SessionMap {
                 request_id,
                 local_key,
                 listen_port,
+                cipher,
             } if policy.allows_physical_address(self, observed) => self
                 .peer_acceptance(
                     policy,
@@ -618,6 +677,7 @@ impl SessionMap {
                     request_id,
                     local_key,
                     SocketAddr::new(observed, listen_port),
+                    cipher,
                     now,
                 )
                 .into_iter()
@@ -678,12 +738,29 @@ impl SessionMap {
         addresses: Addresses,
         key: KeyPin,
         endpoint: SocketAddr,
+        preference: Option<PeerCipher>,
         now: Instant,
     ) -> Option<Delivery> {
         if self
             .get_by_address(addresses.local)
             .is_none_or(|session| session.session_id != actor_id)
         {
+            return None;
+        }
+        if policy.cipher != PeerCipher::Auto
+            && [addresses.local, addresses.peer]
+                .into_iter()
+                .any(|address| {
+                    self.get_by_address(address).is_some_and(|session| {
+                        session.peer_authorization
+                            && !session
+                                .peer_discovery
+                                .as_ref()
+                                .is_some_and(|caps| caps.cipher)
+                    })
+                })
+        {
+            self.peer_exchanges.last_rejection = Some((now, "cipher_unsupported"));
             return None;
         }
         let Some((initiator, invited)) = policy
@@ -705,6 +782,17 @@ impl SessionMap {
         {
             return None;
         }
+        let details = |session: &SessionShared| {
+            session
+                .peer_discovery
+                .as_ref()
+                .is_some_and(|caps| caps.details)
+        };
+        let preference = preference.filter(|_| details(&initiator));
+        if cipher_conflicts(policy.cipher, preference, None) {
+            self.peer_exchanges.last_rejection = Some((now, "cipher_incompatible"));
+            return None;
+        }
         let first = Participant {
             address: addresses.local,
             session_id: actor_id,
@@ -722,6 +810,7 @@ impl SessionMap {
                 || existing.proposal_id != request_id
                 || existing.initiator_endpoint != endpoint
                 || existing.initiator_key != key
+                || existing.initiator_preference != preference
                 || now.saturating_duration_since(existing.last_proposal_reply) < RETRY_INTERVAL
             {
                 return None;
@@ -757,6 +846,9 @@ impl SessionMap {
                     invited: second,
                     proposal_id: request_id,
                     cipher: policy.cipher,
+                    details: details(&initiator) && details(&invited),
+                    initiator_preference: preference,
+                    invited_preference: None,
                     initiator_key: key,
                     initiator_endpoint: endpoint,
                     acceptance: None,
@@ -793,6 +885,7 @@ impl SessionMap {
         request_id: RequestId,
         key: KeyPin,
         endpoint: SocketAddr,
+        preference: Option<PeerCipher>,
         now: Instant,
     ) -> Option<[Delivery; 2]> {
         let exchange = *self.peer_exchanges.active.get(&id)?;
@@ -806,6 +899,16 @@ impl SessionMap {
             }
             return None;
         };
+        let preference = preference.filter(|_| {
+            invited
+                .peer_discovery
+                .as_ref()
+                .is_some_and(|caps| caps.details)
+        });
+        if cipher_conflicts(policy.cipher, exchange.initiator_preference, preference) {
+            self.peer_exchanges.last_rejection = Some((now, "cipher_incompatible"));
+            return None;
+        }
         let lan = (exchange.initiator.address.is_ipv4() && exchange.invited.address.is_ipv4())
             .then(|| policy.scope(self, &initiator, &invited)).flatten().filter(|scope| {
             [exchange.initiator_endpoint.ip(), endpoint.ip()].into_iter().all(|ip| {
@@ -849,12 +952,14 @@ impl SessionMap {
         let stored = self.peer_exchanges.active.get_mut(&id)?;
         if let Some(accepted) = stored.acceptance {
             if accepted != (request_id, key, endpoint)
+                || stored.invited_preference != preference
                 || now.saturating_duration_since(stored.last_acceptance_reply) < RETRY_INTERVAL
             {
                 return None;
             }
         } else {
             stored.acceptance = Some((request_id, key, endpoint));
+            stored.invited_preference = preference;
             stored.lan = lan;
             if [&initiator, &invited].iter().all(|session| {
                 session
@@ -900,7 +1005,7 @@ impl SessionMap {
         };
         let role = usize::from(actor_id == old.invited.session_id);
         let Some(pair) = self.live_pair(policy, old) else {
-            return self.revoke_pair(id);
+            return self.revoke_policy_pair(id, now);
         };
         if expected_ip != observed {
             // Roaming changed the authenticated underlay. Both owners must authorize a new pair.
@@ -1054,6 +1159,33 @@ impl SessionMap {
         Some(pair)
     }
 
+    fn revoke_policy_pair(&mut self, id: ExchangeId, now: Instant) -> Vec<Delivery> {
+        if let Some(exchange) = self
+            .peer_exchanges
+            .active
+            .get(&id)
+            .copied()
+            .filter(|exchange| exchange.acceptance.is_some() && exchange.deadline > now)
+        {
+            if self.peer_exchanges.policy_revokes.len() < MAX_POLICY_REVOKES {
+                self.peer_exchanges.policy_revokes.insert(
+                    id,
+                    PendingRevoke {
+                        until: exchange.deadline,
+                        waiting: [Some(exchange.initiator), Some(exchange.invited)],
+                        retries: MAX_REVOKE_RETRIES,
+                    },
+                );
+            } else {
+                self.peer_exchanges.untracked_policy_until = self
+                    .peer_exchanges
+                    .untracked_policy_until
+                    .max(Some(exchange.deadline));
+            }
+        }
+        self.revoke_pair(id)
+    }
+
     fn retry_pair(&mut self, id: ExchangeId) -> Vec<Delivery> {
         self.revoke_pair(id)
             .into_iter()
@@ -1143,7 +1275,7 @@ pub(super) async fn sweep_provisional(profile: Arc<ProfileRuntime>) -> anyhow::R
                     .then_some(*id)
             })
             .collect::<Vec<_>>();
-        retry_paused_revokes(&sessions, now);
+        retry_revokes(&mut sessions, now);
         for id in incomplete {
             log::debug!(
                 "peer grant confirmation timed out on profile '{}'",
@@ -1156,26 +1288,39 @@ pub(super) async fn sweep_provisional(profile: Arc<ProfileRuntime>) -> anyhow::R
     }
 }
 
-fn retry_paused_revokes(sessions: &SessionMap, now: Instant) {
-    let mut budget = REVOKE_SEND_BUDGET;
-    let mut pauses = lock_or_recover(&sessions.peer_exchanges.paused_pairs.0, "peer::pauses");
-    pauses.retain(|_, pause| pause.until > now);
-    for pause in pauses.values_mut() {
-        pause.clear_expired(now);
-        for (&id, revoke) in &mut pause.revokes {
-            if budget < 2 || revoke.retries == 0 {
-                continue;
+fn retry_revokes(sessions: &mut SessionMap, now: Instant) {
+    let mut retries = Vec::new();
+    let mut budget = REVOKE_SEND_BUDGET / 2;
+    {
+        let exchanges = &mut sessions.peer_exchanges;
+        let mut pauses = lock_or_recover(&exchanges.paused_pairs.0, "peer::pauses");
+        pauses.retain(|_, pause| pause.until > now);
+        for pause in pauses.values_mut() {
+            pause.clear_expired(now);
+            for (&id, revoke) in &mut pause.revokes {
+                revoke.take_retry(id, &mut budget, &mut retries);
             }
-            revoke.retries -= 1;
-            for participant in revoke.waiting.iter().flatten() {
-                if let Some(session) = sessions
-                    .get_by_address(participant.address)
-                    .filter(|session| session.session_id == participant.session_id)
-                {
-                    send(session, Message::Revoke { id });
-                    budget -= 1;
-                }
-            }
+        }
+        budget += REVOKE_SEND_BUDGET / 2;
+        exchanges
+            .policy_revokes
+            .retain(|_, revoke| revoke.until > now);
+        exchanges.untracked_policy_until = exchanges
+            .untracked_policy_until
+            .filter(|until| *until > now);
+        // Give every live policy revoke its first retry before spending slots on later retries.
+        let mut pending = exchanges.policy_revokes.iter_mut().collect::<Vec<_>>();
+        pending.sort_unstable_by_key(|(_, revoke)| std::cmp::Reverse(revoke.retries));
+        for (&id, revoke) in pending {
+            revoke.take_retry(id, &mut budget, &mut retries);
+        }
+    }
+    for (id, participant) in retries {
+        if let Some(session) = sessions
+            .get_by_address(participant.address)
+            .filter(|session| session.session_id == participant.session_id)
+        {
+            send(session, Message::Revoke { id });
         }
     }
 }
@@ -1260,7 +1405,7 @@ async fn disable_direct(profile: &ProfileRuntime) {
         .copied()
         .collect::<Vec<_>>();
     for id in ids {
-        for (recipient, frame) in sessions.revoke_pair(id) {
+        for (recipient, frame) in sessions.revoke_policy_pair(id, Instant::now()) {
             send(&recipient, frame);
         }
     }
@@ -1382,6 +1527,8 @@ pub(super) async fn panel_snapshot(profile: &ProfileRuntime, offset: usize) -> s
                 json!({"path": path, "reason": reason, "age_secs": age.as_secs(),
                     "stale_after_secs": stale_after.as_secs(), "stale": age >= stale_after,
                     "udp_bytes": sample.report.udp_bytes, "tcp_bytes": sample.report.tcp_bytes,
+                    "udp_cipher": sample.report.ciphers[0].map(PeerCipher::as_str),
+                    "tcp_cipher": sample.report.ciphers[1].map(PeerCipher::as_str),
                     "relay_admitted_bytes": sample.report.relay_admitted_bytes})
             });
             Some(json!({"user":session.username, "vpn_address":p.address,
@@ -1420,6 +1567,9 @@ pub(super) async fn panel_snapshot(profile: &ProfileRuntime, offset: usize) -> s
     json!({"enabled":profile.peer_direct_enabled.load(Ordering::Acquire),
         "lan_enabled":profile.peer_lan_enabled.load(Ordering::Acquire),
         "cipher": profile.peer_direct_cipher.as_str(),
+        "policy_revoking_secs": exchanges.policy_revokes.values().map(|revoke| revoke.until)
+            .chain(exchanges.untracked_policy_until).filter(|until| *until > now)
+            .max().map_or(0, |until| until.saturating_duration_since(now).as_secs().max(1)),
         "observer_ready":profile.peer_observer.is_ready(), "total":active.len(), "offset":offset,
         "page_size":PEER_PAGE_SIZE, "pairs":pairs, "paused":paused, "last_rejection":last_rejection})
 }
@@ -1441,7 +1591,7 @@ pub(super) async fn reconcile(profile: &ProfileRuntime) {
         })
         .collect();
     for id in revoked {
-        for (recipient, frame) in sessions.revoke_pair(id) {
+        for (recipient, frame) in sessions.revoke_policy_pair(id, Instant::now()) {
             send(&recipient, frame);
         }
     }
@@ -1578,10 +1728,16 @@ pub(super) async fn handle_message(
                     .as_ref()
                     .is_some_and(|cap| cap.revoke_ack)
         }) {
-            sessions
-                .peer_exchanges
-                .paused_pairs
-                .acknowledge(id, session_id, Instant::now());
+            let now = Instant::now();
+            let exchanges = &mut sessions.peer_exchanges;
+            exchanges.paused_pairs.acknowledge(id, session_id, now);
+            if exchanges
+                .policy_revokes
+                .get_mut(&id)
+                .is_some_and(|revoke| revoke.until > now && revoke.acknowledge(session_id))
+            {
+                exchanges.policy_revokes.remove(&id);
+            }
         }
         return;
     }
@@ -1736,6 +1892,7 @@ mod tests {
                 actor,
                 Message::Propose {
                     listen_port: 45444,
+                    cipher: None,
                     request_id: OFFER,
                     addresses: self.pair,
                     local_key: FIRST,
@@ -1833,6 +1990,7 @@ mod tests {
             id,
             request_id: CONSENT,
             listen_port: 45444,
+            cipher: None,
             local_key: SECOND,
         };
         assert_eq!(f.receive(2, accept, Duration::from_secs(1)).len(), 2);
@@ -1844,6 +2002,7 @@ mod tests {
                 udp_bytes,
                 tcp_bytes: 0,
                 relay_admitted_bytes: 0,
+                ciphers: [None, None],
             },
         };
         f.receive(3, telemetry(2, 1000), Duration::from_secs(2));
@@ -1877,6 +2036,7 @@ mod tests {
             2,
             Message::Accept {
                 listen_port: 45444,
+                cipher: None,
                 id,
                 request_id: CONSENT,
                 local_key: SECOND,
@@ -1897,6 +2057,7 @@ mod tests {
             let id = f.invite();
             let accept = Message::Accept {
                 listen_port: 45444,
+                cipher: None,
                 id,
                 request_id: CONSENT,
                 local_key: SECOND,
@@ -1907,6 +2068,7 @@ mod tests {
                     2,
                     Message::Accept {
                         listen_port: 45444,
+                        cipher: None,
                         id,
                         request_id: CONSENT,
                         local_key: FIRST
@@ -1938,6 +2100,7 @@ mod tests {
                             ),
                             lan: None,
                             cipher: PeerCipher::Auto,
+                            details: false,
                             valid_seconds: peer::MAX_GRANT_SECONDS
                         }
                 );
@@ -1990,6 +2153,7 @@ mod tests {
             request_id: CONSENT,
             local_key: SECOND,
             listen_port: 48001,
+            cipher: None,
         };
         let grants = f.receive(2, accept, Duration::ZERO);
         assert!(
@@ -2055,7 +2219,8 @@ mod tests {
                     id,
                     request_id: CONSENT,
                     local_key: SECOND,
-                    listen_port: 48001
+                    listen_port: 48001,
+                    cipher: None,
                 },
                 Duration::ZERO
             )
@@ -2102,7 +2267,8 @@ mod tests {
                     id,
                     request_id: CONSENT,
                     local_key: SECOND,
-                    listen_port: 48001
+                    listen_port: 48001,
+                    cipher: None,
                 },
                 Duration::ZERO
             )
@@ -2138,6 +2304,7 @@ mod tests {
             addresses: f.pair,
             local_key: FIRST,
             listen_port: 45444,
+            cipher: None,
         };
         for observed in [reserved[0], f.pair.local, f.pair.peer] {
             assert!(f
@@ -2154,6 +2321,7 @@ mod tests {
         let id = f.invite();
         let accept = Message::Accept {
             listen_port: 45444,
+            cipher: None,
             id,
             request_id: CONSENT,
             local_key: SECOND,
@@ -2162,6 +2330,7 @@ mod tests {
 
         let new_proposal = Message::Propose {
             listen_port: 45444,
+            cipher: None,
             request_id: [0x81; 16],
             addresses: f.pair,
             local_key: FIRST,
@@ -2169,6 +2338,7 @@ mod tests {
         assert!(f.receive(1, new_proposal, RETRY_INTERVAL).is_empty());
         let changed_consent = Message::Accept {
             listen_port: 45444,
+            cipher: None,
             id,
             request_id: [0x83; 16],
             local_key: SECOND,
@@ -2206,6 +2376,7 @@ mod tests {
             2,
             Message::Accept {
                 listen_port: 45444,
+                cipher: None,
                 id: *new_id,
                 request_id: [0x83; 16],
                 local_key: SECOND,
@@ -2228,6 +2399,7 @@ mod tests {
                 2,
                 Message::Accept {
                     listen_port: 45444,
+                    cipher: None,
                     id,
                     request_id: CONSENT,
                     local_key: SECOND
@@ -2241,6 +2413,7 @@ mod tests {
                 2,
                 Message::Accept {
                     listen_port: 45444,
+                    cipher: None,
                     id,
                     request_id: CONSENT,
                     local_key: SECOND
@@ -2257,6 +2430,7 @@ mod tests {
                 3,
                 Message::Accept {
                     listen_port: 45444,
+                    cipher: None,
                     id,
                     request_id: CONSENT,
                     local_key: SECOND
@@ -2288,6 +2462,7 @@ mod tests {
                 3,
                 Message::Accept {
                     listen_port: 45444,
+                    cipher: None,
                     id,
                     request_id: CONSENT,
                     local_key: SECOND
@@ -2320,6 +2495,7 @@ mod tests {
                 2,
                 Message::Accept {
                     listen_port: 45444,
+                    cipher: None,
                     id,
                     request_id: CONSENT,
                     local_key: SECOND
@@ -2383,6 +2559,7 @@ mod tests {
                 2,
                 Message::Accept {
                     listen_port: 45444,
+                    cipher: None,
                     id,
                     request_id: CONSENT,
                     local_key: SECOND

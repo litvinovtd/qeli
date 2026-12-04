@@ -28,6 +28,7 @@ const GRANT_ACK: u8 = 0x3d;
 const RELEASE: u8 = 0x3e;
 const TELEMETRY: u8 = 0x3f;
 const REVOKE_ACK: u8 = 0x40;
+const PEER_DETAILS_TAG: u8 = 0x81;
 pub const MIN_PEER_PORT: u16 = 1024;
 pub const MAX_GRANT_SECONDS: u8 = 30;
 
@@ -56,6 +57,7 @@ pub struct PeerReport {
     pub udp_bytes: u64,
     pub tcp_bytes: u64,
     pub relay_admitted_bytes: u64,
+    pub ciphers: [Option<PeerCipher>; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +208,7 @@ pub enum Message {
         addresses: Addresses,
         local_key: KeyPin,
         listen_port: u16,
+        cipher: Option<PeerCipher>,
     },
     Invite {
         id: ExchangeId,
@@ -216,6 +219,7 @@ pub enum Message {
         request_id: RequestId,
         local_key: KeyPin,
         listen_port: u16,
+        cipher: Option<PeerCipher>,
     },
     Grant {
         id: ExchangeId,
@@ -227,6 +231,7 @@ pub enum Message {
         endpoint: SocketAddr,
         lan: Option<LanScope>,
         cipher: PeerCipher,
+        details: bool,
         valid_seconds: u8,
     },
     Revoke {
@@ -293,11 +298,15 @@ impl Message {
                 addresses,
                 local_key,
                 listen_port,
+                cipher,
             } => {
                 payload.extend_from_slice(&request_id);
                 write_addresses(&mut payload, addresses)?;
                 payload.extend_from_slice(&local_key);
                 payload.extend_from_slice(&listen_port.to_be_bytes());
+                if let Some(cipher) = cipher {
+                    payload.extend_from_slice(&[PEER_DETAILS_TAG, cipher as u8]);
+                }
                 PROPOSE
             }
             Self::Invite { id, addresses } => {
@@ -310,11 +319,15 @@ impl Message {
                 request_id,
                 local_key,
                 listen_port,
+                cipher,
             } => {
                 payload.extend_from_slice(&id);
                 payload.extend_from_slice(&request_id);
                 payload.extend_from_slice(&local_key);
                 payload.extend_from_slice(&listen_port.to_be_bytes());
+                if let Some(cipher) = cipher {
+                    payload.extend_from_slice(&[PEER_DETAILS_TAG, cipher as u8]);
+                }
                 ACCEPT
             }
             Self::Grant {
@@ -326,6 +339,7 @@ impl Message {
                 endpoint,
                 lan,
                 cipher,
+                details,
                 valid_seconds,
             } => {
                 payload.extend_from_slice(&id);
@@ -355,8 +369,10 @@ impl Message {
                     write_prefixes(&mut payload, lan.local);
                     write_prefixes(&mut payload, lan.peer);
                 }
-                // Omit the selection for auto, retaining the legacy grant encoding.
-                if cipher != PeerCipher::Auto {
+                // Details are sent only when both peers negotiated the extension.
+                if details {
+                    payload.extend_from_slice(&[cipher as u8, PEER_DETAILS_TAG]);
+                } else if cipher != PeerCipher::Auto {
                     payload.push(cipher as u8);
                 }
                 if lan.is_some() {
@@ -423,6 +439,13 @@ impl Message {
                 payload.extend_from_slice(&report.udp_bytes.to_be_bytes());
                 payload.extend_from_slice(&report.tcp_bytes.to_be_bytes());
                 payload.extend_from_slice(&report.relay_admitted_bytes.to_be_bytes());
+                if report.ciphers.iter().any(Option::is_some) {
+                    payload.extend(
+                        report
+                            .ciphers
+                            .map(|cipher| cipher.map_or(0, |cipher| cipher as u8)),
+                    );
+                }
                 TELEMETRY
             }
             Self::RequestObservation { id, round } => {
@@ -513,6 +536,7 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
             addresses: read_addresses(&mut payload)?,
             local_key: take_nonzero(&mut payload)?,
             listen_port: read_port(&mut payload)?,
+            cipher: read_cipher_preference(&mut payload)?,
         },
         INVITE => Message::Invite {
             id: take_nonzero(&mut payload)?,
@@ -523,6 +547,7 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
             request_id: take_nonzero(&mut payload)?,
             local_key: take_nonzero(&mut payload)?,
             listen_port: read_port(&mut payload)?,
+            cipher: read_cipher_preference(&mut payload)?,
         },
         GRANT | LAN_GRANT => {
             let id = take_nonzero(&mut payload)?;
@@ -555,15 +580,17 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
             } else {
                 None
             };
-            let cipher = if payload.is_empty() {
-                PeerCipher::Auto
-            } else {
-                let [value] = take(&mut payload)?;
-                PeerCipher::from_wire(value).ok_or(Invalid)?
+            let (cipher, details) = match payload {
+                [] => (PeerCipher::Auto, false),
+                [value] => (PeerCipher::from_wire(*value).ok_or(Invalid)?, false),
+                [value, PEER_DETAILS_TAG] => (parse_cipher(*value)?, true),
+                _ => return Err(Invalid),
             };
+            payload = &[];
             Message::Grant {
                 lan,
                 cipher,
+                details,
                 id,
                 request_id,
                 addresses,
@@ -617,6 +644,20 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
                     udp_bytes: u64::from_be_bytes(take(&mut payload)?),
                     tcp_bytes: u64::from_be_bytes(take(&mut payload)?),
                     relay_admitted_bytes: u64::from_be_bytes(take(&mut payload)?),
+                    ciphers: if payload.is_empty() {
+                        [None, None]
+                    } else {
+                        let [udp, tcp] = take(&mut payload)?;
+                        let udp = parse_cipher(udp)?;
+                        let tcp = parse_cipher(tcp)?;
+                        if udp == PeerCipher::Auto && tcp == PeerCipher::Auto {
+                            return Err(Invalid);
+                        }
+                        [
+                            (udp != PeerCipher::Auto).then_some(udp),
+                            (tcp != PeerCipher::Auto).then_some(tcp),
+                        ]
+                    },
                 },
             }
         }
@@ -654,6 +695,24 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
         return Err(Invalid);
     }
     Ok(Some(message))
+}
+
+fn parse_cipher(value: u8) -> Result<PeerCipher, ControlV2Error> {
+    if value == 0 {
+        return Ok(PeerCipher::Auto);
+    }
+    PeerCipher::from_wire(value).ok_or(ControlV2Error::InvalidPeerAuthorization)
+}
+
+fn read_cipher_preference(input: &mut &[u8]) -> Result<Option<PeerCipher>, ControlV2Error> {
+    if input.is_empty() {
+        return Ok(None);
+    }
+    let [tag, value] = take(input)?;
+    if tag != PEER_DETAILS_TAG {
+        return Err(ControlV2Error::InvalidPeerAuthorization);
+    }
+    Ok(Some(parse_cipher(value)?))
 }
 
 fn take<const N: usize>(payload: &mut &[u8]) -> Result<[u8; N], ControlV2Error> {
@@ -746,6 +805,7 @@ mod tests {
             udp_bytes: 0,
             tcp_bytes: 4096,
             relay_admitted_bytes: 128,
+            ciphers: [None, None],
         };
         let bytes = Message::Telemetry { id: ID, report }.encode(42).unwrap();
         let frame = control_v2::decode(&bytes).unwrap();
@@ -777,6 +837,7 @@ mod tests {
             endpoint: "198.51.100.2:45444".parse().unwrap(),
             lan: None,
             cipher,
+            details: false,
             valid_seconds: MAX_GRANT_SECONDS,
         };
         let legacy = build(PeerCipher::Auto).encode(1).unwrap();
@@ -831,6 +892,7 @@ mod tests {
             endpoint: "198.51.100.2:45444".parse().unwrap(),
             lan: Some(scope),
             cipher: PeerCipher::Auto,
+            details: false,
             valid_seconds: MAX_GRANT_SECONDS,
         };
         let message = grant(LanScope {
@@ -882,6 +944,7 @@ mod tests {
                 (
                     Message::Propose {
                         listen_port: 45444,
+                        cipher: None,
                         request_id: REQUEST,
                         addresses: pair,
                         local_key: FIRST,
@@ -901,6 +964,7 @@ mod tests {
                     Message::Accept {
                         id: ID,
                         listen_port: 45444,
+                        cipher: None,
                         request_id: REQUEST,
                         local_key: SECOND,
                     },
@@ -923,6 +987,7 @@ mod tests {
                         .unwrap(),
                         lan: None,
                         cipher: PeerCipher::Auto,
+                        details: false,
                         valid_seconds: MAX_GRANT_SECONDS,
                     },
                     ServerToClient,
@@ -999,6 +1064,7 @@ mod tests {
     fn proposal_has_a_canonical_ipv4_wire_layout() {
         let message = Message::Propose {
             listen_port: 45444,
+            cipher: None,
             request_id: REQUEST,
             addresses: addresses("10.76.0.2", "10.76.0.3"),
             local_key: FIRST,
@@ -1049,6 +1115,7 @@ mod tests {
                 peer_key: SECOND,
                 lan: None,
                 cipher: PeerCipher::Auto,
+                details: false,
                 valid_seconds: MAX_GRANT_SECONDS,
                 endpoint: endpoint.parse().unwrap(),
             };
@@ -1063,12 +1130,14 @@ mod tests {
                 addresses: pair,
                 local_key: FIRST,
                 listen_port: 80,
+                cipher: None,
             },
             Message::Accept {
                 id: ID,
                 request_id: REQUEST,
                 local_key: SECOND,
                 listen_port: 0,
+                cipher: None,
             },
             Message::Renew {
                 id: ID,
@@ -1095,9 +1164,32 @@ mod tests {
     }
 
     #[test]
+    fn peer_cipher_preferences_are_tagged_and_optional() {
+        let request = |cipher| Message::Propose {
+            listen_port: 45444,
+            cipher,
+            request_id: REQUEST,
+            addresses: addresses("10.76.0.2", "10.76.0.3"),
+            local_key: FIRST,
+        };
+        let legacy = request(None).encode(1).unwrap();
+        for cipher in [PeerCipher::Auto, PeerCipher::Aes256Gcm] {
+            let upgraded = request(Some(cipher)).encode(1).unwrap();
+            assert_eq!(upgraded.len(), legacy.len() + 2);
+            assert_eq!(&upgraded[legacy.len()..], &[PEER_DETAILS_TAG, cipher as u8]);
+            let frame = control_v2::decode(&upgraded).unwrap();
+            assert!(
+                Message::decode(frame, Direction::ClientToServer).unwrap()
+                    == Some(request(Some(cipher)))
+            );
+        }
+    }
+
+    #[test]
     fn common_decoder_rejects_trailing_truncated_and_fragmented_peer_bodies() {
         let request = Message::Propose {
             listen_port: 45444,
+            cipher: None,
             request_id: REQUEST,
             addresses: addresses("10.76.0.2", "10.76.0.3"),
             local_key: FIRST,
@@ -1154,6 +1246,7 @@ mod tests {
         ] {
             let message = Message::Propose {
                 listen_port: 45444,
+                cipher: None,
                 request_id: REQUEST,
                 addresses: addresses("10.76.0.2", bad),
                 local_key: FIRST,
@@ -1163,6 +1256,7 @@ mod tests {
         for bad in ["::", "::1", "ff02::1", "fe80::2", "::ffff:10.76.0.2"] {
             let message = Message::Propose {
                 listen_port: 45444,
+                cipher: None,
                 request_id: REQUEST,
                 addresses: addresses(bad, "fd76::3"),
                 local_key: FIRST,
@@ -1171,6 +1265,7 @@ mod tests {
         }
         let request = Message::Propose {
             listen_port: 45444,
+            cipher: None,
             request_id: REQUEST,
             addresses: valid,
             local_key: FIRST,
@@ -1181,6 +1276,7 @@ mod tests {
             Message::Accept {
                 id: ID,
                 listen_port: 45444,
+                cipher: None,
                 request_id: REQUEST,
                 local_key: [0; 32]
             }
@@ -1197,6 +1293,7 @@ mod tests {
                 endpoint: "198.51.100.2:45444".parse().unwrap(),
                 lan: None,
                 cipher: PeerCipher::Auto,
+                details: false,
                 valid_seconds: ttl,
             };
             assert_eq!(grant.encode(1), Err(Invalid));
@@ -1210,6 +1307,7 @@ mod tests {
             (
                 Message::Propose {
                     listen_port: 45444,
+                    cipher: None,
                     request_id: REQUEST,
                     addresses: pair,
                     local_key: FIRST,
@@ -1220,6 +1318,7 @@ mod tests {
                 Message::Accept {
                     id: ID,
                     listen_port: 45444,
+                    cipher: None,
                     request_id: REQUEST,
                     local_key: SECOND,
                 },
@@ -1235,6 +1334,7 @@ mod tests {
                     endpoint: "198.51.100.2:45444".parse().unwrap(),
                     lan: None,
                     cipher: PeerCipher::Auto,
+                    details: false,
                     valid_seconds: 30,
                 },
                 16,

@@ -303,7 +303,13 @@ render_conf_file() {
 		if [ "$("$BIN" --print-peer-support 2>/dev/null)" = true ]; then
 			ini_write peer_direct true || return 1
 			ini_write peer_direct_transport "$peer_direct_transport" || return 1
-			[ "$peer_direct_cipher" = auto ] || ini_write peer_direct_cipher "$peer_direct_cipher" || return 1
+			if [ "$peer_direct_cipher" != auto ]; then
+				if [ "$("$BIN" --print-peer-cipher-support 2>/dev/null)" != true ]; then
+					logger -t qeli "ERROR: explicit peer cipher requires a compatible qeli-client"
+					return 1
+				fi
+				ini_write peer_direct_cipher "$peer_direct_cipher" || return 1
+			fi
 		else
 			logger -t qeli "WARNING: this binary uses server forwarding for peers"
 		fi

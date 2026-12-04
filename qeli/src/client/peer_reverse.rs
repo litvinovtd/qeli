@@ -90,7 +90,7 @@ struct Pair {
     local: Ipv4Addr,
     peer: Ipv4Addr,
     local_port: u16,
-    udp_port: u16,
+    udp_port: Option<u16>,
     tcp_port: Option<u16>,
     device: String,
     mark: u32,
@@ -103,7 +103,10 @@ impl Pair {
     // UDP is an exact tuple. TCP may arrive from a translated port or return
     // to an ephemeral active opener. Keep the known port in either direction.
     fn tuples(&self) -> Vec<(&'static str, Option<u16>, Option<u16>)> {
-        let mut tuples = vec![("udp", Some(self.local_port), Some(self.udp_port))];
+        let mut tuples = Vec::new();
+        if let Some(udp) = self.udp_port {
+            tuples.push(("udp", Some(self.local_port), Some(udp)));
+        }
         if let Some(tcp) = self.tcp_port {
             tuples.push(("tcp", Some(self.local_port), None));
             tuples.push(("tcp", None, Some(tcp)));
@@ -425,7 +428,8 @@ impl ReversePath {
                 super::killswitch::valid_ifname(&pair.device)
                     && pair.mark != 0
                     && pair.local_port >= 1024
-                    && pair.udp_port >= 1024
+                    && (pair.udp_port.is_some() || pair.tcp_port.is_some())
+                    && pair.udp_port.is_none_or(|p| p >= 1024)
                     && pair.tcp_port.is_none_or(|p| p >= 1024)
                     && (0x4000_0000..=0x7fff_ffff).contains(&pair.table)
                     && (22000..30000).contains(&pair.priority),
@@ -494,21 +498,23 @@ impl ReversePath {
     #[cfg(feature = "experimental-peer-client")]
     pub(super) fn open(
         local: IpAddr,
-        tcp_peer: SocketAddr,
-        udp_peer: SocketAddr,
+        tcp: Option<SocketAddr>,
+        udp: Option<SocketAddr>,
         local_port: u16,
         device: &str,
         gateway: Option<&str>,
         mark: u32,
     ) -> Result<Option<Self>> {
+        let peer = udp.or(tcp).context("no selected direct protocol")?;
         ensure!(
-            tcp_peer.ip() == udp_peer.ip() && tcp_peer.port() >= 1024,
-            "peer endpoint mismatch"
+            tcp.is_none_or(|endpoint| endpoint.ip() == peer.ip()),
+            "direct protocol endpoints use different addresses"
         );
         Self::open_inner(
             local,
-            udp_peer,
-            Some(tcp_peer.port()),
+            peer,
+            tcp.map(|endpoint| endpoint.port()),
+            udp.map(|endpoint| endpoint.port()),
             local_port,
             device,
             gateway,
@@ -525,7 +531,15 @@ impl ReversePath {
         gateway: Option<&str>,
         mark: u32,
     ) -> Result<Option<Self>> {
-        Self::open_inner(local, udp_peer, None, local_port, device, gateway, mark)
+        Self::open(
+            local,
+            None,
+            Some(udp_peer),
+            local_port,
+            device,
+            gateway,
+            mark,
+        )
     }
 
     #[cfg(feature = "experimental-peer-client")]
@@ -533,6 +547,7 @@ impl ReversePath {
         local: IpAddr,
         peer: SocketAddr,
         tcp_port: Option<u16>,
+        udp_port: Option<u16>,
         local_port: u16,
         device: &str,
         gateway: Option<&str>,
@@ -585,7 +600,7 @@ impl ReversePath {
             local,
             peer: remote,
             local_port,
-            udp_port: peer.port(),
+            udp_port,
             tcp_port,
             device: device.to_owned(),
             mark,
@@ -829,7 +844,7 @@ mod tests {
             local: "192.0.2.2".parse().unwrap(),
             peer: "198.51.100.2".parse().unwrap(),
             local_port: 45444,
-            udp_port: 47333,
+            udp_port: Some(47333),
             tcp_port: Some(45445),
             device: "wan".into(),
             mark: 458912,

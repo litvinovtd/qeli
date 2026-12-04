@@ -80,7 +80,7 @@ After starting a profile, the server waits 30 seconds before issuing LAN grants.
 
 After the first successful bidirectional check over UDP or TCP, both office gateways request LAN grant renewals even without application traffic. Each grant lasts up to 30 seconds. The server renews it while both sessions remain active and the profile policy permits direct forwarding. Both gateways need idle renewal support. The existing direct-peer settings cover it. Control messages keep the main tunnel active, and probes check direct reachability and help maintain NAT mappings.
 
-Gateways request renewal as the grant approaches its deadline. The main UDP tunnel drains due requests in small groups and prioritizes grant renewal over optional NAT observation. Direct-path probes check socket liveness on a separate schedule.
+Renewal requests take precedence over optional NAT observation. When both peers support the new control messages, a ready lane moves to three-second probes after five seconds without payload. Active or recovering lanes probe about once per second. A pair with mixed versions retains one-second probes. Server grant renewal uses a separate timer.
 
 If a direct path fails, traffic moves to the next path allowed by the policy. If no direct path is available, traffic uses the server through the same TUN. The gateways keep the valid LAN grant, continue retrying, and move traffic back automatically after a bidirectional path check. In `auto` mode, TCP can recover first while UDP is still unavailable. During UDP recovery, the responding gateway tracks several handshake attempts within one timeout. It handles a delayed `ClientHello` separately so that the current attempt can complete mutual authentication.
 
@@ -109,7 +109,7 @@ A separate one-hour Linux run covered 31 offices and 30 grants, including path c
 1. The first eligible packets go through the server. The server checks the two current VPN lease owners, their consent and the profile policy. It then tells the sender it can request a direct path for this pair. Both clients automatically reserve local ports.
 2. With mutual consent, the server grants the pair up to 30 seconds and supplies key fingerprints and the pair's external addresses and ports. Ordinary pairs renew while carrying traffic. Verified LAN pairs also renew while idle. Short authenticated messages on the main channel keep the server session active. The client creates pairs on demand. New negotiations are rate-limited. Traffic uses the server while a pair is pending, or when sockets or other resources are unavailable.
 3. If the policy allows UDP and TCP, the clients attempt them in parallel. TCP uses mutual TLS 1.3. On UDP, mutual TLS 1.3 establishes separate keys for encrypted datagrams. Each path must prove delivery both ways. A direct path uses its own framing and datagram budget.
-4. Qeli selects a verified path according to the sender's policy. The sender waits for the receiver to confirm readiness. Qeli samples packets of different sizes and checks admission to the receiving TUN queue. A missed acknowledgment takes that path out of rotation for new packets. Recovery verifies the size that failed and waits for one real packet to reach the remote TUN queue. Qeli tries to return queued, unsent packets to the server through a bounded queue. Packets already sent over a failed path may be lost. Apps with short timeouts can still close a connection while the TUN and VPN addresses remain in place.
+4. Qeli chooses a verified path using the sender's policy and waits for the receiver to be ready. It samples TUN queue delivery separately for each packet-size band. If confirmation is missed, that band uses a fallback while other sizes can stay direct. Recovery checks the failed size and then confirms delivery of an application packet in that band. Qeli attempts to relay untouched packets through a bounded recovery queue. Packets already sent may be lost. An application with a short timeout can close its connection even while the TUN and VPN addresses stay in place.
 
 Clients renew grants through the server. During a temporary loss of server reachability, direct forwarding depends on a valid grant and a retained main session. If the main and direct paths both become unavailable, traffic resumes when a path recovers.
 
@@ -147,7 +147,15 @@ routing.peer_direct_cipher = aes_256_gcm
 
 The choices are `auto`, `aes_128_gcm`, `aes_256_gcm`, and `chacha20_poly1305`. With `auto`, direct TCP negotiates its TLS 1.3 cipher suite and UDP uses ChaCha20-Poly1305. An explicit selection requires that algorithm for both TCP and UDP. Both clients must support the selection for a direct path to open. Otherwise, traffic uses the server.
 
-A client with `peer_direct_cipher = auto` accepts the server selection. You can set an explicit `peer_direct_cipher` in the client's `[qeli]` section. With the server set to `auto`, both clients must select the same explicit cipher. If their selections differ, or if one client stays on `auto` without an explicit profile policy, traffic uses the server. On OpenWrt the equivalent UCI key is `qeli.main.peer_direct_cipher`. The client setting stays in the INI and is omitted from `qeli://` links.
+| Profile policy | Client settings | Direct path |
+|---|---|---|
+| `auto` | Both `auto` | Legacy behavior. TCP negotiates its suite and UDP uses ChaCha20-Poly1305. |
+| `auto` | Both select the same explicit cipher | The selected algorithm. |
+| `auto` | Different selections | Server forwarding. |
+| Explicit cipher | Both support cipher selection and use `auto` or the same cipher | The profile algorithm. |
+| Explicit cipher | A client lacks support or selects a different explicit cipher | Server forwarding. |
+
+Clients use `peer_direct_cipher` in `[qeli]`. On OpenWrt the equivalent is `qeli.main.peer_direct_cipher`. The client setting stays in the INI when exporting `qeli://`. The panel identifies mismatches when the clients report their preferences to the server. Current reports from upgraded clients show the cipher of each verified lane.
 
 ### Recovering the main TCP carrier
 
@@ -191,7 +199,7 @@ On Linux, use the client log at `info` level or run the client with `QELI_CLIENT
 | `peer consent granted` | The server authorized the pair. Path verification still has to complete. |
 | `peer payload path=udp` or `path=tcp` | The preferred verified path. Compare `*_tx_bytes` on the sender with `*_rx_bytes` on the receiver. They count direct socket sends and TUN queue admission, without an application acknowledgement. |
 | `peer payload path=server reason=no_live_grant` | Check consent on both sides, the VPN addresses, the pin, build support and both account policies. |
-| `peer payload path=server reason=no_verified_direct_path` | Check the peer port, firewalls, NAT, TCP reachability and outer IP family on the physical network. |
+| `peer payload path=server reason=no_verified_direct_path` | Check the peer port, firewalls, NAT, TCP reachability and outer IP family on the physical network. For cipher conflicts compare the two clients' policies with the worker's active policy. |
 | `relay_admitted_bytes` | Eligible bytes directed to the ordinary path, counted before queue admission. This does not confirm delivery at the server or peer. |
 
 If there is no `stats.peer_direct_peers` and no path message, check build support and negotiation, the local VPN address family and traffic to the selected peer.

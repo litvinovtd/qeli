@@ -86,7 +86,7 @@ the primary server connection do not apply to them.
    observer or from your server.
 
 8. **Optional update check — OFF by default, disclosed here so it is never
-   "covert".** qeli ships **no telemetry**. Its only built-in request to the qeli project
+   "covert".** Qeli sends no analytics to the developer. Direct peers may report path diagnostics and counters to their own VPN server. Its only built-in request to the qeli project
    or a developer-controlled service is the *opt-in* "check for updates" feature (Settings on the clients,
    `[web] update_check` on the panel, or `qeli version --check`). When you enable it,
    the client makes a **single unauthenticated GET** of public GitHub release metadata

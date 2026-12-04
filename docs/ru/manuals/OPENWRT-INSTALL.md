@@ -169,6 +169,10 @@ uci commit qeli
 NAT LAN через туннель. `gateway = 0` — split tunnel: только подсеть туннеля и
 маршруты, полученные от сервера.
 
+### Прямая связь
+
+Для совместимых сборок настройте `qeli.main.peer_direct`, `qeli.main.peer_direct_transport` и при необходимости `qeli.main.peer_direct_cipher`. `qeli-client --print-peer-support` проверяет поддержку прямого обмена в целом. Для явного шифра `qeli-client --print-peer-cipher-support` должен вернуть `true`. Обновите бинарник вместе с пакетом. При несовместимой паре init сохраняет прежний INI и сообщает причину. [Настройка прямой связи](DIRECT-PEER.md)
+
 ## 4. Запуск
 
 ```sh

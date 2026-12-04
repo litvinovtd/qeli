@@ -12,17 +12,6 @@ pub(in crate::client) struct Allowance {
 }
 
 impl Allowance {
-    pub(in crate::client) fn open(
-        tun: &str,
-        device: &str,
-        local: IpAddr,
-        port: u16,
-        peer: SocketAddr,
-        mark: u32,
-    ) -> anyhow::Result<Self> {
-        Self::for_paths(tun, device, local, port, Some(peer), Some(peer), mark)
-    }
-
     pub(in crate::client) fn for_paths(
         tun: &str,
         device: &str,

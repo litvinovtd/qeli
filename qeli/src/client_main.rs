@@ -52,6 +52,10 @@ struct Cli {
     /// Print whether this binary supports direct peer connections, without reading a profile.
     #[arg(long)]
     print_peer_support: bool,
+
+    /// Print whether this build accepts an explicit direct cipher.
+    #[arg(long)]
+    print_peer_cipher_support: bool,
     /// Validate INI and print core/legacy gateway ownership, then exit without connecting.
     #[arg(long)]
     print_gateway_owner: bool,
@@ -74,7 +78,7 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Router(args)) => return qeli::router::run(args).await,
         None => {}
     }
-    if cli.print_peer_support {
+    if cli.print_peer_cipher_support || cli.print_peer_support {
         println!("{}", cfg!(feature = "experimental-peer-client"));
         return Ok(());
     }

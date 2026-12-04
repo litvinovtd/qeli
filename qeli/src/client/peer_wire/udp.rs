@@ -297,6 +297,11 @@ impl Handshake {
         let sender = DatagramSender {
             socket: socket.clone(),
             frag: Zeroizing::new(derive_data_frag_key(tx)),
+            cipher: if auth.cipher == super::PeerCipher::Auto {
+                super::PeerCipher::ChaCha20Poly1305
+            } else {
+                auth.cipher
+            },
             codec: PacketCodec::new_peer(tx, auth.cipher),
             next_id: 0,
         };
@@ -417,11 +422,16 @@ struct LastFlight {
 pub(in super::super) struct DatagramSender {
     socket: Arc<UdpSocket>,
     codec: PacketCodec,
+    cipher: super::PeerCipher,
     frag: Zeroizing<[u8; 32]>,
     next_id: u64,
 }
 
 impl DatagramSender {
+    pub(super) fn cipher(&self) -> super::PeerCipher {
+        self.cipher
+    }
+
     pub(super) async fn send(&mut self, body: &[u8]) -> Result<()> {
         let record = self.codec.encrypt_packet(body, &[])?;
         if record.len() <= UDP_BUDGET {

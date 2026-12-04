@@ -57,10 +57,24 @@ pub(super) async fn authenticate_tcp(
             remote == auth.confirmation(!auth.initiator),
             "peer TCP grant mismatch"
         );
+        let cipher = match stream
+            .get_ref()
+            .1
+            .negotiated_cipher_suite()
+            .map(|suite| suite.suite())
+        {
+            Some(rustls::CipherSuite::TLS13_AES_128_GCM_SHA256) => PeerCipher::Aes128Gcm,
+            Some(rustls::CipherSuite::TLS13_AES_256_GCM_SHA384) => PeerCipher::Aes256Gcm,
+            Some(rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256) => {
+                PeerCipher::ChaCha20Poly1305
+            }
+            _ => anyhow::bail!("unsupported negotiated direct TCP cipher"),
+        };
         let (reader, writer) = tokio::io::split(stream);
         Ok((
             Sender::Tcp(
                 writer,
+                cipher,
                 #[cfg(target_os = "windows")]
                 None,
             ),
@@ -80,6 +94,7 @@ pub(super) async fn authenticate_udp(
 pub(super) enum Sender {
     Tcp(
         tokio::io::WriteHalf<TlsStream<TcpStream>>,
+        PeerCipher,
         #[cfg(target_os = "windows")] Option<crate::transport_core::windows_peer_policy::Permit>,
     ),
     Udp(Box<udp::DatagramSender>),
@@ -91,12 +106,19 @@ pub(super) enum Receiver {
 }
 
 impl Sender {
+    pub(super) fn cipher(&self) -> PeerCipher {
+        match self {
+            Self::Tcp(_, cipher, ..) => *cipher,
+            Self::Udp(sender) => sender.cipher(),
+        }
+    }
+
     #[cfg(target_os = "windows")]
     pub(super) fn hold_windows_permit(
         &mut self,
         permit: Option<crate::transport_core::windows_peer_policy::Permit>,
     ) {
-        if let Self::Tcp(_, owner) = self {
+        if let Self::Tcp(_, _, owner) = self {
             *owner = permit;
         }
     }

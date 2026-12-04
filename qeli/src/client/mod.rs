@@ -39,6 +39,17 @@ mod peer_control;
     feature = "experimental-peer-client"
 ))]
 mod peer_direct;
+#[cfg(all(
+    feature = "experimental-peer-client",
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    )
+))]
+mod peer_ports;
 #[cfg(target_os = "linux")]
 mod peer_reverse;
 #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]

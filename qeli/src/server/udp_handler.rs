@@ -6458,6 +6458,7 @@ mod tests {
         let mut receiver = PacketCodec::new([0xab; 32]);
         let request = Message::Propose {
             listen_port: 45444,
+            cipher: None,
             request_id: [0x71; 16],
             addresses: Addresses {
                 local: "10.76.0.2".parse().unwrap(),

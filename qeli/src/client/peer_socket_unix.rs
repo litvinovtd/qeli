@@ -1,6 +1,7 @@
 //! Android and Apple share the socket reservation and peer path lifecycle.
 //! Android verifies the VpnService socket mark. Darwin binds to the physical
 //! interface that owns the committed primary carrier's source.
+use crate::config::client::PeerDirectTransport;
 use anyhow::{ensure, Context, Result};
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 #[cfg(target_os = "android")]
@@ -138,15 +139,15 @@ pub(crate) struct PeerUnderlay {
 }
 
 pub(super) struct PeerSockets {
-    pub udp: Arc<UdpSocket>,
-    pub listener: Arc<TcpListener>,
+    pub udp: Option<Arc<UdpSocket>>,
+    pub listener: Option<Arc<TcpListener>>,
     pub outbound: PeerConnector,
 }
 
 pub(super) struct Reservation {
     connector: PeerConnector,
-    udp: Arc<UdpSocket>,
-    listener: Arc<TcpListener>,
+    udp: Option<Arc<UdpSocket>>,
+    listener: Option<Arc<TcpListener>>,
 }
 
 impl Reservation {
@@ -177,7 +178,7 @@ impl PeerUnderlay {
                 .is_ok_and(|index| index == connector.binding.interface);
         current
     }
-    pub(super) async fn reserve(&self) -> Result<Reservation> {
+    pub(super) async fn reserve(&self, transport: PeerDirectTransport) -> Result<Reservation> {
         let binding = (*self.primary.borrow()).context("no committed native peer carrier")?;
         let mut connector = PeerConnector {
             binding,
@@ -185,36 +186,17 @@ impl PeerUnderlay {
             peer: SocketAddr::new(binding.source, 0),
             local_port: 0,
         };
-        for _ in 0..4 {
-            let tcp = connector.socket(Type::STREAM, Protocol::TCP, 0).await?;
-            connector.local_port = tcp
-                .local_addr()?
-                .as_socket()
-                .context("missing local TCP peer port")?
-                .port();
-            if connector.local_port < crate::protocol::control_v2::peer::MIN_PEER_PORT {
-                continue;
-            }
-            match connector.udp().await {
-                Err(error)
-                    if error
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse) =>
-                {
-                    continue
-                }
-                result => {
-                    let udp = result?;
-                    tcp.listen(8)?;
-                    return Ok(Reservation {
-                        connector,
-                        udp,
-                        listener: Arc::new(TcpListener::from_std(tcp.into())?),
-                    });
-                }
-            }
-        }
-        anyhow::bail!("no free shared TCP and UDP peer port")
+        let socket_owner = &connector;
+        let ports = super::peer_ports::reserve(transport, |kind, protocol, port| {
+            socket_owner.socket(kind, protocol, port)
+        })
+        .await?;
+        connector.local_port = ports.port;
+        Ok(Reservation {
+            connector,
+            udp: ports.udp,
+            listener: ports.listener,
+        })
     }
 
     pub(super) async fn open(
@@ -301,12 +283,6 @@ impl PeerConnector {
         )?;
         socket.bind(&local.into())?;
         Ok(socket)
-    }
-    pub(super) async fn udp(&self) -> Result<Arc<UdpSocket>> {
-        let socket = self
-            .socket(Type::DGRAM, Protocol::UDP, self.local_port)
-            .await?;
-        Ok(Arc::new(UdpSocket::from_std(socket.into())?))
     }
     pub(super) async fn connect(&self, remote: SocketAddr) -> Result<TcpStream> {
         ensure!(remote == self.peer, "native peer TCP endpoint changed");

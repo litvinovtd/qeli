@@ -313,12 +313,19 @@ sync_firewall_device
         self.assertNotIn('mtu_probe =', self.config())
 
     def test_peer_settings_follow_binary_capability(self):
-        render = r'peer_binary() { printf "%s\n" "$QELI_TEST_peer_support"; }; BIN=peer_binary; render_conf'
-        result = self.run_shell(render, peer_direct='1', peer_direct_transport='tcp_only', peer_direct_cipher='aes_256_gcm', peer_support='true')
+        render = r'peer_binary() { case "$1" in --print-peer-support) printf "%s\n" "$QELI_TEST_peer_support";; --print-peer-cipher-support) printf "%s\n" "$QELI_TEST_peer_cipher_support";; esac; }; BIN=peer_binary; render_conf'
+        result = self.run_shell(render, peer_direct='1', peer_direct_transport='tcp_only', peer_direct_cipher='aes_256_gcm', peer_support='true', peer_cipher_support='true')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('peer_direct = "true"\n', self.config())
         self.assertIn('peer_direct_transport = "tcp_only"\n', self.config())
         self.assertIn('peer_direct_cipher = "aes_256_gcm"\n', self.config())
+        previous = self.config()
+        unsupported = self.run_shell(render, peer_direct='1', peer_direct_cipher='aes_256_gcm', peer_support='true')
+        self.assertNotEqual(unsupported.returncode, 0)
+        self.assertEqual(self.config(), previous)
+        compatible = self.run_shell(render, peer_direct='1', peer_support='true')
+        self.assertEqual(compatible.returncode, 0, compatible.stderr)
+        self.assertNotIn('peer_direct_cipher', self.config())
         invalid = self.run_shell(render, peer_direct='1', peer_direct_cipher='none', peer_support='true')
         self.assertNotEqual(invalid.returncode, 0)
         result = self.run_shell(render, peer_direct='1', peer_support='false')

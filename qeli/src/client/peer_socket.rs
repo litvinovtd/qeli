@@ -2,6 +2,7 @@
 //! physical carrier device and source. No peer route is installed for other apps.
 use super::{killswitch, route};
 use crate::config::client::ClientConfig;
+use crate::config::client::PeerDirectTransport;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -26,8 +27,8 @@ pub(super) struct PeerUnderlay {
 }
 
 pub(super) struct PeerSockets {
-    pub udp: Arc<UdpSocket>,
-    pub listener: Arc<TcpListener>,
+    pub udp: Option<Arc<UdpSocket>>,
+    pub listener: Option<Arc<TcpListener>>,
     pub outbound: PeerConnector,
     _reverse: Option<super::peer_reverse::ReversePath>,
     _policy: Option<killswitch::peer_allowance::Allowance>,
@@ -35,8 +36,8 @@ pub(super) struct PeerSockets {
 
 pub(super) struct Reservation {
     connector: PeerConnector,
-    udp: Arc<UdpSocket>,
-    listener: Arc<TcpListener>,
+    udp: Option<Arc<UdpSocket>>,
+    listener: Option<Arc<TcpListener>>,
 }
 
 impl Reservation {
@@ -89,11 +90,6 @@ impl PeerConnector {
         socket.set_nonblocking(true)?;
         socket.bind(&address.into())?;
         Ok(socket)
-    }
-
-    pub(super) async fn udp(&self) -> anyhow::Result<Arc<UdpSocket>> {
-        let socket = self.socket(Type::DGRAM, Protocol::UDP, self.local_port)?;
-        Ok(Arc::new(UdpSocket::from_std(socket.into())?))
     }
 
     pub(super) async fn connect(&self, remote: SocketAddr) -> anyhow::Result<TcpStream> {
@@ -255,36 +251,25 @@ impl PeerUnderlay {
         }
     }
 
-    pub(super) async fn reserve(&self) -> anyhow::Result<Reservation> {
+    pub(super) async fn reserve(
+        &self,
+        transport: PeerDirectTransport,
+    ) -> anyhow::Result<Reservation> {
         let primary = COMMITTED_PATH.subscribe();
         let binding = self.binding(None).await?;
         let unassigned = SocketAddr::new(binding.local, 0);
         let mut connector = self.connector(binding, unassigned);
         connector.primary_path = primary;
-        for _ in 0..4 {
-            let tcp = connector.socket(Type::STREAM, Protocol::TCP, 0)?;
-            connector.local_port = tcp
-                .local_addr()?
-                .as_socket()
-                .ok_or_else(|| anyhow::anyhow!("missing local TCP peer port"))?
-                .port();
-            if connector.local_port < crate::protocol::control_v2::peer::MIN_PEER_PORT {
-                continue;
-            }
-            match connector.udp().await {
-                Err(error) if port_in_use(&error) => continue,
-                result => {
-                    let udp = result?;
-                    tcp.listen(8)?;
-                    return Ok(Reservation {
-                        connector,
-                        udp,
-                        listener: Arc::new(TcpListener::from_std(tcp.into())?),
-                    });
-                }
-            }
-        }
-        anyhow::bail!("no free shared TCP and UDP peer port")
+        let ports = super::peer_ports::reserve(transport, |kind, protocol, port| {
+            std::future::ready(connector.socket(kind, protocol, port))
+        })
+        .await?;
+        connector.local_port = ports.port;
+        Ok(Reservation {
+            connector,
+            udp: ports.udp,
+            listener: ports.listener,
+        })
     }
 
     pub(super) async fn open(
@@ -302,14 +287,17 @@ impl PeerUnderlay {
         let settings = self.clone();
         let mark = connector.mark;
         let port = connector.local_port;
+        let tcp = reserved.listener.as_ref().map(|_| remote);
+        let udp = reserved.udp.as_ref().map(|_| remote);
         let (policy, reverse) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let policy = if settings.kill_switch {
-                Some(killswitch::peer_allowance::Allowance::open(
+                Some(killswitch::peer_allowance::Allowance::for_paths(
                     &settings.tun,
                     &binding.device,
                     binding.local,
                     port,
-                    remote,
+                    tcp,
+                    udp,
                     mark,
                 )?)
             } else {
@@ -317,8 +305,8 @@ impl PeerUnderlay {
             };
             let reverse = super::peer_reverse::ReversePath::open(
                 binding.local,
-                remote,
-                remote,
+                tcp,
+                udp,
                 port,
                 &binding.device,
                 binding.gateway.as_deref(),
@@ -335,12 +323,6 @@ impl PeerUnderlay {
             _policy: policy,
         })
     }
-}
-
-fn port_in_use(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
 }
 
 #[cfg(test)]

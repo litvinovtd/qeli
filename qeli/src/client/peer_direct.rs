@@ -4,14 +4,14 @@
 use super::peer_control::{PeerConsent, PeerGrant, SessionConsent, SharedPeerConsent};
 use super::peer_socket::{PeerSockets, PeerUnderlay, Reservation};
 use super::{peer_wire, TunWriter};
-use crate::config::client::PeerDirectTransport;
+use crate::config::{client::PeerDirectTransport, peer_cipher::PeerCipher};
 use crate::protocol::control_v2::peer::{Addresses, LanScope, Message, PeerReport, ReportPath};
 use crate::protocol::ip::parse_ip_packet;
 use crate::transport_core::peer_metrics::PeerMetrics as Counts;
 use crate::transport_core::{NetworkFamilyMode, RuntimeCounters};
 use crate::util::lock_or_recover;
-use anyhow::{ensure, Result};
-use portable_atomic::{AtomicBool, AtomicU64, Ordering};
+use anyhow::{ensure, Context, Result};
+use portable_atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,6 +21,9 @@ use tokio::task::JoinHandle;
 const QUEUE: usize = 32;
 const PROBE_PERIOD: Duration = Duration::from_secs(1);
 const PROOF_TTL: Duration = Duration::from_secs(3);
+const IDLE_PROBE_PERIOD: Duration = Duration::from_secs(3);
+const IDLE_PROOF_TTL: Duration = Duration::from_secs(8);
+const IDLE_AFTER: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const TCP_TRY_BUDGET: Duration = Duration::from_secs(5);
 const BINDING_RECHECK: Duration = Duration::from_secs(15);
@@ -99,6 +102,7 @@ struct DeliverySample {
 struct SampleBand {
     pending: Option<DeliverySample>,
     next: Option<Instant>,
+    verifying: Option<Verification>,
 }
 
 struct Verification {
@@ -114,28 +118,54 @@ struct Proof {
     confirmed: Option<Instant>,
     consecutive: u8,
     receiver_ready: bool,
+    paced: bool,
+    last_payload: Option<Instant>,
     samples: [SampleBand; SAMPLE_BANDS],
-    verifying: Option<Verification>,
+    probe_cursor: usize,
 }
 
 impl Proof {
+    fn idle(&self, now: Instant) -> bool {
+        self.paced
+            && self
+                .last_payload
+                .is_some_and(|last| now.saturating_duration_since(last) >= IDLE_AFTER)
+            && self.samples.iter().all(|band| band.verifying.is_none())
+    }
+
+    fn ttl(&self) -> Duration {
+        if self.paced {
+            IDLE_PROOF_TTL
+        } else {
+            PROOF_TTL
+        }
+    }
+
     fn verified(&self, now: Instant) -> bool {
         self.consecutive >= 2
             && self
                 .confirmed
-                .is_some_and(|last| now.saturating_duration_since(last) < PROOF_TTL)
+                .is_some_and(|last| now.saturating_duration_since(last) < self.ttl())
     }
 
-    fn ready(&mut self, now: Instant) -> bool {
+    fn ready(&self, now: Instant) -> bool {
+        self.verified(now) && self.receiver_ready
+    }
+
+    fn band(bytes: usize) -> usize {
+        (bytes / 256).min(SAMPLE_BANDS - 1)
+    }
+
+    fn ready_for(&mut self, bytes: usize, now: Instant) -> bool {
         self.check_delivery(now);
-        self.verified(now) && self.receiver_ready && self.verifying.is_none()
+        self.ready(now) && self.samples[Self::band(bytes)].verifying.is_none()
     }
 
     fn answer(&mut self, nonce: u64, size: usize, accepts_data: bool, now: Instant) {
         if self.pending == Some((nonce, size)) {
             self.consecutive = if self
                 .confirmed
-                .is_some_and(|last| now.saturating_duration_since(last) < PROOF_TTL)
+                .is_some_and(|last| now.saturating_duration_since(last) < self.ttl())
             {
                 self.consecutive.saturating_add(1)
             } else {
@@ -148,34 +178,29 @@ impl Proof {
     }
 
     fn check_delivery(&mut self, now: Instant) {
-        if let Some(probe) = self.verifying.as_mut() {
-            if probe.trial.is_some_and(|trial| now >= trial.deadline) {
-                probe.trial = None;
-                probe.rounds = 0;
-                probe.token = rand::random();
+        for band in &mut self.samples {
+            if let Some(probe) = band.verifying.as_mut() {
+                if probe.trial.is_some_and(|trial| now >= trial.deadline) {
+                    probe.trial = None;
+                    probe.rounds = 0;
+                    probe.token = rand::random();
+                }
+            } else if let Some(sample) = band.pending.filter(|sample| now >= sample.deadline) {
+                band.pending = None;
+                band.verifying = Some(Verification {
+                    frame_bytes: sample.frame_bytes,
+                    token: rand::random(),
+                    rounds: 0,
+                    trial: None,
+                });
             }
-            return;
-        }
-        let missed = self
-            .samples
-            .iter()
-            .filter_map(|band| band.pending)
-            .find(|sample| now >= sample.deadline);
-        if let Some(sample) = missed {
-            self.samples = Default::default();
-            self.verifying = Some(Verification {
-                frame_bytes: sample.frame_bytes,
-                token: rand::random(),
-                rounds: 0,
-                trial: None,
-            });
         }
     }
 
     /// Limit acknowledgement traffic while sampling each range of packet sizes independently.
     fn sample(&mut self, packet: &[u8], now: Instant) -> Option<Vec<u8>> {
         let frame_bytes = packet.len() + SHORT_PROBE;
-        let band = &mut self.samples[(packet.len() / 256).min(SAMPLE_BANDS - 1)];
+        let band = &mut self.samples[Self::band(packet.len())];
         if band.pending.is_some() || band.next.is_some_and(|next| now < next) {
             return None;
         }
@@ -191,55 +216,68 @@ impl Proof {
 
     fn acknowledge(&mut self, token: u64, now: Instant) {
         self.check_delivery(now);
-        if self
-            .verifying
-            .as_ref()
-            .and_then(|probe| probe.trial)
-            .is_some_and(|trial| trial.token == token)
-        {
-            self.verifying = None;
-            return;
-        }
-        if let Some(band) = self
-            .samples
-            .iter_mut()
-            .find(|band| band.pending.is_some_and(|sample| sample.token == token))
-        {
-            band.pending = None;
+        for band in &mut self.samples {
+            if band
+                .verifying
+                .as_ref()
+                .and_then(|probe| probe.trial)
+                .is_some_and(|trial| trial.token == token)
+            {
+                band.verifying = None;
+                break;
+            }
+            if band.pending.is_some_and(|sample| sample.token == token) {
+                band.pending = None;
+                break;
+            }
         }
     }
 
     fn size_probe(&mut self, now: Instant) -> Option<Vec<u8>> {
         self.check_delivery(now);
-        let probe = self.verifying.as_ref().filter(|probe| probe.rounds < 2)?;
-        Some(control_frame(SIZE_CHECK, probe.token, probe.frame_bytes))
+        for _ in 0..SAMPLE_BANDS {
+            let at = self.probe_cursor;
+            self.probe_cursor = (at + 1) % SAMPLE_BANDS;
+            if let Some(probe) = self.samples[at]
+                .verifying
+                .as_ref()
+                .filter(|probe| probe.rounds < 2)
+            {
+                return Some(control_frame(SIZE_CHECK, probe.token, probe.frame_bytes));
+            }
+        }
+        None
     }
 
     fn size_answer(&mut self, token: u64) {
-        let Some(probe) = self
-            .verifying
-            .as_mut()
-            .filter(|probe| probe.rounds < 2 && probe.token == token)
-        else {
-            return;
-        };
-        probe.rounds += 1;
-        probe.token = rand::random();
+        if let Some(probe) = self
+            .samples
+            .iter_mut()
+            .filter_map(|band| band.verifying.as_mut())
+            .find(|probe| probe.rounds < 2 && probe.token == token)
+        {
+            probe.rounds += 1;
+            probe.token = rand::random();
+        }
     }
 
     fn trial_ready(&self, len: usize, now: Instant) -> bool {
-        self.verified(now)
-            && self.receiver_ready
-            && self.verifying.as_ref().is_some_and(|probe| {
-                probe.rounds == 2 && probe.trial.is_none() && len + SHORT_PROBE >= probe.frame_bytes
-            })
+        self.ready(now)
+            && self.samples[Self::band(len)]
+                .verifying
+                .as_ref()
+                .is_some_and(|probe| {
+                    probe.rounds == 2
+                        && probe.trial.is_none()
+                        && len + SHORT_PROBE >= probe.frame_bytes
+                })
     }
 
     fn trial(&mut self, packet: &[u8], now: Instant) -> Option<Vec<u8>> {
         if !self.trial_ready(packet.len(), now) {
             return None;
         }
-        let probe = self.verifying.as_mut()?;
+        let probe = self.samples[Self::band(packet.len())].verifying.as_mut()?;
         let token = rand::random();
         probe.trial = Some(DeliverySample {
             token,
@@ -259,6 +297,7 @@ fn sample_frame(packet: &[u8], token: u64) -> Vec<u8> {
 }
 
 struct Outlet {
+    cipher: PeerCipher,
     queue: mpsc::Sender<Vec<u8>>,
     proof: Mutex<Proof>,
 }
@@ -281,7 +320,7 @@ fn admit(
         let slot = lock_or_recover(&outlets[carrier.index()], "peer::outlet");
         if let Some(out) = slot.as_ref().filter(|out| !out.queue.is_closed()) {
             let mut proof = lock_or_recover(&out.proof, "peer::proof");
-            if proof.ready(now) {
+            if proof.ready_for(packet.len(), now) {
                 preferred.get_or_insert(carrier);
             } else if !proof.trial_ready(packet.len(), now) {
                 continue;
@@ -308,6 +347,7 @@ struct Sink {
 struct Pair {
     grant: PeerGrant,
     retired: AtomicBool,
+    last_tx_len: AtomicUsize,
     consent: Arc<Mutex<PeerConsent>>,
     outlets: [Mutex<Option<Arc<Outlet>>>; 2],
     stats: Arc<Counts>,
@@ -475,6 +515,7 @@ impl Controller {
             Arc::new(Pair {
                 grant,
                 retired: AtomicBool::new(false),
+                last_tx_len: AtomicUsize::new(0),
                 consent: c.consent.clone(),
                 outlets: Default::default(),
                 stats: c.stats.clone(),
@@ -494,6 +535,7 @@ impl Controller {
             .as_ref()
             .filter(|pair| pair.authorized(&consent, now));
         let (preferred, admitted) = authorized.map_or((None, false), |pair| {
+            pair.last_tx_len.store(packet.len(), Ordering::Relaxed);
             admit(&pair.outlets, c.sink.transport, packet, now)
         });
         drop(consent);
@@ -690,13 +732,18 @@ impl DirectPaths {
             let Some(pair) = controller.current.as_ref().filter(|pair| pair.live()) else {
                 continue;
             };
+            let last_size = pair.last_tx_len.load(Ordering::Relaxed);
             let preferred = preferred_carriers(session.sink.transport)
                 .iter()
                 .copied()
                 .find(|carrier| {
                     lock_or_recover(&pair.outlets[carrier.index()], "peer::outlet")
                         .as_ref()
-                        .is_some_and(|outlet| outlet.ready(now))
+                        .is_some_and(|outlet| {
+                            !outlet.queue.is_closed()
+                                && lock_or_recover(&outlet.proof, "peer::proof")
+                                    .ready_for(last_size, now)
+                        })
                 });
             session.report_sequence = session.report_sequence.checked_add(1)?;
             session.last_report = Some(now);
@@ -709,11 +756,22 @@ impl DirectPaths {
                 (Some(Carrier::Tcp), _) => ReportPath::Tcp,
                 (None, _) => ReportPath::Server,
             };
+            let ciphers = if pair.grant.details {
+                std::array::from_fn(|index| {
+                    lock_or_recover(&pair.outlets[index], "peer::outlet")
+                        .as_ref()
+                        .filter(|outlet| outlet.ready(now))
+                        .map(|outlet| outlet.cipher)
+                })
+            } else {
+                [None, None]
+            };
             return Message::Telemetry {
                 id: pair.grant.id,
                 report: PeerReport {
                     sequence: session.report_sequence,
                     path,
+                    ciphers,
                     udp_bytes: controller.stats.tx[0].load(Ordering::Relaxed),
                     tcp_bytes: controller.stats.tx[1].load(Ordering::Relaxed),
                     relay_admitted_bytes: controller.stats.relay.load(Ordering::Relaxed),
@@ -817,10 +875,12 @@ impl PathSession {
             .collect::<Vec<_>>()
         {
             let underlay = self.underlay.clone();
+            let transport = self.sink.transport;
             self.binding.push(BindingTask {
                 addresses,
                 task: tokio::spawn(async move {
-                    tokio::time::timeout(Duration::from_secs(5), underlay.reserve()).await?
+                    tokio::time::timeout(Duration::from_secs(5), underlay.reserve(transport))
+                        .await?
                 }),
             });
         }
@@ -857,12 +917,7 @@ async fn supervise(
         if let Some(pair) = next.filter(|p| p.live()) {
             // Let policy installation finish even if the grant is revoked during
             // a blocking firewall command, then remove it before opening the next one.
-            #[cfg(not(target_os = "windows"))]
             let opened = underlay.open(pair.grant.endpoint, &reservation).await;
-            #[cfg(target_os = "windows")]
-            let opened = underlay
-                .open(pair.grant.endpoint, &reservation, pair.sink.transport)
-                .await;
             match opened {
                 Ok(sockets) => {
                     let mut closed = false;
@@ -924,18 +979,17 @@ async fn run_pair(underlay: &PeerUnderlay, sockets: &PeerSockets, pair: &Arc<Pai
     // Both futures borrow the same socket-policy owner. Cancelling run_pair drops
     // every attempt and authenticated writer before the allowance is removed.
     let lanes = async {
-        let carriers = preferred_carriers(pair.sink.transport);
         tokio::join!(
             async {
-                if carriers.contains(&Carrier::Udp) {
+                if let Some(udp) = &sockets.udp {
                     tokio::join!(
                         lane_loop(Carrier::Udp, sockets, pair, &auth),
-                        observe(&sockets.outbound, &sockets.udp, pair)
+                        observe(&sockets.outbound, udp, pair)
                     );
                 }
             },
             async {
-                if carriers.contains(&Carrier::Tcp) {
+                if sockets.listener.is_some() {
                     lane_loop(Carrier::Tcp, sockets, pair, &auth).await;
                 }
             }
@@ -1064,7 +1118,7 @@ async fn lane_loop(
             #[cfg(target_os = "windows")]
             let allowed = sockets
                 .outbound
-                .allow_observed_udp(candidate, &sockets.udp)
+                .allow_observed_udp(candidate, sockets.udp.as_ref().expect("UDP lane socket"))
                 .await;
             match allowed {
                 Ok(guard) => {
@@ -1082,7 +1136,7 @@ async fn lane_loop(
         let connected = match which {
             Carrier::Udp => {
                 async {
-                    let socket = &sockets.udp;
+                    let socket = sockets.udp.as_ref().context("missing direct UDP socket")?;
                     socket.connect(endpoint).await?;
                     peer_wire::authenticate_udp(socket.clone(), auth).await
                 }
@@ -1090,7 +1144,10 @@ async fn lane_loop(
             }
             Carrier::Tcp => {
                 async {
-                    let listener = &sockets.listener;
+                    let listener = sockets
+                        .listener
+                        .as_ref()
+                        .context("missing direct TCP listener")?;
                     tokio::time::timeout(
                         TCP_TRY_BUDGET,
                         dial_or_accept(sockets, listener, endpoint, auth, attempt),
@@ -1103,9 +1160,20 @@ async fn lane_loop(
         match connected {
             Ok((send, recv)) if pair.live() => {
                 let (queue, rx) = mpsc::channel(QUEUE);
+                let cipher = send.cipher();
+                log::debug!(
+                    "direct peer {} authenticated with {}",
+                    which.name(),
+                    cipher.as_str()
+                );
                 let outlet = Arc::new(Outlet {
+                    cipher,
                     queue,
-                    proof: Mutex::default(),
+                    proof: Mutex::new(Proof {
+                        paced: pair.grant.details,
+                        last_payload: Some(Instant::now()),
+                        ..Default::default()
+                    }),
                 });
                 *lock_or_recover(&pair.outlets[which.index()], "peer::outlet") =
                     Some(outlet.clone());
@@ -1246,6 +1314,7 @@ async fn pump(
                     pair.sink.mtu,
                     packet,
                 ) {
+                    lock_or_recover(&out.proof, "peer::proof").last_payload = Some(now);
                     if let Some(token) = sample {
                         let _ = respond.try_send(control_frame(SAMPLE_ACK, token, SHORT_PROBE));
                     }
@@ -1264,6 +1333,7 @@ async fn pump(
         let mut tick = tokio::time::interval(PROBE_PERIOD);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut proofs_sent = 0u32;
+        let mut last_probe: Option<Instant> = None;
         loop {
             enum Work {
                 Probe,
@@ -1283,11 +1353,20 @@ async fn pump(
                         let mut proof = lock_or_recover(&out.proof, "peer::proof");
                         ensure!(
                             now.saturating_duration_since(proof.confirmed.unwrap_or(start))
-                                < PROOF_TTL,
+                                < proof.ttl(),
                             "peer path probe timed out"
                         );
+                        let idle = proof.verified(now) && proof.idle(now);
+                        if idle
+                            && last_probe.is_some_and(|last| {
+                                now.saturating_duration_since(last) < IDLE_PROBE_PERIOD
+                            })
+                        {
+                            continue;
+                        }
+                        last_probe = Some(now);
                         let (nonce, size) = *proof.pending.get_or_insert_with(|| {
-                            let size = if proofs_sent.is_multiple_of(10) {
+                            let size = if !idle && proofs_sent.is_multiple_of(10) {
                                 CAPACITY_PROBE
                             } else {
                                 SHORT_PROBE
@@ -1310,7 +1389,8 @@ async fn pump(
                     let now = Instant::now();
                     let framed = {
                         let mut proof = lock_or_recover(&out.proof, "peer::proof");
-                        if proof.ready(now) {
+                        proof.last_payload = Some(now);
+                        if proof.ready_for(packet.len(), now) {
                             proof.sample(&packet, now)
                         } else if let Some(trial) = proof.trial(&packet, now) {
                             Some(trial)
@@ -1367,6 +1447,7 @@ mod tests {
         let lane = || {
             let (queue, rx) = mpsc::channel(1);
             let out = Arc::new(Outlet {
+                cipher: PeerCipher::ChaCha20Poly1305,
                 queue,
                 proof: Mutex::new(Proof {
                     confirmed: Some(now),
@@ -1529,26 +1610,28 @@ mod tests {
         assert_eq!(long.len(), 909);
         let token = u64::from_be_bytes(short[1..SHORT_PROBE].try_into().unwrap());
         proof.acknowledge(token, now + Duration::from_millis(100));
-        assert!(proof.ready(now));
+        assert!(proof.ready_for(900, now));
         let later = now + SAMPLE_TTL;
         assert!(proof.verified(later));
-        assert!(!proof.ready(later));
+        assert!(!proof.ready_for(900, later));
+        assert!(proof.ready_for(100, later));
         let check = proof.size_probe(later).unwrap();
         assert_eq!(check.len(), long.len());
         let (_, first) = probe_message(&check).unwrap();
         proof.size_answer(first);
         proof.size_answer(first);
-        assert!(!proof.ready(later));
+        assert!(!proof.ready_for(900, later));
         let (_, second) = probe_message(&proof.size_probe(later).unwrap()).unwrap();
         proof.size_answer(second);
-        assert!(!proof.ready(later));
+        assert!(!proof.ready_for(900, later));
+        assert!(proof.ready_for(100, later));
         assert!(proof.trial(&[0; 100], later).is_none());
         let trial = proof.trial(&[6; 900], later).unwrap();
         assert!(proof.trial(&[6; 900], later).is_none());
         // A healthy socket with a full TUN queue never emits a payload ACK.
         let reset = later + SAMPLE_TTL;
         proof.confirmed = Some(reset);
-        assert!(!proof.ready(reset));
+        assert!(!proof.ready_for(900, reset));
         assert!(proof.size_probe(reset).is_some());
         assert!(!proof.trial_ready(900, reset));
         for _ in 0..2 {
@@ -1560,12 +1643,33 @@ mod tests {
             u64::from_be_bytes(trial[1..SHORT_PROBE].try_into().unwrap()),
             reset,
         );
-        assert!(!proof.ready(reset));
+        assert!(!proof.ready_for(900, reset));
         proof.acknowledge(
             u64::from_be_bytes(next[1..SHORT_PROBE].try_into().unwrap()),
             reset,
         );
-        assert!(proof.ready(reset));
+        assert!(proof.ready_for(900, reset));
+    }
+
+    #[test]
+    fn peer_idle_pacing_uses_the_negotiated_window_and_resumes_with_payload() {
+        let start = Instant::now();
+        let mut proof = Proof {
+            confirmed: Some(start),
+            consecutive: 2,
+            receiver_ready: true,
+            last_payload: Some(start),
+            ..Default::default()
+        };
+        let idle = start + Duration::from_secs(6);
+        assert!(!proof.idle(idle));
+        assert!(!proof.verified(idle));
+        proof.paced = true;
+        assert!(proof.idle(idle));
+        assert!(proof.verified(idle));
+        proof.last_payload = Some(idle);
+        assert!(!proof.idle(idle));
+        assert!(!proof.verified(start + IDLE_PROOF_TTL));
     }
 
     #[test]

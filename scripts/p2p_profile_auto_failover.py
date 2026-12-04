@@ -19,6 +19,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 """
 UDP_SAMPLE = """
 import json, select, socket, struct, sys, time
+from pathlib import Path
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     sock.connect((sys.argv[1], 29612))
     sock.setblocking(False)
@@ -30,7 +31,14 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     while True:
         now = time.monotonic()
         if now >= next_send:
-            for kind, size in [('small', 100), ('large', 900)]:
+            try:
+                mode = Path(sys.argv[2]).read_text().strip()
+            except FileNotFoundError:
+                mode = ''
+            sizes = [('small', 100), ('large', 900)]
+            if mode:
+                sizes = [item for item in sizes if item[0] == mode]
+            for kind, size in sizes:
                 seq += 1
                 body = struct.pack('!I',seq) + bytes([seq % 251]) * (size - 4)
                 try:
@@ -100,7 +108,8 @@ table ip {name} {{
             self.start("a", f"flow-{name}", sys.executable, "-u", "-c", FLOW, ids[name][0], str(ECHO_PORT))
         self.start("b", "udp", sys.executable, "-u", "-c", UDP_ECHO, ids["b"][0])
         wait(lambda: "READY" in (self.work / "udp.log").read_text(), 6, "UDP echo listener")
-        self.start("a", "sample", sys.executable, "-u", "-c", UDP_SAMPLE, ids["b"][0])
+        small_only = self.work / "small-only"
+        self.start("a", "sample", sys.executable, "-u", "-c", UDP_SAMPLE, ids["b"][0], str(small_only))
         first = {name: wait(lambda: self.flow(name), 20, "TCP flow") for name in "bc"}
 
         def direct(name):
@@ -123,20 +132,39 @@ table ip {name} {{
         a_to_b = f'ip saddr {IPS["a"]} ip daddr {IPS["b"]}'
         b_to_a = f'ip saddr {IPS["b"]} ip daddr {IPS["a"]}'
         self.filter_links("blackhole_size", [f"{a_to_b} meta l4proto udp ip length 800-1050"])
-        selective = useful("tcp")
+        started = time.monotonic()
+        def counts_b():
+            return self.peers("a").get(ids["b"][0], {})
         before = self.sample()
-        observed = []
-        for _ in range(5):
-            time.sleep(1)
-            observed.append((direct("b"), direct("c")))
-        after = self.sample()
-        delta = {key: after[key] - before[key] for key in after}
-        assert all(pair == ("tcp", "udp") for pair in observed), observed
-        assert delta["small"] > 30 and delta["large"] > 30, delta
+        initial_peer = counts_b()
+        wait(lambda: self.sample().get("large", 0) > before.get("large", 0) + 10
+             and counts_b().get("tcp_tx_bytes", 0) > initial_peer.get("tcp_tx_bytes", 0)
+             and counts_b().get("udp_tx_bytes", 0) > initial_peer.get("udp_tx_bytes", 0)
+             and direct("c") == "udp", 25, "small UDP and large fallback both make progress")
+        selective = round(time.monotonic() - started, 3)
+        small_only.write_text("small")
+        try:
+            before = self.sample()
+            udp_before = counts_b().get("udp_tx_bytes", 0)
+            wait(lambda: self.sample().get("small", 0) > before.get("small", 0) + 25
+                 and counts_b().get("udp_tx_bytes", 0) > udp_before + 25 * 100,
+                 10, "small direct payload continues without another large packet")
+            after = self.sample()
+            delta = {key: after[key] - before[key] for key in after}
+            assert delta["large_sent"] <= 1, delta
+        finally:
+            small_only.unlink()
         wire_drops = self.dropped("blackhole_size")
         assert wire_drops > 0
         self.remove_filter("blackhole_size")
-        first_recovery = useful("udp")
+        small_only.write_text("large")
+        try:
+            before = counts_b().get("udp_tx_bytes", 0)
+            first_recovery = useful("udp")
+            wait(lambda: counts_b().get("udp_tx_bytes", 0) > before + 9000,
+                 12, "large application packets return to UDP")
+        finally:
+            small_only.unlink()
         self.filter_links("loss_peer_udp", [f"{a_to_b} meta l4proto udp"])
         tcp = useful("tcp")
         self.filter_links("loss_peer_tcp", [f"{b_to_a} meta l4proto tcp"])
