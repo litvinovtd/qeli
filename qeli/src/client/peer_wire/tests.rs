@@ -16,12 +16,14 @@ fn pair() -> (Credentials, Credentials) {
             local: a,
             peer: second,
             initiator: true,
+            cipher: PeerCipher::Auto,
         },
         Credentials {
             id,
             local: b,
             peer: first,
             initiator: false,
+            cipher: PeerCipher::Auto,
         },
     )
 }
@@ -85,6 +87,59 @@ async fn udp_socket() -> Arc<UdpSocket> {
 async fn connect_pair(a: &UdpSocket, b: &UdpSocket) {
     a.connect(b.local_addr().unwrap()).await.unwrap();
     b.connect(a.local_addr().unwrap()).await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_cipher_authenticates_direct_tcp_and_udp() {
+    use rustls::CipherSuite;
+
+    for (cipher, expected) in [
+        (PeerCipher::Aes128Gcm, CipherSuite::TLS13_AES_128_GCM_SHA256),
+        (PeerCipher::Aes256Gcm, CipherSuite::TLS13_AES_256_GCM_SHA384),
+        (
+            PeerCipher::ChaCha20Poly1305,
+            CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+        ),
+    ] {
+        let (mut a, mut b) = pair();
+        a.cipher = cipher;
+        b.cipher = cipher;
+        let (left, right) = tcp_pair().await;
+        let (first, second) = tokio::join!(tls::stream(left, &a), tls::stream(right, &b));
+        for stream in [first.unwrap(), second.unwrap()] {
+            assert_eq!(
+                stream
+                    .get_ref()
+                    .1
+                    .negotiated_cipher_suite()
+                    .unwrap()
+                    .suite(),
+                expected
+            );
+        }
+        let (left, right) = (udp_socket().await, udp_socket().await);
+        connect_pair(&left, &right).await;
+        let (first, second) =
+            tokio::join!(udp::authenticate(left, &a), udp::authenticate(right, &b));
+        let (mut tx_a, mut rx_a) = first.unwrap();
+        let (mut tx_b, mut rx_b) = second.unwrap();
+        tx_a.send(b"direct UDP").await.unwrap();
+        tx_b.send(b"reverse direction").await.unwrap();
+        assert_eq!(rx_b.recv().await.unwrap(), b"direct UDP");
+        assert_eq!(rx_a.recv().await.unwrap(), b"reverse direction");
+    }
+}
+
+#[tokio::test]
+async fn explicit_cipher_does_not_downgrade_to_auto_or_other_algorithms() {
+    for other in [PeerCipher::Auto, PeerCipher::ChaCha20Poly1305] {
+        let (mut a, mut b) = pair();
+        a.cipher = PeerCipher::Aes256Gcm;
+        b.cipher = other;
+        let (left, right) = tcp_pair().await;
+        let (first, second) = tokio::join!(authenticate_tcp(left, &a), authenticate_tcp(right, &b));
+        assert!(first.is_err() && second.is_err());
+    }
 }
 
 #[tokio::test]

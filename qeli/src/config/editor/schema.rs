@@ -50,6 +50,8 @@ pub const FIELDS: &[Field] = &[
     field!("peer_direct", "bool", "false", "-", "-", "-"),
     #[cfg(feature = "experimental-peer-client")]
     field!("peer_direct_transport", "string", "auto", "-", "-", "-"),
+    #[cfg(feature = "experimental-peer-client")]
+    field!("peer_direct_cipher", "string", "auto", "-", "-", "-"),
     field!("ipv6", "string", "auto", "Ipv6Policy", "ipv6", "ipv6Policy"),
     field!("roaming", "string", "auto", "RoamingPolicy", "roaming", "roamingPolicy"),
     field!("route_local", "bool", "false", "RouteLocalNetworks", "routeLocalNetworks", "routeLocalNetworks"),

@@ -1,3 +1,5 @@
+#[cfg(feature = "experimental-peer-client")]
+use super::peer_cipher::PeerCipher;
 use super::*;
 use serde::Deserialize;
 
@@ -317,6 +319,9 @@ pub struct ClientRoutingConfig {
     #[cfg(feature = "experimental-peer-client")]
     #[serde(default)]
     pub peer_direct_transport: PeerDirectTransport,
+    #[cfg(feature = "experimental-peer-client")]
+    #[serde(default)]
+    pub peer_direct_cipher: PeerCipher,
     #[serde(default)]
     pub include: Vec<String>,
     #[serde(default)]
@@ -889,6 +894,12 @@ impl ClientConfig {
         #[cfg(feature = "experimental-peer-client")]
         if let Some(value) = q.get("peer_direct_transport") {
             cfg.routing.peer_direct_transport = value.parse().map_err(anyhow::Error::msg)?;
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if let Some(value) = q.get("peer_direct_cipher") {
+            cfg.routing.peer_direct_cipher = value
+                .parse()
+                .map_err(|error| anyhow::anyhow!("peer_direct_cipher: {error}"))?;
         }
         if let Some(d) = q.get("dns").filter(|s| !s.is_empty()) {
             cfg.dns.mode = d.to_string();
@@ -1819,6 +1830,13 @@ impl ClientConfig {
             q.set(
                 "peer_direct_transport",
                 self.routing.peer_direct_transport.as_str(),
+            );
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if self.routing.peer_direct_cipher != PeerCipher::Auto {
+            q.set(
+                "peer_direct_cipher",
+                self.routing.peer_direct_cipher.as_str(),
             );
         }
         if self.routing.gateway_nat {

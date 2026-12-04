@@ -1,4 +1,4 @@
-use super::{Credentials, Identity};
+use super::{Credentials, Identity, PeerCipher};
 use crate::protocol::control_v2::peer::KeyPin;
 use anyhow::{ensure, Result};
 use rcgen::PublicKeyData;
@@ -20,7 +20,40 @@ use tokio::net::TcpStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 const TCP_ALPN: &[u8] = b"qeli-peer-tcp/2";
-pub(super) const UDP_ALPN: &[u8] = b"qeli-peer-udp/2";
+const UDP_ALPN: &[u8] = b"qeli-peer-udp/2";
+
+fn tcp_alpn(cipher: PeerCipher) -> &'static [u8] {
+    if cipher == PeerCipher::Auto {
+        TCP_ALPN
+    } else {
+        b"qeli-peer-tcp/3"
+    }
+}
+
+pub(super) fn udp_alpn(cipher: PeerCipher) -> &'static [u8] {
+    if cipher == PeerCipher::Auto {
+        UDP_ALPN
+    } else {
+        b"qeli-peer-udp/3"
+    }
+}
+
+fn provider(cipher: PeerCipher) -> Arc<rustls::crypto::CryptoProvider> {
+    use rustls::CipherSuite;
+    let suite = match cipher {
+        PeerCipher::Auto => None,
+        PeerCipher::Aes128Gcm => Some(CipherSuite::TLS13_AES_128_GCM_SHA256),
+        PeerCipher::Aes256Gcm => Some(CipherSuite::TLS13_AES_256_GCM_SHA384),
+        PeerCipher::ChaCha20Poly1305 => Some(CipherSuite::TLS13_CHACHA20_POLY1305_SHA256),
+    };
+    let mut provider = ring::default_provider();
+    if let Some(suite) = suite {
+        provider
+            .cipher_suites
+            .retain(|allowed| allowed.suite() == suite);
+    }
+    Arc::new(provider)
+}
 
 pub(super) fn identity(key: &rcgen::KeyPair) -> Result<Identity> {
     let signer =
@@ -120,7 +153,7 @@ impl ClientCertVerifier for PinVerifier {
 }
 
 fn client(auth: &Credentials, alpn: &[u8]) -> Result<Arc<ClientConfig>> {
-    let mut config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    let mut config = ClientConfig::builder_with_provider(provider(auth.cipher))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(PinVerifier(auth.peer)))
@@ -134,7 +167,7 @@ fn client(auth: &Credentials, alpn: &[u8]) -> Result<Arc<ClientConfig>> {
 }
 
 fn server(auth: &Credentials, alpn: &[u8]) -> Result<Arc<ServerConfig>> {
-    let mut config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    let mut config = ServerConfig::builder_with_provider(provider(auth.cipher))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(Arc::new(PinVerifier(auth.peer)))
         .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
@@ -147,19 +180,20 @@ fn server(auth: &Credentials, alpn: &[u8]) -> Result<Arc<ServerConfig>> {
 }
 
 pub(super) async fn stream(socket: TcpStream, auth: &Credentials) -> Result<TlsStream<TcpStream>> {
+    let alpn = tcp_alpn(auth.cipher);
     let stream: TlsStream<TcpStream> = if auth.initiator {
-        TlsConnector::from(client(auth, TCP_ALPN)?)
+        TlsConnector::from(client(auth, alpn)?)
             .connect(ServerName::try_from("peer.invalid")?, socket)
             .await?
             .into()
     } else {
-        TlsAcceptor::from(server(auth, TCP_ALPN)?)
+        TlsAcceptor::from(server(auth, alpn)?)
             .accept(socket)
             .await?
             .into()
     };
     ensure!(
-        stream.get_ref().1.alpn_protocol() == Some(TCP_ALPN),
+        stream.get_ref().1.alpn_protocol() == Some(alpn),
         "peer TCP ALPN mismatch"
     );
     Ok(stream)
@@ -168,11 +202,11 @@ pub(super) async fn stream(socket: TcpStream, auth: &Credentials) -> Result<TlsS
 pub(super) fn datagram_session(auth: &Credentials) -> Result<rustls::Connection> {
     Ok(if auth.initiator {
         rustls::ClientConnection::new(
-            client(auth, UDP_ALPN)?,
+            client(auth, udp_alpn(auth.cipher))?,
             ServerName::try_from("peer.invalid")?,
         )?
         .into()
     } else {
-        rustls::ServerConnection::new(server(auth, UDP_ALPN)?)?.into()
+        rustls::ServerConnection::new(server(auth, udp_alpn(auth.cipher))?)?.into()
     })
 }

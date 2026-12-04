@@ -1126,6 +1126,8 @@ pub struct ProfileRuntime {
     #[cfg(feature = "experimental-peer-control")]
     peer_lan_pool: Option<ipnet::Ipv4Net>,
     #[cfg(feature = "experimental-peer-control")]
+    peer_direct_cipher: crate::config::peer_cipher::PeerCipher,
+    #[cfg(feature = "experimental-peer-control")]
     peer_observer: peer_observation::Registry,
     /// Profile-wide exact ownership of TCP sessions retained during roaming grace.
     #[cfg(feature = "experimental-roaming")]
@@ -6677,6 +6679,8 @@ async fn run_profile_generation(
         peer_lan_enabled: std::sync::atomic::AtomicBool::new(pcfg.routing.peer_direct_lan),
         #[cfg(feature = "experimental-peer-control")]
         peer_lan_pool: pcfg.pool.cidr.parse().ok(),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_direct_cipher: pcfg.routing.peer_direct_cipher,
         #[cfg(feature = "experimental-peer-control")]
         peer_observer: Default::default(),
         #[cfg(feature = "experimental-roaming")]

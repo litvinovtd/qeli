@@ -26,8 +26,10 @@ fn native_schema_exposes_exactly_the_enabled_profile_fields() {
             .count(),
         3
     );
-    assert_eq!(keys.len(), if enabled { 90 } else { 89 });
-    assert_eq!(keys.contains(&"peer_direct"), enabled);
+    assert_eq!(keys.len(), if enabled { 92 } else { 89 });
+    for key in ["peer_direct", "peer_direct_transport", "peer_direct_cipher"] {
+        assert_eq!(keys.contains(&key), enabled);
+    }
 }
 
 #[test]
@@ -62,6 +64,39 @@ fn peer_direct_roundtrips_through_native_editor_and_stays_local() {
         assert_eq!(call(json!({"op":"runtime","source":text}))["ok"], false);
     }
 }
+#[test]
+fn peer_cipher_roundtrips_and_invalid_values_fail_runtime() {
+    let enabled = cfg!(feature = "experimental-peer-client");
+    for cipher in [
+        "auto",
+        "aes_128_gcm",
+        "aes_256_gcm",
+        "chacha20_poly1305",
+        "none",
+    ] {
+        let source = format!(
+            "{BASE}key = {}\npeer_direct = true\npeer_direct_cipher = {cipher}\n",
+            "ab".repeat(32)
+        );
+        let imported = ok(json!({"op":"import","source":source}));
+        assert_eq!(imported["raw"]["peer_direct_cipher"][0], cipher);
+        let text = ok(json!({"op":"export","source":imported["source"]}));
+        let source = text["text"].as_str().unwrap();
+        assert!(source
+            .lines()
+            .any(|line| line == format!("peer_direct_cipher = {cipher}")));
+        assert_eq!(
+            call(json!({"op":"runtime","source":source}))["ok"],
+            enabled && cipher != "none"
+        );
+        if enabled && cipher != "none" {
+            let uri = ok(json!({"op":"uri","source":source}));
+            let shared = ok(json!({"op":"import","source":uri["text"]}));
+            assert_eq!(shared["values"]["peer_direct_cipher"], "auto");
+        }
+    }
+}
+
 #[test]
 fn draft_roundtrip_preserves_absence_and_explicit_empty() {
     let source = format!("{BASE}dns_servers =\nrecv_buffer_size = 0\npost_up =\n");
@@ -840,6 +875,8 @@ fn every_schema_field_survives_runtime_projection() {
             "mtu" => "1400".to_string(),
             "udp_payload_size" => "1472".to_string(),
             "peer_direct" => "true".to_string(),
+            "peer_direct_transport" => "prefer_tcp".to_string(),
+            "peer_direct_cipher" => "aes_256_gcm".to_string(),
             "dns" => "system".to_string(),
             "dns_servers" => "1.1.1.1".to_string(),
             "apps_mode" => "include".to_string(),

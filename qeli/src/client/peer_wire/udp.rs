@@ -225,7 +225,7 @@ impl Handshake {
         }
         if !self.conn.is_handshaking() {
             ensure!(
-                self.conn.alpn_protocol() == Some(tls::UDP_ALPN),
+                self.conn.alpn_protocol() == Some(tls::udp_alpn(auth.cipher)),
                 "peer UDP ALPN mismatch"
             );
             if !self.sent_confirmation {
@@ -280,11 +280,16 @@ impl Handshake {
             until: Instant::now() + HANDSHAKE_BUDGET,
         });
         let mut keys = Zeroizing::new([0u8; 64]);
-        self.conn.export_keying_material(
-            &mut keys[..],
-            b"EXPORTER-qeli-peer-udp-data-v1",
-            Some(&auth.id),
-        )?;
+        let mut context = [0; 17];
+        context[..16].copy_from_slice(&auth.id);
+        context[16] = auth.cipher as u8;
+        let (label, context): (&[u8], &[u8]) = if auth.cipher == super::PeerCipher::Auto {
+            (b"EXPORTER-qeli-peer-udp-data-v1", &auth.id)
+        } else {
+            (b"EXPORTER-qeli-peer-udp-data-v2", &context)
+        };
+        self.conn
+            .export_keying_material(&mut keys[..], label, Some(context))?;
         let (a, b) = keys.split_at(32);
         let (tx, rx) = if auth.initiator { (a, b) } else { (b, a) };
         let tx: &[u8; 32] = tx.try_into().expect("32-byte directional key");
@@ -292,14 +297,14 @@ impl Handshake {
         let sender = DatagramSender {
             socket: socket.clone(),
             frag: Zeroizing::new(derive_data_frag_key(tx)),
-            codec: PacketCodec::new(*tx),
+            codec: PacketCodec::new_peer(tx, auth.cipher),
             next_id: 0,
         };
         let receiver = DatagramReceiver {
             socket,
             last,
             frag: Zeroizing::new(derive_data_frag_key(rx)),
-            codec: PacketCodec::new(*rx),
+            codec: PacketCodec::new_peer(rx, auth.cipher),
             reassembler: data_frag::DataReassembler::new(),
         };
         Ok((

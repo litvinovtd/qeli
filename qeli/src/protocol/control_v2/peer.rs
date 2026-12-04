@@ -7,6 +7,7 @@
 //! to its recipient's pending request or acceptance and has a short lifetime.
 
 use super::{ControlV2Error, Frame};
+use crate::config::peer_cipher::PeerCipher;
 use ipnet::Ipv4Net;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -225,6 +226,7 @@ pub enum Message {
         peer_key: KeyPin,
         endpoint: SocketAddr,
         lan: Option<LanScope>,
+        cipher: PeerCipher,
         valid_seconds: u8,
     },
     Revoke {
@@ -323,6 +325,7 @@ impl Message {
                 peer_key,
                 endpoint,
                 lan,
+                cipher,
                 valid_seconds,
             } => {
                 payload.extend_from_slice(&id);
@@ -351,6 +354,12 @@ impl Message {
                     }
                     write_prefixes(&mut payload, lan.local);
                     write_prefixes(&mut payload, lan.peer);
+                }
+                // Omit the selection for auto, retaining the legacy grant encoding.
+                if cipher != PeerCipher::Auto {
+                    payload.push(cipher as u8);
+                }
+                if lan.is_some() {
                     LAN_GRANT
                 } else {
                     GRANT
@@ -546,8 +555,15 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
             } else {
                 None
             };
+            let cipher = if payload.is_empty() {
+                PeerCipher::Auto
+            } else {
+                let [value] = take(&mut payload)?;
+                PeerCipher::from_wire(value).ok_or(Invalid)?
+            };
             Message::Grant {
                 lan,
+                cipher,
                 id,
                 request_id,
                 addresses,
@@ -747,6 +763,56 @@ mod tests {
     }
 
     #[test]
+    fn explicit_cipher_grant_has_a_canonical_extension() {
+        let addresses = Addresses {
+            local: "10.77.0.2".parse().unwrap(),
+            peer: "10.77.0.3".parse().unwrap(),
+        };
+        let build = |cipher| Message::Grant {
+            id: ID,
+            request_id: REQUEST,
+            addresses,
+            local_key: FIRST,
+            peer_key: SECOND,
+            endpoint: "198.51.100.2:45444".parse().unwrap(),
+            lan: None,
+            cipher,
+            valid_seconds: MAX_GRANT_SECONDS,
+        };
+        let legacy = build(PeerCipher::Auto).encode(1).unwrap();
+        let legacy = control_v2::decode(&legacy).unwrap();
+        assert!(
+            Message::decode(legacy, Direction::ServerToClient).unwrap()
+                == Some(build(PeerCipher::Auto))
+        );
+        for cipher in [
+            PeerCipher::Aes128Gcm,
+            PeerCipher::Aes256Gcm,
+            PeerCipher::ChaCha20Poly1305,
+        ] {
+            let upgraded = build(cipher).encode(1).unwrap();
+            let upgraded = control_v2::decode(&upgraded).unwrap();
+            assert_eq!(&upgraded.payload[..legacy.payload.len()], legacy.payload);
+            assert_eq!(upgraded.payload.last(), Some(&(cipher as u8)));
+            assert!(
+                Message::decode(upgraded, Direction::ServerToClient).unwrap()
+                    == Some(build(cipher))
+            );
+        }
+        for bad in [&[0][..], &[4], &[1, 1]] {
+            let invalid = [legacy.payload, bad].concat();
+            assert!(Message::decode(
+                Frame {
+                    payload: &invalid,
+                    ..legacy
+                },
+                Direction::ServerToClient
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
     fn peer_lan_grant_round_trips_only_for_disjoint_private_networks() {
         let pair = addresses("10.77.0.2", "10.77.0.3");
         let prefixes = |network: &str| {
@@ -764,6 +830,7 @@ mod tests {
             peer_key: SECOND,
             endpoint: "198.51.100.2:45444".parse().unwrap(),
             lan: Some(scope),
+            cipher: PeerCipher::Auto,
             valid_seconds: MAX_GRANT_SECONDS,
         };
         let message = grant(LanScope {
@@ -855,6 +922,7 @@ mod tests {
                         .parse()
                         .unwrap(),
                         lan: None,
+                        cipher: PeerCipher::Auto,
                         valid_seconds: MAX_GRANT_SECONDS,
                     },
                     ServerToClient,
@@ -980,6 +1048,7 @@ mod tests {
                 local_key: FIRST,
                 peer_key: SECOND,
                 lan: None,
+                cipher: PeerCipher::Auto,
                 valid_seconds: MAX_GRANT_SECONDS,
                 endpoint: endpoint.parse().unwrap(),
             };
@@ -1127,6 +1196,7 @@ mod tests {
                 peer_key,
                 endpoint: "198.51.100.2:45444".parse().unwrap(),
                 lan: None,
+                cipher: PeerCipher::Auto,
                 valid_seconds: ttl,
             };
             assert_eq!(grant.encode(1), Err(Invalid));
@@ -1164,6 +1234,7 @@ mod tests {
                     peer_key: SECOND,
                     endpoint: "198.51.100.2:45444".parse().unwrap(),
                     lan: None,
+                    cipher: PeerCipher::Auto,
                     valid_seconds: 30,
                 },
                 16,

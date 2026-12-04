@@ -1,7 +1,7 @@
 //! Authorize pairs over their existing authenticated server sessions.
 
 use super::{ProfileRuntime, SessionMap, SessionShared};
-use crate::config::users::UsersDb;
+use crate::config::{peer_cipher::PeerCipher, users::UsersDb};
 use crate::protocol::control_v2::{
     self,
     peer::{
@@ -30,6 +30,7 @@ pub(crate) struct Discovery {
     lifecycle: bool,
     telemetry: bool,
     revoke_ack: bool,
+    cipher: bool,
 }
 
 impl Discovery {
@@ -59,6 +60,10 @@ impl Discovery {
             revoke_ack: both(
                 server_capability::PEER_REVOKE_ACK_V1,
                 client_capability::PEER_REVOKE_ACK_V1,
+            ),
+            cipher: both(
+                server_capability::PEER_CIPHER_V1,
+                client_capability::PEER_CIPHER_V1,
             ),
         })
     }
@@ -257,6 +262,7 @@ struct Exchange {
     initiator: Participant,
     invited: Participant,
     proposal_id: RequestId,
+    cipher: PeerCipher,
     initiator_key: KeyPin,
     initiator_endpoint: SocketAddr,
     acceptance: Option<(RequestId, KeyPin, SocketAddr)>,
@@ -326,6 +332,7 @@ impl Exchange {
                     }
                 }
             }),
+            cipher: self.cipher,
             valid_seconds,
         })
     }
@@ -419,6 +426,7 @@ impl Exchanges {
 
 #[derive(Clone, Copy)]
 struct Policy<'a> {
+    cipher: PeerCipher,
     lan_pool: Option<Ipv4Net>,
     profile: &'a str,
     reserved: &'a [IpAddr],
@@ -428,6 +436,7 @@ struct Policy<'a> {
 impl<'a> Policy<'a> {
     fn profile(profile: &'a ProfileRuntime, users: &'a UsersDb) -> Self {
         Self {
+            cipher: profile.peer_direct_cipher,
             lan_pool: profile
                 .peer_lan_pool
                 .filter(|_| profile.peer_lan_enabled.load(Ordering::Acquire)),
@@ -516,6 +525,11 @@ impl<'a> Policy<'a> {
         }
         let session = map.get_by_address(address)?;
         if !session.peer_authorization
+            || (self.cipher != PeerCipher::Auto
+                && !session
+                    .peer_discovery
+                    .as_ref()
+                    .is_some_and(|caps| caps.cipher))
             || !session.ndp_ready.load(Ordering::Acquire)
             || !map.is_current_owner(session)
             || !session.dst_acl.is_unrestricted()
@@ -742,6 +756,7 @@ impl SessionMap {
                     initiator: first,
                     invited: second,
                     proposal_id: request_id,
+                    cipher: policy.cipher,
                     initiator_key: key,
                     initiator_endpoint: endpoint,
                     acceptance: None,
@@ -1209,7 +1224,16 @@ pub(super) async fn reload_policy(
                 }
             }
         }
-        if desired.is_some_and(|p| p.enabled && p.routing.peer_direct) {
+        if let Some(desired) = desired.filter(|p| p.enabled && p.routing.peer_direct) {
+            let active = state.profiles.read().await.get(name).cloned();
+            if active.is_some_and(|profile| {
+                profile.peer_direct_cipher != desired.routing.peer_direct_cipher
+            }) {
+                log::info!(
+                    "profile '{}': restart the worker to change routing.peer_direct_cipher",
+                    name
+                );
+            }
             if !enabled.load(Ordering::Acquire) {
                 log::info!(
                     "profile '{}': restart the worker to enable routing.peer_direct",
@@ -1395,6 +1419,7 @@ pub(super) async fn panel_snapshot(profile: &ProfileRuntime, offset: usize) -> s
     });
     json!({"enabled":profile.peer_direct_enabled.load(Ordering::Acquire),
         "lan_enabled":profile.peer_lan_enabled.load(Ordering::Acquire),
+        "cipher": profile.peer_direct_cipher.as_str(),
         "observer_ready":profile.peer_observer.is_ready(), "total":active.len(), "offset":offset,
         "page_size":PEER_PAGE_SIZE, "pairs":pairs, "paused":paused, "last_rejection":last_rejection})
 }
@@ -1643,6 +1668,7 @@ mod tests {
         users: UsersDb,
         now: Instant,
         pair: Addresses,
+        cipher: PeerCipher,
     }
 
     impl Fixture {
@@ -1660,6 +1686,7 @@ mod tests {
                 users: UsersDb::default(),
                 now: Instant::now(),
                 pair,
+                cipher: PeerCipher::Auto,
             };
             fixture.add_endpoint(1, pair.local, telemetry);
             fixture.add_endpoint(2, pair.peer, telemetry);
@@ -1676,6 +1703,7 @@ mod tests {
             inner.peer_authorization = true;
             inner.peer_discovery = telemetry.then(|| Discovery {
                 telemetry,
+                cipher: true,
                 ..Default::default()
             });
             self.users.users.push(UserEntry {
@@ -1689,6 +1717,7 @@ mod tests {
         fn receive(&mut self, actor: u64, message: Message, after: Duration) -> Vec<Delivery> {
             let policy = Policy {
                 lan_pool: None,
+                cipher: self.cipher,
                 profile: "test",
                 reserved: &[],
                 users: &self.users,
@@ -1835,6 +1864,32 @@ mod tests {
     }
 
     #[test]
+    fn required_peer_cipher_reaches_both_capable_clients_and_excludes_older_ones() {
+        let cipher = PeerCipher::Aes256Gcm;
+        let mut old = Fixture::new("10.76.0.2", "10.76.0.3");
+        old.cipher = cipher;
+        assert!(old.propose(1, Duration::ZERO).is_empty());
+
+        let mut compatible = Fixture::with_telemetry("10.76.0.2", "10.76.0.3", true);
+        compatible.cipher = cipher;
+        let id = compatible.invite();
+        let grants = compatible.receive(
+            2,
+            Message::Accept {
+                listen_port: 45444,
+                id,
+                request_id: CONSENT,
+                local_key: SECOND,
+            },
+            Duration::from_secs(1),
+        );
+        assert_eq!(grants.len(), 2);
+        assert!(grants.into_iter().all(|(_, frame)| {
+            matches!(frame, Message::Grant { cipher: selected, .. } if selected == cipher)
+        }));
+    }
+
+    #[test]
     fn both_live_peers_receive_grants_only_after_the_invited_sessions_acceptance() {
         for (first, second) in [("10.76.0.2", "10.76.0.3"), ("fd76::2", "fd76::3")] {
             let mut f = Fixture::new(first, second);
@@ -1882,6 +1937,7 @@ mod tests {
                                 45444
                             ),
                             lan: None,
+                            cipher: PeerCipher::Auto,
                             valid_seconds: peer::MAX_GRANT_SECONDS
                         }
                 );
@@ -2008,6 +2064,7 @@ mod tests {
         );
         let policy = Policy {
             lan_pool: None,
+            cipher: PeerCipher::Auto,
             profile: "test",
             reserved: &[],
             users: &f.users,
@@ -2071,6 +2128,7 @@ mod tests {
         let reserved = ["10.76.0.1".parse().unwrap()];
         let policy = Policy {
             lan_pool: None,
+            cipher: PeerCipher::Auto,
             profile: "test",
             reserved: &reserved,
             users: &f.users,

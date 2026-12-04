@@ -4,6 +4,7 @@
 mod tls;
 mod udp;
 
+use crate::config::peer_cipher::PeerCipher;
 use crate::protocol::control_v2::peer::{ExchangeId, KeyPin};
 use anyhow::{ensure, Result};
 use bytes::{Buf, BytesMut};
@@ -26,6 +27,7 @@ pub(super) struct Credentials {
     pub id: ExchangeId,
     pub local: Identity,
     pub peer: KeyPin,
+    pub cipher: PeerCipher,
     pub initiator: bool,
 }
 

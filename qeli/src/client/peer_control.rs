@@ -1,6 +1,7 @@
 //! Consent for direct paths on one authenticated Qeli session.
 //! Permission prepares a peer transport. It never changes forwarding on its own.
 
+use crate::config::peer_cipher::PeerCipher;
 use crate::protocol::capabilities::{
     peer_discovery_negotiated, ClientCapabilities, ServerCapabilities,
 };
@@ -34,6 +35,8 @@ pub(super) struct Intent {
 #[derive(Default)]
 pub(super) struct SessionConsent {
     pub(super) telemetry: bool,
+    cipher: PeerCipher,
+    cipher_negotiated: bool,
     leases: Vec<IpAddr>,
     lan_enabled: bool,
     pub(super) lifecycle: bool,
@@ -76,6 +79,7 @@ impl SessionConsent {
             .map_err(|error| log::debug!("peer consent creation failed: {error}"))
             .ok()?;
         consent.lifecycle = self.lifecycle;
+        consent.cipher = self.cipher;
         if intent.outbound {
             consent.note_demand(now);
         }
@@ -168,9 +172,16 @@ impl SessionConsent {
                 }
             }
             Message::Grant {
-                addresses, id, lan, ..
+                addresses,
+                id,
+                lan,
+                cipher,
+                ..
             } => {
-                if (lan.is_none() || self.lan_enabled) && !self.is_retired(id) {
+                if (lan.is_none() || self.lan_enabled)
+                    && (cipher == PeerCipher::Auto || self.cipher_negotiated)
+                    && !self.is_retired(id)
+                {
                     if let Some(pair) = self.find(addresses) {
                         receive_for_pair(pair, message, now);
                     }
@@ -246,6 +257,13 @@ pub(super) fn peer_consent_session(
     (!leases.is_empty()).then(|| {
         Arc::new(Mutex::new(SessionConsent {
             leases,
+            cipher: config.routing.peer_direct_cipher,
+            cipher_negotiated: client.is_some_and(|caps| {
+                caps.core_bits & crate::protocol::capabilities::client_capability::PEER_CIPHER_V1
+                    != 0
+            }) && server.is_some_and(|caps| {
+                caps.contains(crate::protocol::capabilities::server_capability::PEER_CIPHER_V1)
+            }),
             telemetry: server.is_some_and(|caps| {
                 caps.contains(crate::protocol::capabilities::server_capability::PEER_TELEMETRY_V1)
             }) && client.is_some_and(|caps| {
@@ -350,6 +368,7 @@ pub(super) struct PeerGrant {
     pub(super) peer_key: KeyPin,
     pub(super) endpoint: SocketAddr,
     pub(super) lan: Option<LanScope>,
+    pub(super) cipher: PeerCipher,
 }
 
 #[derive(Clone, Copy)]
@@ -394,6 +413,7 @@ enum State {
         peer_key: KeyPin,
         endpoint: SocketAddr,
         lan: Option<LanScope>,
+        cipher: PeerCipher,
         round: u32,
         until: Instant,
         verified_lan: bool,
@@ -411,6 +431,7 @@ pub(crate) struct PeerConsent {
     retry_after: Option<Instant>,
     renewal: Option<Pending>,
     lifecycle: bool,
+    cipher: PeerCipher,
     ack: Option<Pending>,
     state: State,
     last_retired: Option<ExchangeId>,
@@ -434,6 +455,7 @@ impl PeerConsent {
             retry_after: None,
             renewal: None,
             lifecycle: false,
+            cipher: PeerCipher::Auto,
             ack: None,
             state: State::Dormant,
             last_retired: None,
@@ -586,6 +608,7 @@ impl PeerConsent {
                 peer_key,
                 endpoint,
                 lan,
+                cipher,
                 valid_seconds,
             } => {
                 let State::Pending(pending) = self.state else {
@@ -607,6 +630,12 @@ impl PeerConsent {
                 {
                     return;
                 }
+                let cipher = match (self.cipher, cipher) {
+                    (PeerCipher::Auto, server) => server,
+                    (local, PeerCipher::Auto) => local,
+                    (local, server) if local == server => local,
+                    _ => return,
+                };
                 // Anchor lifetime to the first local consent, including in-flight time.
                 // Delayed grants after retries must not add another validity interval.
                 let until = pending.started + Duration::from_secs(u64::from(valid_seconds));
@@ -627,6 +656,7 @@ impl PeerConsent {
                         peer_key,
                         endpoint,
                         lan,
+                        cipher,
                         round: 0,
                         until,
                         verified_lan: false,
@@ -714,8 +744,8 @@ impl PeerConsent {
     pub(super) fn permits(&self, grant: &PeerGrant, now: Instant) -> bool {
         self.addresses == grant.addresses
             && Arc::ptr_eq(&self.key, &grant.key)
-            && matches!(self.state, State::Granted { id, peer_key, endpoint, lan, until, .. }
-                if now < until && id == grant.id && peer_key == grant.peer_key && endpoint == grant.endpoint && lan == grant.lan)
+            && matches!(self.state, State::Granted { id, peer_key, endpoint, lan, cipher, until, .. }
+                if now < until && id == grant.id && peer_key == grant.peer_key && endpoint == grant.endpoint && lan == grant.lan && cipher == grant.cipher)
     }
 
     pub(super) fn observed_udp(&self, grant: &PeerGrant, now: Instant) -> Option<u16> {
@@ -745,6 +775,7 @@ impl PeerConsent {
                 peer_key,
                 endpoint,
                 lan,
+                cipher,
                 until,
                 ..
             } if now < until => Some(PeerGrant {
@@ -752,6 +783,7 @@ impl PeerConsent {
                 peer_key,
                 endpoint,
                 lan,
+                cipher,
                 addresses: self.addresses,
                 key: self.key.clone(),
             }),
@@ -879,6 +911,7 @@ mod tests {
             peer_key: PEER_KEY,
             endpoint: "198.51.100.2:45444".parse().unwrap(),
             lan: None,
+            cipher: PeerCipher::Auto,
             valid_seconds,
         }
     }

@@ -781,6 +781,19 @@
                 <span class="block text-xs text-slate-500">Both clients must opt in. Direct traffic is encrypted but uses its own format without server tunnel masking. The server does not count direct bytes.</span>
               </span>
             </label>
+            <label class="field-toggle" x-show="{{peerDirectSupported}} && cfg.profiles[activeTab].routing.peer_direct">
+              <span class="flex-1">
+                <span class="block text-sm font-medium text-white">Direct connection encryption</span>
+                <span class="block text-xs text-slate-500">The selected cipher applies to direct TCP and UDP after a profile restart. Incompatible peers use the server.</span>
+              </span>
+              <select class="inp inp-compact inp-fit flex-shrink-0"
+                      x-model="cfg.profiles[activeTab].routing.peer_direct_cipher" @change="markDirty()">
+                <option value="auto">Auto</option>
+                <option value="aes_128_gcm">AES-128-GCM</option>
+                <option value="aes_256_gcm">AES-256-GCM</option>
+                <option value="chacha20_poly1305">ChaCha20-Poly1305</option>
+              </select>
+            </label>
             <label class="flex items-center gap-2"
                    x-show="cfg.profiles[activeTab].routing.peer_direct && cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
               <input type="checkbox" x-model="cfg.profiles[activeTab].routing.peer_direct_lan" @change="markDirty()">
@@ -2125,7 +2138,7 @@ function configPage() {
       const skel = {
         bind: {}, tun: {}, pool: { ipv6: {} }, dns: {}, dhcp: {},
         roaming: { enabled: false, grace_secs: 30, max_orphaned: 256, max_orphan_bytes: 67108864 },
-        routing: { nat: {}, ipv6: { ndp_proxy: 'off', ndp_proxy_interface: '', ndp_proxy_source: '', ndp_proxy_router: false, ndp_proxy_override: false, ndp_proxy_announce_interval_secs: 0 } },
+        routing: { peer_direct_cipher: 'auto', nat: {}, ipv6: { ndp_proxy: 'off', ndp_proxy_interface: '', ndp_proxy_source: '', ndp_proxy_router: false, ndp_proxy_override: false, ndp_proxy_announce_interval_secs: 0 } },
         performance: { tcp: {}, tun: {}, connection: {} },
         obfuscation: {
           tls: { reality_proxy: {} },

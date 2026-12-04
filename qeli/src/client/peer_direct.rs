@@ -918,6 +918,7 @@ async fn run_pair(underlay: &PeerUnderlay, sockets: &PeerSockets, pair: &Arc<Pai
         id: pair.grant.id,
         local: identity,
         peer: pair.grant.peer_key,
+        cipher: pair.grant.cipher,
         initiator: pair.grant.addresses.local < pair.grant.addresses.peer,
     };
     // Both futures borrow the same socket-policy owner. Cancelling run_pair drops

@@ -453,6 +453,13 @@ fn profile_to(p: &ProfileConfig) -> Section {
     if p.routing.peer_direct_lan {
         put(&mut s, "routing.peer_direct_lan", true);
     }
+    if p.routing.peer_direct_cipher != super::peer_cipher::PeerCipher::Auto {
+        put(
+            &mut s,
+            "routing.peer_direct_cipher",
+            p.routing.peer_direct_cipher.as_str(),
+        );
+    }
     put(&mut s, "routing.forward_private", p.routing.forward_private);
     put(&mut s, "routing.nat.enabled", p.routing.nat.enabled);
     put_str(&mut s, "routing.nat.interface", &p.routing.nat.interface);
@@ -903,6 +910,10 @@ fn profile_from(s: &Section) -> ProfileConfig {
         s.bool_or("routing.client_to_client", base.routing.client_to_client);
     p.routing.peer_direct = s.bool_or("routing.peer_direct", base.routing.peer_direct);
     p.routing.peer_direct_lan = s.bool_or("routing.peer_direct_lan", base.routing.peer_direct_lan);
+    p.routing.peer_direct_cipher = s.parse_or(
+        "routing.peer_direct_cipher",
+        base.routing.peer_direct_cipher,
+    );
     p.routing.forward_private = s.bool_or("routing.forward_private", base.routing.forward_private);
     p.routing.nat.enabled = s.bool_or("routing.nat.enabled", base.routing.nat.enabled);
     p.routing.nat.interface = s
@@ -2019,6 +2030,40 @@ obf.quic.enabled = true
             groups: cfg.auth.groups,
         };
         assert!(db.validate_network_fields().is_err());
+    }
+
+    #[test]
+    fn direct_cipher_is_strict_and_roundtrips_through_ini_and_panel_json() {
+        use super::super::peer_cipher::PeerCipher;
+        let base = "[profile:test]\ntun.device_type = tun\nrouting.client_to_client = true\nrouting.peer_direct = true\n";
+        for cipher in [
+            PeerCipher::Auto,
+            PeerCipher::Aes128Gcm,
+            PeerCipher::Aes256Gcm,
+            PeerCipher::ChaCha20Poly1305,
+        ] {
+            let raw = format!("{base}routing.peer_direct_cipher = {}\n", cipher.as_str());
+            let (cfg, findings) = crate::config::parse_server_config_reporting(&raw).unwrap();
+            assert!(findings.is_empty(), "{findings:?}");
+            assert_eq!(cfg.profiles[0].routing.peer_direct_cipher, cipher);
+            let json = serde_json::to_value(&cfg).unwrap();
+            assert_eq!(
+                json["profiles"][0]["routing"]["peer_direct_cipher"],
+                cipher.as_str()
+            );
+            let from_panel: super::super::server::ServerConfig =
+                serde_json::from_value(json).unwrap();
+            let saved = from_panel.to_ini_string();
+            let (roundtrip, findings) =
+                crate::config::parse_server_config_reporting(&saved).unwrap();
+            assert!(findings.is_empty(), "{findings:?}");
+            assert_eq!(roundtrip.profiles[0].routing.peer_direct_cipher, cipher);
+        }
+        let (_, findings) = crate::config::parse_server_config_reporting(&format!(
+            "{base}routing.peer_direct_cipher = none\n"
+        ))
+        .unwrap();
+        assert!(!findings.is_empty());
     }
 
     #[test]

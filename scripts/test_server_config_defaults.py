@@ -12,7 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-sources=["qeli/src/config/mod.rs","qeli/src/config/server.rs"]
+sources=["qeli/src/config/mod.rs","qeli/src/config/server.rs","qeli/src/config/peer_cipher.rs"]
 src="\n".join((ROOT/p).read_text(encoding="utf-8") for p in sources)
 src=re.sub(r"^\s*//[^\n]*","",src,flags=re.M)
 structs={}
@@ -124,7 +124,7 @@ def documented_scalar_defaults(text):
 
 class ServerDefaultDocumentationTests(unittest.TestCase):
     def test_all_explicit_scalar_reader_defaults_match_both_references(self):
-        self.assertEqual(len(inventory),140,"update reader extractor/coverage when source changes")
+        self.assertEqual(len(inventory),141,"update reader extractor/coverage when source changes")
         peer = inventory["profile.routing.peer_direct"]
         self.assertEqual((peer["field"], peer["accessor"], peer["value"]), ("routing.peer_direct", "bool_or", "false"))
         self.assertFalse({k:v["error"] for k,v in inventory.items() if v["error"]})

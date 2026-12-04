@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::peer_cipher::PeerCipher;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -1132,6 +1133,9 @@ pub struct RoutingConfig {
     /// Permit direct IPv4 LAN routing from live client_subnet ownership.
     #[serde(default)]
     pub peer_direct_lan: bool,
+    /// Cipher required for direct TCP and UDP paths in this profile.
+    #[serde(default)]
+    pub peer_direct_cipher: PeerCipher,
     #[serde(default = "default_true")]
     pub forward_private: bool,
     /// Command run once after this profile's TUN + NAT are up (Linux only, root).

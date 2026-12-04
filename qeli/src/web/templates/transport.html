@@ -117,6 +117,8 @@
                 <dt>Configured direct peers</dt><dd x-text="yesNo(selectedProfile.routing.peer_direct)"></dd>
                 <dt>Worker direct peers</dt><dd x-text="peers ? yesNo(peers.enabled) : qeliT('Unavailable')"></dd>
                 <dt>Worker direct LAN routing</dt><dd x-text="peers ? yesNo(peers.lan_enabled) : qeliT('Unavailable')"></dd>
+                <dt>Configured direct cipher</dt><dd x-text="selectedProfile.routing.peer_direct_cipher"></dd>
+                <dt>Worker direct cipher</dt><dd x-text="peers?.cipher ?? qeliT('Unavailable')"></dd>
                 <dt>UDP observation available</dt><dd x-text="peers ? yesNo(peers.observer_ready) : qeliT('Unavailable')"></dd>
               </dl>
               <p class="text-xs" role="status" x-show="peerError" x-text="peerError"></p>

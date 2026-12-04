@@ -48,6 +48,7 @@ pub mod server_capability {
     pub const TCP_ACK_RECOVERY_V2: u64 = 1 << 21;
     pub const PEER_TELEMETRY_V1: u64 = 1 << 22;
     pub const PEER_REVOKE_ACK_V1: u64 = 1 << 23;
+    pub const PEER_CIPHER_V1: u64 = 1 << 24;
     pub const ROAMING_RESERVED: u64 =
         UDP_ROAM_V1 | TCP_RESUME_V1 | TCP_HANDOVER_V1 | TCP_RESUME_V2 | TCP_HANDOVER_V2;
 }
@@ -77,6 +78,7 @@ pub mod client_capability {
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 18;
     pub const PEER_TELEMETRY_V1: u64 = 1 << 19;
     pub const PEER_REVOKE_ACK_V1: u64 = 1 << 20;
+    pub const PEER_CIPHER_V1: u64 = 1 << 21;
     pub const ROAMING_RESERVED: u64 =
         UDP_ROAM_V1 | TCP_RESUME_V1 | TCP_HANDOVER_V1 | TCP_RESUME_V2 | TCP_HANDOVER_V2;
 }
@@ -139,7 +141,8 @@ impl ServerCapabilities {
             | server_capability::PEER_CONTINUITY_V1
             | server_capability::PEER_LIFECYCLE_V1
             | server_capability::PEER_TELEMETRY_V1
-            | server_capability::PEER_REVOKE_ACK_V1;
+            | server_capability::PEER_REVOKE_ACK_V1
+            | server_capability::PEER_CIPHER_V1;
         self.bits &= !FEATURES;
         if cfg!(feature = "experimental-peer-control")
             && profile_allows
@@ -448,6 +451,9 @@ pub fn negotiate_client_capabilities(
         }
         if server.contains(server_capability::PEER_REVOKE_ACK_V1) {
             core_bits |= client_capability::PEER_REVOKE_ACK_V1;
+        }
+        if server.contains(server_capability::PEER_CIPHER_V1) {
+            core_bits |= client_capability::PEER_CIPHER_V1;
         }
     }
     #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]

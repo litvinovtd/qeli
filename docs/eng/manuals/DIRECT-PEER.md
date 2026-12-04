@@ -15,7 +15,7 @@ Use this feature between trusted devices or office gateways to reduce forwarding
 | macOS | Native recipe includes the core. With the Qeli kill switch, peer traffic uses server forwarding. | The universal2 library built and passed ABI checks. Network testing on macOS is pending. |
 | iOS | Native recipe includes the core. | Build and network qualification require the iPhone SDK and an iOS test device or simulator. |
 | OpenWrt and Keenetic | OpenWrt x86_64, ARM64 and ARMv7 and Keenetic ARM64 can be built with direct paths. | The x86_64 router binary passed a Linux lab network test. ARM builds were checked. On-device router testing is pending. |
-| Windows and MIPS | Stock Windows packages and MIPS router binaries use server forwarding. Omit `peer_direct` and `peer_direct_transport` from their INI. | The experimental Windows DLL passed UDP, TCP and relay tests with a simulated network plan. Testing the stock app with Wintun and WinDivert is pending. |
+| Windows and MIPS | Stock Windows packages and MIPS router binaries use server forwarding. Omit `peer_direct`, `peer_direct_transport` and `peer_direct_cipher` from their INI. | The experimental Windows DLL passed UDP, TCP and relay tests with a simulated network plan. Testing the stock app with Wintun and WinDivert is pending. |
 
 A Windows x64 test library can include the shared direct peer transport with `transport-core-ffi,experimental-peer-client`. It supports negotiating a direct path between VPN addresses for a profile with `peer_direct = true`. With `kill_switch = true`, direct peers require a Windows runtime that registers the peer firewall callback. The Windows runtime scopes the permits to the Qeli executable, the physical interface, and the endpoints of exclusive Qeli sockets. If the callback is missing or denies the permit, traffic uses the server. Stock Windows packages continue to use server forwarding.
 
@@ -133,9 +133,21 @@ If the preferred path's queue is full, an individual packet can use the next eli
 Both direct transports use mutual TLS 1.3 authentication. Each gateway checks the other gateway's public key against the SHA-256 fingerprint in its grant and verifies an ECDSA P-256 signature with SHA-256. Both gateways also confirm the grant identifier. Each endpoint validates the assigned VPN addresses and authorized LAN prefixes when sending and receiving packets.
 
 - **TCP.** Application data travels in TLS 1.3 records. `rustls` negotiates AES-256-GCM, AES-128-GCM or ChaCha20-Poly1305. [rustls cipher suites](https://github.com/rustls/rustls/blob/v/0.23.46/rustls/src/crypto/ring/mod.rs).
-- **UDP.** Qeli derives a separate 256-bit key for each direction from the TLS 1.3 handshake. ChaCha20-Poly1305 encrypts and authenticates datagrams. The receive window rejects duplicate and excessively old packets. Renewing a grant keeps the active UDP channel. A new handshake establishes new keys. [TLS 1.3 exporters](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.5).
+- **UDP.** The TLS 1.3 exporter derives independent keys for each direction for the selected AEAD. The receive window rejects duplicate and excessively old packets. Renewing a grant keeps the active UDP channel. A new handshake establishes new keys. [TLS 1.3 exporters](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.5).
 
 In normal operation, direct data is encrypted between gateways and bypasses the server. The server remains a trusted party because it supplies the public-key fingerprints and external addresses to both gateways. Peers learn each other's external addresses, and an on-path observer can see addresses, traffic volume and timing. Server forwarding uses the main tunnel's encryption settings. [Threat model](../reference/THREAT-MODEL.md).
+
+### Selecting the cipher
+
+In the panel, open **Configuration → profile → Routing → Direct connection encryption**. The setting takes effect after restarting the profile's worker. The equivalent setting in the server INI profile section is:
+
+```ini
+routing.peer_direct_cipher = aes_256_gcm
+```
+
+The choices are `auto`, `aes_128_gcm`, `aes_256_gcm`, and `chacha20_poly1305`. With `auto`, direct TCP negotiates its TLS 1.3 cipher suite and UDP uses ChaCha20-Poly1305. An explicit selection requires that algorithm for both TCP and UDP. Both clients must support the selection for a direct path to open. Otherwise, traffic uses the server.
+
+A client with `peer_direct_cipher = auto` accepts the server selection. You can set an explicit `peer_direct_cipher` in the client's `[qeli]` section. With the server set to `auto`, both clients must select the same explicit cipher. If their selections differ, or if one client stays on `auto` without an explicit profile policy, traffic uses the server. On OpenWrt the equivalent UCI key is `qeli.main.peer_direct_cipher`. The client setting stays in the INI and is omitted from `qeli://` links.
 
 ### Recovering the main TCP carrier
 

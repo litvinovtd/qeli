@@ -210,6 +210,7 @@ pub async fn health(
                 "client_to_client": profile.routing.client_to_client,
                 "peer_direct": profile.routing.peer_direct,
                 "peer_direct_lan": profile.routing.peer_direct_lan,
+                "peer_direct_cipher": profile.routing.peer_direct_cipher,
                 "advertised_routes": profile.routing.advertised_routes.len(),
             },
             "dns": {
