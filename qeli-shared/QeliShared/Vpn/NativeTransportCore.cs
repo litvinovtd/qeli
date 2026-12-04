@@ -70,6 +70,21 @@ internal static unsafe class NativeTransportCore
     internal const ulong CorePathTransactions = 1UL << 13;
     internal const ulong CorePathRefreshEvents = 1UL << 14;
     internal const ulong CoreManagementEvents = 1UL << 15;
+    private const ulong CoreWindowsPeerFirewall = 1UL << 17;
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int WindowsPeerFirewallCallback(byte* request, nuint length);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int qeli_client_set_windows_peer_policy(
+        ulong handle, WindowsPeerFirewallCallback callback);
+
+    internal static void SetWindowsPeerFirewall(ulong handle, WindowsPeerFirewallCallback callback)
+    {
+        if ((qeli_client_core_capabilities() & CoreWindowsPeerFirewall) == 0) return;
+        Check(qeli_client_set_windows_peer_policy(handle, callback),
+            "qeli_client_set_windows_peer_policy");
+    }
 
     internal const int MaxPacketBytes = 65_535;
     internal const int MaxBatchPackets = 64;

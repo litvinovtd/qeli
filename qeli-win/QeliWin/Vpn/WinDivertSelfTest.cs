@@ -339,6 +339,26 @@ internal static class WinDivertSelfTest
             && killSwitchFilter.Contains("ip.DstAddr == 192.0.2.53", StringComparison.Ordinal)
             && killSwitchFilter.Contains("udp.DstPort == 67", StringComparison.Ordinal));
 
+        var peerScope = new WindowsPeerScope(7, 17, false,
+            IPAddress.Parse("192.0.2.10"), 49800, IPAddress.Parse("198.51.100.20"), 49801);
+        string peerFilter = WinDivertKillSwitchGate.BuildFilter(
+            42, new[] { "203.0.113.7" }, Array.Empty<string>(), new[] { peerScope });
+        check("peer kill-switch: permit is scoped to the interface and both UDP endpoints",
+            peerFilter.Contains("(ifIdx == 7 and ip and ip.SrcAddr == 192.0.2.10"
+                + " and ip.DstAddr == 198.51.100.20 and udp and udp.SrcPort == 49800"
+                + " and udp.DstPort == 49801)", StringComparison.Ordinal));
+        check("peer kill-switch: WinDivert compiles strict and peer filters without the driver",
+            WinDivertNative.WinDivertHelperCompileFilter(killSwitchFilter,
+                WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0, out _, out _)
+            && WinDivertNative.WinDivertHelperCompileFilter(peerFilter,
+                WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0, out _, out _));
+        string peerRules = peerScope.AddRules(9, "qeli_ks", @"C:\Program Files\Qeli\qeli-cli.exe", "Ethernet");
+        check("peer kill-switch: firewall permits are bound to the executable and exact sockets",
+            peerRules.Contains(@"-Program 'C:\Program Files\Qeli\qeli-cli.exe'", StringComparison.Ordinal)
+            && peerRules.Contains("-InterfaceAlias 'Ethernet'", StringComparison.Ordinal)
+            && peerRules.Contains("-LocalPort 49800", StringComparison.Ordinal)
+            && peerRules.Contains("-RemotePort 49801", StringComparison.Ordinal));
+
         string restoreScript = KillSwitch.BuildRestoreScriptForTest(
             new Dictionary<string, string>
             {
@@ -890,7 +910,7 @@ internal static class WinDivertSelfTest
                 killSwitchFilter, WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0,
                 out _, out _);
             C("elevated: strict kill-switch filter compiles",
-                killSwitchCompiled || Marshal.GetLastWin32Error() == 0);
+                killSwitchCompiled);
 
             var adapter = new WinDivertAdapter(
                 IPAddress.Parse("10.8.0.2"),

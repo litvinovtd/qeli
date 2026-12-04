@@ -217,6 +217,9 @@ jobs:
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp overlap
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp nat
           sudo python3 -B ../scripts/p2p_profile_slot_capacity.py "$PWD/target/release/qeli"
+      - name: Verify direct peer management and telemetry through the panel
+        timeout-minutes: 10
+        run: sudo python3 -B ../scripts/p2p_peer_panel_netns.py "$PWD/target/release/qeli"
       - name: Route the full office mesh with five and six gateways
         timeout-minutes: 7
         run: |
@@ -1081,7 +1084,7 @@ jobs:
               --target ${{ matrix.target }}
           else
             RUSTFLAGS='' cargo +${{ matrix.toolchain }} zigbuild --locked --jobs 1 \
-              --release --bin qeli-client --no-default-features --features client-bin \
+              --release --bin qeli-client --no-default-features --features client-bin,experimental-peer-client \
               --target ${{ matrix.target }}
           fi
       - name: Verify static target ELF

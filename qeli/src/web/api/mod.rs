@@ -47,6 +47,10 @@ pub fn routes() -> Router<Arc<ServerState>> {
         .route("/system", get(system::get_system))
         .route("/metrics", get(system::get_metrics))
         .route("/transport/health", get(transport::health))
+        .route(
+            "/transport/peers",
+            get(transport::peers).post(transport::pause_peer_pair),
+        )
         // Per-user lifetime usage + data caps / expiry (Tier-2)
         .route("/usage", get(usage::get_usage))
         .route("/usage/{username}/limit", post(usage::set_limit))
@@ -86,6 +90,7 @@ pub fn routes() -> Router<Arc<ServerState>> {
         .route("/users", get(users::list_users))
         .route("/users", post(users::create_user))
         .route("/users/{username}", get(users::get_user))
+        .route("/users/{username}/peer-policy", get(users::peer_policy))
         .route("/users/{username}", put(users::update_user))
         .route("/users/{username}", delete(users::delete_user))
         .route("/users/{username}/enable", post(users::enable_user))

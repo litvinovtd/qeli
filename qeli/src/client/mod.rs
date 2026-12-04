@@ -19,11 +19,23 @@ mod network_task;
 mod openwrt_status_tests;
 #[cfg(all(
     feature = "experimental-peer-client",
-    any(target_os = "linux", target_os = "android")
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    )
 ))]
 mod peer_control;
 #[cfg(all(
-    any(target_os = "linux", target_os = "android"),
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    ),
     feature = "experimental-peer-client"
 ))]
 mod peer_direct;
@@ -31,17 +43,40 @@ mod peer_direct;
 mod peer_reverse;
 #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
 mod peer_socket;
-#[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
-#[path = "peer_socket_android.rs"]
+#[cfg(all(
+    any(target_os = "android", target_os = "macos", target_os = "ios"),
+    feature = "experimental-peer-client"
+))]
+#[path = "peer_socket_unix.rs"]
+pub(crate) mod peer_socket;
+#[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+#[path = "peer_socket_windows.rs"]
 pub(crate) mod peer_socket;
 #[cfg(all(
-    any(target_os = "linux", target_os = "android"),
+    any(target_os = "macos", target_os = "ios"),
+    feature = "experimental-peer-client"
+))]
+mod peer_socket_darwin;
+#[cfg(all(
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    ),
     feature = "experimental-peer-client"
 ))]
 mod peer_wire;
 #[cfg(all(
     feature = "experimental-peer-client",
-    any(target_os = "linux", target_os = "android")
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    )
 ))]
 use peer_control::{
     peer_consent_session, peer_control_output, receive_peer_control, SharedPeerConsent,
@@ -267,7 +302,13 @@ fn is_supported_inner_packet(
 }
 
 #[cfg(all(
-    any(target_os = "linux", target_os = "android"),
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    ),
     feature = "experimental-peer-client"
 ))]
 fn deliver_peer_packet(
@@ -1852,7 +1893,15 @@ pub(crate) trait PathController: Send + Sync {
 }
 
 pub(crate) trait ClientPlatform {
-    #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+    #[cfg(all(
+        any(
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        ),
+        feature = "experimental-peer-client"
+    ))]
     fn peer_underlay(
         &self,
         _config: &crate::config::client::ClientConfig,
@@ -2242,7 +2291,13 @@ impl ClientStatusReporter {
         });
         #[cfg(all(
             feature = "experimental-peer-client",
-            any(target_os = "linux", target_os = "android")
+            any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            )
         ))]
         let body = {
             let mut body = body;
@@ -4624,7 +4679,13 @@ struct StreamPump {
     pipeline_rx: bool,
     #[cfg(all(
         feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android")
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
     ))]
     peer_consent: SharedPeerConsent,
     management_v1: bool,
@@ -5505,7 +5566,13 @@ struct ClientTcpRxMetrics<'a> {
 struct ClientManagementRx<'a> {
     #[cfg(all(
         feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android")
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
     ))]
     peer_consent: &'a SharedPeerConsent,
     #[cfg(feature = "experimental-roaming")]
@@ -5545,7 +5612,13 @@ fn deliver_client_tcp_plaintext(
     // Recordized NOTICE/legacy management is still handled inside the decoded packet loop.
     #[cfg(all(
         feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android")
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
     ))]
     if receive_peer_control(management.peer_consent, record.as_ref()) {
         return true;
@@ -5574,7 +5647,13 @@ fn deliver_client_tcp_plaintext(
         for bytes in packets {
             #[cfg(all(
                 feature = "experimental-peer-client",
-                any(target_os = "linux", target_os = "android")
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "windows",
+                    target_os = "macos",
+                    target_os = "ios"
+                )
             ))]
             if receive_peer_control(management.peer_consent, &bytes) {
                 continue;
@@ -5717,7 +5796,13 @@ mod tcp_downlink_tests {
             ClientManagementRx {
                 #[cfg(all(
                     feature = "experimental-peer-client",
-                    any(target_os = "linux", target_os = "android")
+                    any(
+                        target_os = "linux",
+                        target_os = "android",
+                        target_os = "windows",
+                        target_os = "macos",
+                        target_os = "ios"
+                    )
                 ))]
                 peer_consent: &None,
                 #[cfg(feature = "experimental-roaming")]
@@ -6046,7 +6131,13 @@ where
         let management_v1 = cfg.management_v1;
         #[cfg(all(
             feature = "experimental-peer-client",
-            any(target_os = "linux", target_os = "android")
+            any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            )
         ))]
         let peer_consent = cfg.peer_consent.clone();
         #[cfg(feature = "experimental-roaming")]
@@ -6087,7 +6178,13 @@ where
             let inner_management_reassembler = management_reassembler.clone();
             #[cfg(all(
                 feature = "experimental-peer-client",
-                any(target_os = "linux", target_os = "android")
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "windows",
+                    target_os = "macos",
+                    target_os = "ios"
+                )
             ))]
             let inner_peer_consent = peer_consent.clone();
             let inner_management_tx = management_tx.clone();
@@ -6111,7 +6208,13 @@ where
                                 ClientManagementRx {
                                     #[cfg(all(
                                         feature = "experimental-peer-client",
-                                        any(target_os = "linux", target_os = "android")
+                                        any(
+                                            target_os = "linux",
+                                            target_os = "android",
+                                            target_os = "windows",
+                                            target_os = "macos",
+                                            target_os = "ios"
+                                        )
                                     ))]
                                     peer_consent: &inner_peer_consent,
                                     negotiated: management_v1,
@@ -6176,7 +6279,7 @@ where
                                             tun,
                                             family_mode,
                                             ClientManagementRx {
-                                                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                                                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                                                 peer_consent: &peer_consent,
                                                 negotiated: management_v1,
                                                 reassembler: &management_reassembler,
@@ -6876,7 +6979,13 @@ where
     // Validate data-plane parameters before acquiring platform resources or invoking hooks.
     #[cfg(all(
         feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android")
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
     ))]
     let peer_consent = peer_consent_session(
         config,
@@ -7000,10 +7109,24 @@ where
     let tun_write_tx = tun_pump.sender_to_tun();
     #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
     let peer_underlay = peer_socket::PeerUnderlay::for_session(config, &tun_name);
-    #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+    #[cfg(all(
+        any(
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        ),
+        feature = "experimental-peer-client"
+    ))]
     let peer_underlay = core.peer_underlay(config);
     #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        ),
         feature = "experimental-peer-client"
     ))]
     let mut direct_paths = peer_direct::DirectPaths::new(
@@ -7134,7 +7257,13 @@ where
         pipeline_rx: config.obfuscation.mode == "reality-tls",
         #[cfg(all(
             feature = "experimental-peer-client",
-            any(target_os = "linux", target_os = "android")
+            any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            )
         ))]
         peer_consent: peer_consent.clone(),
         management_v1,
@@ -7892,8 +8021,11 @@ where
 
             _ = cancel_tick.tick() => {
                 if cancel.load(Ordering::Acquire) { break; }
-                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
-                if let Some(frame) = peer_control_output(&peer_consent).or_else(|| direct_paths.keepalive()) {
+                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
+                if let Some(frame) = peer_control_output(&peer_consent)
+                    .or_else(|| direct_paths.keepalive())
+                    .or_else(|| direct_paths.telemetry())
+                {
                     // This is advisory control. Use a live stream's ordinary bounded queue,
                     // preserving the reserved queue for terminal events and their ACKs.
                     let writers = crate::util::lock_or_recover(&outs, "client::outs");
@@ -7901,12 +8033,12 @@ where
                         let _ = writer.try_send(ClientUplink::Owned(frame));
                     }
                 }
-                #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                 direct_paths.refresh().await;
             }
 
             packet = async {
-                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                 {
                     tokio::select! {
                         biased;
@@ -7914,7 +8046,7 @@ where
                         fresh = tun_pump.recv_from_tun() => fresh.map(ClientUplink::Tun),
                     }
                 }
-                #[cfg(not(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android"))))]
+                #[cfg(not(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"))))]
                 tun_pump.recv_from_tun().await.map(ClientUplink::Tun)
             } => {
                 let Some(ip_packet) = packet else {
@@ -7935,7 +8067,7 @@ where
                     trace::record(trace::Dir::Tx, "client.tcp", ip_packet.len(), 0);
                     runtime_counters.tx_packets.fetch_add(1, Ordering::Relaxed);
                     runtime_counters.tx_bytes.fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
-                    #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                    #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                     if direct_paths.try_send(ip_packet.as_ref()) { continue; }
                 }
                 // Pin by flow hash, lazily dropping any dead stream (closed channel)
@@ -7961,7 +8093,13 @@ where
     }
 
     #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        ),
         feature = "experimental-peer-client"
     ))]
     direct_paths.shutdown().await;
@@ -12208,7 +12346,13 @@ pub(crate) async fn run_udp_tunnel(
         })?;
     #[cfg(all(
         feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android")
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
     ))]
     let peer_consent = peer_consent_session(
         config,
@@ -12324,10 +12468,24 @@ pub(crate) async fn run_udp_tunnel(
     let tun_write_tx = tun_pump.sender_to_tun();
     #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
     let peer_underlay = peer_socket::PeerUnderlay::for_session(config, &tun_name);
-    #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+    #[cfg(all(
+        any(
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        ),
+        feature = "experimental-peer-client"
+    ))]
     let peer_underlay = core.peer_underlay(config);
     #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        ),
         feature = "experimental-peer-client"
     ))]
     let mut direct_paths = peer_direct::DirectPaths::new(
@@ -12357,7 +12515,13 @@ pub(crate) async fn run_udp_tunnel(
     udp_buffer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_activity = tokio::time::Instant::now();
     #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        ),
         feature = "experimental-peer-client"
     ))]
     let mut last_peer_payload = 0;
@@ -12746,11 +12910,14 @@ pub(crate) async fn run_udp_tunnel(
 
             _ = cancel_tick.tick() => {
                 if cancel.load(Ordering::Acquire) { break; }
-                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                 for _ in 0..UDP_PEER_CONTROL_BUDGET {
                     // Bound work per tick without sharing one slow slot among
                     // every office. The consent scheduler only emits due frames.
-                    let Some(frame) = peer_control_output(&peer_consent).or_else(|| direct_paths.keepalive()) else {
+                    let Some(frame) = peer_control_output(&peer_consent)
+                        .or_else(|| direct_paths.keepalive())
+                        .or_else(|| direct_paths.telemetry())
+                    else {
                         break;
                     };
                     if !send_client_udp_terminal_control(&frame, &mut client_tx, &socket,
@@ -12762,7 +12929,7 @@ pub(crate) async fn run_udp_tunnel(
             }
 
             _ = udp_buffer_tick.tick() => {
-                #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                 direct_paths.refresh().await;
                 if last_path_diagnostic.elapsed() >= Duration::from_secs(10) {
                     let current = runtime_counters.udp.path.snapshot();
@@ -13226,7 +13393,7 @@ pub(crate) async fn run_udp_tunnel(
             }
 
             packet = async {
-                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                 {
                     tokio::select! {
                         biased;
@@ -13234,7 +13401,7 @@ pub(crate) async fn run_udp_tunnel(
                         fresh = tun_pump.recv_from_tun() => fresh.map(ClientUplink::Tun),
                     }
                 }
-                #[cfg(not(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android"))))]
+                #[cfg(not(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"))))]
                 tun_pump.recv_from_tun().await.map(ClientUplink::Tun)
             } => {
                 if last_pmtu_data_activity.elapsed() > Duration::from_secs(30) {
@@ -13289,7 +13456,7 @@ pub(crate) async fn run_udp_tunnel(
                     trace::record(trace::Dir::Tx, "client.udp", ip_packet.len(), 0);
                     runtime_counters.tx_packets.fetch_add(1, Ordering::Relaxed);
                     runtime_counters.tx_bytes.fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
-                    #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                    #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                     if direct_paths.try_send(ip_packet.as_ref()) { continue; }
                 }
                 last_activity = tokio::time::Instant::now();
@@ -13357,7 +13524,7 @@ pub(crate) async fn run_udp_tunnel(
                         runtime_counters
                             .tx_bytes
                             .fetch_add(next_packet.len() as u64, Ordering::Relaxed);
-                        #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                        #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                         if direct_paths.try_send(next_packet.as_ref()) { continue; }
                         last_activity = tokio::time::Instant::now();
                         last_tx_inst = last_activity;
@@ -14135,9 +14302,9 @@ pub(crate) async fn run_udp_tunnel(
                         // carrier datagrams suppress reconnect indefinitely.
                         last_activity = tokio::time::Instant::now();
                         last_rx_inst = last_activity;
-                        #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                        #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                         let eligible_peer = if receive_is_draining { &None } else { &peer_consent };
-                        #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                        #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                         if receive_peer_control(eligible_peer, record.as_ref()) {
                             continue;
                         }
@@ -14174,7 +14341,7 @@ pub(crate) async fn run_udp_tunnel(
                             let mut pool_exhausted_drops = 0_u64;
                             let mut oversize_drops = 0_u64;
                             let decode_result = reassembler.decode_with(&record, |bytes| {
-                                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android")))]
+                                #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                                 if receive_peer_control(eligible_peer, bytes) {
                                     return;
                                 }
@@ -14495,7 +14662,7 @@ pub(crate) async fn run_udp_tunnel(
                         break;
                     }
                 }
-                #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "experimental-peer-client"))]
+                #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                 if idle_timeout.as_secs() > 0 {
                     let observed = direct_paths.payload_activity();
                     if observed != last_peer_payload {
@@ -14512,7 +14679,13 @@ pub(crate) async fn run_udp_tunnel(
     }
 
     #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        ),
         feature = "experimental-peer-client"
     ))]
     direct_paths.shutdown().await;
@@ -15676,7 +15849,13 @@ mod tcp_task_shutdown_tests {
                 pipeline_rx,
                 #[cfg(all(
                     feature = "experimental-peer-client",
-                    any(target_os = "linux", target_os = "android")
+                    any(
+                        target_os = "linux",
+                        target_os = "android",
+                        target_os = "windows",
+                        target_os = "macos",
+                        target_os = "ios"
+                    )
                 ))]
                 peer_consent: None,
                 management_v1: final_kick,

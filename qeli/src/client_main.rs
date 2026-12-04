@@ -1,6 +1,7 @@
 //! Standalone qeli **client** binary for routers (Keenetic / Entware) and any
 //! headless Linux client. It drives only the `client` data plane — no server, no
-//! web admin, no `rustls`/`ring` — so it cross-compiles to mipsel/aarch64 musl.
+//! web admin. The basic `client-bin` build keeps MIPS support without `ring`.
+//! Supported ARM and x86 targets can add `experimental-peer-client`.
 //!
 //! Built ONLY under the off-by-default `client-bin` feature (see Cargo.toml and
 //! docs/*/reference/KEENETIC-PORT.md):
@@ -48,6 +49,9 @@ struct Cli {
     /// Client config (flat-INI, `[qeli]` section). Default suits Entware layout.
     #[arg(short, long, default_value = "/opt/etc/qeli/client.conf")]
     config: PathBuf,
+    /// Print whether this binary supports direct peer connections, without reading a profile.
+    #[arg(long)]
+    print_peer_support: bool,
     /// Validate INI and print core/legacy gateway ownership, then exit without connecting.
     #[arg(long)]
     print_gateway_owner: bool,
@@ -69,6 +73,10 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Command::Router(args)) => return qeli::router::run(args).await,
         None => {}
+    }
+    if cli.print_peer_support {
+        println!("{}", cfg!(feature = "experimental-peer-client"));
+        return Ok(());
     }
     if cli.print_gateway_owner {
         let expected = cli

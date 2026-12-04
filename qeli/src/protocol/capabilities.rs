@@ -46,6 +46,8 @@ pub mod server_capability {
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 19;
     pub const TCP_ACK_RECOVERY_V1: u64 = 1 << 20;
     pub const TCP_ACK_RECOVERY_V2: u64 = 1 << 21;
+    pub const PEER_TELEMETRY_V1: u64 = 1 << 22;
+    pub const PEER_REVOKE_ACK_V1: u64 = 1 << 23;
     pub const ROAMING_RESERVED: u64 =
         UDP_ROAM_V1 | TCP_RESUME_V1 | TCP_HANDOVER_V1 | TCP_RESUME_V2 | TCP_HANDOVER_V2;
 }
@@ -73,6 +75,8 @@ pub mod client_capability {
     pub const PEER_CONTINUITY_V1: u64 = 1 << 16;
     pub const PEER_LAN_V1: u64 = 1 << 17;
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 18;
+    pub const PEER_TELEMETRY_V1: u64 = 1 << 19;
+    pub const PEER_REVOKE_ACK_V1: u64 = 1 << 20;
     pub const ROAMING_RESERVED: u64 =
         UDP_ROAM_V1 | TCP_RESUME_V1 | TCP_HANDOVER_V1 | TCP_RESUME_V2 | TCP_HANDOVER_V2;
 }
@@ -103,6 +107,27 @@ pub fn manual_udp_payload_negotiated(
     })
 }
 
+#[cfg(test)]
+#[test]
+fn peer_capabilities_preserve_existing_tcp_recovery_bits() {
+    use server_capability::*;
+    let tcp = TCP_ACK_RECOVERY_V1 | TCP_ACK_RECOVERY_V2;
+    let peer = PEER_TELEMETRY_V1 | PEER_REVOKE_ACK_V1;
+    assert_eq!(peer.count_ones(), 2);
+    assert_eq!(peer & tcp, 0);
+    let capabilities = ServerCapabilities {
+        bits: CONTROL_V2 | tcp | peer,
+    };
+    assert_eq!(
+        capabilities.with_peer_authorization(false).bits,
+        CONTROL_V2 | tcp
+    );
+    assert_eq!(
+        capabilities.with_peer_authorization(true).contains(peer),
+        cfg!(feature = "experimental-peer-control")
+    );
+}
+
 impl ServerCapabilities {
     pub const fn contains(self, required: u64) -> bool {
         self.bits & required == required
@@ -112,7 +137,9 @@ impl ServerCapabilities {
         const FEATURES: u64 = server_capability::PEER_AUTHORIZATION_V1
             | server_capability::PEER_DISCOVERY_V1
             | server_capability::PEER_CONTINUITY_V1
-            | server_capability::PEER_LIFECYCLE_V1;
+            | server_capability::PEER_LIFECYCLE_V1
+            | server_capability::PEER_TELEMETRY_V1
+            | server_capability::PEER_REVOKE_ACK_V1;
         self.bits &= !FEATURES;
         if cfg!(feature = "experimental-peer-control")
             && profile_allows
@@ -386,8 +413,20 @@ pub fn negotiate_client_capabilities(
 
     let roaming_path = crate::transport_core::platform_capability::ROAMING_PATH;
     let mut core_bits = implemented_client_core_capabilities();
+    #[cfg(all(
+        any(target_os = "windows", target_os = "macos", target_os = "ios"),
+        feature = "experimental-peer-client"
+    ))]
+    let native_underlay =
+        platform_bits & crate::transport_core::platform_capability::NATIVE_PEER_UNDERLAY_READY != 0;
+    #[cfg(all(
+        not(any(target_os = "windows", target_os = "macos", target_os = "ios")),
+        feature = "experimental-peer-client"
+    ))]
+    let native_underlay = false;
     #[cfg(feature = "experimental-peer-client")]
     if (cfg!(target_os = "linux")
+        || native_underlay
         || (cfg!(all(target_os = "android", feature = "transport-core-ffi"))
             && platform_bits & crate::transport_core::platform_capability::SOCKET_PROTECT != 0))
         && config.routing.peer_direct
@@ -403,6 +442,12 @@ pub fn negotiate_client_capabilities(
             | client_capability::PEER_CONTINUITY_V1;
         if server.contains(server_capability::PEER_LIFECYCLE_V1) {
             core_bits |= client_capability::PEER_LIFECYCLE_V1;
+        }
+        if server.contains(server_capability::PEER_TELEMETRY_V1) {
+            core_bits |= client_capability::PEER_TELEMETRY_V1;
+        }
+        if server.contains(server_capability::PEER_REVOKE_ACK_V1) {
+            core_bits |= client_capability::PEER_REVOKE_ACK_V1;
         }
     }
     #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
@@ -840,9 +885,18 @@ mod tests {
             ),
             cfg!(any(
                 target_os = "linux",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios",
                 all(target_os = "android", feature = "transport-core-ffi")
             ))
         );
+        #[cfg(target_os = "windows")]
+        {
+            cfg.routing.kill_switch = true;
+            assert!(!negotiated(&cfg, server));
+            cfg.routing.kill_switch = false;
+        }
         assert!(!negotiated(&cfg, implemented_server_capabilities()));
         cfg.auth.bind_static_to_session = false;
         assert!(!negotiated(&cfg, server));

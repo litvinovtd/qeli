@@ -12,7 +12,7 @@ banner` / ошибку подключения — причина в этом (т
   mipsel-unknown-linux-musl   — основной парк (MT7621/7628); tier-3 → nightly-2026-06-10 -Zbuild-std.
 
 Линкер/cc для обеих арок — zig (уже стоит на .10) через cargo-zigbuild. Сборка
-client-only (`--no-default-features --features client-bin`) → без `ring` (нет MIPS).
+MIPS использует только `client-bin` без `ring`. ARM64 также включает `experimental-peer-client`.
 Скрипт idempotent: ставит недостающие компоненты тулчейна, потом собирает; не падает
 на первой ошибке — печатает оба результата. Готовые бинари тянет в release/keenetic/.
 

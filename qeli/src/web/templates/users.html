@@ -307,6 +307,14 @@
 
         <!-- Allowed profiles (interface restriction) -->
         <div>
+          <label class="flex items-center gap-2 mb-3">
+            <input type="checkbox" x-model="form.peer_direct_disabled">
+            <span>Use server forwarding for this account</span>
+          </label>
+          <div class="text-xs text-slate-400 mb-3" x-show="modal === 'edit' && workerPeerPolicy">
+            <span x-text="qeliT('Saved peer policy') + ' · ' + peerPolicyLabel('saved_disabled')"></span>
+            <span x-text="qeliT('Worker peer policy') + ' · ' + peerPolicyLabel('effective_disabled')"></span>
+          </div>
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Allowed profiles <span class="text-slate-600">(interfaces; none checked = all)</span></label>
           <div class="flex flex-wrap gap-2">
             <template x-for="p in profiles" :key="p.name">
@@ -572,6 +580,9 @@ function usersPage() {
     modal: null,   // 'create' | 'edit' | 'group' | 'share' | null
     modalSaving: false,
     modalError: '',
+    workerPeerPolicy: null,
+    peerPolicySequence: 0,
+    originalPeerDirectDisabled: false,
     form: {},
     groupForm: {},
     share: {},
@@ -1020,7 +1031,7 @@ function usersPage() {
         username: '', plainPassword: '',
         bandwidth_limit: 0, bandwidth_burst: 0,
         static_ip: '', static_ipv6: '', group: '', max_sessions: 0,
-        profiles: [], allowed_networks: [], routes: [], client_subnets: [],
+        profiles: [], allowed_networks: [], routes: [], client_subnets: [], peer_direct_disabled: false,
       };
       this.modalError = '';
       this.modalSaving = false;
@@ -1040,11 +1051,37 @@ function usersPage() {
         profiles: Array.isArray(u.profiles) ? [...u.profiles] : [],
         allowed_networks: Array.isArray(u.allowed_networks) ? [...u.allowed_networks] : [],
         routes: Array.isArray(u.routes) ? u.routes.map(r => ({ cidr: r.cidr, gateway: r.gateway || '', metric: (r.metric != null ? r.metric : null) })) : [],
+        peer_direct_disabled: !!u.peer_direct_disabled,
         client_subnets: Array.isArray(u.client_subnets) ? [...u.client_subnets] : [],
       };
       this.modalError = '';
       this.modalSaving = false;
       this.modal = 'edit';
+      this.originalPeerDirectDisabled = this.form.peer_direct_disabled;
+      this.workerPeerPolicy = null;
+      void this.readPeerPolicy(this.form);
+    },
+
+    peerPolicyLabel(field) {
+      const disabled = this.workerPeerPolicy?.[field];
+      return qeliT(disabled == null ? 'Unknown' : disabled ? 'Server forwarding' : 'Direct forwarding allowed');
+    },
+
+    async readPeerPolicy(owner) {
+      const sequence = ++this.peerPolicySequence;
+      const current = () => sequence === this.peerPolicySequence
+        && !this.destroyed && this.form === owner && this.modal === 'edit';
+      const url = 'api/users/' + encodeURIComponent(owner.username) + '/peer-policy';
+      try {
+        const result = await apiFetch(url);
+        if (current() && result.ok) {
+          this.workerPeerPolicy = result;
+          return result;
+        }
+      } catch {
+        // The saved preference is still visible in the form.
+      }
+      return null;
     },
 
     // Routes/networks payload: drop blank rows so the server stores a clean list.
@@ -1072,6 +1109,7 @@ function usersPage() {
             username: this.form.username.trim(),
             password: this.form.plainPassword,
             enabled: true,
+            peer_direct_disabled: this.form.peer_direct_disabled,
             static_ip: this.form.static_ip.trim() || null,
             static_ipv6: this.form.static_ipv6.trim() || null,
             group: this.form.group.trim() || null,
@@ -1106,6 +1144,7 @@ function usersPage() {
       this.modalSaving = true;
       try {
         const body = {
+          peer_direct_disabled: this.form.peer_direct_disabled,
           static_ip: this.form.static_ip.trim() || null,
           static_ipv6: this.form.static_ipv6.trim() || null,
           group: this.form.group.trim() || null,
@@ -1126,8 +1165,41 @@ function usersPage() {
         });
         if (this.destroyed || this.form !== owner || this.modal !== 'edit') return;
         if (r.ok) {
-          if (JSON.stringify(owner) === draft) this.closeModal();
-          this.$dispatch('notify', { msg: r.message || 'User updated', type: 'success' });
+          this.$dispatch('notify', { msg: qeliT('User settings saved'), type: 'success' });
+          if (body.peer_direct_disabled === this.originalPeerDirectDisabled
+              && this.workerPeerPolicy?.effective_disabled !== !body.peer_direct_disabled) {
+            if (JSON.stringify(owner) === draft) this.closeModal();
+            await this.load();
+            return;
+          }
+          const current = () => !this.destroyed && this.form === owner && this.modal === 'edit';
+          let workerRejected = false;
+          let confirmed = false;
+          for (let attempt = 0; attempt < (r.reload_requested ? 5 : 1) && current(); attempt++) {
+            if (attempt) await new Promise(resolve => setTimeout(resolve, 750));
+            if (!current()) return;
+            const policy = await this.readPeerPolicy(owner);
+            if (!current()) return;
+            if (!policy) continue;
+            if (typeof policy.saved_disabled === 'boolean' && policy.saved_disabled !== body.peer_direct_disabled) {
+              this.modalError = qeliT('Direct peer policy changed in another session');
+              return;
+            }
+            workerRejected = policy.last_reload_failed === true;
+            if (policy.saved_disabled === body.peer_direct_disabled && policy.effective_disabled === body.peer_direct_disabled) {
+              confirmed = true;
+              break;
+            }
+          }
+          if (!current()) return;
+          if (confirmed) {
+            if (JSON.stringify(owner) === draft) this.closeModal();
+            this.$dispatch('notify', { msg: qeliT('Worker direct peer policy confirmed'), type: 'success' });
+          } else {
+            this.modalError = qeliT(!r.reload_requested ? 'Saved, but worker reload could not be queued'
+              : workerRejected ? 'Saved, but the worker rejected its last reload'
+              : 'Saved, waiting for worker confirmation');
+          }
           await this.load();
         } else {
           this.modalError = r.error || 'Failed to save';

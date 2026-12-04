@@ -1798,6 +1798,7 @@ The file is flat-INI, written atomically by `add-client` and the web panel. Full
 | `data_limit_gb` | `0` | lifetime data cap in GB (`0` = unlimited), counted on **download only** (server→client, `used_down`); upload is tracked separately (`used_up`) but does NOT count against the cap. Enforced at auth and by the usage sweep (over-quota live sessions are disconnected). Consumption is tracked in the `usage.json` sidecar |
 | `expire_at` | — | account expiry as a Unix timestamp (seconds); absent = never expires. Past it the user is rejected at auth and disconnected by the sweep |
 | `metadata.<key>` | — | free-form string annotations (repeatable, one per `<key>`); stored as-is, not interpreted by the server |
+| `peer_direct_disabled` | `false` | Keeps an account on server forwarding while preserving its VPN access. A user reload withdraws any live direct grants. |
 | `created_at` | — | creation time as Unix seconds UTC; panel/API and `add-client` record it once at creation. Read-only in Users API edits. Missing on legacy/manual entries means unknown, not file modification time. Backups/restores and inline INI retain it. The new key requires a version that supports it |
 
 Traffic counters are collected and persisted every ten seconds. Completed TCP/UDP
@@ -1927,8 +1928,8 @@ failed roam.
 | `udp_payload_size` | `0` | ✓ | ✓ | ✓ | ✓ | ✓ | `0` automatic; `548..65507` manual outer UDP payload, no active probes in either direction; not the inner MTU |
 | `gateway` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | full tunnel; common CLI/GUI default `true`; `gateway=false` explicitly selects split tunnel |
 | `pull_routes` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | Accept server-pushed routes; false preserves local routes, gateway and protected tunnel DNS routes; carried in qeli:// |
-| `peer_direct` | `false` | ✓* | — | — | ✓* | — | Allow automatic direct paths within the profile. Consent stays in the local INI. |
-| `peer_direct_transport` | `auto` | ✓* | — | — | ✓* | — | Direct transport policy. Accepts `auto`, `prefer_tcp`, `udp_only`, and `tcp_only`. |
+| `peer_direct` | `false` | ✓* | — | ✓* | ✓* | ✓* | Allow automatic direct paths within the profile. Consent stays in the local INI. |
+| `peer_direct_transport` | `auto` | ✓* | — | ✓* | ✓* | ✓* | Direct transport policy. Accepts `auto`, `prefer_tcp`, `udp_only`, and `tcp_only`. |
 | `windows_disable_sharing` | `false` | — | ✓ | — | — | — | Disable Microsoft sharing and LLDP/LLTD discovery bindings only on the owned Wintun, with GUID/LUID and readback checks; not used by WinDivert |
 | `windows_persistent_adapter` | `false` | — | ✓ | — | — | — | Profile opt-in for experimental permanent Wintun, honored only in app-wide Per profile mode. App default Off; global mode does not edit the flag. Explicit removal, session IP/DNS/route rollback; not `persist_tun`/WinDivert. Other clients preserve it inactive. Reboot qualification pending; see below |
 | `route_local` | `false` | ✓ | ✓ | ✓ | ✓ | ✓ | pull IPv4 RFC1918 into the tunnel; does not alter IPv6 policy |
@@ -2068,8 +2069,8 @@ in each consenting client's `[qeli]` section and use a pinned `key` with
 `bind_static = true`. The server finds peers by their assigned VPN addresses.
 Clients reserve ports on demand. Concurrent direct paths depend on gateway resources and peer reachability.
 
-Stock Linux amd64/arm64 and Android builds support direct paths. The Docker
-server recipe includes support too. Traffic goes through the server when either
+Supported client builds are listed in the [direct peer guide](DIRECT-PEER.md#availability).
+The Docker server recipe includes support too. Traffic goes through the server when either
 account has a destination ACL, bandwidth limit, quota or expiration setting.
 Qeli prefers verified UDP, followed by TCP. If both are unavailable, it uses the
 existing server session.

@@ -214,7 +214,7 @@ append_dns_server() {
 render_conf_file() {
 	local server proto user key bind_static mode sni obfs_key front quic \
 	      reality_sid gateway ipv6 dns dns_mode dns_servers dev mtu mtu_probe udp_payload_size route_local kill_switch allow_ipv4_leak allow_ipv6_leak log_level \
-	      log_time_format
+	      log_time_format peer_direct peer_direct_transport
 
 	config_get server     main server
 	config_get proto      main proto      tcp
@@ -242,6 +242,8 @@ render_conf_file() {
 	config_get mtu_probe main mtu_probe 1
 	config_get udp_payload_size main udp_payload_size 0
 	config_get_bool route_local main route_local 0
+	config_get_bool peer_direct main peer_direct 0
+	config_get peer_direct_transport main peer_direct_transport auto
 	config_get_bool kill_switch main kill_switch 0
 	config_get_bool allow_ipv4_leak main allow_ipv4_leak 0
 	config_get_bool allow_ipv6_leak main allow_ipv6_leak 0
@@ -288,6 +290,18 @@ render_conf_file() {
 	# Routing: full-tunnel only on explicit opt-in (`gateway = false` => split).
 	if [ "$gateway" = 1 ]; then echo "gateway = true" >> "$CONF" || return 1; else echo "gateway = false" >> "$CONF" || return 1; fi
     if [ "$router_routing" = client ]; then echo 'pull_routes = false' >> "$CONF" || return 1; fi
+	if [ "$peer_direct" = 1 ]; then
+		case "$peer_direct_transport" in
+			auto|prefer_tcp|udp_only|tcp_only) ;;
+			*) logger -t qeli "ERROR: invalid qeli.main.peer_direct_transport"; return 1 ;;
+		esac
+		if [ "$("$BIN" --print-peer-support 2>/dev/null)" = true ]; then
+			ini_write peer_direct true || return 1
+			ini_write peer_direct_transport "$peer_direct_transport" || return 1
+		else
+			logger -t qeli "WARNING: this binary uses server forwarding for peers"
+		fi
+	fi
 	ini_kv ipv6 "$ipv6" || return 1
 	# Pre-IPv6 packages overloaded `dns` with either a mode OR a comma-separated resolver
 	# list. Preserve those installed configs, but render the unambiguous flat-INI keys the

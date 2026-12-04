@@ -1508,6 +1508,7 @@ public abstract class VpnTunnelBase
         long nextStats = 0;
         try
         {
+            ConfigureNativePeerFirewall(handle, config);
             NativeTransportCore.SetDeviceId(handle, DeviceId());
             NativeTransportCore.Start(handle);
             string runtimeInput = JsonSerializer.Serialize(new
@@ -2329,6 +2330,8 @@ public abstract class VpnTunnelBase
 
     protected const ulong NativeIpv6SystemPlanCapabilities =
         (1UL << 8) | (1UL << 9) | (1UL << 10);
+    protected virtual void ConfigureNativePeerFirewall(ulong handle, VpnConfig config) { }
+
     protected const ulong NativeIpv6KillSwitchCapability = 1UL << 11;
     protected const ulong NativeRoamingPathCapabilities = (1UL << 12) | (1UL << 13);
     protected const ulong NativePathRefreshCapability = 1UL << 14;

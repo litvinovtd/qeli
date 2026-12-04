@@ -1,0 +1,930 @@
+{
+  "version": "0.8.6",
+  "historical_linux_office_runs": {
+    "five_offices_ten_pairs_udp_recovery_seconds": {
+      "previous": {
+        "tcp": [
+          9.9,
+          4.1,
+          6.1,
+          6.9
+        ],
+        "udp": [
+          7.9,
+          4.1,
+          8.1,
+          7.0
+        ]
+      },
+      "transport_policy_followup": {
+        "tcp": [
+          9.9,
+          4.0,
+          4.1,
+          7.3
+        ],
+        "udp": [
+          3.8,
+          4.1,
+          10.0,
+          7.0
+        ]
+      }
+    },
+    "thirty_one_offices": [
+      {
+        "stage": "ready",
+        "offices": 31,
+        "pairs": 30,
+        "kill_switch": true,
+        "primary": "udp",
+        "baseline": {
+          "server": [
+            {
+              "rss_kib": 27212,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 55568,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 33072,
+            "socket_fds": 7
+          },
+          "total_client_rss_kib": 1243144
+        },
+        "active": {
+          "server": [
+            {
+              "rss_kib": 26752,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 55532,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 44384,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1283556
+        }
+      },
+      {
+        "stage": "idle",
+        "seconds": 180,
+        "retained_pairs": 30,
+        "first_packets_direct": true,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 10976,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 22756,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 28148,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 488228
+        }
+      },
+      {
+        "stage": "switch",
+        "path": "tcp",
+        "seconds": 4.33,
+        "other_pairs_direct": 29
+      },
+      {
+        "stage": "switch",
+        "path": "server",
+        "seconds": 5.67,
+        "other_pairs_direct": 29
+      },
+      {
+        "stage": "switch",
+        "path": "udp",
+        "seconds": 4.01,
+        "other_pairs_direct": 29
+      },
+      {
+        "stage": "revoked",
+        "retained_pairs": 0,
+        "relay_reachable": true,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 17756,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 28764,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 28712,
+            "socket_fds": 7
+          },
+          "total_client_rss_kib": 593424
+        }
+      }
+    ],
+    "thirty_three_offices": [
+      {
+        "case": "topology_ready",
+        "offices": 33,
+        "separate_nat": 33,
+        "primary": "udp"
+      },
+      {
+        "case": "gateways_connected",
+        "offices": 33,
+        "kill_switch": true
+      },
+      {
+        "case": "direct_mesh_ready",
+        "pairs": 32,
+        "seconds": 16.9
+      },
+      {
+        "case": "idle_held",
+        "seconds": 96.1,
+        "pairs": 32,
+        "same_pairs": true,
+        "same_tun": true,
+        "payload_packets": 0,
+        "new_grants": 0
+      },
+      {
+        "case": "first_packets_direct",
+        "pairs": 32,
+        "transport": "udp"
+      },
+      {
+        "case": "relay_while_direct_blocked",
+        "pairs": 32,
+        "all_relay_seconds": 11.5,
+        "held_seconds": 36.6,
+        "server_wire_bytes": 21007378,
+        "same_pairs": true
+      },
+      {
+        "case": "direct_recovered",
+        "pairs": 32,
+        "seconds": 11.2,
+        "same_pairs": true,
+        "same_tun": true,
+        "same_app_tcp": 32
+      }
+    ]
+  },
+  "historical_kill_switch_capture": {
+    "linux": [
+      {
+        "primary": "tcp",
+        "stages": [
+          "before-udp-True",
+          "before-tcp-True",
+          "before-udp-False",
+          "before-tcp-False",
+          "after-reload"
+        ],
+        "unmarked_tcp_udp_on_wan": 0
+      },
+      {
+        "primary": "udp",
+        "stages": [
+          "before-udp-True",
+          "before-tcp-True",
+          "before-udp-False",
+          "before-tcp-False",
+          "after-reload"
+        ],
+        "unmarked_tcp_udp_on_wan": 0
+      }
+    ],
+    "scope": "Controlled IPv4/TCP and IPv4/UDP egress on a single Linux gateway WAN, destination port 631."
+  },
+  "documentation_followup": {
+    "linux_egress_matrix": [
+      {
+        "primary": "tcp",
+        "stages": {
+          "both_direct": {
+            "path_b": "udp",
+            "path_c": "udp",
+            "path_d": "server",
+            "seconds": 3.936,
+            "delta_b": 70736,
+            "delta_c": 101436
+          },
+          "udp_blocked": {
+            "path_b": "tcp",
+            "path_c": "udp",
+            "path_d": "server",
+            "seconds": 4.532,
+            "delta_b": 57044,
+            "delta_c": 243324
+          },
+          "both_blocked": {
+            "path_b": "server",
+            "path_c": "udp",
+            "path_d": "server",
+            "seconds": 3.629,
+            "delta_b": 17788,
+            "delta_c": 164656
+          },
+          "restored": {
+            "path_b": "udp",
+            "path_c": "udp",
+            "path_d": "server",
+            "seconds": 3.187,
+            "delta_b": 78928,
+            "delta_c": 159416
+          }
+        },
+        "drops": {
+          "udp": 62,
+          "tcp": 17
+        },
+        "tcp_flows_retained": 3,
+        "tun_interfaces_retained": 4,
+        "dynamic_leases": 4,
+        "kill_switch": true,
+        "nat": "source_nat_and_inbound_tcp",
+        "nat_gateways": {
+          "a": {
+            "snat_flows": 9,
+            "forwarded": 1,
+            "unmatched_wan": 2
+          },
+          "b": {
+            "snat_flows": 5,
+            "forwarded": 2,
+            "unmatched_wan": 0
+          },
+          "c": {
+            "snat_flows": 4,
+            "forwarded": 1,
+            "unmatched_wan": 0
+          },
+          "d": {
+            "snat_flows": 2,
+            "forwarded": 0,
+            "unmatched_wan": 0
+          }
+        },
+        "full_outage_flow_stalled": true,
+        "other_pair_continued": true,
+        "existing_flow_restored_seconds": 1.052,
+        "control_capture": {
+          "interface": "a/wan",
+          "direction": "egress",
+          "protocols": [
+            "IPv4/TCP",
+            "IPv4/UDP"
+          ],
+          "destination_port": 631,
+          "stages": [
+            "before-udp-True",
+            "before-tcp-True",
+            "before-udp-False",
+            "before-tcp-False",
+            "after-udp-recovery",
+            "before-udp-True",
+            "before-tcp-True",
+            "server-relay",
+            "all-paths-blocked",
+            "relay-restored"
+          ],
+          "unexpected_packets": 0
+        }
+      },
+      {
+        "primary": "udp",
+        "stages": {
+          "both_direct": {
+            "path_b": "udp",
+            "path_c": "udp",
+            "path_d": "server",
+            "seconds": 5.761,
+            "delta_b": 53468,
+            "delta_c": 75456
+          },
+          "udp_blocked": {
+            "path_b": "tcp",
+            "path_c": "udp",
+            "path_d": "server",
+            "seconds": 4.553,
+            "delta_b": 48176,
+            "delta_c": 239800
+          },
+          "both_blocked": {
+            "path_b": "server",
+            "path_c": "udp",
+            "path_d": "server",
+            "seconds": 3.658,
+            "delta_b": 13972,
+            "delta_c": 160560
+          },
+          "restored": {
+            "path_b": "udp",
+            "path_c": "udp",
+            "path_d": "server",
+            "seconds": 3.201,
+            "delta_b": 53780,
+            "delta_c": 160144
+          }
+        },
+        "drops": {
+          "udp": 64,
+          "tcp": 16
+        },
+        "tcp_flows_retained": 3,
+        "tun_interfaces_retained": 4,
+        "dynamic_leases": 4,
+        "kill_switch": true,
+        "nat": "source_nat_and_inbound_tcp",
+        "nat_gateways": {
+          "a": {
+            "snat_flows": 9,
+            "forwarded": 1,
+            "unmatched_wan": 2
+          },
+          "b": {
+            "snat_flows": 5,
+            "forwarded": 2,
+            "unmatched_wan": 2
+          },
+          "c": {
+            "snat_flows": 4,
+            "forwarded": 1,
+            "unmatched_wan": 0
+          },
+          "d": {
+            "snat_flows": 2,
+            "forwarded": 0,
+            "unmatched_wan": 0
+          }
+        },
+        "full_outage_flow_stalled": true,
+        "other_pair_continued": true,
+        "existing_flow_restored_seconds": 1.203,
+        "control_capture": {
+          "interface": "a/wan",
+          "direction": "egress",
+          "protocols": [
+            "IPv4/TCP",
+            "IPv4/UDP"
+          ],
+          "destination_port": 631,
+          "stages": [
+            "before-udp-True",
+            "before-tcp-True",
+            "before-udp-False",
+            "before-tcp-False",
+            "after-udp-recovery",
+            "before-udp-True",
+            "before-tcp-True",
+            "server-relay",
+            "all-paths-blocked",
+            "relay-restored"
+          ],
+          "unexpected_packets": 0
+        }
+      }
+    ],
+    "linux_binary_sha256": "da2c34438aa46449e056800cf03e67bca146d4aa5be3b683e510b08d99a64a16",
+    "android_egress_matrix": {
+      "result": "PASS",
+      "stages": {
+        "both_direct_udp": {
+          "path_b": "udp",
+          "path_c": "udp",
+          "seconds": 9.6,
+          "android_paths": {
+            "1": "udp",
+            "2": "udp"
+          },
+          "wire_bytes": {
+            "b_udp": 82628,
+            "b_tcp": 0,
+            "c_udp": 81275,
+            "c_tcp": 0,
+            "relay": 664
+          },
+          "application_ports": {
+            "b": 49396,
+            "c": 57088
+          }
+        },
+        "udp_blocked": {
+          "path_b": "tcp",
+          "path_c": "udp",
+          "seconds": 7.984,
+          "android_paths": {
+            "1": "tcp",
+            "2": "udp"
+          },
+          "wire_bytes": {
+            "b_udp": 0,
+            "b_tcp": 75474,
+            "c_udp": 80411,
+            "c_tcp": 0,
+            "relay": 555
+          },
+          "application_ports": {
+            "b": 49396,
+            "c": 57088
+          }
+        },
+        "both_blocked": {
+          "path_b": "server",
+          "path_c": "udp",
+          "seconds": 5.648,
+          "android_paths": {
+            "1": "server",
+            "2": "udp"
+          },
+          "wire_bytes": {
+            "b_udp": 0,
+            "b_tcp": 0,
+            "c_udp": 80869,
+            "c_tcp": 0,
+            "relay": 82359
+          },
+          "application_ports": {
+            "b": 49396,
+            "c": 57088
+          }
+        },
+        "udp_restored": {
+          "path_b": "udp",
+          "path_c": "udp",
+          "seconds": 3.24,
+          "android_paths": {
+            "1": "udp",
+            "2": "udp"
+          },
+          "wire_bytes": {
+            "b_udp": 80205,
+            "b_tcp": 496,
+            "c_udp": 80254,
+            "c_tcp": 0,
+            "relay": 0
+          },
+          "application_ports": {
+            "b": 49396,
+            "c": 57088
+          }
+        }
+      },
+      "package": {
+        "apk": "87c4cfb88561692a3db67c9ddb6646739fedb0a1a13e349517d0a7131541a382",
+        "jni": "8a4a256a98219c48501bbe9f263514762d7422585d5d554b598e3beebfb3bf70",
+        "variant": "debug",
+        "abi": "x86_64"
+      },
+      "linux_binary_sha256": "da2c34438aa46449e056800cf03e67bca146d4aa5be3b683e510b08d99a64a16",
+      "sdk": "34",
+      "emulated_nat": "10.0.2.0/24 to isolated host bridge",
+      "lockdown": [
+        "com.qeli",
+        "1"
+      ],
+      "dynamic_leases": 3,
+      "excluded_uid_physical_receipts_before_fallback": 0,
+      "lockdown_control_stages": {
+        "both_direct_udp": {
+          "tcp_wire": 0,
+          "udp_wire": 0
+        },
+        "udp_blocked": {
+          "tcp_wire": 0,
+          "udp_wire": 0
+        },
+        "both_blocked": {
+          "tcp_wire": 0,
+          "udp_wire": 0
+        },
+        "all_paths_blocked": {
+          "tcp_wire": 0,
+          "udp_wire": 0
+        },
+        "relay_restored": {
+          "tcp_wire": 0,
+          "udp_wire": 0
+        },
+        "udp_restored": {
+          "tcp_wire": 0,
+          "udp_wire": 0
+        }
+      },
+      "blocked": {
+        "udp": 95,
+        "tcp": 23
+      },
+      "full_outage_flow_restored_seconds": 0.066,
+      "excluded_uid_physical_receipts_after_fallback": 0,
+      "linux_nat": {
+        "b": {
+          "snat_flows": 8,
+          "incoming_tcp": 3,
+          "unmatched_wan": 29
+        },
+        "c": {
+          "snat_flows": 9,
+          "incoming_tcp": 0,
+          "unmatched_wan": 31
+        }
+      },
+      "source_userdata_unchanged": true
+    },
+    "one_hour_linux_soak": [
+      {
+        "event": "ready",
+        "offices": 31,
+        "pairs": 30,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 91284,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 55700,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1431548
+        }
+      },
+      {
+        "event": "sample",
+        "seconds": 0.0,
+        "active_grants": 30,
+        "renewal_rounds": 0,
+        "min_observed_remaining_seconds": 21,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 91284,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 55700,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1431552
+        }
+      },
+      {
+        "event": "sample",
+        "seconds": 301.6,
+        "active_grants": 30,
+        "renewal_rounds": 508,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141372,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61416,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1466388
+        }
+      },
+      {
+        "event": "sample",
+        "seconds": 601.4,
+        "active_grants": 30,
+        "renewal_rounds": 990,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141412,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61464,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1467156
+        }
+      },
+      {
+        "event": "sample",
+        "seconds": 900.7,
+        "active_grants": 30,
+        "renewal_rounds": 1500,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141412,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61484,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1467516
+        }
+      },
+      {
+        "event": "switch",
+        "path": "tcp",
+        "seconds": 4.34
+      },
+      {
+        "event": "switch",
+        "path": "server",
+        "seconds": 4.67
+      },
+      {
+        "event": "switch",
+        "path": "udp",
+        "seconds": 1.92
+      },
+      {
+        "event": "sample",
+        "seconds": 1201.9,
+        "active_grants": 30,
+        "renewal_rounds": 2010,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141416,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61496,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1467748
+        }
+      },
+      {
+        "event": "sample",
+        "seconds": 1500.1,
+        "active_grants": 30,
+        "renewal_rounds": 2490,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141432,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61508,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1467868
+        }
+      },
+      {
+        "event": "sample",
+        "seconds": 1801.4,
+        "active_grants": 30,
+        "renewal_rounds": 2998,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141436,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61508,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1467952
+        }
+      },
+      {
+        "event": "sample",
+        "seconds": 2100.7,
+        "active_grants": 30,
+        "renewal_rounds": 3480,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141436,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61512,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1468004
+        }
+      },
+      {
+        "event": "reconnect",
+        "seconds": 29.72,
+        "unchanged_other_tun": 29
+      },
+      {
+        "event": "sample",
+        "seconds": 2400.0,
+        "active_grants": 30,
+        "renewal_rounds": 4034,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141568,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61632,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1460372
+        }
+      },
+      {
+        "event": "sample",
+        "seconds": 2701.3,
+        "active_grants": 30,
+        "renewal_rounds": 4484,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141572,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61608,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1467860
+        }
+      },
+      {
+        "event": "sample",
+        "seconds": 3001.0,
+        "active_grants": 30,
+        "renewal_rounds": 4979,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141572,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61608,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1467908
+        }
+      },
+      {
+        "event": "sample",
+        "seconds": 3301.0,
+        "active_grants": 30,
+        "renewal_rounds": 5488,
+        "min_observed_remaining_seconds": 11,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 32636,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141572,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 61608,
+            "socket_fds": 127
+          },
+          "total_client_rss_kib": 1467964
+        }
+      },
+      {
+        "event": "revoked",
+        "seconds": 16.02,
+        "resources": {
+          "server": [
+            {
+              "rss_kib": 33212,
+              "socket_fds": 3
+            },
+            {
+              "rss_kib": 141776,
+              "socket_fds": 7
+            }
+          ],
+          "hub": {
+            "rss_kib": 56224,
+            "socket_fds": 7
+          },
+          "total_client_rss_kib": 1462688
+        }
+      },
+      {
+        "event": "complete",
+        "duration_seconds": 3618.9,
+        "samples": 1771,
+        "renewal_rounds": 5969,
+        "min_observed_remaining_seconds": 11,
+        "switched": true,
+        "reconnected": true
+      }
+    ],
+    "isolated_gateway_reconnect_timing": {
+      "gateways": 2,
+      "kill_switch": true,
+      "main_transport": "udp",
+      "relative_to_gateway_stop_seconds": {
+        "loss_confirmed": 2.675,
+        "new_tun_observed": 5.352,
+        "first_relay_reply_observed": 7.395,
+        "first_new_direct_udp_reply_observed": 32.136
+      },
+      "probe": "ICMP echo; relay reply while no direct grant was active; first-observed timings"
+    },
+    "source": {
+      "base": "5570a2d14054433fa56b0f3bc5a35c1021952320",
+      "scope": "local dev source overlay"
+    }
+  }
+}

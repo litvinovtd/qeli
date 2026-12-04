@@ -776,7 +776,10 @@
             </div>
             <label class="field-toggle" x-show="{{peerDirectSupported}} && cfg.profiles[activeTab].routing.client_to_client && cfg.profiles[activeTab].tun.device_type === 'tun'">
               <input type="checkbox" x-model="cfg.profiles[activeTab].routing.peer_direct" @change="onPeerRoutingChange(activeTab)">
-              <span class="text-sm font-medium text-white">Allow direct connections between consenting peers</span>
+              <span>
+                <span class="block text-sm font-medium text-white">Allow direct connections between consenting peers</span>
+                <span class="block text-xs text-slate-500">Both clients must opt in. Direct traffic is encrypted but uses its own format without server tunnel masking. The server does not count direct bytes.</span>
+              </span>
             </label>
             <label class="flex items-center gap-2"
                    x-show="cfg.profiles[activeTab].routing.peer_direct && cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">

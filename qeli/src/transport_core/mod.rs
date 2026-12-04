@@ -203,6 +203,12 @@ const MAX_HANDSHAKE_NETWORK_BYTES: usize = 256 * 1024;
 
 /// Capabilities implemented by this revision of the shared core ABI.
 pub mod core_capability {
+    #[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+    pub const WINDOWS_PEER_FIREWALL: u64 = 1 << 17;
+    #[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+    const WINDOWS_PEER_FIREWALL_BIT: u64 = WINDOWS_PEER_FIREWALL;
+    #[cfg(all(target_os = "windows", not(feature = "experimental-peer-client")))]
+    const WINDOWS_PEER_FIREWALL_BIT: u64 = 0;
     pub const STRICT_CONFIG: u64 = 1 << 0;
     pub const LIFECYCLE_EVENTS: u64 = 1 << 1;
     pub const NETWORK_PLAN_ACK: u64 = 1 << 2;
@@ -249,7 +255,8 @@ pub mod core_capability {
         | TUN_PACKET_IO
         | UDP_DIAGNOSTIC
         | WINTUN_IO
-        | EXPERIMENTAL;
+        | EXPERIMENTAL
+        | WINDOWS_PEER_FIREWALL_BIT;
     #[cfg(target_os = "macos")]
     pub const ALL: u64 = BASE
         | TUN_FD_OWNERSHIP
@@ -286,6 +293,13 @@ pub mod core_capability {
 
 /// System operations a platform adapter is able to perform.
 pub mod platform_capability {
+    // Runtime-only input to capability negotiation. Never trust a value supplied
+    // by the ABI caller for this bit.
+    #[cfg(all(
+        any(target_os = "windows", target_os = "macos", target_os = "ios"),
+        feature = "experimental-peer-client"
+    ))]
+    pub(crate) const NATIVE_PEER_UNDERLAY_READY: u64 = 1 << 63;
     pub const ROUTES: u64 = 1 << 0;
     pub const DNS: u64 = 1 << 1;
     pub const KILL_SWITCH: u64 = 1 << 2;
@@ -999,9 +1013,17 @@ pub struct CoreStats {
 
 #[cfg(all(
     feature = "experimental-peer-client",
-    any(target_os = "linux", target_os = "android")
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    )
 ))]
 pub(crate) mod peer_metrics;
+#[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+pub(crate) mod windows_peer_policy;
 
 /// Lock-free counters shared with a running native packet pump.
 ///
@@ -1011,7 +1033,13 @@ pub(crate) mod peer_metrics;
 pub(crate) struct RuntimeCounters {
     #[cfg(all(
         feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android")
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
     ))]
     pub(crate) auto_peers: std::sync::Mutex<Option<Vec<Arc<peer_metrics::PeerMetrics>>>>,
     #[cfg(any(feature = "client", test))]
@@ -1031,7 +1059,13 @@ pub(crate) struct RuntimeCounters {
 impl RuntimeCounters {
     #[cfg(all(
         feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android")
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
     ))]
     pub(crate) fn add_peer_diagnostics(
         &self,
@@ -1063,7 +1097,13 @@ impl RuntimeCounters {
         };
         #[cfg(all(
             feature = "experimental-peer-client",
-            any(target_os = "linux", target_os = "android")
+            any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            )
         ))]
         if let Ok(serde_json::Value::Object(mut object)) = serde_json::from_slice(&bytes) {
             // The FFI response has a 64 KiB budget shared with carrier diagnostics.
@@ -1175,6 +1215,8 @@ pub struct ClientCore {
     packet_tun_pump: Option<(u64, packet_tun::PacketTunPump)>,
     runtime_cancel: Arc<AtomicBool>,
     runtime_active: bool,
+    #[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+    windows_peer_policy: Option<windows_peer_policy::Callback>,
     runtime_counters: Option<Arc<RuntimeCounters>>,
     /// One frozen bounded postmortem; no packet pools or task owners retained.
     #[cfg(any(feature = "client", test))]
@@ -1256,6 +1298,8 @@ impl ClientCore {
             packet_tun_pump: None,
             runtime_cancel: Arc::new(AtomicBool::new(false)),
             runtime_active: false,
+            #[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+            windows_peer_policy: None,
             runtime_counters: None,
             #[cfg(any(feature = "client", test))]
             last_carrier_diagnostics: None,

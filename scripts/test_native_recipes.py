@@ -99,7 +99,8 @@ class NativeRecipeTests(unittest.TestCase):
             self.assertNotIn("/root/qeli-src", command)
             self.assertIn("/var/tmp/qeli-native-repro/", command)
         self.assertIn("--features transport-core-ffi,experimental-peer-client --lib", builds[-1])
-        self.assertTrue(all("experimental-peer-client" not in name for name in builds[:-1]))
+        self.assertIn("--features transport-core-ffi,experimental-peer-client --lib", builds[1])
+        self.assertNotIn("experimental-peer-client", builds[0])
         self.assertNotEqual(desktop.REMOTE_SOURCE, android.REMOTE_SOURCE)
 
     def test_independent_artifacts_still_have_distinct_storage(self):

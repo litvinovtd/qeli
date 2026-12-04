@@ -5,13 +5,15 @@ use crate::config::users::UsersDb;
 use crate::protocol::control_v2::{
     self,
     peer::{
-        self, Addresses, Direction, ExchangeId, KeyPin, LanPrefixes, LanScope, Message, RequestId,
+        self, Addresses, Direction, ExchangeId, KeyPin, LanPrefixes, LanScope, Message, PeerReport,
+        ReportPath, RequestId,
     },
 };
+use crate::util::lock_or_recover;
 use ipnet::Ipv4Net;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{atomic::Ordering, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_RECENT_HINTS: usize = 16;
@@ -26,6 +28,8 @@ pub(crate) struct Discovery {
     recent: std::sync::Mutex<VecDeque<(Addresses, Instant)>>,
     lan: bool,
     lifecycle: bool,
+    telemetry: bool,
+    revoke_ack: bool,
 }
 
 impl Discovery {
@@ -47,6 +51,14 @@ impl Discovery {
             lifecycle: both(
                 server_capability::PEER_LIFECYCLE_V1,
                 client_capability::PEER_LIFECYCLE_V1,
+            ),
+            telemetry: both(
+                server_capability::PEER_TELEMETRY_V1,
+                client_capability::PEER_TELEMETRY_V1,
+            ),
+            revoke_ack: both(
+                server_capability::PEER_REVOKE_ACK_V1,
+                client_capability::PEER_REVOKE_ACK_V1,
             ),
         })
     }
@@ -133,7 +145,10 @@ pub(super) fn hint(
         return;
     };
     let policy = Policy::profile(profile, &users);
-    if policy.participant(sessions, addresses.local).is_none()
+    if sessions
+        .peer_exchanges
+        .pair_paused(&source.username, &destination.username, now)
+        || policy.participant(sessions, addresses.local).is_none()
         || policy.participant(sessions, addresses.peer).is_none()
     {
         return;
@@ -169,6 +184,75 @@ struct GrantAck {
 }
 
 #[derive(Clone, Copy)]
+struct TimedReport {
+    report: PeerReport,
+    received_at: Instant,
+}
+
+const MAX_PAUSED_PAIRS: usize = 128;
+const PEER_PAGE_SIZE: usize = 24;
+const MIN_REPORT_STALE_AFTER: Duration = Duration::from_secs(30);
+const MAX_TRACKED_REVOKES_PER_PAUSE: usize = 32;
+const MAX_REVOKE_RETRIES: u8 = 4;
+const REVOKE_SEND_BUDGET: usize = 64;
+
+fn report_stale_after(active_grants: u32) -> Duration {
+    // Allow a full reporting round plus time for renewal traffic and a missed tick.
+    MIN_REPORT_STALE_AFTER.max(Duration::from_millis(500) * active_grants + Duration::from_secs(5))
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PairPauses(Arc<Mutex<HashMap<(String, String), PairPause>>>);
+
+struct PairPause {
+    until: Instant,
+    untracked_until: Option<Instant>,
+    revokes: HashMap<ExchangeId, PendingRevoke>,
+}
+
+struct PendingRevoke {
+    until: Instant,
+    waiting: [Option<Participant>; 2],
+    retries: u8,
+}
+
+impl PairPause {
+    fn pending_until(&self, now: Instant) -> Option<Instant> {
+        self.revokes
+            .values()
+            .map(|revoke| revoke.until)
+            .chain(self.untracked_until)
+            .filter(|until| *until > now)
+            .max()
+    }
+
+    fn clear_expired(&mut self, now: Instant) {
+        self.revokes.retain(|_, revoke| revoke.until > now);
+        self.untracked_until = self.untracked_until.filter(|until| *until > now);
+    }
+}
+
+impl PairPauses {
+    fn acknowledge(&self, id: ExchangeId, actor_id: u64, now: Instant) {
+        let mut pauses = lock_or_recover(&self.0, "peer::pauses");
+        for pause in pauses.values_mut() {
+            let Some(revoke) = pause.revokes.get_mut(&id).filter(|r| r.until > now) else {
+                continue;
+            };
+            for waiting in &mut revoke.waiting {
+                if waiting.is_some_and(|p| p.session_id == actor_id) {
+                    *waiting = None;
+                }
+            }
+            if revoke.waiting.iter().all(Option::is_none) {
+                pause.revokes.remove(&id);
+            }
+            break;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Exchange {
     initiator: Participant,
     invited: Participant,
@@ -181,6 +265,7 @@ struct Exchange {
     round: u32,
     pending_renewals: [Option<RequestId>; 2],
     completed_renewals: [Option<RequestId>; 2],
+    reports: [Option<TimedReport>; 2],
     deadline: Instant,
     last_proposal_reply: Instant,
     last_acceptance_reply: Instant,
@@ -252,11 +337,16 @@ pub(super) struct Exchanges {
     startup_hold_until: Option<Instant>,
     revoked_prefixes: HashMap<(u64, Ipv4Net), Instant>,
     recent_proposals: HashMap<u64, VecDeque<Instant>>,
+    paused_pairs: PairPauses,
+    last_rejection: Option<(Instant, &'static str)>,
 }
 
 impl Exchanges {
-    pub(super) fn new(lan_enabled: bool) -> Self {
-        let mut exchanges = Self::default();
+    pub(super) fn new(lan_enabled: bool, paused_pairs: PairPauses) -> Self {
+        let mut exchanges = Self {
+            paused_pairs,
+            ..Self::default()
+        };
         if lan_enabled {
             // A previous worker might still have live routed grants at the gateways.
             exchanges.startup_hold_until =
@@ -300,6 +390,13 @@ impl Exchanges {
                                 && prefixes.iter().any(|net| overlaps(net, old_net))
                         })
                 })
+    }
+
+    fn pair_paused(&self, a: &str, b: &str, now: Instant) -> bool {
+        let (first, second) = if a <= b { (a, b) } else { (b, a) };
+        lock_or_recover(&self.paused_pairs.0, "peer::pauses")
+            .iter()
+            .any(|((left, right), pause)| left == first && right == second && now < pause.until)
     }
 
     fn admit_proposal(&mut self, owners: [u64; 2], now: Instant) -> bool {
@@ -429,6 +526,7 @@ impl<'a> Policy<'a> {
         let user = self.users.find_user(&session.username)?;
         // Direct payload bypasses the server's ACL, counters and quota sweeper.
         (user.allowed_on_profile(self.profile)
+            && !user.peer_direct_disabled
             && user.data_limit_gb == 0
             && user.expire_at.is_none()
             && user.effective_bandwidth_limit(&self.users.groups) == 0
@@ -466,11 +564,15 @@ impl SessionMap {
         message: Message,
         now: Instant,
     ) -> Vec<Delivery> {
+        // An IPv4 peer accepted by a dual-stack listener can appear as v4-mapped IPv6.
+        let observed = observed.to_canonical();
+        if let Message::Telemetry { id, report } = message {
+            self.store_peer_report(policy, id, actor_id, observed, report, now);
+            return Vec::new();
+        }
         self.peer_exchanges
             .active
             .retain(|_, exchange| now < exchange.deadline);
-        // An IPv4 peer accepted by a dual-stack listener can appear as v4-mapped IPv6.
-        let observed = observed.to_canonical();
         match message {
             Message::Propose {
                 request_id,
@@ -564,11 +666,26 @@ impl SessionMap {
         endpoint: SocketAddr,
         now: Instant,
     ) -> Option<Delivery> {
-        let initiator = policy.participant(self, addresses.local)?;
-        if actor_id != initiator.session_id {
+        if self
+            .get_by_address(addresses.local)
+            .is_none_or(|session| session.session_id != actor_id)
+        {
             return None;
         }
-        let invited = policy.participant(self, addresses.peer)?;
+        let Some((initiator, invited)) = policy
+            .participant(self, addresses.local)
+            .zip(policy.participant(self, addresses.peer))
+        else {
+            self.peer_exchanges.last_rejection = Some((now, "lease_consent_or_account_policy"));
+            return None;
+        };
+        if self
+            .peer_exchanges
+            .pair_paused(&initiator.username, &invited.username, now)
+        {
+            self.peer_exchanges.last_rejection = Some((now, "pair_paused"));
+            return None;
+        }
         if actor_id == invited.session_id
             || initiator.peer_discovery.is_some() != invited.peer_discovery.is_some()
         {
@@ -612,6 +729,7 @@ impl SessionMap {
                 .peer_exchanges
                 .admit_proposal([actor_id, invited.session_id], now)
             {
+                self.peer_exchanges.last_rejection = Some((now, "proposal_rate_limit"));
                 return None;
             }
             let id: ExchangeId = rand::random();
@@ -632,6 +750,7 @@ impl SessionMap {
                     round: 0,
                     pending_renewals: [None; 2],
                     completed_renewals: [None; 2],
+                    reports: [None; 2],
                     deadline: now + INVITATION_LIFETIME,
                     last_proposal_reply: now,
                     last_acceptance_reply: now,
@@ -835,6 +954,63 @@ impl SessionMap {
             .collect()
     }
 
+    fn store_peer_report(
+        &mut self,
+        policy: Policy<'_>,
+        id: ExchangeId,
+        session_id: u64,
+        observed: IpAddr,
+        report: PeerReport,
+        now: Instant,
+    ) {
+        let Some(exchange) = self.peer_exchanges.active.get(&id).copied() else {
+            return;
+        };
+        if exchange.acceptance.is_none()
+            || now >= exchange.deadline
+            || exchange.observed_ip(session_id) != Some(observed)
+        {
+            return;
+        }
+        let role = usize::from(exchange.invited.session_id == session_id);
+        let [Some(a), Some(b)] = [exchange.initiator, exchange.invited].map(|participant| {
+            policy
+                .participant(self, participant.address)
+                .filter(|session| session.session_id == participant.session_id)
+        }) else {
+            return;
+        };
+        if ![&a, &b][role]
+            .peer_discovery
+            .as_ref()
+            .is_some_and(|cap| cap.telemetry)
+            || self
+                .peer_exchanges
+                .pair_paused(&a.username, &b.username, now)
+        {
+            return;
+        }
+        let slot = &mut self
+            .peer_exchanges
+            .active
+            .get_mut(&id)
+            .expect("locked exchange")
+            .reports[role];
+        if slot.is_some_and(|old| {
+            now.saturating_duration_since(old.received_at) < Duration::from_secs(2)
+                || report.sequence <= old.report.sequence
+                || report.udp_bytes < old.report.udp_bytes
+                || report.tcp_bytes < old.report.tcp_bytes
+                || report.relay_admitted_bytes < old.report.relay_admitted_bytes
+        }) {
+            return;
+        }
+        *slot = Some(TimedReport {
+            report,
+            received_at: now,
+        });
+    }
+
     fn live_pair(&self, policy: Policy<'_>, exchange: Exchange) -> Option<[Arc<SessionShared>; 2]> {
         if !policy.allows_physical_address(self, exchange.initiator_endpoint.ip())
             || exchange.acceptance.is_some_and(|(_, _, endpoint)| {
@@ -849,6 +1025,12 @@ impl SessionMap {
                 .filter(|s| s.session_id == p.session_id)
         };
         let pair = [live(exchange.initiator)?, live(exchange.invited)?];
+        if self
+            .peer_exchanges
+            .pair_paused(&pair[0].username, &pair[1].username, Instant::now())
+        {
+            return None;
+        }
         if let Some(scope) = exchange.lan {
             if policy.scope(self, &pair[0], &pair[1]) != Some(scope) {
                 return None;
@@ -946,6 +1128,7 @@ pub(super) async fn sweep_provisional(profile: Arc<ProfileRuntime>) -> anyhow::R
                     .then_some(*id)
             })
             .collect::<Vec<_>>();
+        retry_paused_revokes(&sessions, now);
         for id in incomplete {
             log::debug!(
                 "peer grant confirmation timed out on profile '{}'",
@@ -956,6 +1139,41 @@ pub(super) async fn sweep_provisional(profile: Arc<ProfileRuntime>) -> anyhow::R
             }
         }
     }
+}
+
+fn retry_paused_revokes(sessions: &SessionMap, now: Instant) {
+    let mut budget = REVOKE_SEND_BUDGET;
+    let mut pauses = lock_or_recover(&sessions.peer_exchanges.paused_pairs.0, "peer::pauses");
+    pauses.retain(|_, pause| pause.until > now);
+    for pause in pauses.values_mut() {
+        pause.clear_expired(now);
+        for (&id, revoke) in &mut pause.revokes {
+            if budget < 2 || revoke.retries == 0 {
+                continue;
+            }
+            revoke.retries -= 1;
+            for participant in revoke.waiting.iter().flatten() {
+                if let Some(session) = sessions
+                    .get_by_address(participant.address)
+                    .filter(|session| session.session_id == participant.session_id)
+                {
+                    send(session, Message::Revoke { id });
+                    budget -= 1;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn profile_pauses(
+    config: &crate::config::server::ServerConfig,
+) -> HashMap<String, PairPauses> {
+    config
+        .profiles
+        .iter()
+        .filter(|profile| profile.enabled)
+        .map(|profile| (profile.name.clone(), PairPauses::default()))
+        .collect()
 }
 
 pub(super) fn profile_policy(
@@ -1000,11 +1218,10 @@ pub(super) async fn reload_policy(
             }
             continue;
         }
-        if !enabled.swap(false, Ordering::AcqRel) {
-            continue;
-        }
+        enabled.store(false, Ordering::Release);
         let active = state.profiles.read().await.get(name).cloned();
         if let Some(profile) = active {
+            profile.peer_observer.disable().await;
             disable_direct(&profile).await;
         }
     }
@@ -1023,6 +1240,163 @@ async fn disable_direct(profile: &ProfileRuntime) {
             send(&recipient, frame);
         }
     }
+}
+
+pub(super) async fn pause_pair(
+    profile: &ProfileRuntime,
+    a: &str,
+    b: &str,
+    seconds: u32,
+) -> Result<(), &'static str> {
+    if seconds != 0 && !(60..=86400).contains(&seconds) {
+        return Err("Pair pause must be between 60 and 86400 seconds");
+    }
+    let users = profile.peer_users.read().await;
+    if seconds != 0
+        && [a, b].iter().any(|name| {
+            users
+                .find_user(name)
+                .is_none_or(|u| !u.allowed_on_profile(&profile.name))
+        })
+    {
+        return Err("Both accounts must exist on this profile");
+    }
+    let mut sessions = profile.sessions.write().await;
+    let now = Instant::now();
+    let key = if a <= b {
+        (a.to_string(), b.to_string())
+    } else {
+        (b.to_string(), a.to_string())
+    };
+    let paused_pairs = sessions.peer_exchanges.paused_pairs.clone();
+    let mut paused = lock_or_recover(&paused_pairs.0, "peer::pauses");
+    paused.retain(|_, pause| now < pause.until);
+    if seconds == 0 {
+        paused.remove(&key);
+        return Ok(());
+    }
+    if paused.len() >= MAX_PAUSED_PAIRS && !paused.contains_key(&key) {
+        return Err("Too many paused direct pairs on this profile");
+    }
+    let until = now + Duration::from_secs(u64::from(seconds));
+    let pause = paused.entry(key).or_insert_with(|| PairPause {
+        until,
+        untracked_until: None,
+        revokes: HashMap::new(),
+    });
+    pause.until = until;
+    pause.clear_expired(now);
+    let ids: Vec<_> = sessions
+        .peer_exchanges
+        .active
+        .iter()
+        .filter_map(|(id, exchange)| {
+            let first = sessions.get_by_address(exchange.initiator.address)?;
+            let second = sessions.get_by_address(exchange.invited.address)?;
+            ((first.username == a && second.username == b)
+                || (first.username == b && second.username == a))
+                .then_some((*id, *exchange))
+        })
+        .collect();
+    for (id, exchange) in ids {
+        if exchange.acceptance.is_some() && exchange.deadline > now {
+            if pause.revokes.len() < MAX_TRACKED_REVOKES_PER_PAUSE {
+                pause.revokes.insert(
+                    id,
+                    PendingRevoke {
+                        until: exchange.deadline,
+                        waiting: [Some(exchange.initiator), Some(exchange.invited)],
+                        retries: MAX_REVOKE_RETRIES,
+                    },
+                );
+            } else {
+                pause.untracked_until = pause.untracked_until.max(Some(exchange.deadline));
+            }
+        }
+        for (recipient, frame) in sessions.revoke_pair(id) {
+            send(&recipient, frame);
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn panel_snapshot(profile: &ProfileRuntime, offset: usize) -> serde_json::Value {
+    use serde_json::json;
+    let now = Instant::now();
+    let sessions = profile.sessions.read().await;
+    let exchanges = &sessions.peer_exchanges;
+    let mut active: Vec<_> = exchanges
+        .active
+        .iter()
+        .filter(|(_, exchange)| exchange.deadline > now)
+        .collect();
+    let mut report_grants = HashMap::<u64, u32>::new();
+    for (_, exchange) in &active {
+        if exchange.acceptance.is_some() {
+            for participant in [exchange.initiator, exchange.invited] {
+                *report_grants.entry(participant.session_id).or_default() += 1;
+            }
+        }
+    }
+    active.sort_unstable_by_key(|(id, _)| **id);
+    let pairs: Vec<_> = active.iter().skip(offset).take(PEER_PAGE_SIZE).filter_map(|(id, exchange)| {
+        let endpoint = |role: usize, p: Participant| {
+            let session = sessions.get_by_address(p.address).filter(|s| s.session_id == p.session_id)?;
+            let telemetry = session.peer_discovery.as_ref().is_some_and(|cap| cap.telemetry);
+            let report = exchange.reports[role].map(|sample| {
+                let age = now.saturating_duration_since(sample.received_at);
+                let (path, reason) = match sample.report.path {
+                    ReportPath::Udp => ("udp", "udp_verified"),
+                    ReportPath::Tcp => ("tcp", "udp_unavailable"),
+                    ReportPath::Server => ("server", "no_verified_path"),
+                    ReportPath::UdpFallback => ("udp", "tcp_unavailable"),
+                    ReportPath::TcpPreferred => ("tcp", "tcp_preferred"),
+                    ReportPath::UdpOnly => ("udp", "udp_only"),
+                    ReportPath::TcpOnly => ("tcp", "tcp_only"),
+                };
+                let stale_after = report_stale_after(report_grants.get(&p.session_id).copied().unwrap_or(0));
+                json!({"path": path, "reason": reason, "age_secs": age.as_secs(),
+                    "stale_after_secs": stale_after.as_secs(), "stale": age >= stale_after,
+                    "udp_bytes": sample.report.udp_bytes, "tcp_bytes": sample.report.tcp_bytes,
+                    "relay_admitted_bytes": sample.report.relay_admitted_bytes})
+            });
+            Some(json!({"user":session.username, "vpn_address":p.address,
+                "telemetry_supported": telemetry, "report":report}))
+        };
+        let lan = exchange.lan.map(|scope| [scope.local, scope.peer].map(|prefixes| {
+            prefixes.iter().map(|net| net.to_string()).collect::<Vec<_>>()
+        }));
+        let status = if exchange.acceptance.is_none() { "invited" }
+            else if exchange.ack.is_some() { "awaiting_ack" } else { "authorized" };
+        Some(json!({"id":format!("{:032x}", u128::from_be_bytes(**id)), "status":status,
+            "endpoints":[endpoint(0, exchange.initiator)?, endpoint(1, exchange.invited)?],
+            "lan":lan, "renewals":exchange.round, "renewing":exchange.pending_renewals.iter().any(Option::is_some),
+            "remaining_secs":exchange.deadline.saturating_duration_since(now).as_secs()}))
+    }).collect();
+    let active_pauses = lock_or_recover(&exchanges.paused_pairs.0, "peer::pauses");
+    let mut paused: Vec<_> = active_pauses
+        .iter()
+        .filter(|(_, pause)| pause.until > now)
+        .map(|((a, b), pause)| {
+            let pending = pause.pending_until(now).map_or(0, |until| {
+                until.saturating_duration_since(now).as_secs().max(1)
+            });
+            (
+                a,
+                b,
+                pause.until.saturating_duration_since(now).as_secs(),
+                pending,
+            )
+        })
+        .collect();
+    paused.sort_unstable();
+    let last_rejection = exchanges.last_rejection.map(|(at, reason)| {
+        json!({"reason":reason, "age_secs":now.saturating_duration_since(at).as_secs()})
+    });
+    json!({"enabled":profile.peer_direct_enabled.load(Ordering::Acquire),
+        "lan_enabled":profile.peer_lan_enabled.load(Ordering::Acquire),
+        "observer_ready":profile.peer_observer.is_ready(), "total":active.len(), "offset":offset,
+        "page_size":PEER_PAGE_SIZE, "pairs":pairs, "paused":paused, "last_rejection":last_rejection})
 }
 
 /// Run after an administrative policy change, including nonterminal bandwidth/expiry updates.
@@ -1171,6 +1545,21 @@ pub(super) async fn handle_message(
         return;
     }
     let mut sessions = profile.sessions.write().await;
+    if let Message::RevokeAck { id } = message {
+        if sessions.by_ip.values().any(|session| {
+            session.session_id == session_id
+                && session
+                    .peer_discovery
+                    .as_ref()
+                    .is_some_and(|cap| cap.revoke_ack)
+        }) {
+            sessions
+                .peer_exchanges
+                .paused_pairs
+                .acknowledge(id, session_id, Instant::now());
+        }
+        return;
+    }
     if !profile.peer_direct_enabled.load(Ordering::Acquire) {
         return;
     }
@@ -1258,6 +1647,10 @@ mod tests {
 
     impl Fixture {
         fn new(first: &str, second: &str) -> Self {
+            Self::with_telemetry(first, second, false)
+        }
+
+        fn with_telemetry(first: &str, second: &str, telemetry: bool) -> Self {
             let pair = Addresses {
                 local: first.parse().unwrap(),
                 peer: second.parse().unwrap(),
@@ -1268,14 +1661,23 @@ mod tests {
                 now: Instant::now(),
                 pair,
             };
-            fixture.add(1, pair.local);
-            fixture.add(2, pair.peer);
+            fixture.add_endpoint(1, pair.local, telemetry);
+            fixture.add_endpoint(2, pair.peer, telemetry);
             fixture
         }
 
         fn add(&mut self, id: u64, address: IpAddr) {
+            self.add_endpoint(id, address, false);
+        }
+
+        fn add_endpoint(&mut self, id: u64, address: IpAddr, telemetry: bool) {
             let mut endpoint = session(id, address);
-            Arc::get_mut(&mut endpoint).unwrap().peer_authorization = true;
+            let inner = Arc::get_mut(&mut endpoint).unwrap();
+            inner.peer_authorization = true;
+            inner.peer_discovery = telemetry.then(|| Discovery {
+                telemetry,
+                ..Default::default()
+            });
             self.users.users.push(UserEntry {
                 username: endpoint.username.clone(),
                 enabled: true,
@@ -1331,6 +1733,105 @@ mod tests {
                 _ => panic!("expected peer invitation"),
             }
         }
+    }
+
+    #[test]
+    fn peer_pause_outlives_profile_generation_and_requires_both_revoke_acks() {
+        let now = Instant::now();
+        let paused_pairs = PairPauses::default();
+        let first = Participant {
+            address: "10.77.0.2".parse().unwrap(),
+            session_id: 1,
+        };
+        let second = Participant {
+            address: "10.77.0.3".parse().unwrap(),
+            session_id: 2,
+        };
+        let id = [1; 16];
+        let deadline = now + Duration::from_secs(30);
+        {
+            let original = Exchanges::new(false, paused_pairs.clone());
+            lock_or_recover(&original.paused_pairs.0, "test pauses").insert(
+                ("a".into(), "b".into()),
+                PairPause {
+                    until: now + Duration::from_secs(60),
+                    untracked_until: None,
+                    revokes: HashMap::from([(
+                        id,
+                        PendingRevoke {
+                            until: deadline,
+                            waiting: [Some(first), Some(second)],
+                            retries: MAX_REVOKE_RETRIES,
+                        },
+                    )]),
+                },
+            );
+        }
+        let replacement = Exchanges::new(false, paused_pairs.clone());
+        assert!(replacement.pair_paused("b", "a", now));
+        assert!(!replacement.pair_paused("b", "c", now));
+        let pending = |at| {
+            lock_or_recover(&paused_pairs.0, "test pauses")
+                .values()
+                .next()
+                .unwrap()
+                .pending_until(at)
+        };
+        paused_pairs.acknowledge(id, 3, now);
+        paused_pairs.acknowledge(id, 1, now);
+        paused_pairs.acknowledge(id, 1, now);
+        assert_eq!(pending(now), Some(deadline));
+        assert_eq!(pending(deadline), None);
+        paused_pairs.acknowledge(id, 2, now);
+        assert_eq!(pending(now), None);
+        assert!(replacement.pair_paused("a", "b", deadline));
+        assert!(!replacement.pair_paused("a", "b", now + Duration::from_secs(60)));
+        assert!(!Exchanges::default().pair_paused("a", "b", now));
+    }
+
+    #[test]
+    fn peer_telemetry_freshness_allows_a_reporting_round_for_many_neighbors() {
+        assert_eq!(report_stale_after(1), Duration::from_secs(30));
+        assert!(report_stale_after(127) > Duration::from_millis(300 * 127));
+    }
+
+    #[test]
+    fn peer_telemetry_rejects_non_participant_and_out_of_order_reports() {
+        let mut f = Fixture::with_telemetry("10.76.0.2", "10.76.0.3", true);
+        f.add(3, "10.76.0.4".parse().unwrap());
+        let id = f.invite();
+        let accept = Message::Accept {
+            id,
+            request_id: CONSENT,
+            listen_port: 45444,
+            local_key: SECOND,
+        };
+        assert_eq!(f.receive(2, accept, Duration::from_secs(1)).len(), 2);
+        let telemetry = |sequence, udp_bytes| Message::Telemetry {
+            id,
+            report: PeerReport {
+                sequence,
+                path: ReportPath::Udp,
+                udp_bytes,
+                tcp_bytes: 0,
+                relay_admitted_bytes: 0,
+            },
+        };
+        f.receive(3, telemetry(2, 1000), Duration::from_secs(2));
+        assert!(f.map.peer_exchanges.active[&id]
+            .reports
+            .iter()
+            .all(Option::is_none));
+        f.receive(1, telemetry(2, 1000), Duration::from_secs(2));
+        f.receive(1, telemetry(1, 2000), Duration::from_secs(5));
+        assert_eq!(
+            f.map.peer_exchanges.active[&id].reports[0]
+                .unwrap()
+                .report
+                .udp_bytes,
+            1000
+        );
+        assert!(f.map.peer_exchanges.active[&id].reports[1].is_none());
     }
 
     #[test]

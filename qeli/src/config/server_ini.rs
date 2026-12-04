@@ -1397,6 +1397,9 @@ fn user_to(u: &UserEntry) -> Section {
         put_str(&mut s, "static_ipv6", ip);
     }
     put(&mut s, "enabled", u.enabled);
+    if u.peer_direct_disabled {
+        put(&mut s, "peer_direct_disabled", true);
+    }
     put_list(&mut s, "allowed_networks", &u.allowed_networks);
     if let Some(g) = &u.group {
         put_str(&mut s, "group", g);
@@ -1467,6 +1470,7 @@ fn user_from(s: &Section) -> UserEntry {
             .filter(|v| !v.is_empty())
             .map(str::to_string),
         enabled: s.bool_or("enabled", true),
+        peer_direct_disabled: s.bool_or("peer_direct_disabled", false),
         allowed_networks: s.list("allowed_networks"),
         group: s.get("group").filter(|v| !v.is_empty()).map(str::to_string),
         max_sessions: s.parse_or("max_sessions", 0),

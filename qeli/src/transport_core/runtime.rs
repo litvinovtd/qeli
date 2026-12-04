@@ -63,7 +63,15 @@ pub(crate) struct RuntimeInput {
 
 #[derive(Clone)]
 pub(crate) struct NativeCoreAdapter {
-    #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+    #[cfg(all(
+        any(
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        ),
+        feature = "experimental-peer-client"
+    ))]
     peer_primary: Option<Arc<crate::client::peer_socket::PeerPrimary>>,
     core: Arc<Mutex<ClientCore>>,
     cancel: Arc<AtomicBool>,
@@ -278,7 +286,15 @@ impl NativeCoreAdapter {
     }
 
     fn note_carrier(&self, carrier: &ConnectedCarrier) {
-        #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+        #[cfg(all(
+            any(
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            ),
+            feature = "experimental-peer-client"
+        ))]
         if let Some(primary) = &self.peer_primary {
             match carrier {
                 ConnectedCarrier::Tcp(s) => primary.initial(s),
@@ -331,7 +347,15 @@ impl PathController for NativeCoreAdapter {
         let result = self
             .path_controller
             .bind_candidate_socket(candidate, socket_fd)?;
-        #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+        #[cfg(all(
+            any(
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            ),
+            feature = "experimental-peer-client"
+        ))]
         if let Some(primary) = &self.peer_primary {
             primary.binding_candidate(candidate.candidate_id, socket_fd);
         }
@@ -350,14 +374,30 @@ impl PathController for NativeCoreAdapter {
             .filter_map(|entry| entry.address.parse::<IpAddr>().ok())
             .collect::<Vec<_>>();
         let active_addresses = self.carrier_addresses.clone();
-        #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+        #[cfg(all(
+            any(
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            ),
+            feature = "experimental-peer-client"
+        ))]
         let peer_primary = self
             .peer_primary
             .clone()
             .map(|primary| (primary, candidate.candidate_id));
         Ok(Box::pin(async move {
             commit.await?;
-            #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+            #[cfg(all(
+                any(
+                    target_os = "android",
+                    target_os = "windows",
+                    target_os = "macos",
+                    target_os = "ios"
+                ),
+                feature = "experimental-peer-client"
+            ))]
             if let Some((primary, id)) = peer_primary {
                 primary.committed(id);
             }
@@ -373,7 +413,15 @@ impl PathController for NativeCoreAdapter {
         candidate: &super::path::PreparedPathCandidate,
         reason: &str,
     ) -> anyhow::Result<PathAckFuture> {
-        #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+        #[cfg(all(
+            any(
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            ),
+            feature = "experimental-peer-client"
+        ))]
         if let Some(primary) = &self.peer_primary {
             primary.aborted(candidate.candidate_id);
         }
@@ -407,12 +455,64 @@ impl ClientPlatform for NativeCoreAdapter {
             })
         })))
     }
+
+    #[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+    fn peer_underlay(
+        &self,
+        config: &ClientConfig,
+    ) -> Option<crate::client::peer_socket::PeerUnderlay> {
+        let primary = self.peer_primary.as_ref()?;
+        let policy = self.lock().windows_peer_policy;
+        (primary.ready() && (!config.routing.kill_switch || policy.is_some())).then(|| {
+            primary.underlay(if config.routing.kill_switch {
+                policy
+            } else {
+                None
+            })
+        })
+    }
+
+    #[cfg(all(
+        any(target_os = "macos", target_os = "ios"),
+        feature = "experimental-peer-client"
+    ))]
+    fn peer_underlay(
+        &self,
+        config: &ClientConfig,
+    ) -> Option<crate::client::peer_socket::PeerUnderlay> {
+        let primary = self.peer_primary.as_ref()?;
+        (!config.routing.kill_switch && primary.ready()).then(|| primary.underlay())
+    }
+
     fn next_generation(&mut self) -> u64 {
         self.lock().last_plan_generation.saturating_add(1)
     }
 
     fn platform_capabilities(&self) -> u64 {
-        self.lock().platform_capabilities()
+        let core = self.lock();
+        let capabilities = core.platform_capabilities();
+        #[cfg(all(
+            any(target_os = "windows", target_os = "macos", target_os = "ios"),
+            feature = "experimental-peer-client"
+        ))]
+        {
+            let ready = super::platform_capability::NATIVE_PEER_UNDERLAY_READY;
+            #[cfg(target_os = "windows")]
+            let allowed = !core.config.routing.kill_switch || core.windows_peer_policy.is_some();
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            let allowed = !core.config.routing.kill_switch;
+            (capabilities & !ready)
+                | if allowed && self.peer_primary.as_ref().is_some_and(|p| p.ready()) {
+                    ready
+                } else {
+                    0
+                }
+        }
+        #[cfg(not(all(
+            any(target_os = "windows", target_os = "macos", target_os = "ios"),
+            feature = "experimental-peer-client"
+        )))]
+        capabilities
     }
 
     #[cfg(feature = "experimental-roaming")]
@@ -641,7 +741,15 @@ async fn run_async(core: Arc<Mutex<ClientCore>>, input: RuntimeInput) -> anyhow:
     };
 
     let mut adapter = NativeCoreAdapter {
-        #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+        #[cfg(all(
+            any(
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            ),
+            feature = "experimental-peer-client"
+        ))]
         peer_primary: config
             .routing
             .peer_direct
@@ -948,7 +1056,15 @@ mod tests {
         while core.poll_event().is_some() {}
         let core = Arc::new(Mutex::new(core));
         let adapter = NativeCoreAdapter {
-            #[cfg(all(target_os = "android", feature = "experimental-peer-client"))]
+            #[cfg(all(
+                any(
+                    target_os = "android",
+                    target_os = "windows",
+                    target_os = "macos",
+                    target_os = "ios"
+                ),
+                feature = "experimental-peer-client"
+            ))]
             peer_primary: None,
             core: core.clone(),
             cancel: Arc::new(AtomicBool::new(false)),

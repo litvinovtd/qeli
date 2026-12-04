@@ -244,6 +244,37 @@ pub unsafe extern "C" fn qeli_client_new(
     })
 }
 
+/// Register the Windows host's process-lifetime peer firewall callback before start.
+///
+/// The callback receives borrowed UTF-8 JSON. Return 0 for an applied operation,
+/// 1 for a clean denial and 2 when cleanup cannot be confirmed.
+///
+/// # Safety
+/// The callback must stay callable while the core runner or its cleanup is active.
+/// It must be thread-safe and must not unwind or call back into this core handle.
+#[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+#[no_mangle]
+pub unsafe extern "C" fn qeli_client_set_windows_peer_policy(
+    handle: u64,
+    callback: Option<super::windows_peer_policy::Callback>,
+) -> i32 {
+    ffi_guard(|| {
+        match with_client(handle, |core| {
+            if core.state() != super::ClientState::Created
+                || callback.is_none()
+                || core.windows_peer_policy.is_some()
+            {
+                return ErrorCode::InvalidArgument as i32;
+            }
+            core.windows_peer_policy = callback;
+            OK
+        }) {
+            Ok(result) => result,
+            Err(error) => registry_error_code(error),
+        }
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn qeli_client_start(handle: u64) -> i32 {
     ffi_guard(|| with_core(handle, ClientCore::start))

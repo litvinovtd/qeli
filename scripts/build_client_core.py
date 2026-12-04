@@ -42,7 +42,7 @@ def main() -> None:
         command += ["ndk", "--platform", "28", "-o", str(stage)]
         for abi in a.abis: command += ["-t", abi]
     features = "transport-core-ffi"
-    if a.android or a.android_host_config:
+    if a.android or a.android_host_config or platform.system() == "Darwin":
         features += ",experimental-peer-client"
     command += ["build", "--manifest-path", str(ROOT / "qeli/Cargo.toml"), "--locked",
                 "--no-default-features", "--features", features, "--lib"]

@@ -56,7 +56,14 @@ pub(super) async fn authenticate_tcp(
             "peer TCP grant mismatch"
         );
         let (reader, writer) = tokio::io::split(stream);
-        Ok((Sender::Tcp(writer), Receiver::Tcp(reader, BytesMut::new())))
+        Ok((
+            Sender::Tcp(
+                writer,
+                #[cfg(target_os = "windows")]
+                None,
+            ),
+            Receiver::Tcp(reader, BytesMut::new()),
+        ))
     })
     .await?
 }
@@ -69,7 +76,10 @@ pub(super) async fn authenticate_udp(
 }
 
 pub(super) enum Sender {
-    Tcp(tokio::io::WriteHalf<TlsStream<TcpStream>>),
+    Tcp(
+        tokio::io::WriteHalf<TlsStream<TcpStream>>,
+        #[cfg(target_os = "windows")] Option<crate::transport_core::windows_peer_policy::Permit>,
+    ),
     Udp(Box<udp::DatagramSender>),
 }
 
@@ -79,6 +89,16 @@ pub(super) enum Receiver {
 }
 
 impl Sender {
+    #[cfg(target_os = "windows")]
+    pub(super) fn hold_windows_permit(
+        &mut self,
+        permit: Option<crate::transport_core::windows_peer_policy::Permit>,
+    ) {
+        if let Self::Tcp(_, owner) = self {
+            *owner = permit;
+        }
+    }
+
     /// Dropping an in-progress TCP send retires that connection: a partial frame
     /// must never be followed by a different one on the same stream.
     pub(super) async fn send(&mut self, body: &[u8]) -> Result<()> {
@@ -87,7 +107,7 @@ impl Sender {
             "invalid direct packet length"
         );
         match self {
-            Self::Tcp(stream) => {
+            Self::Tcp(stream, ..) => {
                 let mut packet = Vec::with_capacity(body.len() + 2);
                 packet.extend_from_slice(&(body.len() as u16).to_be_bytes());
                 packet.extend_from_slice(body);

@@ -1,17 +1,22 @@
 //! A UDP observer never sends a UDP response. It returns challenges and confirmed
 //! mappings through the two authenticated primary sessions of a live grant.
-use super::{peer_control, ProfileRuntime};
+use super::{peer_control, ProfileRuntime, ProfileTasks};
+use crate::config::server::ServerConfig;
 use crate::protocol::control_v2::{peer::ExchangeId, peer_observation as wire};
+use crate::transport::TransportProtocol;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, Weak,
 };
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
+use tokio::net::UdpSocket;
+use tokio::sync::oneshot;
+use tokio::task::AbortHandle;
 use zeroize::Zeroizing;
 
 const TICKET_LIFETIME: Duration = Duration::from_secs(8);
@@ -37,15 +42,85 @@ pub(super) enum Reply {
     Publish(u16),
 }
 
+struct BoundSidecar {
+    // Drop the socket before waking a reload waiter, including on task abort.
+    socket: UdpSocket,
+    _closed: oneshot::Sender<()>,
+}
+
+struct SidecarTask {
+    abort: AbortHandle,
+    closed: oneshot::Receiver<()>,
+}
+
 #[derive(Default)]
 pub(super) struct Registry {
+    sidecar_tasks: tokio::sync::Mutex<Vec<SidecarTask>>,
     ready: AtomicBool,
     tickets: Mutex<HashMap<[u8; 16], Ticket>>,
 }
 
 impl Registry {
-    pub(super) fn enable(&self) {
+    pub(super) fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    fn enable(&self) {
         self.ready.store(true, Ordering::Release);
+    }
+
+    pub(super) async fn start(
+        &self,
+        profile: &Arc<ProfileRuntime>,
+        config: &ServerConfig,
+        listeners: &[(String, TransportProtocol)],
+        primary: TransportProtocol,
+        tasks: &ProfileTasks,
+    ) {
+        let mut workers = self.sidecar_tasks.lock().await;
+        if !profile.peer_direct_enabled.load(Ordering::Acquire) {
+            return;
+        }
+        if matches!(primary, TransportProtocol::Udp) {
+            self.enable();
+            return;
+        }
+        let Some(sockets) = sidecars(&profile.config, config, listeners) else {
+            log::debug!(
+                "profile '{}' peer UDP observer unavailable; keeping announced candidates",
+                profile.name
+            );
+            return;
+        };
+        let spawner = tasks.spawner();
+        for socket in sockets {
+            let (closed, receipt) = oneshot::channel();
+            let bound = BoundSidecar {
+                socket,
+                _closed: closed,
+            };
+            let Some(abort) = spawner.spawn_abortable(serve(bound, Arc::downgrade(profile))) else {
+                return;
+            };
+            workers.push(SidecarTask {
+                abort,
+                closed: receipt,
+            });
+        }
+        self.enable();
+    }
+
+    pub(super) async fn disable(&self) {
+        let mut workers = self.sidecar_tasks.lock().await;
+        self.ready.store(false, Ordering::Release);
+        crate::util::lock_or_recover(&self.tickets, "peer_observer::tickets").clear();
+        for worker in workers.iter() {
+            worker.abort.abort();
+        }
+        while let Some(worker) = workers.last_mut() {
+            let _ = (&mut worker.closed).await;
+            workers.pop();
+        }
     }
 
     pub(super) fn issue(
@@ -57,10 +132,10 @@ impl Registry {
         now: Instant,
         deadline: Instant,
     ) -> Option<(bool, [u8; 32])> {
+        let mut map = self.tickets.try_lock().ok()?;
         if !self.ready.load(Ordering::Acquire) {
             return None;
         }
-        let mut map = self.tickets.try_lock().ok()?;
         map.retain(|_, t| {
             t.retain_until > now
                 && !(t.grant == grant && t.reporter == reporter && t.round != round)
@@ -130,6 +205,9 @@ impl Registry {
             return None;
         }
         let mut map = self.tickets.try_lock().ok()?;
+        if !self.ready.load(Ordering::Acquire) {
+            return None;
+        }
         let locator: &[u8; 16] = token[..16].try_into().ok()?;
         let ticket = map.get_mut(locator)?;
         if now >= ticket.until
@@ -170,14 +248,14 @@ pub(super) fn datagram(profile: &ProfileRuntime, bytes: &[u8], source: SocketAdd
     true
 }
 
-pub(super) async fn serve(
-    socket: tokio::net::UdpSocket,
-    profile: Arc<ProfileRuntime>,
-) -> anyhow::Result<()> {
+async fn serve(bound: BoundSidecar, profile: Weak<ProfileRuntime>) {
     let mut buffer = [0; wire::SIZE + 1];
     loop {
-        match socket.recv_from(&mut buffer).await {
+        match bound.socket.recv_from(&mut buffer).await {
             Ok((size, source)) if size == wire::SIZE => {
+                let Some(profile) = profile.upgrade() else {
+                    return;
+                };
                 datagram(&profile, &buffer[..size], source);
             }
             Ok(_) => {}
@@ -237,6 +315,39 @@ pub(super) fn sidecars(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn peer_observation_disable_releases_udp_but_keeps_tcp_listener() {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = tcp.local_addr().unwrap();
+        let registry = Registry::default();
+        let tasks = ProfileTasks::new("sidecar");
+        let socket = UdpSocket::bind(address).await.unwrap();
+        let (closed, receipt) = oneshot::channel();
+        let abort = tasks
+            .spawner()
+            .spawn_abortable(serve(
+                BoundSidecar {
+                    socket,
+                    _closed: closed,
+                },
+                Weak::new(),
+            ))
+            .unwrap();
+        registry.sidecar_tasks.lock().await.push(SidecarTask {
+            abort,
+            closed: receipt,
+        });
+        registry.enable();
+        assert!(UdpSocket::bind(address).await.is_err());
+
+        registry.disable().await;
+        registry.disable().await;
+        let _released = UdpSocket::bind(address).await.unwrap();
+        let _connection = tokio::net::TcpStream::connect(address).await.unwrap();
+        tcp.accept().await.unwrap();
+        tasks.shutdown().await.unwrap();
+    }
 
     #[tokio::test]
     async fn peer_observation_sidecar_cannot_preempt_a_configured_or_bound_udp_listener() {

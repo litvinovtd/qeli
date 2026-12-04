@@ -95,6 +95,12 @@ fn validate_static_ipv6(ip: &str) -> Result<(), String> {
 /// Validate fields whose permissive `as_*` fallback could report a successful no-op
 /// or enable a newly created account after a type error. Do this before hashing or locks.
 fn validate_user_body(body: &Value) -> Result<(), String> {
+    if body
+        .get("peer_direct_disabled")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err("peer_direct_disabled must be a boolean".into());
+    }
     super::require_json_object(body)?;
     for key in ["password", "password_hash"] {
         if body.get(key).is_some_and(|value| !value.is_string()) {
@@ -365,6 +371,35 @@ pub async fn get_user(
     }
 }
 
+pub async fn peer_policy(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::AuthGuard,
+    Path(username): Path<String>,
+) -> Json<Value> {
+    let (saved, worker) = tokio::join!(
+        super::current_config_and_users(&state),
+        super::status::control(json!({"cmd": "peer-user-policy", "username": username})),
+    );
+    // A malformed INI can block reading the saved value and cause a rejected reload.
+    // Keep reporting the last accepted worker policy in that case.
+    let saved_disabled = match saved {
+        Ok((_, users)) => match users.find_user(&username) {
+            Some(user) => Some(user.peer_direct_disabled),
+            None => return Json(super::err_json("User not found")),
+        },
+        Err(_) => None,
+    };
+    let worker = worker
+        .filter(|reply| reply["ok"] == true)
+        .and_then(|reply| serde_json::from_str::<Value>(reply["message"].as_str()?).ok());
+    Json(json!({
+        "ok": true,
+        "saved_disabled": saved_disabled,
+        "effective_disabled": worker.as_ref().and_then(|reply| reply["effective_disabled"].as_bool()),
+        "last_reload_failed": worker.as_ref().and_then(|reply| reply["last_reload_failed"].as_bool()),
+    }))
+}
+
 pub async fn create_user(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
@@ -506,6 +541,7 @@ pub async fn create_user(
         password_hash,
         password_enc,
         enabled: body["enabled"].as_bool().unwrap_or(true),
+        peer_direct_disabled: body["peer_direct_disabled"].as_bool().unwrap_or(false),
         static_ip,
         static_ipv6,
         bandwidth: crate::config::users::BandwidthLimit {
@@ -620,6 +656,9 @@ fn merge_changed_fields(
     }
     if after.routes != before.routes {
         slot.routes = after.routes.clone();
+    }
+    if after.peer_direct_disabled != before.peer_direct_disabled {
+        slot.peer_direct_disabled = after.peer_direct_disabled;
     }
     if after.client_subnets != before.client_subnets {
         slot.client_subnets = after.client_subnets.clone();
@@ -774,6 +813,9 @@ pub async fn update_user(
                     Err(e) => return Ok(Json(super::err_json(e))),
                 }
             }
+            if let Some(value) = body["peer_direct_disabled"].as_bool() {
+                edited.peer_direct_disabled = value;
+            }
             if body.get("client_subnets").is_some() {
                 edited.client_subnets = match strings_from_json(&body, "client_subnets") {
                     Ok(value) => value,
@@ -843,11 +885,15 @@ pub async fn update_user(
                 ))));
             }
             drop(users);
-            // Reload applies effective bandwidth to live sessions without rewriting
-            // the just-published INI through the CLI's set-bandwidth defaults.
-            reload_worker(&state).await;
+            // Reload applies live policy without rewriting the just-published INI.
+            let reload_queued = reload_worker(&state).await;
+            if let Some(disabled) = body["peer_direct_disabled"].as_bool() {
+                log::info!("Panel direct peer account policy saved: user='{}' disabled={disabled} worker_reload_queued={reload_queued}",
+                    crate::util::log_identity(&username));
+            }
             Ok(Json(
-                json!({"ok": true, "message": format!("user '{}' updated", username)}),
+                json!({"ok": true, "message": format!("user '{}' updated", username),
+                    "reload_requested": reload_queued}),
             ))
         }
         None => Ok(Json(super::err_json(format!(

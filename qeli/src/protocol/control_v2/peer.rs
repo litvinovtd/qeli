@@ -25,6 +25,8 @@ const KEEPALIVE: u8 = 0x3b;
 const LAN_GRANT: u8 = 0x3c;
 const GRANT_ACK: u8 = 0x3d;
 const RELEASE: u8 = 0x3e;
+const TELEMETRY: u8 = 0x3f;
+const REVOKE_ACK: u8 = 0x40;
 pub const MIN_PEER_PORT: u16 = 1024;
 pub const MAX_GRANT_SECONDS: u8 = 30;
 
@@ -34,6 +36,26 @@ pub type ExchangeId = [u8; 16];
 pub type RequestId = [u8; 16];
 /// SHA-256 of the DER SubjectPublicKeyInfo of a peer's direct-transport key.
 pub type KeyPin = [u8; 32];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportPath {
+    Udp = 1,
+    Tcp = 2,
+    Server = 3,
+    UdpFallback = 4,
+    TcpPreferred = 5,
+    UdpOnly = 6,
+    TcpOnly = 7,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerReport {
+    pub sequence: u32,
+    pub path: ReportPath,
+    pub udp_bytes: u64,
+    pub tcp_bytes: u64,
+    pub relay_admitted_bytes: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Addresses {
@@ -117,7 +139,13 @@ impl LanScope {
 
     #[cfg(all(
         feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android")
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
     ))]
     pub(crate) fn matches(&self, local: IpAddr, peer: IpAddr) -> bool {
         let host = |prefixes: &LanPrefixes, address| {
@@ -202,6 +230,9 @@ pub enum Message {
     Revoke {
         id: ExchangeId,
     },
+    RevokeAck {
+        id: ExchangeId,
+    },
     GrantAck {
         id: ExchangeId,
     },
@@ -226,6 +257,10 @@ pub enum Message {
     RequestObservation {
         id: ExchangeId,
         round: u32,
+    },
+    Telemetry {
+        id: ExchangeId,
+        report: PeerReport,
     },
     /// Both current session owners must independently consent to each next round.
     Renew {
@@ -342,10 +377,14 @@ impl Message {
                     RENEW
                 }
             }
-            Self::Revoke { id } | Self::GrantAck { id } | Self::Release { id } => {
+            Self::Revoke { id }
+            | Self::RevokeAck { id }
+            | Self::GrantAck { id }
+            | Self::Release { id } => {
                 payload.extend_from_slice(&id);
                 match self {
                     Self::GrantAck { .. } => GRANT_ACK,
+                    Self::RevokeAck { .. } => REVOKE_ACK,
                     Self::Release { .. } => RELEASE,
                     _ => REVOKE,
                 }
@@ -367,6 +406,15 @@ impl Message {
                 payload.extend_from_slice(&round.to_be_bytes());
                 payload.extend_from_slice(&port.to_be_bytes());
                 OBSERVED_PORT
+            }
+            Self::Telemetry { id, report } => {
+                payload.extend_from_slice(&id);
+                payload.extend_from_slice(&report.sequence.to_be_bytes());
+                payload.push(report.path as u8);
+                payload.extend_from_slice(&report.udp_bytes.to_be_bytes());
+                payload.extend_from_slice(&report.tcp_bytes.to_be_bytes());
+                payload.extend_from_slice(&report.relay_admitted_bytes.to_be_bytes());
+                TELEMETRY
             }
             Self::RequestObservation { id, round } => {
                 payload.extend_from_slice(&id);
@@ -392,9 +440,11 @@ impl Message {
             let expected = match message {
                 Self::KeepAlive
                 | Self::GrantAck { .. }
+                | Self::RevokeAck { .. }
                 | Self::Propose { .. }
                 | Self::Accept { .. }
                 | Self::Renew { .. }
+                | Self::Telemetry { .. }
                 | Self::RequestObservation { .. } => Direction::ClientToServer,
                 _ => Direction::ServerToClient,
             };
@@ -420,6 +470,8 @@ pub(crate) fn is_peer_type(message_type: u8) -> bool {
             | LAN_GRANT
             | GRANT_ACK
             | RELEASE
+            | TELEMETRY
+            | REVOKE_ACK
             | REVOKE
             | RENEW
             | REFRESH
@@ -528,10 +580,35 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
                 }
             }
         }
-        REVOKE | GRANT_ACK | RELEASE => {
+        TELEMETRY => {
+            let id = take_nonzero(&mut payload)?;
+            let sequence = u32::from_be_bytes(take_nonzero(&mut payload)?);
+            let path = match take::<1>(&mut payload)?[0] {
+                1 => ReportPath::Udp,
+                2 => ReportPath::Tcp,
+                3 => ReportPath::Server,
+                4 => ReportPath::UdpFallback,
+                5 => ReportPath::TcpPreferred,
+                6 => ReportPath::UdpOnly,
+                7 => ReportPath::TcpOnly,
+                _ => return Err(Invalid),
+            };
+            Message::Telemetry {
+                id,
+                report: PeerReport {
+                    sequence,
+                    path,
+                    udp_bytes: u64::from_be_bytes(take(&mut payload)?),
+                    tcp_bytes: u64::from_be_bytes(take(&mut payload)?),
+                    relay_admitted_bytes: u64::from_be_bytes(take(&mut payload)?),
+                },
+            }
+        }
+        REVOKE | REVOKE_ACK | GRANT_ACK | RELEASE => {
             let id = take_nonzero(&mut payload)?;
             match frame.message_type {
                 GRANT_ACK => Message::GrantAck { id },
+                REVOKE_ACK => Message::RevokeAck { id },
                 RELEASE => Message::Release { id },
                 _ => Message::Revoke { id },
             }
@@ -644,6 +721,30 @@ mod tests {
     const REQUEST: RequestId = [0x73; 16];
     const FIRST: KeyPin = [0x21; 32];
     const SECOND: KeyPin = [0x31; 32];
+
+    #[test]
+    fn peer_telemetry_is_bounded_and_only_client_to_server() {
+        let report = PeerReport {
+            sequence: 4,
+            path: ReportPath::TcpPreferred,
+            udp_bytes: 0,
+            tcp_bytes: 4096,
+            relay_admitted_bytes: 128,
+        };
+        let bytes = Message::Telemetry { id: ID, report }.encode(42).unwrap();
+        let frame = control_v2::decode(&bytes).unwrap();
+        assert!(Message::decode(frame, Direction::ServerToClient).is_err());
+        assert!(
+            matches!(Message::decode(frame, Direction::ClientToServer).unwrap(),
+            Some(Message::Telemetry { id: ID, report: sample }) if sample == report)
+        );
+        assert!(Message::Telemetry {
+            id: [0; 16],
+            report
+        }
+        .encode(42)
+        .is_err());
+    }
 
     #[test]
     fn peer_lan_grant_round_trips_only_for_disjoint_private_networks() {
@@ -760,6 +861,7 @@ mod tests {
                     GRANT,
                 ),
                 (Message::Revoke { id: ID }, ServerToClient, REVOKE),
+                (Message::RevokeAck { id: ID }, ClientToServer, REVOKE_ACK),
                 (
                     Message::Observe {
                         id: ID,

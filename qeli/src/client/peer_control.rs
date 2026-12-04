@@ -33,10 +33,13 @@ pub(super) struct Intent {
 
 #[derive(Default)]
 pub(super) struct SessionConsent {
+    pub(super) telemetry: bool,
     leases: Vec<IpAddr>,
     lan_enabled: bool,
     pub(super) lifecycle: bool,
     releases: VecDeque<ExchangeId>,
+    revoke_ack: bool,
+    revoke_acks: VecDeque<ExchangeId>,
     unavailable: VecDeque<(Addresses, Instant)>,
     pub(super) pairs: VecDeque<Arc<Mutex<PeerConsent>>>,
     intents: Vec<Intent>,
@@ -182,6 +185,13 @@ impl SessionConsent {
                     !matches!(intent.invite, Some(Message::Invite { id: pending, .. }) if pending == id)
                 });
                 self.receive_for_exchange(id, message, now);
+                if self.revoke_ack
+                    && matches!(message, Message::Revoke { .. })
+                    && self.revoke_acks.len() < 128
+                    && !self.revoke_acks.contains(&id)
+                {
+                    self.revoke_acks.push_back(id);
+                }
             }
             Message::Refresh { id, .. }
             | Message::Observe { id, .. }
@@ -236,6 +246,19 @@ pub(super) fn peer_consent_session(
     (!leases.is_empty()).then(|| {
         Arc::new(Mutex::new(SessionConsent {
             leases,
+            telemetry: server.is_some_and(|caps| {
+                caps.contains(crate::protocol::capabilities::server_capability::PEER_TELEMETRY_V1)
+            }) && client.is_some_and(|caps| {
+                caps.core_bits & crate::protocol::capabilities::client_capability::PEER_TELEMETRY_V1
+                    != 0
+            }),
+            revoke_ack: server.is_some_and(|caps| {
+                caps.contains(crate::protocol::capabilities::server_capability::PEER_REVOKE_ACK_V1)
+            }) && client.is_some_and(|caps| {
+                caps.core_bits
+                    & crate::protocol::capabilities::client_capability::PEER_REVOKE_ACK_V1
+                    != 0
+            }),
             lan_enabled: server.is_some_and(|caps| {
                 caps.contains(crate::protocol::capabilities::server_capability::PEER_LAN_V1)
             }) && client.is_some_and(|caps| {
@@ -271,10 +294,18 @@ pub(super) fn receive_peer_control(state: &SharedPeerConsent, bytes: &[u8]) -> b
 pub(super) fn peer_control_output(state: &SharedPeerConsent) -> Option<Vec<u8>> {
     let mut session = lock_or_recover(state.as_deref()?, "peer::session");
     let now = Instant::now();
-    if let Some(id) = session.releases.pop_front() {
-        return Message::Release { id }
-            .encode(rand::random::<u32>().max(1))
-            .ok();
+    if let Some(message) = session
+        .revoke_acks
+        .pop_front()
+        .map(|id| Message::RevokeAck { id })
+        .or_else(|| {
+            session
+                .releases
+                .pop_front()
+                .map(|id| Message::Release { id })
+        })
+    {
+        return message.encode(rand::random::<u32>().max(1)).ok();
     }
     // NAT observations are advisory. A burst of observations must not delay
     // grants or renewals that are already due for a different pair.
@@ -687,14 +718,12 @@ impl PeerConsent {
                 if now < until && id == grant.id && peer_key == grant.peer_key && endpoint == grant.endpoint && lan == grant.lan)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(super) fn observed_udp(&self, grant: &PeerGrant, now: Instant) -> Option<u16> {
         self.permits(grant, now)
             .then_some(self.observation.peer_port)
             .flatten()
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(super) fn observation_probe(
         &mut self,
         grant: &PeerGrant,

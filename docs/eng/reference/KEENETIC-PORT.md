@@ -18,13 +18,10 @@ Keenetic is Linux. The full `qeli client` is already Linux-only (TUN via `/dev/n
 `ioctl(TUNSETIFF)`), so the same daemon is installed on the router, cross-built for the
 router's CPU.
 
-The only hard blocker is **`ring`** (via `rustls`): it has no MIPS backend. But
-`ring`/`rustls`/`rcgen` are used **only on the server side** (`protocol/realtls/server.rs`,
-`server/mod.rs`, `server/reality.rs`) plus in tests/docs. The client path, including
-`reality-tls`, is **hand-written on RustCrypto**
-(`realtls/{client,stream,sansio,keyschedule,record,clienthello}.rs`) — pure Rust,
-portable to any arch. So a **client-only build without `ring` compiles** after the
-feature refactor (below), the same on mipsel and aarch64.
+The basic `client-bin` build supports mipsel without `ring`. Its Reality client
+uses RustCrypto. The ARM64 build also enables `experimental-peer-client`. The
+peer TCP path uses `rustls` with `ring`, which has no MIPS backend, so the MIPS
+build forwards through the server. [Direct peer configuration](../manuals/DIRECT-PEER.md).
 
 ## 2. The target matrix
 
@@ -99,7 +96,7 @@ The Keenetic build command:
 cargo build --release --bin qeli-client \
   --no-default-features --features client-bin --target <TARGET>
 ```
-`--no-default-features` silences `server` → `rustls/ring/axum/...` aren't compiled.
+`--no-default-features --features client-bin` excludes the server and its dependencies. The ARM64 recipe also enables the peer TLS dependencies.
 
 ## 4. Toolchains (on lab .10) — both arches via zig ✅
 

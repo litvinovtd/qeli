@@ -37,6 +37,7 @@
     <Compile Include="../QeliWin/Vpn/WinDivertRuntime.cs" Link="Vpn/WinDivertRuntime.cs" />
     <Compile Include="../QeliWin/Vpn/WindowsAdapterModeGate.cs" Link="Vpn/WindowsAdapterModeGate.cs" />
     <Compile Include="../QeliWin/Vpn/WindowsAdapterPolicy.cs" Link="Vpn/WindowsAdapterPolicy.cs" />
+    <Compile Include="../QeliWin/Vpn/WindowsPeerScope.cs" Link="Vpn/WindowsPeerScope.cs" />
     <Compile Include="../QeliWin/Vpn/WindowsRoamingSocket.cs" Link="Vpn/WindowsRoamingSocket.cs" />
     <Compile Include="../QeliWin/Vpn/Wintun.cs" Link="Vpn/Wintun.cs" />
     <Compile Include="../QeliWin/Service/ServiceHost.cs" Link="Service/ServiceHost.cs" />

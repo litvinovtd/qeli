@@ -98,6 +98,15 @@ struct Request {
     /// the users-file lock; explicit null expiry means remove the expiry.
     #[serde(default)]
     limit_patch: Option<serde_json::Value>,
+    #[cfg(feature = "experimental-peer-control")]
+    #[serde(default)]
+    peer_user: String,
+    #[cfg(feature = "experimental-peer-control")]
+    #[serde(default)]
+    peer_pause_secs: Option<u32>,
+    #[cfg(feature = "experimental-peer-control")]
+    #[serde(default)]
+    peer_offset: usize,
     /// IP address argument (for unblock).
     #[serde(default)]
     ip: String,
@@ -510,6 +519,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
         && req.cmd != "list-blocked"
         && req.cmd != "roaming-stats"
         && req.cmd != "queue-stats"
+        && req.cmd != "peer-stats"
+        && req.cmd != "peer-user-policy"
         && req.cmd != "tun-stats"
         && req.cmd != "preflight-tun-owners"
     {
@@ -624,6 +635,68 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             }
         }
 
+        "peer-user-policy" => {
+            let users = state.users_db.read().await;
+            Response {
+                ok: true,
+                error: None,
+                clients: None,
+                message: Some(
+                    serde_json::json!({
+                        "effective_disabled": users.find_user(&req.username)
+                            .map(|user| user.peer_direct_disabled),
+                        "last_reload_failed": state.last_users_reload_failed.load(
+                            std::sync::atomic::Ordering::Acquire),
+                    })
+                    .to_string(),
+                ),
+            }
+        }
+        #[cfg(feature = "experimental-peer-control")]
+        "peer-stats" | "peer-pause" => {
+            // Hold the registry lease through mutation so a successful pause
+            // cannot target a generation that was already replaced.
+            let profiles = state.profiles.read().await;
+            let result = if let Some(profile) = profiles.get(&req.profile) {
+                if req.cmd == "peer-stats" {
+                    Ok(Some(
+                        super::peer_control::panel_snapshot(profile, req.peer_offset)
+                            .await
+                            .to_string(),
+                    ))
+                } else if let Some(seconds) = req.peer_pause_secs.filter(|_| {
+                    [&req.username, &req.peer_user]
+                        .iter()
+                        .all(|name| !name.is_empty() && name.len() <= 64)
+                }) {
+                    super::peer_control::pause_pair(profile, &req.username, &req.peer_user, seconds)
+                        .await.map(|()| {
+                            log::info!("CONTROL direct pair policy profile='{}' user='{}' peer='{}' pause_secs={seconds}",
+                                crate::util::log_sanitize(&req.profile),
+                                crate::util::log_identity(&req.username), crate::util::log_identity(&req.peer_user));
+                            None
+                        })
+                } else {
+                    Err("Pair accounts and pause duration are required")
+                }
+            } else {
+                Err("Profile worker is unavailable")
+            };
+            match result {
+                Ok(message) => Response {
+                    ok: true,
+                    error: None,
+                    clients: None,
+                    message,
+                },
+                Err(error) => Response {
+                    ok: false,
+                    error: Some(error.into()),
+                    clients: None,
+                    message: None,
+                },
+            }
+        }
         "roaming-stats" => Response {
             ok: true,
             error: None,

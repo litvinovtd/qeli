@@ -1529,12 +1529,15 @@ pub struct ServerState {
     /// Keep a SIGHUP revocation across subsequent worker-local profile generations.
     #[cfg(feature = "experimental-peer-control")]
     peer_direct_policy: HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(feature = "experimental-peer-control")]
+    peer_pauses: HashMap<String, peer_control::PairPauses>,
     /// Last validated auth configuration accepted by SIGHUP. Control mutations hold
     /// a read lease until their users-file transaction and live snapshot are complete.
     pub live_auth_config: Arc<RwLock<crate::config::server::AuthConfig>>,
     /// Authorization derived from the descriptor supplying the immutable startup config.
     config_command_trust: crate::config_source::CommandTrust,
     pub users_db: Arc<RwLock<UsersDb>>,
+    last_users_reload_failed: std::sync::atomic::AtomicBool,
     /// Valid representative Argon2 hashes for unknown-user verification. Rebuilt only when
     /// the users database changes, so hostile unknown logins cannot scan and parse every PHC
     /// entry while holding the live users read-lock.
@@ -1646,6 +1649,8 @@ pub(crate) fn test_api_state(
     Arc::new(ServerState {
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_pauses: peer_control::profile_pauses(&config),
         live_auth_config: Arc::new(RwLock::new(config.auth.clone())),
         live_web: Arc::new(RwLock::new(config.web.clone())),
         udp_buffer_budget: server_udp_buffer_budget(&config).unwrap(),
@@ -1654,6 +1659,7 @@ pub(crate) fn test_api_state(
             "test config has no authorized source",
         ),
         users_db: Arc::new(RwLock::new(UsersDb::default())),
+        last_users_reload_failed: Default::default(),
         dummy_password_hashes: Arc::new(RwLock::new(Vec::new())),
         config_path: Mutex::new(Some(config_path.to_string_lossy().into_owned())),
         config_write_lock: Arc::new(Mutex::new(())),
@@ -4231,10 +4237,13 @@ async fn run_worker_inner(
     let state = Arc::new(ServerState {
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_pauses: peer_control::profile_pauses(&config),
         live_auth_config: Arc::new(RwLock::new(config.auth.clone())),
         config,
         config_command_trust,
         users_db,
+        last_users_reload_failed: Default::default(),
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
         config_write_lock: Arc::new(Mutex::new(())),
@@ -4890,10 +4899,13 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     let state = Arc::new(ServerState {
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_pauses: peer_control::profile_pauses(&config),
         live_auth_config: Arc::new(RwLock::new(config.auth.clone())),
         config,
         config_command_trust,
         users_db,
+        last_users_reload_failed: Default::default(),
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
         config_write_lock: Arc::new(Mutex::new(())),
@@ -5186,13 +5198,20 @@ fn changed_live_profile_settings(
 /// the brute-force thresholds. Changes to profiles (bind/tun/transport) require
 /// a full restart and are reported, not silently ignored.
 async fn reload_on_sighup(state: &Arc<ServerState>) {
+    let applied = reload_on_sighup_inner(state).await;
+    state
+        .last_users_reload_failed
+        .store(!applied, std::sync::atomic::Ordering::Release);
+}
+
+async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
     let cfg_path = {
         let guard = state.config_path.lock().await;
         match guard.clone() {
             Some(p) => p,
             None => {
                 log::warn!("SIGHUP: no config path recorded, cannot reload");
-                return;
+                return false;
             }
         }
     };
@@ -5215,7 +5234,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
                 findings.len(),
                 findings.join("\n  ")
             );
-            return;
+            return false;
         }
         Err(e) => {
             log::error!(
@@ -5223,7 +5242,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
                 cfg_path,
                 e
             );
-            return;
+            return false;
         }
     };
 
@@ -5232,7 +5251,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
     // must not apply a new brute-force policy when either half is invalid.
     if let Err(error) = validate_profiles(&new_config) {
         log::error!("SIGHUP: invalid server configuration: {error} — keeping current auth state");
-        return;
+        return false;
     }
     if new_config.auth.users_file != state.config.auth.users_file {
         log::error!(
@@ -5240,11 +5259,11 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
             state.config.auth.users_file,
             new_config.auth.users_file
         );
-        return;
+        return false;
     }
     if let Err(error) = ensure_users_file_trust(&new_config, &new_trust) {
         log::error!("SIGHUP: {error} — keeping current auth state");
-        return;
+        return false;
     }
     let db = match load_users_db_for_runtime(&new_config) {
         Ok(db) => db,
@@ -5254,7 +5273,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
                 new_config.auth.users_file,
                 crate::config::users::users_error_message(&error)
             );
-            return;
+            return false;
         }
     };
 
@@ -5289,7 +5308,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
                 log::warn!("SIGHUP: worker command receiver unavailable");
             }
         }
-        return;
+        return true;
     }
     #[cfg(feature = "experimental-peer-control")]
     {
@@ -5369,6 +5388,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
             );
         }
     }
+    true
 }
 
 /// Validate one `listen` entry (#12): a bare `addr:port`. ALL listeners of a profile share
@@ -6636,7 +6656,10 @@ async fn run_profile_generation(
         pool: Arc::new(Mutex::new(pool)),
         sessions: Arc::new(RwLock::new(SessionMap {
             #[cfg(feature = "experimental-peer-control")]
-            peer_exchanges: peer_control::Exchanges::new(pcfg.routing.peer_direct_lan),
+            peer_exchanges: peer_control::Exchanges::new(
+                pcfg.routing.peer_direct_lan,
+                state.peer_pauses.get(&name).cloned().unwrap_or_default(),
+            ),
             by_ip: HashMap::new(),
             by_address: HashMap::new(),
             by_token: HashMap::new(),
@@ -7632,25 +7655,16 @@ async fn run_profile_generation(
             .map(Some)
             .collect::<Vec<_>>();
     #[cfg(feature = "experimental-peer-control")]
-    if matches!(primary_transport, TransportProtocol::Udp) {
-        profile.peer_observer.enable();
-    } else if profile
-        .peer_direct_enabled
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        if let Some(sockets) =
-            peer_observation::sidecars(&profile.config, &state.config, &listeners)
-        {
-            profile.peer_observer.enable();
-            for socket in sockets {
-                service_set.spawn(peer_observation::serve(socket, profile.clone()));
-            }
-        } else {
-            log::debug!(
-                "profile '{name}' peer UDP observer unavailable; keeping announced candidates"
-            );
-        }
-    }
+    profile
+        .peer_observer
+        .start(
+            &profile,
+            &state.config,
+            &listeners,
+            primary_transport,
+            &tasks,
+        )
+        .await;
     let listener_count = listeners.len();
     let (listener_ready_tx, mut listener_ready_rx) =
         mpsc::channel::<Result<(), String>>(listener_count.max(1));

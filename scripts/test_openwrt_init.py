@@ -312,6 +312,16 @@ sync_firewall_device
         self.assertNotIn('udp_payload_size =', self.config())
         self.assertNotIn('mtu_probe =', self.config())
 
+    def test_peer_settings_follow_binary_capability(self):
+        render = r'peer_binary() { printf "%s\n" "$QELI_TEST_peer_support"; }; BIN=peer_binary; render_conf'
+        result = self.run_shell(render, peer_direct='1', peer_direct_transport='tcp_only', peer_support='true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('peer_direct = "true"\n', self.config())
+        self.assertIn('peer_direct_transport = "tcp_only"\n', self.config())
+        result = self.run_shell(render, peer_direct='1', peer_support='false')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('peer_direct', self.config())
+
     def test_invalid_udp_policy_keeps_previous_runtime_configuration(self):
         for option, value in [('udp_payload_size', '547'), ('udp_payload_size', '65508'),
                 ('udp_payload_size', '1452\npost_down=bad'), ('mtu_probe', 'true'),

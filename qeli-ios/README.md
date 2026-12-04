@@ -73,7 +73,7 @@ every other client, not because a build of it was released.
   DNS ports, addresses or routes are rejected before the shared core receives ACK.
 - The status bridge reports server-pushed routes separately from client/local routes and
   uses effective post-push padding, heartbeat and shaping facts supplied by Rust.
-- Rust iOS XCFramework build script for the complete `transport-core-ffi experimental-roaming`
+- Rust iOS XCFramework build script for the complete `transport-core-ffi experimental-roaming experimental-peer-client`
   static library, including the canonical ABI header and device/simulator slices.
 - Home Screen status widget and authenticated connect/disconnect action; iOS 18 adds
   the same action as a Control Center, Lock Screen and Action button control.
@@ -188,7 +188,7 @@ the reason, not a broken project file.
 the Rust crate three times — `aarch64-apple-ios` for the device,
 plus `aarch64-apple-ios-sim` and `x86_64-apple-ios` lipo'd into one simulator slice — and
 packages both with the headers from `QeliCore/Native/include` into the XCFramework. It
-builds `--no-default-features --features 'transport-core-ffi experimental-roaming'` by
+builds `--no-default-features --features 'transport-core-ffi experimental-roaming experimental-peer-client'` by
 default: the iOS slice is the whole-client static library, with no server or CLI.
 The script installs `llvm-tools` for the active Rust toolchain and uses its
 `llvm-nm` to verify the ABI 1.17 carrier diagnostics export in all three archives.

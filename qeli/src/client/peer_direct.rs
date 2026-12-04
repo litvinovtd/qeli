@@ -5,7 +5,7 @@ use super::peer_control::{PeerConsent, PeerGrant, SessionConsent, SharedPeerCons
 use super::peer_socket::{PeerSockets, PeerUnderlay, Reservation};
 use super::{peer_wire, TunWriter};
 use crate::config::client::PeerDirectTransport;
-use crate::protocol::control_v2::peer::{Addresses, LanScope};
+use crate::protocol::control_v2::peer::{Addresses, LanScope, Message, PeerReport, ReportPath};
 use crate::protocol::ip::parse_ip_packet;
 use crate::transport_core::peer_metrics::PeerMetrics as Counts;
 use crate::transport_core::{NetworkFamilyMode, RuntimeCounters};
@@ -554,6 +554,10 @@ struct PathSession {
     binding: Vec<BindingTask>,
     next_peer_id: u64,
     last_keepalive: (Instant, u64),
+    telemetry: bool,
+    report_cursor: usize,
+    report_sequence: u32,
+    last_report: Option<Instant>,
     recovery: mpsc::Receiver<Vec<u8>>,
     closing: Vec<JoinHandle<()>>,
 }
@@ -584,6 +588,7 @@ impl DirectPaths {
             recovery: recover,
             transport,
         });
+        let telemetry = lock_or_recover(&consent, "peer::session").telemetry;
         Self(Some(PathSession {
             consent,
             underlay,
@@ -592,6 +597,10 @@ impl DirectPaths {
             binding: Vec::new(),
             next_peer_id: 1,
             last_keepalive: (Instant::now(), 0),
+            telemetry,
+            report_cursor: 0,
+            report_sequence: 0,
+            last_report: None,
             recovery,
             closing: Vec::new(),
         }))
@@ -657,6 +666,63 @@ impl DirectPaths {
         crate::protocol::control_v2::peer::Message::KeepAlive
             .encode(rand::random::<u32>().max(1))
             .ok()
+    }
+
+    // A round-robin report uses idle management capacity, after grants, renewals and liveness.
+    pub(super) fn telemetry(&mut self) -> Option<Vec<u8>> {
+        let session = self.0.as_mut()?;
+        let now = Instant::now();
+        if !session.telemetry
+            || session.last_report.is_some_and(|last| {
+                now.saturating_duration_since(last) < Duration::from_millis(250)
+            })
+        {
+            return None;
+        }
+        let len = session.controllers.len();
+        if len == 0 {
+            return None;
+        }
+        for _ in 0..len {
+            let index = session.report_cursor % len;
+            session.report_cursor = (index + 1) % len;
+            let controller = &session.controllers[index];
+            let Some(pair) = controller.current.as_ref().filter(|pair| pair.live()) else {
+                continue;
+            };
+            let preferred = preferred_carriers(session.sink.transport)
+                .iter()
+                .copied()
+                .find(|carrier| {
+                    lock_or_recover(&pair.outlets[carrier.index()], "peer::outlet")
+                        .as_ref()
+                        .is_some_and(|outlet| outlet.ready(now))
+                });
+            session.report_sequence = session.report_sequence.checked_add(1)?;
+            session.last_report = Some(now);
+            let path = match (preferred, session.sink.transport) {
+                (Some(Carrier::Udp), PeerDirectTransport::PreferTcp) => ReportPath::UdpFallback,
+                (Some(Carrier::Tcp), PeerDirectTransport::PreferTcp) => ReportPath::TcpPreferred,
+                (Some(Carrier::Udp), PeerDirectTransport::UdpOnly) => ReportPath::UdpOnly,
+                (Some(Carrier::Tcp), PeerDirectTransport::TcpOnly) => ReportPath::TcpOnly,
+                (Some(Carrier::Udp), _) => ReportPath::Udp,
+                (Some(Carrier::Tcp), _) => ReportPath::Tcp,
+                (None, _) => ReportPath::Server,
+            };
+            return Message::Telemetry {
+                id: pair.grant.id,
+                report: PeerReport {
+                    sequence: session.report_sequence,
+                    path,
+                    udp_bytes: controller.stats.tx[0].load(Ordering::Relaxed),
+                    tcp_bytes: controller.stats.tx[1].load(Ordering::Relaxed),
+                    relay_admitted_bytes: controller.stats.relay.load(Ordering::Relaxed),
+                },
+            }
+            .encode(rand::random::<u32>().max(1))
+            .ok();
+        }
+        None
     }
 
     /// Count successful peer payload in both directions, including retired paths.
@@ -791,7 +857,13 @@ async fn supervise(
         if let Some(pair) = next.filter(|p| p.live()) {
             // Let policy installation finish even if the grant is revoked during
             // a blocking firewall command, then remove it before opening the next one.
-            match underlay.open(pair.grant.endpoint, &reservation).await {
+            #[cfg(not(target_os = "windows"))]
+            let opened = underlay.open(pair.grant.endpoint, &reservation).await;
+            #[cfg(target_os = "windows")]
+            let opened = underlay
+                .open(pair.grant.endpoint, &reservation, pair.sink.transport)
+                .await;
+            match opened {
                 Ok(sockets) => {
                     let mut closed = false;
                     if pair.live() && !updates.has_changed().unwrap_or(true) {
@@ -933,8 +1005,18 @@ async fn dial_or_accept(
     };
     let outbound = async {
         tokio::time::sleep(delay).await;
-        let socket = sockets.outbound.connect(remote).await?;
-        peer_wire::authenticate_tcp(socket, auth).await
+        #[cfg(not(target_os = "windows"))]
+        {
+            let socket = sockets.outbound.connect(remote).await?;
+            peer_wire::authenticate_tcp(socket, auth).await
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let (socket, permit) = sockets.outbound.connect(remote).await?;
+            let (mut send, recv) = peer_wire::authenticate_tcp(socket, auth).await?;
+            send.hold_windows_permit(permit);
+            Ok::<_, anyhow::Error>((send, recv))
+        }
     };
     let inbound = async {
         loop {
@@ -976,7 +1058,14 @@ async fn lane_loop(
         };
         let udp_guard = if let Some(port) = observed_port {
             let candidate = SocketAddr::new(announced.ip(), port);
-            match sockets.outbound.allow_observed_udp(candidate).await {
+            #[cfg(not(target_os = "windows"))]
+            let allowed = sockets.outbound.allow_observed_udp(candidate).await;
+            #[cfg(target_os = "windows")]
+            let allowed = sockets
+                .outbound
+                .allow_observed_udp(candidate, &sockets.udp)
+                .await;
+            match allowed {
                 Ok(guard) => {
                     endpoint = candidate;
                     Some(guard)

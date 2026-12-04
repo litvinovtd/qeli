@@ -7,11 +7,56 @@
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
 use crate::transport_core::receive_queue::QueueSnapshot;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::Json;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+#[derive(serde::Deserialize)]
+pub(super) struct PeerQuery {
+    profile: String,
+    #[serde(default)]
+    offset: usize,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PeerPause {
+    profile: String,
+    first: String,
+    second: String,
+    seconds: u32,
+}
+
+pub(super) async fn peers(_guard: auth::AuthGuard, Query(query): Query<PeerQuery>) -> Json<Value> {
+    let response = super::status::control(json!({"cmd":"peer-stats", "profile":query.profile,
+        "peer_offset":query.offset}))
+    .await;
+    let Some(response) = response else {
+        return Json(super::err_json("Profile worker is unavailable"));
+    };
+    if response["ok"] != true {
+        return Json(response);
+    }
+    let data = response["message"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    Json(data.map_or_else(
+        || super::err_json("Direct peer status is unavailable"),
+        |status| json!({"ok":true, "status":status}),
+    ))
+}
+
+pub(super) async fn pause_peer_pair(
+    _guard: auth::AuthGuard,
+    Json(command): Json<PeerPause>,
+) -> Json<Value> {
+    let response = super::status::control(json!({"cmd":"peer-pause", "profile":command.profile,
+        "username":command.first, "peer_user":command.second, "peer_pause_secs":command.seconds}))
+    .await;
+    Json(response.unwrap_or_else(|| super::err_json("Profile worker is unavailable")))
+}
 
 pub async fn health(
     State(state): State<Arc<ServerState>>,

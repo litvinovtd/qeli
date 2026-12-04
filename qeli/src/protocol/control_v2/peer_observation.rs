@@ -7,7 +7,7 @@ pub(crate) const SIZE: usize = MAGIC.len() + 32;
     test,
     all(
         feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android")
+        any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")
     )
 ))]
 pub(crate) fn encode(token: &[u8; 32]) -> [u8; SIZE] {

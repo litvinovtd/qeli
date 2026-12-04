@@ -6,7 +6,7 @@ RUST_MANIFEST="${QELI_RUST_MANIFEST:-$ROOT/../qeli/Cargo.toml}"
 OUT="$ROOT/QeliCore/Native/Qeli.xcframework"
 BUILD="$ROOT/build/native"
 CARGO_TARGET_DIR="${QELI_CARGO_TARGET_DIR:-$BUILD/cargo}"
-RUST_FEATURES="${QELI_RUST_FEATURES:-transport-core-ffi experimental-roaming}"
+RUST_FEATURES="${QELI_RUST_FEATURES:-transport-core-ffi experimental-roaming experimental-peer-client}"
 PUBLIC_HEADER="$ROOT/../qeli/include/qeli_transport_core.h"
 IOS_HEADER="$ROOT/QeliCore/Native/include/qeli_transport_core.h"
 

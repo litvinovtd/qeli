@@ -3,11 +3,11 @@
 use crate::protocol::control_v2;
 #[cfg(all(feature = "server", target_os = "linux"))]
 use crate::protocol::control_v2::Frame;
-#[cfg(feature = "client")]
+#[cfg(any(feature = "client", all(feature = "server", target_os = "linux")))]
 use crate::protocol::stream_io::WriteAllFlush;
-#[cfg(feature = "client")]
+#[cfg(any(feature = "client", all(feature = "server", target_os = "linux")))]
 use crate::protocol::{read_record, Framing, PacketCodec};
-#[cfg(feature = "client")]
+#[cfg(any(feature = "client", all(feature = "server", target_os = "linux")))]
 use tokio::io::{AsyncRead, AsyncWrite};
 
 const REQUEST_TYPE: u8 = 0x28;

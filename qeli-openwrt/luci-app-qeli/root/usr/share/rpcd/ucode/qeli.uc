@@ -66,16 +66,19 @@ function secretExists(path) {
 
 // Read procd independently of the tunnel report. This fixed, one-second query
 // cannot select arbitrary services or expose the environment returned by procd.
-function processStatus() {
+function processStatus(reserve) {
     try {
-        const child = fs.popen('ubus -t 1 call service list \'{"name":"qeli"}\'', 'r');
+        const child = fs.popen(reserve
+            ? 'ubus -t 1 call service list \'{"name":"qeli-fin"}\''
+            : 'ubus -t 1 call service list \'{"name":"qeli"}\'', 'r');
         if (!child)
             return null;
         const text = child.read(65536);
         const code = child.close();
         if (code !== 0 || type(text) != 'string' || length(text) >= 65536)
             return null;
-        const instance = json(text)?.qeli?.instances?.qeli;
+        const services = json(text);
+        const instance = reserve ? services?.['qeli-fin']?.instances?.instance1 : services?.qeli?.instances?.qeli;
         return instance && instance.running === true
             ? { running: true, pid: instance.pid }
             : { running: false };
@@ -84,16 +87,17 @@ function processStatus() {
     }
 }
 
-function tunnelStatus(process) {
+function tunnelStatus(process, reserve) {
     const unavailable = { available: false };
     try {
         if (!process || process.running !== true || type(process.pid) != 'int' || process.pid <= 0)
             return unavailable;
         const directory = fs.lstat(RUNDIR);
-        const entry = fs.lstat(RUNDIR + '/status.json');
+        const path = RUNDIR + (reserve ? '/fin-status.json' : '/status.json');
+        const entry = fs.lstat(path);
         if (directory?.type != 'directory' || directory.uid !== 0 || (directory.mode & 18) || entry?.type != 'file' || entry.size <= 0 || entry.size > 8192)
             return unavailable;
-        const report = json(fs.readfile(RUNDIR + '/status.json'));
+        const report = json(fs.readfile(path));
         const runtime = report?.runtime;
         const tunnel = report?.tunnel;
         const boot = trim(fs.readfile('/proc/sys/kernel/random/boot_id') || '');
@@ -109,6 +113,7 @@ function tunnelStatus(process) {
             type(runtime.updated_boottime_ms) != 'int' || !now ||
             runtime.updated_boottime_ms > now + 100 || now - runtime.updated_boottime_ms > 10000 ||
             type(tunnel.device) != 'string' || !match(tunnel.device, /^qeli[A-Za-z0-9._-]*$/) || length(tunnel.device) > 15 ||
+            (reserve && tunnel.device !== 'qelifin') ||
             index(['connecting', 'connected', 'reconnecting', 'stopped', 'error'], tunnel.state) < 0)
             return unavailable;
         // Re-read identity after the report: a concurrent procd respawn must not
@@ -137,6 +142,17 @@ function tunnelStatus(process) {
     }
 }
 
+function clientStatus(reserve) {
+    const code = system(reserve ? '/etc/init.d/qeli-fin enabled >/dev/null 2>&1'
+        : '/etc/init.d/qeli status_enabled >/dev/null 2>&1');
+    const process = processStatus(reserve);
+    return {
+        enabled: code === 0 ? true : (code === 1 ? false : null),
+        running: process ? process.running : null,
+        tunnel: tunnelStatus(process, reserve),
+    };
+}
+
 const methods = {
     confirm_router_policy: {
         call: function() {
@@ -152,13 +168,10 @@ const methods = {
     },
 	service_status: {
 		call: function() {
-			const code = system('/etc/init.d/qeli status_enabled >/dev/null 2>&1');
-			const process = processStatus();
-			return {
-				enabled: code === 0 ? true : (code === 1 ? false : null),
-				running: process ? process.running : null,
-				tunnel: tunnelStatus(process),
-			};
+			const status = clientStatus(false);
+			if (fs.lstat('/etc/init.d/qeli-fin')?.type == 'file')
+				status.reserve = clientStatus(true);
+			return status;
 		}
 	},
 

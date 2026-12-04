@@ -130,14 +130,40 @@ async function flush() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
         for (const [code, expected] of [[0, true], [1, false], [2, null], [127, null], [null, null]]) {
             const calls = [];
             const context = vm.createContext({ system: command => { calls.push(command); return code; } });
-            const methods = vm.runInContext('(function(){' + rpcSource.replace(/^#![^\n]*\n/, '').replace("import * as fs from 'fs';", 'const fs = {};') + '\n})()', context);
-            assert.equal(methods['luci.qeli'].service_status.call().enabled, expected);
+            const methods = vm.runInContext('(function(){' + rpcSource.replace(/^#![^\n]*\n/, '').replace("import * as fs from 'fs';", 'const fs = { lstat: () => null };') + '\n})()', context);
+            const status = methods['luci.qeli'].service_status.call();
+            assert.equal(status.enabled, expected);
+            assert.equal(status.reserve, undefined);
             assert.deepEqual(calls, ['/etc/init.d/qeli status_enabled >/dev/null 2>&1']);
         }
         const acl = JSON.parse(fs.readFileSync(path.join(__dirname, '../qeli-openwrt/luci-app-qeli/root/usr/share/rpcd/acl.d/luci-app-qeli.json'), 'utf8'))['luci-app-qeli'];
         assert.deepEqual(acl.read.ubus['luci.qeli'], ['service_status']);
         assert.ok(!acl.read.ubus['luci.qeli'].includes('service_action'));
         assert.deepEqual(acl.write.uci, ['qeli']);
+    });
+    await test('separate FIN process is reported without treating it as a connected tunnel', async () => {
+        const rpcSource = fs.readFileSync(path.join(__dirname, '../qeli-openwrt/luci-app-qeli/root/usr/share/rpcd/ucode/qeli.uc'), 'utf8');
+        const context = vm.createContext({
+            system: command => command.includes('qeli-fin') ? 0 : 1,
+            json: JSON.parse,
+            length: value => value.length,
+            type: value => Number.isInteger(value) ? 'int' : typeof value,
+            fs: {
+                lstat: path => path === '/etc/init.d/qeli-fin' ? { type: 'file' } : null,
+                popen: command => ({
+                    read: () => command.includes('qeli-fin')
+                        ? '{"qeli-fin":{"instances":{"instance1":{"running":true,"pid":42}}}}'
+                        : '{"qeli":{"instances":{"qeli":{"running":false}}}}',
+                    close: () => 0,
+                }),
+            },
+        });
+        const methods = vm.runInContext('(function(){' + rpcSource.replace(/^#![^\n]*\n/, '').replace("import * as fs from 'fs';", '') + '\n})()', context);
+        const status = methods['luci.qeli'].service_status.call();
+        assert.equal(status.running, false);
+        assert.equal(status.reserve.enabled, true);
+        assert.equal(status.reserve.running, true);
+        assert.equal(status.reserve.tunnel.available, false);
     });
     await test('running process alone never implies connected tunnel', async () => {
         const f = fixture();

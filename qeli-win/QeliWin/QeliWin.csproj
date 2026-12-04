@@ -129,6 +129,7 @@
     <Compile Remove="Vpn/WinDivertRuntime.cs" />
     <Compile Remove="Vpn/WindowsAdapterModeGate.cs" />
     <Compile Remove="Vpn/WindowsAdapterPolicy.cs" />
+    <Compile Remove="Vpn/WindowsPeerScope.cs" />
     <Compile Remove="Vpn/WindowsRoamingSocket.cs" />
     <Compile Remove="Vpn/Wintun.cs" />
     <Compile Remove="Service/ServiceHost.cs" />

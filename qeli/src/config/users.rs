@@ -66,6 +66,9 @@ pub struct UserEntry {
     pub static_ipv6: Option<String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// Keep this account on server forwarding while preserving VPN access.
+    #[serde(default)]
+    pub peer_direct_disabled: bool,
     #[serde(default)]
     pub allowed_networks: Vec<String>,
     #[serde(default)]

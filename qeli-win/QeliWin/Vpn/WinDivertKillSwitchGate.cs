@@ -36,7 +36,8 @@ internal sealed class WinDivertKillSwitchGate : IDisposable
     public static WinDivertKillSwitchGate Open(
         string tunAlias,
         IEnumerable<string> serverAddresses,
-        IEnumerable<string> dnsAddresses)
+        IEnumerable<string> dnsAddresses,
+        IEnumerable<WindowsPeerScope>? peerSockets = null)
     {
         uint tunIndex = ResolveInterfaceIndex(tunAlias);
         if (tunIndex == 0)
@@ -44,7 +45,7 @@ internal sealed class WinDivertKillSwitchGate : IDisposable
                 $"kill-switch: cannot resolve Wintun interface index for '{tunAlias}'");
 
         WinDivertAdapter.EnsureDriverLoaded();
-        string filter = BuildFilter(tunIndex, serverAddresses, dnsAddresses);
+        string filter = BuildFilter(tunIndex, serverAddresses, dnsAddresses, peerSockets);
         IntPtr handle = WinDivertNative.WinDivertOpen(
             filter,
             WinDivertNative.WINDIVERT_LAYER_NETWORK,
@@ -62,10 +63,20 @@ internal sealed class WinDivertKillSwitchGate : IDisposable
         return new WinDivertKillSwitchGate(handle);
     }
 
+    internal static bool CanInstallPeerFilter(string tunAlias, IEnumerable<string> servers,
+        IEnumerable<string> resolvers, IEnumerable<WindowsPeerScope> peers)
+    {
+        uint index = ResolveInterfaceIndex(tunAlias);
+        return index != 0 && WinDivertNative.WinDivertHelperCompileFilter(
+            BuildFilter(index, servers, resolvers, peers), WinDivertNative.WINDIVERT_LAYER_NETWORK,
+            IntPtr.Zero, 0, out _, out _);
+    }
+
     internal static string BuildFilter(
         uint tunIndex,
         IEnumerable<string> serverAddresses,
-        IEnumerable<string> dnsAddresses)
+        IEnumerable<string> dnsAddresses,
+        IEnumerable<WindowsPeerScope>? peerSockets = null)
     {
         if (tunIndex == 0) throw new ArgumentOutOfRangeException(nameof(tunIndex));
         var servers = ParseAddresses(serverAddresses);
@@ -86,7 +97,13 @@ internal sealed class WinDivertKillSwitchGate : IDisposable
         // matches this expression and is dropped in the driver. Packets routed to
         // the Wintun index never match and continue into the encrypted tunnel.
         string allowed = $"({server}) or ({dns}) or (udp.DstPort == 67 or udp.DstPort == 547)";
-        return $"outbound and !loopback and ifIdx != {tunIndex} and not ({allowed})";
+        foreach (var socket in peerSockets ?? Array.Empty<WindowsPeerScope>())
+        {
+            if (socket.InterfaceIndex == tunIndex)
+                throw new InvalidOperationException("direct peer permit points into Wintun");
+            allowed += " or " + socket.OutboundClause();
+        }
+        return $"outbound and !loopback and ifIdx != {tunIndex} and (({allowed}) ? false : true)";
     }
 
     private static List<IPAddress> ParseAddresses(IEnumerable<string> values) =>

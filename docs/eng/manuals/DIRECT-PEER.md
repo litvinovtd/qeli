@@ -4,15 +4,22 @@
 
 Qeli clients on the same profile can exchange packets directly using their assigned VPN addresses. The server resolves the destination address to a live session and authorizes pairs on demand. Server forwarding remains available throughout. The feature is experimental and disabled by default.
 
+Use this feature between trusted devices or office gateways to reduce forwarding through the server. Direct paths use their own encrypted traffic format, without the masking configured for the tunnel to the server. A network that filters traffic may block the direct path separately. Only bytes forwarded by the server appear in its traffic totals.
+
 ## Availability
 
-| Component | 0.8.6 support |
-|---|---|
-| Server | Stock Linux amd64/arm64 and the Docker build recipe. Custom builds require `experimental-peer-control`. |
-| Client | Stock Linux amd64/arm64 and Android. Custom builds require `experimental-peer-client` and Linux or Android platform integration. |
-| Other clients | Windows GUI, CLI and service, macOS, iOS and stock OpenWrt and Keenetic use the server path. Builds without direct peer support require an INI without `peer_direct` and `peer_direct_transport`. |
+| Component | 0.8.6 build support | Verified runtime scope |
+|---|---|---|
+| Server | Linux amd64/arm64 and Docker build recipes. Custom builds require `experimental-peer-control`. | The network scenarios below ran on Linux x86_64. |
+| Linux and Android | Stock Linux amd64/arm64 and Android builds. | Path changes with kill switch were tested on Linux x86_64 and an Android 14 emulator. |
+| macOS | Native recipe includes the core. With the Qeli kill switch, peer traffic uses server forwarding. | The universal2 library built and passed ABI checks. Network testing on macOS is pending. |
+| iOS | Native recipe includes the core. | Build and network qualification require the iPhone SDK and an iOS test device or simulator. |
+| OpenWrt and Keenetic | OpenWrt x86_64, ARM64 and ARMv7 and Keenetic ARM64 can be built with direct paths. | The x86_64 router binary passed a Linux lab network test. ARM builds were checked. On-device router testing is pending. |
+| Windows and MIPS | Stock Windows packages and MIPS router binaries use server forwarding. Omit `peer_direct` and `peer_direct_transport` from their INI. | The experimental Windows DLL passed UDP, TCP and relay tests with a simulated network plan. Testing the stock app with Wintun and WinDivert is pending. |
 
-Clients must connect to the **same active TUN profile** with the pinned server key (`key`) and `bind_static = true`. Both dynamic and static VPN addresses work. Dual-stack clients can establish separate IPv4 and IPv6 pairs. For a direct path, update the server and both clients to builds with a compatible protocol version. With mixed versions, the main tunnel stays available and the pair uses server forwarding.
+A Windows x64 test library can include the shared direct peer transport with `transport-core-ffi,experimental-peer-client`. It supports negotiating a direct path between VPN addresses for a profile with `peer_direct = true`. With `kill_switch = true`, direct peers require a Windows runtime that registers the peer firewall callback. The Windows runtime scopes the permits to the Qeli executable, the physical interface, and the endpoints of exclusive Qeli sockets. If the callback is missing or denies the permit, traffic uses the server. Stock Windows packages continue to use server forwarding.
+
+Clients must connect to the **same active TUN profile** with the pinned server key (`key`) and `bind_static = true`. Both dynamic and static VPN addresses work. Dual-stack clients can establish separate IPv4 and IPv6 pairs. For a direct path, update the server and both clients to builds with a compatible protocol version. If the endpoints cannot negotiate a compatible direct protocol, traffic uses the main tunnel through the server. With a compatible direct protocol, peers can exchange traffic even when one version lacks telemetry. The panel shows the path for each direction that supplies reports.
 
 Both accounts must allow forwarding within the profile. A destination ACL, bandwidth limit, traffic quota or account expiration setting makes the account ineligible for a direct grant. Group settings count for destination ACLs and bandwidth limits. Server traffic statistics cover packets forwarded by the server. They exclude direct payload.
 
@@ -42,7 +49,7 @@ Both accounts must allow forwarding within the profile. A destination ACL, bandw
    peer_direct = true
    ```
 
-   On Linux, edit the INI used by `qeli client --config` or the service. On Android, add the key to the INI in **Edit profile** or import a complete INI. Consent remains on the device. It is omitted from `qeli://` links and QR codes.
+   On Linux, edit the INI used by `qeli client --config` or the service. On Android, add the key to the INI in **Edit profile** or import a complete INI. On macOS and iOS, edit or import the full INI. On Keenetic ARM64, edit the INI loaded by the Entware service. On OpenWrt, enable `qeli.main.peer_direct` in UCI and optionally set `qeli.main.peer_direct_transport`; apply the change by restarting the qeli service. `qeli-client --print-peer-support` displays whether the router binary supports this option. Consent remains on the device. It is omitted from `qeli://` links and QR codes.
 3. Reconnect the clients. Access services at the VPN addresses assigned by the server. For example, `ping 10.77.0.3` checks reachability if the destination allows ICMP. Send payload and read the counters to identify the path.
 
 With split tunneling, make sure the route to the peer's VPN address goes through the TUN. Direct peer configuration does not add that route. The service on the receiving device needs to listen on its VPN address and be allowed by the local firewall.
@@ -67,7 +74,7 @@ Keep the existing account credentials. On both gateways, keep the pinned key, en
 
 Traffic starts on the relay. In `auto` mode, the client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. Up to eight private IPv4 prefixes per gateway can use a direct grant. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes use ordinary server routing.
 
-A server worker waits 30 seconds before issuing LAN grants after startup. After a revocation, the server waits for the old grant to expire before assigning a conflicting prefix to a different gateway. Unrelated pairs can negotiate during that interval. A successful reload can disable LAN grants. Enabling them requires a worker restart.
+After starting a profile, the server waits 30 seconds before issuing LAN grants. This lets any grants still held by gateways from the previous profile instance expire. After a revocation, the server waits for the old grant to expire before assigning a conflicting prefix to a different gateway. Unrelated pairs can negotiate during that interval. A successful reload can disable LAN grants. Enabling them requires a worker restart.
 
 ### Idle renewal and path recovery
 
@@ -79,6 +86,8 @@ If a direct path fails, traffic moves to the next path allowed by the policy. If
 
 Receiving a revocation stops direct forwarding. If a gateway drops without notice, probes mark the direct path unavailable and the server revokes the grant when it detects the loss of that gateway's main session. If the server becomes unreachable, the direct path can work until the last confirmed grant expires while the client keeps its session. Once the session ends or the grant expires, direct forwarding requires a new negotiation.
 
+In a separate two-gateway Linux test, after one gateway stopped, its new TUN appeared at 5.35 seconds, the first reply via the server arrived at 7.40 seconds and the first reply over a new direct UDP path arrived at 32.14 seconds. These timings are based on the first observed ICMP replies. [Reconnect measurement](../../../release/lab-results/direct-peer-0.8.6.json).
+
 ### Five or more offices
 
 For five offices, assign different networks such as `192.168.10.0/24` through `192.168.50.0/24` in steps of ten. Each office has its own `client_subnet`. For all-to-all connectivity, add a separate `route` to every remote office subnet in each account. Hosts need a route to those networks through their own Qeli gateway. Update the remote routes when adding an office. Peer addresses and external ports are discovered automatically.
@@ -89,7 +98,11 @@ Simultaneous traffic creates ten pairs for five offices and fifteen for six. Eac
 
 In the lab, all 10 pairs across five offices and all 15 across six carried traffic over direct UDP. A dual-stack profile also carried direct IPv6 traffic between the gateways' VPN addresses. When both direct paths failed for one pair, the other pairs stayed direct and a new pair negotiated while the affected pair used the server.
 
-With five independent NATs that allowed inbound TCP to the negotiated ports and with the kill switch enabled, all 10 pairs persisted through 70 seconds without application traffic. With UDP unavailable, the first packets after idle used direct TCP. After blocking both direct paths, the test verified server forwarding, then direct TCP recovery, then UDP recovery. All pairs returned to UDP within 3.8–10.0 seconds in all eight lab cycles. Open application TCP connections and the TUN interfaces survived. The lab tested the main tunnel over TCP and UDP separately.
+With five independent NATs that allowed inbound TCP to the negotiated ports and with the kill switch enabled, all 10 pairs persisted through 70 seconds without application traffic. With UDP unavailable, the first packets after idle used direct TCP. After blocking both direct paths, the test verified server forwarding, then direct TCP recovery, then UDP recovery. All ten pairs returned to UDP within 3.8–10.0 seconds in this eight-cycle Linux lab run. The previous run of the same topology took 4.1–9.9 seconds. [Cycle timings](../../../release/lab-results/direct-peer-0.8.6.json). Open application TCP connections and the TUN interfaces survived. The lab tested the main tunnel over TCP and UDP separately.
+
+Additional Linux runs with a UDP main tunnel and kill switch covered 31 offices with 30 pairs and 180 seconds of idle time, and 33 offices with 32 pairs and 96 seconds of idle time. Both runs retained the grants and sent the first packets after idle directly. [Lab results](../../../release/lab-results/direct-peer-0.8.6.json).
+
+A separate one-hour Linux run covered 31 offices and 30 grants, including path changes, one gateway reconnect and grant revocation. [Renewal and resource measurements](../../../release/lab-results/direct-peer-0.8.6.json).
 
 ## What happens after connection
 
@@ -130,13 +143,16 @@ With `peer_direct` enabled on Linux, the client can replace a TCP socket to the 
 
 ## NAT, firewall and kill switch
 
-- **UDP.** The client attempts the advertised port and, when available, the translated UDP port learned from two one-time probes sent from the direct socket to the server. For a TCP profile, the observer listens on the same address and port over UDP if available. To use discovery in a container with mapped ports, publish that port for UDP too. A server UDP profile uses its existing listener. Clients can try the advertised port when there is no observer.
+- **UDP.** The client attempts the advertised port and, when available, the translated UDP port learned from two one-time probes sent from the direct socket to the server. For a TCP profile, the observer listens on the same address and port over UDP if available. To use discovery in a container with mapped ports, publish that port for UDP too. The optional observer on a TCP profile drops unmatched UDP requests silently. Valid observations are reported through the authenticated primary session. A server UDP profile uses its existing listener. Clients can try the advertised port when there is no observer.
 - **TCP.** The client attempts the peer's advertised TCP port. There is no separate discovery of a rewritten inbound TCP port. Automatic mode selects a port per pair. If inbound TCP requires a fixed port forward, the direct TCP path may remain unavailable. Qeli then continues to forward through the server.
 - **Two NATs or CGNAT.** When mappings depend on the destination, the port seen by the server may differ from the port a peer can reach. TCP is available as a fallback if reachable, followed by server forwarding. Two clients behind one public IPv4 need NAT loopback to reach each other through that address. A local address can work if the server sees it on the primary session. There is no separate LAN-address exchange.
 - **Linux.** In a full tunnel with `kill_switch = true`, Qeli scopes its physical network exception to marked sockets of the pair on the selected interface. With `gateway_nat = true`, it applies to local OUTPUT. Forwarded LAN traffic remains subject to the ordinary FORWARD policy. Strict IPv4 `rp_filter` requires `nft` from `nftables`. The DEB package and Docker recipe include the dependency. Install it separately for the standalone binary.
+- **macOS and iOS.** Qeli binds its direct sockets to the active interface of the primary server connection. When the interface cannot be verified or the system blocks the direct path, forwarding continues through the server. With the macOS Qeli kill switch enabled, Qeli leaves the pf rules in force and uses the server for peers. iOS keeps the profile’s NetworkExtension routing and VPN enforcement settings. A direct TCP path requires that at least one peer can receive the incoming connection.
 - **Android.** Keep **Always-on VPN** and **Block connections without VPN** enabled when you need the kill switch. Qeli protects its own outer sockets on the same network as the primary tunnel. App exclusions do not grant an app access to the direct path.
 
 The VPN server knows which clients form the pair. Each participant learns the other's external address as seen by the server. Use this mode with a trusted peer and server. Direct paths depend on a working server connection. The standard mode covers the two VPN addresses. Direct routing behind Linux gateways is available with the separate IPv4 profile option above. Mesh routing, group addresses, and TAP remain outside these modes.
+
+Behind CGNAT, keep `auto` to try the available paths. UDP depends on compatible NAT mappings. Direct TCP needs at least one gateway reachable over TCP. If a direct path cannot be established, traffic uses server forwarding.
 
 ### Testing automatic direct paths behind NAT
 
@@ -146,7 +162,15 @@ Reachability depends on both gateways' mappings and filters. In the verified set
 
 In the mixed test, Android 14 behind emulator NAT opened two direct UDP paths to Linux clients behind separate NATs. For the TCP stage, one Linux gateway admitted inbound TCP from the emulator and preserved the negotiated port. Blocking the paths switched one pair **UDP → TCP → server → UDP** while the other stayed on UDP. Both existing application TCP connections and all three TUN interfaces survived. The Android kill switch blocked the excluded app's test request before and after the transitions.
 
+The Linux lab also checked control IPv4/TCP and IPv4/UDP egress on one gateway WAN during switching and revocation. No packets with the control destination port were captured. The result covers the tested protocols, interface and stages. [Test scope](../../../release/lab-results/direct-peer-0.8.6.json).
+
+A follow-up Linux matrix also blocked every path for one pair. Its traffic stalled while another pair kept exchanging packets. Existing TCP connections resumed after server forwarding was restored. The WAN capture saw zero IPv4/TCP and IPv4/UDP control packets throughout the tested stages. [Measurements](../../../release/lab-results/direct-peer-0.8.6.json).
+
+A follow-up Android 14 matrix checked the excluded app on direct UDP, direct TCP, server forwarding and a complete outage for one pair. Under lockdown, no IPv4/TCP or IPv4/UDP control packets reached the external AVD observation point. The existing TCP connection resumed after the block was removed. [Measurements](../../../release/lab-results/direct-peer-0.8.6.json).
+
 ## Check the path and disable the feature
+
+The panel shows live grants and, for compatible clients, the reported path in each direction and direct counters. An operator can temporarily pause direct exchange between two accounts on one profile, or configure persistent server forwarding for one account. [Panel controls and monitoring](PANEL.md#transport-health).
 
 On Linux, use the client log at `info` level or run the client with `QELI_CLIENT_STATUS` pointing to a status file in a private directory. `stats.peer_direct_peers` contains `vpn_address`, `path`, `reason` and counters. On Android, open **Log**. A `peer payload path=…` entry appears when the preferred path or its reason changes. The app samples about once per second for profiles with direct paths enabled. In the exported report, `carrier_metrics.peer_direct_peers` contains the counters. Export while connected or turn off **Clear log after disconnect** to retain the final sample. The report omits peer addresses and keys. A transition between samples can be missed.
 
@@ -156,13 +180,13 @@ On Linux, use the client log at `info` level or run the client with `QELI_CLIENT
 | `peer payload path=udp` or `path=tcp` | The preferred verified path. Compare `*_tx_bytes` on the sender with `*_rx_bytes` on the receiver. They count direct socket sends and TUN queue admission, without an application acknowledgement. |
 | `peer payload path=server reason=no_live_grant` | Check consent on both sides, the VPN addresses, the pin, build support and both account policies. |
 | `peer payload path=server reason=no_verified_direct_path` | Check the peer port, firewalls, NAT, TCP reachability and outer IP family on the physical network. |
-| `relay_admitted_bytes` | Eligible bytes handed to the ordinary path. This does not confirm delivery at the server or peer. |
+| `relay_admitted_bytes` | Eligible bytes directed to the ordinary path, counted before queue admission. This does not confirm delivery at the server or peer. |
 
 If there is no `stats.peer_direct_peers` and no path message, check build support and negotiation, the local VPN address family and traffic to the selected peer.
 
 To check fallback, block only direct UDP and then direct TCP in an isolated test with separate management access. Keep the main server path available. Remove the blocks in reverse order and check that each path's counters increase. Verify that an open connection continues transferring data after each switch. To check renewal, pause application traffic for longer than a single grant and use the counters to verify the path of the first packets. CI tests automatic discovery with four clients and separately tests idle renewal, gateway loss and revocation with five offices.
 
-To disable the feature on one device, set `peer_direct = false` and reconnect. To disable it for the profile, set `routing.peer_direct = false` and apply the valid configuration. A successful reload revokes outstanding grants without a restart. If a revoke is lost, the grant expires on its own. Leave `routing.client_to_client = true` if both clients should still be able to communicate through the server. Restart the worker to enable direct connections again. On a TCP profile, the optional UDP observer socket can remain bound until a restart, with probe handling disabled in the meantime.
+To disable the feature on one device, set `peer_direct = false` and reconnect. To disable it for the profile, set `routing.peer_direct = false` and apply the valid configuration. A successful reload revokes outstanding grants without a restart. If a revoke is lost, the grant expires on its own. Leave `routing.client_to_client = true` if both clients should still be able to communicate through the server. Restart the worker to enable direct connections again. A successful reload releases the optional UDP observer socket of a TCP profile. The main TCP and UDP listeners stay available.
 
 After an abrupt exit, the Linux 0.8.6 client checks surviving temporary rules against its ownership journal at startup and removes matching rules, including in builds without direct peer support. For recovery, start it in the same network namespace and with the same `STATE_DIRECTORY`. Stop the 0.8.6 client cleanly before downgrading.
 

@@ -111,6 +111,73 @@
                 <dt>Advertised routes</dt><dd x-text="selectedProfile.routing.advertised_routes"></dd>
               </dl>
             </section>
+            <section class="space-y-3" x-show="selectedProfile.routing.peer_direct || (peers && (peers.enabled || peers.paused.length))">
+              <h3 class="text-sm font-semibold text-white">Direct peers</h3>
+              <dl class="diag-grid">
+                <dt>Configured direct peers</dt><dd x-text="yesNo(selectedProfile.routing.peer_direct)"></dd>
+                <dt>Worker direct peers</dt><dd x-text="peers ? yesNo(peers.enabled) : qeliT('Unavailable')"></dd>
+                <dt>Worker direct LAN routing</dt><dd x-text="peers ? yesNo(peers.lan_enabled) : qeliT('Unavailable')"></dd>
+                <dt>UDP observation available</dt><dd x-text="peers ? yesNo(peers.observer_ready) : qeliT('Unavailable')"></dd>
+              </dl>
+              <p class="text-xs" role="status" x-show="peerError" x-text="peerError"></p>
+              <p class="text-xs text-red-300" role="alert" x-show="peerActionError" x-text="peerActionError"></p>
+              <template x-if="peers">
+                <div class="space-y-3">
+                  <p class="text-xs text-slate-400">Paths and traffic counters come from the sending client. Pauses expire on worker restart.</p>
+                  <div x-show="peers.last_rejection" class="text-xs text-slate-400">
+                    <span>Last direct-peer refusal</span>
+                    <span x-text="peerRejectionLabel()"></span>
+                    <span x-text="peerRejectionAge()"></span>
+                  </div>
+                  <form class="flex flex-wrap gap-2" @submit.prevent="pausePair(peerFirst, peerSecond)">
+                    <input class="inp inp-compact" x-model.trim="peerFirst" placeholder="First account" aria-label="First account" required maxlength="64">
+                    <input class="inp inp-compact" x-model.trim="peerSecond" placeholder="Second account" aria-label="Second account" required maxlength="64">
+                    <label class="text-xs"><span>Minutes</span> <input type="number" class="inp inp-compact w-20" x-model.number="peerMinutes" min="1" max="1440" required></label>
+                    <button class="btn btn-ghost btn-sm" type="submit" :disabled="pairSaving">Pause pair</button>
+                  </form>
+                  <template x-for="entry in peers.paused" :key="pauseKey(entry)">
+                    <div class="flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <span x-text="entry[0] + ' ↔ ' + entry[1] + ' · ' + peerAge(entry[2])"></span>
+                        <span class="text-slate-400" x-show="entry[3] > 0"
+                          x-text="qeliT('Revocation pending') + ' · ' + peerAge(entry[3])"></span>
+                      </div>
+                      <button class="btn btn-ghost btn-sm" :disabled="pairSaving" @click="updatePair(entry[0], entry[1], 0)">Resume pair</button>
+                    </div>
+                  </template>
+                  <p class="text-xs text-slate-400" x-show="!peers.total">No direct peer grants or invitations</p>
+                  <template x-for="pair in peers.pairs" :key="pair.id">
+                    <div class="card p-3 space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="text-sm" x-text="pairAccounts(pair)"></div>
+                        <button class="btn btn-ghost btn-sm" :disabled="pairSaving" @click="pausePair(pair.endpoints[0].user, pair.endpoints[1].user)">Pause pair</button>
+                      </div>
+                      <div class="text-xs text-slate-400">
+                        <span x-text="peerLabel(pair.status) + ' · ' + peerAge(pair.remaining_secs)"></span>
+                        <span>Renewals</span> <span x-text="pair.renewals"></span>
+                        <span x-show="pair.renewing">Renewal pending</span>
+                      </div>
+                      <template x-for="(endpoint, index) in pair.endpoints" :key="endpoint.vpn_address">
+                        <div class="text-xs break-words">
+                          <div x-text="endpoint.vpn_address + ' → ' + pair.endpoints[1-index].vpn_address + ' · ' + reportLabel(endpoint)"></div>
+                          <div x-show="endpoint.report" class="text-slate-400">
+                            <span x-text="peerReportAge(endpoint)"></span> ·
+                            <span x-text="peerReportTraffic(endpoint)"></span> ·
+                            <span>Selected server path</span> <span x-text="peerRelayTraffic(endpoint)"></span>
+                          </div>
+                          <div x-show="pair.lan" class="text-slate-400" x-text="peerLanPrefixes(pair, index)"></div>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                  <div class="flex items-center justify-between gap-2" x-show="peers.total > peers.page_size || peerOffset">
+                    <button class="btn btn-ghost btn-sm" :disabled="!peerOffset" @click="peerPage(-1)">Previous</button>
+                    <span class="text-xs" x-text="(peers.pairs.length ? peerOffset + 1 : 0) + '–' + (peerOffset + peers.pairs.length) + ' / ' + peers.total"></span>
+                    <button class="btn btn-ghost btn-sm" :disabled="peerOffset + peers.page_size >= peers.total" @click="peerPage(1)">Next</button>
+                  </div>
+                </div>
+              </template>
+            </section>
             <section>
               <div class="text-[10px] uppercase tracking-wide mb-2" style="color:var(--txt-dim)">DNS and wire</div>
               <dl class="diag-grid">
@@ -150,11 +217,13 @@ function transportHealthPage() {
     profiles: [], summary: {}, workerOk: false, loading: false, error: '',
     loadSequence: 0, pendingLoads: 0, destroyed: false,
     query: '', statusFilter: 'all', selectedName: null, updatedAt: '', timer: null,
+    peers: null, peerOffset: 0, peerSequence: 0, peerError: '', peerActionError: '', peerLoading: false, pairSaving: false,
+    peerFirst: '', peerSecond: '', peerMinutes: 10,
     fmt(value) { return window.fmt ? window.fmt(value) : String(value); },
     qeliT(value) { return window.qeliT ? window.qeliT(value) : value; },
     init() {
       this.refresh();
-      this.timer = qeliPoll(async () => { await this.refresh(true); return !this.error; }, 5000);
+      this.timer = qeliPoll(async () => { await this.refresh(true); await this.refreshPeers(true); return !this.error; }, 5000);
     },
     destroy() {
       this.destroyed = true;
@@ -203,8 +272,104 @@ function transportHealthPage() {
       ];
     },
     get selectedProfile() { return this.profiles.find(profile => profile.name === this.selectedName) || null; },
-    openDetails(profile) { this.selectedName = profile.name; },
-    closeDetails() { this.selectedName = null; },
+    openDetails(profile) {
+      this.closeDetails();
+      this.selectedName = profile.name;
+      this.refreshPeers();
+    },
+    closeDetails() {
+      this.selectedName = null;
+      this.peerSequence++;
+      this.peerLoading = false;
+      this.peerOffset = 0;
+      this.peerError = '';
+      this.peerActionError = '';
+      this.peers = null;
+      this.peerFirst = '';
+      this.peerSecond = '';
+    },
+    async refreshPeers(background = false) {
+      const profile = this.selectedName;
+      if (!profile || this.destroyed || (background && this.peerLoading)) return;
+      const sequence = ++this.peerSequence;
+      this.peerLoading = true;
+      try {
+        const query = new URLSearchParams({profile, offset: this.peerOffset});
+        const reply = await apiFetch('api/transport/peers?' + query);
+        if (sequence !== this.peerSequence || this.destroyed) return;
+        if (!reply.ok) throw new Error(reply.error || qeliT('Direct peer status is unavailable'));
+        this.peers = reply.status;
+        this.peerError = '';
+        if (this.peerOffset > 0 && this.peerOffset >= this.peers.total) {
+          this.peerOffset = 0;
+          await this.refreshPeers();
+        }
+      } catch (error) {
+        if (sequence === this.peerSequence && !this.destroyed) {
+          this.peerError = error.message;
+          this.peers = null;
+        }
+      } finally {
+        if (sequence === this.peerSequence) this.peerLoading = false;
+      }
+    },
+    peerPage(direction) {
+      if (!this.peers) return;
+      this.peerOffset = Math.max(0, this.peerOffset + direction * this.peers.page_size);
+      this.refreshPeers();
+    },
+    pausePair(first, second) {
+      const minutes = Number(this.peerMinutes);
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+        this.peerActionError = qeliT('Enter a pause between 1 and 1440 minutes');
+        return;
+      }
+      return this.updatePair(first, second, minutes * 60);
+    },
+    async updatePair(first, second, seconds) {
+      const profile = this.selectedName;
+      if (!profile || this.pairSaving || !first || !second) return;
+      this.pairSaving = true;
+      this.peerActionError = '';
+      try {
+        const reply = await apiFetch('api/transport/peers', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({profile, first, second, seconds}),
+        });
+        if (profile !== this.selectedName || this.destroyed) return;
+        if (!reply.ok) throw new Error(reply.error);
+        await this.refreshPeers();
+      } catch (error) {
+        if (profile === this.selectedName && !this.destroyed) this.peerActionError = error.message;
+      } finally {
+        this.pairSaving = false;
+      }
+    },
+    pauseKey(entry) { return JSON.stringify(entry.slice(0, 2)); },
+    pairAccounts(pair) { return pair.endpoints.map(endpoint => endpoint.user).join(' ↔ '); },
+    peerRejectionLabel() { return this.peerLabel(this.peers?.last_rejection?.reason); },
+    peerRejectionAge() { return this.peerAge(this.peers?.last_rejection?.age_secs); },
+    peerReportAge(endpoint) { return this.peerAge(endpoint.report?.age_secs); },
+    peerReportTraffic(endpoint) {
+      return 'UDP ' + fmt(endpoint.report?.udp_bytes || 0) + ' / TCP ' + fmt(endpoint.report?.tcp_bytes || 0);
+    },
+    peerRelayTraffic(endpoint) { return fmt(endpoint.report?.relay_admitted_bytes || 0); },
+    peerLanPrefixes(pair, index) { return pair.lan?.[index]?.join(', ') || ''; },
+    peerAge(value) { return value == null ? '—' : value + ' ' + qeliT('sec'); },
+    reportLabel(endpoint) {
+      if (!endpoint.telemetry_supported) return qeliT('Client telemetry unavailable');
+      if (!endpoint.report) return qeliT('Waiting for client report');
+      const path = endpoint.report.path === 'server' ? qeliT('Server forwarding') : endpoint.report.path.toUpperCase();
+      const reason = this.peerLabel(endpoint.report.reason);
+      return (endpoint.report.stale ? qeliT('Stale report') + ' · ' : '') + path + ' · ' + reason;
+    },
+    peerLabel(status) {
+      return qeliT({invited:'Invitation pending', awaiting_ack:'Waiting for grant acknowledgement',
+        authorized:'Grant active', lease_consent_or_account_policy:'Lease, consent or account policy',
+        pair_paused:'Pair paused', proposal_rate_limit:'Proposal rate limit', udp_verified:'UDP verified',
+        udp_unavailable:'UDP unavailable', tcp_unavailable:'TCP unavailable', tcp_preferred:'TCP preferred',
+        no_verified_path:'No verified direct path', udp_only:'UDP only', tcp_only:'TCP only'}[status] || status || '—');
+    },
     endpoint(profile) { return `${profile.endpoint.address}:${profile.endpoint.port}`; },
     yesNo(value) { return qeliT(value ? 'Enabled' : 'Disabled'); },
     statusLabel(status) {
