@@ -76,10 +76,7 @@ impl Carrier {
 impl Counts {
     fn note_preferred(&self, carrier: Option<Carrier>, authorized: bool) {
         let next = carrier.map_or(if authorized { 3 } else { 4 }, |c| 1 + c.index() as u8);
-        if self.previous.load(Ordering::Relaxed) != next {
-            self.previous.store(next, Ordering::Relaxed);
-            self.report();
-        }
+        self.previous.store(next, Ordering::Relaxed);
     }
 
     fn report(&self) {
@@ -463,6 +460,7 @@ struct Controller {
     sink: Arc<Sink>,
     current: Option<Arc<Pair>>,
     unavailable_since: Option<Instant>,
+    last_path_log: Option<(u8, Instant)>,
     stats: Arc<Counts>,
     updates: watch::Sender<Option<Arc<Pair>>>,
     task: Option<JoinHandle<()>>,
@@ -489,14 +487,16 @@ impl Controller {
             updates,
             current: None,
             unavailable_since: None,
+            last_path_log: None,
             task: Some(tokio::spawn(supervise(underlay, reservation, rx))),
         }
     }
 
     fn refresh(&mut self) {
+        let now = Instant::now();
+        self.report_path_change(now);
         let c = self;
         let consent = lock_or_recover(&c.consent, "peer::consent");
-        let now = Instant::now();
         if c.current
             .as_ref()
             .is_some_and(|p| p.authorized(&consent, now))
@@ -525,6 +525,18 @@ impl Controller {
         c.updates.send_replace(c.current.clone());
     }
 
+    fn report_path_change(&mut self, now: Instant) {
+        let path = self.stats.previous.load(Ordering::Relaxed);
+        if path != 0
+            && !self.last_path_log.is_some_and(|(previous, logged)| {
+                previous == path || now.saturating_duration_since(logged) < Duration::from_secs(1)
+            })
+        {
+            self.stats.report();
+            self.last_path_log = Some((path, now));
+        }
+    }
+
     fn try_send(&self, packet: &[u8]) -> bool {
         let c = self;
         let mut consent = lock_or_recover(&c.consent, "peer::consent");
@@ -544,8 +556,8 @@ impl Controller {
                 .relay
                 .fetch_add(packet.len() as u64, Ordering::Relaxed);
         }
-        // Saturation can spill individual packets down to TCP or the relay:
-        // byte counters reflect that without oscillating the path-transition log.
+        // Packet sizes and queues can favor different paths within one flow.
+        // The supervisor logs the latest decision at a bounded rate.
         c.stats.note_preferred(preferred, authorized.is_some());
         admitted
     }
