@@ -36,6 +36,41 @@ function component(file, factory, overrides = {}) {
 }
 async function check(name, fn) { await fn(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('direct cipher editing sends every supported value and preserves it when routing is disabled', async () => {
+    const submitted = [];
+    const {model, html} = component('config.html', 'configPage', {
+      apiFetch: async (url, options) => {
+        assert.equal(url, 'api/config');
+        assert.equal(options.method, 'PUT');
+        submitted.push(JSON.parse(options.body));
+        return {ok:true, revision:'saved'};
+      },
+    });
+    const control = html.match(/<select[^>]+x-model="cfg\.profiles\[activeTab\]\.routing\.peer_direct_cipher"[\s\S]*?<\/select>/);
+    assert(control);
+    const values = [...control[0].matchAll(/<option value="([^"]+)"/g)].map(entry => entry[1]);
+    assert.deepEqual(values, ['auto', 'aes_128_gcm', 'aes_256_gcm', 'chacha20_poly1305']);
+    const profile = {
+      routing: {client_to_client:true, peer_direct:true, peer_direct_cipher:'auto'},
+      tun: {device_type:'tun'},
+    };
+    model.cfg = {profiles:[profile]};
+    model._original = JSON.stringify(model.cfg);
+    model.loaded = true;
+    model.view = 'form';
+    model.revision = 'initial';
+    for (const cipher of [...values.slice(1), 'auto']) {
+      profile.routing.peer_direct_cipher = cipher;
+      model.markDirty();
+      assert(await model.save(), cipher);
+      assert.equal(submitted.at(-1).config.profiles[0].routing.peer_direct_cipher, cipher);
+    }
+    profile.routing.peer_direct_cipher = 'aes_256_gcm';
+    profile.routing.client_to_client = false;
+    model.onPeerRoutingChange(0);
+    assert.equal(profile.routing.peer_direct, false);
+    assert.equal(profile.routing.peer_direct_cipher, 'aes_256_gcm');
+  });
   await check('configuration navigation shares one wrapping row without changing config or dirty state', async () => {
     const {model,html}=component('config.html','configPage');
     const navigation=html.split('<!-- ── GLOBAL TAB ── -->')[0];
@@ -680,7 +715,14 @@ async function main() {
     finish({ok:true,raw:'[qeli]\nserver = fixture\n',revision:'r1'});await edit;assert.equal(model.form.name,'B');
   });
   for(const method of ['create','save','saveGroup','saveLimit','doReset']) for(const ok of [true,false]) await check('users '+method+' '+(ok?'success':'failure')+' preserves a newly opened modal',async()=>{
-    let finish,writes=0;const {model}=component('users.html','usersPage',{apiFetch:()=>{writes++;return new Promise(r=>finish=r);}});
+    let finish,writes=0;
+    const {model}=component('users.html','usersPage',{apiFetch:(url, options)=>{
+      if (!options?.method && url.endsWith('/peer-policy')) {
+        return Promise.resolve({ok:true,saved_disabled:false,effective_disabled:false});
+      }
+      writes++;
+      return new Promise(r=>finish=r);
+    }});
     model.load=async()=>{};model.loadGroups=async()=>{};model.loadUsage=async()=>{};
     if(method==='saveGroup')model.openGroup();else if(method==='saveLimit'||method==='doReset'){model.openUsage('A',{data_limit_gb:0,expire_at:null},method==='doReset'?'reset':'limit');model.usageForm.data_limit_gb=1;}else if(method==='save')model.openEdit({username:'A'});else model.openCreate();
     model.form.username='A';model.form.plainPassword='fixture';model.groupForm.name='A';
