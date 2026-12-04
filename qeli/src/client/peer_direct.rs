@@ -116,6 +116,8 @@ struct Proof {
     consecutive: u8,
     receiver_ready: bool,
     paced: bool,
+    slow_probe: bool,
+    wake_until: Option<Instant>,
     last_payload: Option<Instant>,
     samples: [SampleBand; SAMPLE_BANDS],
     probe_cursor: usize,
@@ -130,19 +132,36 @@ impl Proof {
             && self.samples.iter().all(|band| band.verifying.is_none())
     }
 
-    fn ttl(&self) -> Duration {
-        if self.paced {
-            IDLE_PROOF_TTL
+    fn fresh(&self, last: Instant, now: Instant) -> bool {
+        let age = now.saturating_duration_since(last);
+        if self.slow_probe {
+            age < IDLE_PROOF_TTL
+        } else if let Some(until) = self.wake_until {
+            age < IDLE_PROOF_TTL && now < until
         } else {
-            PROOF_TTL
+            age < PROOF_TTL
+        }
+    }
+
+    fn note_payload(&mut self, now: Instant) {
+        if self.slow_probe {
+            self.slow_probe = false;
+            self.wake_until = Some(now + PROOF_TTL);
+        }
+        self.last_payload = Some(now);
+    }
+
+    fn probe_period(&mut self, now: Instant) -> Duration {
+        if self.verified(now) && self.idle(now) {
+            self.slow_probe = true;
+            IDLE_PROBE_PERIOD
+        } else {
+            PROBE_PERIOD
         }
     }
 
     fn verified(&self, now: Instant) -> bool {
-        self.consecutive >= 2
-            && self
-                .confirmed
-                .is_some_and(|last| now.saturating_duration_since(last) < self.ttl())
+        self.consecutive >= 2 && self.confirmed.is_some_and(|last| self.fresh(last, now))
     }
 
     fn ready(&self, now: Instant) -> bool {
@@ -160,16 +179,14 @@ impl Proof {
 
     fn answer(&mut self, nonce: u64, size: usize, accepts_data: bool, now: Instant) {
         if self.pending == Some((nonce, size)) {
-            self.consecutive = if self
-                .confirmed
-                .is_some_and(|last| now.saturating_duration_since(last) < self.ttl())
-            {
+            self.consecutive = if self.confirmed.is_some_and(|last| self.fresh(last, now)) {
                 self.consecutive.saturating_add(1)
             } else {
                 1
             };
             self.pending = None;
             self.confirmed = Some(now);
+            self.wake_until = None;
             self.receiver_ready = accepts_data;
         }
     }
@@ -1326,7 +1343,7 @@ async fn pump(
                     pair.sink.mtu,
                     packet,
                 ) {
-                    lock_or_recover(&out.proof, "peer::proof").last_payload = Some(now);
+                    lock_or_recover(&out.proof, "peer::proof").note_payload(now);
                     if let Some(token) = sample {
                         let _ = respond.try_send(control_frame(SAMPLE_ACK, token, SHORT_PROBE));
                     }
@@ -1364,15 +1381,14 @@ async fn pump(
                         let now = Instant::now();
                         let mut proof = lock_or_recover(&out.proof, "peer::proof");
                         ensure!(
-                            now.saturating_duration_since(proof.confirmed.unwrap_or(start))
-                                < proof.ttl(),
+                            proof.fresh(proof.confirmed.unwrap_or(start), now),
                             "peer path probe timed out"
                         );
-                        let idle = proof.verified(now) && proof.idle(now);
+                        let period = proof.probe_period(now);
+                        let idle = period == IDLE_PROBE_PERIOD;
                         if idle
-                            && last_probe.is_some_and(|last| {
-                                now.saturating_duration_since(last) < IDLE_PROBE_PERIOD
-                            })
+                            && last_probe
+                                .is_some_and(|last| now.saturating_duration_since(last) < period)
                         {
                             continue;
                         }
@@ -1401,7 +1417,7 @@ async fn pump(
                     let now = Instant::now();
                     let framed = {
                         let mut proof = lock_or_recover(&out.proof, "peer::proof");
-                        proof.last_payload = Some(now);
+                        proof.note_payload(now);
                         if proof.ready_for(packet.len(), now) {
                             proof.sample(&packet, now)
                         } else if let Some(trial) = proof.trial(&packet, now) {
@@ -1677,11 +1693,28 @@ mod tests {
         assert!(!proof.idle(idle));
         assert!(!proof.verified(idle));
         proof.paced = true;
-        assert!(proof.idle(idle));
-        assert!(proof.verified(idle));
-        proof.last_payload = Some(idle);
-        assert!(!proof.idle(idle));
-        assert!(!proof.verified(start + IDLE_PROOF_TTL));
+        assert!(
+            !proof.verified(idle),
+            "pacing capability alone does not extend an active deadline"
+        );
+        proof.confirmed = Some(idle - PROBE_PERIOD);
+        assert_eq!(proof.probe_period(idle), IDLE_PROBE_PERIOD);
+        let wake = idle + Duration::from_secs(2);
+        assert!(proof.verified(wake));
+        proof.note_payload(wake);
+        assert_eq!(proof.probe_period(wake), PROBE_PERIOD);
+        assert!(
+            proof.verified(wake),
+            "first payload still uses the recent idle proof"
+        );
+        assert!(
+            !proof.verified(wake + PROOF_TTL),
+            "resume has a bounded confirmation window"
+        );
+        proof.pending = Some((1, SHORT_PROBE));
+        proof.answer(1, SHORT_PROBE, true, wake + PROBE_PERIOD);
+        assert!(proof.wake_until.is_none());
+        assert!(!proof.verified(wake + PROBE_PERIOD + PROOF_TTL));
     }
 
     #[test]
