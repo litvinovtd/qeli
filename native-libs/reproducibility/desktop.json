@@ -2,28 +2,28 @@
   "artifacts": {
     "native-libs/macos-universal/libqeli.dylib": {
       "consumed": {
-        "qeli-mac/QeliMac/native/libqeli.dylib": "9796abb87bbd591d44e31a4f7467f193f48b5a9e9a0475b989a102a455a57541"
+        "qeli-mac/QeliMac/native/libqeli.dylib": "3863f77f9cefed0f47fae01527cc7a9d9f70c1d40be9022e142c0a62d84a7f37"
       },
-      "final_sha256": "9796abb87bbd591d44e31a4f7467f193f48b5a9e9a0475b989a102a455a57541",
-      "pass_a_sha256": "9796abb87bbd591d44e31a4f7467f193f48b5a9e9a0475b989a102a455a57541",
-      "pass_b_sha256": "9796abb87bbd591d44e31a4f7467f193f48b5a9e9a0475b989a102a455a57541",
+      "final_sha256": "3863f77f9cefed0f47fae01527cc7a9d9f70c1d40be9022e142c0a62d84a7f37",
+      "pass_a_sha256": "3863f77f9cefed0f47fae01527cc7a9d9f70c1d40be9022e142c0a62d84a7f37",
+      "pass_b_sha256": "3863f77f9cefed0f47fae01527cc7a9d9f70c1d40be9022e142c0a62d84a7f37",
       "reproducible": true
     },
     "native-libs/windows-x64/qeli.dll": {
       "consumed": {
-        "qeli-win/QeliWin/native/qeli.dll": "8fc0cfcff35450e46fc4771378d71d9b809666e83211c4039931ec743259c2c9"
+        "qeli-win/QeliWin/native/qeli.dll": "6ab8287e50175f8a9275eff932988a3b138259fef9bb2f56baf28381d7242f47"
       },
-      "final_sha256": "8fc0cfcff35450e46fc4771378d71d9b809666e83211c4039931ec743259c2c9",
-      "pass_a_sha256": "8fc0cfcff35450e46fc4771378d71d9b809666e83211c4039931ec743259c2c9",
-      "pass_b_sha256": "8fc0cfcff35450e46fc4771378d71d9b809666e83211c4039931ec743259c2c9",
+      "final_sha256": "6ab8287e50175f8a9275eff932988a3b138259fef9bb2f56baf28381d7242f47",
+      "pass_a_sha256": "6ab8287e50175f8a9275eff932988a3b138259fef9bb2f56baf28381d7242f47",
+      "pass_b_sha256": "6ab8287e50175f8a9275eff932988a3b138259fef9bb2f56baf28381d7242f47",
       "reproducible": true
     }
   },
   "recipe": "qeli-native-repro-v1",
   "schema": 1,
-  "source_commit": "1e5f8da88c50dc31cfb1699221fdf27199d839f8",
-  "source_date_epoch": 1796332729,
-  "source_digest": "e08f8306f1557f434b395fe41b7f12f572ad70fa4ff4f5a19ad2d83dc51a92ce",
+  "source_commit": "53ee889ae548433d575d1f22ee0477d1a6ef569a",
+  "source_date_epoch": 1796368487,
+  "source_digest": "26dc624d6fd127a644c63fce274a5cf84ce7c5fd5bdc2b15d5686fcfeb2b84a5",
   "source_dirty": false,
   "toolchain": {
     "cargo": "cargo 1.97.0 (c980f4866 2026-06-30)",
