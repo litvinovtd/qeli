@@ -98,6 +98,7 @@ struct DeliverySample {
 #[derive(Default)]
 struct SampleBand {
     pending: Option<DeliverySample>,
+    recent_size: Option<(usize, Instant)>,
     next: Option<Instant>,
     verifying: Option<Verification>,
 }
@@ -107,6 +108,7 @@ impl SampleBand {
         let frame_bytes = self.verifying.as_ref().map_or(frame_bytes, |previous| {
             previous.frame_bytes.min(frame_bytes)
         });
+        self.recent_size = self.recent_size.filter(|&(size, _)| size < frame_bytes);
         self.verifying = Some(Verification {
             frame_bytes,
             token: rand::random(),
@@ -239,6 +241,14 @@ impl Proof {
     fn sample(&mut self, packet: &[u8], now: Instant) -> Option<Vec<u8>> {
         let frame_bytes = packet.len() + SHORT_PROBE;
         let band = &mut self.samples[Self::band(packet.len())];
+        // A short packet arriving first on every interval must not keep larger packets
+        // out of the sample. Let the next sample wait for the recently observed size.
+        if band.recent_size.is_some_and(|(size, seen)| {
+            frame_bytes < size && now.saturating_duration_since(seen) < SAMPLE_TTL
+        }) {
+            return None;
+        }
+        band.recent_size = Some((frame_bytes, now));
         if band.pending.is_some() || band.next.is_some_and(|next| now < next) {
             return None;
         }
@@ -1720,8 +1730,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Proof::band(850), Proof::band(990));
-        proof.sample(&[0; 990], now).unwrap();
-        let later = now + SAMPLE_TTL;
+        let first = proof.sample(&[0; 850], now).unwrap();
+        assert!(proof.sample(&[0; 990], now).is_none());
+        proof.acknowledge(
+            u64::from_be_bytes(first[1..SHORT_PROBE].try_into().unwrap()),
+            now,
+        );
+        let next = now + SAMPLE_PERIOD;
+        assert!(proof.sample(&[0; 850], next).is_none());
+        assert!(proof.sample(&[0; 990], next).is_some());
+
+        let later = next + SAMPLE_TTL;
         assert!(proof.ready_for(850, later));
         assert!(!proof.ready_for(990, later));
         let small = proof.sample(&[0; 850], later).unwrap();
