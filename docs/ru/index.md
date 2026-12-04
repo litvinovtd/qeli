@@ -70,6 +70,7 @@
 | [CLIENT-CONFIG-MATRIX.md](reference/CLIENT-CONFIG-MATRIX.md) | Актуальный контракт клиентских ключей по платформам и история миграции |
 | [THREAT-MODEL.md](reference/THREAT-MODEL.md) | Модель угроз, границы доверия и уровень проверенности |
 | [TRANSPORT-CORE.md](reference/TRANSPORT-CORE.md) | Общее транспортное Rust-ядро, source/ABI-контракт и release gates |
+| [DIRECT-PEER.md](manuals/DIRECT-PEER.md) | Как согласуется прямое соединение, как выбирается UDP или TCP и когда трафик возвращается на серверный путь |
 | [REALITY-INNER-PQ.md](reference/REALITY-INNER-PQ.md) | Compact REALITY и INNER_PQ_V1: реализация и ограничения проверки |
 | [IOS-ANDROID-PARITY.md](reference/IOS-ANDROID-PARITY.md) | Функциональное соответствие Android/iOS и границы Apple runtime |
 | [KEENETIC-PORT.md](reference/KEENETIC-PORT.md) | Архитектура порта Keenetic и обоснование dual-arch сборки |

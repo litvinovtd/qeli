@@ -70,6 +70,7 @@ Technical contracts and architecture that describe the current implementation.
 | [CLIENT-CONFIG-MATRIX.md](reference/CLIENT-CONFIG-MATRIX.md) | Current client-key contract by platform and migration history |
 | [THREAT-MODEL.md](reference/THREAT-MODEL.md) | Threat model, trust boundaries and assurance status |
 | [TRANSPORT-CORE.md](reference/TRANSPORT-CORE.md) | Shared Rust transport core, source/ABI contract and release gates |
+| [DIRECT-PEER.md](manuals/DIRECT-PEER.md) | How peers negotiate a direct connection, select UDP or TCP, and fall back to the server path |
 | [REALITY-INNER-PQ.md](reference/REALITY-INNER-PQ.md) | Compact REALITY and INNER_PQ_V1: implementation and verification limits |
 | [IOS-ANDROID-PARITY.md](reference/IOS-ANDROID-PARITY.md) | Android/iOS feature parity and Apple runtime boundaries |
 | [KEENETIC-PORT.md](reference/KEENETIC-PORT.md) | Keenetic port architecture and dual-arch build rationale |
