@@ -2603,13 +2603,10 @@ mod tests {
         assert_eq!(pending.retries, MAX_REVOKE_RETRIES);
         retry_revokes(&mut f.map, Instant::now());
         let retry = outgoing.try_recv().expect("lost revoke retried");
-        assert_eq!(
-            Message::decode(
-                control_v2::decode(&retry).unwrap(),
-                Direction::ServerToClient
-            )
-            .unwrap(),
-            Some(Message::Revoke { id }),
+        let frame = control_v2::decode(&retry).unwrap();
+        assert!(
+            Message::decode(frame, Direction::ServerToClient).unwrap()
+                == Some(Message::Revoke { id })
         );
         let pending = f.map.peer_exchanges.policy_revokes.get_mut(&id).unwrap();
         assert!(pending.acknowledge(1));
