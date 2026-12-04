@@ -730,6 +730,7 @@ pub enum PacketError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::Cipher;
 
     /// Decode a lowercase-hex string from a conformance fixture.
     fn unhex(s: &str) -> Vec<u8> {

@@ -1174,6 +1174,7 @@ mod tests {
             peer_key,
             endpoint,
             lan,
+            cipher,
             valid_seconds,
         } = valid
         else {
@@ -1192,6 +1193,7 @@ mod tests {
                 peer_key,
                 endpoint,
                 lan,
+                cipher,
                 valid_seconds,
             },
             Message::Grant {
@@ -1202,6 +1204,7 @@ mod tests {
                 peer_key: local_key,
                 endpoint,
                 lan,
+                cipher,
                 valid_seconds,
             },
             Message::Grant {
@@ -1212,6 +1215,7 @@ mod tests {
                 peer_key: local_key,
                 endpoint,
                 lan,
+                cipher,
                 valid_seconds,
             },
         ] {
