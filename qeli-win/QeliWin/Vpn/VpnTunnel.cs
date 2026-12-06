@@ -52,6 +52,7 @@ public sealed class VpnTunnel : VpnTunnelBase
     // path when an authenticated NetworkPlan changes under persist_tun.
     protected override bool SupportsPlanReplacementGuard => true;
     protected override bool UseNativeSocketErrorDetails => true;
+    protected override bool ParkReconnectWithoutCarrierRoute => true;
 
     protected override string? ObserveCarrierRoute(VpnConfig config, IPAddress destination) =>
         NetworkConfigurator.ObserveDialRoute(destination, config.LocalAddress, (_tun as WintunAdapter)?.Luid ?? 0);

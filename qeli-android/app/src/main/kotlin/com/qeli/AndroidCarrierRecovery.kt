@@ -1,9 +1,18 @@
 package com.qeli
 
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** A link-local fallback after a Wi-Fi interruption is not an Internet carrier source. */
+internal fun isUsableCarrierSourceAddress(address: InetAddress): Boolean =
+    (address is Inet4Address || address is Inet6Address) &&
+        !address.isAnyLocalAddress && !address.isLoopbackAddress &&
+        !address.isMulticastAddress && !address.isLinkLocalAddress
 
 /** Callback notifications accelerate recovery; they are not the sole source of truth.
  * A capability change can restore the same Network without another onAvailable callback. */

@@ -1068,18 +1068,44 @@ public abstract class VpnTunnelBase
 
     protected virtual bool UseNativeSocketErrorDetails => false;
     protected virtual string? ObserveCarrierRoute(VpnConfig config, IPAddress destination) => null;
+    protected virtual bool ParkReconnectWithoutCarrierRoute => false;
 
-    // Observe only: no route writes, no teardown, and no change to the configured retry budget.
+    private string? ObserveReconnectCarrierRoute(VpnConfig config, IPAddress failedDestination)
+    {
+        if (ObserveCarrierRoute(config, failedDestination) is { } route) return route;
+        // The last failed address need not represent the other resolved A/AAAA candidates.
+        foreach (var literal in _carrierAddresses)
+            if (IPAddress.TryParse(literal, out var address) && !address.Equals(failedDestination)
+                && ObserveCarrierRoute(config, address) is { } alternative)
+                return alternative;
+        return null;
+    }
+
+    // Observe only: no route writes, no teardown, and no dialing or spending retries while parked.
     internal static bool WaitForCarrierRoute(long delayMs, string? failedRoute,
-        Func<string?> readRoute, Func<long> tick, Func<int, bool> wait, Action<string> restored)
+        Func<string?> readRoute, Func<long> tick, Func<int, bool> wait, Action<string> restored,
+        Action? awaitingRoute = null)
     {
         long start = tick();
         bool pathWasUnavailable = failedRoute is null;
+        bool parked = false;
         while (true)
         {
             long elapsed = tick() - start;
-            if (elapsed >= delayMs) return false;
+            if (elapsed >= delayMs && awaitingRoute is null) return false;
             string? route = readRoute();
+            if (elapsed >= delayMs)
+            {
+                if (route != null)
+                {
+                    if (parked) restored(route);
+                    return false;
+                }
+                if (!parked) awaitingRoute!();
+                parked = true;
+                if (wait(500)) return true;
+                continue;
+            }
             pathWasUnavailable |= route is null;
             // A route entry that never changed is not evidence that a host-unreachable
             // condition cleared. Keep backoff in that case and avoid a fast retry loop.
@@ -1125,10 +1151,12 @@ public abstract class VpnTunnelBase
                     Log($"Reconnect attempt {Math.Max(1, attempt)} in {delayMs / 1000.0:F1}s");
                     bool cancelled = lastSocketFailure is { Failure.RouteUnavailable: true } failed
                         ? WaitForCarrierRoute(delayMs, failed.Route,
-                            () => ObserveCarrierRoute(config, failed.Failure.Remote!.Address),
+                            () => ObserveReconnectCarrierRoute(config, failed.Failure.Remote!.Address),
                             () => Environment.TickCount64,
                             ms => ct.WaitHandle.WaitOne(ms),
-                            route => Log($"Carrier route available again ({route}); reconnecting now"))
+                            route => Log($"Carrier route available again ({route}); reconnecting now"),
+                            ParkReconnectWithoutCarrierRoute && !IPAddress.IsLoopback(failed.Failure.Remote!.Address)
+                                ? () => Log("Waiting for a usable physical route to the VPN server") : null)
                         : ct.WaitHandle.WaitOne((int)delayMs);
                     if (cancelled || ct.IsCancellationRequested) break;
                 }

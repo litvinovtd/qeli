@@ -2531,10 +2531,7 @@ class VpnServiceImpl : VpnService() {
     ): Boolean {
         val caps = snapshot?.capabilities ?: try { cm.getNetworkCapabilities(network) } catch (_: Exception) { null }
         val links = snapshot?.links ?: try { cm.getLinkProperties(network) } catch (_: Exception) { null }
-        val hasUsableAddress = links?.linkAddresses?.any { link ->
-            link.address is Inet4Address ||
-                (link.address is Inet6Address && !link.address.isLinkLocalAddress)
-        } == true
+        val hasUsableAddress = links?.linkAddresses?.any { isUsableCarrierSourceAddress(it.address) } == true
         return caps != null
             && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -2785,22 +2782,11 @@ class VpnServiceImpl : VpnService() {
         if (screenOffMs < 1_000L || liveStatus != STATUS_CONNECTED) return
         wakeReconnectJob?.cancel()
         wakeReconnectJob = coroutineScope?.launch {
-            val cm = getSystemService(ConnectivityManager::class.java)
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return@launch
             val deadline = SystemClock.elapsedRealtime() + 15_000L
             while (currentCoroutineContext().isActive && SystemClock.elapsedRealtime() < deadline) {
                 val network = currentNetwork
-                val caps = network?.let { cm?.getNetworkCapabilities(it) }
-                val links = network?.let { cm?.getLinkProperties(it) }
-                val hasInternetAddress = links?.linkAddresses?.any { link ->
-                    link.address is Inet4Address ||
-                        (link.address is Inet6Address && !link.address.isLinkLocalAddress)
-                } == true
-                val usable = caps != null
-                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
-                    && hasInternetAddress
-                if (usable) break
+                if (network != null && usableCarrierNetwork(cm, network)) break
                 delay(250)
             }
             if (liveStatus == STATUS_CONNECTED) {
@@ -2812,24 +2798,27 @@ class VpnServiceImpl : VpnService() {
                 // silently (NAT rebinding, a dozing AP) does NOT change this signature, but the
                 // data plane's own dead-link detector notices it within seconds and reconnects,
                 // so nothing is lost by waiting for real evidence instead of guessing.
-                val net = currentNetwork
-                val signature = net?.let { n -> cm?.let { physicalNetworkSignature(it, n) } }
-                val before = net?.let { networkSignatures[it] }
-                if (signature != null && before != null && signature == before) {
+                val net = currentNetwork ?: return@launch
+                // The screen-wake budget expiring does not make an APIPA-only link usable.
+                // Network callbacks and transport liveness still handle a real outage.
+                if (!usableCarrierNetwork(cm, net)) return@launch
+                val signature = physicalNetworkSignature(cm, net)
+                val before = networkSignatures[net]
+                if (signature == before) {
                     broadcastLog(
                         "Device woke after ${screenOffMs / 1000}s screen-off — same network, " +
                             "keeping the tunnel"
                     )
                     return@launch
                 }
-                if (net != null && signature != null && before != null && signature.isMtuOnlyChange(before)) {
+                if (before != null && signature.isMtuOnlyChange(before)) {
                     networkSignatures[net] = signature
                     reportCarrierMtuChange(before, signature)
                     return@launch
                 }
                 // Adopt the signature we are about to reconnect onto, so the capability events
                 // that follow the reconnect do not read as yet another change.
-                if (net != null && signature != null) networkSignatures[net] = signature
+                networkSignatures[net] = signature
                 switchedNetwork("Device woke after ${screenOffMs / 1000}s screen-off", wake = true)
             }
         }
@@ -2927,11 +2916,7 @@ class VpnServiceImpl : VpnService() {
             ?: throw IllegalStateException("candidate link properties are unavailable")
         val localAddresses = links.linkAddresses
             .map { it.address }
-            .filter { address ->
-                !address.isAnyLocalAddress && !address.isLoopbackAddress &&
-                    !address.isMulticastAddress && !address.isLinkLocalAddress &&
-                    (address is Inet4Address || address is Inet6Address)
-            }
+            .filter(::isUsableCarrierSourceAddress)
             .mapNotNull { InetAddress.getByAddress(it.address).hostAddress }
             .distinct()
             .take(16)

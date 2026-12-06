@@ -231,7 +231,8 @@ public sealed class NetworkConfigurator : IDisposable
                         continue;
                     var route = source is null ? selected : BestRouteFor(destination, source, (uint)index);
                     if (route?.InterfaceIndex != (uint)index || route.Source is not { } address
-                        || !UsablePhysicalAddress(address) || (source is not null && !address.Equals(source)))
+                        || !UsableCarrierSource(address, destination, route.Gateway)
+                        || (source is not null && !address.Equals(source)))
                         continue;
                     return $"if={index} source={address} gateway={route.Gateway?.ToString() ?? "on-link"}";
                 }
@@ -293,7 +294,8 @@ public sealed class NetworkConfigurator : IDisposable
             if (local.address.AddressFamily != remote.AddressFamily) continue;
             RoutePath? path = BestRouteFor(remote, local.address, local.index);
             if (path == null || path.InterfaceIndex != local.index
-                || path.Source == null || !path.Source.Equals(local.address))
+                || path.Source == null || !path.Source.Equals(local.address)
+                || !UsableCarrierSource(local.address, remote, path.Gateway))
                 continue;
             choices.Add((local.index, local.token, local.address, remote, path.Metric));
         }
@@ -307,7 +309,8 @@ public sealed class NetworkConfigurator : IDisposable
                 "Windows found no live physical interface that can route a carrier address");
 
         List<string> selectedLocals = OrderPathLocalAddresses(
-            locals.Where(item => item.index == selected.index)
+            locals.Where(item => item.index == selected.index
+                    && (!IsIPv4LinkLocal(item.address) || IsIPv4LinkLocal(selected.remote)))
                 .Select(item => item.address).Distinct(),
             selected.source);
         return new NativePathUpdate
@@ -352,6 +355,14 @@ public sealed class NetworkConfigurator : IDisposable
         && !address.Equals(IPAddress.Broadcast) && !IPAddress.IsLoopback(address)
         && !address.IsIPv6Multicast && !address.IsIPv6LinkLocal
         && (address.AddressFamily != AddressFamily.InterNetworkV6 || address.ScopeId == 0);
+
+    internal static bool UsableCarrierSource(IPAddress source, IPAddress destination, IPAddress? nextHop) =>
+        source.AddressFamily == destination.AddressFamily && UsablePhysicalAddress(source)
+        // An APIPA address can reach a link-local peer directly, not an external server via a gateway.
+        && (!IsIPv4LinkLocal(source) || (IsIPv4LinkLocal(destination) && nextHop is null));
+
+    private static bool IsIPv4LinkLocal(IPAddress address) =>
+        address.AddressFamily == AddressFamily.InterNetwork && address.GetAddressBytes() is [169, 254, _, _];
 
     /// <summary>Exact temporary host routes created by one native candidate. The rows stay
     /// outside the session ownership list until COMMIT, so ABORT cannot touch any other route.</summary>

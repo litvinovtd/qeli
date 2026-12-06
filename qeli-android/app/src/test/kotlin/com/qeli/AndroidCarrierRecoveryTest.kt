@@ -1,5 +1,6 @@
 package com.qeli
 
+import java.net.InetAddress
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -14,6 +15,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AndroidCarrierRecoveryTest {
+    @Test
+    fun linkLocalAddressDoesNotWakeRetryButDhcpAddressDoes() = runBlocking {
+        val gate = AndroidCarrierGate(recheckMs = 60_000)
+        val apipa = InetAddress.getByName("169.254.232.35")
+        val lan = InetAddress.getByName("192.168.1.229")
+        var addresses = listOf(apipa, InetAddress.getByName("fe80::1"))
+        val checkedOfflineAgain = CompletableDeferred<Unit>()
+        var checks = 0
+        val attempt = async(start = CoroutineStart.UNDISPATCHED) {
+            gate.awaitUsable(isUsable = {
+                val usable = addresses.any(::isUsableCarrierSourceAddress)
+                if (++checks == 2 && !usable) checkedOfflineAgain.complete(Unit)
+                usable
+            })
+        }
+        gate.signalChange() // LinkProperties arrived, but DHCP has not completed.
+        withTimeout(2_000) { checkedOfflineAgain.await() }
+        assertTrue(attempt.isActive)
+        addresses = listOf(apipa, lan)
+        gate.signalChange()
+        assertTrue(withTimeout(2_000) { attempt.await() })
+    }
+
+    @Test
+    fun usableIpv6OnSameNetworkDoesNotNeedDhcpv4() {
+        assertFalse(isUsableCarrierSourceAddress(InetAddress.getByName("169.254.1.2")))
+        assertTrue(isUsableCarrierSourceAddress(InetAddress.getByName("2001:db8::3")))
+    }
+
     @Test
     fun readyCarrierDoesNotEnterOfflineWait() = runBlocking {
         val gate = AndroidCarrierGate()
