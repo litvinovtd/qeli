@@ -2,28 +2,28 @@
   "artifacts": {
     "native-libs/android/arm64-v8a/libqeli.so": {
       "consumed": {
-        "qeli-android/app/src/main/jniLibs/arm64-v8a/libqeli.so": "1aa8a6f7d609267dc06a30b4d75e50a563ae1e0bc266fbc96faf4a6c049ffc41"
+        "qeli-android/app/src/main/jniLibs/arm64-v8a/libqeli.so": "3ffe6f1802a5d51b64551da7f09de083827f5a10c78c5d0d4236696647ddf068"
       },
-      "final_sha256": "1aa8a6f7d609267dc06a30b4d75e50a563ae1e0bc266fbc96faf4a6c049ffc41",
-      "pass_a_sha256": "1aa8a6f7d609267dc06a30b4d75e50a563ae1e0bc266fbc96faf4a6c049ffc41",
-      "pass_b_sha256": "1aa8a6f7d609267dc06a30b4d75e50a563ae1e0bc266fbc96faf4a6c049ffc41",
+      "final_sha256": "3ffe6f1802a5d51b64551da7f09de083827f5a10c78c5d0d4236696647ddf068",
+      "pass_a_sha256": "3ffe6f1802a5d51b64551da7f09de083827f5a10c78c5d0d4236696647ddf068",
+      "pass_b_sha256": "3ffe6f1802a5d51b64551da7f09de083827f5a10c78c5d0d4236696647ddf068",
       "reproducible": true
     },
     "native-libs/android/x86_64/libqeli.so": {
       "consumed": {
-        "qeli-android/app/src/main/jniLibs/x86_64/libqeli.so": "cbd5fab0aa8e227a6bfbf96cf886a52603f718dbb2fa2c22e071ee1695b3de7c"
+        "qeli-android/app/src/main/jniLibs/x86_64/libqeli.so": "f40514446023f8e41cd247197ae2ebdb7f23bcfc868cd792478d9052721aa47b"
       },
-      "final_sha256": "cbd5fab0aa8e227a6bfbf96cf886a52603f718dbb2fa2c22e071ee1695b3de7c",
-      "pass_a_sha256": "cbd5fab0aa8e227a6bfbf96cf886a52603f718dbb2fa2c22e071ee1695b3de7c",
-      "pass_b_sha256": "cbd5fab0aa8e227a6bfbf96cf886a52603f718dbb2fa2c22e071ee1695b3de7c",
+      "final_sha256": "f40514446023f8e41cd247197ae2ebdb7f23bcfc868cd792478d9052721aa47b",
+      "pass_a_sha256": "f40514446023f8e41cd247197ae2ebdb7f23bcfc868cd792478d9052721aa47b",
+      "pass_b_sha256": "f40514446023f8e41cd247197ae2ebdb7f23bcfc868cd792478d9052721aa47b",
       "reproducible": true
     }
   },
   "recipe": "qeli-native-repro-v1",
   "schema": 1,
-  "source_commit": "c428e304a020f40978fb32f7a88135951e9e3583",
-  "source_date_epoch": 1796383460,
-  "source_digest": "6d838009a90bae41fd7b8e4b037437b5074e4731f6545a2280a4a7ba2ce87ec4",
+  "source_commit": "5f84cb6d7d727ad397f738f30a5822ab4e14ab01",
+  "source_date_epoch": 1796657344,
+  "source_digest": "4654a125946fe6cfac1385e8bde228316bf123f9859796aec73db330adf25c27",
   "source_dirty": false,
   "toolchain": {
     "android_ndk": "26.3.11579264",
