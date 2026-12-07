@@ -1,6 +1,7 @@
 package com.qeli
 
 import java.net.InetAddress
+import java.util.concurrent.CompletableFuture
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -15,6 +16,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AndroidCarrierRecoveryTest {
+    @Test
+    fun duplicateLossDoesNotStopANewlyConnectedAttempt() {
+        val wifi = AndroidCarrierAttempt("Wi-Fi")
+        val lte = AndroidCarrierAttempt("LTE")
+        assertTrue(wifi.invalidate())
+        assertFalse(wifi.invalidate())
+        assertFalse(wifi.commit("LTE"))
+        assertEquals("LTE", lte.network)
+        assertTrue(lte.invalidate()) // A second switch may arrive in the same three-second window.
+    }
+
+    @Test
+    fun committedRoamUpdatesTheNetworkForFutureSockets() {
+        val attempt = AndroidCarrierAttempt("Wi-Fi")
+        assertTrue(attempt.commit("LTE"))
+        assertEquals("LTE", attempt.network)
+        assertFalse(attempt.invalidated)
+    }
+
+    @Test
+    fun wifiDnsWaitIsAbandonedWithoutCancellingResolverWhenLteWins() = runBlocking {
+        val attempt = AndroidCarrierAttempt("Wi-Fi")
+        val oldDns = CompletableFuture<String>()
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { awaitCarrierLookup(oldDns, Long.MAX_VALUE, { 0L }) { !attempt.invalidated } }
+        }
+        assertTrue(attempt.invalidate())
+        val failure = withTimeout(2_000) { waiting.await() }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertFalse(oldDns.isDone)
+        val lteDns = CompletableFuture.completedFuture("LTE result")
+        assertEquals("LTE result", awaitCarrierLookup(lteDns, Long.MAX_VALUE, { 0L }) { true })
+    }
+
     @Test
     fun linkLocalAddressDoesNotWakeRetryButDhcpAddressDoes() = runBlocking {
         val gate = AndroidCarrierGate(recheckMs = 60_000)
