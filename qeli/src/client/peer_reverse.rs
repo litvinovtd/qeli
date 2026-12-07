@@ -18,6 +18,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const BUDGET: Duration = Duration::from_secs(10);
+const NFT_READBACK_ATTEMPTS: usize = 4;
+const NFT_READBACK_RETRY_DELAY: Duration = Duration::from_millis(20);
 const TOS: &str = "0x10";
 #[cfg(feature = "experimental-peer-client")]
 const DSCP: &str = "0x04";
@@ -729,12 +731,31 @@ impl ReversePath {
         {
             return Ok(None);
         }
-        let rows = self
+        // A dump taken during concurrent peer cleanup can omit rows. A new
+        // dump must still pass every shape check and match the saved receipt
+        // before any rules are removed.
+        let expected_rows = 3 + 2 * self.pair.tuples().len();
+        let owned_shape = |rows: &[Value]| {
+            rows.len() == expected_rows && rows.iter().any(|r| r["table"]["comment"] == name)
+        };
+        let mut rows = self
             .kernel
             .nft_rows(&["list", "table", "ip", name], until)?;
+        for _ in 1..NFT_READBACK_ATTEMPTS {
+            if owned_shape(&rows) {
+                break;
+            }
+            let until = crate::operation_budget::limit(until);
+            crate::operation_budget::check_until(until)?;
+            std::thread::sleep(
+                NFT_READBACK_RETRY_DELAY.min(until.saturating_duration_since(Instant::now())),
+            );
+            rows = self
+                .kernel
+                .nft_rows(&["list", "table", "ip", name], until)?;
+        }
         ensure!(
-            rows.len() == 3 + 2 * self.pair.tuples().len()
-                && rows.iter().any(|r| r["table"]["comment"] == name),
+            owned_shape(&rows),
             "peer nft table has unexpected ownership or contents"
         );
         for (chain, prefix) in [("incoming", "in"), ("out", "out")] {
@@ -877,5 +898,85 @@ mod tests {
         udp.tcp_port = None;
         assert_eq!(udp.rules().len(), 1);
         assert!(!udp.nft_install().contains("tcp "));
+    }
+
+    #[test]
+    fn peer_nft_rechecks_incomplete_dump_and_refuses_persistent_ownership_mismatch() {
+        use crate::system_command::test_support::{arguments, with_commands, Action};
+        use serde_json::json;
+        use std::{cell::Cell, os::unix::process::ExitStatusExt, rc::Rc};
+
+        let pair = pair();
+        let name = pair.name.clone();
+        let table = json!({"table": {"name": name, "family": "ip", "comment": name, "handle": 10}});
+        let mut complete = vec![table.clone()];
+        for (chain, prefix) in [("incoming", "in"), ("out", "out")] {
+            complete.push(json!({"chain": {"name": chain, "table": name}}));
+            for i in 0..3 {
+                complete.push(
+                    json!({"rule": {"chain": chain, "comment": format!("{name}_{prefix}{i}"),
+                                             "handle": i + 2}}),
+                );
+            }
+        }
+        let owner = ReversePath {
+            kernel: Kernel {
+                namespace: Namespace::capture_client().unwrap(),
+            },
+            pair,
+            route: Vec::new(),
+            route_attempted: false,
+            route_receipt: None,
+            attempted_rules: 0,
+            rule_receipts: Default::default(),
+            nft_attempted: true,
+            nft_receipt: Some(complete.clone()),
+            journal: None,
+        };
+        for persistent in [false, true] {
+            let calls = Rc::new(Cell::new(0));
+            let observed = calls.clone();
+            let name = name.clone();
+            let table = table.clone();
+            let complete = complete.clone();
+            let result = with_commands(
+                move |cmd| {
+                    assert_eq!(cmd.get_program(), "nft");
+                    let args = arguments(cmd);
+                    let rows = if args == ["-j", "-a", "list", "tables"] {
+                        vec![table.clone()]
+                    } else {
+                        assert_eq!(args, ["-j", "-a", "list", "table", "ip", &name]);
+                        let attempt = observed.get();
+                        observed.set(attempt + 1);
+                        if persistent {
+                            let mut rows = complete.clone();
+                            rows[0]["table"]["comment"] = json!("unexpected owner");
+                            rows
+                        } else if attempt == 0 {
+                            vec![table.clone()]
+                        } else {
+                            complete.clone()
+                        }
+                    };
+                    Action::Reply(Ok(Output {
+                        status: std::process::ExitStatus::from_raw(0),
+                        stdout: serde_json::to_vec(&json!({"nftables": rows})).unwrap(),
+                        stderr: Vec::new(),
+                    }))
+                },
+                || owner.nft_snapshot(Instant::now() + BUDGET),
+            );
+            if persistent {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unexpected ownership"));
+                assert_eq!(calls.get(), NFT_READBACK_ATTEMPTS);
+            } else {
+                assert_eq!(result.unwrap(), owner.nft_receipt);
+                assert_eq!(calls.get(), 2);
+            }
+        }
     }
 }

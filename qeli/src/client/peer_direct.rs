@@ -15,7 +15,7 @@ use portable_atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Semaphore};
 use tokio::task::JoinHandle;
 
 const QUEUE: usize = 32;
@@ -42,6 +42,9 @@ const SAMPLE_TTL: Duration = Duration::from_millis(1500);
 const RECOVERY_QUEUE: usize = 64;
 const KEEPALIVE_PERIOD: Duration = Duration::from_secs(3);
 const UNAVAILABLE_SLOT_LIMIT: Duration = Duration::from_secs(16);
+// Leave time for local firewall setup, within one grant interval.
+const UNAVAILABLE_SETUP_LIMIT: Duration =
+    Duration::from_secs(crate::protocol::control_v2::peer::MAX_GRANT_SECONDS as u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Carrier {
@@ -395,6 +398,7 @@ struct Sink {
 struct Pair {
     grant: PeerGrant,
     retired: AtomicBool,
+    first_open_result: std::sync::OnceLock<Instant>,
     last_tx_len: AtomicUsize,
     consent: Arc<Mutex<PeerConsent>>,
     outlets: [Mutex<Option<Arc<Outlet>>>; 2],
@@ -505,6 +509,13 @@ fn eligible(
     }
 }
 
+fn unavailable_slot_deadline(since: Instant, first_open_result: Option<Instant>) -> Instant {
+    let setup_deadline = since + UNAVAILABLE_SETUP_LIMIT;
+    first_open_result.map_or(setup_deadline, |opened| {
+        setup_deadline.min(since.max(opened) + UNAVAILABLE_SLOT_LIMIT)
+    })
+}
+
 struct Controller {
     consent: Arc<Mutex<PeerConsent>>,
     reservation: Arc<Reservation>,
@@ -525,6 +536,7 @@ impl Controller {
         id: u64,
         reservation: Reservation,
         sink: Arc<Sink>,
+        setup_gate: Arc<Semaphore>,
     ) -> Self {
         let pair = lock_or_recover(&consent, "peer::pair").addresses();
         let reservation = Arc::new(reservation);
@@ -540,7 +552,12 @@ impl Controller {
             current: None,
             unavailable_since: None,
             last_path_log: None,
-            task: Some(tokio::spawn(supervise(underlay, reservation, rx))),
+            task: Some(tokio::spawn(supervise(
+                underlay,
+                reservation,
+                rx,
+                setup_gate,
+            ))),
         }
     }
 
@@ -567,6 +584,7 @@ impl Controller {
             Arc::new(Pair {
                 grant,
                 retired: AtomicBool::new(false),
+                first_open_result: std::sync::OnceLock::new(),
                 last_tx_len: AtomicUsize::new(0),
                 consent: c.consent.clone(),
                 outlets: Default::default(),
@@ -615,21 +633,22 @@ impl Controller {
     }
 
     fn holds_unusable_slot(&mut self, now: Instant) -> bool {
-        if self.current.as_ref().is_none_or(|pair| {
+        let unavailable = self.current.as_ref().filter(|pair| {
             let consent = lock_or_recover(&pair.consent, "peer::consent");
-            !pair.authorized(&consent, now)
-                || consent.keeps_lan_grant(now)
-                || pair.outlets.iter().any(|slot| {
+            pair.authorized(&consent, now)
+                && !consent.keeps_lan_grant(now)
+                && !pair.outlets.iter().any(|slot| {
                     lock_or_recover(slot, "peer::outlet")
                         .as_ref()
                         .is_some_and(|path| path.ready(now))
                 })
-        }) {
+        });
+        let Some(pair) = unavailable else {
             self.unavailable_since = None;
             return false;
-        }
-        now.saturating_duration_since(*self.unavailable_since.get_or_insert(now))
-            >= UNAVAILABLE_SLOT_LIMIT
+        };
+        let since = *self.unavailable_since.get_or_insert(now);
+        now >= unavailable_slot_deadline(since, pair.first_open_result.get().copied())
     }
 
     fn retire(&mut self) {
@@ -666,6 +685,7 @@ struct PathSession {
     last_report: Option<Instant>,
     recovery: mpsc::Receiver<Vec<u8>>,
     closing: Vec<JoinHandle<()>>,
+    setup_gate: Arc<Semaphore>,
 }
 
 pub(super) struct DirectPaths(Option<PathSession>);
@@ -709,6 +729,13 @@ impl DirectPaths {
             last_report: None,
             recovery,
             closing: Vec::new(),
+            // Linux peer allowances already serialize on the same firewall lock.
+            // Admit work before it enters the blocking workers and starts its command budget.
+            setup_gate: Arc::new(Semaphore::new(if cfg!(target_os = "linux") {
+                1
+            } else {
+                Semaphore::MAX_PERMITS
+            })),
         }))
     }
 
@@ -929,6 +956,7 @@ impl PathSession {
                     self.next_peer_id,
                     reservation,
                     self.sink.clone(),
+                    self.setup_gate.clone(),
                 ));
                 self.next_peer_id += 1;
                 changed = true;
@@ -977,13 +1005,36 @@ async fn supervise(
     underlay: PeerUnderlay,
     reservation: Arc<Reservation>,
     mut updates: watch::Receiver<Option<Arc<Pair>>>,
+    setup_gate: Arc<Semaphore>,
 ) {
     loop {
         let next = updates.borrow_and_update().clone();
         if let Some(pair) = next.filter(|p| p.live()) {
+            let permit = tokio::select! {
+                result = setup_gate.acquire() => match result {
+                    Ok(permit) => permit,
+                    Err(_) => break,
+                },
+                changed = updates.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            if !pair.live() {
+                continue;
+            }
+            match updates.has_changed() {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(_) => break,
+            }
             // Let policy installation finish even if the grant is revoked during
             // a blocking firewall command, then remove it before opening the next one.
             let opened = underlay.open(pair.grant.endpoint, &reservation).await;
+            let _ = pair.first_open_result.set(Instant::now());
+            drop(permit);
             match opened {
                 Ok(sockets) => {
                     let mut closed = false;
@@ -1545,6 +1596,7 @@ mod tests {
                 details: false,
             },
             retired: AtomicBool::new(true),
+            first_open_result: std::sync::OnceLock::new(),
             last_tx_len: AtomicUsize::new(0),
             consent: Arc::new(Mutex::new(PeerConsent::new(local, peer, 45444).unwrap())),
             outlets: Default::default(),
@@ -1573,6 +1625,17 @@ mod tests {
         pair.recover_unsent(vec![6]);
         assert!(relay.try_recv().is_err());
         assert_eq!(pair.stats.relay.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn unverified_slot_allows_firewall_setup_with_a_bounded_deadline() {
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(unavailable_slot_deadline(start, Some(after(0))), after(16));
+        assert_eq!(unavailable_slot_deadline(start, Some(after(10))), after(26));
+        assert_eq!(unavailable_slot_deadline(start, Some(after(25))), after(30));
+        assert_eq!(unavailable_slot_deadline(start, None), after(30));
+        assert_eq!(unavailable_slot_deadline(after(40), Some(start)), after(56));
     }
 
     #[test]

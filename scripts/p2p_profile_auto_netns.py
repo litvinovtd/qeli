@@ -18,6 +18,8 @@ IPS = {name: f"198.18.{index}.2" for index, name in enumerate(NODES, 21)}
 RELAY_PORT = 45443
 ECHO_PORT = 29611
 TUN = "qeli0"
+TEARDOWN_TERM_SECONDS = 55
+TEARDOWN_KILL_SECONDS = 15
 ECHO = """
 import socket, sys, threading
 def echo(sock):
@@ -282,17 +284,46 @@ table ip {table} {{
                 "dynamic_leases": len(set(addresses.values())), "kill_switch": True}
 
     def close(self):
-        for process in reversed(self.processes):
-            if process.poll() is None:
-                process.terminate()
-        for process in reversed(self.processes):
+        started = time.monotonic()
+        processes = [process for process in reversed(self.processes) if process.poll() is None]
+        # Peer socket and firewall cleanup runs during Qeli's graceful exit.
+        # Drain one process at a time because one office can close dozens of
+        # peer sockets. Leave room for the server's 45-second shutdown budget.
+        forced, errors, process_seconds = [], [], []
+        for process in processes:
+            begin = time.monotonic()
+            process.terminate()
             try:
-                process.wait(timeout=5)
+                process.wait(timeout=TEARDOWN_TERM_SECONDS)
             except subprocess.TimeoutExpired:
+                forced.append(process.pid)
                 process.kill()
-                process.wait(timeout=3)
-        for namespace in reversed(self.created):
-            run("ip", "netns", "del", namespace)
+                try:
+                    process.wait(timeout=TEARDOWN_KILL_SECONDS)
+                except subprocess.TimeoutExpired:
+                    errors.append(f"process {process.pid} did not exit after SIGKILL")
+            process_seconds.append(round(time.monotonic() - begin, 3))
+
+        namespaces = list(self.created)
+        for namespace in reversed(namespaces):
+            try:
+                occupants = run("ip", "netns", "pids", namespace).stdout.split()
+                if occupants:
+                    errors.append(f"namespace {namespace} still has processes: {', '.join(occupants)}")
+                else:
+                    run("ip", "netns", "del", namespace)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                errors.append(f"namespace {namespace}: {error}")
+        listed = {line.split()[0] for line in run("ip", "netns", "list").stdout.splitlines() if line.strip()}
+        self.created = [namespace for namespace in namespaces if namespace in listed]
+        if self.created:
+            errors.append(f"namespaces still present: {', '.join(self.created)}")
+        if errors:
+            raise RuntimeError("fixture teardown failed: " + "; ".join(errors))
+        return {"seconds": round(time.monotonic() - started, 3), "signalled_processes": len(processes),
+                "forced_pids": forced, "parallel_exits": 1,
+                "max_process_seconds": max(process_seconds, default=0.0),
+                "removed_namespaces": len(namespaces), "remaining_namespaces": len(self.created)}
 
 
 def main():

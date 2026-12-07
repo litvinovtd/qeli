@@ -43,6 +43,7 @@ pub mod server_capability {
     pub const PEER_DISCOVERY_V1: u64 = 1 << 16;
     pub const PEER_CONTINUITY_V1: u64 = 1 << 17;
     pub const PEER_LAN_V1: u64 = 1 << 18;
+    pub const PEER_LAN_V2: u64 = 1 << 26;
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 19;
     pub const TCP_ACK_RECOVERY_V1: u64 = 1 << 20;
     pub const TCP_ACK_RECOVERY_V2: u64 = 1 << 21;
@@ -76,6 +77,7 @@ pub mod client_capability {
     pub const PEER_DISCOVERY_V1: u64 = 1 << 15;
     pub const PEER_CONTINUITY_V1: u64 = 1 << 16;
     pub const PEER_LAN_V1: u64 = 1 << 17;
+    pub const PEER_LAN_V2: u64 = 1 << 23;
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 18;
     pub const PEER_TELEMETRY_V1: u64 = 1 << 19;
     pub const PEER_REVOKE_ACK_V1: u64 = 1 << 20;
@@ -470,6 +472,9 @@ pub fn negotiate_client_capabilities(
         && !config.routing.exit_node
     {
         core_bits |= client_capability::PEER_LAN_V1;
+        if server.contains(server_capability::PEER_LAN_V2) {
+            core_bits |= client_capability::PEER_LAN_V2;
+        }
     }
     let explicit_mtu_blocks_ipv6 = config.tun.mtu > 0 && config.tun.mtu < 1280;
     if explicit_mtu_blocks_ipv6 {

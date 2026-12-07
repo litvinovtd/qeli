@@ -314,14 +314,12 @@ async fn kick_matching_sessions_on_profile(
     // Tear down the kicked sessions' inbound iroutes now the sessions lock is gone, but
     // before admission is released. A detached delete can otherwise run after a reconnect
     // has installed the same CIDR and remove the new session's route.
-    for cidr in &iroutes {
-        let _ = crate::server::handler::program_client_subnet_route(
-            false,
-            cidr,
-            &profile.config.tun.name,
-        )
-        .await;
-    }
+    let _ = crate::server::handler::program_client_subnet_routes(
+        false,
+        &iroutes,
+        &profile.config.tun.name,
+    )
+    .await;
     #[cfg(feature = "experimental-roaming")]
     for session in &kicked {
         let event =

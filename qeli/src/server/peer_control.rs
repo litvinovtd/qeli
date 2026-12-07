@@ -11,7 +11,7 @@ use crate::protocol::control_v2::{
 };
 use crate::util::lock_or_recover;
 use ipnet::Ipv4Net;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{atomic::Ordering, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,6 +20,9 @@ const MAX_RECENT_HINTS: usize = 16;
 const HINT_INTERVAL: Duration = Duration::from_secs(2);
 const HINT_REPEAT: Duration = Duration::from_secs(8);
 const GRANT_ACK_WINDOW: Duration = Duration::from_secs(8);
+// A routed grant schedules socket and firewall setup on both gateways. Keep
+// a cold profile from queuing an entire mesh ahead of its own grant receipts.
+const LAN_INVITATION_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Bounded, per-session advisory traffic. No state in the grant table is allocated
 /// until the client submits a normal authenticated proposal.
@@ -27,6 +30,7 @@ const GRANT_ACK_WINDOW: Duration = Duration::from_secs(8);
 pub(crate) struct Discovery {
     recent: std::sync::Mutex<VecDeque<(Addresses, Instant)>>,
     lan: bool,
+    lan_v2: bool,
     lifecycle: bool,
     telemetry: bool,
     revoke_ack: bool,
@@ -49,6 +53,10 @@ impl Discovery {
             lan: both(
                 server_capability::PEER_LAN_V1,
                 client_capability::PEER_LAN_V1,
+            ),
+            lan_v2: both(
+                server_capability::PEER_LAN_V2,
+                client_capability::PEER_LAN_V2,
             ),
             lifecycle: both(
                 server_capability::PEER_LIFECYCLE_V1,
@@ -285,7 +293,7 @@ impl PairPauses {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Exchange {
     initiator: Participant,
     invited: Participant,
@@ -309,11 +317,11 @@ struct Exchange {
 }
 
 impl Exchange {
-    fn contains(self, session_id: u64) -> bool {
+    fn contains(&self, session_id: u64) -> bool {
         [self.initiator.session_id, self.invited.session_id].contains(&session_id)
     }
 
-    fn observed_ip(self, session_id: u64) -> Option<IpAddr> {
+    fn observed_ip(&self, session_id: u64) -> Option<IpAddr> {
         if self.initiator.session_id == session_id {
             Some(self.initiator_endpoint.ip())
         } else if self.invited.session_id == session_id {
@@ -323,7 +331,7 @@ impl Exchange {
         }
     }
 
-    fn grant(self, id: ExchangeId, local: Participant, now: Instant) -> Option<Message> {
+    fn grant(&self, id: ExchangeId, local: Participant, now: Instant) -> Option<Message> {
         let (accept_id, accepted_key, invited_endpoint) = self.acceptance?;
         let valid_seconds = self.deadline.saturating_duration_since(now).as_secs() as u8;
         if valid_seconds == 0 {
@@ -353,7 +361,7 @@ impl Exchange {
             },
             local_key,
             peer_key,
-            lan: self.lan.map(|scope| {
+            lan: self.lan.clone().map(|scope| {
                 if local == self.initiator {
                     scope
                 } else {
@@ -376,6 +384,7 @@ pub(super) struct Exchanges {
     startup_hold_until: Option<Instant>,
     revoked_prefixes: HashMap<(u64, Ipv4Net), Instant>,
     recent_proposals: HashMap<u64, VecDeque<Instant>>,
+    next_lan_invitation: Option<Instant>,
     paused_pairs: PairPauses,
     policy_revokes: HashMap<ExchangeId, PendingRevoke>,
     untracked_policy_until: Option<Instant>,
@@ -400,11 +409,15 @@ impl Exchanges {
         self.startup_hold_until.is_none_or(|until| now >= until)
     }
 
-    fn hold_revoked_scope(&mut self, exchange: Exchange) {
-        if let Some(scope) = exchange.lan.filter(|_| exchange.acceptance.is_some()) {
+    fn hold_revoked_scope(&mut self, exchange: &Exchange) {
+        if let Some(scope) = exchange
+            .lan
+            .as_ref()
+            .filter(|_| exchange.acceptance.is_some())
+        {
             for (owner, prefixes) in [
-                (exchange.initiator.session_id, scope.local),
-                (exchange.invited.session_id, scope.peer),
+                (exchange.initiator.session_id, &scope.local),
+                (exchange.invited.session_id, &scope.peer),
             ] {
                 for net in prefixes.iter() {
                     let deadline = self
@@ -417,9 +430,9 @@ impl Exchanges {
         }
     }
 
-    fn allows_scope(&self, scope: LanScope, owners: [u64; 2], now: Instant) -> bool {
+    fn allows_scope(&self, scope: &LanScope, owners: [u64; 2], now: Instant) -> bool {
         self.lan_ready(now)
-            && [(owners[0], scope.local), (owners[1], scope.peer)]
+            && [(owners[0], &scope.local), (owners[1], &scope.peer)]
                 .into_iter()
                 .all(|(owner, prefixes)| {
                     !self
@@ -460,12 +473,20 @@ impl Exchanges {
             .any(|((left, right), pause)| left == first && right == second && now < pause.until)
     }
 
-    fn admit_proposal(&mut self, owners: [u64; 2], now: Instant) -> bool {
+    fn admit_proposal(
+        &mut self,
+        owners: [u64; 2],
+        lan_v2: bool,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        if lan_v2 && self.next_lan_invitation.is_some_and(|next| now < next) {
+            return Err("lan_proposal_pacing");
+        }
         for owner in owners {
             let recent = self.recent_proposals.entry(owner).or_default();
             recent.retain(|seen| now.saturating_duration_since(*seen) < HINT_INTERVAL);
             if recent.len() >= MAX_RECENT_HINTS {
-                return false;
+                return Err("proposal_rate_limit");
             }
         }
         for owner in owners {
@@ -474,7 +495,43 @@ impl Exchanges {
                 .or_default()
                 .push_back(now);
         }
-        true
+        if lan_v2 {
+            self.next_lan_invitation = Some(now + LAN_INVITATION_INTERVAL);
+        }
+        Ok(())
+    }
+}
+
+/// A live, per-scope view of ranges this owner cannot authorize. Merge the
+/// ranges before testing each proposed prefix so nested and adjacent networks
+/// still match, without rescanning the route and account tables per prefix.
+struct BlockedRanges(Vec<(u32, u32)>);
+
+impl BlockedRanges {
+    fn new(networks: impl Iterator<Item = Ipv4Net>) -> Self {
+        let mut ranges: Vec<_> = networks
+            .map(|net| (u32::from(net.network()), u32::from(net.broadcast())))
+            .collect();
+        ranges.sort_unstable();
+        let mut used = 0;
+        for index in 0..ranges.len() {
+            let (start, end) = ranges[index];
+            if used > 0 && start <= ranges[used - 1].1.saturating_add(1) {
+                ranges[used - 1].1 = ranges[used - 1].1.max(end);
+            } else {
+                ranges[used] = (start, end);
+                used += 1;
+            }
+        }
+        ranges.truncate(used);
+        Self(ranges)
+    }
+
+    fn overlaps(&self, net: Ipv4Net) -> bool {
+        let start = u32::from(net.network());
+        let end = u32::from(net.broadcast());
+        let i = self.0.partition_point(|&(_, last)| last < start);
+        self.0.get(i).is_some_and(|&(first, _)| first <= end)
     }
 }
 
@@ -512,59 +569,78 @@ impl<'a> Policy<'a> {
         {
             return None;
         }
+        // Rebuild from current state on each policy check. Parse configured
+        // CIDRs once and reuse the normalized routes in the session map.
+        let routes: Vec<_> = map
+            .client_routes
+            .iter()
+            .filter_map(|route| {
+                let super::RouteNetwork::V4(address) = route.net else {
+                    return None;
+                };
+                let net = Ipv4Net::new(address.into(), route.prefix()).ok()?;
+                (net.prefix_len() != 0).then_some((route.session.session_id, net))
+            })
+            .collect();
+        let configured: Vec<_> = self
+            .users
+            .users
+            .iter()
+            .filter(|user| user.enabled && user.allowed_on_profile(self.profile))
+            .flat_map(|user| {
+                user.client_subnets.iter().filter_map(|raw| {
+                    let net = ipv4_network(raw)?;
+                    (net.prefix_len() != 0).then_some((user.username.as_str(), net))
+                })
+            })
+            .collect();
+        let exact_addresses: Vec<_> = self
+            .reserved
+            .iter()
+            .chain(map.by_address.keys())
+            .filter_map(|address| match address {
+                IpAddr::V4(ip) => Ipv4Net::new(*ip, 32).ok(),
+                IpAddr::V6(_) => None,
+            })
+            .collect();
         let owned = |session: &SessionShared| {
             let user = self.users.find_user(&session.username)?;
-            let mut prefixes = LanPrefixes::default();
-            for route in map
-                .client_routes
+            let declared: HashSet<_> = user
+                .client_subnets
                 .iter()
-                .filter(|route| route.session.session_id == session.session_id)
-            {
-                let Some(net) = private_lan_network(&route.cidr) else {
-                    continue;
-                };
-                if overlaps(net, pool)
-                    || self
-                        .reserved
-                        .iter()
-                        .any(|ip| matches!(ip, IpAddr::V4(ip) if net.contains(ip)))
-                    || map
-                        .by_address
-                        .keys()
-                        .any(|ip| matches!(ip, IpAddr::V4(ip) if net.contains(ip)))
-                    || !user
-                        .client_subnets
-                        .iter()
-                        .any(|raw| private_lan_network(raw) == Some(net))
-                    || map.client_routes.iter().any(|other| {
-                        other.session.session_id != session.session_id
-                            && ipv4_network(&other.cidr)
-                                .filter(|net| net.prefix_len() != 0)
-                                .is_some_and(|other| overlaps(net, other))
-                    })
-                    || self
-                        .users
-                        .users
-                        .iter()
-                        .filter(|other| {
-                            other.username != user.username
-                                && other.enabled
-                                && other.allowed_on_profile(self.profile)
-                        })
-                        .flat_map(|other| &other.client_subnets)
-                        .filter_map(|raw| ipv4_network(raw).filter(|net| net.prefix_len() != 0))
-                        .any(|other| overlaps(net, other))
+                .filter_map(|raw| private_lan_network(raw))
+                .collect();
+            let blocked =
+                BlockedRanges::new(
+                    std::iter::once(pool)
+                        .chain(exact_addresses.iter().copied())
+                        .chain(routes.iter().filter_map(|&(owner, net)| {
+                            (owner != session.session_id).then_some(net)
+                        }))
+                        .chain(configured.iter().filter_map(|&(owner, net)| {
+                            (owner != user.username.as_str()).then_some(net)
+                        })),
+                );
+            let mut prefixes = LanPrefixes::default();
+            for &(owner, net) in &routes {
+                if owner == session.session_id && declared.contains(&net) && !blocked.overlaps(net)
                 {
-                    continue;
+                    prefixes.insert(net)?;
                 }
-                prefixes.insert(net)?;
             }
             (!prefixes.is_empty()).then_some(prefixes)
         };
-        Some(LanScope {
+        let scope = LanScope {
             local: owned(local)?,
             peer: owned(remote)?,
-        })
+        };
+        let both_v2 = [local, remote].iter().all(|session| {
+            session
+                .peer_discovery
+                .as_ref()
+                .is_some_and(|caps| caps.lan_v2)
+        });
+        (scope.fits_v2() && (both_v2 || !scope.requires_v2())).then_some(scope)
     }
 
     fn allows_physical_address(self, map: &SessionMap, observed: IpAddr) -> bool {
@@ -846,13 +922,21 @@ impl SessionMap {
             }
             id
         } else {
-            // Bound new work per authenticated session, including work triggered
-            // by other peers. Existing pairs and retries don't consume this budget.
-            if !self
-                .peer_exchanges
-                .admit_proposal([actor_id, invited.session_id], now)
+            // Bound new work per session, including work requested by its peers.
+            // Only a new LAN-capable pair uses the profile's pacing budget.
+            let lan_v2 = policy.lan_pool.is_some()
+                && addresses.local.is_ipv4()
+                && [&initiator, &invited].iter().all(|session| {
+                    session
+                        .peer_discovery
+                        .as_ref()
+                        .is_some_and(|caps| caps.lan_v2)
+                });
+            if let Err(reason) =
+                self.peer_exchanges
+                    .admit_proposal([actor_id, invited.session_id], lan_v2, now)
             {
-                self.peer_exchanges.last_rejection = Some((now, "proposal_rate_limit"));
+                self.peer_exchanges.last_rejection = Some((now, reason));
                 return None;
             }
             let id: ExchangeId = rand::random();
@@ -908,12 +992,12 @@ impl SessionMap {
         preference: Option<PeerCipher>,
         now: Instant,
     ) -> Option<[Delivery; 2]> {
-        let exchange = *self.peer_exchanges.active.get(&id)?;
+        let exchange = self.peer_exchanges.active.get(&id)?.clone();
         if exchange.invited.session_id != actor_id || exchange.initiator_key == key {
             return None;
         }
         // Lookup each exact lease and re-apply the live policy while holding the same map lock.
-        let Some([initiator, invited]) = self.live_pair(policy, exchange) else {
+        let Some([initiator, invited]) = self.live_pair(policy, &exchange) else {
             for (recipient, frame) in self.revoke_pair(id) {
                 send(&recipient, frame);
             }
@@ -936,7 +1020,7 @@ impl SessionMap {
             })
         });
         if exchange.acceptance.is_none()
-            && lan.is_some_and(|scope| {
+            && lan.as_ref().is_some_and(|scope| {
                 !self.peer_exchanges.allows_scope(
                     scope,
                     [initiator.session_id, invited.session_id],
@@ -945,23 +1029,20 @@ impl SessionMap {
                     if old.deadline <= now || old.acceptance.is_none() {
                         return false;
                     }
-                    let Some(previous) = old.lan else {
+                    let Some(previous) = old.lan.as_ref() else {
                         return false;
                     };
                     let new = [
-                        (initiator.session_id, scope.local),
-                        (invited.session_id, scope.peer),
+                        (initiator.session_id, &scope.local),
+                        (invited.session_id, &scope.peer),
                     ];
                     let previous = [
-                        (old.initiator.session_id, previous.local),
-                        (old.invited.session_id, previous.peer),
+                        (old.initiator.session_id, &previous.local),
+                        (old.invited.session_id, &previous.peer),
                     ];
                     new.iter().any(|(owner, prefix)| {
                         previous.iter().any(|(old_owner, old_prefix)| {
-                            owner != old_owner
-                                && prefix.iter().any(|net| {
-                                    old_prefix.iter().any(|old_net| overlaps(net, old_net))
-                                })
+                            owner != old_owner && prefix.overlaps_with(old_prefix)
                         })
                     })
                 })
@@ -1014,7 +1095,7 @@ impl SessionMap {
         request_id: RequestId,
         now: Instant,
     ) -> Vec<Delivery> {
-        let Some(old) = self.peer_exchanges.active.get(&id).copied() else {
+        let Some(old) = self.peer_exchanges.active.get(&id).cloned() else {
             return Vec::new();
         };
         if old.acceptance.is_none() {
@@ -1024,7 +1105,7 @@ impl SessionMap {
             return Vec::new();
         };
         let role = usize::from(actor_id == old.invited.session_id);
-        let Some(pair) = self.live_pair(policy, old) else {
+        let Some(pair) = self.live_pair(policy, &old) else {
             return self.revoke_policy_pair(id, now);
         };
         if expected_ip != observed {
@@ -1103,7 +1184,7 @@ impl SessionMap {
         report: PeerReport,
         now: Instant,
     ) {
-        let Some(exchange) = self.peer_exchanges.active.get(&id).copied() else {
+        let Some(exchange) = self.peer_exchanges.active.get(&id).cloned() else {
             return;
         };
         if exchange.acceptance.is_none()
@@ -1151,7 +1232,11 @@ impl SessionMap {
         });
     }
 
-    fn live_pair(&self, policy: Policy<'_>, exchange: Exchange) -> Option<[Arc<SessionShared>; 2]> {
+    fn live_pair(
+        &self,
+        policy: Policy<'_>,
+        exchange: &Exchange,
+    ) -> Option<[Arc<SessionShared>; 2]> {
         if !policy.allows_physical_address(self, exchange.initiator_endpoint.ip())
             || exchange.acceptance.is_some_and(|(_, _, endpoint)| {
                 !policy.allows_physical_address(self, endpoint.ip())
@@ -1171,8 +1256,8 @@ impl SessionMap {
         {
             return None;
         }
-        if let Some(scope) = exchange.lan {
-            if policy.scope(self, &pair[0], &pair[1]) != Some(scope) {
+        if let Some(scope) = exchange.lan.as_ref() {
+            if policy.scope(self, &pair[0], &pair[1]).as_ref() != Some(scope) {
                 return None;
             }
         }
@@ -1184,7 +1269,7 @@ impl SessionMap {
             .peer_exchanges
             .active
             .get(&id)
-            .copied()
+            .cloned()
             .filter(|exchange| exchange.acceptance.is_some() && exchange.deadline > now)
         {
             self.peer_exchanges.track_policy_revoke(
@@ -1217,7 +1302,7 @@ impl SessionMap {
         let Some(exchange) = self.peer_exchanges.active.remove(&id) else {
             return Vec::new();
         };
-        self.peer_exchanges.hold_revoked_scope(exchange);
+        self.peer_exchanges.hold_revoked_scope(&exchange);
         if exchange.acceptance.is_none() {
             return Vec::new();
         }
@@ -1474,7 +1559,7 @@ pub(super) async fn pause_pair(
             let second = sessions.get_by_address(exchange.invited.address)?;
             ((first.username == a && second.username == b)
                 || (first.username == b && second.username == a))
-                .then_some((*id, *exchange))
+                .then_some((*id, exchange.clone()))
         })
         .collect();
     for (id, exchange) in ids {
@@ -1544,7 +1629,7 @@ pub(super) async fn panel_snapshot(profile: &ProfileRuntime, offset: usize) -> s
             Some(json!({"user":session.username, "vpn_address":p.address,
                 "telemetry_supported": telemetry, "report":report}))
         };
-        let lan = exchange.lan.map(|scope| [scope.local, scope.peer].map(|prefixes| {
+        let lan = exchange.lan.as_ref().map(|scope| [&scope.local, &scope.peer].map(|prefixes| {
             prefixes.iter().map(|net| net.to_string()).collect::<Vec<_>>()
         }));
         let status = if exchange.acceptance.is_none() { "invited" }
@@ -1595,7 +1680,7 @@ pub(super) async fn reconcile(profile: &ProfileRuntime) {
         .iter()
         .filter_map(|(id, exchange)| {
             sessions
-                .live_pair(policy, *exchange)
+                .live_pair(policy, exchange)
                 .is_none()
                 .then_some(*id)
         })
@@ -1622,22 +1707,31 @@ pub(super) async fn observed_path_changed(
 }
 
 fn send(session: &SessionShared, message: Message) {
-    let Ok(frame) = message.encode(rand::random::<u32>().max(1)) else {
+    let Ok(frames) = message.encode_frames(rand::random::<u32>().max(1)) else {
         return;
     };
     let Some((writer, pool)) = session.pick_stream(0) else {
         return;
     };
-    let Some(mut packet) = pool
-        .try_acquire()
-        .filter(|packet| frame.len() <= packet.capacity())
-    else {
+    let mut packets = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let Some(mut packet) = pool
+            .try_acquire()
+            .filter(|packet| frame.len() <= packet.capacity())
+        else {
+            return;
+        };
+        packet.as_vec_mut().extend_from_slice(&frame);
+        packets.push(packet);
+    }
+    // Reserve room for the whole grant before publishing the first fragment.
+    // UDP loss is recovered by retrying the original Propose/Accept.
+    let Ok(permits) = writer.try_reserve_many(packets.len()) else {
         return;
     };
-    packet.as_vec_mut().extend_from_slice(&frame);
-    // UDP loss and full queues are recovered by retrying the same Propose/Accept.
-    // An Accept retry uses the original deadline and only the remaining validity.
-    let _ = writer.try_send(packet);
+    for (permit, packet) in permits.zip(packets) {
+        permit.send(packet);
+    }
 }
 
 /// Called only after checking an observation token, its source tuple and age.
@@ -1659,7 +1753,7 @@ pub(super) fn observed(
     let Ok(users) = profile.peer_users.try_read() else {
         return;
     };
-    let Some(exchange) = sessions.peer_exchanges.active.get(&id).copied() else {
+    let Some(exchange) = sessions.peer_exchanges.active.get(&id).cloned() else {
         return;
     };
     if exchange.round != round
@@ -1670,7 +1764,7 @@ pub(super) fn observed(
         return;
     }
     let policy = Policy::profile(profile, &users);
-    let Some(pair) = sessions.live_pair(policy, exchange) else {
+    let Some(pair) = sessions.live_pair(policy, &exchange) else {
         return;
     };
     let role = usize::from(reporter == exchange.invited.session_id);
@@ -1698,11 +1792,11 @@ pub(super) fn retire(map: &mut SessionMap, session_id: u64) {
         if !exchange.contains(session_id) {
             return true;
         }
-        retired.push((*id, *exchange));
+        retired.push((*id, exchange.clone()));
         false
     });
     for (id, exchange) in retired {
-        map.peer_exchanges.hold_revoked_scope(exchange);
+        map.peer_exchanges.hold_revoked_scope(&exchange);
         if exchange.acceptance.is_none() || now >= exchange.deadline {
             continue;
         }
@@ -1765,7 +1859,7 @@ pub(super) async fn handle_message(
     let policy = Policy::profile(profile, &users);
     if let Message::RequestObservation { id, round } = message {
         let now = Instant::now();
-        let Some(exchange) = sessions.peer_exchanges.active.get(&id).copied() else {
+        let Some(exchange) = sessions.peer_exchanges.active.get(&id).cloned() else {
             return;
         };
         if exchange.round != round
@@ -1775,7 +1869,7 @@ pub(super) async fn handle_message(
         {
             return;
         }
-        let Some(pair) = sessions.live_pair(policy, exchange) else {
+        let Some(pair) = sessions.live_pair(policy, &exchange) else {
             return;
         };
         let role = usize::from(session_id == exchange.invited.session_id);
@@ -2008,7 +2102,10 @@ mod tests {
             cipher: None,
             local_key: SECOND,
         };
-        assert_eq!(f.receive(2, accept, Duration::from_secs(1)).len(), 2);
+        assert_eq!(
+            f.receive(2, accept.clone(), Duration::from_secs(1)).len(),
+            2
+        );
         let telemetry = |sequence, udp_bytes| Message::Telemetry {
             id,
             report: PeerReport {
@@ -2077,7 +2174,7 @@ mod tests {
                 request_id: CONSENT,
                 local_key: SECOND,
             };
-            assert!(f.receive(1, accept, Duration::ZERO).is_empty());
+            assert!(f.receive(1, accept.clone(), Duration::ZERO).is_empty());
             assert!(f
                 .receive(
                     2,
@@ -2091,7 +2188,7 @@ mod tests {
                     Duration::ZERO
                 )
                 .is_empty());
-            let grants = f.receive(2, accept, Duration::from_secs(1));
+            let grants = f.receive(2, accept.clone(), Duration::from_secs(1));
             assert_eq!(grants.len(), 2);
             for (
                 (recipient, message),
@@ -2121,8 +2218,10 @@ mod tests {
                 );
                 assert!(message.encode(1).is_ok());
             }
-            assert!(f.receive(2, accept, Duration::from_millis(1050)).is_empty());
-            let retry = f.receive(2, accept, Duration::from_secs(3));
+            assert!(f
+                .receive(2, accept.clone(), Duration::from_millis(1050))
+                .is_empty());
+            let retry = f.receive(2, accept.clone(), Duration::from_secs(3));
             assert_eq!(retry.len(), 2);
             assert!(matches!(
                 retry[0].1,
@@ -2137,7 +2236,9 @@ mod tests {
             assert!(
                 matches!(recovered[0].1, Message::Grant { id: recovered_id, valid_seconds: 27, .. } if recovered_id == id)
             );
-            assert!(f.receive(2, accept, Duration::from_secs(31)).is_empty());
+            assert!(f
+                .receive(2, accept.clone(), Duration::from_secs(31))
+                .is_empty());
         }
     }
 
@@ -2170,7 +2271,7 @@ mod tests {
             listen_port: 48001,
             cipher: None,
         };
-        let grants = f.receive(2, accept, Duration::ZERO);
+        let grants = f.receive(2, accept.clone(), Duration::ZERO);
         assert!(
             matches!(grants[0].1, Message::Grant { endpoint, .. } if endpoint == "198.51.100.2:48001".parse().unwrap())
         );
@@ -2201,7 +2302,9 @@ mod tests {
                 matches!(msg, Message::Refresh { id: returned, round: 1, request_id, valid_seconds: 30 } if returned == id && request_id == [nonce; 16])
             );
         }
-        assert!(f.receive(2, accept, Duration::from_secs(19)).is_empty());
+        assert!(f
+            .receive(2, accept.clone(), Duration::from_secs(19))
+            .is_empty());
         let recovered = f.receive(1, renew(1, 21), Duration::from_secs(21));
         assert_eq!(recovered.len(), 1);
         assert!(matches!(
@@ -2324,7 +2427,7 @@ mod tests {
         for observed in [reserved[0], f.pair.local, f.pair.peer] {
             assert!(f
                 .map
-                .peer_message(policy, 1, observed, proposal, f.now)
+                .peer_message(policy, 1, observed, proposal.clone(), f.now)
                 .is_empty());
             assert!(f.map.peer_exchanges.active.is_empty());
         }
@@ -2341,7 +2444,7 @@ mod tests {
             request_id: CONSENT,
             local_key: SECOND,
         };
-        assert_eq!(f.receive(2, accept, Duration::ZERO).len(), 2);
+        assert_eq!(f.receive(2, accept.clone(), Duration::ZERO).len(), 2);
 
         let new_proposal = Message::Propose {
             listen_port: 45444,
@@ -2350,7 +2453,9 @@ mod tests {
             addresses: f.pair,
             local_key: FIRST,
         };
-        assert!(f.receive(1, new_proposal, RETRY_INTERVAL).is_empty());
+        assert!(f
+            .receive(1, new_proposal.clone(), RETRY_INTERVAL)
+            .is_empty());
         let changed_consent = Message::Accept {
             listen_port: 45444,
             cipher: None,
@@ -2359,7 +2464,7 @@ mod tests {
             local_key: SECOND,
         };
         assert!(f.receive(2, changed_consent, RETRY_INTERVAL).is_empty());
-        let retried = f.receive(2, accept, RETRY_INTERVAL);
+        let retried = f.receive(2, accept.clone(), RETRY_INTERVAL);
         assert!(matches!(
             retried.as_slice(),
             [
@@ -2381,12 +2486,12 @@ mod tests {
         ));
 
         let later = Duration::from_secs(u64::from(peer::MAX_GRANT_SECONDS));
-        let invited = f.receive(1, new_proposal, later);
+        let invited = f.receive(1, new_proposal.clone(), later);
         let [(_, Message::Invite { id: new_id, .. })] = invited.as_slice() else {
             panic!("new proposal should create a fresh invitation after expiry");
         };
         assert_ne!(*new_id, id);
-        assert!(f.receive(2, accept, later).is_empty());
+        assert!(f.receive(2, accept.clone(), later).is_empty());
         let accepted = f.receive(
             2,
             Message::Accept {
@@ -2488,6 +2593,27 @@ mod tests {
     }
 
     #[test]
+    fn lan_invitation_pacing_is_per_profile_and_does_not_spend_a_denied_sessions_budget() {
+        let now = Instant::now();
+        let mut profile = Exchanges::default();
+        assert_eq!(profile.admit_proposal([1, 2], true, now), Ok(()));
+        assert_eq!(
+            profile.admit_proposal([3, 4], true, now),
+            Err("lan_proposal_pacing")
+        );
+        assert!(!profile.recent_proposals.contains_key(&3));
+        assert_eq!(profile.admit_proposal([3, 4], false, now), Ok(()));
+        assert_eq!(
+            Exchanges::default().admit_proposal([3, 4], true, now),
+            Ok(())
+        );
+        assert_eq!(
+            profile.admit_proposal([3, 4], true, now + LAN_INVITATION_INTERVAL),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn peer_pending_offers_expire_and_new_offers_are_rate_limited() {
         let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
         let id = f.invite();
@@ -2523,6 +2649,75 @@ mod tests {
     }
 
     #[test]
+    fn lan_scope_checks_live_and_configured_conflicts_without_reusing_stale_ranges() {
+        let mut map = empty_map();
+        let first = "10.76.0.2".parse().unwrap();
+        let second = "10.76.0.3".parse().unwrap();
+        let host = |id, addr| {
+            let mut s = session(id, addr);
+            Arc::get_mut(&mut s).unwrap().peer_discovery = Some(Discovery {
+                lan: true,
+                lan_v2: true,
+                ..Discovery::default()
+            });
+            s
+        };
+        let a = host(1, first);
+        let b = host(2, second);
+        map.insert(a.clone());
+        map.insert(b.clone());
+        let user = |session: &SessionShared, octet| UserEntry {
+            username: session.username.clone(),
+            enabled: true,
+            client_subnets: (0..24)
+                .map(|index| format!("172.{octet}.{index}.0/24"))
+                .collect(),
+            ..UserEntry::default()
+        };
+        let mut users = UsersDb {
+            users: vec![user(&a, 21), user(&b, 22)],
+            ..UsersDb::default()
+        };
+        use crate::server::ClientRoute;
+        for (i, owner) in [&a, &b].into_iter().enumerate() {
+            for net in &users.users[i].client_subnets {
+                map.client_routes
+                    .push(ClientRoute::parse(net, owner.client_ip, owner.clone()).unwrap());
+            }
+        }
+        let scope = |map: &SessionMap, users: &UsersDb| {
+            Policy {
+                cipher: PeerCipher::Auto,
+                lan_pool: Some("10.76.0.0/24".parse().unwrap()),
+                profile: "test",
+                reserved: &["172.21.15.1".parse().unwrap()],
+                users,
+            }
+            .scope(map, &a, &b)
+            .unwrap()
+        };
+        assert_eq!(scope(&map, &users).local.iter().count(), 23);
+        users.users.push(UserEntry {
+            username: "offline".into(),
+            enabled: true,
+            client_subnets: vec!["172.21.16.128/25".into(), "0.0.0.0/0".into()],
+            ..UserEntry::default()
+        });
+        assert_eq!(scope(&map, &users).local.iter().count(), 22);
+        users.users.last_mut().unwrap().enabled = false;
+        assert_eq!(scope(&map, &users).local.iter().count(), 23);
+        map.client_routes
+            .push(ClientRoute::parse("172.22.18.39", a.client_ip, a.clone()).unwrap());
+        let result = scope(&map, &users);
+        assert_eq!(result.peer.iter().count(), 23);
+        assert!(result.requires_v2());
+        assert!(result
+            .peer
+            .iter()
+            .all(|net| net != "172.22.18.0/24".parse::<Ipv4Net>().unwrap()));
+    }
+
+    #[test]
     fn peer_revoked_prefix_only_holds_a_conflicting_new_owner() {
         let now = Instant::now();
         let until = now + Duration::from_secs(30);
@@ -2541,10 +2736,10 @@ mod tests {
                 .unwrap();
             scope
         };
-        assert!(exchanges.allows_scope(scope("192.168.30.0/24"), [3, 4], now));
-        assert!(exchanges.allows_scope(scope("192.168.10.0/24"), [1, 4], now));
-        assert!(!exchanges.allows_scope(scope("192.168.10.128/25"), [3, 4], now));
-        assert!(exchanges.allows_scope(scope("192.168.10.128/25"), [3, 4], until));
+        assert!(exchanges.allows_scope(&scope("192.168.30.0/24"), [3, 4], now));
+        assert!(exchanges.allows_scope(&scope("192.168.10.0/24"), [1, 4], now));
+        assert!(!exchanges.allows_scope(&scope("192.168.10.128/25"), [3, 4], now));
+        assert!(exchanges.allows_scope(&scope("192.168.10.128/25"), [3, 4], until));
     }
 
     #[test]

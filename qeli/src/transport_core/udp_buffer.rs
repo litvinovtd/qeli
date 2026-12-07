@@ -400,7 +400,9 @@ impl UdpBufferController {
         // Establish the baseline before the first one-second sample. Otherwise drops that
         // happen during that first (and often busiest) second become the baseline and vanish
         // from both the counter and the grow decision.
-        let last_kernel_drops = socket_inode.and_then(read_udp_socket_drops);
+        let last_kernel_drops = socket_inode
+            .and_then(read_udp_socket_queue)
+            .map(|sample| sample.drops);
 
         let socket_id = counters.next_socket_id.fetch_add(1, Ordering::Relaxed);
         let mut controller = Self {
@@ -503,7 +505,7 @@ impl UdpBufferController {
         // Read back even fixed/OS-default sockets. A system limit is not evidence of
         // the value actually granted, and a read error must not leave stale grants.
         let socket_ref = socket2::SockRef::from(socket);
-        self.refresh_diagnostics(&socket_ref);
+        let receive_os_bytes = self.refresh_diagnostics(&socket_ref);
 
         let elapsed_ms = elapsed.as_millis().max(1);
         let sample_rate = ((u128::from(self.bytes_in_window) * 1000) / elapsed_ms)
@@ -519,7 +521,8 @@ impl UdpBufferController {
                 / 4
         };
 
-        let kernel_drop_delta = self.poll_kernel_drops();
+        let (kernel_drop_delta, rx_queue) = self.poll_kernel_queue();
+        let high_occupancy = receive_queue_near_capacity(rx_queue, receive_os_bytes);
         let scheduler_delay = elapsed.saturating_sub(TUNE_INTERVAL);
         let stall_budget = MIN_STALL_BUDGET.max(scheduler_delay.saturating_mul(2));
         let required =
@@ -532,6 +535,7 @@ impl UdpBufferController {
             self.requested_recv_bytes,
             self.policy.max_receive_bytes,
             kernel_drop_delta,
+            high_occupancy,
             required,
             granted,
         ) {
@@ -560,13 +564,19 @@ impl UdpBufferController {
             self.label,
             self.requested_recv_bytes / 1024,
             if effective > 0 { format!("{} KiB", effective / 1024) } else { "unknown".to_string() },
-            if kernel_drop_delta > 0 { "kernel overflow" } else { "measured rate/stall budget" },
+            if kernel_drop_delta > 0 {
+                "kernel overflow"
+            } else if high_occupancy {
+                "kernel receive queue near capacity"
+            } else {
+                "measured rate/stall budget"
+            },
             self.smoothed_bytes_per_second.saturating_mul(8) / 1_000_000,
             kernel_drop_delta
         );
     }
 
-    fn refresh_diagnostics(&mut self, socket: &socket2::SockRef<'_>) {
+    fn refresh_diagnostics(&mut self, socket: &socket2::SockRef<'_>) -> usize {
         let mut state = socket_buffer_snapshot(
             &self.label,
             self.policy,
@@ -611,16 +621,16 @@ impl UdpBufferController {
                 log::warn!("{}: OS limited UDP socket buffers; see requested/actual diagnostics and host rmem_max/wmem_max. Qeli does not change system limits", self.label);
             }
         }
+        let receive_os_bytes = state.receive_os_bytes.unwrap_or(0);
         sockets.insert(self.socket_id, state);
+        receive_os_bytes
     }
 
-    fn poll_kernel_drops(&mut self) -> u64 {
-        let Some(inode) = self.socket_inode else {
-            return 0;
+    fn poll_kernel_queue(&mut self) -> (u64, Option<usize>) {
+        let Some(sample) = self.socket_inode.and_then(read_udp_socket_queue) else {
+            return (0, None);
         };
-        let Some(total) = read_udp_socket_drops(inode) else {
-            return 0;
-        };
+        let total = sample.drops;
         let delta = self
             .last_kernel_drops
             .map_or(0, |previous| total.saturating_sub(previous));
@@ -636,7 +646,7 @@ impl UdpBufferController {
                 total
             );
         }
-        delta
+        (delta, sample.receive_bytes)
     }
 }
 
@@ -667,12 +677,18 @@ fn growth_needed(
     requested: u32,
     maximum: u32,
     kernel_drop_delta: u64,
+    high_occupancy: bool,
     required: u32,
     granted: u32,
 ) -> bool {
     automatic
         && requested < maximum
-        && (kernel_drop_delta > 0 || required > granted.saturating_mul(3) / 4)
+        && (kernel_drop_delta > 0 || high_occupancy || required > granted.saturating_mul(3) / 4)
+}
+
+fn receive_queue_near_capacity(queued: Option<usize>, raw_capacity: usize) -> bool {
+    // Both Linux rx_queue and raw SO_RCVBUF include socket buffer accounting overhead.
+    raw_capacity > 0 && queued.is_some_and(|bytes| bytes >= raw_capacity - raw_capacity / 4)
 }
 
 fn effective_receive_bytes(socket: &socket2::SockRef<'_>) -> std::io::Result<usize> {
@@ -754,33 +770,46 @@ fn socket_inode(_socket: &UdpSocket) -> Option<u64> {
     None
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct KernelQueueSample {
+    drops: u64,
+    receive_bytes: Option<usize>,
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn read_udp_socket_drops(inode: u64) -> Option<u64> {
+fn read_udp_socket_queue(inode: u64) -> Option<KernelQueueSample> {
     for path in ["/proc/net/udp", "/proc/net/udp6"] {
         let Ok(table) = std::fs::read_to_string(path) else {
             continue;
         };
-        if let Some(drops) = parse_proc_udp_drops(&table, inode) {
-            return Some(drops);
+        if let Some(sample) = parse_proc_udp_queue(&table, inode) {
+            return Some(sample);
         }
     }
     None
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn read_udp_socket_drops(_inode: u64) -> Option<u64> {
+fn read_udp_socket_queue(_inode: u64) -> Option<KernelQueueSample> {
     None
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", test))]
-fn parse_proc_udp_drops(table: &str, wanted_inode: u64) -> Option<u64> {
+fn parse_proc_udp_queue(table: &str, wanted_inode: u64) -> Option<KernelQueueSample> {
     table.lines().skip(1).find_map(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let inode = fields.get(9)?.parse::<u64>().ok()?;
         if inode != wanted_inode {
             return None;
         }
-        fields.last()?.parse::<u64>().ok()
+        let receive_bytes = fields
+            .get(4)
+            .and_then(|queues| queues.split_once(':'))
+            .and_then(|(_, receive)| usize::from_str_radix(receive, 16).ok());
+        Some(KernelQueueSample {
+            drops: fields.last()?.parse().ok()?,
+            receive_bytes,
+        })
     })
 }
 
@@ -898,12 +927,25 @@ mod tests {
     }
 
     #[test]
-    fn proc_udp_parser_selects_the_socket_inode_and_drop_column() {
+    fn proc_udp_parser_selects_receive_queue_and_drops_for_the_socket() {
         let fixture = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
   46: 0100007F:20FB 00000000:0000 07 00000000:00000000 00:00000000 00000000  100        0 11111 2 0000000000000000 3\n\
-  47: 0100007F:20FC 00000000:0000 07 00000000:00000000 00:00000000 00000000  100        0 22222 2 0000000000000000 17\n";
-        assert_eq!(parse_proc_udp_drops(fixture, 22_222), Some(17));
-        assert_eq!(parse_proc_udp_drops(fixture, 33_333), None);
+  47: 0100007F:20FC 00000000:0000 07 00000800:006000C0 00:00000000 00000000  100        0 22222 2 0000000000000000 17\n";
+        assert_eq!(
+            parse_proc_udp_queue(fixture, 22_222),
+            Some(KernelQueueSample {
+                drops: 17,
+                receive_bytes: Some(0x6000c0),
+            })
+        );
+        assert_eq!(parse_proc_udp_queue(fixture, 33_333), None);
+        assert_eq!(
+            parse_proc_udp_queue(&fixture.replace("006000C0", "invalid"), 22_222),
+            Some(KernelQueueSample {
+                drops: 17,
+                receive_bytes: None,
+            })
+        );
     }
 
     #[test]
@@ -957,12 +999,57 @@ mod tests {
     }
 
     #[test]
-    fn only_auto_mode_uses_local_overflow_or_rate_pressure() {
-        assert!(growth_needed(true, 4, 16, 1, 0, 4));
-        assert!(growth_needed(true, 4, 16, 0, 4, 4));
-        assert!(!growth_needed(true, 4, 16, 0, 3, 4));
-        assert!(!growth_needed(false, 4, 16, 99, 99, 4));
-        assert!(!growth_needed(true, 16, 16, 99, 99, 16));
+    fn only_auto_mode_uses_local_overflow_or_queue_and_rate_pressure() {
+        assert!(growth_needed(true, 4, 16, 1, false, 0, 4));
+        assert!(growth_needed(true, 4, 16, 0, false, 4, 4));
+        assert!(!growth_needed(true, 4, 16, 0, false, 3, 4));
+        assert!(!growth_needed(false, 4, 16, 99, true, 99, 4));
+        assert!(!growth_needed(true, 16, 16, 99, true, 99, 16));
+        let cap = 8 * 1024 * 1024;
+        let high_occupancy = receive_queue_near_capacity(Some(6 * 1024 * 1024), cap);
+        assert!(growth_needed(true, 4, 16, 0, high_occupancy, 0, 4));
+        assert!(!receive_queue_near_capacity(Some(6 * 1024 * 1024 - 1), cap));
+        assert!(!receive_queue_near_capacity(None, cap));
+        assert!(!receive_queue_near_capacity(Some(6 * 1024 * 1024), 0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn near_full_udp_receive_queue_grows_before_the_first_drop() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        // Auto mode preserves an already-larger OS buffer. Seed a small real queue first.
+        socket2::SockRef::from(&receiver)
+            .set_recv_buffer_size(16 * 1024)
+            .unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = receiver.local_addr().unwrap();
+        let policy = UdpBufferPolicy {
+            max_receive_bytes: 32 * 1024,
+            ..test_policy(true, 16 * 1024)
+        };
+        let counters = Arc::new(UdpBufferCounters::default());
+        let mut controller =
+            UdpBufferController::configure(&receiver, policy, counters.clone(), "loopback queue");
+        let capacity = socket2::SockRef::from(&receiver)
+            .recv_buffer_size()
+            .unwrap();
+        let inode = controller.socket_inode.unwrap();
+        let mut high_occupancy = false;
+        for _ in 0..128 {
+            sender.send_to(&[0_u8; 256], address).await.unwrap();
+            let sample = read_udp_socket_queue(inode).unwrap();
+            assert_eq!(sample.drops, 0);
+            high_occupancy = receive_queue_near_capacity(sample.receive_bytes, capacity);
+            if high_occupancy {
+                break;
+            }
+        }
+        assert!(high_occupancy);
+        controller.last_tick -= TUNE_INTERVAL;
+        controller.tick(&receiver);
+        assert_eq!(controller.requested_recv_bytes, 32 * 1024);
+        assert_eq!(counters.grow_events.load(Ordering::Relaxed), 1);
+        assert_eq!(counters.kernel_drops.load(Ordering::Relaxed), 0);
     }
 
     #[test]

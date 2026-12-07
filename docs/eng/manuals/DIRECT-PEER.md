@@ -72,9 +72,11 @@ route = 192.168.10.0/24
 
 Keep the existing account credentials. On both gateways, keep the pinned key, enable `forward = true`, and set `peer_direct = true`. Keep `gateway_nat = false` and `exit_node = false`. LAN hosts need a route to the other office through their local gateway. Host IPs are preserved. Qeli discovers the WAN endpoints and ports automatically.
 
-Traffic starts on the relay. In `auto` mode, the client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. Up to eight private IPv4 prefixes per gateway can use a direct grant. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes use ordinary server routing.
+Traffic starts on the relay. In `auto` mode, the client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. When each side has at most eight eligible prefixes, the server uses the original `PEER_LAN_V1` grant. Larger lists use `PEER_LAN_V2` when the server and both gateways support it. An authenticated grant can carry up to 4 KiB, split into parts that may arrive out of order. A gateway checks the entire grant before using any of its prefixes. When V2 is unavailable or the full grant exceeds the budget, the office traffic for that pair uses the server. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes also use server routing.
 
 After starting a profile, the server waits 30 seconds before issuing LAN grants. This lets any grants still held by gateways from the previous profile instance expire. After a revocation, the server waits for the old grant to expire before assigning a conflicting prefix to a different gateway. Unrelated pairs can negotiate during that interval. A successful reload can disable LAN grants. Enabling them requires a worker restart.
+
+During bulk startup, the server spaces new invitations between `PEER_LAN_V2` gateways 250 ms apart within a profile. This spreads out direct socket and kill-switch setup. Traffic continues over the server while the gateways wait to negotiate. Diagnostics report this wait as `lan_proposal_pacing`.
 
 ### Idle renewal and path recovery
 
@@ -103,6 +105,30 @@ With five independent NATs that allowed inbound TCP to the negotiated ports and 
 Additional Linux runs with a UDP main tunnel and kill switch covered 31 offices with 30 pairs and 180 seconds of idle time, and 33 offices with 32 pairs and 96 seconds of idle time. Both runs retained the grants and sent the first packets after idle directly. [Lab results](../../../release/lab-results/direct-peer-0.8.6.json).
 
 A separate one-hour Linux run covered 31 offices and 30 grants, including path changes, one gateway reconnect and grant revocation. [Renewal and resource measurements](../../../release/lab-results/direct-peer-0.8.6.json).
+
+### Simultaneous startup across 33 offices
+
+The 2-vCPU Linux lab used a separate NAT for every gateway, a UDP main tunnel and the kill switch. On the optimized build, the start calls for all 33 gateways spanned 0.37 seconds and the launch of all 528 application TCP connections spanned 0.14 seconds. Every connection opened without a second `connect` attempt. The test confirmed the first direct UDP pair at 30.88 seconds and all pairs at 199.84 seconds after TCP traffic started. The application traffic went through the server while pairs negotiated direct paths.
+
+At startup the server allows up to 30 seconds for older LAN grants to expire. Simultaneous negotiation hit the limit of 16 new proposals per session per two seconds (`proposal_rate_limit`). Both vCPUs reached full utilization during the cold run, and the server worker threads accumulated about 85 seconds of scheduler wait during negotiation. In the control run, the same burst followed a 40-second wait. The test confirmed the first direct UDP pairs by 12.4 seconds after TCP traffic started. At the 230-second deadline the server reported 528 negotiation entries and 527 pairs had verified direct UDP. All 528 TCP connections stayed open.
+
+In the earlier debug run, the kernel dropped 152 datagrams in the server UDP socket's receive queue. Autotuning increased the buffer from 4 to 8 MiB. The run failed with eight application timeouts. The association between individual drops and specific TCP timeouts remains unconfirmed. Both optimized runs recorded zero drops in server and client UDP receive queues.
+
+All 528 grants survived 120.38 seconds of application idle and renewed six or seven times each. The full mesh switched to direct TCP in 15.86 seconds, to server forwarding in 13.22 seconds and back to direct UDP in 15.22 seconds. All 33 TUN interfaces, all 528 open TCP connections and the original LAN source addresses survived. [Lab measurements and settings](../../../release/lab-results/direct-peer-0.8.6.json).
+
+In the follow-up lab run after warmup, pair `o13 ↔ o26` kept exchanging TCP traffic through the server while both initial reservations disappeared and were recreated. The test confirmed direct UDP after 93.24 seconds for that pair and after 160.90 seconds for the full mesh. A regression test showed that repeated server hints failed to preserve demand on an existing reservation. A fresh hint now keeps that reservation eligible to retry after the ordinary cooldown. Direct forwarding still requires a fresh grant and path verification.
+
+After warmup on the fixed build, the same pair verified UDP in 43.58 seconds and the full mesh in 219.72 seconds. The UDP receive queues recorded zero drops. On a cold start, the pair verified UDP in 215.13 seconds and the full mesh in 345.52 seconds. The server UDP receive queue dropped 152 datagrams, while all 528 TCP connections survived application idle and the UDP → TCP → server → UDP cycle. [Lab follow-up and validation](../../../release/lab-results/direct-peer-0.8.6.json).
+
+In the repeated cold-start comparison using one binary and the same Direct Peer topology, all 528 TCP connections opened without timeouts. The mesh verified direct UDP in 229.62 seconds with the retry-demand update disabled and in 249.57 seconds with it enabled. Both runs recorded zero UDP receive-queue drops. The earlier 152 drops occurred in the server UDP receive queue while both vCPUs were fully occupied.
+
+Spreading retries yielded 251.63 seconds. With proactive autotuning, the server grew the receive buffer from 4 to 8 MiB based on queue occupancy while the drop count was zero. By the 230-second checkpoint, 485 pairs had verified direct UDP and all 528 TCP connections remained open. The full mesh verified direct UDP in 329.07 seconds. UDP receive-queue drops stayed at zero throughout the run. All 528 application TCP connections survived idle and the UDP → TCP → server → UDP cycle. [Cold-start comparison](../../../release/lab-results/direct-peer-0.8.6.json).
+
+Tracing a 33-office cold start showed repeated kill-switch setup timeouts among the slowest pairs. With the old timer, the lab recorded 158 reservations released before setup finished. Pair `o05 ↔ o29` needed several negotiations before both ends installed their rules in the same attempt. Application TCP continued through the server in the meantime.
+
+The timer-only run verified 465 of 528 direct paths within 390 seconds. In the final implementation, each Qeli Linux session runs one socket setup operation at a time. A grant revocation cancels queued work. When there is no working path, the 16-second window accounts for completion of the first setup attempt. The overall wait is capped at 30 seconds.
+
+On the regular optimized build, all 528 pairs verified direct UDP in 213.93 seconds. The final four pairs took 20.11 seconds beyond the first 524. Each pair renewed its grant 6–7 times over 120.88 seconds of idle time. Blocking the direct paths moved all pairs to direct TCP and then to the server. After unblocking, all pairs returned to direct UDP within 14.81 seconds. All 528 application TCP connections and 33 TUN interfaces survived with the kill switch enabled. UDP socket drop counters stayed at zero. [Trace and validation](../../../release/lab-results/direct-peer-0.8.6.json).
 
 ## What happens after connection
 

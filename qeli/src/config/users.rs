@@ -2,10 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
-/// A routed site rarely needs dozens of disjoint prefixes, and each accepted entry becomes
-/// a bounded iproute2 operation inside profile admission. Keep a malformed administrator
-/// config from serially blocking every authentication for minutes.
-pub const MAX_CLIENT_SUBNETS_PER_USER: usize = 16;
+/// Bound the routing configuration and batch work per account by its input size.
+const CLIENT_SUBNET_BUDGET_BYTES: usize = 16 * 1024;
 
 /// Preserve parser/IO causes when a users-load error crosses a string boundary
 /// (CLI, panel response, reload log or control reply). Normal Display shows only
@@ -474,12 +472,15 @@ impl UsersDb {
             }
 
             validate_network_list(&user.username, "allowed_networks", &user.allowed_networks)?;
-            if user.client_subnets.len() > MAX_CLIENT_SUBNETS_PER_USER {
+            let client_subnet_bytes = user.client_subnets.iter().fold(0usize, |size, cidr| {
+                size.saturating_add(cidr.len()).saturating_add(1)
+            });
+            if client_subnet_bytes > CLIENT_SUBNET_BUDGET_BYTES {
                 anyhow::bail!(
-                    "user '{}': client_subnet has {} entries; maximum is {}",
+                    "user '{}': client_subnet list uses {} bytes; maximum is {}",
                     user.username,
-                    user.client_subnets.len(),
-                    MAX_CLIENT_SUBNETS_PER_USER
+                    client_subnet_bytes,
+                    CLIENT_SUBNET_BUDGET_BYTES
                 );
             }
             validate_network_list(&user.username, "client_subnet", &user.client_subnets)?;
@@ -654,14 +655,14 @@ mod load_tests {
 
     #[test]
     fn users_error_message_preserves_nested_parser_cause() {
-        let error = anyhow::anyhow!("client_subnet has 17 entries; maximum is 16")
+        let error = anyhow::anyhow!("client_subnet list uses 16385 bytes; maximum is 16384")
             .context("users database")
             .context("users file exists but could not be loaded");
         let message = users_error_message(&error);
         assert!(message.contains("users file exists"), "{message}");
         assert!(message.contains("users database"), "{message}");
         assert!(
-            message.contains("client_subnet has 17 entries; maximum is 16"),
+            message.contains("client_subnet list uses 16385 bytes; maximum is 16384"),
             "{message}"
         );
     }
@@ -774,19 +775,22 @@ mod load_tests {
     }
 
     #[test]
-    fn client_subnet_count_is_bounded_before_route_programming() {
+    fn client_subnet_input_budget_replaces_the_sixteen_prefix_limit() {
         let db = UsersDb {
             users: vec![UserEntry {
                 username: "branch".into(),
-                client_subnets: (0..=MAX_CLIENT_SUBNETS_PER_USER)
+                client_subnets: (0..24)
                     .map(|index| format!("10.{}.0.0/16", index % 256))
                     .collect(),
                 ..Default::default()
             }],
             groups: HashMap::new(),
         };
+        db.validate_network_fields().unwrap();
+        let mut db = db;
+        db.users[0].client_subnets = vec!["2001:db8:20::/64".into(); CLIENT_SUBNET_BUDGET_BYTES];
         let error = db.validate_network_fields().unwrap_err().to_string();
-        assert!(error.contains("maximum is 16"), "{error}");
+        assert!(error.contains("maximum is 16384"), "{error}");
     }
 
     #[test]

@@ -28,6 +28,13 @@ const GRANT_ACK: u8 = 0x3d;
 const RELEASE: u8 = 0x3e;
 const TELEMETRY: u8 = 0x3f;
 const REVOKE_ACK: u8 = 0x40;
+pub(crate) const LAN_GRANT_V2: u8 = 0x41;
+pub(crate) const LAN_V2_CHUNK_BYTES: usize = 256;
+const LAN_V2_BYTES: usize = LAN_V2_CHUNK_BYTES * super::MAX_PARTS as usize;
+const LAN_V1_PREFIXES: usize = 8;
+const PREFIX_BYTES: usize = 5;
+// Worst-case encoded grant header, both length fields and the cipher trailer.
+const LAN_V2_FIXED_BYTES: usize = 132;
 const PEER_DETAILS_TAG: u8 = 0x81;
 pub const MIN_PEER_PORT: u16 = 1024;
 pub const MAX_GRANT_SECONDS: u8 = 30;
@@ -75,34 +82,51 @@ impl Addresses {
     }
 }
 
-/// One IPv4 LAN scope per side of a grant, bounded for a single control record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LanPrefixes([Option<Ipv4Net>; 8]);
+/// Sorted and deduplicated. Cloning a grant shares its immutable prefix lists.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LanPrefixes(std::sync::Arc<Vec<Ipv4Net>>);
 
 impl LanPrefixes {
     pub(crate) fn iter(&self) -> impl Iterator<Item = Ipv4Net> + '_ {
-        self.0.iter().flatten().copied()
+        self.0.iter().copied()
     }
 
     pub(crate) fn insert(&mut self, network: Ipv4Net) -> Option<()> {
         if !valid_lan_prefix(network) {
             return None;
         }
-        if !self.0.contains(&Some(network)) {
-            *self.0.iter_mut().find(|entry| entry.is_none())? = Some(network);
-            self.0
-                .sort_unstable_by_key(|entry| (entry.is_none(), *entry));
+        if let Err(index) = self.0.binary_search(&network) {
+            if self.0.len() >= (LAN_V2_BYTES - LAN_V2_FIXED_BYTES) / PREFIX_BYTES {
+                return None;
+            }
+            std::sync::Arc::make_mut(&mut self.0).insert(index, network);
         }
         Some(())
+    }
+
+    /// Both lists are sorted by network address, including nested prefixes.
+    pub(crate) fn overlaps_with(&self, other: &Self) -> bool {
+        let mut left = self.iter();
+        let mut right = other.iter();
+        let (mut a, mut b) = (left.next(), right.next());
+        while let (Some(first), Some(second)) = (a, b) {
+            if first.broadcast() < second.network() {
+                a = left.next();
+            } else if second.broadcast() < first.network() {
+                b = right.next();
+            } else {
+                return true;
+            }
+        }
+        false
     }
 
     fn contains(&self, address: IpAddr) -> bool {
         matches!(address, IpAddr::V4(ip) if self.iter().any(|net| net.contains(&ip)))
     }
 
-    #[cfg(feature = "experimental-peer-control")]
     pub(crate) fn is_empty(&self) -> bool {
-        self.0[0].is_none()
+        self.0.is_empty()
     }
 }
 
@@ -113,31 +137,35 @@ fn valid_lan_prefix(network: Ipv4Net) -> bool {
         && network.prefix_len() >= 8
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LanScope {
     pub local: LanPrefixes,
     pub peer: LanPrefixes,
 }
 
 impl LanScope {
-    fn valid(self, addresses: Addresses) -> bool {
+    pub(crate) fn requires_v2(&self) -> bool {
+        self.local.0.len() > LAN_V1_PREFIXES || self.peer.0.len() > LAN_V1_PREFIXES
+    }
+
+    pub(crate) fn fits_v2(&self) -> bool {
+        LAN_V2_FIXED_BYTES + (self.local.0.len() + self.peer.0.len()) * PREFIX_BYTES <= LAN_V2_BYTES
+    }
+
+    fn valid(&self, addresses: Addresses) -> bool {
         let IpAddr::V4(local) = addresses.local else {
             return false;
         };
         let IpAddr::V4(peer) = addresses.peer else {
             return false;
         };
-        self.local.0[0].is_some()
-            && self.peer.0[0].is_some()
+        !self.local.is_empty()
+            && !self.peer.is_empty()
             && !self.local.contains(local.into())
             && !self.local.contains(peer.into())
             && !self.peer.contains(local.into())
             && !self.peer.contains(peer.into())
-            && !self.local.iter().any(|left| {
-                self.peer
-                    .iter()
-                    .any(|right| left.contains(&right.network()) || right.contains(&left.network()))
-            })
+            && !self.local.overlaps_with(&self.peer)
     }
 
     #[cfg(all(
@@ -160,28 +188,38 @@ impl LanScope {
     }
 }
 
-fn write_prefixes(output: &mut Vec<u8>, prefixes: LanPrefixes) {
-    output.push(prefixes.iter().count() as u8);
+fn write_prefixes(output: &mut Vec<u8>, prefixes: &LanPrefixes, v2: bool) {
+    let count = prefixes.0.len();
+    if v2 {
+        output.extend_from_slice(&(count as u16).to_be_bytes());
+    } else {
+        output.push(count as u8);
+    }
     for network in prefixes.iter() {
         output.extend_from_slice(&network.network().octets());
         output.push(network.prefix_len());
     }
 }
 
-fn read_prefixes(input: &mut &[u8]) -> Result<LanPrefixes, ControlV2Error> {
+fn read_prefixes(input: &mut &[u8], v2: bool) -> Result<LanPrefixes, ControlV2Error> {
     use ControlV2Error::InvalidPeerAuthorization as Invalid;
-    let [count] = take(input)?;
-    let mut prefixes = LanPrefixes::default();
-    if !(1..=prefixes.0.len()).contains(&usize::from(count)) {
+    let count = if v2 {
+        usize::from(u16::from_be_bytes(take(input)?))
+    } else {
+        let [count] = take(input)?;
+        usize::from(count)
+    };
+    if count == 0 || count > input.len() / PREFIX_BYTES || (!v2 && count > LAN_V1_PREFIXES) {
         return Err(Invalid);
     }
+    let mut prefixes = LanPrefixes::default();
     for _ in 0..count {
         let address = Ipv4Addr::from(take::<4>(input)?);
         let [length] = take(input)?;
         let network = Ipv4Net::new(address, length).map_err(|_| Invalid)?;
         prefixes.insert(network).ok_or(Invalid)?;
     }
-    if prefixes.iter().count() != usize::from(count) {
+    if prefixes.0.len() != count {
         return Err(Invalid);
     }
     Ok(prefixes)
@@ -193,7 +231,7 @@ pub enum Direction {
     ServerToClient,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Message {
     /// Keep the authenticated relay session available during active direct forwarding.
     KeepAlive,
@@ -285,7 +323,26 @@ pub enum Message {
 
 impl Message {
     /// Encode one unfragmented, ordinary-priority control record.
-    pub fn encode(self, message_id: u32) -> Result<Vec<u8>, ControlV2Error> {
+    pub fn encode(&self, message_id: u32) -> Result<Vec<u8>, ControlV2Error> {
+        let (kind, payload) = self.clone().encode_payload()?;
+        Self::part(kind, message_id, 0, 1, &payload)
+    }
+
+    #[cfg(any(feature = "experimental-peer-control", test))]
+    pub(crate) fn encode_frames(self, message_id: u32) -> Result<Vec<Vec<u8>>, ControlV2Error> {
+        let (kind, payload) = self.encode_payload()?;
+        if kind != LAN_GRANT_V2 {
+            return Ok(vec![Self::part(kind, message_id, 0, 1, &payload)?]);
+        }
+        let count = payload.len().div_ceil(LAN_V2_CHUNK_BYTES) as u16;
+        payload
+            .chunks(LAN_V2_CHUNK_BYTES)
+            .enumerate()
+            .map(|(index, part)| Self::part(kind, message_id, index as u16, count, part))
+            .collect()
+    }
+
+    fn encode_payload(self) -> Result<(u8, Vec<u8>), ControlV2Error> {
         let mut payload = Vec::new();
         let message_type = match self {
             Self::KeepAlive => KEEPALIVE,
@@ -362,12 +419,13 @@ impl Message {
                 }
                 payload.extend_from_slice(&endpoint.port().to_be_bytes());
                 payload.push(valid_seconds);
-                if let Some(lan) = lan {
-                    if !lan.valid(addresses) {
+                let v2 = lan.as_ref().is_some_and(LanScope::requires_v2);
+                if let Some(lan) = &lan {
+                    if !lan.valid(addresses) || (v2 && !lan.fits_v2()) {
                         return Err(ControlV2Error::InvalidPeerAuthorization);
                     }
-                    write_prefixes(&mut payload, lan.local);
-                    write_prefixes(&mut payload, lan.peer);
+                    write_prefixes(&mut payload, &lan.local, v2);
+                    write_prefixes(&mut payload, &lan.peer, v2);
                 }
                 // Details are sent only when both peers negotiated the extension.
                 if details {
@@ -375,10 +433,10 @@ impl Message {
                 } else if cipher != PeerCipher::Auto {
                     payload.push(cipher as u8);
                 }
-                if lan.is_some() {
-                    LAN_GRANT
-                } else {
-                    GRANT
+                match (lan.is_some(), v2) {
+                    (true, true) => LAN_GRANT_V2,
+                    (true, false) => LAN_GRANT,
+                    (false, _) => GRANT,
                 }
             }
             Self::Renew {
@@ -454,13 +512,23 @@ impl Message {
                 REQUEST_OBSERVATION
             }
         };
+        Ok((message_type, payload))
+    }
+
+    fn part(
+        message_type: u8,
+        message_id: u32,
+        part_index: u16,
+        part_count: u16,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, ControlV2Error> {
         Frame {
             message_type,
             flags: 0,
             message_id,
-            part_index: 0,
-            part_count: 1,
-            payload: &payload,
+            part_index,
+            part_count,
+            payload,
         }
         .encode()
     }
@@ -468,7 +536,7 @@ impl Message {
     /// Enforce message direction after the caller has checked capability negotiation.
     pub fn decode(frame: Frame<'_>, direction: Direction) -> Result<Option<Self>, ControlV2Error> {
         let message = parse_frame(frame)?;
-        if let Some(message) = message {
+        if let Some(message) = &message {
             let expected = match message {
                 Self::KeepAlive
                 | Self::GrantAck { .. }
@@ -489,6 +557,18 @@ impl Message {
 }
 
 pub(super) fn validate_frame(frame: Frame<'_>) -> Result<(), ControlV2Error> {
+    if frame.message_type == LAN_GRANT_V2 {
+        if frame.flags != 0
+            || frame.message_id == 0
+            || frame.payload.is_empty()
+            || frame.payload.len() > LAN_V2_CHUNK_BYTES
+            || (frame.part_index + 1 < frame.part_count
+                && frame.payload.len() != LAN_V2_CHUNK_BYTES)
+        {
+            return Err(ControlV2Error::InvalidPeerAuthorization);
+        }
+        return Ok(());
+    }
     parse_frame(frame).map(|_| ())
 }
 
@@ -500,6 +580,7 @@ pub(crate) fn is_peer_type(message_type: u8) -> bool {
             | ACCEPT
             | GRANT
             | LAN_GRANT
+            | LAN_GRANT_V2
             | GRANT_ACK
             | RELEASE
             | TELEMETRY
@@ -549,7 +630,7 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
             listen_port: read_port(&mut payload)?,
             cipher: read_cipher_preference(&mut payload)?,
         },
-        GRANT | LAN_GRANT => {
+        GRANT | LAN_GRANT | LAN_GRANT_V2 => {
             let id = take_nonzero(&mut payload)?;
             let request_id = take_nonzero(&mut payload)?;
             let addresses = read_addresses(&mut payload)?;
@@ -568,12 +649,13 @@ fn parse_frame(frame: Frame<'_>) -> Result<Option<Message>, ControlV2Error> {
             if !(1..=MAX_GRANT_SECONDS).contains(&valid_seconds) || local_key == peer_key {
                 return Err(Invalid);
             }
-            let lan = if frame.message_type == LAN_GRANT {
+            let lan = if frame.message_type != GRANT {
+                let v2 = frame.message_type == LAN_GRANT_V2;
                 let scope = LanScope {
-                    local: read_prefixes(&mut payload)?,
-                    peer: read_prefixes(&mut payload)?,
+                    local: read_prefixes(&mut payload, v2)?,
+                    peer: read_prefixes(&mut payload, v2)?,
                 };
-                if !scope.valid(addresses) {
+                if !scope.valid(addresses) || (v2 && (!scope.requires_v2() || !scope.fits_v2())) {
                     return Err(Invalid);
                 }
                 Some(scope)
@@ -896,8 +978,8 @@ mod tests {
             valid_seconds: MAX_GRANT_SECONDS,
         };
         let message = grant(LanScope {
-            local: left,
-            peer: right,
+            local: left.clone(),
+            peer: right.clone(),
         });
         let packet = message.encode(1).unwrap();
         let frame = control_v2::decode(&packet).unwrap();
@@ -921,6 +1003,83 @@ mod tests {
                 .insert(unsafe_network.parse().unwrap())
                 .is_none());
         }
+    }
+
+    #[test]
+    fn peer_lan_overlap_matches_nested_networks_and_keeps_adjacent_networks_disjoint() {
+        let prefixes = |nets: &[&str]| {
+            let mut prefixes = LanPrefixes::default();
+            for net in nets {
+                prefixes.insert(net.parse().unwrap()).unwrap();
+            }
+            prefixes
+        };
+        let left = prefixes(&["172.21.0.0/23", "172.21.0.128/25", "172.21.3.0/24"]);
+        let nested = prefixes(&["172.21.1.128/25"]);
+        let adjacent = prefixes(&["172.21.2.0/24", "172.21.4.0/24"]);
+        assert!(left.overlaps_with(&nested) && nested.overlaps_with(&left));
+        assert!(!left.overlaps_with(&adjacent) && !adjacent.overlaps_with(&left));
+    }
+
+    #[test]
+    fn peer_lan_v2_reassembles_disjoint_scopes_after_reordering() {
+        let pair = addresses("10.77.0.2", "10.77.0.3");
+        let prefixes = |site| {
+            let mut list = LanPrefixes::default();
+            for index in 0..24 {
+                list.insert(Ipv4Net::new(Ipv4Addr::new(192, 168, site, index * 8), 29).unwrap())
+                    .unwrap();
+            }
+            list
+        };
+        let grant = Message::Grant {
+            id: ID,
+            request_id: REQUEST,
+            addresses: pair,
+            local_key: FIRST,
+            peer_key: SECOND,
+            endpoint: "198.51.100.2:45444".parse().unwrap(),
+            lan: Some(LanScope {
+                local: prefixes(10),
+                peer: prefixes(20),
+            }),
+            cipher: PeerCipher::Auto,
+            details: false,
+            valid_seconds: MAX_GRANT_SECONDS,
+        };
+        let parts = grant.clone().encode_frames(123).unwrap();
+        assert_eq!(parts.len(), 2);
+        let first = control_v2::decode(&parts[0]).unwrap();
+        let second = control_v2::decode(&parts[1]).unwrap();
+        let now = std::time::Instant::now();
+        let mut reassembly = control_v2::Reassembler::new();
+        use control_v2::ReassemblyOutcome::{Complete, Pending};
+        assert!(matches!(reassembly.push(now, second), Ok(Pending)));
+        assert!(matches!(reassembly.push(now, second), Ok(Pending)));
+        let mut conflicting = second.payload.to_vec();
+        conflicting[0] ^= 1;
+        assert!(matches!(
+            reassembly.push(
+                now,
+                Frame {
+                    payload: &conflicting,
+                    ..second
+                }
+            ),
+            Err(ControlV2Error::Conflict)
+        ));
+        let Ok(Complete(assembled)) = reassembly.push(now, first) else {
+            panic!("full LAN grant must assemble");
+        };
+        let full = Frame {
+            part_index: 0,
+            part_count: 1,
+            payload: &assembled.payload,
+            ..first
+        };
+        assert!(Message::decode(full, Direction::ServerToClient).unwrap() == Some(grant));
+        assert!(Message::decode(full, Direction::ClientToServer).is_err());
+        assert!(Message::decode(first, Direction::ServerToClient).is_err());
     }
 
     fn addresses(local: &str, peer: &str) -> Addresses {

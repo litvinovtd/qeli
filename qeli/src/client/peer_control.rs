@@ -40,6 +40,8 @@ pub(super) struct SessionConsent {
     details: bool,
     leases: Vec<IpAddr>,
     lan_enabled: bool,
+    lan_v2: bool,
+    lan_frames: control_v2::Reassembler,
     pub(super) lifecycle: bool,
     releases: VecDeque<ExchangeId>,
     revoke_ack: bool,
@@ -149,6 +151,10 @@ impl SessionConsent {
                 if let Some(pair) = self.find(addresses) {
                     if let Some(invite) = invite {
                         receive_for_pair(pair, invite, now);
+                    } else {
+                        // Routed packets on the relay cannot update a controller's demand
+                        // before a LAN grant supplies the mapping from prefixes to this pair.
+                        lock_or_recover(pair, "peer::pair").note_demand(now);
                     }
                     return;
                 }
@@ -168,15 +174,15 @@ impl SessionConsent {
                     self.intents.push(Intent {
                         addresses,
                         seen: now,
-                        invite,
                         outbound: invite.is_none(),
+                        invite,
                     });
                 }
             }
             Message::Grant {
                 addresses,
                 id,
-                lan,
+                ref lan,
                 cipher,
                 details,
                 ..
@@ -199,12 +205,9 @@ impl SessionConsent {
                 self.intents.retain(|intent| {
                     !matches!(intent.invite, Some(Message::Invite { id: pending, .. }) if pending == id)
                 });
+                let needs_ack = self.revoke_ack && matches!(message, Message::Revoke { .. });
                 self.receive_for_exchange(id, message, now);
-                if self.revoke_ack
-                    && matches!(message, Message::Revoke { .. })
-                    && self.revoke_acks.len() < 128
-                    && !self.revoke_acks.contains(&id)
-                {
+                if needs_ack && self.revoke_acks.len() < 128 && !self.revoke_acks.contains(&id) {
                     self.revoke_acks.push_back(id);
                 }
             }
@@ -292,6 +295,11 @@ pub(super) fn peer_consent_session(
             }) && client.is_some_and(|caps| {
                 caps.core_bits & crate::protocol::capabilities::client_capability::PEER_LAN_V1 != 0
             }),
+            lan_v2: server.is_some_and(|caps| {
+                caps.contains(crate::protocol::capabilities::server_capability::PEER_LAN_V2)
+            }) && client.is_some_and(|caps| {
+                caps.core_bits & crate::protocol::capabilities::client_capability::PEER_LAN_V2 != 0
+            }),
             lifecycle: server.is_some_and(|caps| {
                 caps.contains(crate::protocol::capabilities::server_capability::PEER_LIFECYCLE_V1)
             }) && client.is_some_and(|caps| {
@@ -309,11 +317,31 @@ pub(super) fn receive_peer_control(state: &SharedPeerConsent, bytes: &[u8]) -> b
     if !control_v2::is_control_v2(bytes) || !bytes.get(3).copied().is_some_and(peer::is_peer_type) {
         return false;
     }
-    if let Some(state) = state {
-        if let Ok(Some(message)) = control_v2::decode(bytes)
-            .and_then(|frame| Message::decode(frame, peer::Direction::ServerToClient))
-        {
-            lock_or_recover(state, "peer::session").receive(message, Instant::now());
+    if let (Some(state), Ok(frame)) = (state, control_v2::decode(bytes)) {
+        let mut state = lock_or_recover(state, "peer::session");
+        let now = Instant::now();
+        let assembled;
+        let frame = if frame.message_type == peer::LAN_GRANT_V2 {
+            if !state.lan_enabled || !state.lan_v2 {
+                return true;
+            }
+            let Ok(control_v2::ReassemblyOutcome::Complete(message)) =
+                state.lan_frames.push(now, frame)
+            else {
+                return true;
+            };
+            assembled = message.payload;
+            control_v2::Frame {
+                payload: &assembled,
+                part_index: 0,
+                part_count: 1,
+                ..frame
+            }
+        } else {
+            frame
+        };
+        if let Ok(Some(message)) = Message::decode(frame, peer::Direction::ServerToClient) {
+            state.receive(message, now);
         }
     }
     true
@@ -415,7 +443,7 @@ impl Pending {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum State {
     Dormant,
     Pending(Pending),
@@ -770,8 +798,8 @@ impl PeerConsent {
     pub(super) fn permits(&self, grant: &PeerGrant, now: Instant) -> bool {
         self.addresses == grant.addresses
             && Arc::ptr_eq(&self.key, &grant.key)
-            && matches!(self.state, State::Granted { id, peer_key, endpoint, lan, cipher, details, until, .. }
-                if now < until && id == grant.id && peer_key == grant.peer_key && endpoint == grant.endpoint && lan == grant.lan && cipher == grant.cipher && details == grant.details)
+            && matches!(self.state, State::Granted { id, peer_key, endpoint, ref lan, cipher, details, until, .. }
+                if now < until && id == grant.id && peer_key == grant.peer_key && endpoint == grant.endpoint && lan == &grant.lan && cipher == grant.cipher && details == grant.details)
     }
 
     pub(super) fn observed_udp(&self, grant: &PeerGrant, now: Instant) -> Option<u16> {
@@ -800,7 +828,7 @@ impl PeerConsent {
                 id,
                 peer_key,
                 endpoint,
-                lan,
+                ref lan,
                 cipher,
                 details,
                 until,
@@ -809,7 +837,7 @@ impl PeerConsent {
                 id,
                 peer_key,
                 endpoint,
-                lan,
+                lan: lan.clone(),
                 cipher,
                 details,
                 addresses: self.addresses,
@@ -895,6 +923,40 @@ mod tests {
             lock_or_recover(&second_pair, "test").state,
             State::Pending(_)
         ));
+    }
+
+    #[test]
+    fn fresh_relay_hints_keep_existing_consent_eligible_for_retry() {
+        let start = Instant::now();
+        let addresses = client().addresses();
+        let hint = Message::Hint { addresses };
+        let mut session = SessionConsent {
+            leases: vec![addresses.local],
+            lan_enabled: true,
+            ..SessionConsent::default()
+        };
+        session.receive(hint.clone(), start);
+        let pair = session
+            .finish_reservation(addresses, Some(43001), start)
+            .unwrap();
+        let (first_request, _) = sent(&mut lock_or_recover(&pair, "test"), start);
+
+        // The first offer times out while the LAN traffic continues on the relay.
+        // Without a LAN grant the data plane cannot map those packets to this controller yet.
+        for seconds in [8, 16] {
+            session.receive(hint.clone(), start + Duration::from_secs(seconds));
+        }
+        assert!(session.intents.is_empty());
+        assert_eq!(session.pairs.len(), 1);
+        let mut consent = lock_or_recover(&pair, "test");
+        assert!(!consent.idle(start + Duration::from_secs(16)));
+        let before_retry = start + RETRY_AFTER - Duration::from_millis(1);
+        assert!(consent.poll(before_retry).is_none());
+        assert!(matches!(
+            consent.poll(start + RETRY_AFTER),
+            Some(Message::Propose { request_id, .. }) if request_id != first_request
+        ));
+        assert!(consent.authorization(start + RETRY_AFTER).is_none());
     }
 
     fn client() -> PeerConsent {
@@ -1035,14 +1097,14 @@ mod tests {
             request_id,
             valid_seconds: 30,
         };
-        client.receive(refresh, time(22));
+        client.receive(refresh.clone(), time(22));
         let live = client.grant(time(48)).unwrap();
         assert!(client.grant(time(49)).is_none());
         assert_eq!(live.endpoint, "198.51.100.2:45444".parse().unwrap());
-        client.receive(refresh, time(48));
+        client.receive(refresh.clone(), time(48));
         assert!(client.grant(time(49)).is_none());
         assert!(client.poll(time(49)).is_none());
-        client.receive(refresh, time(51));
+        client.receive(refresh.clone(), time(51));
         assert!(client.authorization(time(51)).is_none());
         client.note_demand(time(52));
         assert!(
@@ -1135,7 +1197,7 @@ mod tests {
                 request_id,
                 valid_seconds: MAX_GRANT_SECONDS,
             };
-            client.receive(refresh, now + Duration::from_secs(1));
+            client.receive(refresh.clone(), now + Duration::from_secs(1));
             assert!(client.permits(&grant, now + Duration::from_secs(29)));
             last_refresh = Some(refresh);
         }
@@ -1202,7 +1264,7 @@ mod tests {
             local_key,
             peer_key,
             endpoint,
-            lan,
+            ref lan,
             cipher,
             details,
             valid_seconds,
@@ -1222,7 +1284,7 @@ mod tests {
                 local_key,
                 peer_key,
                 endpoint,
-                lan,
+                lan: lan.clone(),
                 cipher,
                 details,
                 valid_seconds,
@@ -1234,7 +1296,7 @@ mod tests {
                 local_key: peer_key,
                 peer_key: local_key,
                 endpoint,
-                lan,
+                lan: lan.clone(),
                 cipher,
                 details,
                 valid_seconds,
@@ -1246,7 +1308,7 @@ mod tests {
                 local_key,
                 peer_key: local_key,
                 endpoint,
-                lan,
+                lan: lan.clone(),
                 cipher,
                 details,
                 valid_seconds,
@@ -1274,13 +1336,13 @@ mod tests {
             id: ID,
             addresses: client.addresses,
         };
-        client.receive(invite, start);
+        client.receive(invite.clone(), start);
         client.receive(grant(&client, outbound, OTHER_ID, 30), start);
         assert!(client.authorization(start).is_none());
         let (accept, accepted_pin) = sent(&mut client, start);
         assert_ne!(accept, outbound);
         assert_eq!(accepted_pin, pin);
-        client.receive(invite, start);
+        client.receive(invite.clone(), start);
         client.receive(
             Message::Invite {
                 id: OTHER_ID,
@@ -1317,11 +1379,11 @@ mod tests {
         let (old, _) = sent(&mut first, start);
         let old_grant = grant(&first, old, ID, 30);
         first.receive(Message::Revoke { id: ID }, start);
-        first.receive(old_grant, start);
+        first.receive(old_grant.clone(), start);
         assert!(first.authorization(start).is_none());
         let mut second = client();
         let (fresh, _) = sent(&mut second, start);
-        second.receive(old_grant, start);
+        second.receive(old_grant.clone(), start);
         assert!(second.authorization(start).is_none());
         second.receive(grant(&second, fresh, OTHER_ID, 30), start);
         second.receive(Message::Revoke { id: ID }, start);
@@ -1351,7 +1413,7 @@ mod tests {
             id: ID,
             addresses: client.addresses,
         };
-        client.receive(invite, start);
+        client.receive(invite.clone(), start);
         let (old, _) = sent(&mut client, start);
         let old_grant = grant(&client, old, ID, 30);
         client.receive(Message::Revoke { id: ID }, start);
@@ -1359,10 +1421,10 @@ mod tests {
         // only create a fresh challenge. No old grant, however delayed, answers it.
         client.receive(Message::Revoke { id: OTHER_ID }, start);
         let late = start + Duration::from_secs(60);
-        client.receive(invite, late);
+        client.receive(invite.clone(), late);
         let (fresh, _) = sent(&mut client, late);
         assert_ne!(old, fresh);
-        client.receive(old_grant, late);
+        client.receive(old_grant.clone(), late);
         assert!(client.authorization(late).is_none());
     }
 }

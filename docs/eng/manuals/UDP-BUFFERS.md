@@ -50,6 +50,9 @@ not complete runnable configurations.
 About once per second the controller considers received wire traffic, local
 socket drops and its own tick delay. Measured rate and a stall budget of at
 least 50 ms determine demand; local overflow also permits the next rung.
+On Linux and Android, when socket statistics are available, 75% receive queue
+occupancy also permits growth. The controller compares raw kernel queue bytes
+with the actual `SO_RCVBUF`, including queue accounting overhead.
 Growth is capped and live buffers never shrink. Network sequence gaps alone
 do not trigger memory growth.
 

@@ -2473,14 +2473,7 @@ pub(crate) async fn run_udp_server(
                         // Admission must cover the kernel side of the same ownership change.
                         // Spawning this after dropping the guard lets a reconnect install the
                         // same CIDR first and then lose it to this stale `ip route del`.
-                        for cidr in &iroutes {
-                            let _ = crate::server::handler::program_client_subnet_route(
-                                false,
-                                cidr,
-                                &profile.config.tun.name,
-                            )
-                            .await;
-                        }
+                        let _ = crate::server::handler::program_client_subnet_routes(false, &iroutes, &profile.config.tun.name).await;
                         drop(admission_guard);
                     }
                 }
@@ -4557,10 +4550,12 @@ async fn handle_udp_auth(
             }
             pool.release(&dkey);
         }
-        for cidr in &evicted_iroutes {
-            let _ =
-                handler::program_client_subnet_route(false, cidr, &profile.config.tun.name).await;
-        }
+        let _ = handler::program_client_subnet_routes(
+            false,
+            &evicted_iroutes,
+            &profile.config.tun.name,
+        )
+        .await;
         sessions.write().await.remove(&addr);
         drop(admission_guard);
         log::warn!(
@@ -4573,9 +4568,9 @@ async fn handle_udp_auth(
     }
 
     // Delete routes of evicted owners before the replacement can install the same CIDR.
-    for cidr in &evicted_iroutes {
-        let _ = handler::program_client_subnet_route(false, cidr, &profile.config.tun.name).await;
-    }
+    let _ =
+        handler::program_client_subnet_routes(false, &evicted_iroutes, &profile.config.tun.name)
+            .await;
 
     let assigned_result: Result<crate::server::pool::AssignedAddresses, String> = {
         let mut pool = profile.pool.lock().await;
@@ -5187,9 +5182,9 @@ async fn handle_udp_auth(
         );
         (old, replaced_routes, programmed)
     };
-    for cidr in &replaced_iroutes {
-        let _ = handler::program_client_subnet_route(false, cidr, &profile.config.tun.name).await;
-    }
+    let _ =
+        handler::program_client_subnet_routes(false, &replaced_iroutes, &profile.config.tun.name)
+            .await;
     if let Some(old) = old_to_evict {
         old.kick_all();
         if old.device_key != writer_session.device_key {
@@ -5200,50 +5195,38 @@ async fn handle_udp_auth(
             .await
             .remove_session_owner(old.session_id, old.peer);
     }
-    let mut installed_iroutes: Vec<String> = Vec::new();
-    for cidr in &programmed_iroutes {
-        if let Err(error) =
-            handler::program_client_subnet_route(true, cidr, &profile.config.tun.name).await
-        {
-            let orphan_routes = {
-                let mut session_map = profile.sessions.write().await;
-                if session_map
-                    .by_ip
-                    .get(&client_ip)
-                    .is_some_and(|current| current.session_id == writer_session.session_id)
-                {
-                    session_map.remove(client_ip);
-                    session_map.take_client_routes(client_ip)
-                } else {
-                    Vec::new()
-                }
-            };
-            for installed in installed_iroutes.iter().rev() {
-                let _ = handler::program_client_subnet_route(
-                    false,
-                    installed,
-                    &profile.config.tun.name,
-                )
-                .await;
+    if let Err(error) =
+        handler::program_client_subnet_routes(true, &programmed_iroutes, &profile.config.tun.name)
+            .await
+    {
+        let orphan_routes = {
+            let mut session_map = profile.sessions.write().await;
+            if session_map
+                .by_ip
+                .get(&client_ip)
+                .is_some_and(|current| current.session_id == writer_session.session_id)
+            {
+                session_map.remove(client_ip);
+                session_map.take_client_routes(client_ip)
+            } else {
+                Vec::new()
             }
-            profile
-                .pool
-                .lock()
-                .await
-                .release(&writer_session.device_key);
-            sessions.write().await.remove(&addr);
-            log::warn!(
-                "UDP: refusing client {} on profile '{}' because client_subnet '{}' could not be installed: {} ({} in-memory route(s) rolled back)",
-                addr,
-                profile.name,
-                cidr,
-                error,
-                orphan_routes.len()
-            );
-            drop(admission_guard);
-            return;
-        }
-        installed_iroutes.push(cidr.clone());
+        };
+        profile
+            .pool
+            .lock()
+            .await
+            .release(&writer_session.device_key);
+        sessions.write().await.remove(&addr);
+        log::warn!(
+            "UDP: refusing client {} on profile '{}' because client_subnet routes could not be installed: {} ({} in-memory route(s) rolled back)",
+            addr,
+            profile.name,
+            error,
+            orphan_routes.len()
+        );
+        drop(admission_guard);
+        return;
     }
     // Publish every authenticated-session cell before AuthOK. Once AuthOK is on the wire the
     // client may immediately send its one-shot info and path reports on another worker turn;
@@ -5295,10 +5278,9 @@ async fn handle_udp_auth(
             }
         };
         writer_session.kick_all();
-        for cidr in &orphan_routes {
-            let _ =
-                handler::program_client_subnet_route(false, cidr, &profile.config.tun.name).await;
-        }
+        let _ =
+            handler::program_client_subnet_routes(false, &orphan_routes, &profile.config.tun.name)
+                .await;
         profile
             .pool
             .lock()

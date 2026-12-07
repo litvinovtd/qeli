@@ -3019,8 +3019,9 @@ even with an exit /0; clients cannot use those reserved addresses as sources.
 Authentication also fails rather than
 replacing or adopting a pre-existing exact host route that lacks Qeli's TUN+metric (`42760`) ownership
 marker. A marked route left by an earlier Qeli process is recovered safely; any unmarked route
-must be removed or reconciled explicitly before connecting. At most 16 `client_subnet` entries
-are accepted per user, bounding kernel-route work during authentication.
+must be removed or reconciled explicitly before connecting. The `client_subnet` list has a 16 KiB per-account input budget, counting one separator
+byte per entry. The server batches host route updates by address family, verifies
+ownership before and after installation, and rolls back tentative routes on failure.
 
 ### 2. `routing.forward` (client) — forward a LAN behind the client WITHOUT NAT
 
@@ -3887,7 +3888,7 @@ server-pushed: [Linux client queue](#client-tun-tx-queue).
 | `perf.tcp.nodelay` | `true` | `TCP_NODELAY` (disable Nagle) |
 | `perf.tcp.keepalive_secs` | `60` | TCP keepalive |
 | `perf.tcp.send_buffer_size` / `recv_buffer_size` | `0` | `SO_SNDBUF`/`SO_RCVBUF`; explicit `0` preserves OS autotuning |
-| `perf.udp.recv_buffer_size` | auto: `4194304` → 8/16 MiB | With the key absent, each UDP worker starts at 4 MiB and bounded auto-grow requests 8/16 MiB only after local overflow or measured rate/stall pressure; it never shrinks. An explicit value disables auto, `0` leaves the OS alone, maximum 64 MiB per socket. Granted bytes and counters are logged/exposed; OS limits remain best-effort |
+| `perf.udp.recv_buffer_size` | auto: `4194304` → 8/16 MiB | With the key absent, each UDP worker starts at 4 MiB and bounded auto-grow requests 8/16 MiB on local overflow, 75% receive queue occupancy on Linux/Android when observable, or measured rate/stall pressure; it never shrinks. An explicit value disables auto, `0` leaves the OS alone, maximum 64 MiB per socket. Granted bytes and counters are logged/exposed; OS limits remain best-effort |
 | `perf.udp.send_buffer_size` | `0` | `SO_SNDBUF` on the UDP listener. `0` = leave alone; maximum 64 MiB per socket. A full send buffer applies backpressure rather than losing data, so there is no send-buffer auto-grow |
 | `perf.tun.read_buffer_size` | `65535` | TUN read-buffer size, **per queue**. Must be at least `tun.mtu` (plus 14 bytes of Ethernet header for TAP) and at most 1 MiB; out-of-range values are **rejected at load**. `0` is not "auto" — it makes the read return EOF immediately and stops the data plane |
 | `perf.connection.max_clients` | `128` | total sessions per profile (all users; see "Connection limits") |

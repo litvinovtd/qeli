@@ -9,6 +9,7 @@ mod network_lease;
 #[cfg(target_os = "linux")]
 mod tcp_slot;
 pub(crate) use crate::profile_tasks::{ProfileServices, ProfileTasks};
+mod client_subnet_routes;
 pub mod handler;
 pub mod metrics;
 pub mod nat;
@@ -1193,7 +1194,9 @@ impl ProfileRuntime {
                 .load(std::sync::atomic::Ordering::Acquire)
         {
             return crate::protocol::capabilities::ServerCapabilities {
-                bits: caps.bits | crate::protocol::capabilities::server_capability::PEER_LAN_V1,
+                bits: caps.bits
+                    | crate::protocol::capabilities::server_capability::PEER_LAN_V1
+                    | crate::protocol::capabilities::server_capability::PEER_LAN_V2,
                 ..caps
             };
         }
@@ -4818,14 +4821,12 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                         // Keep the kernel route transition inside admission as well. A
                         // detached delete could otherwise execute after a reconnect installed
                         // the same CIDR and tear down the new session's iroute.
-                        for cidr in &iroutes {
-                            let _ = crate::server::handler::program_client_subnet_route(
-                                false,
-                                cidr,
-                                &profile.config.tun.name,
-                            )
-                            .await;
-                        }
+                        let _ = crate::server::handler::program_client_subnet_routes(
+                            false,
+                            &iroutes,
+                            &profile.config.tun.name,
+                        )
+                        .await;
                         profile.pool.lock().await.release(&s.device_key);
                         log::info!(
                             "usage: disconnected '{}' on profile '{}' — over quota / expired",
