@@ -11,9 +11,11 @@
 проверенный UDP, затем TCP, затем пересылку через сервер. В INI также доступны
 `prefer_tcp`, `udp_only` и `tcp_only`. В панели можно проверять путь в каждом
 направлении, приостанавливать отдельные пары и запрещать прямой обмен для учётной записи. Настройка выключена
-по умолчанию. Linux-шлюзы могут напрямую связывать частные IPv4-сети нескольких офисов. Qeli восстанавливает зависший основной TCP после проверки нового сокета. Android показывает текущий путь в журнале и сохраняет его счётчики в отчёте. Инструкция для локальной версии находится в docs/ru/manuals/DIRECT-PEER.md.
+по умолчанию. Linux-шлюзы могут напрямую связывать частные IPv4-сети нескольких офисов. Qeli восстанавливает зависший основной TCP после проверки нового сокета. Android показывает текущий путь в журнале и сохраняет его счётчики в отчёте. Руководство по Direct Peer находится в `docs/ru/manuals/DIRECT-PEER.md`.
 
 В панели или INI для прямых TCP/UDP можно выбрать AES-128-GCM, AES-256-GCM или ChaCha20-Poly1305. Пары с несовместимым выбором продолжают обмен через сервер. Проверка доставки различает размеры пакетов, а для совместимых клиентов пробы в простое идут реже.
+
+Шлюзы используют `PEER_LAN_V2` для расширенных списков подсетей. Короткие списки совместимы со старыми шлюзами через `PEER_LAN_V1`. Если пара не может согласовать полный список, трафик идёт через сервер. На Linux-стенде с 33 офисами и 24 подсетями на шлюз все 528 пар вышли на прямой UDP с включённым kill switch. Все открытые TCP-соединения пережили переключение путей. Результаты сохранены в `release/lab-results/direct-peer-0.8.6.json`.
 
 Прямой трафик шифруется, проходит без маскировки основного туннеля и не учитывается в статистике сервера. Для прямого пути нужна поддержка на сервере и обоих клиентах. Отключение прямой связи через reload освобождает дополнительный UDP-сокет TCP-профиля.
 
@@ -30,6 +32,8 @@ then server forwarding. The INI also supports `prefer_tcp`, `udp_only` and
 administrators to disable direct forwarding for an account. It is disabled by default. Linux gateways can route directly between the private IPv4 LANs of multiple offices. Qeli verifies a new socket before replacing a stalled main TCP connection. Android shows direct path changes in the log and includes counters in the diagnostic report.
 The panel and INI can select AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305 for direct TCP/UDP. Peers with incompatible cipher policies use server forwarding. Short probes track path availability. Larger packet failures are handled independently, including within a size band. Untouched packets can return through the server after revocation while the main VPN session is active. The server retries revocation to the remaining peer after a session ends. Compatible idle peers probe less frequently.
 
+Gateways use `PEER_LAN_V2` for larger subnet lists. Short lists remain compatible with older gateways through `PEER_LAN_V1`. If a pair cannot negotiate its full list, it uses server forwarding. A Linux lab run with 33 offices and 24 subnets per gateway verified direct UDP for all 528 pairs with the kill switch enabled. All open TCP connections survived path switching. Results are in `release/lab-results/direct-peer-0.8.6.json`.
+
 Direct traffic is encrypted, uses its own format without primary tunnel masking, and is excluded from the server traffic totals. Both clients and the server need compatible support. Disabling direct peers via reload releases the extra UDP socket on a TCP profile.
 
-The guide for this source tree is in docs/eng/manuals/DIRECT-PEER.md.
+The Direct Peer guide is in `docs/eng/manuals/DIRECT-PEER.md`.
