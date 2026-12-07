@@ -51,6 +51,7 @@ public partial class App : Application
         bool minimized = autostart || settings.StartMinimized;
 
         var win = new MainWindow();
+        win.StartTrayGroup();
         if (!minimized) win.Show();
         // An explicit migration is not permission to reconnect automatically.
         if (!StorageMigrationGui.PreparedThisLaunch) win.RunStartupActions();
