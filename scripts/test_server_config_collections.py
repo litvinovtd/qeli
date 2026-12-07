@@ -126,6 +126,7 @@ class ServerCollectionDocumentationTests(unittest.TestCase):
         self.assertEqual(set(scalar.inventory) | set(defaults) | {"profile.tun.netmask"}, keys)
         self.assertEqual(len(defaults), 45)
         self.assertEqual(defaults["user.created_at"], "")
+        self.assertEqual(defaults["user.peer_direct_disabled"], "false")
         self.assertEqual(defaults["profile.obf.recordizer.batch.mode"], "opportunistic")
         for lang in ("ru", "eng"):
             documented = reference_defaults((ROOT / f"docs/{lang}/manuals/CONFIG.md").read_text(encoding="utf-8"))

@@ -66,6 +66,7 @@ pool.ipv6.reservation.alice = fd42:{n}::50
 routing.client_to_client = true
 routing.peer_direct = {peer_direct}
 routing.peer_direct_lan = {peer_direct}
+routing.peer_direct_cipher = {peer_cipher}
 routing.forward_private = false
 routing.nat.enabled = true
 routing.nat.interface = eth7
@@ -231,6 +232,7 @@ metadata.note = roundtrip annotation
 static_ip = 10.5.0.77
 static_ipv6 = fd42:5::77
 enabled = false
+peer_direct_disabled = true
 allowed_networks = 10.0.0.0/8,172.16.0.0/12
 group = staff
 max_sessions = 3
@@ -253,11 +255,11 @@ allowed_networks = 10.0.0.0/8
 def build():
     tcp = "[profile:tcpx]\n" + SHARED_PROFILE.format(
         tag="t", port=8501, tp="tcp", n=5, recordizer_policy="prefer",
-        device_type="tun", peer_direct="true",
+        device_type="tun", peer_direct="true", peer_cipher="aes_256_gcm",
     ) + TCP_ONLY
     udp = "[profile:udpx]\n" + SHARED_PROFILE.format(
         tag="u", port=8502, tp="udp", n=6, recordizer_policy="required",
-        device_type="tap", peer_direct="false",
+        device_type="tap", peer_direct="false", peer_cipher="auto",
     ) + UDP_ONLY
     return OTHER_SECTIONS + "\n" + tcp + "\n" + udp
 
@@ -284,7 +286,7 @@ def main():
         return
     out = ROOT / "test/fixtures/roundtrip_fixture_server.ini"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(fixture, encoding="utf-8")
+    out.write_text(fixture, encoding="utf-8", newline="\n")
     print(f"fixture written -> {out}")
 
 

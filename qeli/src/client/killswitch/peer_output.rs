@@ -45,7 +45,7 @@ fn marker(listing: &str, stock: &str) -> Result<Option<String>> {
     Ok(name)
 }
 
-fn tagged_jump<'a>(name: &'a str) -> [&'a str; 6] {
+fn tagged_jump(name: &str) -> [&str; 6] {
     ["-m", "comment", "--comment", name, "-j", name]
 }
 

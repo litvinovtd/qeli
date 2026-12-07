@@ -516,6 +516,7 @@ public static class WireConformance
                     "logging.file" => "/tmp/coverage.log", "logging.time_format" => "rfc3339",
                     "peer_direct" => "true",
                     "peer_direct_transport" => "prefer_tcp",
+                    "peer_direct_cipher" => "aes_256_gcm",
                     _ => field.GetProperty("default").GetString()! };
                 string localKey = section == "logging" ? key["logging.".Length..] : key;
                 coverageText.AppendLine($"{localKey} = {value}");
@@ -528,11 +529,12 @@ public static class WireConformance
             .Where(key => !coverageRaw.TryGetProperty(key, out _)).ToArray();
         bool peerEnabled = coverageFields.Any(f => f.GetProperty("key").GetString() == "peer_direct");
         check("schema: all enabled fields survive clone/edit; missing=" + string.Join(",", coverageMissing),
-            coverageFields.Length == (peerEnabled ? 91 : 89) && coverageMissing.Length == 0);
+            coverageFields.Length == (peerEnabled ? 92 : 89) && coverageMissing.Length == 0);
         if (peerEnabled)
             check("schema: direct peer consent survives model clone",
                 coverageRaw.GetProperty("peer_direct")[0].GetString() == "true" &&
-                coverageRaw.GetProperty("peer_direct_transport")[0].GetString() == "prefer_tcp");
+                coverageRaw.GetProperty("peer_direct_transport")[0].GetString() == "prefer_tcp" &&
+                coverageRaw.GetProperty("peer_direct_cipher")[0].GetString() == "aes_256_gcm");
         check("schema: manual UDP payload survives model clone", coverageRaw.GetProperty("udp_payload_size")[0].GetString() == "1472");
         check("schema: non-default route policy and sharing survive clone", coverageRaw.GetProperty("pull_routes")[0].GetString() == "false" && coverageRaw.GetProperty("windows_disable_sharing")[0].GetString() == "true");
         check("schema: persistent Windows adapter survives clone", coverageModel.WindowsPersistentAdapter && coverageRaw.GetProperty("windows_persistent_adapter")[0].GetString()=="true");

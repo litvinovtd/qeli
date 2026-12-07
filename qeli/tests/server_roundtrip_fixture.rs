@@ -31,5 +31,11 @@ fn generated_server_fixture_round_trips_every_field() {
         );
     }
     assert_eq!(restored.profiles.len(), 2);
+    assert_eq!(
+        restored.profiles[0].routing.peer_direct_cipher.as_str(),
+        "aes_256_gcm"
+    );
+    assert_eq!(restored.profiles[1].routing.peer_direct_cipher.as_str(), "auto");
     assert_eq!(restored.auth.users[0].created_at, Some(1793531495));
+    assert!(restored.auth.users[0].peer_direct_disabled);
 }

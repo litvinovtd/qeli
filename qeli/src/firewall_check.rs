@@ -2,7 +2,7 @@
 //! Exit 1 alone is not absence: iptables also uses it for backend/permission failures.
 use std::process::Output;
 
-#[cfg(all(target_os = "linux", feature = "client"))]
+#[cfg(all(target_os = "linux", any(feature = "client", test)))]
 pub(crate) fn xtables_lock_busy(output: &Output) -> bool {
     let text = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
     output.status.code() == Some(4)

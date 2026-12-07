@@ -442,6 +442,7 @@ final class ConfigHardeningTests: XCTestCase {
                 case "udp_payload_size": value = "1472"
                 case "peer_direct": value = "true"
                 case "peer_direct_transport": value = "prefer_tcp"
+                case "peer_direct_cipher": value = "aes_256_gcm"
                 case "pull_routes": value = "false"
                 case "windows_disable_sharing": value = "true"
                 case "windows_persistent_adapter": value = "true"
@@ -457,10 +458,11 @@ final class ConfigHardeningTests: XCTestCase {
         config.password = "edited"
         let raw = try XCTUnwrap(ConfigCore.call(["version":1,"op":"import","source":config.toINI()])["raw"] as? [String:[String]])
         let peerEnabled = fields.contains { ($0["key"] as? String) == "peer_direct" }
-        XCTAssertEqual(fields.count, peerEnabled ? 91 : 89)
+        XCTAssertEqual(fields.count, peerEnabled ? 92 : 89)
         if peerEnabled {
             XCTAssertEqual(raw["peer_direct"], ["true"])
             XCTAssertEqual(raw["peer_direct_transport"], ["prefer_tcp"])
+            XCTAssertEqual(raw["peer_direct_cipher"], ["aes_256_gcm"])
         }
         for field in fields { XCTAssertNotNil(raw[field["key"] as! String]) }
         XCTAssertEqual(raw["pass"],["edited"])

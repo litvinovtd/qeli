@@ -35,6 +35,19 @@ function component(file, factory, overrides = {}) {
   return { model, context, events, html };
 }
 async function check(name, fn) { await fn(); passed++; console.log('PASS ' + name); }
+function userMutationFixture() {
+  let finish;
+  const writes = [];
+  const apiFetch = (url, opts) => {
+    if (url === 'api/users/A/peer-policy' && (opts?.method ?? 'GET') === 'GET') {
+      return Promise.resolve({ok:true,saved_disabled:false,effective_disabled:false});
+    }
+    assert(['POST','PUT'].includes(opts?.method), 'unexpected request: ' + url);
+    writes.push({url,method:opts.method});
+    return new Promise(resolve=>{finish=resolve;});
+  };
+  return {apiFetch,writes,finish:response=>finish(response)};
+}
 async function main() {
   await check('direct cipher editing sends every supported value and preserves it when routing is disabled', async () => {
     const submitted = [];
@@ -715,19 +728,12 @@ async function main() {
     finish({ok:true,raw:'[qeli]\nserver = fixture\n',revision:'r1'});await edit;assert.equal(model.form.name,'B');
   });
   for(const method of ['create','save','saveGroup','saveLimit','doReset']) for(const ok of [true,false]) await check('users '+method+' '+(ok?'success':'failure')+' preserves a newly opened modal',async()=>{
-    let finish,writes=0;
-    const {model}=component('users.html','usersPage',{apiFetch:(url, options)=>{
-      if (!options?.method && url.endsWith('/peer-policy')) {
-        return Promise.resolve({ok:true,saved_disabled:false,effective_disabled:false});
-      }
-      writes++;
-      return new Promise(r=>finish=r);
-    }});
+    const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});
     model.load=async()=>{};model.loadGroups=async()=>{};model.loadUsage=async()=>{};
     if(method==='saveGroup')model.openGroup();else if(method==='saveLimit'||method==='doReset'){model.openUsage('A',{data_limit_gb:0,expire_at:null},method==='doReset'?'reset':'limit');model.usageForm.data_limit_gb=1;}else if(method==='save')model.openEdit({username:'A'});else model.openCreate();
     model.form.username='A';model.form.plainPassword='fixture';model.groupForm.name='A';
-    const save=model[method]();await model[method]();assert.equal(writes,1);
-    model.openCreate();model.form.username='B';const next=model.form;finish({ok,error:'old failure',message:'saved A'});await save;
+    const save=model[method]();await model[method]();assert.equal(request.writes.length,1);
+    model.openCreate();model.form.username='B';const next=model.form;request.finish({ok,error:'old failure',message:'saved A'});await save;
     assert.equal(model.modal,'create');assert.equal(model.form,next);assert.equal(model.modalError,'');assert.equal(model.modalSaving,false);
   });
   await check('late generated sharing credentials never enter another user modal',async()=>{
@@ -757,9 +763,9 @@ async function main() {
     }
   });
   for(const method of ['create','save','saveGroup','saveLimit'])await check('users '+method+' keeps edits made during a successful save',async()=>{
-    let finish;const {model}=component('users.html','usersPage',{apiFetch:()=>new Promise(r=>finish=r)});model.load=async()=>{};model.loadUsage=async()=>{};model.loadGroups=async()=>{};
+    const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});model.load=async()=>{};model.loadUsage=async()=>{};model.loadGroups=async()=>{};
     let owner;if(method==='saveGroup'){model.openGroup();model.groupForm.name='A';owner=model.groupForm;}else if(method==='saveLimit'){model.openUsage('A',{data_limit_gb:0,expire_at:null},'limit');model.usageForm.data_limit_gb=1;owner=model.usageForm;}else{if(method==='save')model.openEdit({username:'A'});else model.openCreate();model.form.username='A';model.form.plainPassword='fixture';owner=model.form;}
-    const pending=model[method]();owner.later_edit='retained';finish({ok:true});await pending;assert(model.modal);assert.equal(owner.later_edit,'retained');assert(!model.modalSaving);
+    const pending=model[method]();owner.later_edit='retained';assert.equal(request.writes.length,1);request.finish({ok:true});await pending;assert(model.modal);assert.equal(owner.later_edit,'retained');assert(!model.modalSaving);
   });
   await check('users usage errors are visible and an obsolete failure cannot clear newer addresses',async()=>{
     const pending=[];const {model,context}=component('users.html','usersPage',{apiFetch:url=>new Promise(resolve=>pending.push({url,resolve}))});
