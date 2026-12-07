@@ -15,7 +15,13 @@ pub mod peer;
     feature = "experimental-peer-control",
     all(
         feature = "experimental-peer-client",
-        any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
     )
 ))]
 pub(crate) mod peer_observation;

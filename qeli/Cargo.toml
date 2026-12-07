@@ -160,7 +160,7 @@ axum-server = { version = "0.9", features = ["tls-rustls-no-provider"], optional
 ipnet = "2"
 base64 = "0.23"
 # Pure-Rust QR generation for the web UI share/QR feature (SVG output, no JS/CDN).
-qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
+qrcode = { version = "0.15", default-features = false, features = ["svg"], optional = true }
 
 # Real TLS 1.3 server-side termination for REALITY (M3). `ring` provider only
 # (the lab has no cmake for aws-lc-rs). The client side is hand-rolled (no rustls),
