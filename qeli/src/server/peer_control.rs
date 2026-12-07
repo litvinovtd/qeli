@@ -2156,7 +2156,7 @@ mod tests {
         let prefixes = |site| {
             let mut list = LanPrefixes::default();
             for subnet in 0..24 {
-                list.insert(format!("192.{site}.{subnet}.0/24").parse().unwrap())
+                list.insert(format!("10.{site}.{subnet}.0/24").parse().unwrap())
                     .unwrap();
             }
             list
