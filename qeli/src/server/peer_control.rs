@@ -23,6 +23,8 @@ const GRANT_ACK_WINDOW: Duration = Duration::from_secs(8);
 // A routed grant schedules socket and firewall setup on both gateways. Keep
 // a cold profile from queuing an entire mesh ahead of its own grant receipts.
 const LAN_INVITATION_INTERVAL: Duration = Duration::from_millis(250);
+const MAX_PAIR_REJECTIONS: usize = 64;
+const PAIR_REJECTION_LIFETIME: Duration = Duration::from_secs(120);
 
 /// Bounded, per-session advisory traffic. No state in the grant table is allocated
 /// until the client submits a normal authenticated proposal.
@@ -337,6 +339,13 @@ impl Exchange {
         if valid_seconds == 0 {
             return None;
         }
+        // A multipart retry must reproduce the original bytes. V2 clients
+        // anchor this lifetime to their first consent, before our deadline.
+        let valid_seconds = if self.lan.as_ref().is_some_and(LanScope::requires_v2) {
+            peer::MAX_GRANT_SECONDS
+        } else {
+            valid_seconds
+        };
         let (peer, request_id, local_key, peer_key) = if local == self.initiator {
             (
                 self.invited,
@@ -378,6 +387,16 @@ impl Exchange {
     }
 }
 
+struct PairRejection {
+    endpoints: [Participant; 2],
+    at: Instant,
+    reason: &'static str,
+}
+
+fn proposal_delayed(reason: &str) -> bool {
+    matches!(reason, "lan_proposal_pacing" | "proposal_rate_limit")
+}
+
 #[derive(Default)]
 pub(super) struct Exchanges {
     active: HashMap<ExchangeId, Exchange>,
@@ -389,6 +408,7 @@ pub(super) struct Exchanges {
     policy_revokes: HashMap<ExchangeId, PendingRevoke>,
     untracked_policy_until: Option<Instant>,
     last_rejection: Option<(Instant, &'static str)>,
+    pair_rejections: VecDeque<PairRejection>,
 }
 
 impl Exchanges {
@@ -407,6 +427,47 @@ impl Exchanges {
 
     fn lan_ready(&self, now: Instant) -> bool {
         self.startup_hold_until.is_none_or(|until| now >= until)
+    }
+
+    fn clear_rejection(&mut self, endpoints: [Participant; 2]) {
+        self.pair_rejections.retain(|entry| {
+            entry.endpoints != endpoints && entry.endpoints != [endpoints[1], endpoints[0]]
+        });
+    }
+
+    fn reject(&mut self, endpoints: Option<[Participant; 2]>, now: Instant, reason: &'static str) {
+        self.last_rejection = Some((now, reason));
+        let Some(endpoints) = endpoints else { return };
+        let delayed = proposal_delayed(reason);
+        self.pair_rejections
+            .retain(|entry| now.saturating_duration_since(entry.at) < PAIR_REJECTION_LIFETIME);
+        if delayed
+            && self.pair_rejections.iter().any(|entry| {
+                (entry.endpoints == endpoints || entry.endpoints == [endpoints[1], endpoints[0]])
+                    && !proposal_delayed(entry.reason)
+            })
+        {
+            return;
+        }
+        self.clear_rejection(endpoints);
+        if self.pair_rejections.len() == MAX_PAIR_REJECTIONS {
+            if let Some(index) = self
+                .pair_rejections
+                .iter()
+                .position(|entry| proposal_delayed(entry.reason))
+            {
+                self.pair_rejections.remove(index);
+            } else if delayed {
+                return;
+            } else {
+                self.pair_rejections.pop_front();
+            }
+        }
+        self.pair_rejections.push_back(PairRejection {
+            endpoints,
+            at: now,
+            reason,
+        });
     }
 
     fn hold_revoked_scope(&mut self, exchange: &Exchange) {
@@ -837,12 +898,23 @@ impl SessionMap {
         preference: Option<PeerCipher>,
         now: Instant,
     ) -> Option<Delivery> {
-        if self
-            .get_by_address(addresses.local)
-            .is_none_or(|session| session.session_id != actor_id)
-        {
+        let source = self.get_by_address(addresses.local)?;
+        if source.session_id != actor_id {
             return None;
         }
+        let first = Participant {
+            address: addresses.local,
+            session_id: actor_id,
+        };
+        let endpoints = self.get_by_address(addresses.peer).and_then(|session| {
+            (session.session_id != actor_id).then_some([
+                first,
+                Participant {
+                    address: addresses.peer,
+                    session_id: session.session_id,
+                },
+            ])
+        });
         if policy.cipher != PeerCipher::Auto
             && [addresses.local, addresses.peer]
                 .into_iter()
@@ -856,21 +928,23 @@ impl SessionMap {
                     })
                 })
         {
-            self.peer_exchanges.last_rejection = Some((now, "cipher_unsupported"));
+            self.peer_exchanges
+                .reject(endpoints, now, "cipher_unsupported");
             return None;
         }
         let Some((initiator, invited)) = policy
             .participant(self, addresses.local)
             .zip(policy.participant(self, addresses.peer))
         else {
-            self.peer_exchanges.last_rejection = Some((now, "lease_consent_or_account_policy"));
+            self.peer_exchanges
+                .reject(endpoints, now, "lease_consent_or_account_policy");
             return None;
         };
         if self
             .peer_exchanges
             .pair_paused(&initiator.username, &invited.username, now)
         {
-            self.peer_exchanges.last_rejection = Some((now, "pair_paused"));
+            self.peer_exchanges.reject(endpoints, now, "pair_paused");
             return None;
         }
         if actor_id == invited.session_id
@@ -886,13 +960,10 @@ impl SessionMap {
         };
         let preference = preference.filter(|_| details(&initiator));
         if cipher_conflicts(policy.cipher, preference, None) {
-            self.peer_exchanges.last_rejection = Some((now, "cipher_incompatible"));
+            self.peer_exchanges
+                .reject(endpoints, now, "cipher_incompatible");
             return None;
         }
-        let first = Participant {
-            address: addresses.local,
-            session_id: actor_id,
-        };
         let second = Participant {
             address: addresses.peer,
             session_id: invited.session_id,
@@ -936,7 +1007,7 @@ impl SessionMap {
                 self.peer_exchanges
                     .admit_proposal([actor_id, invited.session_id], lan_v2, now)
             {
-                self.peer_exchanges.last_rejection = Some((now, reason));
+                self.peer_exchanges.reject(endpoints, now, reason);
                 return None;
             }
             let id: ExchangeId = rand::random();
@@ -969,6 +1040,7 @@ impl SessionMap {
             );
             id
         };
+        self.peer_exchanges.clear_rejection([first, second]);
         Some((
             invited,
             Message::Invite {
@@ -1010,7 +1082,11 @@ impl SessionMap {
                 .is_some_and(|caps| caps.details)
         });
         if cipher_conflicts(policy.cipher, exchange.initiator_preference, preference) {
-            self.peer_exchanges.last_rejection = Some((now, "cipher_incompatible"));
+            self.peer_exchanges.reject(
+                Some([exchange.initiator, exchange.invited]),
+                now,
+                "cipher_incompatible",
+            );
             return None;
         }
         let lan = (exchange.initiator.address.is_ipv4() && exchange.invited.address.is_ipv4())
@@ -1080,10 +1156,13 @@ impl SessionMap {
             return None;
         } // recovery of Grant is only valid for initial consent
         stored.last_acceptance_reply = now;
-        Some([
+        let delivery = [
             (initiator, stored.grant(id, exchange.initiator, now)?),
             (invited, stored.grant(id, exchange.invited, now)?),
-        ])
+        ];
+        self.peer_exchanges
+            .clear_rejection([exchange.initiator, exchange.invited]);
+        Some(delivery)
     }
     fn peer_renewal(
         &mut self,
@@ -1656,9 +1735,19 @@ pub(super) async fn panel_snapshot(profile: &ProfileRuntime, offset: usize) -> s
         })
         .collect();
     paused.sort_unstable();
-    let last_rejection = exchanges.last_rejection.map(|(at, reason)| {
-        json!({"reason":reason, "age_secs":now.saturating_duration_since(at).as_secs()})
-    });
+    let last_rejection = exchanges.last_rejection
+        .filter(|(at, _)| now.saturating_duration_since(*at) < PAIR_REJECTION_LIFETIME)
+        .map(|(at, reason)| json!({"reason":reason, "age_secs":now.saturating_duration_since(at).as_secs()}));
+    let pair_rejections: Vec<_> = exchanges.pair_rejections.iter().rev()
+        .filter(|entry| now.saturating_duration_since(entry.at) < PAIR_REJECTION_LIFETIME)
+        .filter_map(|entry| {
+            let endpoint = |p: Participant| {
+                let session = sessions.get_by_address(p.address).filter(|s| s.session_id == p.session_id)?;
+                Some(json!({"user":session.username, "vpn_address":p.address}))
+            };
+            Some(json!({"endpoints":[endpoint(entry.endpoints[0])?, endpoint(entry.endpoints[1])?],
+                "reason":entry.reason, "age_secs":now.saturating_duration_since(entry.at).as_secs()}))
+        }).collect();
     json!({"enabled":profile.peer_direct_enabled.load(Ordering::Acquire),
         "lan_enabled":profile.peer_lan_enabled.load(Ordering::Acquire),
         "cipher": profile.peer_direct_cipher.as_str(),
@@ -1666,7 +1755,8 @@ pub(super) async fn panel_snapshot(profile: &ProfileRuntime, offset: usize) -> s
             .chain(exchanges.untracked_policy_until).filter(|until| *until > now)
             .max().map_or(0, |until| until.saturating_duration_since(now).as_secs().max(1)),
         "observer_ready":profile.peer_observer.is_ready(), "total":active.len(), "offset":offset,
-        "page_size":PEER_PAGE_SIZE, "pairs":pairs, "paused":paused, "last_rejection":last_rejection})
+        "page_size":PEER_PAGE_SIZE, "pairs":pairs, "paused":paused,
+        "last_rejection":last_rejection, "pair_rejections":pair_rejections})
 }
 
 /// Run after an administrative policy change, including nonterminal bandwidth/expiry updates.
@@ -1706,8 +1796,20 @@ pub(super) async fn observed_path_changed(
     }
 }
 
+fn encode_peer_frames(message: Message) -> Result<Vec<Vec<u8>>, control_v2::ControlV2Error> {
+    let message_id = match &message {
+        Message::Grant {
+            id,
+            lan: Some(scope),
+            ..
+        } if scope.requires_v2() => u32::from_be_bytes([id[0], id[1], id[2], id[3]]).max(1),
+        _ => rand::random::<u32>().max(1),
+    };
+    message.encode_frames(message_id)
+}
+
 fn send(session: &SessionShared, message: Message) {
-    let Ok(frames) = message.encode_frames(rand::random::<u32>().max(1)) else {
+    let Ok(frames) = encode_peer_frames(message) else {
         return;
     };
     let Some((writer, pool)) = session.pick_stream(0) else {
@@ -2028,6 +2130,89 @@ mod tests {
                 _ => panic!("expected peer invitation"),
             }
         }
+    }
+
+    #[test]
+    fn lan_v2_grant_retry_completes_an_inflight_message() {
+        let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
+        let id = f.invite();
+        let now = f.now + Duration::from_secs(1);
+        assert_eq!(
+            f.receive(
+                2,
+                Message::Accept {
+                    listen_port: 45444,
+                    cipher: None,
+                    id,
+                    request_id: CONSENT,
+                    local_key: SECOND,
+                },
+                Duration::from_secs(1),
+            )
+            .len(),
+            2
+        );
+        let exchange = f.map.peer_exchanges.active.get_mut(&id).unwrap();
+        let prefixes = |site| {
+            let mut list = LanPrefixes::default();
+            for subnet in 0..24 {
+                list.insert(format!("192.{site}.{subnet}.0/24").parse().unwrap())
+                    .unwrap();
+            }
+            list
+        };
+        exchange.lan = Some(LanScope {
+            local: prefixes(10),
+            peer: prefixes(20),
+        });
+        for side in [exchange.initiator, exchange.invited] {
+            use control_v2::ReassemblyOutcome::{Complete, Pending};
+            let first = encode_peer_frames(exchange.grant(id, side, now).unwrap()).unwrap();
+            let later = now + Duration::from_secs(2);
+            let retry = encode_peer_frames(exchange.grant(id, side, later).unwrap()).unwrap();
+            assert!(first.len() > 1);
+            assert_eq!(first, retry);
+            let mut reassembly = control_v2::Reassembler::new();
+            for part in &first[..first.len() - 1] {
+                let part = control_v2::decode(part).unwrap();
+                assert!(matches!(reassembly.push(now, part), Ok(Pending)));
+            }
+            let last = control_v2::decode(retry.last().unwrap()).unwrap();
+            assert!(matches!(reassembly.push(later, last), Ok(Complete(_))));
+        }
+    }
+
+    #[test]
+    fn transient_pacing_keeps_another_pairs_policy_diagnostic() {
+        let now = Instant::now();
+        let endpoint = |id| Participant {
+            address: IpAddr::from([10, 77, 0, id]),
+            session_id: u64::from(id),
+        };
+        let pair = [endpoint(1), endpoint(2)];
+        let mut exchanges = Exchanges::default();
+        exchanges.reject(Some(pair), now, "cipher_incompatible");
+        exchanges.reject(Some([pair[1], pair[0]]), now, "lan_proposal_pacing");
+        for peer in 3..100 {
+            exchanges.reject(
+                Some([endpoint(1), endpoint(peer)]),
+                now,
+                "lan_proposal_pacing",
+            );
+        }
+        assert_eq!(exchanges.pair_rejections.len(), MAX_PAIR_REJECTIONS);
+        assert_eq!(exchanges.pair_rejections[0].reason, "cipher_incompatible");
+        exchanges.clear_rejection([pair[1], pair[0]]);
+        assert!(exchanges
+            .pair_rejections
+            .iter()
+            .all(|entry| entry.endpoints != pair));
+        exchanges.reject(
+            Some(pair),
+            now + PAIR_REJECTION_LIFETIME,
+            "lan_proposal_pacing",
+        );
+        assert_eq!(exchanges.pair_rejections.len(), 1);
     }
 
     #[test]

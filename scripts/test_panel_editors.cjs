@@ -49,6 +49,22 @@ function userMutationFixture() {
   return {apiFetch,writes,finish:response=>finish(response)};
 }
 async function main() {
+  await check('direct-peer refusals identify the pair and translate LAN pacing', () => {
+    const {model, html} = component('transport.html', 'transportHealthPage', {
+      qeliT: key => ({
+        'Waiting for LAN invitation slot': 'Ожидание очереди согласования LAN',
+        sec: 'с',
+      }[key] || key),
+    });
+    const entry = {
+      endpoints: [{user: 'office-a', vpn_address: '10.77.0.2'}, {user: 'office-b', vpn_address: '10.77.0.3'}],
+      reason: 'lan_proposal_pacing',
+      age_secs: 3,
+    };
+    assert.match(html, /peerRejectionPair\(entry\)/);
+    assert.equal(model.peerRejectionPair(entry),
+      'office-a (10.77.0.2) ↔ office-b (10.77.0.3) · Ожидание очереди согласования LAN · 3 с');
+  });
   await check('direct cipher editing sends every supported value and preserves it when routing is disabled', async () => {
     const submitted = [];
     const {model, html} = component('config.html', 'configPage', {

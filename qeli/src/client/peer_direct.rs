@@ -1551,6 +1551,9 @@ async fn pump(
                         }
                         lock_or_recover(&out.proof, "peer::proof")
                             .reject_datagram_size(packet.len());
+                        // The rejected datagram was never sent. If the record
+                        // was fragmented, the peer still lacks a required part.
+                        pair.recover_unsent(packet);
                         continue;
                     }
                     pair.stats.tx[which.index()].fetch_add(packet.len() as u64, Ordering::Relaxed);

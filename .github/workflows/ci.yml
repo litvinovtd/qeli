@@ -217,6 +217,9 @@ jobs:
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp overlap
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp nat
           sudo python3 -B ../scripts/p2p_profile_slot_capacity.py "$PWD/target/release/qeli"
+      - name: Route 24 subnets per gateway over PEER_LAN_V2 with kill switch
+        timeout-minutes: 7
+        run: sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" udp v2
       - name: Verify direct peer management and telemetry through the panel
         timeout-minutes: 10
         run: sudo python3 -B ../scripts/p2p_peer_panel_netns.py "$PWD/target/release/qeli"

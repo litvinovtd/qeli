@@ -6,16 +6,13 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import sys
 import tempfile
 import time
 
 from p2p_profile_auto_netns import ECHO, ECHO_PORT, FLOW, Fixture, IPS, TUN, run, wait
 from p2p_profile_auto_nat import NatFixture
-
-NETWORKS = {"a": "192.168.10.0/24", "b": "192.168.20.0/24"}
-HOSTS = {"a": "192.168.10.10", "b": "192.168.20.10"}
-
 
 class LanFixture(Fixture):
     def __init__(self, work, binary, primary, overlap, offices="ab"):
@@ -94,6 +91,9 @@ table ip office {{
 }}
 """)
 
+    def verify_direct_scope(self):
+        pass
+
     def verify_lan(self):
         self.setup()
         self.configure()
@@ -103,12 +103,12 @@ table ip office {{
             run(*self.ns(name, "iptables", "-C", "OUTPUT", "-j", "QELI_KS_" + TUN))
         checked_echo = ECHO.replace("sock, _ = listener.accept()", "sock, addr = listener.accept()\n"
                                     "        print('ACCEPT', addr[0], flush=True)")
-        self.start("hb", "lan-echo", sys.executable, "-u", "-c", checked_echo, HOSTS["b"], str(ECHO_PORT))
+        self.start("hb", "lan-echo", sys.executable, "-u", "-c", checked_echo, self.hosts["b"], str(ECHO_PORT))
         log = self.work / "lan-echo.log"
         wait(lambda: "READY" in log.read_text(), 6, "LAN echo listener")
-        self.start("ha", "flow-lan", sys.executable, "-u", "-c", FLOW, HOSTS["b"], str(ECHO_PORT))
+        self.start("ha", "flow-lan", sys.executable, "-u", "-c", FLOW, self.hosts["b"], str(ECHO_PORT))
         flow = wait(lambda: self.flow("lan"), 20, "LAN flow via relay")
-        assert f"ACCEPT {HOSTS['a']}" in log.read_text()
+        assert f"ACCEPT {self.hosts['a']}" in log.read_text()
         addr = identities["b"][0]
 
         def sample(label, route, timeout=48):
@@ -137,6 +137,7 @@ table ip office {{
             return
 
         sample("direct_udp", "udp_direct")
+        self.verify_direct_scope()
         self.cut("udp", True)
         sample("udp_blocked", "tcp_direct", 18)
         self.cut("tcp", True)
@@ -151,7 +152,7 @@ table ip office {{
         self.server.send_signal(signal.SIGHUP)
         wait(lambda: self.peers("a").get(addr, {}).get("path") != "udp", 32, "LAN revoke")
         sample("revoked_lan", "relay", 15)
-        assert re.findall(r"^ACCEPT.+", log.read_text(), re.M) == [f"ACCEPT {HOSTS['a']}"]
+        assert re.findall(r"^ACCEPT.+", log.read_text(), re.M) == [f"ACCEPT {self.hosts['a']}"]
 
 
 class NatLanFixture(LanFixture):
@@ -162,6 +163,88 @@ class NatLanFixture(LanFixture):
         self.private = {"a": "192.168.31.2", "b": "192.168.32.2"}
         self.names.update({f"n{name}": f"qp{os.getpid():x}n{name}" for name in self.private})
         NatFixture.setup(self)
+
+
+class LargeLanFixture(NatLanFixture):
+    """Two NAT gateways and a routed flow whose source and destination need V2."""
+
+    def __init__(self, work, binary, primary, overlap):
+        self.client_names = tuple("ab")
+        self.peer_disabled = set()
+        super().__init__(work, binary, primary, overlap)
+        self.prefixes = {
+            name: [f"10.{site}.{subnet}.0/24" for subnet in range(24)]
+            for site, name in enumerate("ab", 101)
+        }
+        self.networks = {name: prefixes[-1] for name, prefixes in self.prefixes.items()}
+        self.hosts = {name: network.replace(".0/24", ".10") for name, network in self.networks.items()}
+
+    def setup(self):
+        super().setup()
+        for name, prefixes in self.prefixes.items():
+            lines = [f"addr add {prefix.replace('.0/24', '.1/24')} dev lan" for prefix in prefixes[:-1]]
+            run("ip", "-n", self.names[name], "-batch", "-", input="\n".join(lines) + "\n")
+
+    def start(self, node, label, *args, **env):
+        if label == "server":
+            users = self.work / "users.conf"
+            content = users.read_text()
+            for name, prefixes in self.prefixes.items():
+                lines = "\n".join(f"client_subnet = {prefix}" for prefix in prefixes[:-1])
+                marker = f"[user:{name}]"
+                content = content.replace(marker, f"{marker}\n{lines}", 1)
+            users.write_text(content)
+        process = super().start(node, label, *args, **env)
+        if label == "b":
+            self.gateway_b = process
+        return process
+
+    def verify_direct_scope(self):
+        expected = {net for prefixes in self.prefixes.values() for net in prefixes}
+        routes = json.loads(run(*self.ns("s", "ip", "-j", "-4", "route", "show", "table", "main")).stdout)
+        installed = {route["dst"] for route in routes if route.get("dev") == "psrv0" and route.get("metric") == 42760}
+        assert installed == expected, {"missing": sorted(expected - installed), "extra": sorted(installed - expected)}
+
+        def exact_grant():
+            with socket.socket(socket.AF_UNIX) as control:
+                control.settimeout(4)
+                control.connect(str(self.work / "control.sock"))
+                control.sendall(b'{"cmd":"peer-stats","profile":"pair","peer_offset":0}\n')
+                with control.makefile("rb") as reply:
+                    result = json.loads(reply.readline(262144))
+            assert result["ok"], result
+            for row in json.loads(result["message"])["pairs"]:
+                names = [entry["user"] for entry in row["endpoints"]]
+                if set(names) == set(self.prefixes) and row["status"] == "authorized":
+                    return row["lan"] is not None and all(
+                        set(prefixes) == set(self.prefixes[name])
+                        for name, prefixes in zip(names, row["lan"], strict=True)
+                    )
+            return False
+
+        wait(exact_grant, 12, "server did not authorize the complete 24-prefix LAN V2 scope")
+        print(json.dumps({"case": "peer_lan_v2", "prefixes_per_gateway": 24, "kernel_routes": len(installed),
+                          "source_and_destination_prefix": 24}), flush=True)
+
+    def verify_lan(self):
+        super().verify_lan()
+        # Model an independent route manager replacing one of the former
+        # gateway routes while the lease is still live.
+        foreign = self.prefixes["b"][0]
+        ip = self.ns("s", "ip", "-4", "route")
+        run(*ip, "del", foreign, "dev", "psrv0", "proto", "boot", "metric", "42760")
+        run(*ip, "add", foreign, "dev", "psrv0", "proto", "static", "metric", "42760")
+        self.gateway_b.terminate()
+        self.gateway_b.wait(timeout=20)
+
+        def remaining():
+            routes = run(*self.ns("s", "ip", "-4", "-j", "route", "show", "table", "main")).stdout
+            return {row["dst"]: row for row in json.loads(routes)
+                    if row.get("dst") in self.prefixes["b"]}
+
+        wait(lambda: set(remaining()) == {foreign}, 50, "owned routes survived client disconnect")
+        assert remaining()[foreign].get("protocol") == "static"
+        print(json.dumps({"case": "lan_route_cleanup", "owned_removed": 23, "foreign_preserved": True}), flush=True)
 
 
 class OfficeMesh(LanFixture):
@@ -397,8 +480,8 @@ if __name__ == "__main__":
     primary = sys.argv[2] if len(sys.argv) > 2 else "tcp"
     assert primary in ("tcp", "udp")
     variant = sys.argv[3:]
-    assert variant in ([], ["overlap"], ["nat"], ["five"], ["five-nat"], ["six-dual"], ["five-idle"])
-    fixture_class = NatLanFixture if variant == ["nat"] else LanFixture
+    assert variant in ([], ["overlap"], ["nat"], ["v2"], ["five"], ["five-nat"], ["six-dual"], ["five-idle"])
+    fixture_class = {"nat": NatLanFixture, "v2": LargeLanFixture}.get(next(iter(variant), ""), LanFixture)
     with tempfile.TemporaryDirectory(prefix="qeli-direct-lan-") as directory:
         args = (Path(directory), Path(sys.argv[1]).resolve(), primary)
         if variant in (["five"], ["five-nat"], ["six-dual"], ["five-idle"]):

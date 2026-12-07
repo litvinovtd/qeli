@@ -4935,6 +4935,44 @@ fn queue_tcp_uplink(
     counters.note(UplinkDrop::NoCarrier);
 }
 
+#[cfg(all(
+    feature = "experimental-peer-client",
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    )
+))]
+fn queue_tcp_peer_control(
+    outs: &std::sync::Mutex<Vec<ClientStreamSender>>,
+    next_frame: impl FnOnce() -> Option<Vec<u8>>,
+) {
+    // Reserve capacity before polling state. Saturation must not consume a
+    // grant ACK or renewal attempt. The terminal queue remains separate.
+    let reservation = {
+        let writers = crate::util::lock_or_recover(outs, "client::outs");
+        writers.iter().find_map(|writer| {
+            writer
+                .sender
+                .clone()
+                .try_reserve_owned()
+                .ok()
+                .map(|permit| (permit, writer.metrics.clone()))
+        })
+    };
+    if let Some((permit, metrics)) = reservation {
+        if let Some(frame) = next_frame() {
+            let ticket = metrics.as_ref().map(|row| row.admit(frame.len()));
+            permit.send(QueuedUplink {
+                packet: ClientUplink::Owned(frame),
+                ticket,
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tcp_uplink_tests {
     use super::*;
@@ -4953,6 +4991,29 @@ mod tcp_uplink_tests {
             },
             receiver,
         )
+    }
+
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
+    ))]
+    #[test]
+    fn peer_control_is_polled_only_after_reserving_tcp_queue_space() {
+        let (writer, mut rx) = stream(0);
+        assert!(writer
+            .try_send(ClientUplink::Owned(b"data".to_vec()))
+            .is_ok());
+        let outs = std::sync::Mutex::new(vec![writer]);
+        queue_tcp_peer_control(&outs, || panic!("full queue polled peer control"));
+        assert_eq!(rx.try_recv().unwrap().packet.as_ref(), b"data");
+        queue_tcp_peer_control(&outs, || Some(b"grant ACK".to_vec()));
+        assert_eq!(rx.try_recv().unwrap().packet.as_ref(), b"grant ACK");
     }
 
     #[test]
@@ -8033,17 +8094,11 @@ where
             _ = cancel_tick.tick() => {
                 if cancel.load(Ordering::Acquire) { break; }
                 #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
-                if let Some(frame) = peer_control_output(&peer_consent)
-                    .or_else(|| direct_paths.keepalive())
-                    .or_else(|| direct_paths.telemetry())
-                {
-                    // This is advisory control. Use a live stream's ordinary bounded queue,
-                    // preserving the reserved queue for terminal events and their ACKs.
-                    let writers = crate::util::lock_or_recover(&outs, "client::outs");
-                    if let Some(writer) = writers.iter().find(|s| !s.is_closed() && s.sender.capacity() > 0) {
-                        let _ = writer.try_send(ClientUplink::Owned(frame));
-                    }
-                }
+                queue_tcp_peer_control(&outs, || {
+                    peer_control_output(&peer_consent)
+                        .or_else(|| direct_paths.keepalive())
+                        .or_else(|| direct_paths.telemetry())
+                });
                 #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                 direct_paths.refresh().await;
             }

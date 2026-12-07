@@ -860,6 +860,8 @@
       'Incompatible direct ciphers': 'Несовместимые шифры прямой связи',
       'Pair paused': 'Прямая связь пары приостановлена',
       'Proposal rate limit': 'Лимит запросов на согласование',
+      'Waiting for LAN invitation slot': 'Ожидание очереди согласования LAN',
+      'Recent direct-peer refusals by pair': 'Недавние отказы Direct Peer по парам',
       'sec': 'с',
       'UDP verified': 'UDP проверен',
       'UDP unavailable': 'UDP недоступен',
