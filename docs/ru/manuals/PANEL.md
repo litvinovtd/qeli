@@ -1094,6 +1094,41 @@ wire-режимы/REALITY — в [CONFIG.md](CONFIG.md).
 Подробности проверены общим [runtime-сценарием](../../../scripts/audit_panel_config_lifecycle.py)
 и записаны в [реестре D07](../plans/AUDIT-DEBT.md).
 
+## API для интеграций и токены администратора
+
+Откройте **API → Пользователи** в панели и выпустите токен администратора. Если
+интеграций несколько, задайте каждой своё имя, чтобы перевыпускать и отзывать токены
+по одному. Скопируйте токен при выпуске или перевыпуске. Qeli показывает секрет один
+раз и хранит только хеш. Перевыпуск и отзыв действуют со следующего запроса без
+перезапуска сервера. Вкладка **API → Методы** показывает маршруты и их описания.
+
+Локальный CLI работает с тем же хранилищем. Запускайте команды от пользователя
+сервиса Qeli (`qeli` при стандартной установке Debian или пользователь контейнера
+в Docker). Для выпуска, перевыпуска и отзыва имя по умолчанию — `admin`.
+
+```bash
+sudo -u qeli qeli api-token create NetworkHelm
+sudo -u qeli qeli api-token list
+sudo -u qeli qeli api-token rotate NetworkHelm
+sudo -u qeli qeli api-token revoke NetworkHelm
+```
+
+Файл токенов — `$STATE_DIRECTORY/api-tokens.json`. Путь по умолчанию —
+`/var/lib/qeli/api-tokens.json`. Используйте одинаковый каталог состояния для службы
+и CLI. В Docker сохраняйте `/var/lib/qeli` между пересозданиями контейнера.
+
+Добавьте `/api/v1` к URL панели с учётом `base_path`. Передавайте
+`Authorization: Bearer <token>` по HTTPS или через локальный SSH-туннель панели.
+На API действует IP-список разрешённых адресов панели. `GET /api/v1/methods` отдаёт
+каталог в JSON. Перед изменением конфигурации прочитайте `revision` и передайте её
+как `expected_revision`. Примените сохранённые настройки отдельной операцией.
+Проверяйте поле `ok` в JSON вместе с HTTP-статусом.
+
+```bash
+printf 'Authorization: Bearer %s\n' "$QELI_API_TOKEN" |
+  curl --header @- https://vpn.example.com/qeli/api/v1/status
+```
+
 ## Авторизация API и ограничение попыток
 
 <!-- normative-sync: panel-web-auth-v1 -->

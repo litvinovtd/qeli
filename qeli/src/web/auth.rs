@@ -141,6 +141,10 @@ fn cookie_authed(headers: &HeaderMap, web_cfg: &WebConfig) -> bool {
     }
 }
 
+pub(super) fn is_panel_admin(headers: &HeaderMap, web_cfg: &WebConfig) -> bool {
+    !web_cfg.password_hash.is_empty() && cookie_authed(headers, web_cfg)
+}
+
 fn verify_session_token(token: &str, web_cfg: &WebConfig) -> bool {
     let (payload, sig) = match token.split_once('.') {
         Some(parts) => parts,
@@ -446,6 +450,13 @@ impl FromRequestParts<Arc<ServerState>> for AuthGuard {
         parts: &mut Parts,
         state: &Arc<ServerState>,
     ) -> Result<Self, Self::Rejection> {
+        if parts
+            .extensions
+            .get::<super::api_access::BearerAdmin>()
+            .is_some()
+        {
+            return Ok(AuthGuard);
+        }
         // Live web settings (hot-reloadable: a panel password/allowlist change
         // applies without a full restart). Cloned so no read guard is held across
         // the Argon2 await below.

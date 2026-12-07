@@ -294,6 +294,8 @@ pub mod server;
 // `tun::tap` contains the platform-neutral Ethernet framing helpers consumed by the
 // fd-backed Android/macOS core. The actual TUN device implementation remains Linux-only
 // inside `tun::iface`.
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub mod api_tokens;
 #[cfg(any(
     all(target_os = "linux", any(feature = "client", feature = "server")),
     all(

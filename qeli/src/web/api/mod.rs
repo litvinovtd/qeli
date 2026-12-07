@@ -16,6 +16,7 @@ mod system;
 mod transport;
 mod usage;
 mod users;
+pub(in crate::web) mod v1;
 
 use crate::server::ServerState;
 use axum::{

@@ -1086,6 +1086,41 @@ restart. These boundaries are checked by the shared
 [runtime scenario](../../../scripts/audit_panel_config_lifecycle.py) and recorded
 in the [D07 register](../plans/AUDIT-DEBT.md).
 
+## Integration API and administrator tokens
+
+Open **API → Users** in the panel to issue an administrator token. Use a distinct
+name for each integration if you need to rotate or revoke them independently.
+Copy the token when issued or rotated. Qeli displays the secret once and stores
+only its hash. Rotating or revoking takes effect on the next request, without a
+server restart. **API → Methods** shows the routes and their descriptions.
+
+The local CLI shares the panel's token store. Run it as the Qeli service user
+(`qeli` for the default Debian installation, or the container user in Docker).
+Omitting the name in create, rotate or revoke selects `admin`.
+
+```bash
+sudo -u qeli qeli api-token create NetworkHelm
+sudo -u qeli qeli api-token list
+sudo -u qeli qeli api-token rotate NetworkHelm
+sudo -u qeli qeli api-token revoke NetworkHelm
+```
+
+The store lives in `$STATE_DIRECTORY/api-tokens.json`, defaulting to
+`/var/lib/qeli/api-tokens.json`. Use the same state directory for the service and
+the CLI. Persist `/var/lib/qeli` in Docker to keep tokens across container replacement.
+
+Use the panel URL, including its configured `base_path`, with `/api/v1` appended.
+Authenticate with `Authorization: Bearer <token>` over HTTPS or through the panel's
+loopback SSH tunnel. The panel IP allowlist also applies to the integration API.
+`GET /api/v1/methods` provides the catalog as JSON. For configuration writes, read
+the current `revision` first, submit it as `expected_revision`, and explicitly apply
+the saved settings when ready. Check `ok` in the JSON reply as well as the HTTP status.
+
+```bash
+printf 'Authorization: Bearer %s\n' "$QELI_API_TOKEN" |
+  curl --header @- https://vpn.example.com/qeli/api/v1/status
+```
+
 ## API authentication and attempt limits
 
 <!-- normative-sync: panel-web-auth-v1 -->
