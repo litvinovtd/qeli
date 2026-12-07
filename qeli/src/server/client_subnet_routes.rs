@@ -24,15 +24,20 @@ struct HostRoute {
     metric: Option<u32>,
     #[serde(rename = "type")]
     kind: Option<String>,
+    protocol: Option<String>,
+    scope: Option<String>,
     #[serde(flatten)]
     attributes: BTreeMap<String, serde_json::Value>,
 }
 
 impl HostRoute {
-    fn owned(&self, tun: &str) -> bool {
+    fn owned(&self, family: &str, tun: &str) -> bool {
         self.dev.as_deref() == Some(tun)
             && self.metric == Some(METRIC)
             && self.kind.as_deref().is_none_or(|kind| kind == "unicast")
+            // ip omits the default boot protocol from its JSON listing.
+            && self.protocol.as_deref().is_none_or(|proto| matches!(proto, "3" | "boot"))
+            && (family != "-4" || matches!(self.scope.as_deref(), Some("253" | "link")))
             && ["gateway", "via", "nexthops", "nhid", "from", "encap", "tos"]
                 .iter()
                 .all(|attribute| !self.attributes.contains_key(*attribute))
@@ -141,7 +146,7 @@ async fn inventory(
 ) -> Result<BTreeMap<IpNet, Ownership>> {
     let output = ip(
         family,
-        &["-j", "route", "show", "table", "main"],
+        &["-j", "-N", "route", "show", "table", "main"],
         None,
         IP_TIMEOUT,
     )
@@ -154,7 +159,7 @@ async fn inventory(
         let prefix = destination(&row.dst).context("invalid destination returned by ip route")?;
         if wanted.contains(&prefix) {
             let ownership = routes.entry(prefix).or_default();
-            if row.owned(tun) {
+            if row.owned(family, tun) {
                 ownership.has_owned = true;
             } else {
                 ownership.has_foreign = true;
@@ -170,26 +175,25 @@ async fn change(family: &str, add: bool, prefixes: &BTreeSet<IpNet>, tun: &str) 
         return Ok(());
     }
     let action = if add { "add" } else { "del" };
+    let metric = METRIC.to_string();
+    let mut selector = vec!["dev", tun, "proto", "boot", "metric", metric.as_str()];
+    if family == "-4" {
+        selector.extend(["scope", "link"]);
+    }
     if tun.contains(['\'', '"', '\\', '#']) || tun.chars().any(char::is_whitespace) {
         // ip's batch parser treats these characters as syntax. Existing devices
         // with such names keep literal argv handling and the same time budget.
         let deadline = tokio::time::Instant::now() + IP_TIMEOUT;
         let mut first_error = None;
-        let metric = METRIC.to_string();
         for prefix in prefixes {
             let budget = deadline.saturating_duration_since(tokio::time::Instant::now());
             if budget.is_zero() {
                 bail!("host route {action} timed out on device {tun}");
             }
             let cidr = prefix.to_string();
-            if let Err(error) = ip(
-                family,
-                &["route", action, &cidr, "dev", tun, "metric", &metric],
-                None,
-                budget,
-            )
-            .await
-            {
+            let mut args = vec!["route", action, "unicast", &cidr];
+            args.extend(&selector);
+            if let Err(error) = ip(family, &args, None, budget).await {
                 if add {
                     return Err(error);
                 }
@@ -200,8 +204,12 @@ async fn change(family: &str, add: bool, prefixes: &BTreeSet<IpNet>, tun: &str) 
     }
     let mut lines = String::new();
     for prefix in prefixes {
-        writeln!(lines, "route {action} {prefix} dev {tun} metric {METRIC}")
-            .expect("format route batch");
+        writeln!(
+            lines,
+            "route {action} unicast {prefix} {}",
+            selector.join(" ")
+        )
+        .expect("format route batch");
     }
     let args: &[&str] = if add {
         &["-batch", "-"]
@@ -210,6 +218,27 @@ async fn change(family: &str, add: bool, prefixes: &BTreeSet<IpNet>, tun: &str) 
     };
     ip(family, args, Some(&lines), IP_TIMEOUT).await?;
     Ok(())
+}
+
+async fn remove_owned(family: &str, wanted: &BTreeSet<IpNet>, tun: &str) -> Result<()> {
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let before = inventory(family, wanted, tun).await?;
+    let owned = before
+        .iter()
+        .filter_map(|(&prefix, route)| (route.has_owned && !route.has_foreign).then_some(prefix))
+        .collect::<BTreeSet<_>>();
+    if before.values().all(|route| !route.has_owned) {
+        return Ok(());
+    }
+    let removed = change(family, false, &owned, tun).await;
+    let after = inventory(family, wanted, tun).await?;
+    if after.values().all(|ownership| !ownership.has_owned) {
+        return Ok(());
+    }
+    removed?;
+    bail!("owned {family} host routes remain after cleanup on {tun}")
 }
 
 async fn install(family: &str, wanted: &BTreeSet<IpNet>, tun: &str) -> Result<BTreeSet<IpNet>> {
@@ -249,20 +278,12 @@ async fn rollback(
     error: anyhow::Error,
 ) -> anyhow::Error {
     // ip -batch may have committed only part of the list. Delete the tentative
-    // prefixes using the same device and metric, then confirm none of our
+    // prefixes using the original route selectors, then confirm none of our
     // routes remains. Routes adopted from before this operation are excluded.
-    let cleanup = change(family, false, pending, tun).await;
-    if cleanup.is_ok()
-        || inventory(family, pending, tun)
-            .await
-            .is_ok_and(|routes| routes.values().all(|ownership| !ownership.has_owned))
-    {
-        return error;
+    match remove_owned(family, pending, tun).await {
+        Ok(()) => error,
+        Err(cleanup) => anyhow!("{error:#}; rollback of {family} routes failed: {cleanup:#}"),
     }
-    anyhow!(
-        "{error:#}; rollback of {family} routes failed: {:#}",
-        cleanup.unwrap_err()
-    )
 }
 
 pub(super) async fn program(add: bool, cidrs: &[String], tun: &str) -> Result<()> {
@@ -280,8 +301,8 @@ pub(super) async fn program(add: bool, cidrs: &[String], tun: &str) -> Result<()
     ensure!(!tun.is_empty(), "host route update requires a device name");
     let [v4, v6] = &families;
     if !add {
-        let a = change("-4", false, v4, tun).await;
-        let b = change("-6", false, v6, tun).await;
+        let a = remove_owned("-4", v4, tun).await;
+        let b = remove_owned("-6", v6, tun).await;
         return a.and(b);
     }
     let mut added_v4 = BTreeSet::new();
@@ -318,12 +339,15 @@ mod tests {
             "2001:db8::1/128"
         );
         let owned = |extra| {
-            let row = format!(r#"{{"dst":"10.9.0.2","dev":"vpn0","metric":42760{extra}}}"#);
+            let row =
+                format!(r#"{{"dst":"10.9.0.2","dev":"vpn0","metric":42760,"scope":"253"{extra}}}"#);
             serde_json::from_str::<HostRoute>(&row)
                 .unwrap()
-                .owned("vpn0")
+                .owned("-4", "vpn0")
         };
         assert!(owned(""));
+        assert!(owned(r#","protocol":"3""#));
+        assert!(!owned(r#","protocol":"4""#));
         assert!(!owned(r#","gateway":"10.9.0.1""#));
         assert!(!owned(r#","nhid":1"#));
         assert!(!owned(r#","type":"blackhole""#));

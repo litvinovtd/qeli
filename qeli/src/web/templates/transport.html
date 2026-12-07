@@ -129,11 +129,19 @@
                   <div x-show="peers.policy_revoking_secs > 0" class="text-xs text-slate-400" role="status">
                     <span>Policy revocation pending</span> · <span x-text="peerAge(peers.policy_revoking_secs)"></span>
                   </div>
-                  <div x-show="peers.last_rejection" class="text-xs text-slate-400">
+                  <div x-show="peers.last_rejection && !peers.pair_rejections?.length" class="text-xs text-slate-400">
                     <span>Last direct-peer refusal</span>
                     <span x-text="peerRejectionLabel()"></span>
                     <span x-text="peerRejectionAge()"></span>
                   </div>
+                  <details x-show="peers.pair_rejections?.length" class="text-xs text-slate-400">
+                    <summary>Recent direct-peer refusals by pair</summary>
+                    <ul>
+                      <template x-for="entry in peers.pair_rejections" :key="entry.endpoints.map(endpoint => endpoint.vpn_address).join('|')">
+                        <li x-text="peerRejectionPair(entry)"></li>
+                      </template>
+                    </ul>
+                  </details>
                   <form class="flex flex-wrap gap-2" @submit.prevent="pausePair(peerFirst, peerSecond)">
                     <input class="inp inp-compact" x-model.trim="peerFirst" placeholder="First account" aria-label="First account" required maxlength="64">
                     <input class="inp inp-compact" x-model.trim="peerSecond" placeholder="Second account" aria-label="Second account" required maxlength="64">
@@ -355,6 +363,10 @@ function transportHealthPage() {
     pairAccounts(pair) { return pair.endpoints.map(endpoint => endpoint.user).join(' ↔ '); },
     peerRejectionLabel() { return this.peerLabel(this.peers?.last_rejection?.reason); },
     peerRejectionAge() { return this.peerAge(this.peers?.last_rejection?.age_secs); },
+    peerRejectionPair(entry) {
+      const endpoints = entry.endpoints.map(endpoint => endpoint.user + ' (' + endpoint.vpn_address + ')');
+      return endpoints.join(' ↔ ') + ' · ' + this.peerLabel(entry.reason) + ' · ' + this.peerAge(entry.age_secs);
+    },
     peerReportAge(endpoint) { return this.peerAge(endpoint.report?.age_secs); },
     peerReportTraffic(endpoint) {
       return 'UDP ' + fmt(endpoint.report?.udp_bytes || 0) + ' / TCP ' + fmt(endpoint.report?.tcp_bytes || 0);
@@ -378,7 +390,8 @@ function transportHealthPage() {
       return qeliT({invited:'Invitation pending', awaiting_ack:'Waiting for grant acknowledgement',
         authorized:'Grant active', lease_consent_or_account_policy:'Lease, consent or account policy',
         cipher_unsupported:'Direct cipher policy unsupported by client', cipher_incompatible:'Incompatible direct ciphers',
-        pair_paused:'Pair paused', proposal_rate_limit:'Proposal rate limit', udp_verified:'UDP verified',
+        pair_paused:'Pair paused', proposal_rate_limit:'Proposal rate limit',
+        lan_proposal_pacing:'Waiting for LAN invitation slot', udp_verified:'UDP verified',
         udp_unavailable:'UDP unavailable', tcp_unavailable:'TCP unavailable', tcp_preferred:'TCP preferred',
         no_verified_path:'No verified direct path', udp_only:'UDP only', tcp_only:'TCP only'}[status] || status || '—');
     },
