@@ -161,27 +161,30 @@ class ProfileStoreInstrumentedTest {
 
     @Test
     fun oversizedEncodedEnvelopeIsRejectedBeforeBase64Decode() {
-        val store = ProfileStore.SecureStore(context, prefsName, keyAlias)
+        // The JVM tests exercise the production byte ceilings without large
+        // allocations. Exercise the real read path on low-heap devices here.
+        val limits = ProfileStore.SizeLimits(64)
+        val store = ProfileStore.SecureStore(context, prefsName, keyAlias, limits)
         val raw = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        val oversized = "A".repeat(ProfileStore.MAX_BASE64_CHARS + 1)
+        val oversized = "A".repeat(limits.maxEncoded + 1)
         assertTrue(raw.edit().putString("profile", oversized).commit())
 
-        assertThrows(SecurityException::class.java) { store.getString("profile", null) }
+        val rejected = assertThrows(SecurityException::class.java) { store.getString("profile", null) }
+        assertEquals("encoded profile envelope exceeds the safety limit", rejected.cause?.message)
         assertEquals(oversized, raw.getString("profile", null))
     }
 
     @Test
     fun oversizedPlaintextCannotReplaceEncryptedEntry() {
-        val store = ProfileStore.SecureStore(context, prefsName, keyAlias)
+        val limits = ProfileStore.SizeLimits(64)
+        val store = ProfileStore.SecureStore(context, prefsName, keyAlias, limits)
         assertTrue(store.edit().putString("profile", "original").commit())
         val version = store.version("profile")
 
-        assertThrows(IllegalArgumentException::class.java) {
-            store.putStringIfVersion(
-                "profile",
-                version,
-                "x".repeat(ProfileStore.MAX_PROFILE_SET_BYTES + 1),
-            )
+        for (oversized in listOf("x".repeat(limits.maxPlaintext + 1), "я".repeat(limits.maxPlaintext / 2 + 1))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                store.putStringIfVersion("profile", version, oversized)
+            }
         }
         assertEquals("original", store.getString("profile", null))
         assertEquals(version, store.version("profile"))

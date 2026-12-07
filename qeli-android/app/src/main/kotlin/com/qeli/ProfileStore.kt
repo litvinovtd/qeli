@@ -39,9 +39,7 @@ object ProfileStore {
     private const val ENVELOPE_VERSION: Byte = 1
     private const val GCM_TAG_BITS = 128
     private const val GCM_IV_BYTES = 12
-    // Version byte, IV and GCM tag around bounded plaintext.
-    internal const val MAX_ENVELOPE_BYTES = MAX_PROFILE_SET_BYTES + 1 + GCM_IV_BYTES + GCM_TAG_BITS / 8
-    internal const val MAX_BASE64_CHARS = ((MAX_ENVELOPE_BYTES + 2) / 3) * 4
+    private const val ENVELOPE_OVERHEAD = 1 + GCM_IV_BYTES + GCM_TAG_BITS / 8
     private const val AAD_PREFIX = "qeli.profile-store.v2:"
 
     @Volatile
@@ -80,11 +78,31 @@ object ProfileStore {
         return store.also { singleton = it }
     }
 
+    internal class SizeLimits(val maxPlaintext: Int = MAX_PROFILE_SET_BYTES) {
+        init { require(maxPlaintext in 1..MAX_PROFILE_SET_BYTES) }
+
+        val maxEnvelope = maxPlaintext + ENVELOPE_OVERHEAD
+        val maxEncoded = ((maxEnvelope + 2) / 3) * 4
+
+        fun requirePlaintext(size: Int) {
+            require(size in 0..maxPlaintext) { "profile store plaintext exceeds $maxPlaintext bytes" }
+        }
+
+        fun requireEnvelope(size: Int) {
+            require(size in ENVELOPE_OVERHEAD..maxEnvelope) { "encrypted profile envelope has an invalid size" }
+        }
+
+        fun requireEncoded(size: Int) {
+            require(size in 0..maxEncoded) { "encoded profile envelope exceeds the safety limit" }
+        }
+    }
+
     /** Minimal encrypted preference surface for profiles and the active connection snapshot. */
     class SecureStore internal constructor(
         context: Context,
         private val preferenceName: String,
         keyAlias: String,
+        private val limits: SizeLimits = SizeLimits(),
     ) {
         private val backing = context.getSharedPreferences(preferenceName, Context.MODE_PRIVATE)
         private val key = loadOrCreateKey(keyAlias)
@@ -126,6 +144,9 @@ object ProfileStore {
             }
 
         private fun encrypt(preferenceKey: String, value: String): String {
+            // UTF-8 needs at least one byte per UTF-16 code unit. Reject obvious
+            // oversize before creating a copy or opening a Keystore operation.
+            limits.requirePlaintext(value.length)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key)
             cipher.updateAAD(aad(preferenceKey))
@@ -133,7 +154,7 @@ object ProfileStore {
             check(iv.size == GCM_IV_BYTES) { "Android Keystore returned a non-standard GCM IV" }
             val plaintext = value.toByteArray(Charsets.UTF_8)
             val ciphertext = try {
-                requirePlaintextSize(plaintext.size)
+                limits.requirePlaintext(plaintext.size)
                 cipher.doFinal(plaintext)
             } finally {
                 plaintext.fill(0)
@@ -148,12 +169,9 @@ object ProfileStore {
 
         private fun decrypt(preferenceKey: String, encoded: String): String {
             try {
-                requireBase64Size(encoded.length)
+                limits.requireEncoded(encoded.length)
                 val envelope = Base64.decode(encoded, Base64.NO_WRAP)
-                requireEnvelopeSize(envelope.size)
-                require(envelope.size >= 1 + GCM_IV_BYTES + GCM_TAG_BITS / 8) {
-                    "encrypted profile envelope is truncated"
-                }
+                limits.requireEnvelope(envelope.size)
                 val buffer = ByteBuffer.wrap(envelope)
                 require(buffer.get() == ENVELOPE_VERSION) {
                     "unsupported encrypted profile envelope version"
@@ -165,7 +183,7 @@ object ProfileStore {
                 cipher.updateAAD(aad(preferenceKey))
                 val plaintext = cipher.doFinal(ciphertext)
                 try {
-                    requirePlaintextSize(plaintext.size)
+                    limits.requirePlaintext(plaintext.size)
                     return decodeUtf8Strict(plaintext)
                 } finally {
                     plaintext.fill(0)
@@ -263,18 +281,6 @@ object ProfileStore {
         } ?: throw IllegalArgumentException("active profile index must be an integer")
         require(index in 0 until count) { "active profile index is out of range" }
         return index
-    }
-
-    internal fun requirePlaintextSize(size: Int) {
-        require(size in 0..MAX_PROFILE_SET_BYTES) { "profile store plaintext exceeds 8 MiB" }
-    }
-
-    internal fun requireEnvelopeSize(size: Int) {
-        require(size in 0..MAX_ENVELOPE_BYTES) { "encrypted profile envelope exceeds the safety limit" }
-    }
-
-    internal fun requireBase64Size(size: Int) {
-        require(size in 0..MAX_BASE64_CHARS) { "encoded profile envelope exceeds the safety limit" }
     }
 
     private fun loadOrCreateKey(alias: String): SecretKey {
