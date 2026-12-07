@@ -187,6 +187,10 @@ class LargeLanFixture(NatLanFixture):
 
     def start(self, node, label, *args, **env):
         if label == "server":
+            # The UDP session reaper must retire the stopped gateway within
+            # the fixture deadline. Use the same short idle policy as IdleOfficeMesh.
+            with (self.work / "server.conf").open("a") as profile:
+                profile.write("perf.connection.idle_timeout_secs = 12\nobf.heartbeat.enabled = false\n")
             users = self.work / "users.conf"
             content = users.read_text()
             for name, prefixes in self.prefixes.items():
@@ -242,7 +246,10 @@ class LargeLanFixture(NatLanFixture):
             return {row["dst"]: row for row in json.loads(routes)
                     if row.get("dst") in self.prefixes["b"]}
 
-        wait(lambda: set(remaining()) == {foreign}, 50, "owned routes survived client disconnect")
+        try:
+            wait(lambda: set(remaining()) == {foreign}, 50, "unexpected routes after UDP session expiry")
+        except RuntimeError as error:
+            raise RuntimeError(f"{error}: {remaining()}") from error
         assert remaining()[foreign].get("protocol") == "static"
         print(json.dumps({"case": "lan_route_cleanup", "owned_removed": 23, "foreign_preserved": True}), flush=True)
 
