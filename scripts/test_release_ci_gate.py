@@ -32,6 +32,26 @@ class AdmissionTests(unittest.TestCase):
         self.assertIn("--commit",command);self.assertEqual(command[command.index("--commit")+1],HEAD);self.assertNotIn("--branch",command)
         self.assertEqual(command[command.index("--event")+1],"push");self.assertIn("event",command[command.index("--json")+1].split(","))
 
+    def test_pending_exact_tag_uses_a_previous_success_for_the_same_source(self):
+        def run(status, conclusion, sha=HEAD, event="push"):
+            return dict(event=event, headSha=sha, status=status, conclusion=conclusion)
+
+        pending = run("in_progress", None)
+        green = run("completed", "success")
+        failed = run("completed", "failure")
+        fixture = Path("fixture-root")
+        for runs, qualified in (
+            ([pending, green], True),
+            ([pending, run("completed", "success", OTHER)], False),
+            ([pending, run("completed", "success", event="pull_request")], False),
+            ([pending, failed, green], False),
+            ([failed, green], False),
+        ):
+            with self.subTest(runs=runs), patch.object(gate, "_query",
+                    side_effect=[HEAD, json.dumps(runs)]):
+                errors = gate.check_release_ci(fixture, "v0.8.6", lambda _: None, by_commit=True)
+                self.assertEqual(not errors, qualified)
+
     def test_exact_green_commit_passes(self):
         errors, query = self.check()
         self.assertEqual(errors, [])

@@ -126,7 +126,9 @@ public sealed class TrayController : IDisposable
 
     private void RebuildMenu()
     {
+        var previousItems = _menu.Items.Cast<ToolStripItem>().ToArray();
         _menu.Items.Clear();
+        foreach (var item in previousItems) item.Dispose();
         var status = _getStatus();
         var active = _getActive();
         var peers = _peers();

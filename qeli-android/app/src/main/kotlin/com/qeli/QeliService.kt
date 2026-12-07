@@ -1363,37 +1363,43 @@ class VpnServiceImpl : VpnService() {
         var platformCommitApplied = false
         val failure = runCatching {
             if (command.action == "abort_path") return@runCatching
-            check(transportCore === core && activePlanGeneration == command.generation) {
-                "stale Android path command generation"
-            }
-            val handle = command.path.networkToken.toLongOrNull()
-                ?.takeIf { it > 0 }
-                ?: throw IllegalArgumentException("invalid Android network handle")
-            val network = Network.fromNetworkHandle(handle)
-            val cm = getSystemService(ConnectivityManager::class.java)
-                ?: throw IllegalStateException("ConnectivityManager is unavailable")
-            check(currentNetwork == network) {
-                "candidate Android network was superseded"
-            }
-            check(usableCarrierNetwork(cm, network)) {
-                "candidate Android network is no longer usable"
-            }
-            when (command.action) {
-                "prepare_path" -> Unit
-                "bind_socket" -> check(
-                    bindProtectedCandidateSocket(network, command.socketFd!!)
-                ) { "could not bind/protect the candidate socket" }
-                "commit_path" -> {
-                    check(vpnInterface != null) { "Android TUN is no longer active" }
-                    check(setUnderlyingNetworks(arrayOf(network))) {
-                        "Android rejected the committed underlying network"
-                    }
-                    platformCommitApplied = true
-                    check(activeCarrierAttempt?.commit(network) == true) { "stale Android carrier attempt" }
-                    currentNetwork = network
-                    networkSignatures[network] = physicalNetworkSignature(cm, network)
+            // Run candidate validation and platform mutation under the same monitor
+            // as network callbacks. A completed command must never replace their
+            // newer choice. Send the native acknowledgement outside the monitor.
+            synchronized(this) {
+                check(transportCore === core && activePlanGeneration == command.generation) {
+                    "stale Android path command generation"
                 }
-                else -> error("unsupported path command ${command.action}")
+                val handle = command.path.networkToken.toLongOrNull()
+                    ?.takeIf { it > 0 }
+                    ?: throw IllegalArgumentException("invalid Android network handle")
+                val network = Network.fromNetworkHandle(handle)
+                val cm = getSystemService(ConnectivityManager::class.java)
+                    ?: throw IllegalStateException("ConnectivityManager is unavailable")
+                check(currentNetwork == network) {
+                    "candidate Android network was superseded"
+                }
+                check(usableCarrierNetwork(cm, network)) {
+                    "candidate Android network is no longer usable"
+                }
+                when (command.action) {
+                    "prepare_path" -> Unit
+                    "bind_socket" -> check(
+                        bindProtectedCandidateSocket(network, command.socketFd!!)
+                    ) { "could not bind/protect the candidate socket" }
+                    "commit_path" -> {
+                        check(vpnInterface != null) { "Android TUN is no longer active" }
+                        val attempt = checkNotNull(activeCarrierAttempt) { "no Android carrier attempt" }
+                        check(!attempt.invalidated) { "stale Android carrier attempt" }
+                        check(setUnderlyingNetworks(arrayOf(network))) {
+                            "Android rejected the committed underlying network"
+                        }
+                        platformCommitApplied = true
+                        check(attempt.commit(network)) { "stale Android carrier attempt" }
+                        networkSignatures[network] = physicalNetworkSignature(cm, network)
+                    }
+                    else -> error("unsupported path command ${command.action}")
+                }
             }
         }.exceptionOrNull()
         val reason = failure?.message ?: failure?.javaClass?.simpleName
@@ -3258,6 +3264,10 @@ class VpnServiceImpl : VpnService() {
      * stack. The service is non-exported and [onStartCommand] rejects this action in release.
      */
     private fun runDebugTunSelfTest() {
+        val cm = checkNotNull(getSystemService(ConnectivityManager::class.java))
+        val carrier = checkNotNull(selectPhysicalCarrierNetwork(cm)) {
+            "No physical network is available for the VPN carrier self-test"
+        }
         fun ipv4Address() = TransportCoreNetworkAddress(
             family = "ipv4",
             address = "10.71.0.2",
@@ -3329,7 +3339,7 @@ class VpnServiceImpl : VpnService() {
 
         cases.forEachIndexed { index, (config, networkPlan) ->
             val tun = buildTunInterface(
-                config, networkPlan, withIpv6 = true, allowLan = config.allowLan)
+                config, networkPlan, carrier, withIpv6 = true, allowLan = config.allowLan)
             try {
                 check(tun.fd >= 0) { "case $index returned a closed TUN descriptor" }
             } finally {
@@ -3360,12 +3370,12 @@ class VpnServiceImpl : VpnService() {
         val fingerprint = androidTunPlanFingerprint(
             config, plan, effectiveAllowLan, Build.VERSION.SDK_INT
         )
+        val cm = checkNotNull(getSystemService(ConnectivityManager::class.java))
+        val carrier = checkNotNull(usableAttemptNetwork(cm)) {
+            "No physical network is available for the VPN carrier"
+        }
         val previous = vpnInterface
         if (previous != null && previous.fd >= 0 && activeTunFingerprint == fingerprint) {
-            val cm = getSystemService(ConnectivityManager::class.java)
-                ?: throw IllegalStateException("ConnectivityManager is unavailable")
-            val carrier = usableAttemptNetwork(cm)
-                ?: throw IllegalStateException("No physical network is available for the VPN carrier")
             if (setUnderlyingNetworks(arrayOf(carrier))) {
                 broadcastLog("Android TUN reused for NetworkPlan ${plan.generation}")
                 return TunAttachment(previous, reused = true)
@@ -3373,13 +3383,13 @@ class VpnServiceImpl : VpnService() {
             broadcastLog("Android rejected TUN carrier refresh; rebuilding the interface")
         }
         val tun = try {
-            buildTunInterface(config, plan, withIpv6 = true, allowLan = effectiveAllowLan)
+            buildTunInterface(config, plan, carrier, withIpv6 = true, allowLan = effectiveAllowLan)
         } catch (e: Exception) {
             // A negotiated IPv6 address is authoritative. Only the legacy synthetic
             // IPv6 black-hole used by an IPv4-only plan may degrade on broken ROMs.
             if (plan.addresses.any { it.family == "ipv6" }) throw e
             broadcastLog("TUN establish with IPv6 failed (${e.message}); retrying IPv4-only")
-            buildTunInterface(config, plan, withIpv6 = false, allowLan = effectiveAllowLan)
+            buildTunInterface(config, plan, carrier, withIpv6 = false, allowLan = effectiveAllowLan)
         }
         if (previous != null && previous !== tun) {
             try { previous.close() } catch (_: Exception) {}
@@ -3409,6 +3419,7 @@ class VpnServiceImpl : VpnService() {
     private fun buildTunInterface(
         config: VpnConfig,
         plan: TransportCoreNetworkPlan,
+        carrierNetwork: Network,
         withIpv6: Boolean,
         allowLan: Boolean,
     ): ParcelFileDescriptor {
@@ -3416,10 +3427,6 @@ class VpnServiceImpl : VpnService() {
         val fullTunnel = plan.fullTunnel
         val hasIpv4 = plan.addresses.any { it.family == "ipv4" }
         val hasIpv6 = plan.addresses.any { it.family == "ipv6" }
-        val cm = getSystemService(ConnectivityManager::class.java)
-            ?: throw IllegalStateException("ConnectivityManager is unavailable")
-        val carrierNetwork = usableAttemptNetwork(cm)
-            ?: throw IllegalStateException("No physical network is available for the VPN carrier")
         // A full tunnel must account for both families. If the authenticated plan is
         // IPv6-only, route IPv4 into a local synthetic sink so public IPv4 stays
         // fail-closed while API 33 excludeRoute/pre-33 complements can still carve LAN

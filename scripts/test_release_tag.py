@@ -201,7 +201,7 @@ class CIWaitTests(GitFixture):
         self.assertEqual(self.output.read_bytes(), b'existing=kept\n')
 
     def test_invalid_wait_refuses_before_git(self):
-        for args in (['--wait-ci', '-1', '--require-ci'], ['--wait-ci', '3601', '--require-ci'],
+        for args in (['--wait-ci', '-1', '--require-ci'], ['--wait-ci', str(gate.MAX_CI_WAIT_SECONDS + 1), '--require-ci'],
                      ['--wait-ci', '10']):
             with self.subTest(args=args), patch.object(gate, 'admit_tag',
                     side_effect=AssertionError('Git queried')):
@@ -428,7 +428,7 @@ class WorkflowTests(unittest.TestCase):
             start=source.index("python3 scripts/release_tag.py")
             command=source[start:].splitlines()[0]
             self.assertIn("--require-ci",command)
-            self.assertIn("--wait-ci 1800",command)
+            self.assertIn(f"--wait-ci {gate.MAX_CI_WAIT_SECONDS}", command)
             self.assertIn("--require-certification",command)
             self.assertLess(start,source.index(boundary))
 

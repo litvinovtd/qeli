@@ -14,7 +14,6 @@ public partial class MainWindow
     private TrayMember? _trayState;
     private (string? Selected, string? Active, string? ServiceSession, DateTime? Since) _trayProfile;
     private long? _trayLostAt;
-    private bool _trayWindowRestored;
 
     internal void StartTrayGroup()
     {
@@ -92,14 +91,12 @@ public partial class MainWindow
                 EnsureTrayIcon();
                 _tray?.Update(_status, _lastExtra);
                 _trayLostAt = null;
-                _trayWindowRestored = false;
                 return;
             }
             var poll = await group.PollAsync(GetOwnTrayState());
             if (_exiting || !ReferenceEquals(_trayGroup, group)) return;
             if (!poll.Online) { TrayUnavailable(); return; }
             _trayLostAt = null;
-            _trayWindowRestored = false;
             if (poll.Action is { } action && action.AppliesTo(GetOwnTrayState(), Environment.TickCount64))
             {
                 switch (action.Kind)
@@ -127,11 +124,10 @@ public partial class MainWindow
     {
         long now = Environment.TickCount64;
         _trayLostAt ??= now;
-        // If a hung owner still holds the lease, the window must remain reachable
-        // from the taskbar without publishing a second icon or touching its tunnel.
-        if (now - _trayLostAt >= TrayRoster.LeaseMs && !IsVisible && !_exiting && !_trayWindowRestored)
+        // A hung owner or full roster must leave the window reachable from the
+        // taskbar, including after another minimize while enrollment is unavailable.
+        if (now - _trayLostAt >= TrayRoster.LeaseMs && !IsVisible && !_exiting)
         {
-            _trayWindowRestored = true;
             WindowState = System.Windows.WindowState.Normal;
             Show();
         }

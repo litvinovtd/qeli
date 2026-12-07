@@ -18,22 +18,30 @@ internal static class TrayGroupSelfTest
             roster.Snapshot(100).Length == 2);
         check("tray: command delivered only to the addressed instance and at most once",
             roster.Queue(b, TrayActionKind.Disconnect, 120)
-            && roster.Observe(a, 200) == null
-            && roster.Observe(b, 210)?.Kind == TrayActionKind.Disconnect
-            && roster.Observe(b, 220) == null);
+            && roster.Observe(a, 200) is { Online: true, Action: null }
+            && roster.Observe(b, 210).Action?.Kind == TrayActionKind.Disconnect
+            && roster.Observe(b, 220) is { Online: true, Action: null });
         check("tray: a newer connection revision rejects stale clicks",
             roster.Queue(b, TrayActionKind.Disconnect, 230)
-            && roster.Observe(b with { Revision = 2 }, 240) == null
+            && roster.Observe(b with { Revision = 2 }, 240) is { Online: true, Action: null }
             && !roster.Queue(b, TrayActionKind.Disconnect, 250));
         check("tray: expired commands are dropped even while the instance is still live",
             roster.Queue(a, TrayActionKind.Disconnect, 260)
-            && roster.Observe(a, 3_260) == null);
+            && roster.Observe(a, 3_260) is { Online: true, Action: null });
         check("tray: vanished instances disappear and cannot be commanded",
             roster.Snapshot(3_260 + TrayRoster.LeaseMs).Length == 0
             && !roster.Queue(a, TrayActionKind.Exit, 3_260 + TrayRoster.LeaseMs));
         check("tray: actions never reverse the reported direction",
             !new TrayAction(TrayActionKind.Connect, 1, 200).AppliesTo(a, 150)
             && !new TrayAction(TrayActionKind.Disconnect, 1, 200).AppliesTo(a, 200));
+
+        var full = new TrayRoster();
+        var accepted = Enumerable.Range(0, 64)
+            .Select(_ => full.Observe(a with { Id = Guid.NewGuid() }, 100))
+            .Count(reply => reply.Online);
+        check("tray: a follower can tell a full roster from successful enrollment",
+            accepted == 64 && !full.Observe(a, 100).Online &&
+            full.Observe(a, 100 + TrayRoster.LeaseMs).Online);
 
         if (OperatingSystem.IsWindows())
         {
@@ -72,8 +80,9 @@ internal static class TrayGroupSelfTest
             check("tray: a second active instance cannot own a second icon", !follower.TryBecomeOwner());
 
             var impostor = member with { Pid = Environment.ProcessId + 1 };
-            follower.PollAsync(impostor).GetAwaiter().GetResult();
-            check("tray: pipe rejects status claiming another process ID", owner.Peers().Length == 0);
+            var rejected = follower.PollAsync(impostor).GetAwaiter().GetResult();
+            check("tray: pipe rejects status claiming another process ID",
+                !rejected.Online && owner.Peers().Length == 0);
 
             // Invalid length must be isolated to this request, not kill the listener.
             using (var badClient = new NamedPipeClientStream(".", name, PipeDirection.InOut,
@@ -85,8 +94,9 @@ internal static class TrayGroupSelfTest
                 badClient.Write(malformed);
             }
 
-            follower.PollAsync(member).GetAwaiter().GetResult();
-            check("tray: bounded real pipe accepts notice after malformed frame", owner.Peers().SingleOrDefault() == member);
+            var enrolled = follower.PollAsync(member).GetAwaiter().GetResult();
+            check("tray: bounded real pipe accepts notice after malformed frame",
+                enrolled.Online && owner.Peers().SingleOrDefault() == member);
             bool queued = owner.Send(member, TrayActionKind.Disconnect);
             var delivered = follower.PollAsync(member).GetAwaiter().GetResult();
             var next = follower.PollAsync(member).GetAwaiter().GetResult();

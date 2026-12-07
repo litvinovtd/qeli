@@ -39,7 +39,7 @@ public static class CliRunner
 
     private static int Usage()
     {
-        Console.WriteLine("Usage: QeliWin.exe [selftest | selftest-storage | windivert-smoke | handshake <link|ini|file> | connect <link|ini|file> [seconds]]");
+        Console.WriteLine("Usage: QeliWin.exe [selftest | selftest-tray | selftest-storage | windivert-smoke | handshake <link|ini|file> | connect <link|ini|file> [seconds]]");
         return 2;
     }
 

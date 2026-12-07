@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Test an explicitly provisioned IPv4 or IPv6 peer pair in private Linux namespaces."""
+"""Historical test for one explicitly provisioned peer pair in Linux namespaces.
+
+Use p2p_profile_auto_netns.py and p2p_profile_lan_netns.py for the distributed
+server-managed Direct Peer feature and its release regression tests.
+"""
 
 import argparse
 import hashlib

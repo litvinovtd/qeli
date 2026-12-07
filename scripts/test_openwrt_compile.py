@@ -26,7 +26,7 @@ class CompileTests(unittest.TestCase):
         (self.crate/'src').mkdir(parents=True)
         self.manifest = self.crate/'Cargo.toml'
         self.manifest.write_text('[package]\nname="qeli-sdk-probe"\nversion="0.1.0"\nedition="2021"\n'
-            '[features]\nclient-bin=[]\n[lib]\nname="qeli_probe"\n'
+            '[features]\nclient-bin=[]\nexperimental-peer-client=[]\n[lib]\nname="qeli_probe"\n'
             'crate-type = ["rlib", "cdylib", "staticlib"]\n'
             '[[bin]]\nname="qeli-client"\npath="src/main.rs"\n')
         (self.crate/'src/lib.rs').write_text('pub fn receipt() -> u32 { 42 }\n')

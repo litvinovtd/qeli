@@ -51,7 +51,7 @@ jobs:
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release_tag.py --tag "$TAG" --require-ci --wait-ci 1800 --require-certification --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/release_tag.py --tag "$TAG" --require-ci --wait-ci 7200 --require-certification --github-output "$GITHUB_OUTPUT"
 
       - name: Validate common native legal resources before building
         run: python3 scripts/native_licenses.py
@@ -147,7 +147,7 @@ jobs:
           fetch-depth: 0
       - name: Re-admit exact tag before publishing
         id: meta
-        run: python3 scripts/release_tag.py --tag "$TAG" --require-ci --wait-ci 1800 --require-certification --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/release_tag.py --tag "$TAG" --require-ci --wait-ci 7200 --require-certification --github-output "$GITHUB_OUTPUT"
       - name: Merge both builds and generate one checksum manifest
         shell: bash
         run: |

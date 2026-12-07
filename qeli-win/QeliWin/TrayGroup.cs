@@ -43,17 +43,18 @@ internal sealed class TrayRoster
     private sealed record Entry(TrayMember Member, long Seen, TrayAction? Pending);
     private readonly Dictionary<Guid, Entry> _entries = new();
 
-    internal TrayAction? Observe(TrayMember member, long now)
+    internal TrayPoll Observe(TrayMember member, long now)
     {
         lock (_entries)
         {
             Prune(now);
-            if (!member.IsValid) return null;
+            if (!member.IsValid) return default;
             _entries.TryGetValue(member.Id, out var previous);
-            if (previous != null && previous.Member.Pid != member.Pid) return null;
-            if (previous == null && _entries.Count >= MaxPeers) return null;
+            if (previous != null && previous.Member.Pid != member.Pid) return default;
+            if (previous == null && _entries.Count >= MaxPeers) return default;
             _entries[member.Id] = new Entry(member, now, null);
-            return previous?.Pending is { } action && action.AppliesTo(member, now) ? action : null;
+            var pending = previous?.Pending;
+            return new TrayPoll(true, pending?.AppliesTo(member, now) == true ? pending : null);
         }
     }
 
@@ -118,7 +119,7 @@ internal sealed class TrayGroup : IDisposable
     {
         using var identity = WindowsIdentity.GetCurrent();
         using var process = Process.GetCurrentProcess();
-        return $"Qeli.Tray.v1.{identity.User!.Value}.{process.SessionId}";
+        return $"Qeli.Tray.v2.{identity.User!.Value}.{process.SessionId}";
     }
 
     internal bool TryBecomeOwner()
@@ -160,11 +161,11 @@ internal sealed class TrayGroup : IDisposable
             if (!GetNamedPipeServerSessionId(client.SafePipeHandle, out uint session) || session != _session)
                 return default;
             await WriteFrameAsync(client, member, deadline.Token).ConfigureAwait(false);
-            var reply = await ReadFrameAsync<TrayAction>(client, deadline.Token).ConfigureAwait(false);
+            var reply = await ReadFrameAsync<TrayPoll>(client, deadline.Token).ConfigureAwait(false);
             // DisconnectNamedPipe discards unread bytes. Acknowledge the reply before
             // the owner reuses the pipe, without blocking a caller on WaitForPipeDrain.
             await client.WriteAsync(new byte[] { 1 }, deadline.Token).ConfigureAwait(false);
-            return new TrayPoll(true, reply);
+            return reply;
         }
         catch (Exception error) when (IsIpcFailure(error))
         {
@@ -187,9 +188,9 @@ internal sealed class TrayGroup : IDisposable
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 deadline.CancelAfter(750);
                 var member = await ReadFrameAsync<TrayMember>(server, deadline.Token).ConfigureAwait(false);
-                TrayAction? action = member != null && member.Pid == pid
-                    ? roster.Observe(member, Environment.TickCount64) : null;
-                await WriteFrameAsync(server, action, deadline.Token).ConfigureAwait(false);
+                var reply = member != null && member.Pid == pid
+                    ? roster.Observe(member, Environment.TickCount64) : default;
+                await WriteFrameAsync(server, reply, deadline.Token).ConfigureAwait(false);
                 await server.ReadExactlyAsync(new byte[1], deadline.Token).ConfigureAwait(false);
             }
             catch (Exception error) when (IsIpcFailure(error)) { /* drop this request only */ }

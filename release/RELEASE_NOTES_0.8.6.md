@@ -1,39 +1,53 @@
-# Qeli 0.8.6 Beta — в разработке / in development
+# Qeli 0.8.6 Beta
+
+[English](#english) · [Русский](#русский)
 
 ## Русский
 
-Разработка 0.8.6 началась. Версия ещё не выпущена, а состав изменений будет
-уточняться по мере разработки. Для установки используйте
-[опубликованную 0.8.5 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.5).
+Qeli 0.8.6 добавляет экспериментальный **Direct Peer** для устройств и офисных шлюзов одного профиля. При включении режима на сервере и у обоих клиентов Qeli согласует прямой путь по уже выданным VPN-адресам. Настройка адресов партнёров вручную не требуется. Пока канал проверяется или недоступен, трафик идёт через сервер по тем же маршрутам TUN. По умолчанию Direct Peer выключен.
 
-В разрабатываемой 0.8.6 экспериментальная прямая связь доступна в штатных
-сборках Linux amd64/arm64 и Android. Для macOS пересобрана universal-библиотека. Сетевой режим macOS с включённым kill switch пересылает трафик через сервер. В режиме `auto` Qeli использует
-проверенный UDP, затем TCP, затем пересылку через сервер. В INI также доступны
-`prefer_tcp`, `udp_only` и `tcp_only`. В панели можно проверять путь в каждом
-направлении, приостанавливать отдельные пары и запрещать прямой обмен для учётной записи. Настройка выключена
-по умолчанию. Linux-шлюзы могут напрямую связывать частные IPv4-сети нескольких офисов. Qeli восстанавливает зависший основной TCP после проверки нового сокета. Android показывает текущий путь в журнале и сохраняет его счётчики в отчёте. Руководство по Direct Peer находится в `docs/ru/manuals/DIRECT-PEER.md`.
+### Прямая связь и офисные сети
 
-В панели или INI для прямых TCP/UDP можно выбрать AES-128-GCM, AES-256-GCM или ChaCha20-Poly1305. Пары с несовместимым выбором продолжают обмен через сервер. Проверка доставки различает размеры пакетов, а для совместимых клиентов пробы в простое идут реже.
+- В режиме `auto` Qeli предпочитает проверенный UDP, затем проверенный TCP. В INI доступны `prefer_tcp`, `udp_only` и `tcp_only`. Для прямого канала можно выбрать AES-128-GCM, AES-256-GCM или ChaCha20-Poly1305. При несовместимых настройках или недоступности выбранного транспорта работает серверная пересылка.
+- Штатные Linux amd64/arm64 и Android поддерживают прямые пути. Нативные сборки macOS и iOS включают ядро Direct Peer. При включённом kill switch Qeli в macOS прямой трафик идёт через сервер. Поддерживаемые сборки OpenWrt и Keenetic зависят от архитектуры и рецепта. Штатные Windows и MIPS используют серверную пересылку. [Матрица платформ](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md#где-работает).
+- Linux-шлюзы могут напрямую связывать частные IPv4-подсети. Сервер устанавливает маршруты пакетами с бюджетом 16 КиБ на учётную запись. Для прямого разрешения `PEER_LAN_V2` действует отдельный бюджет 4 КиБ, до 792 IPv4-префиксов на пару. Старые шлюзы сохраняют `PEER_LAN_V1` для коротких списков. Если полный список не согласован, трафик этой пары идёт через сервер.
+- Подтверждённое офисное разрешение продлевается в простое. Qeli восстанавливает прямой путь после обрыва, переотправляет части согласования LAN V2, а неотправленные пакеты по возможности возвращает в серверный канал. Истечение или отзыв разрешения прекращает прямой обмен.
+- В панели виден путь по каждому направлению, счётчики, действующие шифры и причины отказов. Администратор может временно перевести отдельную пару на сервер или запретить прямой обмен для учётной записи. Прямые байты не входят в счётчик серверной пересылки. Android показывает смену пути в журнале.
 
-Шлюзы используют `PEER_LAN_V2` для расширенных списков подсетей. Короткие списки совместимы со старыми шлюзами через `PEER_LAN_V1`. Если пара не может согласовать полный список, трафик идёт через сервер. На Linux-стенде с 33 офисами и 24 подсетями на шлюз все 528 пар вышли на прямой UDP с включённым kill switch. Все открытые TCP-соединения пережили переключение путей. Результаты сохранены в `release/lab-results/direct-peer-0.8.6.json`.
+### Восстановление соединения и интерфейс
 
-Прямой трафик шифруется, проходит без маскировки основного туннеля и не учитывается в статистике сервера. Для прямого пути нужна поддержка на сервере и обоих клиентах. Отключение прямой связи через reload освобождает дополнительный UDP-сокет TCP-профиля.
+- На Linux Qeli проверяет новый сокет перед заменой остановившегося основного TCP при поддержке TCP resume. При смене сети общий UDP-транспорт может восстановить сессию обычным переподключением. Android удерживает одну физическую сеть на попытку подключения и отвергает устаревшие подтверждения переноса пути.
+- Windows ждёт рабочий адрес и маршрут до сервера после потери связи и точнее сообщает ошибки Winsock. Журнал настройки адаптера больше не содержит прогресс PowerShell в CLIXML. Экземпляры Windows GUI в одном сеансе пользователя делят значок трея, из которого можно открыть окно и управлять соединением выбранного экземпляра. При уходе владельца значок переходит оставшемуся экземпляру.
+- В macOS появился график трафика за 120 секунд и отдельное копирование IPv4/IPv6 туннеля. Windows показывает легенду графика одной строкой. Оба клиента аккуратнее обрабатывают временный IPv4 `169.254.x.x` при восстановлении пути.
+- Обновлены зависимости Rust, Gradle и лицензионные пакеты. В Docker до первого стабильного выпуска `latest` следует за новейшей опубликованной prerelease. После появления stable он выбирает новейшую стабильную версию. Перед переключением проверяются исходный коммит, архитектуры и подпись образа.
+
+### Проверка
+
+На Linux-стенде с отдельным NAT на офис, 33 шлюзами и 24 подсетями на шлюз все 528 пар подняли прямой UDP. При включённом kill switch переключение UDP → прямой TCP → сервер → UDP сохранило 33 интерфейса TUN и 528 прикладных TCP-соединений. В отчёте указаны сборка, условия и ограничения прогона. Этот результат относится к проверенному стенду и сборке.
+
+[Руководство Direct Peer](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md) · [Панель](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/PANEL.md#состояние-транспорта-transport-health) · [Отчёт стенда](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Полный changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md)
 
 ## English
 
-Development of 0.8.6 has started. This version has not been released; the notes
-will be updated as changes land. For installation, use the
-[published 0.8.5 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.5).
+Qeli 0.8.6 adds experimental **Direct Peer** for devices and office gateways on the same profile. When the server and both clients opt in, Qeli authorizes direct paths using their assigned VPN addresses. You can enable the feature without configuring individual peer addresses. Traffic uses server forwarding over the same TUN routes while a direct path is being verified or is unavailable. Direct Peer is off by default.
 
-The 0.8.6 development builds for Linux amd64/arm64 and Android include
-experimental direct connections. The native macOS universal library includes direct peers. With the macOS kill switch enabled, these connections use server forwarding. In `auto`, Qeli uses verified UDP, then TCP,
-then server forwarding. The INI also supports `prefer_tcp`, `udp_only` and
-`tcp_only`. The panel shows directional paths, supports pair pauses and allows
-administrators to disable direct forwarding for an account. It is disabled by default. Linux gateways can route directly between the private IPv4 LANs of multiple offices. Qeli verifies a new socket before replacing a stalled main TCP connection. Android shows direct path changes in the log and includes counters in the diagnostic report.
-The panel and INI can select AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305 for direct TCP/UDP. Peers with incompatible cipher policies use server forwarding. Short probes track path availability. Larger packet failures are handled independently, including within a size band. Untouched packets can return through the server after revocation while the main VPN session is active. The server retries revocation to the remaining peer after a session ends. Compatible idle peers probe less frequently.
+### Direct paths and office networks
 
-Gateways use `PEER_LAN_V2` for larger subnet lists. Short lists remain compatible with older gateways through `PEER_LAN_V1`. If a pair cannot negotiate its full list, it uses server forwarding. A Linux lab run with 33 offices and 24 subnets per gateway verified direct UDP for all 528 pairs with the kill switch enabled. All open TCP connections survived path switching. Results are in `release/lab-results/direct-peer-0.8.6.json`.
+- In `auto` mode, Qeli prefers verified UDP, followed by verified TCP. The INI also supports `prefer_tcp`, `udp_only`, and `tcp_only`. Direct connections can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. Server forwarding remains available when cipher policies differ or the selected transport is unavailable.
+- Stock Linux amd64/arm64 and Android builds support direct paths. macOS and iOS native recipes include the Direct Peer core. With the Qeli kill switch enabled on macOS, peer traffic uses server forwarding. OpenWrt and Keenetic support depends on the architecture and build recipe. Stock Windows and MIPS use server forwarding. [Platform matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md#availability).
+- Linux gateways can connect private IPv4 LANs directly. The server batches route installation, with a 16 KiB budget per account. The separate `PEER_LAN_V2` grant budget is 4 KiB, up to 792 IPv4 prefixes across the pair. Older gateways use `PEER_LAN_V1` for short lists. If the full list cannot be negotiated, the pair uses server forwarding.
+- Verified office links renew their grants while idle. Qeli recovers direct paths after an outage, retries LAN V2 grant parts, and returns unsent packets to the server path when possible. Expiry or revocation ends direct exchange.
+- The panel shows each direction's reported path, counters, ciphers, and refusal reasons. Administrators can pause a pair or require server forwarding for an account. Direct bytes are excluded from server forwarding totals. Android logs direct path transitions.
 
-Direct traffic is encrypted, uses its own format without primary tunnel masking, and is excluded from the server traffic totals. Both clients and the server need compatible support. Disabling direct peers via reload releases the extra UDP socket on a TCP profile.
+### Recovery and desktop clients
 
-The Direct Peer guide is in `docs/eng/manuals/DIRECT-PEER.md`.
+- On Linux, Qeli verifies a new socket before replacing a stalled main TCP connection when TCP resume is supported. The shared UDP transport can reconnect after a physical network change. Android binds a connection attempt to one physical network and rejects stale path commits.
+- Windows waits for a usable address and route to the server after a path loss and reports the failing Winsock stage. Adapter sharing logs omit PowerShell CLIXML progress. Windows GUI instances in the same user session share a tray icon, with controls for opening, connecting, and disconnecting individual instances. Another instance takes over the icon when its owner exits.
+- macOS adds a 120-second traffic graph and copyable IPv4/IPv6 tunnel addresses. The Windows chart legend fits on one line. Both clients handle temporary `169.254.x.x` IPv4 addresses during path recovery.
+- Rust dependencies, Gradle, and license bundles were updated. Docker `latest` follows the newest published prerelease until the first stable release, then follows the newest stable release. Promotion verifies the source commit, architectures, and image signature.
+
+### Validation
+
+The Linux lab used a separate NAT for every office, 33 gateways, and 24 subnets per gateway. All 528 pairs reached direct UDP. With the kill switch enabled, the UDP → direct TCP → server → UDP cycle preserved 33 TUN interfaces and all 528 application TCP connections. The report identifies the tested build and conditions.
+
+[Direct Peer guide](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md) · [Panel](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/PANEL.md#transport-health) · [Lab results](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Full changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md#english-changelog)

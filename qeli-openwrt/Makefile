@@ -15,11 +15,11 @@ PKG_RELEASE:=1
 # PKG_SOURCE_VERSION is a full commit SHA, not `v$(PKG_VERSION)` (Audit 2026-07-27, G5).
 # A tag is mutable — retagging silently changes what this package builds — and the tag
 # for an unreleased version does not exist at all, so the package could not be built
-# from a dev tree. A SHA pins one immutable tree. Re-pin it at the release commit when
-# cutting a version.
+# from a dev tree. A SHA pins one immutable tree. Re-pin it to a commit with the
+# same qeli/ tree as the release candidate when cutting a version.
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/litvinovtd/qeli.git
-PKG_SOURCE_VERSION:=a46d6ea5fc0610d9aa50d82d336146c36eca4e52
+PKG_SOURCE_VERSION:=5ff6f61d9a7016192479e2522ca75d1c26d7df64
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
 # Hash the SDK-generated source archive. Git fallback may only warn on a
 # mismatch, so prepare AND compile verify it below before unpack/Cargo.
@@ -28,7 +28,7 @@ PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
 # Source archive generated twice and hash-verified with SDK24.10.4 for 0.8.6.
 # Publish the pinned commit to PKG_SOURCE_URL before using the public feed.
 # Re-qualify the cut if qeli/ changes; see the OpenWrt README audit section.
-PKG_MIRROR_HASH:=e333884551fb86f0b86857567de7c732676adece49a98ee6bd1e8d65323653b3
+PKG_MIRROR_HASH:=d0c73baf36cba3cde4712df5443f4b209231474ba81d51a01c7227befb4f0dda
 PKG_MAINTAINER:=Alexandr
 PKG_LICENSE:=AGPL-3.0-only
 PKG_LICENSE_FILES:=LICENSE
@@ -42,8 +42,8 @@ PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 PKG_BUILD_DEPENDS:=rust/host
 PKG_BUILD_PARALLEL:=1
 
-# ring's peer TLS backend supports these architectures. The pinned source can
-# predate the feature, so Build/Compile also checks its Cargo manifest.
+# ring's peer TLS backend supports these architectures. Cargo metadata below
+# requires the feature on these targets before compilation.
 RUST_PKG_PEER_ARCH:=$(filter aarch64 x86_64 arm,$(ARCH))
 CARGO_PKG_CONFIG_DEPENDS:=
 
@@ -97,7 +97,7 @@ define Build/Compile
 	sed -i 's/^crate-type = \["rlib", "cdylib", "staticlib"\]/crate-type = ["rlib"]/' Cargo.toml && \
 	grep -qx 'crate-type = \["rlib"\]' Cargo.toml && \
 	features=client-bin && \
-	if [ -n "$(RUST_PKG_PEER_ARCH)" ] && grep -q '^experimental-peer-client[[:space:]]*=' Cargo.toml; then \
+	if [ -n "$(RUST_PKG_PEER_ARCH)" ]; then \
 		features=$$features,experimental-peer-client; \
 	fi && \
 	$(CARGO_PKG_VARS) cargo metadata --locked --format-version 1 \

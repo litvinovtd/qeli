@@ -10,9 +10,14 @@
   16 подсетей в пределах 16 КиБ на учётную запись. Direct Peer передаёт расширенные
   списки по `PEER_LAN_V2`. Со старыми шлюзами сохраняются `PEER_LAN_V1` и
   пересылка через сервер для списков, которые в него не помещаются.
-  При массовом подключении сервер распределяет новые согласования во времени.
+  Бюджет LAN V2 составляет 4 КиБ и до 792 IPv4-префиксов на пару. При массовом
+  подключении сервер распределяет новые согласования во времени.
   Linux-клиент повторно считывает неполный снимок `nft` при очистке
   временных правил и удаляет правила по сохранённой записи о владении.
+- При повторной передаче LAN V2 сохраняется идентичность частей разрешения.
+  Для fallback зарезервировано место в очереди основного TCP. При превышении
+  размера прямой UDP-датаграммы Qeli отправляет пакет через сервер. При уборке
+  маршрутов сервер сохраняет записи, принадлежащие другим приложениям.
 
 - Прямые каналы подтверждают доступность короткими пробами. При потере большого
   пакета меньшие пакеты той же группы могут продолжить прямую передачу. При отзыве
@@ -21,7 +26,11 @@
   оставшемуся участнику. Строгий режим резервирует сокет только выбранного транспорта.
 - После простоя обновлённые пиры реже опрашивают готовые каналы. Панель
   различает конфликт шифров, показывает шифры TCP/UDP и отслеживает отзыв
-  разрешений при изменении политики профиля или учётной записи.
+  разрешений при изменении политики профиля или учётной записи. Администратор
+  может приостановить пару и запретить прямой обмен для отдельной учётной
+  записи через `peer_direct_disabled`. Доступны причины отказов по парам.
+  TCP-профиль использует отдельный UDP-наблюдатель для прямого пути и
+  освобождает его при выключении режима через reload.
 
 - Для прямого TCP и UDP можно выбрать AES-128-GCM, AES-256-GCM или
   ChaCha20-Poly1305 в панели либо INI. При несовместимости алгоритмов
@@ -67,21 +76,33 @@
   пакеты на серверный канал. Активная прямая передача поддерживает серверную
   сессию короткими аутентифицированными сообщениями. По умолчанию профиль
   использует серверную пересылку.
-  [Настройка прямой связи](docs/ru/manuals/DIRECT-PEER.md).
+  Ядро также доступно в нативных сборках macOS/iOS и в поддерживаемых
+  сборках OpenWrt/Keenetic. При kill switch Qeli в macOS, а также в
+  штатных Windows и MIPS применяется серверная пересылка.
+  [Настройка и матрица платформ](docs/ru/manuals/DIRECT-PEER.md).
 - Android показывает смену прямого пути UDP, TCP или серверной пересылки в
   журнале. Отчёт сохраняет счётчики, включая последний снимок при завершении
   сессии, без адресов и ключей пары. В CI добавлен сетевой тест переключения
   путей под Linux kill switch с сохранением TUN и открытого TCP-соединения.
 
 - Docker: параллельные запросы на сборку версий сохраняются в общей
-  очереди публикации. Проверка и обновление `latest` выполняются отдельно.
+  очереди публикации. До первого stable `latest` указывает на новейшую
+  опубликованную prerelease. Затем он следует за новейшей stable. При
+  продвижении проверяются digest OCI, платформы, исходный коммит и подпись.
+  Допуск публикации может использовать уже завершённый CI точного SHA во
+  время повтора с тега и ждёт до двух часов при отсутствии такого результата.
 
 - Windows GUI: легенда графика трафика и текущая шкала скорости теперь
   отображаются в одной строке.
 - Windows GUI — [#69](https://github.com/litvinovtd/qeli/issues/69): обновлённые экземпляры
   в одном сеансе пользователя используют один значок в трее. Через него можно открыть окно,
   подключить или отключить выбранный экземпляр. После выхода владельца значок подхватывает
-  другой экземпляр без перезапуска оставшихся туннелей. Настройки сети и Kill Switch не меняются.
+  другой экземпляр без перезапуска оставшихся туннелей. Если реестр недоступен
+  или заполнен, скрытое окно снова становится доступно с панели задач.
+- Windows — [#69](https://github.com/litvinovtd/qeli/issues/69), спасибо
+  **@Singijeon**: журнал настройки общего доступа и обнаружения на адаптере
+  Qeli больше не содержит служебный прогресс PowerShell в формате CLIXML.
+  Этапы настройки и сообщения об ошибках сохранены.
 - macOS GUI: график загрузки и отдачи за 120 секунд, отдельные поля и
   кнопки копирования адресов IPv4/IPv6. Работает и при подключении через launchd.
 - Windows GUI, CLI и служба: UDP-реконнект после Winsock 10051/10065 может
@@ -105,13 +126,28 @@
   использует одну физическую сеть для DNS, сокетов и TUN; смена Wi-Fi на LTE
   прерывает незавершённую попытку, не дожидаясь ответа DNS на старом пути.
   Политика Kill Switch не изменена.
+  Подтверждение смены пути синхронизировано с событиями Android ConnectivityManager.
+  Сквозная проверка TUN использует реальную физическую сеть эмулятора.
+
+- Архив исходников OpenWrt SDK закреплён на актуальном дереве ядра. Сборка
+  поддерживаемой архитектуры требует наличия Direct Peer в исходниках.
+- Обновлены зависимости Rust, включая `rustls` 0.23.47, и Gradle 9.9.3.
+  Обновлены пакеты лицензий и воспроизводимые нативные библиотеки Windows,
+  macOS и Android.
+- В статической документации обновлены загрузка ресурсов, поиск и мобильная
+  навигация RU/EN.
+
+### English changelog
+
+- **Direct Peer.** Compatible clients on one profile can opt in with `peer_direct = true`. The server matches their assigned VPN addresses, verifies both participants' consent, and authorizes paths on demand. In `auto`, verified UDP comes first, then verified TCP, then server forwarding. `prefer_tcp`, `udp_only`, and `tcp_only` are also available. TCP and UDP can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. If the peers cannot agree on a cipher or verify a path, they use server forwarding.
+- **Office LANs.** The server batches `client_subnet` installation with a 16 KiB account budget. Direct grants carry longer IPv4 prefix lists in `PEER_LAN_V2` with a separate 4 KiB budget, up to 792 prefixes across the pair. Old gateways use V1 for short lists and relay when a full compatible grant is unavailable. The server paces initial invitations, retries incomplete V2 grants without changing their identity, and preserves unrelated host routes during cleanup.
+- **Recovery.** Verified LAN grants renew while idle. Probes check both reachability and delivery at packet sizes used by the session. Qeli recovers the direct path after an outage, retries grant revocation, and lets unsent packets fall back to the server. Oversized direct UDP packets fall back to the server path, with queue capacity reserved for the main TCP tunnel. On Linux, recovery of a stalled main TCP connection verifies the replacement socket before switching.
+- **Availability and controls.** Stock Linux amd64/arm64 and Android, macOS/iOS native recipes, and supported OpenWrt/Keenetic builds include the shared direct core. macOS with the Qeli kill switch and stock Windows/MIPS use server forwarding. Android reports path changes and final counters. The panel shows directional traffic, ciphers, recent refusals, and pending revocations. Operators can pause pairs or require server forwarding for an account with `peer_direct_disabled`. TCP profiles release the UDP observation socket after a reload disables direct connections.
+- **Windows.** An available route and usable IP address trigger faster reconnect after Winsock 10051/10065. Winsock 10022 diagnostics include the UDP phase, socket operation, and observed route. Adapter sharing omits CLIXML progress. The chart legend fits on one line. Windows GUI instances in the same user session share a tray icon, with commands for each instance and handoff if the owner exits. A follower can recover its window if shared tray registration is unavailable.
+- **Mobile and macOS.** Android keeps DNS, sockets, and TUN bound to the same physical carrier for a connection attempt. A newer carrier selection takes precedence over stale path commands. Android and macOS exclude link-local IPv4 from carrier readiness. The common UDP transport reconnects when negotiated path migration is unavailable or fails and the old path stops receiving. macOS adds a 120-second traffic graph and copyable IPv4/IPv6 tunnel addresses.
+- **Packaging and documentation.** OpenWrt SDK pins the verified source archive and requires Direct Peer on supported architectures. Rust dependencies, Gradle 9.9.3, native license bundles, and reproducible Windows/macOS/Android native libraries were refreshed. Docker keeps queued builds. Its `latest` follows the newest published prerelease until the first stable release, then follows the newest stable release after source, platform, and signature verification. Publication admission can use completed CI for the exact SHA while a duplicate tag run starts, or wait up to two hours. The static documentation updates asset loading and RU/EN navigation and search.
 
 ## [0.8.5] — 2026-11-26
-
-- Windows — [#69](https://github.com/litvinovtd/qeli/issues/69), спасибо
-  **@Singijeon**: журнал настройки общего доступа и обнаружения на адаптере
-  Qeli больше не содержит служебный прогресс PowerShell в формате CLIXML.
-  Этапы настройки и сообщения об ошибках сохранены.
 
 - Windows и macOS: для автономных сборок закреплён .NET 10.0.15 с
   исправлениями безопасности (SDK 10.0.404). Зависимости службы Windows и
