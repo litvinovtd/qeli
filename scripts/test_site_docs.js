@@ -109,4 +109,55 @@ for (const locale of ['ru', 'en']) {
   assert(run(html, locale).copied.startsWith('curl -fsSLO '));
   assert(!/^\$ /m.test(run(html, locale).copied));
 }
-console.log('PASS: clipboard preservation, actual Debian commands, RU/EN NDP search and reset');
+// Exercise the real main.js with a small DOM, including mobile/desktop transitions.
+{
+  const events = {}, mediaEvents = [];
+  const classes = () => {
+    const values = new Set();
+    return {remove: value => values.delete(value), add: value => values.add(value),
+      toggle(value, force) { const on = force ?? !values.has(value); on ? values.add(value) : values.delete(value); return on; }};
+  };
+  const element = () => ({classList: classes(), attrs: {}, handlers: {},
+    setAttribute(key, value) { this.attrs[key] = value; },
+    addEventListener(key, callback) { this.handlers[key] = callback; }});
+  const burger = element(), navLinks = element(), nav = {...element(), contains: () => false};
+  const localLinks = [element(), element()];
+  const groups = localLinks.map(link => ({open: true, querySelectorAll: () => [link]}));
+  const localeLinks = ['/docs/ipv6/', '/en/docs/ipv6/'].map(href => ({...element(), href,
+    setAttribute(key, value) { if (key === 'href') this.href = value; }}));
+  const mobile = {matches: true, addEventListener: (_, callback) => mediaEvents.push(callback)};
+  const fakeWindow = {scrollY: 0, location: {href: 'https://qeli.ru/docs/ipv6/#ndp-proxy', hash: '#ndp-proxy'},
+    matchMedia: query => /900px|1000px/.test(query) ? mobile : {matches: true},
+    addEventListener: (key, callback) => { events['window:' + key] = callback; }};
+  const fakeDocument = {
+    querySelector: selector => ({'#nav': nav, '#burger': burger, '.nav__links': navLinks})[selector] || null,
+    querySelectorAll: selector => selector === '[data-lang-link]' ? localeLinks : selector === 'details[data-docs-nav]' ? groups : [],
+    addEventListener: (key, callback) => { events['document:' + key] = callback; }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(siteRoot, 'js/main.js'), 'utf8'), {
+    document: fakeDocument, window: fakeWindow, URL,
+    IntersectionObserver: class { observe() {} unobserve() {} }
+  });
+  assert.equal(localeLinks[1].href, '/en/docs/ipv6/#ndp-proxy');
+  fakeWindow.location.hash = '#dns-mtu';
+  events['window:hashchange']();
+  assert.equal(localeLinks[1].href, '/en/docs/ipv6/#dns-mtu');
+  fakeWindow.location.hash = '';
+  localeLinks[0].handlers.click();
+  assert.equal(localeLinks[0].href, '/docs/ipv6/');
+  assert(groups.every(group => !group.open));
+  groups[0].open = true;
+  localLinks[0].handlers.click();
+  assert(groups.every(group => !group.open));
+  mobile.matches = false;
+  mediaEvents.forEach(callback => callback());
+  assert(groups.every(group => group.open));
+  mobile.matches = true;
+  mediaEvents.forEach(callback => callback());
+  assert(groups.every(group => !group.open));
+  burger.handlers.click();
+  assert.equal(burger.attrs['aria-expanded'], 'true');
+  events['document:keydown']({key: 'Escape'});
+  assert.equal(burger.attrs['aria-expanded'], 'false');
+}
+console.log('PASS: clipboard, Debian commands, RU/EN search, language anchors, mobile navigation and resize');

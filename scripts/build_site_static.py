@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import html as html_lib
+import hashlib
 import json
 import re
 from html.parser import HTMLParser
@@ -13,7 +14,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 SITE = REPO / "site"
 BASE = "https://qeli.ru"
-UPDATED = "2026-09-16"
+UPDATED = "2026-10-29"
 SITE_CONFIG = json.loads((SITE / "assets" / "site.json").read_text(encoding="utf-8"))
 SCHEMA_VERSION = SITE_CONFIG["versionJsonLd"]
 SCHEMA_DOWNLOAD_URL = f"https://github.com/litvinovtd/qeli/releases/tag/v{SCHEMA_VERSION}"
@@ -184,7 +185,8 @@ RAW_ENGLISH = {
     "# 1. скачать скрипт": "# 1. download the script",
     "# 2. прочитать его — и только потом запускать от root": "# 2. review it, then run it as root",
     "# готовый мульти-arch образ из GHCR (собирать не нужно):": "# prebuilt multi-arch image from GHCR (no build required):",
-    "# получить исходники опубликованной версии 0.8.1:": "# get the published 0.8.1 sources:",
+    "# получить исходники опубликованной версии 0.8.2:": "# get the published 0.8.2 sources:",
+    "# получить исходники опубликованной версии 0.8.3:": "# get the published 0.8.3 sources:",
     "# собрать локальный образ из закреплённого тега:": "# build a local image from the pinned tag:",
     "# запустить сервер:": "# start the server:",
     "# имя, на которое ссылается compose": "# name referenced by Compose",
@@ -587,6 +589,44 @@ def build_sitemap() -> None:
     (SITE / "sitemap.xml").write_text(sitemap, encoding="utf-8", newline="\n")
 
 
+def wrap_docs_navigation(page: str, dictionary: dict, lang: str) -> str:
+    """Keep sidebar markup static and make the same groups collapsible on mobile."""
+    def wrap_aside(match: re.Match) -> str:
+        opening, content, closing = match.groups()
+        content = re.sub(
+            r'<details\b[^>]*data-docs-nav="[^"]+"[^>]*>\s*<summary\b[^>]*>.*?</summary>\s*<div class="docs-nav__content">(.*?)</div>\s*</details>',
+            r'\1', content, flags=re.S,
+        )
+        nav = re.search(r'(<nav\b[^>]*>)(.*?)(</nav>)', content, flags=re.S)
+        inner = nav[2] if nav else content
+        sections, local = [], []
+        for part in re.split(r'(?=<p\b[^>]*class="docs__group"[^>]*>)', inner):
+            hrefs = re.findall(r'<a\b[^>]*\shref="([^"]+)"', part)
+            if not hrefs:
+                continue
+            (local if any(href.startswith('#') for href in hrefs) else sections).append(part.strip())
+        groups = []
+        for name, parts in (("sections", sections), ("page", local)):
+            if not parts:
+                continue
+            key = "docsNav." + name
+            label = html_lib.escape(dictionary[key][lang])
+            groups.append(f'<details class="docs-nav__group" data-docs-nav="{name}" open><summary data-i18n="{key}">{label}</summary><div class="docs-nav__content">' + '\n'.join(parts) + '</div></details>')
+        wrapped = '\n'.join(groups)
+        if nav:
+            wrapped = content[:nav.start()] + nav[1] + wrapped + nav[3] + content[nav.end():]
+        return opening + wrapped + closing
+    return re.sub(r'(<aside\b[^>]*class="[^"]*\bdocs__side\b[^"]*"[^>]*>)(.*?)(</aside>)', wrap_aside, page, flags=re.S)
+
+
+def stamp_assets(page: str) -> str:
+    for asset in ("/css/styles.css", "/js/main.js"):
+        digest = hashlib.sha256((SITE / asset.lstrip('/')).read_bytes()).hexdigest()[:12]
+        page = re.sub(r'((?:href|src)=")' + re.escape(asset) + r'(?:\?[^"\s]*)?(\")',
+                      lambda m: m[1] + asset + '?v=' + digest + m[2], page)
+    return page
+
+
 def main() -> None:
     dictionary = json.loads((SITE / "assets" / "i18n.json").read_text(encoding="utf-8"))
     header = (SITE / "inc" / "header.html").read_text(encoding="utf-8")
@@ -613,9 +653,23 @@ def main() -> None:
             if lang == "en":
                 page = translate_literal_english(page)
                 page = rewrite_english_links(page)
+            if url_path == "/changelog/":
+                entries = []
+                for entry in SITE_CONFIG["changelog"]:
+                    items = entry.get("itemsEn", entry["items"]) if lang == "en" else entry["items"]
+                    label = entry.get("dateLabelEn", entry["dateLabelRu"]) if lang == "en" else entry["dateLabelRu"]
+                    tag = entry.get("tagEn" if lang == "en" else "tagRu", "")
+                    anchor = "v" + re.sub(r"[^0-9a-z]+", "", entry["ver"], flags=re.I)
+                    status = entry.get("status", "")
+                    classes = "clog-rel clog-rel--" + status + (" clog-rel--latest" if status == "current" else "")
+                    details = entry.get("detailsEn", entry.get("details", "")) if lang == "en" else entry.get("details", "")
+                    entries.append('<article id="' + anchor + '" class="' + classes + '"><header class="clog-rel__head"><span class="clog-rel__ver">' + entry["ver"] + '</span><time class="clog-rel__date" datetime="' + entry["date"] + '">' + label + '</time><span class="clog-rel__tag">' + tag + '</span></header><ul class="clog-rel__items">' + ''.join('<li>' + item + '</li>' for item in items) + '</ul>' + details + '</article>')
+                page = re.sub(r'<div id="changelogEntries">.*?</div>(?=\s*<p class="guide-note reveal clog-back")', lambda m: '<div id="changelogEntries"><div class="clog">' + ''.join(entries) + '</div></div>', page, count=1, flags=re.S)
             page = rewrite_github_docs_language(page, lang)
             page = set_language_links(page, url_path, lang)
+            page = wrap_docs_navigation(page, dictionary, lang)
             page = insert_generated(page, url_path, meta, lang, title, desc)
+            page = stamp_assets(page)
             destination = source if lang == "ru" else SITE / localized_path(url_path, "en").strip("/") / "index.html"
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(page, encoding="utf-8", newline="\n")

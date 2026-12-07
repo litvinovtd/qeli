@@ -45,7 +45,6 @@ import java.net.NetworkInterface
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -87,6 +86,7 @@ class VpnServiceImpl : VpnService() {
     @Volatile private var screenOffAt = 0L
     @Volatile
     private var currentNetwork: Network? = null
+    @Volatile private var activeCarrierAttempt: AndroidCarrierAttempt<Network>? = null
     private val networkSignatures = AndroidNetworkSignatureCache<Network>()
     // Offline time is not a failed connection attempt. Callbacks accelerate this cancellable
     // gate, which also rechecks readiness if Android omits or races a notification.
@@ -135,10 +135,6 @@ class VpnServiceImpl : VpnService() {
     @Volatile
     private var diagnosticSessionIdCache = ""
 
-    // Timestamp of the last network-change forced reconnect, to debounce a flapping
-    // default network (see forceReconnect).
-    @Volatile
-    private var lastForceReconnectAt = 0L
     // True while forceReconnect() deliberately cancels the native generation for a network
     // change. The resulting cancellation/error is expected, so it is not surfaced as an ERR.
     @Volatile
@@ -1393,6 +1389,7 @@ class VpnServiceImpl : VpnService() {
                         "Android rejected the committed underlying network"
                     }
                     platformCommitApplied = true
+                    check(activeCarrierAttempt?.commit(network) == true) { "stale Android carrier attempt" }
                     currentNetwork = network
                     networkSignatures[network] = physicalNetworkSignature(cm, network)
                 }
@@ -1806,13 +1803,38 @@ class VpnServiceImpl : VpnService() {
     /** One generation of the synchronous Rust owner plus Android UI statistics polling. */
     private suspend fun runNativeTransport(config: VpnConfig, carrierGeneration: Int) {
         val core = transportCore ?: throw IllegalStateException("native transport is unavailable")
-        if (core.state() != TransportCore.STATE_CONNECTING) {
-            core.stop()
-            core.start()
+        val cm = getSystemService(ConnectivityManager::class.java)
+            ?: throw IllegalStateException("ConnectivityManager is unavailable")
+        val attempt = synchronized(this) {
+            check(transportCore === core && !stopping) { "stale Android carrier attempt" }
+            val network = selectPhysicalCarrierNetwork(cm)
+                ?: throw IllegalStateException("No physical network is available for the VPN carrier")
+            if (core.state() != TransportCore.STATE_CONNECTING) {
+                core.stop()
+                core.start()
+            }
+            AndroidCarrierAttempt(network).also { activeCarrierAttempt = it }
         }
+        try {
+            runNativeTransportOnCarrier(core, config, carrierGeneration, attempt)
+        } finally {
+            synchronized(this) {
+                if (activeCarrierAttempt === attempt) activeCarrierAttempt = null
+            }
+        }
+    }
+
+    private suspend fun runNativeTransportOnCarrier(
+        core: TransportCore, config: VpnConfig, carrierGeneration: Int,
+        attempt: AndroidCarrierAttempt<Network>,
+    ) {
         // Explicit dns_servers or the authenticated server push are the only sources.
         val fallbackDns = emptyList<String>()
-        val carrierAddresses = resolvePhysicalCarrierAddresses(config, carrierGeneration)
+        val network = attempt.network
+        val carrierAddresses = resolvePhysicalCarrierAddresses(config, carrierGeneration, network) {
+            activeCarrierAttempt === attempt && !attempt.invalidated && currentNetwork == network
+        }
+        check(!attempt.invalidated) { "physical network changed before carrier connect" }
         debugLog("Physical carrier candidates: ${carrierAddresses.joinToString(", ")}")
         val carrierDiagnosticsSampler = CarrierDiagnosticsSampler()
         fun captureCarrierDiagnostics(finalSample: Boolean = false, includeCarrierLines: Boolean = true) {
@@ -1944,13 +1966,14 @@ class VpnServiceImpl : VpnService() {
     private suspend fun resolvePhysicalCarrierAddresses(
         config: VpnConfig,
         generation: Int,
-        selectedNetwork: Network? = null,
+        selected: Network,
+        stillCurrent: () -> Boolean,
     ): List<String> = withContext(Dispatchers.IO) {
         val cm = getSystemService(ConnectivityManager::class.java)
             ?: throw IllegalStateException("ConnectivityManager is unavailable")
-        val selected = selectedNetwork?.takeIf { usableCarrierNetwork(cm, it) }
-            ?: selectPhysicalCarrierNetwork(cm)
-            ?: throw IllegalStateException("No physical network is available for carrier DNS")
+        check(stillCurrent() && usableCarrierNetwork(cm, selected)) {
+            "No physical network is available for carrier DNS on the selected path"
+        }
         val timeoutMs = config.connectionTimeoutSecs.coerceIn(1, 30) * 1000L
         val key = "${selected.networkHandle}:${config.serverAddress}"
         val request = synchronized(carrierDnsLock) {
@@ -1980,13 +2003,7 @@ class VpnServiceImpl : VpnService() {
             }
         }
         val addresses = try {
-            if (request.future.isDone) {
-                request.future.get()
-            } else {
-                val remainingMs = request.deadlineAt - SystemClock.elapsedRealtime()
-                if (remainingMs <= 0L) throw TimeoutException("carrier DNS deadline expired")
-                request.future.get(remainingMs, TimeUnit.MILLISECONDS)
-            }
+            awaitCarrierLookup(request.future, request.deadlineAt, SystemClock::elapsedRealtime, stillCurrent)
         } catch (error: TimeoutException) {
             // Do not call Future.cancel(): getAllByName ignores interruption on affected
             // Android builds, while Future would still become isDone immediately and let a
@@ -2371,6 +2388,7 @@ class VpnServiceImpl : VpnService() {
                     declareNoUnderlyingNetwork()
                     carrierReplacementJob?.cancel()
                     val waitSequence = carrierReplacementSequence.incrementAndGet()
+                    val attempt = activeCarrierAttempt
                     waitingForCarrierReplacement.set(true)
                     carrierReplacementJob = waitScope.launch(Dispatchers.IO) {
                         val deadline =
@@ -2414,7 +2432,7 @@ class VpnServiceImpl : VpnService() {
                                 "Replacement network did not appear within " +
                                     "${CARRIER_REPLACEMENT_WAIT_MS / 1000}s — using full reconnect"
                             )
-                            forceReconnect()
+                            forceReconnect(attempt)
                         }
                     }
                     broadcastLog("Network lost — waiting for a replacement carrier")
@@ -2672,7 +2690,7 @@ class VpnServiceImpl : VpnService() {
         // socket mutation. Retry sleeps and the JNI acknowledgement remain outside the lock.
         if (stopping || transportCore !== core || activeConfig == null) return false
         val cm = getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = selectPhysicalCarrierNetwork(cm) ?: return false
+        val network = usableAttemptNetwork(cm) ?: return false
         if (!bindProtectedCandidateSocket(network, fd)) return false
         return try {
             if (vpnInterface != null && !setUnderlyingNetworks(arrayOf(network))) {
@@ -2687,6 +2705,13 @@ class VpnServiceImpl : VpnService() {
             )
             false
         }
+    }
+
+    /** DNS, socket protection and tunnel publication all use the same physical network. */
+    private fun usableAttemptNetwork(cm: ConnectivityManager): Network? {
+        val attempt = activeCarrierAttempt ?: return null
+        if (attempt.invalidated) return null
+        return attempt.network.takeIf { usableCarrierNetwork(cm, it) }
     }
 
     /** During teardown or a carrier handoff, tell Android that the retained fail-closed TUN
@@ -2843,7 +2868,13 @@ class VpnServiceImpl : VpnService() {
         wake: Boolean = false,
         carrierWasLost: Boolean = false,
     ) {
-        if (liveStatus != STATUS_CONNECTED) return
+        val attempt = activeCarrierAttempt ?: return
+        if (liveStatus != STATUS_CONNECTED) {
+            if (currentNetwork != attempt.network && forceReconnect(attempt)) {
+                broadcastLog("$why — restarting an unfinished attempt on the replacement network")
+            }
+            return
+        }
         if (scheduleRoamingUpdate(
                 why = why,
                 reason = if (wake) "wake" else "network_changed",
@@ -2851,7 +2882,7 @@ class VpnServiceImpl : VpnService() {
             )
         ) return
         broadcastLog("$why — reconnecting on the current network")
-        forceReconnect()
+        forceReconnect(attempt)
     }
 
     private fun scheduleRoamingUpdate(
@@ -2863,6 +2894,7 @@ class VpnServiceImpl : VpnService() {
     ): Boolean {
         val core = transportCore ?: return false
         val config = activeConfig ?: return false
+        val attempt = activeCarrierAttempt ?: return false
         val generation = activePlanGeneration
         val network = currentNetwork ?: return false
         if (expectedGeneration != null && generation != expectedGeneration) return false
@@ -2879,14 +2911,15 @@ class VpnServiceImpl : VpnService() {
             } catch (_: kotlinx.coroutines.CancellationException) {
                 return@launch
             } catch (error: Throwable) {
-                if (transportCore === core && activePlanGeneration == generation &&
+                if (transportCore === core && activeCarrierAttempt === attempt &&
+                    currentNetwork == network && activePlanGeneration == generation &&
                     liveStatus == STATUS_CONNECTED
                 ) {
                     if (reconnectOnFailure) {
                         broadcastLog(
                             "$why — soft roaming failed (${error.message}); using full reconnect"
                         )
-                        forceReconnect()
+                        forceReconnect(attempt)
                     } else {
                         broadcastLog(
                             "$why — path refresh failed (${error.message}); " +
@@ -2924,8 +2957,8 @@ class VpnServiceImpl : VpnService() {
         val resolvedAddresses = resolvePhysicalCarrierAddresses(
             config,
             generation = 0,
-            selectedNetwork = network,
-        )
+            selected = network,
+        ) { currentNetwork == network && activePlanGeneration == generation }
         check(currentNetwork == network && activePlanGeneration == generation) {
             "candidate path was superseded during DNS resolution"
         }
@@ -2982,22 +3015,18 @@ class VpnServiceImpl : VpnService() {
     /** Cancel the live native generation (not the TUN) so the retry loop reconnects. Does NOT set
      *  userRequestedDisconnect, so the reconnect proceeds. */
     @Synchronized
-    private fun forceReconnect() {
+    private fun forceReconnect(attempt: AndroidCarrierAttempt<Network>?): Boolean {
+        if (stopping || userRequestedDisconnect || attempt == null || activeCarrierAttempt !== attempt) return false
+        val core = transportCore ?: return false
+        // Coalesce duplicate callbacks for this attempt, not for a wall-clock interval.
+        if (!attempt.invalidate()) return false
         cancelCarrierReplacementWait()
-        // Debounce: a flapping default network (poor coverage, elevator, Wi-Fi<->LTE
-        // bouncing) fires onAvailable repeatedly. Without this guard every callback
-        // stopped the live generation and kicked another reconnect, and together with
-        // the zero-backoff reset that spun the retry loop. One forced reconnect per
-        // window is enough — the retry loop reconnects on the now-current network.
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastForceReconnectAt < 3000L) return
-        lastForceReconnectAt = now
-        val core = transportCore ?: return
         activePlanGeneration = 0L
         declareNoUnderlyingNetwork()
         forcedReconnectInFlight = true
         runCatching { core.stop() }
             .onFailure { broadcastLog("Network-change native stop failed: ${it.message}") }
+        return true
     }
 
     @Synchronized
@@ -3335,7 +3364,7 @@ class VpnServiceImpl : VpnService() {
         if (previous != null && previous.fd >= 0 && activeTunFingerprint == fingerprint) {
             val cm = getSystemService(ConnectivityManager::class.java)
                 ?: throw IllegalStateException("ConnectivityManager is unavailable")
-            val carrier = selectPhysicalCarrierNetwork(cm)
+            val carrier = usableAttemptNetwork(cm)
                 ?: throw IllegalStateException("No physical network is available for the VPN carrier")
             if (setUnderlyingNetworks(arrayOf(carrier))) {
                 broadcastLog("Android TUN reused for NetworkPlan ${plan.generation}")
@@ -3389,7 +3418,7 @@ class VpnServiceImpl : VpnService() {
         val hasIpv6 = plan.addresses.any { it.family == "ipv6" }
         val cm = getSystemService(ConnectivityManager::class.java)
             ?: throw IllegalStateException("ConnectivityManager is unavailable")
-        val carrierNetwork = selectPhysicalCarrierNetwork(cm)
+        val carrierNetwork = usableAttemptNetwork(cm)
             ?: throw IllegalStateException("No physical network is available for the VPN carrier")
         // A full tunnel must account for both families. If the authenticated plan is
         // IPv6-only, route IPv4 into a local synthetic sink so public IPv4 stays

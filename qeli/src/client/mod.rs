@@ -11533,6 +11533,57 @@ async fn abort_udp_platform_candidate(
     }
 }
 
+#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+async fn udp_path_reconnect_without_handover(controller: &dyn PathController) -> bool {
+    let Some(candidate) = controller.prepared_candidate() else {
+        return false;
+    };
+    if !controller.candidate_is_current(&candidate) {
+        return false;
+    }
+    abort_udp_platform_candidate(controller, &candidate, "peer did not negotiate UDP_ROAM_V1")
+        .await;
+    log::info!("UDP physical path changed without negotiated roaming; using full reconnect");
+    true
+}
+
+#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+fn failed_udp_handover_needs_reconnect(
+    reason: crate::transport_core::path::PathUpdateReason,
+    candidate_current: bool,
+    old_path_received: bool,
+) -> bool {
+    use crate::transport_core::path::PathUpdateReason;
+    candidate_current
+        && !old_path_received
+        && matches!(
+            reason,
+            PathUpdateReason::NetworkChanged | PathUpdateReason::DefaultRouteChanged
+        )
+}
+
+#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+async fn abort_failed_udp_handover(
+    controller: &dyn PathController,
+    candidate: &PreparedPathCandidate,
+    reason: &str,
+    old_path_received: bool,
+) -> bool {
+    let reconnect = failed_udp_handover_needs_reconnect(
+        candidate.update.reason,
+        controller.candidate_is_current(candidate),
+        old_path_received,
+    );
+    abort_udp_platform_candidate(controller, candidate, reason).await;
+    if reconnect {
+        log::warn!("UDP replacement path failed with no receive progress on the old path; reconnecting: {reason}");
+    }
+    reconnect
+}
+
+#[cfg(all(test, feature = "experimental-roaming", any(unix, windows)))]
+mod udp_wifi_handover_tests;
+
 #[cfg(target_os = "linux")]
 async fn connect_and_run_udp(
     config: &crate::config::client::ClientConfig,
@@ -12179,6 +12230,10 @@ pub(crate) async fn run_udp_tunnel(
     }
     #[cfg(not(all(feature = "experimental-roaming", any(unix, windows))))]
     let udp_handover_enabled = false;
+    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+    let observe_udp_path_updates = path_controller.is_some();
+    #[cfg(not(all(feature = "experimental-roaming", any(unix, windows))))]
+    let observe_udp_path_updates = false;
 
     let mut eff_obf = config.obfuscation.clone();
     if let Some(po) = pushed_obf.as_ref() {
@@ -12813,15 +12868,13 @@ pub(crate) async fn run_udp_tunnel(
         receive_queue.clone(),
     );
     #[cfg(all(feature = "experimental-roaming", target_os = "linux"))]
-    if udp_handover_enabled {
-        if let Some(path_controller) = linux_path_controller {
-            tasks.spawn(roaming_linux::run(
-                path_controller,
-                tun_name.clone(),
-                path_generation,
-                tasks.clone(),
-            ));
-        }
+    if let Some(path_controller) = linux_path_controller {
+        tasks.spawn(roaming_linux::run(
+            path_controller,
+            tun_name.clone(),
+            path_generation,
+            tasks.clone(),
+        ));
     }
     let (_candidate_connect_tx, mut candidate_connect_rx) =
         mpsc::channel::<(PreparedPathCandidate, anyhow::Result<UdpSocket>)>(1);
@@ -12834,6 +12887,8 @@ pub(crate) async fn run_udp_tunnel(
     let candidate_config = Arc::new(config.clone());
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
     let mut live_udp_candidate: Option<UdpClientLiveCandidate> = None;
+    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+    let mut udp_candidate_started = tokio::time::Instant::now();
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
     let mut draining_udp_path: Option<UdpClientDrainingPath> = None;
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
@@ -13008,9 +13063,16 @@ pub(crate) async fn run_udp_tunnel(
                 udp_buffer.tick(socket.raw_socket());
             }
 
-            _ = candidate_tick.tick(), if udp_handover_enabled => {
+            _ = candidate_tick.tick(), if observe_udp_path_updates => {
                 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
                 {
+                if !udp_handover_enabled {
+                    let controller = path_controller.as_deref().expect("observed path has a controller");
+                    if udp_path_reconnect_without_handover(controller).await {
+                        break 'udp;
+                    }
+                    continue 'udp;
+                }
                 let drain_expired = draining_udp_path
                     .as_ref()
                     .is_some_and(|draining| tokio::time::Instant::now() > draining.expires_at);
@@ -13075,14 +13137,17 @@ pub(crate) async fn run_udp_tunnel(
                                     .expect("negotiated UDP handover retains roaming state")
                                     .abort_candidate(prepared.candidate_id);
                                 candidate.stop().await;
-                                abort_udp_platform_candidate(
+                                if abort_failed_udp_handover(
                                     path_controller
                                         .as_deref()
                                         .expect("enabled UDP handover retains path controller"),
                                     &prepared,
                                     &reason,
+                                    last_rx_inst > udp_candidate_started,
                                 )
-                                .await;
+                                .await {
+                                    break 'udp;
+                                }
                                 log::warn!(
                                     "UDP path candidate {} failed: {}",
                                     prepared.candidate_id,
@@ -13102,14 +13167,17 @@ pub(crate) async fn run_udp_tunnel(
                                 .expect("negotiated UDP handover retains roaming state")
                                 .abort_candidate(prepared.candidate_id);
                             candidate.stop().await;
-                            abort_udp_platform_candidate(
+                            if abort_failed_udp_handover(
                                 path_controller
                                     .as_deref()
                                     .expect("enabled UDP handover retains path controller"),
                                 &prepared,
                                 &reason,
+                                last_rx_inst > udp_candidate_started,
                             )
-                            .await;
+                            .await {
+                                break 'udp;
+                            }
                             log::warn!(
                                 "UDP path candidate {} expired: {}",
                                 prepared.candidate_id,
@@ -13122,6 +13190,7 @@ pub(crate) async fn run_udp_tunnel(
                         .as_ref()
                         .expect("enabled UDP handover retains path controller");
                     if let Some(candidate) = path_controller.prepared_candidate() {
+                        udp_candidate_started = tokio::time::Instant::now();
                         let config = candidate_config.clone();
                         let controller = path_controller.clone();
                         let outcome_tx = _candidate_connect_tx.clone();
@@ -13158,14 +13227,17 @@ pub(crate) async fn run_udp_tunnel(
                     Ok(socket) => socket,
                     Err(error) => {
                         let reason = format!("UDP candidate connect failed: {error}");
-                        abort_udp_platform_candidate(
+                        if abort_failed_udp_handover(
                             path_controller
                                 .as_deref()
                                 .expect("enabled UDP handover retains path controller"),
                             &prepared,
                             &reason,
+                            last_rx_inst > udp_candidate_started,
                         )
-                        .await;
+                        .await {
+                            break 'udp;
+                        }
                         log::warn!(
                             "UDP path candidate {} connect failed: {}",
                             prepared.candidate_id,
@@ -13213,14 +13285,17 @@ pub(crate) async fn run_udp_tunnel(
                     Ok(transmit) => transmit,
                     Err(error) => {
                         let reason = format!("UDP candidate state rejected BIND: {error}");
-                        abort_udp_platform_candidate(
+                        if abort_failed_udp_handover(
                             path_controller
                                 .as_deref()
                                 .expect("enabled UDP handover retains path controller"),
                             &prepared,
                             &reason,
+                            last_rx_inst > udp_candidate_started,
                         )
-                        .await;
+                        .await {
+                            break 'udp;
+                        }
                         continue;
                     }
                 };
@@ -13259,14 +13334,17 @@ pub(crate) async fn run_udp_tunnel(
                     if let Some(candidate) = live_udp_candidate.take() {
                         candidate.stop().await;
                     }
-                    abort_udp_platform_candidate(
+                    if abort_failed_udp_handover(
                         path_controller
                             .as_deref()
                             .expect("enabled UDP handover retains path controller"),
                         &prepared,
                         &reason,
+                        last_rx_inst > udp_candidate_started,
                     )
-                    .await;
+                    .await {
+                        break 'udp;
+                    }
                 } else {
                     log::info!(
                         "UDP PATH_INIT sent for candidate {} ({}) at epoch {}",
@@ -13887,14 +13965,17 @@ pub(crate) async fn run_udp_tunnel(
                                 let prepared = candidate.prepared().clone();
                                 candidate.stop().await;
                                 let reason = format!("UDP candidate state expired: {error}");
-                                abort_udp_platform_candidate(
+                                if abort_failed_udp_handover(
                                     path_controller
                                         .as_deref()
                                         .expect("candidate receive retains path controller"),
                                     &prepared,
                                     &reason,
+                                    last_rx_inst > udp_candidate_started,
                                 )
-                                .await;
+                                .await {
+                                    break 'udp;
+                                }
                             }
                             continue;
                         }
@@ -13924,14 +14005,17 @@ pub(crate) async fn run_udp_tunnel(
                                     .expect("candidate action retains roaming state")
                                     .abort_candidate(prepared.candidate_id);
                                 candidate.stop().await;
-                                abort_udp_platform_candidate(
+                                if abort_failed_udp_handover(
                                     path_controller
                                         .as_deref()
                                         .expect("enabled UDP handover retains path controller"),
                                     &prepared,
                                     &reason,
+                                    last_rx_inst > udp_candidate_started,
                                 )
-                                .await;
+                                .await {
+                                    break 'udp;
+                                }
                             }
                         }
                         crate::transport_core::udp_roaming_client::UdpClientPathAction::CommitReady(commit) => {
@@ -14104,14 +14188,17 @@ pub(crate) async fn run_udp_tunnel(
                             let prepared = candidate.prepared().clone();
                             candidate.stop().await;
                             let reason = format!("server rejected UDP candidate with code {code}");
-                            abort_udp_platform_candidate(
+                            if abort_failed_udp_handover(
                                 path_controller
                                     .as_deref()
                                     .expect("enabled UDP handover retains path controller"),
                                 &prepared,
                                 &reason,
+                                last_rx_inst > udp_candidate_started,
                             )
-                            .await;
+                            .await {
+                                break 'udp;
+                            }
                             log::warn!("UDP candidate {} rejected by server", candidate_id);
                         }
                     }
