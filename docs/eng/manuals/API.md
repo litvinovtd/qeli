@@ -4,7 +4,7 @@
 
 The reference is built from [OpenAPI](../../api/openapi.yaml). The browser edition has method search, filters, request and response examples, authorization rules, and data models. It covers the `/api/v1` integration API and the `/api` panel routes. Server and client configuration is stored as INI.
 
-## Integration API in dev
+## Integration API in 0.8.6
 
 Use an administrator token for configuration and backups, a VPN operator token for user accounts, quotas and sessions, and a monitoring token for readiness and metrics. Existing administrator tokens keep their scope.
 
@@ -13,6 +13,10 @@ Use an administrator token for configuration and backups, a VPN operator token f
 `GET /api/v1/users` and `GET /api/v1/clients` accept optional `page` and `per_page` parameters. For conditional user edits, fetch `revision` with GET, send `expected_revision` with PUT or `X-Qeli-Revision` with DELETE, and handle `user_revision_conflict` by reading the current record again.
 
 The [hosted English reference](https://litvinovtd.github.io/qeli/api/) includes request and response examples for each method.
+
+Older token verifiers reject newly issued tokens with limited scope or
+expiry. Permanent administrator tokens remain compatible. Choose the narrowest
+scope that covers the methods used by the integration.
 
 ## Local build
 
@@ -34,5 +38,9 @@ The **API documentation** workflow becomes available for manual dispatch once it
 ## Updating the reference
 
 Edit routes, schemas, translations and examples in [openapi.yaml](../../api/openapi.yaml). The HTML build uses `x-qeli-ru` and `x-qeli-examples`. Downloadable specifications use standard OpenAPI structure. Run `python -B scripts/build_api_docs.py --check` to compare methods and paths with the Rust router.
+
+Run `python -B scripts/test_api_docs.py` with Bash and jq in PATH. It
+checks both languages, JSON schemas and example behavior with mocked responses.
+CI runs these checks when building the reference.
 
 See the [web panel guide](PANEL.md) and [INI reference](CONFIG.md) for server and panel configuration.

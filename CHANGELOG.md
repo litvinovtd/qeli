@@ -6,16 +6,28 @@
 
 ## [0.8.6] — не выпущен
 
-- **HTTP API.** Добавлены права токенов оператора VPN и мониторинга, проверка
-  готовности всех включённых VPN-профилей, условные изменения пользователей по
-  ревизии и необязательная пагинация списков пользователей и сессий.
-  Совместимость с существующими запросами v1 сохранена.
-
-- **Панель.** Разбивка серверных потерь UDP и TUN, замеры TCP-сокетов по
-  сессиям, поиск Direct Peer и проверяемый мастер офисных маршрутов.
-  Добавлены отбор пользователей по группе, профилю, квоте и сроку, история
-  доставки и журнал действий администратора. Токены мониторинга ограничены
-  чтением метрик и могут иметь срок действия.
+- **HTTP API.** Добавлен версионированный API интеграций `/api/v1`.
+  Именованные токены администратора, оператора VPN и мониторинга можно выпустить,
+  перевыпустить и отозвать. Панель позволяет указать дату окончания и показывает
+  последнее использование. Сервер отклоняет просроченный токен. Новые токены с
+  ограниченными правами или сроком защищены от принятия старым обработчиком при
+  откате. Бессрочные токены администратора продолжают работать.
+- **Готовность и конкурентные изменения.** `GET /api/v1/ready` проверяет
+  готовность всех включённых VPN-профилей. Списки пользователей и сессий
+  поддерживают необязательную пагинацию. Условное изменение и удаление
+  пользователя защищают от записи по устаревшей ревизии. Запросы без этих
+  дополнительных параметров сохраняют прежний формат и поведение v1.
+  Действия над живыми сессиями учитывают выбранный профиль.
+- **Панель.** Экран «Состояние» показывает разбивку серверных потерь UDP и TUN,
+  TCP-метрики по сокетам выбранной сессии, активные подключения и поиск Direct Peer.
+  Мастер офисных маршрутов показывает план до сохранения и проверяет ревизию
+  перед применением. Добавлены журнал действий администратора, фильтры пользователей
+  по группе, профилю, квоте и сроку, компактные меню действий, единые диалоги
+  диагностики, шрифты и локализация интерфейса на русском и английском.
+- **Уведомления.** Telegram и webhook настраиваются отдельно. Можно проверить
+  доставку до включения канала и посмотреть историю результатов.
+  Добавлены события недоступности и восстановления обработчика VPN
+  (`worker_unavailable`, `worker_recovered`). По умолчанию они выключены.
 
 - Сервер устанавливает `client_subnet` пакетами. Списки могут содержать больше
   16 подсетей в пределах 16 КиБ на учётную запись. Direct Peer передаёт расширенные
@@ -139,29 +151,53 @@
   Политика Kill Switch не изменена.
   Подтверждение смены пути синхронизировано с событиями Android ConnectivityManager.
   Сквозная проверка TUN использует реальную физическую сеть эмулятора.
+- Android проверяет размеры зашифрованного хранилища профилей перед декодированием,
+  а явно слишком большой открытый текст отсекает до выделения копии и вызова
+  Keystore. Граничные случаи проверяются на уменьшенном тестовом лимите.
 
-- Архив исходников OpenWrt SDK закреплён на актуальном дереве ядра. Сборка
-  поддерживаемой архитектуры требует наличия Direct Peer в исходниках.
-- Обновлены зависимости Rust, включая `rustls` 0.23.47, и Gradle 9.9.3.
-  Обновлены пакеты лицензий и воспроизводимые нативные библиотеки Windows,
-  macOS и Android.
-- В статической документации обновлены загрузка ресурсов, поиск и мобильная
-  навигация RU/EN.
+- **Роутеры и сборки.** Рецепт OpenWrt закреплён на проверенном SDK-архиве
+  кандидата. Для поддерживаемых архитектур сборка требует Direct Peer в манифесте.
+  LuCI и UCI передают настройки прямого транспорта, а MIPS сохраняет серверную
+  пересылку. Синхронизирован публичный заголовок C ABI для iOS и исправлена сборка
+  обёрток ошибок сокетов в минимальных профилях Rust.
+- **Зависимости.** Обновлены в том числе `clap`, `anyhow`, `env_logger`, `h2`,
+  `http`, `ipnet`, `qrcode`, `rand`, `rustls` 0.23.47, `sha2` и Gradle 9.9.3.
+  Обновлены лицензионные пакеты и воспроизводимые нативные библиотеки Windows,
+  macOS и Android для зафиксированных срезов исходников.
+- **Проверки выпуска.** Допуск сравнивает версии в руководствах и проверяет
+  структуру комплекта. Добавлен отдельный сценарий восстановления образа
+  опубликованной 0.8.5 с закреплённого коммита.
+  Сохранены [20 автоматизированных результатов IPv4/IPv6 в Linux](release/certification/0.8.6.json)
+  и [результаты Direct Peer в лаборатории](release/lab-results/direct-peer-0.8.6.json).
+  Эти отчёты относятся к указанным в них сборкам. Физические сценарии в матрице
+  сертификации отмечены как ожидающие проверки.
+- **Документация.** Обновлены загрузка ресурсов, поиск и мобильная навигация RU/EN.
+  Добавлены руководство Direct Peer и двуязычный OpenAPI-справочник.
+  CI сверяет маршруты с кодом и проверяет схемы и примеры запросов и ответов.
+  [Русский справочник](docs/ru/manuals/API.md) · [English reference](docs/eng/manuals/API.md).
 
-- Добавлен версионированный API `/api/v1` для интеграций с панелью.
-  Именованные токены администратора можно выпускать, перевыпускать и отзывать
-  через панель и CLI. В панели есть каталог с поиском, фильтром и копированием
-  Bash-запроса. API учитывает актуальную политику доверенных прокси, сохраняет
-  лимит тела панели и валидирует параметры команд для клиентов.
-
-- В панели уведомлений появились отдельные настройки Telegram и webhook, проверка доставки до включения канала и предупреждение об удалении токена. Общие настройки и сохранение доступны при переключении каналов.
 
 ### English changelog
 
-- **Panel.** UDP and TUN drop breakdown, per-session TCP socket diagnostics,
-  Direct Peer search and an office route planner with atomic apply. User filters,
-  delivery history and an administrative action log. Monitoring tokens support
-  optional expiry and can only read metrics.
+- **Integration API.** The versioned `/api/v1` supports named administrator, VPN
+  operator and monitoring tokens with optional expiry. The server rejects expired
+  tokens and preserves scope and expiry on rotation. Newly issued scoped or
+  expiring tokens cannot be accepted by older verifiers on rollback. Permanent
+  administrator tokens remain compatible. The panel shows last use and provides
+  a searchable catalog with copyable requests.
+- **Readiness and conditional updates.** `GET /api/v1/ready` checks all enabled
+  VPN profiles. Optional pagination covers users and sessions. Conditional user
+  edits and deletions reject stale revisions. Existing v1 requests retain their
+  behavior and response shape. Live client commands honor the selected profile.
+- **Panel.** Status shows UDP and TUN drop breakdowns, per-session TCP socket
+  metrics, active sessions and Direct Peer search. Office routes can be previewed
+  and applied with a revision check. The panel adds an administrative action log,
+  filters for group, profile, quota and expiry, compact action menus, consistent
+  diagnostics dialogs, fonts, and updated English and Russian labels.
+- **Notifications.** Telegram and webhook settings and test delivery are
+  separate. The panel shows recent delivery results and can notify when the VPN
+  worker becomes unavailable or recovers (`worker_unavailable` and
+  `worker_recovered`, both off by default).
 
 - **Direct Peer.** Compatible clients on one profile can opt in with `peer_direct = true`. The server matches their assigned VPN addresses, verifies both participants' consent, and authorizes paths on demand. In `auto`, verified UDP comes first, then verified TCP, then server forwarding. `prefer_tcp`, `udp_only`, and `tcp_only` are also available. TCP and UDP can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. If the peers cannot agree on a cipher or verify a path, they use server forwarding.
 - **Office LANs.** The server batches `client_subnet` installation with a 16 KiB account budget. Direct grants carry longer IPv4 prefix lists in `PEER_LAN_V2` with a separate 4 KiB budget, up to 792 prefixes across the pair. Old gateways use V1 for short lists and relay when a full compatible grant is unavailable. The server paces initial invitations, retries incomplete V2 grants without changing their identity, and preserves unrelated host routes during cleanup.
@@ -169,11 +205,33 @@
 - **Availability and controls.** Stock Linux amd64/arm64 and Android, macOS/iOS native recipes, and supported OpenWrt/Keenetic builds include the shared direct core. macOS with the Qeli kill switch and stock Windows/MIPS use server forwarding. Android reports path changes and final counters. The panel shows directional traffic, ciphers, recent refusals, and pending revocations. Operators can pause pairs or require server forwarding for an account with `peer_direct_disabled`. TCP profiles release the UDP observation socket after a reload disables direct connections.
 - **Windows.** An available route and usable IP address trigger faster reconnect after Winsock 10051/10065. Winsock 10022 diagnostics include the UDP phase, socket operation, and observed route. Adapter sharing omits CLIXML progress. The chart legend fits on one line. Windows GUI instances in the same user session share a tray icon, with commands for each instance and handoff if the owner exits. A follower can recover its window if shared tray registration is unavailable.
 - **Mobile and macOS.** Android keeps DNS, sockets, and TUN bound to the same physical carrier for a connection attempt. A newer carrier selection takes precedence over stale path commands. Android and macOS exclude link-local IPv4 from carrier readiness. The common UDP transport reconnects when negotiated path migration is unavailable or fails and the old path stops receiving. macOS adds a 120-second traffic graph and copyable IPv4/IPv6 tunnel addresses.
-- **Packaging and documentation.** OpenWrt SDK pins the verified source archive and requires Direct Peer on supported architectures. Rust dependencies, Gradle 9.9.3, native license bundles, and reproducible Windows/macOS/Android native libraries were refreshed. Docker keeps queued builds. Its `latest` follows the newest published prerelease until the first stable release, then follows the newest stable release after source, platform, and signature verification. Publication admission can use completed CI for the exact SHA while a duplicate tag run starts, or wait up to two hours. The static documentation updates asset loading and RU/EN navigation and search.
-
-- **Integration API.** The versioned `/api/v1` supports named administrator tokens managed in the panel or CLI. The panel has a searchable method catalog, HTTP verb filtering and copyable Bash requests. The API follows the current trusted proxy policy, shares the panel request-body limit, and validates live client commands.
-
-- **Notifications.** The panel separates Telegram and webhook settings, shows the test result for each channel, and warns when saving will remove a Telegram token. Test delivery is available before turning on automatic notifications.
+- **Android profile storage.** Oversized encrypted profile envelopes are
+  rejected before decoding. Clearly oversized plaintext is rejected before
+  allocating a copy or opening a Keystore operation. Tests exercise the
+  boundaries with a reduced limit.
+- **Routers and builds.** The OpenWrt recipe pins a verified candidate source
+  archive. Supported architectures require the Direct Peer feature in the
+  manifest. UCI and LuCI pass direct transport settings, while MIPS uses server
+  forwarding. The public iOS C ABI header matches the core, and minimal Rust
+  builds retain socket error context.
+- **Dependencies.** Updated `clap`, `anyhow`, `env_logger`, `h2`, `http`,
+  `ipnet`, `qrcode`, `rand`, `rustls` 0.23.47, `sha2` and Gradle 9.9.3,
+  among others. Refreshed license bundles and reproducible Windows, macOS and
+  Android native libraries for recorded source snapshots.
+- **Release tooling.** Docker retains queued version builds. Before the first
+  stable release, `latest` follows the newest published prerelease. It then
+  follows the newest stable release. Promotion verifies the OCI digest,
+  platforms, source and signature. Publication checks guide versions and package
+  layout and can reuse completed CI for the exact commit or wait up to two
+  hours. An explicit recovery path covers the immutable 0.8.5 Docker image.
+- **Verification and documentation.** The repository records
+  [20 automated Linux IPv4/IPv6 cases](release/certification/0.8.6.json)
+  and [the Direct Peer lab results](release/lab-results/direct-peer-0.8.6.json)
+  for specific builds. The certification matrix lists physical cases as pending.
+  The static site updates asset loading, search and mobile navigation. The
+  bilingual OpenAPI reference is checked against the router, and CI validates
+  schemas and request and response examples.
+  [English reference](docs/eng/manuals/API.md) · [Русский справочник](docs/ru/manuals/API.md).
 
 ## [0.8.5] — 2026-11-26
 

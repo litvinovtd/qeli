@@ -4,8 +4,8 @@
 
 The Windows x64 console client uses the root launcher `qeli-cli.cmd` for CMD, `.bat`/`.cmd` files,
 Windows PowerShell 5.1 and PowerShell 7. It shares the Windows runtime, Rust core,
-Wintun/WinDivert and INI parser with the GUI. This guide covers 0.8.4;
-check GitHub Releases for publication status and available packages.
+Wintun/WinDivert and INI parser with the GUI. This guide covers the 0.8.6 candidate.
+Packages become available after publication on [GitHub Releases](https://github.com/litvinovtd/qeli/releases).
 
 ## Running and configuration
 

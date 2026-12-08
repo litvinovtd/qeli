@@ -2,10 +2,10 @@ openapi: 3.1.0
 info:
   title: Qeli HTTP API
   version: '1'
-  description: HTTP reference for Qeli server integrations and the administrative panel on the dev branch.
+  description: HTTP reference for Qeli server integrations and the administrative panel for the Qeli 0.8.6 candidate.
   x-qeli-ru:
     title: HTTP API Qeli
-    description: Справочник HTTP API Qeli для интеграций и управления сервером из ветки dev.
+    description: Справочник HTTP API Qeli для интеграций и управления сервером Qeli 0.8.6.
 servers:
 - url: https://vpn.example.com
   description: Example panel origin

@@ -136,17 +136,12 @@ To verify a downloaded amd64 package before manual installation, use GitHub CLI 
 gh attestation verify qeli_0.8.6_amd64.deb --repo litvinovtd/qeli
 ```
 
-The 0.8.4 prerelease preserves its qualified candidate package without a new
-release-build attestation. The command above is therefore expected to refuse
-that package unless a matching attestation is separately published. Its
-`SHA256SUMS` describes the integrity of the downloads. The source-side
-[release certification](../../../release/certification/0.8.4.json) and
-[native build provenance](../../../native-libs/PROVENANCE) record their respective
-qualification scopes; they do not replace a GitHub build attestation.
-Separate `PROVENANCE.json` and `QUALIFICATION.json` downloads are not included in
-the final 0.8.4 asset set.
-An installation requiring `QELI_VERIFY_ATTESTATION=1` must remain blocked when
-the required attestation is unavailable.
+The [0.8.6 certification matrix](../../../release/certification/0.8.6.json)
+records results for a specific build and identifies pending cases.
+[Native build provenance](../../../native-libs/PROVENANCE) records the inputs
+used for the client cores. Verify the downloaded package using its own build
+attestation. Installation with `QELI_VERIFY_ATTESTATION=1` stops if the
+required attestation is missing or fails verification.
 
 For manual package rollback, keep a trusted old .deb and install it with `apt-get install --allow-downgrades`, then restart/check the service and inspect dpkg's installed version. Binary restoration alone is emergency recovery, with the metadata limitation above.
 

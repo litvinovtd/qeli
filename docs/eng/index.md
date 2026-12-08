@@ -1,5 +1,7 @@
 # Qeli documentation — map
 
+[0.8.6 Beta and release notes](../../release/RELEASE_NOTES_0.8.6.md).
+
 > Preliminary development performance measurements for 0.8.2 have been withdrawn from publication. Complete original data and reports are retained locally for internal audit. They are not a public release benchmark or a basis for comparing version performance.
 
 The documentation is organized by **document type**. The same directory layout is used for

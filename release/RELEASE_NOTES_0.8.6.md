@@ -21,15 +21,34 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 - В macOS появился график трафика за 120 секунд и отдельное копирование IPv4/IPv6 туннеля. Windows показывает легенду графика одной строкой. Оба клиента аккуратнее обрабатывают временный IPv4 `169.254.x.x` при восстановлении пути.
 - Обновлены зависимости Rust, Gradle и лицензионные пакеты. В Docker до первого стабильного выпуска `latest` следует за новейшей опубликованной prerelease. После появления stable он выбирает новейшую стабильную версию. Перед переключением проверяются исходный коммит, архитектуры и подпись образа.
 
+- Android раньше отклоняет слишком большие записи зашифрованного хранилища профилей. Для поддерживаемых архитектур OpenWrt сборка проверяет наличие Direct Peer в закреплённых исходниках.
+
 ### API интеграций
 
-Версионированный `/api/v1` позволяет интеграциям читать состояние сервера и управлять настройками и пользователями с правами администратора. Именованные токены выдаются и отзываются через панель или CLI. В каталоге методов есть поиск и готовые Bash-запросы. [Руководство по API](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/PANEL.md#api-для-интеграций-и-токены-администратора).
+В `/api/v1` можно выпускать токены администратора, оператора VPN и мониторинга
+со сроком действия. Токен мониторинга подходит для проверки готовности VPN и
+сбора метрик. Списки пользователей и сессий можно получать постранично.
+Условное изменение и удаление пользователя проверяют ревизию. Прежние
+запросы v1 продолжают работать. [Справочник HTTP API](https://litvinovtd.github.io/qeli/api/ru/).
+
+### Панель и уведомления
+
+- Раздел «Состояние» показывает потери UDP и TUN, список подключений выбранного
+  профиля и TCP-метрики отдельных сокетов сессии. В таблицах есть фильтры и
+  компактные меню действий. Обновлены русские и английские подписи.
+- Мастер офисных маршрутов показывает изменения до применения и проверяет, не
+  изменились ли маршруты и учётные записи после просмотра плана.
+- Журнал действий администратора помогает отследить изменения. Telegram и
+  webhook показывают историю доставки. Можно получать уведомления о
+  недоступности и восстановлении обработчика VPN.
 
 ### Проверка
 
 На Linux-стенде с отдельным NAT на офис, 33 шлюзами и 24 подсетями на шлюз все 528 пар подняли прямой UDP. При включённом kill switch переключение UDP → прямой TCP → сервер → UDP сохранило 33 интерфейса TUN и 528 прикладных TCP-соединений. В отчёте указаны сборка, условия и ограничения прогона. Этот результат относится к проверенному стенду и сборке.
 
-[Руководство Direct Peer](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md) · [Панель](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/PANEL.md#состояние-транспорта-transport-health) · [Отчёт стенда](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Полный changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md)
+В [матрице кандидата](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/certification/0.8.6.json) сохранены 20 автоматизированных Linux-проверок IPv4/IPv6. Физические сценарии в матрице остаются открытыми.
+
+[Руководство Direct Peer](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md) · [Панель](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/PANEL.md#состояние) · [Отчёт стенда](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Полный changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md)
 
 ## English
 
@@ -50,12 +69,30 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and office gateways on 
 - macOS adds a 120-second traffic graph and copyable IPv4/IPv6 tunnel addresses. The Windows chart legend fits on one line. Both clients handle temporary `169.254.x.x` IPv4 addresses during path recovery.
 - Rust dependencies, Gradle, and license bundles were updated. Docker `latest` follows the newest published prerelease until the first stable release, then follows the newest stable release. Promotion verifies the source commit, architectures, and image signature.
 
+- Android rejects oversized encrypted profile records earlier. For supported OpenWrt targets, the build checks that the pinned source includes Direct Peer.
+
 ### Integration API
 
-The versioned `/api/v1` lets integrations read server status and manage configuration and users with administrator access. Issue and revoke named tokens from the panel or CLI. The method catalog includes search and copyable Bash requests. [API guide](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/PANEL.md#integration-api-and-administrator-tokens).
+With `/api/v1`, integrations can use administrator, VPN operator or monitoring
+tokens with optional expiry. Monitoring access covers VPN readiness and metrics.
+User and session lists support optional pagination. Conditional user edits and
+deletions check the record revision. Existing v1 requests continue to work.
+[HTTP API reference](https://litvinovtd.github.io/qeli/api/).
+
+### Panel and notifications
+
+- Status shows UDP and TUN drops, active sessions for the selected profile and
+  TCP socket metrics for each session. Tables add filters and compact action
+  menus. English and Russian labels were updated.
+- The office route planner previews changes and checks whether routes or
+  accounts changed before applying the plan.
+- The administrative action log records changes. Telegram and webhook show
+  delivery history and can notify when the VPN worker goes down or recovers.
 
 ### Validation
 
 The Linux lab used a separate NAT for every office, 33 gateways, and 24 subnets per gateway. All 528 pairs reached direct UDP. With the kill switch enabled, the UDP → direct TCP → server → UDP cycle preserved 33 TUN interfaces and all 528 application TCP connections. The report identifies the tested build and conditions.
 
-[Direct Peer guide](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md) · [Panel](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/PANEL.md#transport-health) · [Lab results](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Full changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md#english-changelog)
+The [candidate matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/certification/0.8.6.json) records 20 automated Linux IPv4/IPv6 cases. Physical cases remain pending.
+
+[Direct Peer guide](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md) · [Panel](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/PANEL.md#status) · [Lab results](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Full changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md#english-changelog)

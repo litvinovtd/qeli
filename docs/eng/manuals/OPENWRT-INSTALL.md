@@ -2,8 +2,8 @@
 
 [Русский](../../ru/manuals/OPENWRT-INSTALL.md) · English
 
-This guide targets **0.8.4** packages. Dated SDK checks and older-version results
-below remain historical evidence, not a hardware qualification of 0.8.4.
+This guide targets the **0.8.6** candidate. The dated SDK checks below apply
+to the recorded builds. Verify the package on your firmware before deploying it.
 
 > **0.8.3 / issue #205:** install the updated binary **and** init script. The service
 > passes the real `/var` target plus `/lib/qeli` as `STATE_DIRECTORY`; on standard
@@ -29,10 +29,10 @@ config and a procd service.
 
 ## Choose route ownership
 
-New matching builds provide a separate **Router integration** section. Check
-`qeli-client router --help`; a version string alone does not establish support.
-This is an experimental `dev` feature, not a claim about published 0.8.4 packages
-or the currently pinned feed.
+Matching 0.8.6 builds provide a **Router integration** section.
+Check the available commands with `qeli-client router --help`. Direct Peer is
+available on supported architectures. MIPS uses server forwarding.
+[Direct Peer requirements](DIRECT-PEER.md#availability).
 
 | Variant | Setting | Route/restriction owner |
 |---|---|---|

@@ -883,7 +883,21 @@ SDK и глобальные настройки не изменялись.
 feed. CI точного среза, проверки архитектур и строгая проверка архива обязательны.
 
 
-### Current 0.8.5 release source cut
+### 0.8.6 candidate source pin
+
+The feed recipe pins commit `5ff6f61d9a7016192479e2522ca75d1c26d7df64` and the
+SDK 24.10.4 source archive with SHA-256
+`d0c73baf36cba3cde4712df5443f4b209231474ba81d51a01c7227befb4f0dda`.
+The SDK archive was reproduced for that source cut. Before assembling release
+packages, refresh the pin and archive hash for the release's exact `qeli/` tree
+and run the source gate. The source export result covers the pinned tree.
+
+Рецепт 0.8.6 закреплён на указанном коммите и архиве SDK 24.10.4. Перед сборкой
+пакетов выпуска обновите коммит и хеш архива под точное дерево `qeli/`
+кандидата и пройдите проверку исходников. Результат экспорта относится к
+закреплённому срезу.
+
+### Previous release source cut (0.8.5)
 
 Source commit: `e1706f977e1d27e9dfd7075c702ab9857f0ddbce`.
 Two stock OpenWrt SDK 24.10.4 Git exports match at SHA-256

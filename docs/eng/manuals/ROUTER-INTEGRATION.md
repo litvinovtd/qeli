@@ -2,11 +2,12 @@
 
 [Русский](../../ru/manuals/ROUTER-INTEGRATION.md) · English
 
-Experimental integration entered `dev` in commit `33805e96`. Install matching
-**client binary and package/templates**. A `0.8.5` version string alone does not
-prove support: check `qeli-client router --help`. The 0.8.5 OpenWrt feed pin/hash
-includes this integration and the UDP fixes; the SDK source export was verified,
-not an IPK build. A server upgrade does not add these local client commands.
+For the **0.8.6** candidate, install a matching client binary and package
+templates. Check for local router commands with `qeli-client router --help`.
+The architecture and build recipe determine support for experimental
+[Direct Peer](DIRECT-PEER.md). The pinned OpenWrt archive was checked at SDK
+source export. See the [recipe notes](../../../qeli-openwrt/README.md#086-candidate-source-pin)
+for the scope of source and package verification.
 
 Base installation: [OpenWrt](OPENWRT-INSTALL.md), [Keenetic](KEENETIC-DEPLOY.md),
 [OpkgTun registration](../../../release/keenetic/opkgtun/README.md).

@@ -1169,6 +1169,11 @@ and expiry. Successful access updates the last-use timestamp at most once per mi
 Qeli displays the secret when issuing or rotating the token. Copy it then.
 Use **API → Methods** to search and copy a request.
 
+If you roll back to an older token verifier, newly issued scoped or expiring
+tokens are rejected. A permanent administrator token remains compatible.
+After returning to 0.8.6, the server again checks scope and expiry against the
+saved record.
+
 The local CLI shares the panel's token store. Run it as the Qeli service user
 (`qeli` for the default Debian installation, or the container user in Docker).
 Omitting the name in create, rotate or revoke selects `admin`.

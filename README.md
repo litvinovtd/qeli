@@ -116,10 +116,10 @@ Something went wrong? → **[Troubleshooting (EN)](docs/eng/manuals/TROUBLESHOOT
 
 ## Status
 
-Release preparation for **qeli 0.8.6 Beta** has begun. See the
-[bilingual release notes](release/RELEASE_NOTES_0.8.6.md) for development status.
-The [published 0.8.5 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.5)
-remains available for download.
+Release preparation for **qeli 0.8.6 Beta** is underway. See the
+[bilingual release notes](release/RELEASE_NOTES_0.8.6.md) and
+[changelog](CHANGELOG.md#086--не-выпущен) for the changes in the candidate.
+Published packages are available from [GitHub Releases](https://github.com/litvinovtd/qeli/releases).
 
 Pre-1.0 / beta — the data plane is stable and covered by unit + end-to-end tests, but the
 protocol may still change between minor versions. Release builds are published on the

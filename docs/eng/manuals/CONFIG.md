@@ -706,7 +706,7 @@ refine the outer datagram budget per path. Nothing in client configs/links needs
 links come with `mtu=0`/without it = auto). An explicit `mtu` on the client is needed only
 to override the inner MTU — it does not disable probing by itself.
 
-#### Manual outer UDP limit without probing (0.8.5)
+#### Manual outer UDP limit without probing
 
 `udp_payload_size = 0` is the unchanged automatic default. To select an outer size manually
 and disable active probes in both directions:

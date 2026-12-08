@@ -5,8 +5,8 @@
 Консольный клиент для Windows x64 с корневым запускателем `qeli-cli.cmd`.
 Поддерживаются CMD, `.bat`/`.cmd`,
 Windows PowerShell 5.1 и PowerShell 7. Использует тот же Windows runtime, Rust-ядро,
-Wintun/WinDivert и INI-парсер, что GUI. Руководство описывает 0.8.4;
-статус публикации и готовые пакеты смотрите в GitHub Releases.
+Wintun/WinDivert и INI-парсер, что GUI. Руководство описывает кандидат 0.8.6.
+Готовые пакеты доступны после публикации в [GitHub Releases](https://github.com/litvinovtd/qeli/releases).
 
 ## Запуск и конфигурация
 
