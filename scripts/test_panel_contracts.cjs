@@ -4,6 +4,42 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('panel notices localize server alerts and retain runtime details', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const assets = path.join(__dirname, '../qeli/src/web/assets');
+    const i18n = fs.readFileSync(path.join(assets, 'i18n.js'),'utf8');
+    const translate = lang => {
+      const context = {
+        window: {}, localStorage: {getItem: () => lang},
+        document: {readyState:'loading', addEventListener() {}},
+      };
+      vm.runInNewContext(i18n, context);
+      return context.window.qeliT;
+    };
+    const en = translate('en');
+    const ru = translate('ru');
+    const cases = [
+      ['Disk 94% full — log / identity writes may start failing.', 'Диск заполнен на 94%. Запись журналов и ключей идентификации может завершаться ошибкой.'],
+      ['Host CPU at 99% — sustained load can throttle throughput.', 'Загрузка CPU — 99%. Длительная нагрузка может снизить пропускную способность.'],
+      ['Host memory at 95% — risk of OOM-kill.', 'Оперативная память занята на 95%. При её нехватке ОС может завершить процессы.'],
+      ['Restart did NOT take effect: fixture unit error', 'Перезапуск не выполнен: fixture unit error'],
+      ['Data-plane worker is not responding — VPN profiles may be down. Check: journalctl -u qeli -e', 'Обработчик трафика не отвечает. Профили VPN могут быть недоступны. Проверьте журнал командой journalctl -u qeli -e'],
+      ['Could not verify iptables availability: fixture detail. Check the host\'s firewall tools and retry diagnostics.', 'Не удалось проверить доступность iptables: fixture detail. Проверьте средства настройки брандмауэра и повторите диагностику.'],
+      ['Network error: Failed to fetch', 'Сетевая ошибка: Не удалось выполнить сетевой запрос'],
+      ["disconnected 'office  east'", 'Профиль «office  east» отключён'],
+      ['The server dropped 42 packet(s) in current sessions.', 'Сервер отбросил пакеты в текущих сессиях (42).'],
+      ['set the bot token and chat id first', 'Сначала укажите токен бота и ID чата'],
+      ['Client log not found', 'Журнал клиента не найден'],
+      ['IP 192.0.2.42 unblocked (panel)', 'IP-адрес 192.0.2.42 разблокирован'],
+    ];
+    for (const [notice, expected] of cases) {
+      assert.equal(en(notice), notice);
+      assert.equal(ru(notice), expected);
+    }
+    assert.equal(ru('unrecognized server detail: fixture'), 'unrecognized server detail: fixture');
+  });
   await check('import is split by default; full tunnel is an explicit independent choice', async () => {
     const bodies = [];
     const {model} = component('client.html','clientPage', {apiFetch:async (u,o)=>{bodies.push(JSON.parse(o.body));return {ok:true};}});
@@ -120,7 +156,21 @@ async function main() {
     assert(!page.includes('client-summary'));
     assert(!html.includes('Outbound connection summary'));
     assert.equal(model.profileCount,undefined);assert.equal(model.attentionCount,undefined);
-    for(const expression of ['statusLabel(p)','trafficLabel(p)','networkLabel(p)','openDiagnostics(p)','connect(p.name)','disconnect(p.name)'])assert(page.includes(expression));
+    for(const expression of ['statusLabel(p)','trafficLabel(p)','networkLabel(p)','openDiagnostics(p)','openEdit(p.name)'])assert(page.includes(expression));
+    assert(page.includes('popover="auto" role="menu"'));
+    const calls = [];
+    const menu = {};
+    model.closeRowMenu = target => { assert.equal(target,menu); calls.push('close'); };
+    model.connect = name => calls.push(['connect',name]);
+    model.disconnect = name => calls.push(['disconnect',name]);
+    model.del = profile => calls.push(['delete',profile.name]);
+    const event = {currentTarget:{closest:selector => selector === '.row-action-menu' ? menu : null}};
+    const profile = {name:'fixture',connected:false};
+    model.runClientMenuAction(profile,'connection',event);
+    profile.connected = true;
+    model.runClientMenuAction(profile,'connection',event);
+    model.runClientMenuAction(profile,'delete',event);
+    assert.deepEqual(calls,['close',['connect','fixture'],'close',['disconnect','fixture'],'close',['delete','fixture']]);
     assert(html.includes('Transport diagnostics'));
     assert(html.includes('diagBytes(\'stats.tx_bytes\')'));
   });
@@ -161,24 +211,34 @@ async function main() {
     const css=fs.readFileSync(path.join(__dirname,'../qeli/web-assets/input.css'),'utf8');
     assert(css.includes('.responsive-table,.responsive-table tbody{ display:block; min-width:0; width:100%; }'));
     assert(css.includes('.responsive-table tbody tr{'));
-    assert(css.includes('.client-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))'));
     const i18n=fs.readFileSync(path.join(web,'assets/i18n.js'),'utf8');
     assert.match(i18n,/const ATTRS = \[[^\]]*'data-label'/);
   });
   await check('client diagnostics follow polls and late log responses cannot cross profiles', async () => {
     let finish;const finishes=[];const {model,context}=component('client.html','clientPage',{apiFetch:()=>new Promise(r=>{finish=r;finishes.push(r);})});
-    const old=model.openDiagnostics({name:'old'}), latest=model.openDiagnostics({name:'new'});
+    const dialog = {open:false, showModal(){this.open=true;}, close(){this.open=false;}};
+    const body = {scrollTop:0};
+    model.$refs = {diagnosticDialog:dialog, diagnosticBody:body};
+    const old=model.openDiagnostics({name:'old'});
+    assert(dialog.open);
+    body.scrollTop = 250;
+    model.showDiagnosticView('log');
+    assert.equal(body.scrollTop,0);
+    const latest=model.openDiagnostics({name:'new'});
+    assert.equal(model.diagView,'overview');
     finishes[1]({ok:true,raw:'new log'});await latest;finishes[0]({ok:true,raw:'old log'});await old;
     assert.equal(model.logText,'new log');assert.equal(model.diagProfile.name,'new');
     context.apiFetch=async()=>({ok:true,profiles:[{name:'new',connected:true,diagnostics:{state:'retrying',reconnects:3}}]});
     await model.refresh();assert.equal(model.diagValue('reconnects'),3);
     context.apiFetch=()=>new Promise(r=>finish=r);const pending=model.loadClientLog();model.closeDiagnostics();finish({ok:true,raw:'obsolete'});await pending;assert.equal(model.logText,'new log');
+    assert(!dialog.open);
     model.diagOpen=true;context.apiFetch=async()=>({ok:true,profiles:[]});await model.refresh();assert(!model.diagOpen);
   });
   await check('copy writes exactly the displayed fragment and handles denied clipboard access', async () => {
     let copied;const {model,context}=component('client.html','clientPage',{navigator:{clipboard:{writeText:async text=>{copied=text;}}}});
     model.diagOpen=true;model.diagProfile={name:'fixture'};model.logText='first\nsecond';
     await model.copyClientLog();assert.equal(copied,'first\nsecond');assert(!model.logCopying);assert.equal(model.logActionError,'');
+    assert.equal(model.logActionMessage,'Shown log copied');
     context.navigator.clipboard.writeText=async()=>{throw Error('denied');};
     await model.copyClientLog();assert.match(model.logActionError,/Could not copy/);assert.equal(model.logText,'first\nsecond');
     copied=null;model.logError='unavailable';await model.copyClientLog();assert.equal(copied,null);

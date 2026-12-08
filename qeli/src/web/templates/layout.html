@@ -85,6 +85,76 @@ function qeliPoll(read, interval) {
 }
 function qeliStopPoll(poll) { if (poll) poll.stop(); }
 
+function qeliRowMenu() {
+  return {
+    toggleRowMenu(event) {
+      const trigger = event.currentTarget;
+      const menu = trigger.popoverTargetElement;
+      if (menu?.matches(':popover-open')) this.closeRowMenu(menu);
+      else this.openRowMenu(event);
+    },
+    openRowMenu(event) {
+      const trigger = event.currentTarget;
+      const menu = trigger.popoverTargetElement;
+      if (!menu || menu.matches(':popover-open')) return;
+      menu.showPopover();
+      this.positionRowMenu(menu, trigger);
+      menu.querySelector('button')?.focus({preventScroll:true});
+    },
+    positionRowMenu(menu, trigger) {
+      const bounds = trigger.getBoundingClientRect();
+      const viewport = document.documentElement;
+      const panelTop = trigger.closest('main')?.getBoundingClientRect().top || 0;
+      if (bounds.bottom <= panelTop || bounds.top >= viewport.clientHeight) {
+        menu.hidePopover();
+        return;
+      }
+      const margin = 8;
+      const below = bounds.bottom + 5;
+      const top = below + menu.offsetHeight <= viewport.clientHeight - margin
+        ? below : bounds.top - menu.offsetHeight - 5;
+      menu.style.top = Math.max(margin, top) + 'px';
+      menu.style.left = Math.max(margin, Math.min(bounds.right - menu.offsetWidth,
+        viewport.clientWidth - menu.offsetWidth - margin)) + 'px';
+    },
+    closeRowMenu(menu) {
+      if (!menu?.matches(':popover-open')) return;
+      menu.hidePopover();
+      document.getElementById(menu.getAttribute('aria-labelledby'))?.focus({preventScroll:true});
+    },
+    updateRowMenuState(event) {
+      const menu = event.currentTarget;
+      document.getElementById(menu.getAttribute('aria-labelledby'))
+        ?.setAttribute('aria-expanded', String(menu.matches(':popover-open')));
+    },
+    positionOpenRowMenu(event) {
+      const menu = this.$root.querySelector('.row-action-menu:popover-open');
+      if (!menu || (event.target instanceof Node && menu.contains(event.target))) return;
+      const trigger = document.getElementById(menu.getAttribute('aria-labelledby'));
+      if (trigger) this.positionRowMenu(menu, trigger);
+    },
+    handleRowMenuKeys(event) {
+      const menu = event.currentTarget;
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') event.preventDefault();
+        this.closeRowMenu(menu);
+        return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const items = [...menu.querySelectorAll('button:not(:disabled)')];
+      const index = items.indexOf(document.activeElement);
+      const next = {
+        ArrowDown: (index + 1) % items.length,
+        ArrowUp: (index + items.length - 1) % items.length,
+        Home: 0,
+        End: items.length - 1,
+      }[event.key];
+      items[next]?.focus();
+    },
+  };
+}
+
 async function apiFetch(url, opts = {}) {
   let resp;
   const boundedRead = (!opts.method || opts.method.toUpperCase() === 'GET') && !opts.signal;
@@ -300,7 +370,7 @@ async function apiFetch(url, opts = {}) {
     <path stroke-width="2" stroke-linecap="round"
       :d="toast.type === 'error' ? 'M6 18L18 6M6 6l12 12' : 'M5 13l4 4L19 7'"/>
   </svg>
-  <span x-text="toast.msg"></span>
+  <span x-text="qeliT(toast.msg)" data-i18n-skip></span>
 </div>
 
 <!-- Shared confirm modal. Lives here, at body level, so every page gets the same dialog

@@ -60,6 +60,7 @@ pub struct TokenInfo {
 }
 
 pub(crate) struct Identity {
+    pub name: String,
     pub scope: Scope,
 }
 
@@ -173,6 +174,7 @@ pub(crate) fn authenticate(
         }
     }
     Ok(Some(Identity {
+        name: name.clone(),
         scope: record.scope,
     }))
 }

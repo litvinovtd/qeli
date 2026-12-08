@@ -24,6 +24,9 @@ pub(super) struct BearerAdmin(());
 #[derive(Clone)]
 pub(super) struct BearerMonitor;
 
+#[derive(Clone)]
+pub(super) struct TokenActor(pub String);
+
 fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({"ok": false, "error": message.into()}))).into_response()
 }
@@ -152,6 +155,7 @@ pub(super) async fn require_bearer(
                     req.extensions_mut().insert(BearerMonitor);
                 }
             }
+            req.extensions_mut().insert(TokenActor(identity.name));
             next.run(req).await
         }
         Ok(Ok(None)) => unauthorized(),
@@ -237,7 +241,12 @@ pub(super) async fn revoke(store: Extension<TokenStore>, Json(input): Json<Token
 }
 
 async fn change(store: TokenStore, name: String, action: api_tokens::Change) -> Response {
-    match tokio::task::spawn_blocking(move || api_tokens::change(&store.0, &name, action)).await {
+    let target = super::audit::Target(name.clone());
+    let mut response = match tokio::task::spawn_blocking(move || {
+        api_tokens::change(&store.0, &name, action)
+    })
+    .await
+    {
         Ok(Ok(Some(token))) => Json(json!({"ok": true, "token": token})).into_response(),
         Ok(Ok(None)) => Json(json!({"ok": true})).into_response(),
         Ok(Err(failure)) => error(StatusCode::BAD_REQUEST, format!("{failure:#}")),
@@ -245,7 +254,9 @@ async fn change(store: TokenStore, name: String, action: api_tokens::Change) -> 
             StatusCode::SERVICE_UNAVAILABLE,
             "API token store is unavailable",
         ),
-    }
+    };
+    response.extensions_mut().insert(target);
+    response
 }
 
 #[cfg(test)]

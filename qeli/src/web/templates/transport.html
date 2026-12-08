@@ -1,13 +1,10 @@
 <div class="transport-page" x-data="transportHealthPage" @change.window="languageChanged()" x-cloak>
   <div class="transport-overview">
-    <div class="transport-live">
-      <span class="badge" :class="workerClass()" x-text="workerLabel()" data-i18n-skip></span>
-      <div class="transport-update" x-show="generatedAt">
-        <span>Last update</span>
-        <time :datetime="snapshotTime()" x-text="updatedAt()" data-i18n-skip></time>
-      </div>
+    <div class="transport-update" x-show="generatedAt">
+      <span>Last update</span>
+      <time :datetime="snapshotTime()" x-text="updatedAt()" data-i18n-skip></time>
     </div>
-    <button type="button" class="btn btn-ghost btn-sm" @click="refresh()" :disabled="loading"
+    <button type="button" class="btn btn-ghost btn-sm ml-auto" @click="refresh()" :disabled="loading"
             :aria-busy="loading">Refresh</button>
   </div>
 
@@ -34,10 +31,10 @@
         <h2 id="transport-profiles-title">Profiles</h2>
         <span class="transport-count" x-show="loaded && profiles.length" x-text="profileCount()" data-i18n-skip></span>
       </div>
-      <div class="panel-toolbar transport-filters" x-show="loaded && profiles.length">
-        <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp inp-compact" type="search"
+      <div class="panel-toolbar panel-filter-fields transport-filters" x-show="loaded && profiles.length">
+        <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp" type="search"
                placeholder="Search profiles" aria-label="Search profiles">
-        <select x-model="statusFilter" class="inp inp-compact inp-fit" aria-label="Filter by state">
+        <select x-model="statusFilter" class="inp inp-fit" aria-label="Filter by state">
           <option value="all">All states</option>
           <option value="attention">Needs attention</option>
           <option value="active">Has active sessions</option>
@@ -120,7 +117,7 @@
                     @click="detailView = 'overview'">Overview</button>
             <button type="button" :aria-pressed="detailView === 'configuration'"
                     @click="detailView = 'configuration'">Configuration</button>
-            <button type="button" :aria-pressed="detailView === 'peers'"
+            <button type="button" :aria-pressed="detailView === 'peers' || detailView === 'offices'"
                     @click="detailView = 'peers'">Direct peers</button>
           </div>
         </div>
@@ -148,6 +145,32 @@
                 </template>
               </ul>
             </section>
+            <template x-if="workerOk && selectedProfile.packet_path">
+              <section class="transport-detail-section">
+                <h3>Packet losses by stage</h3>
+                <p class="transport-detail-note" x-text="dropWindowLabel()"></p>
+                <dl class="diag-grid">
+                  <template x-for="item in packetLosses" :key="item.key">
+                    <div class="contents">
+                      <dt x-text="translate(item.label)"></dt>
+                      <dd x-text="dropValue(item.key)" data-i18n-skip></dd>
+                    </div>
+                  </template>
+                </dl>
+                <p class="transport-detail-note">These counters cover the server's packet path. Network losses beyond the server are measured separately.</p>
+                <dl class="diag-grid" x-show="selectedProfile.packet_path.fragmentation || selectedProfile.packet_path.tun">
+                  <dt>Fragmented records</dt><dd x-text="pathMetric('fragmentation', 'fragmented_records')" data-i18n-skip></dd>
+                  <dt>Created fragments</dt><dd x-text="pathMetric('fragmentation', 'fragments_created')" data-i18n-skip></dd>
+                  <dt>TUN reader queue peak</dt><dd x-text="pathMetric('tun', 'reader_queue_peak')" data-i18n-skip></dd>
+                  <dt>TUN writer queue peak</dt><dd x-text="pathMetric('tun', 'writer_queue_peak')" data-i18n-skip></dd>
+                  <dt>TUN packet pool budget</dt><dd x-text="pathMetric('tun', 'pool_budget_bytes', true)" data-i18n-skip></dd>
+                </dl>
+                <dl class="diag-grid" x-show="hasReceiveBuffers">
+                  <dt>Granted UDP receive buffers</dt>
+                  <dd x-text="receiveBuffers(selectedProfile.packet_path.buffers)" data-i18n-skip></dd>
+                </dl>
+              </section>
+            </template>
             <template x-if="workerOk && selectedProfile.udp_receive_queue">
               <section class="transport-detail-section">
                 <h3>UDP receive queue</h3>
@@ -166,6 +189,49 @@
                 <p class="transport-detail-note">Queue wait measures packet handoff inside the server.</p>
               </section>
             </template>
+          </div>
+          <div class="transport-detail-stack" x-show="detailView === 'offices'">
+            <section class="transport-detail-section">
+              <div class="panel-toolbar">
+                <h3>Office routes</h3>
+                <button type="button" class="btn btn-ghost btn-sm" @click="detailView = 'peers'">Back</button>
+              </div>
+              <p class="transport-detail-note">Choose gateways assigned only to this profile. Set each gateway’s IPv4 LAN subnets in Users first.</p>
+              <p class="transport-detail-note" x-show="officeLoading" role="status">Loading…</p>
+              <p class="transport-detail-note text-red-400" role="alert" x-show="officeError" x-text="translate(officeError)"></p>
+              <div class="space-y-2 max-h-64 overflow-y-auto" x-show="officeAccounts.length">
+                <template x-for="account in officeAccounts" :key="account.username">
+                  <label class="flex items-start gap-2 text-sm">
+                    <input type="checkbox" :value="account.username" x-model="officeSelected" @change="officePlan = null" :disabled="officeBusy">
+                    <span class="min-w-0">
+                      <strong x-text="account.username" data-i18n-skip></strong>
+                      <span class="block text-xs text-slate-400 break-words" x-text="account.client_subnets.join(', ')" data-i18n-skip></span>
+                    </span>
+                  </label>
+                </template>
+              </div>
+              <p class="transport-detail-note" x-show="!officeLoading && !officeAccounts.length && !officeError">No eligible office gateways</p>
+              <div class="panel-toolbar">
+                <button type="button" class="btn btn-ghost btn-sm" @click="previewOfficeRoutes()" :disabled="officeSelected.length < 2 || officeBusy">Preview routes</button>
+                <button type="button" class="btn btn-primary btn-sm" x-show="hasOfficeChanges" @click="applyOfficeRoutes()" :disabled="officeBusy">Apply office routes</button>
+              </div>
+              <p class="transport-detail-note" x-show="officeMessage" role="status" x-text="translate(officeMessage)"></p>
+              <template x-if="officePlan">
+                <div class="space-y-2">
+                  <p class="transport-detail-note" x-show="!hasOfficeChanges">No office routes need updating</p>
+                  <template x-for="update in officePlan.updates" :key="update.username">
+                    <details class="transport-detail-note">
+                      <summary>
+                        <strong x-text="update.username" data-i18n-skip></strong>
+                        <span x-text="qeliTf('{} routes to add', update.added.length)"></span>
+                      </summary>
+                      <p x-show="update.previously_inherited">Current profile routes will be kept as explicit routes for this gateway.</p>
+                      <p class="font-mono break-words" x-text="update.added.join(', ')" data-i18n-skip></p>
+                    </details>
+                  </template>
+                </div>
+              </template>
+            </section>
           </div>
           <div class="transport-detail-stack" x-show="detailView === 'configuration'">
             <section class="transport-detail-section">
@@ -221,7 +287,10 @@
               <p x-text="translate(peerError)" data-i18n-skip></p>
             </div>
             <section class="transport-detail-section">
-              <h3>Direct peer policy</h3>
+              <div class="panel-toolbar">
+                <h3>Direct peer policy</h3>
+                <button type="button" class="btn btn-ghost btn-sm" @click="openOfficeRoutes()">Office routes</button>
+              </div>
               <dl class="diag-grid transport-peer-policy-grid">
                 <dt>Configured direct peers</dt><dd x-text="yesNo(selectedProfile.routing.peer_direct)"></dd>
                 <dt>Worker direct peers</dt><dd x-text="peers ? yesNo(peers.enabled) : qeliT('Unavailable')"></dd>
@@ -281,7 +350,27 @@
                       <button class="btn btn-ghost btn-sm" :disabled="!canChangePairs" @click="updatePair(entry[0], entry[1], 0)">Resume pair</button>
                     </div>
                   </template>
-                  <p class="transport-detail-note" x-show="!peers.total">No direct peer grants or invitations</p>
+                  <dl class="diag-grid" x-show="peers.paths">
+                    <dt>Direct UDP</dt><dd x-text="peerPathCount('udp')" data-i18n-skip></dd>
+                    <dt>Direct TCP</dt><dd x-text="peerPathCount('tcp')" data-i18n-skip></dd>
+                    <dt>Via server</dt><dd x-text="peerPathCount('server')" data-i18n-skip></dd>
+                    <dt>Outdated reports</dt><dd x-text="peerPathCount('stale')" data-i18n-skip></dd>
+                  </dl>
+                  <p class="transport-detail-note" x-show="peers.paths">The totals count directions. One pair can use different paths in each direction.</p>
+                  <div class="panel-toolbar">
+                    <input type="search" class="inp inp-compact" maxlength="64" x-model="peerSearch"
+                           @input.debounce.250ms="filterPeers()" placeholder="Find office, VPN IP or subnet" aria-label="Find office, VPN IP or subnet">
+                    <select class="inp inp-compact" x-model="peerPath" @change="filterPeers()" aria-label="Direct peer path">
+                      <option value="">All paths</option>
+                      <option value="udp">Direct UDP</option>
+                      <option value="tcp">Direct TCP</option>
+                      <option value="server">Via server</option>
+                      <option value="stale">Outdated reports</option>
+                      <option value="unreported">No reports</option>
+                    </select>
+                  </div>
+                  <p class="transport-detail-note" x-show="!peers.total && (peerSearch || peerPath)">No matching direct peers</p>
+                  <p class="transport-detail-note" x-show="!peers.total && !peerSearch && !peerPath">No direct peer grants or invitations</p>
                   <template x-for="pair in peers.pairs" :key="pair.id">
                     <div class="transport-peer-pair">
                       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -330,6 +419,14 @@ function transportHealthPage() {
     loadSequence: 0, pendingLoads: 0, destroyed: false,
     query: '', statusFilter: 'all', selectedName: null, generatedAt: 0, timer: null,
     detailView: 'overview', detailSequence: 0,
+    officeAccounts: [], officeSelected: [], officePlan: null, officeError: '', officeMessage: '',
+    officeLoading: false, officeBusy: false, officeRequest: 0,
+    dropHistory: {}, peerSearch: '', peerPath: '',
+    packetLosses: [
+      {key:'kernel', label:'UDP socket drops'}, {key:'pool', label:'Packet pool exhausted'},
+      {key:'queue', label:'Receive queue full'}, {key:'oversize', label:'Oversized packets'},
+      {key:'unsupported', label:'Unsupported packets'}, {key:'tun_write', label:'TUN write drops'},
+    ],
     peers: null, peerOffset: 0, peerSequence: 0, peerError: '', peerActionError: '', peerLoading: false, pairSaving: false,
     peerFirst: '', peerSecond: '', peerMinutes: 10,
     fmt(value) { return window.fmt ? window.fmt(value) : String(value); },
@@ -359,6 +456,7 @@ function transportHealthPage() {
           throw new Error(response?.error || 'Invalid transport health response');
         }
         this.profiles = response.profiles;
+        this.rememberDrops(response.profiles, response.generated_at_ms);
         if (this.selectedName && !this.profiles.some(profile => profile.name === this.selectedName)) this.closeDetails();
         this.summary = response.summary || {};
         this.workerOk = !!response.worker_ok;
@@ -377,15 +475,6 @@ function transportHealthPage() {
       if (typeof qeliLang === 'function') this.language = qeliLang();
     },
     translate(text) { return !text || this.language === 'en' ? (text || '') : qeliT(text); },
-    workerLabel() {
-      if (this.error) return this.translate(this.loaded ? 'Data may be out of date' : 'Transport health is unavailable');
-      if (!this.loaded) return this.translate('Checking worker status…');
-      return this.translate(this.workerOk ? 'Worker responding' : 'Data-plane worker unavailable');
-    },
-    workerClass() {
-      if (this.error || !this.loaded) return 'badge-gray';
-      return this.workerOk ? 'badge-green' : 'badge-red';
-    },
     loadErrorLabel() {
       return this.translate(this.loaded ? 'Showing the last successful snapshot' : 'Could not load transport status');
     },
@@ -459,14 +548,123 @@ function transportHealthPage() {
       if (dialog?.open) dialog.close();
       this.selectedName = null;
       this.detailSequence++;
+      this.officeRequest++;
+      this.officeLoading = false;
+      this.officeBusy = false;
       this.peerSequence++;
       this.peerLoading = false;
       this.peerOffset = 0;
+      this.peerSearch = '';
+      this.peerPath = '';
       this.peerError = '';
       this.peerActionError = '';
       this.peers = null;
       this.peerFirst = '';
       this.peerSecond = '';
+    },
+    get hasOfficeChanges() { return Boolean(this.officePlan?.updates?.length); },
+    async openOfficeRoutes() {
+      const profile = this.selectedName;
+      if (!profile || this.officeBusy) return;
+      this.detailView = 'offices';
+      this.officeAccounts = []; this.officeSelected = []; this.officePlan = null;
+      this.officeError = ''; this.officeMessage = '';
+      this.officeLoading = true;
+      const sequence = ++this.officeRequest;
+      try {
+        const reply = await apiFetch('api/users');
+        if (sequence !== this.officeRequest || this.destroyed) return;
+        if (!reply.ok || !Array.isArray(reply.users)) throw new Error(reply.error || 'Could not load office gateways');
+        this.officeAccounts = reply.users.filter(user => user.enabled && user.profiles?.length === 1
+          && user.profiles[0] === profile && user.client_subnets?.length);
+      } catch (error) {
+        if (sequence === this.officeRequest && !this.destroyed) this.officeError = error.message;
+      } finally {
+        if (sequence === this.officeRequest && !this.destroyed) this.officeLoading = false;
+      }
+    },
+    async previewOfficeRoutes() {
+      return this.requestOfficeRoutes(false);
+    },
+    async applyOfficeRoutes() {
+      if (this.hasOfficeChanges) return this.requestOfficeRoutes(true);
+    },
+    async requestOfficeRoutes(apply) {
+      if (this.officeBusy || this.destroyed || !this.selectedName || this.officeSelected.length < 2) return;
+      this.officeBusy = true; this.officeError = ''; this.officeMessage = '';
+      const sequence = ++this.officeRequest;
+      const body = {profile:this.selectedName, gateways:[...this.officeSelected].sort()};
+      if (apply) body.expected_revision = this.officePlan.revision;
+      try {
+        const reply = await apiFetch('api/transport/office-routes/' + (apply ? 'apply' : 'preview'), {
+          method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
+        });
+        if (this.destroyed || sequence !== this.officeRequest) return;
+        if (!reply.ok) throw new Error(reply.error || 'Could not prepare office routes');
+        if (apply) {
+          this.officePlan = null;
+          this.officeMessage = reply.reload_requested
+            ? 'Office routes saved. Reconnect the gateways to receive the new routes.'
+            : 'Office routes saved. Reload the worker and reconnect the gateways.';
+        } else {
+          this.officePlan = reply;
+        }
+      } catch (error) {
+        if (!this.destroyed && sequence === this.officeRequest) {
+          this.officePlan = null;
+          this.officeError = error.message;
+        }
+      } finally {
+        if (!this.destroyed && sequence === this.officeRequest) this.officeBusy = false;
+      }
+    },
+    rememberDrops(profiles, at) {
+      const recent = {};
+      if (!Number.isFinite(at)) return;
+      for (const profile of profiles) {
+        const path = profile.packet_path;
+        if (!path?.drops || !path.worker_pid) continue;
+        const previous = this.dropHistory[profile.name];
+        const last = previous?.at(-1);
+        const reset = !last || at <= last.at || last.pid !== path.worker_pid ||
+          this.packetLosses.some(({key}) => path.drops[key] < last.drops[key]);
+        const samples = reset ? [] : previous.filter(sample => sample.at >= at - 60000);
+        recent[profile.name] = [...samples.slice(-59), {at, pid:path.worker_pid, drops:path.drops}];
+      }
+      this.dropHistory = recent;
+    },
+    get currentDropWindow() {
+      const entries = this.dropHistory[this.selectedName] || [];
+      const first = entries[0], last = entries.at(-1);
+      return first && last && first !== last ? {first, last} : null;
+    },
+    dropWindowLabel() {
+      const window = this.currentDropWindow;
+      return window ? qeliTf('Packets in the last {} s', Math.round((window.last.at - window.first.at)/1000))
+        : this.translate('Total since worker start');
+    },
+    dropValue(key) {
+      const window = this.currentDropWindow;
+      return this.metric(window ? window.last.drops[key] - window.first.drops[key] : this.selectedProfile?.packet_path?.drops?.[key]);
+    },
+    pathMetric(section, field, size = false) {
+      return this.metric(this.selectedProfile?.packet_path?.[section]?.[field], size);
+    },
+    get hasReceiveBuffers() {
+      return Boolean(this.selectedProfile?.packet_path?.buffers?.length);
+    },
+    peerPathCount(path) {
+      return this.number(this.peers?.paths?.[path]);
+    },
+    receiveBuffers(buffers) {
+      const values = (buffers || []).map(buffer => buffer.receive_normalized_bytes).filter(Number.isFinite);
+      if (!values.length) return '—';
+      const min = Math.min(...values), max = Math.max(...values);
+      return min === max ? fmt(min) : fmt(min) + ' – ' + fmt(max);
+    },
+    filterPeers() {
+      this.peerOffset = 0;
+      return this.refreshPeers();
     },
     async refreshPeers(background = false) {
       const profile = this.selectedName;
@@ -475,6 +673,8 @@ function transportHealthPage() {
       this.peerLoading = true;
       try {
         const query = new URLSearchParams({profile, offset: this.peerOffset});
+        if (this.peerSearch.trim()) query.set('search', this.peerSearch.trim());
+        if (this.peerPath) query.set('path', this.peerPath);
         const reply = await apiFetch('api/transport/peers?' + query);
         if (sequence !== this.peerSequence || this.destroyed) return;
         if (!reply?.ok || !reply.status || !Array.isArray(reply.status.pairs) || !Array.isArray(reply.status.paused)) {

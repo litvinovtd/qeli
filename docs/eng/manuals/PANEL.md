@@ -265,6 +265,17 @@ tiles, the per-profile cards and the live-client table (10 s refresh). On narrow
 session list shows cards with the connection details and actions.
 
 ### Status
+
+The profile overview includes server-side UDP socket and TUN write drops,
+internal queue/pool drops, fragment counts, granted socket buffers, and TUN queue
+peaks. After two samples from the same worker, the loss rows show deltas over
+the sampled window, up to 60 seconds. The Direct Peer search covers usernames,
+VPN addresses and advertised LAN prefixes. Its path totals count directions
+using fresh reports. From **Dashboard → Connected clients**, select a TCP
+client’s name to inspect Linux socket RTT, acknowledged bitrate, queued bytes,
+retransmissions and the latest candidate outcome. The bitrate is measured on the
+TCP carrier.
+
 **Status** shows worker availability, the last update, active sessions,
 profiles needing attention and packets dropped by the server. Find a profile by
 name, address, port or protocol. Select **Needs attention** to show profiles with
@@ -296,7 +307,7 @@ private keys and session keys are never returned by `/api/transport/health`.
 
 **Direct peer configuration.** In **Config → Routing**, the operator can allow direct connections and IPv4 LAN routing on a supported TUN profile. Both endpoints consent in their own profiles. Open a profile on **Status** and select **Direct peers** to compare its configured policy with the worker's active state. The list shows outstanding invitations and grants, VPN addresses, direct LAN prefixes, remaining lifetime and renewals. Under **Recent direct-peer refusals by pair**, the panel shows the accounts, VPN addresses and reason when both leases are still active. A grant authorizes a path. Each endpoint with negotiated telemetry reports its own preferred path, reason, direct bytes sent and bytes directed to the server path, counted before queue admission. The report freshness threshold starts at 30 seconds and grows with the sender's active grant count. Client-reported counters are separate from server traffic totals and quotas. [Direct peer configuration and diagnostics](DIRECT-PEER.md). **Direct connection encryption** sets the profile's TCP/UDP cipher policy. A worker restart applies the new choice. **Status** displays configured and active profile policies. Actual ciphers are shown from fresh reports for each connection. During an account policy change or profile disable, the panel shows revocation pending until acknowledgment or grant expiry. It also shows pending revocation after a session ends when the remaining peer still needs to acknowledge.
 
-**Pause a pair.** Select the profile and both accounts, then enter 1–1,440 minutes. The worker immediately stops issuing and renewing grants for the pair. The panel shows pending revocation until both clients acknowledge or the last grant expires (at most 30 seconds). Clients without acknowledgment support use the expiry bound. The pause survives reconnection and automatic recovery of one profile within the worker. A profile can hold up to 128 simultaneous pauses. Use **Resume pair** to remove the pause. Pauses expire on worker restart. In **Users**, enable **Use server forwarding for this account** to persist a ban on direct connections for that account. The INI key is `peer_direct_disabled = true`. Normal VPN access remains available. The panel reports the saved INI value and the worker's effective policy separately, including reload delays and failures. Administrative pair actions are recorded in the server log.
+**Pause a pair.** Select the profile and both accounts, then enter 1–1,440 minutes. The worker immediately stops issuing and renewing grants for the pair. The panel shows pending revocation until both clients acknowledge or the last grant expires (at most 30 seconds). Clients without acknowledgment support use the expiry bound. The pause survives reconnection and automatic recovery of one profile within the worker. A profile can hold up to 128 simultaneous pauses. Use **Resume pair** to remove the pause. Pauses expire on worker restart. In **Users**, enable **Disable direct peer connections** to persist a ban on direct connections for that account. The INI key is `peer_direct_disabled = true`. Normal VPN access remains available. The panel reports the saved INI value and the worker's effective policy separately, including reload delays and failures. Administrative pair actions are recorded in the server log.
 
 ### Per-client actions (Kick, Set bandwidth)
 Each row of the live-client table carries two operations; both go to the data plane over
@@ -686,6 +697,21 @@ The Identity list reads the persisted key. After rotation it shows the new key e
 while the running worker still holds the old one; coordinate client pin updates with
 the explicit worker restart.
 
+### Office routes
+
+Open **Status → profile → Direct peers → Office routes** to prepare reciprocal
+IPv4 routes for two or more gateways. In **Users**, set each gateway’s
+`client_subnet` values and restrict its account to the selected profile.
+Enable client-to-client routing on that profile. **Preview routes** lists the
+prefixes to add for each gateway and checks conflicts with the tunnel pool
+and other accounts on the profile. Existing per-user routes are preserved. If
+a gateway inherits the profile's advertised routes, the preview retains them
+as explicit routes in the new list. The existing limit of 256 pushed routes per account applies.
+
+**Apply office routes** saves the entire reviewed update under one users-file
+lock. If the plan changed after preview, run the preview again. Reconnect the
+gateways to receive the new pushed routes. [Direct Peer](DIRECT-PEER.md).
+
 ### Users & groups
 - **Create/edit:** enter the password in **plaintext** — the server hashes it
   (argon2id) and stores a reversibly-encrypted copy (for config re-issue, below).
@@ -712,6 +738,10 @@ the explicit worker restart.
     tracks download vs the cap.
 - **Actions (⋯)** also enables, disables or deletes the account. Disabling ends
   active sessions.
+
+The user list can be filtered by group, allowed profile, quota usage and
+expiry. A profile filter includes accounts allowed to connect to every profile.
+**Edit User** shows the timestamp of the last traffic recorded by accounting.
 
 #### Sorting and account creation time
 
@@ -821,6 +851,9 @@ internal reconnect loop does not reload the file.
 - Structured diagnostics: beside the control socket, `client-<name>.status.json` (`0600`). It
   contains only state/retry, negotiated `NetworkPlan` and TX/RX/UDP counters — never credentials.
 
+The row has shortcuts for diagnostics and editing. Open **…** in **Actions** to
+connect, disconnect, or delete the selected profile.
+
 **Connect / Disconnect.** Connect spawns `qeli client -c <file>` as a child of the
 supervisor (inheriting its privileges, so it can bring up its TUN and routes). Disconnect
 sends SIGTERM — the client restores DNS and routes and exits; if it hasn't left after 5 s
@@ -866,6 +899,13 @@ opt-in because it needs a running authenticated panel and reviewed baselines.
 > `/etc/qeli`. If you need hooks, edit the profile file on the host.
 
 ### Logs tab
+
+**Administrative actions** lists recent changes made through the panel and
+integration API. It records the action, target when supplied, API token name
+or panel administrator, time, and response result. It keeps up to 200 entries in
+`$STATE_DIRECTORY/panel-actions.json` (default `/var/lib/qeli`).
+Request bodies, credentials and response bodies are omitted.
+
 Shows the **tail of the file** named by `logging.file` (`GET /api/logs`).
 
 - If `logging.file` isn't set, the page says plainly that logs go to stderr/journald and
@@ -922,6 +962,13 @@ a trusted / loopback bind). The same policies are also editable in **Config → 
 > upstream and carry no user. Real attempts show as `AUTH FAIL … user=X — wrong password`.
 
 ### Notifications
+
+**Recent deliveries** shows the last successful automatic send, discarded
+deliveries and recent outcomes for the selected channel. The worker and
+supervisor each hold 20 outcomes per channel in memory. Credentials and
+destination URLs are excluded. The optional worker availability alerts fire
+after 30 seconds without a response and when the worker responds again.
+
 Open **Notifications** and choose **Telegram** or **Webhook**. Set a destination,
 select the events and turn on **Automatic notifications** for the relevant
 channel. The server name in **Shared settings** applies to both channels.
@@ -1240,9 +1287,9 @@ not application acknowledgement. Inspect saved INI and live client state before
 retrying. Control commands also read back published users and never promise rollback.
 
 Users displays effective bandwidth: a positive own cap, otherwise the group cap,
-otherwise Unlimited. A zero own cap restores inheritance. Legacy burst is read-only
-in the form and remains stored when editing other fields; it does not raise the
-permitted rate.
+otherwise Unlimited. A zero own cap restores inheritance. The form submits the
+enforced bandwidth limit. Values of the legacy `bandwidth.burst_mbps` setting stay
+in existing INI files for compatibility.
 
 Replacing a device, a fixed-IP holder or an older session at a full cap ends the
 previous connection with `session_superseded`. Management-capable clients stop

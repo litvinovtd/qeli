@@ -8,6 +8,7 @@ mod identity;
 mod login;
 mod logs;
 mod notify;
+mod offices;
 mod paths;
 mod preflight;
 mod share;
@@ -102,6 +103,9 @@ pub fn routes() -> Router<Arc<ServerState>> {
         .route("/system", get(system::get_system))
         .route("/metrics", get(system::get_metrics))
         .route("/transport/health", get(transport::health))
+        .route("/transport/tcp", get(transport::tcp_diagnostics))
+        .route("/transport/office-routes/preview", post(offices::preview))
+        .route("/transport/office-routes/apply", post(offices::apply))
         .route(
             "/transport/peers",
             get(transport::peers).post(transport::pause_peer_pair),
@@ -189,6 +193,8 @@ pub fn routes() -> Router<Arc<ServerState>> {
         // Utilities
         .route("/hash-password", post(hash::hash_password))
         .route("/logs", get(logs::get_logs))
+        .route("/logs/operations", get(super::audit::list))
+        .route("/notify/deliveries", get(notify::delivery_status))
         // qeli:// share link / QR for a user+profile. POST (not GET) so the
         // user's password rides in the request body, never in the URL/query
         // (which would leak into access logs and browser history).

@@ -107,6 +107,14 @@ struct Request {
     #[cfg(feature = "experimental-peer-control")]
     #[serde(default)]
     peer_offset: usize,
+    #[cfg(feature = "experimental-peer-control")]
+    #[serde(default)]
+    peer_search: String,
+    #[cfg(feature = "experimental-peer-control")]
+    #[serde(default)]
+    peer_path: String,
+    #[serde(default)]
+    diagnostic_session: u64,
     /// IP address argument (for unblock).
     #[serde(default)]
     ip: String,
@@ -177,6 +185,7 @@ pub struct ClientInfo {
     /// Client's public source address (ip:port).
     pub peer: String,
     pub connected_secs: u64,
+    pub session_id: String,
     pub bytes_sent: u64,
     pub bytes_recv: u64,
     /// Outbound packets dropped by writer-channel backpressure (rate-limit / slow
@@ -521,6 +530,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
         && req.cmd != "peer-stats"
         && req.cmd != "peer-user-policy"
         && req.cmd != "tun-stats"
+        && req.cmd != "tcp-diagnostics"
+        && req.cmd != "notify-delivery-stats"
         && req.cmd != "preflight-tun-owners"
     {
         log::info!(
@@ -583,6 +594,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                             .map(|address| address.to_string())
                             .collect(),
                         peer: s.peer.to_string(),
+                        session_id: s.session_id.to_string(),
                         connected_secs: s.connected_at.elapsed().as_secs(),
                         bytes_sent: s.bytes_sent.load(std::sync::atomic::Ordering::Relaxed),
                         bytes_recv: s.bytes_recv.load(std::sync::atomic::Ordering::Relaxed),
@@ -604,6 +616,40 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             }
         }
 
+        "notify-delivery-stats" => Response {
+            ok: true,
+            error: None,
+            clients: None,
+            message: Some(super::notify::delivery_history().to_string()),
+        },
+        "tcp-diagnostics" => {
+            #[cfg(target_os = "linux")]
+            let diagnostics = {
+                let profiles = state.profiles.read().await;
+                let profile = profiles.get(&req.profile).cloned();
+                drop(profiles);
+                if let Some(profile) = profile {
+                    let sessions = profile.sessions.read().await;
+                    sessions
+                        .by_ip
+                        .values()
+                        .find(|session| session.session_id == req.diagnostic_session)
+                        .map(|session| session.tcp_diagnostics())
+                } else {
+                    None
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let diagnostics: Option<serde_json::Value> = None;
+            Response {
+                ok: diagnostics.is_some(),
+                error: diagnostics
+                    .is_none()
+                    .then(|| "TCP session diagnostics unavailable".to_string()),
+                clients: None,
+                message: diagnostics.map(|value| value.to_string()),
+            }
+        }
         "tun-stats" => {
             let profiles = state.profiles.read().await;
             let counters: std::collections::BTreeMap<_, _> = profiles
@@ -635,6 +681,27 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 let snapshot = profile.udp_buffer_counters.path.snapshot();
                 (name.clone(), serde_json::json!({"fragmented_records":snapshot.fragmented_records,"fragments_created":snapshot.fragments_created}))
             }).collect();
+            let tun_pipeline: std::collections::BTreeMap<_, _> = profiles
+                .iter()
+                .map(|(name, profile)| (name.clone(), profile.tun_metrics.snapshot()))
+                .collect();
+            let losses: std::collections::BTreeMap<_, _> = profiles
+                .iter()
+                .map(|(name, profile)| {
+                    let counters = profile.udp_buffer_counters.snapshot();
+                    (
+                        name.clone(),
+                        serde_json::json!({
+                            "kernel": counters.kernel_drops,
+                            "pool": counters.pool_exhausted_drops,
+                            "queue": counters.queue_full_drops,
+                            "oversize": counters.oversize_drops,
+                            "unsupported": counters.unsupported_drops,
+                            "tun_write": counters.tun_write_drops,
+                        }),
+                    )
+                })
+                .collect();
             let queues: std::collections::BTreeMap<_, _> = profiles
                 .iter()
                 .map(|(name, profile)| {
@@ -649,7 +716,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 error: None,
                 clients: None,
                 message: Some(
-                    serde_json::json!({"profiles": queues, "scope": "udp_batch_handoff", "data_fragmentation": fragmentation, "udp_socket_buffers": buffers})
+                    serde_json::json!({"profiles": queues, "scope": "udp_batch_handoff", "data_fragmentation": fragmentation, "udp_socket_buffers": buffers,
+                        "losses": losses, "tun_pipeline": tun_pipeline, "worker_pid": std::process::id()})
                         .to_string(),
                 ),
             }
@@ -680,9 +748,14 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             let result = if let Some(profile) = profiles.get(&req.profile) {
                 if req.cmd == "peer-stats" {
                     Ok(Some(
-                        super::peer_control::panel_snapshot(profile, req.peer_offset)
-                            .await
-                            .to_string(),
+                        super::peer_control::panel_snapshot(
+                            profile,
+                            req.peer_offset,
+                            &req.peer_search,
+                            &req.peer_path,
+                        )
+                        .await
+                        .to_string(),
                     ))
                 } else if let Some(seconds) = req.peer_pause_secs.filter(|_| {
                     [&req.username, &req.peer_user]

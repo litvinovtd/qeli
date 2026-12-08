@@ -5082,6 +5082,8 @@ async fn handle_udp_auth(
             #[cfg(feature = "experimental-roaming")]
             ready: true,
             stream_id: session_id,
+            #[cfg(target_os = "linux")]
+            tcp_sample: None,
             codec: writer_codec,
             writer: writer_tx,
             #[cfg(feature = "experimental-roaming")]

@@ -1,6 +1,7 @@
 pub mod api;
 mod api_access;
 pub mod assets;
+mod audit;
 pub mod auth;
 mod lifetime;
 pub mod pages;
@@ -37,6 +38,7 @@ fn token_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
 
 fn integration_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
     api::v1::routes()
+        .route_layer(middleware::from_fn(audit::record))
         .layer(axum::extract::DefaultBodyLimit::max(api::MAX_BODY_BYTES))
         .route_layer(middleware::from_fn_with_state(
             state,
@@ -725,6 +727,7 @@ pub async fn start(
 
     let api_router = api::routes()
         .merge(token_routes(state.clone()))
+        .route_layer(middleware::from_fn(audit::record))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             csrf_same_origin,

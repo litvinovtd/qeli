@@ -1663,7 +1663,12 @@ pub(super) async fn pause_pair(
     Ok(())
 }
 
-pub(super) async fn panel_snapshot(profile: &ProfileRuntime, offset: usize) -> serde_json::Value {
+pub(super) async fn panel_snapshot(
+    profile: &ProfileRuntime,
+    offset: usize,
+    search: &str,
+    path: &str,
+) -> serde_json::Value {
     use serde_json::json;
     let now = Instant::now();
     let sessions = profile.sessions.read().await;
@@ -1682,42 +1687,126 @@ pub(super) async fn panel_snapshot(profile: &ProfileRuntime, offset: usize) -> s
         }
     }
     active.sort_unstable_by_key(|(id, _)| **id);
-    let pairs: Vec<_> = active.iter().skip(offset).take(PEER_PAGE_SIZE).filter_map(|(id, exchange)| {
-        let endpoint = |role: usize, p: Participant| {
-            let session = sessions.get_by_address(p.address).filter(|s| s.session_id == p.session_id)?;
-            let telemetry = session.peer_discovery.as_ref().is_some_and(|cap| cap.telemetry);
-            let report = exchange.reports[role].map(|sample| {
-                let age = now.saturating_duration_since(sample.received_at);
-                let (path, reason) = match sample.report.path {
-                    ReportPath::Udp => ("udp", "udp_verified"),
-                    ReportPath::Tcp => ("tcp", "udp_unavailable"),
-                    ReportPath::Server => ("server", "no_verified_path"),
-                    ReportPath::UdpFallback => ("udp", "tcp_unavailable"),
-                    ReportPath::TcpPreferred => ("tcp", "tcp_preferred"),
-                    ReportPath::UdpOnly => ("udp", "udp_only"),
-                    ReportPath::TcpOnly => ("tcp", "tcp_only"),
-                };
-                let stale_after = report_stale_after(report_grants.get(&p.session_id).copied().unwrap_or(0));
-                json!({"path": path, "reason": reason, "age_secs": age.as_secs(),
+    let search = search.trim().to_ascii_lowercase();
+    let mut totals = [0usize; 5];
+    let mut matched = 0usize;
+    let mut pairs = Vec::new();
+    for (id, exchange) in &active {
+        let participants = [exchange.initiator, exchange.invited];
+        let Some(first) = sessions
+            .get_by_address(participants[0].address)
+            .filter(|s| s.session_id == participants[0].session_id)
+        else {
+            continue;
+        };
+        let Some(second) = sessions
+            .get_by_address(participants[1].address)
+            .filter(|s| s.session_id == participants[1].session_id)
+        else {
+            continue;
+        };
+        let paths = participants.map(|p| report_grants.get(&p.session_id).copied().unwrap_or(0));
+        let categories = [0, 1].map(|role| match exchange.reports[role] {
+            None => 4,
+            Some(sample)
+                if now.saturating_duration_since(sample.received_at)
+                    >= report_stale_after(paths[role]) =>
+            {
+                3
+            }
+            Some(sample) => match sample.report.path {
+                ReportPath::Udp | ReportPath::UdpFallback | ReportPath::UdpOnly => 0,
+                ReportPath::Tcp | ReportPath::TcpPreferred | ReportPath::TcpOnly => 1,
+                ReportPath::Server => 2,
+            },
+        });
+        for category in categories {
+            totals[category] += 1;
+        }
+        let names = ["udp", "tcp", "server", "stale", "unreported"];
+        if !path.is_empty() && !categories.iter().any(|&category| names[category] == path) {
+            continue;
+        }
+        if !search.is_empty()
+            && ![&first.username, &second.username]
+                .into_iter()
+                .any(|name| name.to_ascii_lowercase().contains(&search))
+            && !participants
+                .into_iter()
+                .any(|p| p.address.to_string().contains(&search))
+            && !exchange.lan.as_ref().is_some_and(|scope| {
+                scope
+                    .local
+                    .iter()
+                    .chain(scope.peer.iter())
+                    .any(|net| net.to_string().contains(&search))
+            })
+        {
+            continue;
+        }
+        let index = matched;
+        matched += 1;
+        if index < offset || pairs.len() >= PEER_PAGE_SIZE {
+            continue;
+        }
+        let pair = || {
+            let endpoint = |role: usize, p: Participant| {
+                let session = sessions
+                    .get_by_address(p.address)
+                    .filter(|s| s.session_id == p.session_id)?;
+                let telemetry = session
+                    .peer_discovery
+                    .as_ref()
+                    .is_some_and(|cap| cap.telemetry);
+                let report = exchange.reports[role].map(|sample| {
+                    let age = now.saturating_duration_since(sample.received_at);
+                    let (path, reason) = match sample.report.path {
+                        ReportPath::Udp => ("udp", "udp_verified"),
+                        ReportPath::Tcp => ("tcp", "udp_unavailable"),
+                        ReportPath::Server => ("server", "no_verified_path"),
+                        ReportPath::UdpFallback => ("udp", "tcp_unavailable"),
+                        ReportPath::TcpPreferred => ("tcp", "tcp_preferred"),
+                        ReportPath::UdpOnly => ("udp", "udp_only"),
+                        ReportPath::TcpOnly => ("tcp", "tcp_only"),
+                    };
+                    let stale_after =
+                        report_stale_after(report_grants.get(&p.session_id).copied().unwrap_or(0));
+                    json!({"path": path, "reason": reason, "age_secs": age.as_secs(),
                     "stale_after_secs": stale_after.as_secs(), "stale": age >= stale_after,
                     "udp_bytes": sample.report.udp_bytes, "tcp_bytes": sample.report.tcp_bytes,
                     "udp_cipher": sample.report.ciphers[0].map(PeerCipher::as_str),
                     "tcp_cipher": sample.report.ciphers[1].map(PeerCipher::as_str),
                     "relay_admitted_bytes": sample.report.relay_admitted_bytes})
-            });
-            Some(json!({"user":session.username, "vpn_address":p.address,
+                });
+                Some(json!({"user":session.username, "vpn_address":p.address,
                 "telemetry_supported": telemetry, "report":report}))
-        };
-        let lan = exchange.lan.as_ref().map(|scope| [&scope.local, &scope.peer].map(|prefixes| {
-            prefixes.iter().map(|net| net.to_string()).collect::<Vec<_>>()
-        }));
-        let status = if exchange.acceptance.is_none() { "invited" }
-            else if exchange.ack.is_some() { "awaiting_ack" } else { "authorized" };
-        Some(json!({"id":format!("{:032x}", u128::from_be_bytes(**id)), "status":status,
+            };
+            let lan = exchange.lan.as_ref().map(|scope| {
+                [&scope.local, &scope.peer].map(|prefixes| {
+                    prefixes
+                        .iter()
+                        .map(|net| net.to_string())
+                        .collect::<Vec<_>>()
+                })
+            });
+            let status = if exchange.acceptance.is_none() {
+                "invited"
+            } else if exchange.ack.is_some() {
+                "awaiting_ack"
+            } else {
+                "authorized"
+            };
+            Some(
+                json!({"id":format!("{:032x}", u128::from_be_bytes(**id)), "status":status,
             "endpoints":[endpoint(0, exchange.initiator)?, endpoint(1, exchange.invited)?],
             "lan":lan, "renewals":exchange.round, "renewing":exchange.pending_renewals.iter().any(Option::is_some),
-            "remaining_secs":exchange.deadline.saturating_duration_since(now).as_secs()}))
-    }).collect();
+            "remaining_secs":exchange.deadline.saturating_duration_since(now).as_secs()}),
+            )
+        };
+        if let Some(pair) = pair() {
+            pairs.push(pair);
+        }
+    }
     let active_pauses = lock_or_recover(&exchanges.paused_pairs.0, "peer::pauses");
     let mut paused: Vec<_> = active_pauses
         .iter()
@@ -1754,7 +1843,8 @@ pub(super) async fn panel_snapshot(profile: &ProfileRuntime, offset: usize) -> s
         "policy_revoking_secs": exchanges.policy_revokes.values().map(|revoke| revoke.until)
             .chain(exchanges.untracked_policy_until).filter(|until| *until > now)
             .max().map_or(0, |until| until.saturating_duration_since(now).as_secs().max(1)),
-        "observer_ready":profile.peer_observer.is_ready(), "total":active.len(), "offset":offset,
+        "observer_ready":profile.peer_observer.is_ready(), "total":matched, "offset":offset,
+        "paths":{"udp":totals[0], "tcp":totals[1], "server":totals[2], "stale":totals[3], "unreported":totals[4]},
         "page_size":PEER_PAGE_SIZE, "pairs":pairs, "paused":paused,
         "last_rejection":last_rejection, "pair_rejections":pair_rejections})
 }
@@ -2939,6 +3029,8 @@ mod tests {
             logical_slot_id: 0,
             ready: true,
             stream_id: 1,
+            #[cfg(target_os = "linux")]
+            tcp_sample: None,
             codec: Arc::new(std::sync::Mutex::new(crate::protocol::PacketCodec::new(
                 [1; 32],
             ))),

@@ -1,4 +1,4 @@
-<div x-data="usersPage" @resize.window="positionOpenUserMenu($event)" @scroll.window.capture="positionOpenUserMenu($event)">
+<div x-data="usersPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)">
   <template x-for="entry in dataErrors" :key="entry.source">
     <div role="alert" class="card p-3 mb-3 text-xs text-red-400" x-text="entry.text"></div>
   </template>
@@ -36,6 +36,24 @@
       <option value="offline">Offline</option>
       <option value="enabled">Enabled</option>
       <option value="disabled">Disabled</option>
+    </select>
+    <select class="inp inp-compact inp-fit" aria-label="Filter by group" x-model="groupFilter" @change="[page = 1, refreshUserView()]">
+      <option value="">All groups</option>
+      <template x-for="group in groups" :key="group.name">
+        <option :value="group.name" x-text="group.name" data-i18n-skip></option>
+      </template>
+    </select>
+    <select class="inp inp-compact inp-fit" aria-label="Filter by profile" x-model="profileFilter" @change="[page = 1, refreshUserView()]">
+      <option value="">All profiles</option>
+      <template x-for="profile in profiles" :key="profile.name">
+        <option :value="profile.name" x-text="profile.name" data-i18n-skip></option>
+      </template>
+    </select>
+    <select class="inp inp-compact inp-fit" aria-label="Filter by quota or expiry" x-model="attentionFilter" @change="[page = 1, refreshUserView()]">
+      <option value="">Any quota or expiry</option>
+      <option value="quota">At least 80% of quota</option>
+      <option value="expiring">Expires within 14 days</option>
+      <option value="expired">Expired</option>
     </select>
     <select class="inp inp-compact inp-fit"
             aria-label="Sort by" x-model="sortMode" @change="[page = 1, refreshUserView()]">
@@ -179,31 +197,31 @@
             <td class="tbl-td text-slate-400 text-xs" x-text="u.max_sessions > 0 ? u.max_sessions : 'Default'" role="cell" data-label="Max Sessions"></td>
             <td class="tbl-td text-slate-400 text-xs whitespace-nowrap" :title="createdTitle(u)" x-text="fmtCreated(u)" role="cell" data-label="Created"></td>
             <td class="tbl-td record-actions users-actions text-right" role="cell" data-label="Actions">
-              <div class="flex items-center justify-end gap-1.5">
+              <div class="row-action-buttons flex items-center justify-end gap-1.5">
                 <button class="btn btn-ghost btn-sm" @click="openShare(u)" title="Share / QR" aria-label="Share / QR">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm10 3h3m-3 3h6m0-6v3"/></svg><span class="record-action-text" aria-hidden="true">Share / QR</span>
                 </button>
                 <button class="btn btn-ghost btn-sm" @click="openEdit(u)" title="Edit" aria-label="Edit">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
-                <button type="button" class="btn btn-ghost btn-sm users-menu-trigger"
+                <button type="button" class="btn btn-ghost btn-sm row-menu-trigger"
                         :id="'toggle-' + userActionId(u.username)" :popovertarget="userActionId(u.username)"
                         title="Actions" aria-label="Actions" aria-haspopup="menu" aria-expanded="false"
-                        @click.prevent="toggleUserMenu($event)" @keydown.down.prevent="openUserMenu($event)">
+                        @click.prevent="toggleRowMenu($event)" @keydown.down.prevent="openRowMenu($event)">
                   <svg aria-hidden="true" class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
                     <circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>
                   </svg>
                 </button>
               </div>
-              <div :id="userActionId(u.username)" class="users-action-menu" popover="auto" role="menu"
+              <div :id="userActionId(u.username)" class="row-action-menu" popover="auto" role="menu"
                    :aria-labelledby="'toggle-' + userActionId(u.username)"
-                   @toggle="updateUserMenuState($event)" @keydown="handleUserMenuKeys($event)">
+                   @toggle="updateRowMenuState($event)" @keydown="handleRowMenuKeys($event)">
                 <button type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'limit', $event)">Set data cap / expiry</button>
                 <button type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'reset', $event)">Reset usage counter</button>
-                <button type="button" role="menuitem" tabindex="-1" :class="u.enabled ? 'users-menu-warn' : 'users-menu-enable'"
+                <button type="button" role="menuitem" tabindex="-1" :class="u.enabled ? 'row-menu-warn' : 'row-menu-enable'"
                         :disabled="saving === u.username" @click="runUserMenuAction(u, 'toggle', $event)"
                         x-text="u.enabled ? 'Disable' : 'Enable'"></button>
-                <button type="button" role="menuitem" tabindex="-1" class="users-menu-danger"
+                <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger"
                         @click="runUserMenuAction(u, 'delete', $event)">Delete</button>
               </div>
             </td>
@@ -270,71 +288,79 @@
 
   <!-- ── Create / Edit Modal (shared body) ── -->
   <div x-cloak x-show="modal === 'create' || modal === 'edit'" class="modal-bg" @click.self="closeModal()">
-    <div class="modal" @click.stop style="max-width:560px">
-      <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
+    <div class="modal users-form-modal" @click.stop>
+      <div class="flex shrink-0 items-center justify-between px-4 sm:px-6 pt-5 pb-4 border-b border-[#21314e]">
         <div>
           <h3 class="text-base font-semibold text-white" x-text="modal === 'create' ? 'New User' : 'Edit User'"></h3>
           <p class="text-xs text-slate-500 mt-0.5" x-show="modal === 'edit'" x-text="'@' + form.username"></p>
+          <p class="text-xs text-slate-400 mt-1" x-show="modal === 'edit'" x-text="lastActivity(form.username)"></p>
         </div>
         <button class="text-slate-500 hover:text-white" @click="closeModal()">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="p-6 space-y-4 max-h-[72vh] overflow-y-auto">
+      <div class="users-form-body p-4 sm:p-6 space-y-4">
 
-        <div x-show="modal === 'create'">
-          <label class="block text-xs font-medium text-slate-400 mb-1.5">Username <span class="text-red-400">*</span></label>
-          <input class="inp" type="text" x-model="form.username" placeholder="alice" autocomplete="off">
+        <div class="grid grid-cols-1 gap-3" :class="modal === 'create' ? 'md:grid-cols-2' : ''">
+          <div x-show="modal === 'create'">
+            <label for="user-form-name" class="block text-xs font-medium text-slate-400 mb-1.5">Username <span class="text-red-400">*</span></label>
+            <input id="user-form-name" class="inp" type="text" x-model="form.username" placeholder="alice" autocomplete="off">
+          </div>
+
+          <!-- Password — server hashes (argon2id) and stores an encrypted copy so the
+               config/QR can be re-issued later without re-typing it. -->
+          <div>
+            <label for="user-form-password" class="block text-xs font-medium text-slate-400 mb-1.5">
+              <span x-show="modal === 'create'">Password <span class="text-slate-500">(plaintext)</span> <span class="text-red-400">*</span></span>
+              <span x-show="modal === 'edit'">New Password <span class="text-slate-600">(leave empty to keep current)</span></span>
+            </label>
+            <input id="user-form-password" class="inp" type="password" x-model="form.plainPassword" placeholder="enter password" autocomplete="new-password">
+          </div>
         </div>
 
-        <!-- Password — server hashes (argon2id) and stores an encrypted copy so the
-             config/QR can be re-issued later without re-typing it. -->
         <div>
-          <label class="block text-xs font-medium text-slate-400 mb-1.5">
-            <span x-show="modal === 'create'">Password <span class="text-slate-500">(plaintext)</span> <span class="text-red-400">*</span></span>
-            <span x-show="modal === 'edit'">New Password <span class="text-slate-600">(leave empty to keep current)</span></span>
-          </label>
-          <input class="inp" type="password" x-model="form.plainPassword" placeholder="enter password" autocomplete="new-password">
-        </div>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Bandwidth limit (Mbps)</label>
-            <input class="inp" type="number" min="0" x-model.number="form.bandwidth_limit" placeholder="0 = inherit group or unlimited">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label for="user-form-ipv4" class="block text-xs font-medium text-slate-400 mb-1.5">Static IPv4</label>
+              <input id="user-form-ipv4" class="inp font-mono" type="text" x-model="form.static_ip" placeholder="10.8.0.X" aria-describedby="user-form-address-hint">
+            </div>
+            <div>
+              <label for="user-form-ipv6" class="block text-xs font-medium text-slate-400 mb-1.5">Static IPv6</label>
+              <input id="user-form-ipv6" class="inp font-mono" type="text" x-model="form.static_ipv6" placeholder="fd71:e1:1234:1::2" aria-describedby="user-form-address-hint">
+            </div>
           </div>
-          <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Legacy burst (not enforced)</label>
-            <input class="inp" type="number" min="0" :value="form.bandwidth_burst" disabled>
-          </div>
+          <p id="user-form-address-hint" class="mt-1 text-xs text-slate-500">IP addresses are optional.</p>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Static IP <span class="text-slate-600">(optional)</span></label>
-            <input class="inp font-mono" type="text" x-model="form.static_ip" placeholder="10.8.0.X">
-          </div>
-          <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Static IPv6 <span class="text-slate-600">(optional)</span></label>
-            <input class="inp font-mono" type="text" x-model="form.static_ipv6" placeholder="fd71:e1:1234:1::2">
-          </div>
-          <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Group <span class="text-slate-600">(optional)</span></label>
-            <input class="inp" type="text" x-model="form.group" list="group-names" placeholder="basic / premium …">
+            <label for="user-form-group" class="block text-xs font-medium text-slate-400 mb-1.5">Group</label>
+            <input id="user-form-group" class="inp" type="text" x-model="form.group" list="group-names" placeholder="basic / premium …" aria-describedby="user-form-group-hint">
             <datalist id="group-names">
               <template x-for="g in groups" :key="g.name"><option :value="g.name"></option></template>
             </datalist>
+            <p id="user-form-group-hint" class="mt-1 text-xs text-slate-500">Optional</p>
+          </div>
+          <div>
+            <label for="user-form-bandwidth" class="block text-xs font-medium text-slate-400 mb-1.5">Bandwidth limit (Mbps)</label>
+            <input id="user-form-bandwidth" class="inp" type="number" min="0" x-model.number="form.bandwidth_limit" aria-describedby="user-form-bandwidth-hint">
+            <p id="user-form-bandwidth-hint" class="mt-1 text-xs text-slate-500">0 = inherit group or unlimited</p>
+          </div>
+          <div>
+            <label for="user-form-max-sessions" class="block text-xs font-medium text-slate-400 mb-1.5">Max simultaneous sessions</label>
+            <input id="user-form-max-sessions" class="inp" type="number" min="0" x-model.number="form.max_sessions" aria-describedby="user-form-sessions-hint">
+            <p id="user-form-sessions-hint" class="mt-1 text-xs text-slate-500">0 = from group</p>
           </div>
         </div>
-        <div>
-          <label class="block text-xs font-medium text-slate-400 mb-1.5">Max simultaneous sessions <span class="text-slate-600">(0 = from group)</span></label>
-          <input class="inp" type="number" min="0" x-model.number="form.max_sessions">
-        </div>
 
-        <!-- Allowed profiles (interface restriction) -->
+        <!-- Direct Peer policy and allowed profiles -->
         <div>
-          <label class="flex items-center gap-2 mb-3">
-            <input type="checkbox" x-model="form.peer_direct_disabled">
-            <span>Use server forwarding for this account</span>
-          </label>
+          <div class="mb-3">
+            <label class="flex items-center gap-2 text-xs font-medium text-slate-400">
+              <input type="checkbox" x-model="form.peer_direct_disabled" aria-describedby="user-form-peer-policy-hint">
+              <span>Disable direct peer connections</span>
+            </label>
+            <p id="user-form-peer-policy-hint" class="mt-1 text-xs text-slate-500">When enabled, permitted traffic to other Qeli clients goes through the server.</p>
+          </div>
           <div class="text-xs text-slate-400 mb-3" x-show="modal === 'edit' && workerPeerPolicy">
             <span x-text="qeliT('Saved peer policy') + ' · ' + peerPolicyLabel('saved_disabled')"></span>
             <span x-text="qeliT('Worker peer policy') + ' · ' + peerPolicyLabel('effective_disabled')"></span>
@@ -374,12 +400,12 @@
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Per-user routes <span class="text-slate-600">(overrides the profile's pushed routes)</span></label>
           <div class="space-y-2">
             <template x-for="(r, i) in form.routes" :key="i">
-              <div class="flex gap-2 items-center">
-                <input class="inp font-mono flex-1" type="text" :value="r.cidr" placeholder="cidr 192.168.50.0/24"
+              <div class="users-form-route">
+                <input class="inp font-mono users-form-destination" type="text" :value="r.cidr" placeholder="cidr 192.168.50.0/24"
                   @input="form.routes[i].cidr = $event.target.value">
-                <input class="inp font-mono w-36" type="text" :value="r.gateway" placeholder="gateway (opt)"
+                <input class="inp font-mono" type="text" :value="r.gateway" placeholder="gateway (opt)"
                   @input="form.routes[i].gateway = $event.target.value">
-                <input class="inp w-20" type="number" :value="r.metric" placeholder="metric"
+                <input class="inp" type="number" :value="r.metric" placeholder="metric"
                   @input="form.routes[i].metric = ($event.target.value===''?null:toInteger($event.target.value))">
                 <button class="btn btn-danger btn-sm px-2.5" @click="form.routes.splice(i,1)">×</button>
               </div>
@@ -406,7 +432,7 @@
 
         <div x-show="modalError" class="p-3 rounded-lg bg-red-900/30 border border-red-700 text-red-300 text-xs" x-text="modalError"></div>
       </div>
-      <div class="px-6 pb-5 flex gap-2 justify-end border-t border-[#21314e] pt-4">
+      <div class="px-4 sm:px-6 pb-5 flex shrink-0 flex-wrap gap-2 justify-end border-t border-[#21314e] pt-4">
         <button class="btn btn-ghost" @click="closeModal()">Cancel</button>
         <button class="btn btn-primary" @click="modal === 'create' ? create() : save()" :disabled="modalSaving">
           <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
@@ -589,6 +615,7 @@
 
 function usersPage() {
   return {
+    ...qeliRowMenu(),
     users: [],
     filteredUsers: [],
     groups: [],   // [{name, bandwidth_limit_mbps, max_sessions, allowed_networks}]
@@ -615,7 +642,7 @@ function usersPage() {
     usageByUser: {},
     activeAddressesByUser: {},
     search: '',
-    statusFilter: '',
+    statusFilter: '', groupFilter: '', profileFilter: '', attentionFilter: '',
     sortMode: 'online_desc',
     page: 1,
     pageSize: 50,
@@ -677,12 +704,18 @@ function usersPage() {
     },
     refreshUserView() {
       const q = this.search.trim().toLowerCase();
+      const now = Date.now() / 1000;
       const rows = this.users.filter(u => {
         const usage = this.usageFor(u.username);
         if (this.statusFilter === 'online' && !usage.online) return false;
         if (this.statusFilter === 'offline' && usage.online) return false;
         if (this.statusFilter === 'enabled' && !u.enabled) return false;
         if (this.statusFilter === 'disabled' && u.enabled) return false;
+        if (this.groupFilter && u.group !== this.groupFilter) return false;
+        if (this.profileFilter && u.profiles?.length && !u.profiles.includes(this.profileFilter)) return false;
+        if (this.attentionFilter === 'quota' && this.usagePct(usage) < 80) return false;
+        if (this.attentionFilter === 'expiring' && !(usage.expire_at > now && usage.expire_at <= now + 14 * 86400)) return false;
+        if (this.attentionFilter === 'expired' && !(usage.expire_at > 0 && usage.expire_at <= now)) return false;
         if (!q) return true;
         return [u.username, u.static_ip, u.static_ipv6, u.group, ...(u.profiles || []),
                 ...this.addressRows(u).map(row => row.address)]
@@ -754,7 +787,7 @@ function usersPage() {
         } catch { fail++; }
       }
       this.selected = [];
-      this.$dispatch('notify', { msg: `${verb}: ${ok} ok` + (fail ? `, ${fail} failed` : ''), type: fail ? 'warn' : 'success' });
+      this.$dispatch('notify', { msg: qeliTf('{}: {} completed, {} failed', qeliT(verb), ok, fail), type: fail ? 'warn' : 'success' });
       await this.load();
     },
 
@@ -762,7 +795,7 @@ function usersPage() {
     get dataErrors() {
       const labels = { users: 'Users', groups: 'Groups', profiles: 'Profiles', usage: 'Data usage' };
       return Object.entries(this.readErrors).filter(([, error]) => error)
-        .map(([source, error]) => ({ source, text: this.qeliT(labels[source]) + ': ' + error }));
+        .map(([source, error]) => ({ source, text: this.qeliT(labels[source]) + ': ' + this.qeliT(error) }));
     },
     // Each independent dataset owns its freshness; all errors remain visible.
     async readSection(key, background, request, apply) {
@@ -808,73 +841,8 @@ function usersPage() {
     },
 
     userActionId(name) { return 'user-actions-' + encodeURIComponent(name); },
-    toggleUserMenu(event) {
-      const trigger = event.currentTarget;
-      const menu = trigger.popoverTargetElement;
-      if (menu?.matches(':popover-open')) this.closeUserMenu(menu);
-      else this.openUserMenu(event);
-    },
-    openUserMenu(event) {
-      const trigger = event.currentTarget;
-      const menu = trigger.popoverTargetElement;
-      if (!menu || menu.matches(':popover-open')) return;
-      menu.showPopover();
-      this.positionUserMenu(menu, trigger);
-      menu.querySelector('button')?.focus({preventScroll:true});
-    },
-    positionUserMenu(menu, trigger) {
-      const bounds = trigger.getBoundingClientRect();
-      const viewport = document.documentElement;
-      const panelTop = trigger.closest('main')?.getBoundingClientRect().top || 0;
-      if (bounds.bottom <= panelTop || bounds.top >= viewport.clientHeight) {
-        menu.hidePopover();
-        return;
-      }
-      const margin = 8;
-      const below = bounds.bottom + 5;
-      const top = below + menu.offsetHeight <= viewport.clientHeight - margin
-        ? below : bounds.top - menu.offsetHeight - 5;
-      menu.style.top = Math.max(margin, top) + 'px';
-      menu.style.left = Math.max(margin, Math.min(bounds.right - menu.offsetWidth,
-        viewport.clientWidth - menu.offsetWidth - margin)) + 'px';
-    },
-    closeUserMenu(menu) {
-      if (!menu?.matches(':popover-open')) return;
-      menu.hidePopover();
-      document.getElementById(menu.getAttribute('aria-labelledby'))?.focus({preventScroll:true});
-    },
-    updateUserMenuState(event) {
-      const menu = event.currentTarget;
-      document.getElementById(menu.getAttribute('aria-labelledby'))
-        ?.setAttribute('aria-expanded', String(menu.matches(':popover-open')));
-    },
-    positionOpenUserMenu(event) {
-      const menu = this.$root.querySelector('.users-action-menu:popover-open');
-      if (!menu || (event.target instanceof Node && menu.contains(event.target))) return;
-      const trigger = document.getElementById(menu.getAttribute('aria-labelledby'));
-      if (trigger) this.positionUserMenu(menu, trigger);
-    },
-    handleUserMenuKeys(event) {
-      const menu = event.currentTarget;
-      if (event.key === 'Escape' || event.key === 'Tab') {
-        if (event.key === 'Escape') event.preventDefault();
-        this.closeUserMenu(menu);
-        return;
-      }
-      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault();
-      const items = [...menu.querySelectorAll('button:not(:disabled)')];
-      const index = items.indexOf(document.activeElement);
-      const next = {
-        ArrowDown: (index + 1) % items.length,
-        ArrowUp: (index + items.length - 1) % items.length,
-        Home: 0,
-        End: items.length - 1,
-      }[event.key];
-      items[next]?.focus();
-    },
     runUserMenuAction(user, action, event) {
-      this.closeUserMenu(event.currentTarget.closest('.users-action-menu'));
+      this.closeRowMenu(event.currentTarget.closest('.row-action-menu'));
       if (action === 'toggle') return this.setEnabled(user, !user.enabled);
       if (action === 'delete') return this.del(user);
       return this.openUsage(user.username, this.usageFor(user.username), action);
@@ -913,6 +881,11 @@ function usersPage() {
       this.modalError = ''; this.modalSaving = false; this.modal = 'usage';
     },
     // Local yyyy-mm-dd for a unix ts (used to prefill the date picker).
+    lastActivity(username) {
+      const time = this.usageFor(username).last_seen;
+      return qeliTf('Last recorded traffic: {}', time > 0 ?
+        new Date(time * 1000).toLocaleString(window.qeliLang?.()) : this.qeliT('Unknown time'));
+    },
     tsToDateStr(ts) { const d = new Date(ts * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; },
     // Keep the two inputs in sync: typing days fills the date; picking a date fills days.
     syncFromDays() { this.usageForm.expiry_edited = true; this.usageForm.expiry_input = 'days'; const n = Number(this.usageForm.expire_days) || 0; this.usageForm.expire_date = n > 0 ? this.tsToDateStr(Math.floor(Date.now() / 1000) + n * 86400) : ''; },
@@ -1133,7 +1106,7 @@ function usersPage() {
     openCreate() {
       this.form = {
         username: '', plainPassword: '',
-        bandwidth_limit: 0, bandwidth_burst: 0,
+        bandwidth_limit: 0,
         static_ip: '', static_ipv6: '', group: '', max_sessions: 0,
         profiles: [], allowed_networks: [], routes: [], client_subnets: [], peer_direct_disabled: false,
       };
@@ -1147,7 +1120,6 @@ function usersPage() {
         username: u.username,
         plainPassword: '',
         bandwidth_limit: u.bandwidth?.limit_mbps || 0,
-        bandwidth_burst: u.bandwidth?.burst_mbps || 0,
         static_ip: u.static_ip || '',
         static_ipv6: u.static_ipv6 || '',
         group: u.group || '',
@@ -1218,7 +1190,7 @@ function usersPage() {
             static_ipv6: this.form.static_ipv6.trim() || null,
             group: this.form.group.trim() || null,
             max_sessions: this.form.max_sessions || 0,
-            bandwidth: { limit_mbps: this.form.bandwidth_limit || 0, burst_mbps: this.form.bandwidth_burst || 0 },
+            bandwidth: { limit_mbps: this.form.bandwidth_limit || 0 },
             profiles: this.form.profiles,
             allowed_networks: this.cleanNetworks(),
             routes: this.cleanRoutes(),
@@ -1253,7 +1225,7 @@ function usersPage() {
           static_ipv6: this.form.static_ipv6.trim() || null,
           group: this.form.group.trim() || null,
           max_sessions: this.form.max_sessions || 0,
-          bandwidth: { limit_mbps: this.form.bandwidth_limit || 0, burst_mbps: this.form.bandwidth_burst || 0 },
+          bandwidth: { limit_mbps: this.form.bandwidth_limit || 0 },
           profiles: this.form.profiles,
           allowed_networks: this.cleanNetworks(),
           routes: this.cleanRoutes(),

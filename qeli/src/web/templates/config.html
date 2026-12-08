@@ -1466,28 +1466,31 @@
           </div>
 
           <!-- PACKET_MUX recordizer -->
-          <div class="pt-3 border-t border-[#21314e]">
-            <div class="flex items-start justify-between gap-4 mb-3">
+          <section class="config-tuning-panel" aria-labelledby="recordizer-title">
+            <header>
+              <h3 id="recordizer-title" class="config-tuning-title">PACKET_MUX recordizer</h3>
+              <p class="config-tuning-help">Transport-independent packet/record boundary masking. The server pushes these values after authentication.</p>
+            </header>
+            <div class="grid config-tuning-fields config-tuning-choices">
               <div>
-                <div class="text-sm font-medium text-white">PACKET_MUX recordizer</div>
-                <div class="text-xs text-slate-500">Transport-independent packet/record boundary masking. The server pushes these values after authentication.</div>
+                <label for="recordizer-policy" class="field-label">Recordizer policy</label>
+                <select id="recordizer-policy" class="inp" aria-describedby="recordizer-policy-help" x-model="cfg.profiles[activeTab].obfuscation.recordizer.policy" @change="markDirty()">
+                  <option value="off">Off</option>
+                  <option value="prefer">Use if supported</option>
+                  <option value="required">Required</option>
+                </select>
               </div>
-              <select aria-label="Recordizer policy" class="inp inp-fit flex-shrink-0" x-model="cfg.profiles[activeTab].obfuscation.recordizer.policy" @change="markDirty()">
-                <option value="off">Off</option>
-                <option value="prefer">Prefer</option>
-                <option value="required">Required</option>
-              </select>
-            </div>
-            <div x-show="cfg.profiles[activeTab].obfuscation.recordizer.policy !== 'off'" class="space-y-4">
               <div>
                 <label class="field-label" for="recordizer-batch-mode">Batch mode</label>
-                <select id="recordizer-batch-mode" class="inp inp-fit" x-model="cfg.profiles[activeTab].obfuscation.recordizer.batch.mode" @change="markDirty()" aria-describedby="recordizer-batch-mode-help">
-                  <option value="timed">Timed accumulation</option>
-                  <option value="opportunistic">Low latency ready batches</option>
+                <select id="recordizer-batch-mode" class="inp" x-model="cfg.profiles[activeTab].obfuscation.recordizer.batch.mode" :disabled="cfg.profiles[activeTab].obfuscation.recordizer.policy === 'off'" @change="markDirty()" aria-describedby="recordizer-batch-mode-help">
+                  <option value="timed">On a timer</option>
+                  <option value="opportunistic">Without waiting</option>
                 </select>
-                <p id="recordizer-batch-mode-help" class="field-desc">Low latency sends ready batches without waiting for new packets. Delay values are retained for Timed. Update both cores and reconnect; throughput and traffic timing may change.</p>
               </div>
-              <div class="grid grid-cols-4 gap-4">
+            </div>
+            <div x-show="cfg.profiles[activeTab].obfuscation.recordizer.policy !== 'off'" class="space-y-4">
+              <p id="recordizer-batch-mode-help" class="config-tuning-help">Without waiting sends ready batches immediately. Delay settings are kept for the timer mode.</p>
+              <div class="grid config-tuning-fields">
                 <div>
                   <label for="config-profile-obfuscation-recordizer-batch-delay-min-ms" class="field-label">Batch delay min (ms)</label>
                   <input id="config-profile-obfuscation-recordizer-batch-delay-min-ms" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.batch.delay_min_ms" :disabled="cfg.profiles[activeTab].obfuscation.recordizer.batch.mode === 'opportunistic'" @input="markDirty()">
@@ -1505,26 +1508,29 @@
                   <input id="config-profile-obfuscation-recordizer-batch-max-queue-bytes" class="inp" type="number" min="64" max="4194304" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.batch.max_queue_bytes" @input="markDirty()">
                 </div>
               </div>
-              <div class="grid grid-cols-4 gap-4 pt-3 border-t border-[#21314e]">
-                <div>
-                  <label for="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="field-label">Max payload bytes</label>
-                  <p class="field-desc">0 = automatic carrier/path-safe budget</p>
-                  <input id="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="inp" type="number" min="0" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.max_payload_bytes" @input="markDirty()">
-                </div>
-                <div>
-                  <label for="config-profile-obfuscation-recordizer-record-small-min-ratio" class="field-label">Small target min ratio</label>
-                  <input id="config-profile-obfuscation-recordizer-record-small-min-ratio" class="inp" type="number" min="0.001" max="1" step="0.001" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.small_min_ratio" @input="markDirty()">
-                </div>
-                <div>
-                  <label for="config-profile-obfuscation-recordizer-record-small-max-ratio" class="field-label">Small target max ratio</label>
-                  <input id="config-profile-obfuscation-recordizer-record-small-max-ratio" class="inp" type="number" min="0.001" max="1" step="0.001" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.small_max_ratio" @input="markDirty()">
-                </div>
-                <div>
-                  <label for="config-profile-obfuscation-recordizer-record-full-probability" class="field-label">Full target probability</label>
-                  <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp" type="number" min="0" max="1" step="0.01" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability" @input="markDirty()">
+              <div class="config-tuning-group">
+                <h4 class="config-tuning-heading">Encrypted record size</h4>
+                <div class="grid config-tuning-fields">
+                  <div>
+                    <label for="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="field-label">Max payload bytes</label>
+                    <p class="field-desc">0 = automatic carrier/path-safe budget</p>
+                    <input id="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="inp" type="number" min="0" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.max_payload_bytes" @input="markDirty()">
+                  </div>
+                  <div>
+                    <label for="config-profile-obfuscation-recordizer-record-small-min-ratio" class="field-label">Small target min ratio</label>
+                    <input id="config-profile-obfuscation-recordizer-record-small-min-ratio" class="inp" type="number" min="0.001" max="1" step="0.001" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.small_min_ratio" @input="markDirty()">
+                  </div>
+                  <div>
+                    <label for="config-profile-obfuscation-recordizer-record-small-max-ratio" class="field-label">Small target max ratio</label>
+                    <input id="config-profile-obfuscation-recordizer-record-small-max-ratio" class="inp" type="number" min="0.001" max="1" step="0.001" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.small_max_ratio" @input="markDirty()">
+                  </div>
+                  <div>
+                    <label for="config-profile-obfuscation-recordizer-record-full-probability" class="field-label">Full target probability</label>
+                    <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp" type="number" min="0" max="1" step="0.01" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability" @input="markDirty()">
+                  </div>
                 </div>
               </div>
-              <div class="pt-3 border-t border-[#21314e] space-y-3">
+              <div class="config-tuning-group space-y-3">
                 <div class="field-toggle">
                   <div :aria-checked="(cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-recordizer-fragment-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled = !cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled, markDirty()]">
                     <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled ? 'bg-blue-600' : 'bg-slate-700'">
@@ -1536,7 +1542,7 @@
                     <div class="text-xs text-slate-500">Allow one IP packet to cross encrypted-record boundaries. This is different from carrier/handshake fragmentation.</div>
                   </div>
                 </div>
-                <div class="grid grid-cols-4 gap-4">
+                <div class="grid config-tuning-fields">
                   <div>
                     <label for="config-profile-obfuscation-recordizer-fragment-reassembly-timeout-ms" class="field-label">Reassembly timeout (ms)</label>
                     <input id="config-profile-obfuscation-recordizer-fragment-reassembly-timeout-ms" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.fragment.reassembly_timeout_ms" @input="markDirty()">
@@ -1555,9 +1561,9 @@
                   </div>
                 </div>
               </div>
-              <p class="text-xs text-amber-400/80">Use Prefer during migration. Required rejects clients whose core does not advertise PACKET_MUX_V1. Session reconnect is required after a change.</p>
+              <p class="transport-row-alert" id="recordizer-policy-help">Choose “Use if supported” for mixed client versions. “Required” accepts clients with PACKET_MUX_V1. Reconnect after applying changes.</p>
             </div>
-          </div>
+          </section>
 
           <!-- Anti-fingerprinting -->
           <div class="pt-3 border-t border-[#21314e]">
@@ -1607,7 +1613,7 @@
           </div>
 
           <!-- Multipath (stream bonding) — TCP-only, hidden on UDP profiles (#11) -->
-          <div class="pt-3 border-t border-[#21314e]" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') !== 'udp'">
+          <section class="config-tuning-panel" aria-labelledby="config-profile-obfuscation-multipath-label" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') !== 'udp'">
             <div class="field-toggle">
               <div :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-multipath-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.multipath = cfg.profiles[activeTab].obfuscation.multipath || {}, cfg.profiles[activeTab].obfuscation.multipath.enabled = !cfg.profiles[activeTab].obfuscation.multipath.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.multipath.enabled ? 'bg-blue-600' : 'bg-slate-700'">
@@ -1616,37 +1622,38 @@
               </div>
               <div>
                 <div id="config-profile-obfuscation-multipath-label" class="text-sm font-medium text-white">Stream bonding (multipath) <span class="badge badge-tcp ml-1.5">TCP</span></div>
-                <div class="text-xs text-slate-500">Aggregate several parallel connections into ONE tunnel session to beat the single-stream TCP-over-TCP throughput ceiling. Leave off on UDP profiles.</div>
+                <p class="config-tuning-help">Uses several parallel TCP connections in one tunnel session.</p>
               </div>
             </div>
-            <div x-show="cfg.profiles[activeTab].obfuscation.multipath.enabled" class="grid grid-cols-2 gap-4 mt-3">
+            <div x-show="cfg.profiles[activeTab].obfuscation.multipath.enabled" class="config-multipath-controls">
               <div>
                 <label for="config-profile-obfuscation-multipath-max-streams" class="field-label">Max streams</label>
-                <p class="field-desc">Server-enforced ceiling on parallel streams per session</p>
                 <input id="config-profile-obfuscation-multipath-max-streams" class="inp" type="number" min="1" max="16" x-model.number="cfg.profiles[activeTab].obfuscation.multipath.max_streams" @input="markDirty()">
               </div>
-              <div class="flex items-start gap-3 pt-1">
-                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.adaptive) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-multipath-adaptive-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.multipath.adaptive = !cfg.profiles[activeTab].obfuscation.multipath.adaptive, markDirty()]">
-                  <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'bg-blue-600' : 'bg-slate-700'">
-                    <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'translate-x-4' : 'translate-x-0.5'"></div>
+              <div>
+                <div id="config-profile-obfuscation-multipath-adaptive-label" class="field-label">Adaptive ramp</div>
+                <div class="field-toggle config-multipath-ramp">
+                  <div :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.adaptive) ? 'true' : 'false'"
+                       aria-labelledby="config-profile-obfuscation-multipath-adaptive-label" aria-describedby="config-multipath-ramp-help"
+                       class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.multipath.adaptive = !cfg.profiles[activeTab].obfuscation.multipath.adaptive, markDirty()]">
+                    <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'bg-blue-600' : 'bg-slate-700'">
+                      <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'translate-x-4' : 'translate-x-0.5'"></div>
+                    </div>
                   </div>
-                </div>
-                <div>
-                  <div id="config-profile-obfuscation-multipath-adaptive-label" class="text-sm font-medium text-white">Adaptive ramp</div>
-                  <div class="text-xs text-slate-500">Client auto-ramps 1→max by measured throughput (max becomes a ceiling). Off = open exactly max.</div>
+                  <p id="config-multipath-ramp-help" class="config-tuning-help">Starts with one stream and scales up to the limit. When off, opens the configured number immediately.</p>
                 </div>
               </div>
             </div>
-          </div>
+          </section>
         </div>
 
         <!-- ── PERFORMANCE ── -->
-        <div id="sec-performance" class="card p-5 space-y-5 cfg-anchor">
+        <div id="sec-performance" class="card grid gap-4 p-5 cfg-anchor config-performance-card">
           <div class="section-hdr">Performance</div>
 
-          <div>
-            <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Connection Limits</div>
-            <div class="grid grid-cols-3 gap-4">
+          <section class="config-tuning-panel config-performance-wide" aria-labelledby="config-connection-limits-title">
+            <h3 id="config-connection-limits-title" class="config-tuning-title">Connection Limits</h3>
+            <div class="grid config-tuning-fields">
               <div>
                 <label for="config-profile-performance-connection-max-clients" class="field-label">Max simultaneous clients</label>
                 <p class="field-desc">Maximum number of connected clients per profile</p>
@@ -1673,50 +1680,48 @@
                 <input id="config-profile-performance-connection-new-session-rate-window-secs" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].performance.connection.new_session_rate_window_secs" @input="markDirty()">
               </div>
             </div>
-          </div>
+          </section>
 
-          <div class="pt-3 border-t border-[#21314e]">
-            <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">TCP Settings</div>
-            <div class="grid grid-cols-3 gap-4">
-              <div class="flex items-start gap-3">
-                <div :aria-checked="(cfg.profiles[activeTab].performance.tcp.nodelay) ? 'true' : 'false'" aria-labelledby="config-profile-performance-tcp-nodelay-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].performance.tcp.nodelay = !cfg.profiles[activeTab].performance.tcp.nodelay, markDirty()]">
-                  <div class="toggle" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'bg-blue-600' : 'bg-slate-700'">
-                    <div class="toggle-dot" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                  </div>
-                </div>
-                <div>
-                  <div id="config-profile-performance-tcp-nodelay-label" class="text-sm font-medium text-white">TCP_NODELAY</div>
-                  <div class="text-xs text-slate-500">Disable Nagle's algorithm — lower latency, less throughput</div>
+          <section class="config-tuning-panel" aria-labelledby="config-tcp-settings-title">
+            <h3 id="config-tcp-settings-title" class="config-tuning-title">TCP Settings</h3>
+            <div class="field-toggle">
+              <div :aria-checked="(cfg.profiles[activeTab].performance.tcp.nodelay) ? 'true' : 'false'" aria-labelledby="config-profile-performance-tcp-nodelay-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].performance.tcp.nodelay = !cfg.profiles[activeTab].performance.tcp.nodelay, markDirty()]">
+                <div class="toggle" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'bg-blue-600' : 'bg-slate-700'">
+                  <div class="toggle-dot" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
+                <div id="config-profile-performance-tcp-nodelay-label" class="text-sm font-medium text-white">TCP_NODELAY</div>
+                <div class="text-xs text-slate-500">Disable Nagle's algorithm — lower latency, less throughput</div>
+              </div>
+            </div>
+            <div class="grid config-tuning-fields config-tuning-tcp-fields">
+              <div>
                 <label for="config-profile-performance-tcp-keepalive-secs" class="field-label">Keepalive interval (s)</label>
-                <p class="field-desc">TCP keepalive probe interval</p>
                 <input id="config-profile-performance-tcp-keepalive-secs" class="inp" type="number" min="10" x-model.number="cfg.profiles[activeTab].performance.tcp.keepalive_secs" @input="markDirty()">
               </div>
               <div>
                 <label for="config-profile-performance-tcp-send-buffer-size" class="field-label">Send buffer (bytes)</label>
-                <p class="field-desc">0 = OS autotuning; non-zero = fixed send buffer</p>
-                <input id="config-profile-performance-tcp-send-buffer-size" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].performance.tcp.send_buffer_size" @input="markDirty()">
+                <input id="config-profile-performance-tcp-send-buffer-size" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].performance.tcp.send_buffer_size" aria-describedby="config-tcp-buffer-help" @input="markDirty()">
               </div>
               <div>
                 <label for="config-profile-performance-tcp-recv-buffer-size" class="field-label">Recv buffer (bytes)</label>
-                <p class="field-desc">0 = OS autotuning; non-zero = fixed receive buffer</p>
-                <input id="config-profile-performance-tcp-recv-buffer-size" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].performance.tcp.recv_buffer_size" @input="markDirty()">
+                <input id="config-profile-performance-tcp-recv-buffer-size" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].performance.tcp.recv_buffer_size" aria-describedby="config-tcp-buffer-help" @input="markDirty()">
               </div>
             </div>
-          </div>
+            <p id="config-tcp-buffer-help" class="config-tuning-help">For TCP buffers, 0 enables OS autotuning. Other values set a fixed buffer size.</p>
+          </section>
 
-          <div class="pt-3 border-t border-[#21314e]">
-            <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">TUN Buffer</div>
-            <div class="grid grid-cols-2 gap-4">
+          <section class="config-tuning-panel" aria-labelledby="config-tun-buffer-title">
+            <h3 id="config-tun-buffer-title" class="config-tuning-title">TUN Buffer</h3>
+            <div class="config-tuning-single">
               <div>
                 <label for="config-profile-performance-tun-read-buffer-size" class="field-label">Read buffer size (bytes)</label>
                 <p class="field-desc">Buffer for reading from the TUN interface</p>
                 <input id="config-profile-performance-tun-read-buffer-size" class="inp" type="number" min="1500" x-model.number="cfg.profiles[activeTab].performance.tun.read_buffer_size" @input="markDirty()">
               </div>
             </div>
-          </div>
+          </section>
         </div>
 
       </div>

@@ -6,7 +6,7 @@
     <div class="card p-3 mb-4 flex items-start gap-2.5"
          style="background:rgba(255,176,32,.08);border-color:rgba(255,176,32,.35)">
       <svg class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--amber,#ffb020)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
-      <span class="text-xs leading-snug" style="color:var(--txt)" x-text="w"></span>
+      <span class="text-xs leading-snug" style="color:var(--txt)" x-text="qeliT(w)" data-i18n-skip></span>
     </div>
   </template>
 
@@ -275,7 +275,11 @@
               <span class="badge" :class="c.profile.includes('udp') ? 'badge-udp' : 'badge-tcp'" x-text="c.profile"></span>
               <span x-show="(c.streams || 1) > 1" class="text-xs text-slate-500 ml-1" :title="qeliTf('{} bonded streams', c.streams)" x-text="'×' + c.streams"></span>
             </td>
-            <td class="tbl-td record-title record-wide font-medium text-white" x-text="c.username" role="cell" data-label="Username"></td>
+            <td class="tbl-td record-title record-wide font-medium text-white" role="cell" data-label="Username">
+              <button type="button" class="btn btn-ghost btn-sm" x-show="hasTcpDetails(c)" @click="openTcpDetails(c)"
+                      :aria-label="qeliTf('TCP diagnostics for {}', c.username)" x-text="c.username" data-i18n-skip></button>
+              <span x-show="!hasTcpDetails(c)" x-text="c.username" data-i18n-skip></span>
+            </td>
             <td class="tbl-td font-mono text-slate-300 text-xs" x-text="c.ip" role="cell" data-label="IP Address"></td>
             <td class="tbl-td font-mono text-slate-400 text-xs" x-text="c.peer || '—'" role="cell" data-label="Peer"></td>
             <td class="tbl-td text-xs" :title="qeliT(c.client_version ? 'Self-reported by the client, not verified' : 'This client does not report its version')" role="cell" data-label="Client">
@@ -318,6 +322,38 @@
     </div>
   </div>
 
+  <dialog x-ref="tcpDetails" class="transport-details-dialog" aria-labelledby="tcp-details-title" @cancel.prevent="closeTcpDetails()" @click.self="closeTcpDetails()">
+    <header class="transport-details-header">
+      <div>
+        <h2 id="tcp-details-title">TCP session diagnostics</h2>
+        <p x-text="tcpLabel" data-i18n-skip></p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" @click="closeTcpDetails()" autofocus>Close</button>
+    </header>
+    <div class="transport-details-body transport-detail-stack">
+      <div class="panel-toolbar">
+        <button type="button" class="btn btn-ghost btn-sm" @click="loadTcpDetails()" :disabled="tcpLoading">Refresh</button>
+        <span class="text-xs text-slate-400" role="status" x-show="tcpLoading">Loading…</span>
+      </div>
+      <p class="transport-detail-note" x-show="tcpError" role="alert" x-text="qeliT(tcpError)"></p>
+      <p class="transport-detail-note" x-show="!tcpError && !tcpLoading && !tcpSlots.length">Waiting for the first TCP socket samples.</p>
+      <p class="transport-detail-note" x-show="tcpOutcome" x-text="tcpOutcomeLabel()"></p>
+      <template x-for="slot in tcpSlots" :key="slot.slot">
+        <section class="transport-detail-section">
+          <h3 x-text="qeliTf('Socket {}', slot.slot + 1)"></h3>
+          <dl class="diag-grid">
+            <dt>Round-trip time</dt><dd x-text="tcpMilliseconds(slot.rtt_us)" data-i18n-skip></dd>
+            <dt>Minimum RTT</dt><dd x-text="tcpMilliseconds(slot.min_rtt_us)" data-i18n-skip></dd>
+            <dt>TCP acknowledged bitrate</dt><dd x-text="tcpBitrate(slot.acked_bytes_per_second)" data-i18n-skip></dd>
+            <dt>Waiting to send</dt><dd x-text="fmt(slot.pending_bytes)" data-i18n-skip></dd>
+            <dt>Retransmissions in sample</dt><dd x-text="slot.retransmissions"></dd>
+            <dt>Sample age</dt><dd x-text="dur(tcpAge(slot.age_ms))"></dd>
+          </dl>
+        </section>
+      </template>
+    </div>
+  </dialog>
+
   <!-- Bandwidth modal -->
   <div x-cloak x-show="bwModal.show" class="modal-bg" @click.self="bwModal.show = false">
     <div class="modal p-6" @click.stop>
@@ -357,6 +393,7 @@ function dashboard() {
     sortMode: 'uptime_desc',
     page: 1,
     pageSize: 50,
+    tcpTarget: null, tcpSlots: [], tcpOutcome: null, tcpError: '', tcpLoading: false, tcpRequest: 0,
     bwModal: { show: false, username: '', profile: '', mbps: 0, saving: false },
     sys: {},
     points: [],
@@ -405,6 +442,55 @@ function dashboard() {
     // component data. Keep the shared formatter behind a component method so
     // x-text="dur(...)" does not silently render an empty cell.
     dur(value) { return window.dur ? window.dur(Number(value) || 0) : '0s'; },
+    hasTcpDetails(client) {
+      return Boolean(client.session_id) && this.profiles.some(profile =>
+        profile.name === client.profile && profile.bind?.transport === 'tcp');
+    },
+    get tcpLabel() {
+      return this.tcpTarget ? this.tcpTarget.username + ' · ' + this.tcpTarget.profile : '';
+    },
+    openTcpDetails(client) {
+      this.tcpTarget = {session:client.session_id, username:client.username, profile:client.profile};
+      this.tcpSlots = []; this.tcpOutcome = null; this.tcpError = '';
+      this.$refs.tcpDetails.showModal();
+      return this.loadTcpDetails();
+    },
+    closeTcpDetails() {
+      this.tcpRequest++;
+      this.tcpLoading = false;
+      this.tcpTarget = null;
+      if (this.$refs.tcpDetails.open) this.$refs.tcpDetails.close();
+    },
+    async loadTcpDetails() {
+      if (!this.tcpTarget || this.tcpLoading || this.destroyed) return;
+      const request = ++this.tcpRequest;
+      const {session, profile} = this.tcpTarget;
+      this.tcpLoading = true;
+      try {
+        const reply = await apiFetch('api/transport/tcp?' + new URLSearchParams({profile,session}));
+        if (request !== this.tcpRequest || this.destroyed) return;
+        if (!reply.ok || !Array.isArray(reply.diagnostics?.slots)) throw new Error(reply.error || 'TCP session diagnostics unavailable');
+        this.tcpSlots = reply.diagnostics.slots;
+        this.tcpOutcome = reply.diagnostics.outcome;
+        this.tcpError = '';
+      } catch (error) {
+        if (request !== this.tcpRequest || this.destroyed) return;
+        this.tcpSlots = [];
+        this.tcpOutcome = null;
+        this.tcpError = error.message;
+      } finally {
+        if (request === this.tcpRequest && !this.destroyed) this.tcpLoading = false;
+      }
+    },
+    tcpOutcomeLabel() {
+      const outcome = this.tcpOutcome;
+      if (!outcome) return '';
+      return qeliTf(outcome.committed ? 'Socket {} replaced · {} ago' : 'Socket {} kept after candidate check · {} ago',
+        outcome.slot + 1, dur(outcome.age_secs));
+    },
+    tcpAge(ms) { return Math.floor(ms / 1000); },
+    tcpMilliseconds(us) { return us ? qeliTf('{} ms', (us/1000).toLocaleString(window.qeliLang?.(), {maximumFractionDigits:2})) : '—'; },
+    tcpBitrate(bytes) { return qeliTf('{} Mbps', (bytes * 8 / 1000000).toLocaleString(window.qeliLang?.(), {maximumFractionDigits:2})); },
     qeliT(value) { return window.qeliT ? window.qeliT(value) : value; },
     get roamingProfiles() {
       return this.profiles.filter(profile => profile.enabled !== false && profile.roaming && profile.roaming.enabled);

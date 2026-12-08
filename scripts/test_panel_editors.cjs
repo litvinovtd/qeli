@@ -50,17 +50,20 @@ function userMutationFixture() {
 }
 async function main() {
   await check('transport status distinguishes loading, stale and unavailable snapshots', async () => {
-    let response = {ok:true, worker_ok:true, profiles:[
+    let response = {ok:true, worker_ok:true, generated_at_ms:1796745600000, profiles:[
       {name:'idle',status:'ready',alerts:[]},
       {name:'paused',status:'disabled',alerts:[{severity:'warning',message:'old'}]},
       {name:'busy',status:'active',alerts:[{severity:'warning',message:'drop'}],
         endpoint:{address:'2001:db8::11',port:443,transport:'udp'}},
     ], summary:{sessions:2,dropped:42}};
     const {model} = component('transport.html','transportHealthPage',{apiFetch:async()=>response});
-    assert.equal(model.workerLabel(),'Checking worker status…');
+    assert(!model.loaded);
+    assert.equal(model.snapshotTime(),'');
     assert.equal(model.metric(0),'—');
     await model.refresh();
-    assert.equal(model.workerLabel(),'Worker responding');
+    assert(model.loaded && model.workerOk);
+    assert.equal(model.snapshotTime(),new Date(response.generated_at_ms).toISOString());
+    const lastUpdate = model.snapshotTime();
     assert.equal(model.statusLabel('ready'),'No active sessions');
     assert.equal(model.visibleProfiles[0].name,'busy');
     assert.equal(model.endpoint(model.visibleProfiles[0]),'[2001:db8::11]:443');
@@ -68,11 +71,13 @@ async function main() {
     assert.equal(model.visibleProfiles.length,1);
     response={ok:true,profiles:{}};
     await model.refresh();
-    assert.equal(model.workerLabel(),'Data may be out of date');
+    assert(model.error);
+    assert.equal(model.loadErrorLabel(),'Showing the last successful snapshot');
+    assert.equal(model.snapshotTime(),lastUpdate);
     assert.equal(model.visibleProfiles[0].name,'busy');
     response={ok:true,worker_ok:false,profiles:[],summary:{sessions:0,dropped:0}};
     await model.refresh();
-    assert.equal(model.workerLabel(),'Data-plane worker unavailable');
+    assert(model.loaded && !model.workerOk && !model.error);
     assert.equal(model.metric(0),'—');
     assert.equal(model.queueWait({delivered_packets:0,wait_p95_upper_us:0}),'—');
     assert.equal(model.queueWait({delivered_packets:2,wait_p95_upper_us:2500}),'≤ 2.5 ms');
@@ -399,15 +404,28 @@ async function main() {
     assert.equal(model.effectiveBandwidth({group:'limited', bandwidth:{limit_mbps:1,burst_mbps:50}}),1);
     assert.equal(model.effectiveBandwidth({bandwidth:{limit_mbps:0,burst_mbps:50}}),0);
     assert.equal(model.effectiveBandwidth({group:'removed'}),0);
-    assert(html.includes(':value="form.bandwidth_burst" disabled'));
-    assert(!html.includes('x-model.number="form.bandwidth_burst"'));
+    assert(!html.includes('Legacy burst (not enforced)'));
+    assert(!html.includes('form.bandwidth_burst'));
   });
-  await check('editing a user preserves stored legacy burst in the API request', async () => {
-    let sent;
-    const {model} = component('users.html','usersPage', {apiFetch: async (url,options) => {sent=JSON.parse(options.body);return {ok:true};}});
+  await check('create and edit submit only the enforced bandwidth limit', async () => {
+    const sent = [];
+    const {model} = component('users.html','usersPage', {
+      apiFetch: async (url, options) => {
+        sent.push({method: options.method, bandwidth: JSON.parse(options.body).bandwidth});
+        return {ok:true};
+      },
+    });
+    model.load = async () => {};
+    model.openCreate();
+    Object.assign(model.form, {username:'new-user', plainPassword:'fixture', bandwidth_limit:3});
+    await model.create();
     model.openEdit({username:'legacy',bandwidth:{limit_mbps:0,burst_mbps:99}});
-    model.form.bandwidth_limit=2;model.load=async () => {};
-    await model.save();assert.deepEqual(sent.bandwidth,{limit_mbps:2,burst_mbps:99});
+    model.form.bandwidth_limit = 2;
+    await model.save();
+    assert.deepEqual(sent, [
+      {method:'POST', bandwidth:{limit_mbps:3}},
+      {method:'PUT', bandwidth:{limit_mbps:2}},
+    ]);
   });
   await check('configuration exposes Form and INI only', async () => {
     const { model, html } = component('config.html', 'configPage');

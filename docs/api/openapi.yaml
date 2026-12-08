@@ -52,7 +52,7 @@ x-qeli-guide:
 
       If the panel URL is `https://vpn.example.com/qeli`, its status endpoint is `https://vpn.example.com/qeli/api/v1/status`. With no `base_path`, it is `https://vpn.example.com/api/v1/status`. Encode path parameters like `{profile}` as single URL path segments. Send JSON with `Content-Type: application/json`. Server and client configurations are stored as INI. A `raw` field carries INI text as a JSON string.
 
-      - Issue a dedicated token for each integration under **API → API tokens → Create token**. The secret is available when issued or rotated. Tokens are named and have no built-in expiry or per-method scope. Qeli stores a digest, and the token works until revoked or rotated. Cookie sessions and login are independent.
+      - Issue a dedicated token for each integration under **API → API tokens → Create token**. The secret is available when issued or rotated. Choose an access scope and optional lifetime. Qeli stores a digest. A token stops working when it expires, is revoked or is rotated. Cookie sessions and login are independent.
       - Use HTTPS, including TLS through a configured trusted reverse proxy. Local HTTP through an SSH tunnel also works when the panel binds to loopback. The panel’s `web.allowed_ips` list applies to API routes. Panel requests with `Origin` or `Referer` are subject to origin checking. The Bearer interface has its own token check.
       - The general HTTP body limit is 16 MiB, login is 8 KiB, and token management is 4 KiB. Individual fields and files can have additional limits. Omit the body for a bodyless request. An example with `{}` requires a JSON object.
       - Shared routes are grouped by purpose. Examples use `qapi` for `/api/v1` and `qpanel` for `/api`. The panel counterpart of `GET /api/v1/methods` is `GET /api/tokens/methods`. Every other v1 method has a panel route with the same suffix and HTTP method. Use the versioned address for integrations.
@@ -163,7 +163,7 @@ x-qeli-guide:
       | `200` | Handler response. Inspect `ok`. A successful download returns a file. |
       | `400` | Malformed JSON or parameters, token management refusal, invalid archive or invalid download name. |
       | `401` | Missing or invalid token/session, or invalid credentials. Bearer replies include `WWW-Authenticate: Bearer realm="Qeli API"`. |
-      | `403` | Source IP or origin denied (body can be empty), or insecure transport for Bearer or token management. |
+      | `403` | Source IP or origin denied, insecure transport, or the token scope does not allow the operation. |
       | `404` / `405` | Route or downloadable log missing, or method unsupported. Application-level “not found” often uses `200` with `ok:false`. |
       | `409` | Archive operation blocked by a conflict or contention. Ordinary INI revision conflicts return `ok:false` in JSON. |
       | `413` / `415` / `422` | Request exceeds the body cap, lacks a supported JSON Content-Type, or contains valid JSON that fails typed extraction. |
@@ -309,7 +309,7 @@ x-qeli-guide:
 
       Если панель открывается по `https://vpn.example.com/qeli`, полный адрес статуса — `https://vpn.example.com/qeli/api/v1/status`. Без `base_path` это `https://vpn.example.com/api/v1/status`. Параметры пути, например `{profile}`, передавайте одним URL-кодированным сегментом. JSON передаётся с `Content-Type: application/json`. Серверные и клиентские конфигурации сохраняются в INI. Если метод принимает `raw`, передайте INI строкой внутри JSON.
 
-      - Создайте отдельный токен для каждой интеграции в панели **API → Токены API → Создать токен**. Копия секрета доступна при выпуске и перевыпуске. Токены именованные, без встроенного срока действия и отдельных прав на методы. Токен хранится как хеш, действует до отзыва или перевыпуска. Смена cookie или парольный вход управляются отдельно.
+      - Создайте отдельный токен для каждой интеграции в панели **API → Токены API → Создать токен**. Копия секрета доступна при выпуске и перевыпуске. Выберите права токена и при необходимости задайте срок действия. Qeli хранит хеш. Действие токена прекращается при истечении срока, отзыве или перевыпуске. Смена cookie или парольный вход управляются отдельно.
       - Используйте HTTPS, в том числе через настроенный доверенный reverse proxy. Допустимо локальное HTTP-соединение через SSH-туннель, если панель слушает loopback. Список `web.allowed_ips` применяется также к API. Для запросов панели с `Origin` или `Referer` действует проверка источника. Bearer-контур использует отдельную проверку токена.
       - Обычный лимит HTTP-тела — 16 МиБ, вход — 8 КиБ, управление токенами — 4 КиБ. У отдельных полей и файлов есть дополнительные ограничения. Для запроса без тела не отправляйте JSON. Если пример содержит `{}`, метод ожидает именно JSON-объект.
       - Методы, общие с браузерной панелью, сгруппированы по назначению. Для адресов ниже `qapi` подставляет `/api/v1`; `qpanel` подставляет `/api`. У `GET /api/v1/methods` аналог на панели — `GET /api/tokens/methods`. У всех других методов v1 есть одноимённый метод панели с тем же суффиксом и HTTP-методом. Интеграциям используйте версионированный адрес.
@@ -1046,6 +1046,21 @@ paths:
         description: Offset in the live pair list.
         x-qeli-ru: Смещение в текущем списке пар.
         example: 0
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Match a username, VPN address or office LAN prefix. Up to 256 UTF-8 bytes.
+        x-qeli-ru: Поиск по имени, VPN-адресу или офисному префиксу. До 256 байт UTF-8.
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: ['', udp, tcp, server, stale, unreported]
+        description: Match a path reported by either endpoint. An empty value selects all paths.
+        x-qeli-ru: Отбор по пути одной из сторон пары. Пустое значение означает все пути.
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1TransportPeers'
@@ -4520,6 +4535,21 @@ paths:
         description: Offset in the live pair list.
         x-qeli-ru: Смещение в текущем списке пар.
         example: 0
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Match a username, VPN address or office LAN prefix. Up to 256 UTF-8 bytes.
+        x-qeli-ru: Поиск по имени, VPN-адресу или офисному префиксу. До 256 байт UTF-8.
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: ['', udp, tcp, server, stale, unreported]
+        description: Match a path reported by either endpoint. An empty value selects all paths.
+        x-qeli-ru: Отбор по пути одной из сторон пары. Пустое значение означает все пути.
     post:
       operationId: post-api-transport-peers
       tags:
@@ -6549,6 +6579,266 @@ paths:
         description: Outgoing profile name.
         x-qeli-ru: Имя исходящего профиля.
         example: branch
+  /api/transport/tcp:
+    get:
+      operationId: get-api-transport-tcp
+      tags:
+      - Panel-only methods
+      summary: "Read TCP session diagnostics"
+      description: "Read per-socket Linux TCP samples for the session ID returned by /api/clients."
+      x-qeli-ru:
+        summary: "Диагностика TCP-сессии"
+        description: "Замеры сокетов Linux для идентификатора сессии из /api/clients."
+      security:
+      - panelSession: []
+      - panelBasic: []
+      x-qeli-examples:
+        requestEn: "qpanel GET '/transport/tcp?profile=office&session=480'"
+        requestRu: "qpanel GET '/transport/tcp?profile=office&session=480'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "diagnostics": {
+              "slots": [
+                {
+                  "slot": 0,
+                  "age_ms": 300,
+                  "rtt_us": 16000,
+                  "min_rtt_us": 14000,
+                  "acked_bytes_per_second": 6200000,
+                  "pending_bytes": 1440,
+                  "retransmissions": 2
+                }
+              ],
+              "outcome": {
+                "slot": 0,
+                "committed": false,
+                "age_secs": 42
+              }
+            }
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      parameters:
+      - name: profile
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: session
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: '^[0-9]+$'
+        description: Decimal session ID from GET /api/clients.
+        x-qeli-ru: Десятичный идентификатор сессии из GET /api/clients.
+  /api/transport/office-routes/preview:
+    post:
+      operationId: post-api-transport-office-routes-preview
+      tags:
+      - Panel-only methods
+      summary: "Preview reciprocal office routes"
+      description: "Calculate missing routes for gateways restricted to the same profile. The preview checks address overlaps and does not commit changes."
+      x-qeli-ru:
+        summary: "Проверить маршруты офисов"
+        description: "Рассчитать встречные маршруты шлюзов одного профиля и проверить адресные пересечения перед сохранением."
+      security:
+      - panelSession: []
+      - panelBasic: []
+      x-qeli-examples:
+        requestEn: "qpanel POST '/transport/office-routes/preview' '{\"profile\": \"office\", \"gateways\": [\"branch-a\", \"branch-b\"]}'"
+        requestRu: "qpanel POST '/transport/office-routes/preview' '{\"profile\": \"office\", \"gateways\": [\"branch-a\", \"branch-b\"]}'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "revision": "example-revision",
+            "updates": [
+              {
+                "username": "branch-a",
+                "previously_inherited": false,
+                "added": [
+                  "192.168.20.0/24"
+                ],
+                "routes": [
+                  {
+                    "cidr": "192.168.20.0/24",
+                    "gateway": null,
+                    "metric": null
+                  }
+                ]
+              }
+            ]
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                profile:
+                  type: string
+                gateways:
+                  type: array
+                  minItems: 2
+                  items:
+                    type: string
+                expected_revision:
+                  type: string
+              required: [profile, gateways]
+  /api/transport/office-routes/apply:
+    post:
+      operationId: post-api-transport-office-routes-apply
+      tags:
+      - Panel-only methods
+      summary: "Save the reviewed office routes"
+      description: "Save all updates atomically. Send the same profile and gateways and the revision returned by preview."
+      x-qeli-ru:
+        summary: "Сохранить проверенные маршруты офисов"
+        description: "Сохранить все изменения атомарно. Передайте прежние профиль, список шлюзов и ревизию предварительного расчёта."
+      security:
+      - panelSession: []
+      - panelBasic: []
+      x-qeli-examples:
+        requestEn: "qpanel POST '/transport/office-routes/apply' '{\"profile\": \"office\", \"gateways\": [\"branch-a\", \"branch-b\"], \"expected_revision\": \"example-revision\"}'"
+        requestRu: "qpanel POST '/transport/office-routes/apply' '{\"profile\": \"office\", \"gateways\": [\"branch-a\", \"branch-b\"], \"expected_revision\": \"example-revision\"}'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "updated": 1,
+            "reload_requested": true
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                profile:
+                  type: string
+                gateways:
+                  type: array
+                  minItems: 2
+                  items:
+                    type: string
+                expected_revision:
+                  type: string
+              required: [profile, gateways, expected_revision]
+  /api/notify/deliveries:
+    get:
+      operationId: get-api-notify-deliveries
+      tags:
+      - Panel-only methods
+      summary: "Read notification delivery history"
+      description: "Bounded automatic delivery results from the supervisor and worker."
+      x-qeli-ru:
+        summary: "История отправки уведомлений"
+        description: "Ограниченная история автоматических отправок супервизора и обработчика."
+      security:
+      - panelSession: []
+      - panelBasic: []
+      x-qeli-examples:
+        requestEn: "qpanel GET '/notify/deliveries'"
+        requestRu: "qpanel GET '/notify/deliveries'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "supervisor": {
+              "telegram": {
+                "last_success": 1790000000,
+                "discarded": 0,
+                "recent": [
+                  {
+                    "at": 1790000000,
+                    "event": "worker_recovered",
+                    "result": "delivered",
+                    "http_status": 200
+                  }
+                ]
+              },
+              "webhook": {
+                "last_success": null,
+                "discarded": 0,
+                "recent": []
+              }
+            },
+            "worker": null
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/logs/operations:
+    get:
+      operationId: get-api-logs-operations
+      tags:
+      - Panel-only methods
+      summary: "Read administrative operations"
+      description: "List up to 200 actions newest first. A null actor denotes the local panel administrator."
+      x-qeli-ru:
+        summary: "Журнал действий администратора"
+        description: "До 200 последних действий. Пустой actor обозначает администратора панели."
+      security:
+      - panelSession: []
+      - panelBasic: []
+      x-qeli-examples:
+        requestEn: "qpanel GET '/logs/operations'"
+        requestRu: "qpanel GET '/logs/operations'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "entries": [
+              {
+                "at": 1790000000,
+                "actor": "automation",
+                "action": "Update user",
+                "target": "branch-a",
+                "status": 200,
+                "accepted": true
+              }
+            ]
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 webhooks:
   notification:
     post:
@@ -6574,6 +6864,7 @@ webhooks:
         2XX:
           description: Receiver accepted the notification.
           x-qeli-ru: Получатель принял уведомление.
+
 components:
   securitySchemes:
     bearerAuth:
@@ -6957,6 +7248,12 @@ components:
           type: boolean
         on_client_disconnect:
           type: boolean
+        on_worker_unavailable:
+          type: boolean
+          default: false
+        on_worker_recovered:
+          type: boolean
+          default: false
     NotificationSettings:
       type: object
       properties:

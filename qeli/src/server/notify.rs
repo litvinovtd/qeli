@@ -186,6 +186,8 @@ pub enum Event {
     Restore,
     ClientConnect,
     ClientDisconnect,
+    WorkerUnavailable,
+    WorkerRecovered,
 }
 
 impl Event {
@@ -198,6 +200,8 @@ impl Event {
             Event::Restore => "restore",
             Event::ClientConnect => "client_connect",
             Event::ClientDisconnect => "client_disconnect",
+            Event::WorkerUnavailable => "worker_unavailable",
+            Event::WorkerRecovered => "worker_recovered",
         }
     }
     fn title(self) -> &'static str {
@@ -209,6 +213,8 @@ impl Event {
             Event::Restore => "\u{267B} Config restored from backup",
             Event::ClientConnect => "\u{1F517} Client connected",
             Event::ClientDisconnect => "\u{2702} Client disconnected",
+            Event::WorkerUnavailable => "VPN worker unavailable",
+            Event::WorkerRecovered => "VPN worker recovered",
         }
     }
     fn enabled_in(self, c: &ChannelEvents) -> bool {
@@ -220,6 +226,8 @@ impl Event {
             Event::Restore => c.on_restore,
             Event::ClientConnect => c.on_client_connect,
             Event::ClientDisconnect => c.on_client_disconnect,
+            Event::WorkerUnavailable => c.on_worker_unavailable,
+            Event::WorkerRecovered => c.on_worker_recovered,
         }
     }
 }
@@ -386,6 +394,49 @@ fn server_prefix(name: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+struct DeliveryResult {
+    at: i64,
+    event: &'static str,
+    result: &'static str,
+    http_status: Option<u16>,
+}
+
+#[derive(Default, serde::Serialize)]
+struct ChannelHistory {
+    last_success: Option<i64>,
+    discarded: u64,
+    recent: std::collections::VecDeque<DeliveryResult>,
+}
+
+static DELIVERY_HISTORY: std::sync::LazyLock<std::sync::Mutex<[ChannelHistory; 2]>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn record_delivery(channel: &str, event: Event, result: &'static str, http_status: Option<u16>) {
+    let mut history = crate::util::lock_or_recover(&DELIVERY_HISTORY, "notify::history");
+    let channel = &mut history[usize::from(channel == "webhook")];
+    let at = now_unix();
+    if result == "delivered" {
+        channel.last_success = Some(at);
+    } else if result == "discarded" {
+        channel.discarded = channel.discarded.saturating_add(1);
+    }
+    if channel.recent.len() == 20 {
+        channel.recent.pop_back();
+    }
+    channel.recent.push_front(DeliveryResult {
+        at,
+        event: event.id(),
+        result,
+        http_status,
+    });
+}
+
+pub(crate) fn delivery_history() -> serde_json::Value {
+    let channels = crate::util::lock_or_recover(&DELIVERY_HISTORY, "notify::snapshot");
+    serde_json::json!({"telegram": &channels[0], "webhook": &channels[1]})
+}
+
 /// Nonblocking admission to the process-owned queue. Disabled events spawn no tasks.
 pub fn fire(event: Event, detail: &str) {
     let Some(queue) = delivery_queue() else {
@@ -398,15 +449,26 @@ pub fn fire(event: Event, detail: &str) {
                     Delivery::Telegram { .. } => "telegram",
                     Delivery::Webhook { .. } => "webhook",
                 };
-                let _ = queue.try_spawn(async move {
-                    match delivery.send().await {
-                        Ok(code) if !(200..300).contains(&code) => {
-                            log::warn!("notify {channel}: delivery rejected with HTTP {code}")
+                if queue
+                    .try_spawn(async move {
+                        match delivery.send().await {
+                            Ok(code) if (200..300).contains(&code) => {
+                                record_delivery(channel, event, "delivered", Some(code))
+                            }
+                            Ok(code) => {
+                                record_delivery(channel, event, "http_error", Some(code));
+                                log::warn!("notify {channel}: delivery rejected with HTTP {code}");
+                            }
+                            Err(error) => {
+                                record_delivery(channel, event, "network_error", None);
+                                log::warn!("notify {channel}: delivery failed: {error}");
+                            }
                         }
-                        Err(error) => log::warn!("notify {channel}: delivery failed: {error}"),
-                        _ => {}
-                    }
-                });
+                    })
+                    .is_err()
+                {
+                    record_delivery(channel, event, "discarded", None);
+                }
             }
             Err(error) => log::warn!("notify: invalid delivery: {error}"),
         }

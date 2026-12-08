@@ -51,6 +51,16 @@ pub async fn get_notify(
     }))
 }
 
+pub(super) async fn delivery_status(_guard: auth::AuthGuard) -> Json<Value> {
+    let reply = super::status::control(json!({"cmd": "notify-delivery-stats"})).await;
+    let worker = reply
+        .as_ref()
+        .filter(|reply| reply.get("ok").and_then(Value::as_bool) == Some(true))
+        .and_then(|reply| reply.get("message")?.as_str())
+        .and_then(|payload| serde_json::from_str::<Value>(payload).ok());
+    Json(json!({"ok": true, "supervisor": notify::delivery_history(), "worker": worker}))
+}
+
 fn merge_events(ev: &mut ChannelEvents, v: Option<&Value>) {
     let Some(v) = v else {
         return;
@@ -76,6 +86,12 @@ fn merge_events(ev: &mut ChannelEvents, v: Option<&Value>) {
     // default-off because they can be high-volume.)
     if let Some(b) = v.get("on_client_connect").and_then(Value::as_bool) {
         ev.on_client_connect = b;
+    }
+    if let Some(b) = v.get("on_worker_unavailable").and_then(Value::as_bool) {
+        ev.on_worker_unavailable = b;
+    }
+    if let Some(b) = v.get("on_worker_recovered").and_then(Value::as_bool) {
+        ev.on_worker_recovered = b;
     }
     if let Some(b) = v.get("on_client_disconnect").and_then(Value::as_bool) {
         ev.on_client_disconnect = b;

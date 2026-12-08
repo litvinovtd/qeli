@@ -1,0 +1,277 @@
+//! Bounded history for authenticated panel and integration mutations.
+use axum::{
+    body::{to_bytes, Body, HttpBody},
+    extract::{MatchedPath, OriginalUri, Request},
+    http::{header, Method},
+    middleware::Next,
+    response::Response,
+    Extension, Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs::OpenOptions,
+    io::{self, Read},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const LIMIT: usize = 200;
+const MAX_FILE: u64 = 384 * 1024;
+const MAX_RESPONSE: u64 = 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    at: u64,
+    actor: Option<String>,
+    action: String,
+    target: Option<String>,
+    status: u16,
+    accepted: Option<bool>,
+}
+
+#[derive(Clone)]
+pub(super) struct Target(pub String);
+
+fn path(store: &super::api_access::TokenStore) -> PathBuf {
+    store.0.with_file_name("panel-actions.json")
+}
+
+fn read(path: &Path) -> anyhow::Result<Vec<Entry>> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let stat = file.metadata()?;
+    anyhow::ensure!(
+        stat.is_file() && stat.permissions().mode() & 0o077 == 0,
+        "operation journal must be a private regular file"
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_FILE,
+        "operation journal exceeds its size limit"
+    );
+    let entries: Vec<Entry> = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(
+        entries.len() <= LIMIT,
+        "operation journal exceeds its entry limit"
+    );
+    Ok(entries)
+}
+
+fn append(path: &Path, entry: Entry) -> anyhow::Result<()> {
+    let _guard = crate::util::FileLock::acquire_timeout(path, Duration::from_secs(2))?;
+    let mut entries = read(path)?;
+    if entries.len() == LIMIT {
+        entries.remove(0);
+    }
+    entries.push(entry);
+    crate::util::write_atomic_private(path, &serde_json::to_vec(&entries)?)
+}
+
+fn route_suffix(path: &str) -> &str {
+    let parts = path
+        .rsplit_once("/api/")
+        .map_or(path.trim_start_matches('/'), |(_, suffix)| suffix);
+    parts.strip_prefix("v1/").unwrap_or(parts)
+}
+
+fn operation(method: &Method, route: &str) -> Option<&'static str> {
+    match (method.as_str(), route) {
+        ("POST", "users") => Some("Create user"),
+        ("PUT", "users/{username}") => Some("Update user"),
+        ("DELETE", "users/{username}") => Some("Delete user"),
+        ("POST", "users/{username}/enable") => Some("Enable user"),
+        ("POST", "users/{username}/disable") => Some("Disable user"),
+        ("POST", "clients/{username}/kick") => Some("Kick client"),
+        ("POST", "clients/{username}/bandwidth" | "users/{username}/bandwidth") => {
+            Some("Set bandwidth")
+        }
+        ("POST", "usage/{username}/limit") => Some("Set data cap / expiry"),
+        ("POST", "usage/{username}/reset") => Some("Reset usage counter"),
+        ("PUT", "groups/{name}") => Some("Save group"),
+        ("DELETE", "groups/{name}") => Some("Delete group"),
+        ("PUT", "config" | "config/raw") => Some("Save configuration"),
+        ("POST", "config/history/{id}/restore") => Some("Restore configuration snapshot"),
+        ("POST", "config/quickstart/{mode}") => Some("Apply Quick Start"),
+        ("POST", "server/restart") => Some("Restart worker"),
+        ("POST", "server/full-restart") => Some("Full restart"),
+        ("POST", "identity/{profile}/rotate") => Some("Rotate identity key"),
+        ("POST", "blocked/{ip}/unblock") => Some("Unblock"),
+        ("POST", "blocked/clear") => Some("Unblock all"),
+        ("POST", "blocked/settings") => Some("Save lockout policy"),
+        ("POST", "transport/peers") => Some("Change direct peer policy"),
+        ("POST", "transport/office-routes/apply") => Some("Office route update"),
+        ("PUT", "notify") => Some("Save notification settings"),
+        ("POST", "restore") => Some("Restore backup"),
+        ("POST", "tokens") => Some("Issue token"),
+        ("PUT", "tokens") => Some("Rotate token"),
+        ("DELETE", "tokens") => Some("Revoke token"),
+        ("POST", "client/profiles") => Some("Save outbound profile"),
+        ("DELETE", "client/profiles/{name}") => Some("Delete client profile"),
+        ("POST", "client/profiles/{name}/connect") => Some("Connect"),
+        ("POST", "client/profiles/{name}/disconnect") => Some("Disconnect"),
+        _ => None,
+    }
+}
+
+fn sanitize(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(128)
+        .collect()
+}
+
+pub(super) async fn record(req: Request, next: Next) -> Response {
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|matched| route_suffix(matched.as_str()));
+    let Some((route, action)) =
+        route.and_then(|route| operation(req.method(), route).map(|action| (route, action)))
+    else {
+        return next.run(req).await;
+    };
+    let uri = req
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or(req.uri(), |original| &original.0);
+    let target = route
+        .split('/')
+        .zip(route_suffix(uri.path()).split('/'))
+        .find(|(part, _)| part.starts_with('{'))
+        .map(|(_, actual)| sanitize(actual));
+    let actor = req
+        .extensions()
+        .get::<super::api_access::TokenActor>()
+        .map(|actor| sanitize(&actor.0));
+    let Some(journal) = req
+        .extensions()
+        .get::<super::api_access::TokenStore>()
+        .map(path)
+    else {
+        return next.run(req).await;
+    };
+    let mut response = next.run(req).await;
+    let status = response.status();
+    if matches!(status.as_u16(), 401 | 403 | 404 | 405 | 429) {
+        return response;
+    }
+    let accepted = if !status.is_success() {
+        Some(false)
+    } else if response
+        .body()
+        .size_hint()
+        .exact()
+        .is_some_and(|len| len <= MAX_RESPONSE)
+        && response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|kind| {
+                kind.to_str()
+                    .is_ok_and(|value| value.starts_with("application/json"))
+            })
+    {
+        let (parts, body) = response.into_parts();
+        let Ok(bytes) = to_bytes(body, MAX_RESPONSE as usize).await else {
+            return Response::from_parts(parts, Body::empty());
+        };
+        let accepted = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|json| json.get("ok")?.as_bool());
+        response = Response::from_parts(parts, Body::from(bytes));
+        accepted
+    } else {
+        None
+    };
+    let target = response
+        .extensions_mut()
+        .remove::<Target>()
+        .map(|target| sanitize(&target.0))
+        .or(target);
+    let entry = Entry {
+        at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        actor,
+        action: action.to_string(),
+        target,
+        status: status.as_u16(),
+        accepted,
+    };
+    let result = tokio::task::spawn_blocking(move || append(&journal, entry)).await;
+    if !matches!(result, Ok(Ok(()))) {
+        log::warn!("Could not record a panel operation: {result:?}");
+    }
+    response
+}
+
+pub(super) async fn list(
+    _guard: super::auth::AuthGuard,
+    Extension(store): Extension<super::api_access::TokenStore>,
+) -> Json<Value> {
+    Json(
+        match tokio::task::spawn_blocking(move || read(&path(&store))).await {
+            Ok(Ok(mut entries)) => {
+                entries.reverse();
+                json!({"ok": true, "entries": entries})
+            }
+            _ => json!({"ok": false, "error": "Operation journal unavailable"}),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{middleware, routing::put, Router};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn journal_captures_json_outcome_without_recording_the_request_or_response_body() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let store = super::super::api_access::TokenStore(directory.path().join("tokens.json"));
+        let journal = path(&store);
+        let app = Router::new().nest(
+            "/panel/api/v1",
+            Router::new()
+                .route("/users/{username}", put(|| async {
+                    Json(json!({"ok": false, "error": "fixture secret must stay out of journal"}))
+                }))
+                .route_layer(middleware::from_fn(record)),
+        ).layer(Extension(store));
+        let request = axum::http::Request::builder()
+            .method("PUT")
+            .uri("/panel/api/v1/users/office-b?secret=skip-me")
+            .extension(super::super::api_access::TokenActor(
+                "automation".to_string(),
+            ))
+            .body(Body::from("ignore this body"))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let response_bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert!(std::str::from_utf8(&response_bytes)
+            .unwrap()
+            .contains("fixture secret"));
+        let entries = read(&journal).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].action, "Update user");
+        assert_eq!(entries[0].target.as_deref(), Some("office-b"));
+        assert_eq!(entries[0].actor.as_deref(), Some("automation"));
+        assert_eq!(entries[0].accepted, Some(false));
+        let stored = std::fs::read_to_string(journal).unwrap();
+        for value in ["fixture secret", "skip-me", "ignore this body"] {
+            assert!(!stored.contains(value));
+        }
+    }
+}

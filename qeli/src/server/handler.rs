@@ -187,6 +187,8 @@ pub struct StreamHandle {
     #[cfg(feature = "experimental-roaming")]
     pub(crate) ready: bool,
     pub stream_id: u64,
+    #[cfg(target_os = "linux")]
+    pub(super) tcp_sample: Option<super::tcp_slot::SlotSample>,
     pub codec: Arc<std::sync::Mutex<PacketCodec>>,
     pub(crate) writer: mpsc::Sender<PooledBuffer>,
     /// Priority lane for terminal management. It cannot be trapped behind data backlog.
@@ -846,6 +848,23 @@ impl SessionShared {
         } else {
             false
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn tcp_diagnostics(&self) -> serde_json::Value {
+        let slots: Vec<_> = lock_or_recover(&self.streams, "tcp_slot::diagnostics")
+            .iter()
+            .filter(|stream| stream.ready)
+            .filter_map(|stream| {
+                stream
+                    .tcp_sample
+                    .map(|sample| sample.project(stream.logical_slot_id))
+            })
+            .collect();
+        let outcome = self.tcp_roaming.as_ref().and_then(|roaming| {
+            lock_or_recover(&roaming.slot_health, "tcp_slot::outcome").outcome()
+        });
+        serde_json::json!({"slots": slots, "outcome": outcome})
     }
 
     #[cfg(target_os = "linux")]
@@ -2840,6 +2859,8 @@ async fn run_stream<R, W>(
             #[cfg(feature = "experimental-roaming")]
             ready: stream_attach.initially_ready(),
             stream_id,
+            #[cfg(target_os = "linux")]
+            tcp_sample: None,
             codec: server_tx.clone(),
             writer: tx,
             #[cfg(feature = "experimental-roaming")]
@@ -3344,7 +3365,15 @@ async fn run_stream<R, W>(
             stream_id,
             addr,
             &dequeued,
-            |window| session.observe_tcp_slot(stream_attach.logical_slot_id(), window),
+            |window, sample| {
+                if let Some(stream) = lock_or_recover(&session.streams, "tcp_slot::sample")
+                    .iter_mut()
+                    .find(|stream| stream.stream_id == stream_id)
+                {
+                    stream.tcp_sample = Some(sample);
+                }
+                session.observe_tcp_slot(stream_attach.logical_slot_id(), window);
+            },
         );
         #[cfg(not(target_os = "linux"))]
         let slot_observation = std::future::pending::<()>();
@@ -5755,6 +5784,8 @@ mod tcp_retirement_tests {
             logical_slot_id: 1,
             ready: true,
             stream_id: 7,
+            #[cfg(target_os = "linux")]
+            tcp_sample: None,
             codec: Arc::new(std::sync::Mutex::new(PacketCodec::new([0; 32]))),
             writer,
             terminal_management,

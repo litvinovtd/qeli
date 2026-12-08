@@ -11,6 +11,12 @@
   ревизии и необязательная пагинация списков пользователей и сессий.
   Совместимость с существующими запросами v1 сохранена.
 
+- **Панель.** Разбивка серверных потерь UDP и TUN, замеры TCP-сокетов по
+  сессиям, поиск Direct Peer и проверяемый мастер офисных маршрутов.
+  Добавлены отбор пользователей по группе, профилю, квоте и сроку, история
+  доставки и журнал действий администратора. Токены мониторинга ограничены
+  чтением метрик и могут иметь срок действия.
+
 - Сервер устанавливает `client_subnet` пакетами. Списки могут содержать больше
   16 подсетей в пределах 16 КиБ на учётную запись. Direct Peer передаёт расширенные
   списки по `PEER_LAN_V2`. Со старыми шлюзами сохраняются `PEER_LAN_V1` и
@@ -151,6 +157,11 @@
 - В панели уведомлений появились отдельные настройки Telegram и webhook, проверка доставки до включения канала и предупреждение об удалении токена. Общие настройки и сохранение доступны при переключении каналов.
 
 ### English changelog
+
+- **Panel.** UDP and TUN drop breakdown, per-session TCP socket diagnostics,
+  Direct Peer search and an office route planner with atomic apply. User filters,
+  delivery history and an administrative action log. Monitoring tokens support
+  optional expiry and can only read metrics.
 
 - **Direct Peer.** Compatible clients on one profile can opt in with `peer_direct = true`. The server matches their assigned VPN addresses, verifies both participants' consent, and authorizes paths on demand. In `auto`, verified UDP comes first, then verified TCP, then server forwarding. `prefer_tcp`, `udp_only`, and `tcp_only` are also available. TCP and UDP can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. If the peers cannot agree on a cipher or verify a path, they use server forwarding.
 - **Office LANs.** The server batches `client_subnet` installation with a 16 KiB account budget. Direct grants carry longer IPv4 prefix lists in `PEER_LAN_V2` with a separate 4 KiB budget, up to 792 prefixes across the pair. Old gateways use V1 for short lists and relay when a full compatible grant is unavailable. The server paces initial invitations, retries incomplete V2 grants without changing their identity, and preserves unrelated host routes during cleanup.

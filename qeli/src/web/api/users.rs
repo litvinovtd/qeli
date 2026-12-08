@@ -291,7 +291,7 @@ fn routes_from_json(v: &Value) -> Result<Vec<UserRoute>, String> {
 /// Ask the supervisor to SIGHUP the data-plane worker so it hot-reloads the
 /// users file after a panel-side change (the panel owns its own users_db copy;
 /// the worker is a separate process that re-reads the file on signal).
-async fn reload_worker(state: &Arc<ServerState>) -> bool {
+pub(super) async fn reload_worker(state: &Arc<ServerState>) -> bool {
     if let Some(tx) = &state.worker_tx {
         return tx.send(crate::server::WorkerCmd::ReloadUsers).await.is_ok();
     }
