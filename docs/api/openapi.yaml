@@ -2,10 +2,10 @@ openapi: 3.1.0
 info:
   title: Qeli HTTP API
   version: '1'
-  description: HTTP reference for Qeli server integrations and the administrative panel.
+  description: HTTP reference for Qeli server integrations and the administrative panel on the dev branch.
   x-qeli-ru:
     title: HTTP API Qeli
-    description: Справочник HTTP API Qeli для интеграций и управления сервером.
+    description: Справочник HTTP API Qeli для интеграций и управления сервером из ветки dev.
 servers:
 - url: https://vpn.example.com
   description: Example panel origin
@@ -46,7 +46,7 @@ x-qeli-guide:
 
       | Interface | Suffix on panel URL | Authorization |
       |---|---|---|
-      | Integrations | `/api/v1` | `Authorization: Bearer <token>`. Full administrator access. |
+      | Integrations | `/api/v1` | `Authorization: Bearer <token>`. Select a token scope. |
       | Panel | `/api` | `qeli_session` cookie or HTTP Basic for shared routes. `/tokens` and `/tokens/methods` require a valid administrator session cookie. |
       | Login | `/api/login` | Administrator username and password in JSON. A pre-existing session is unnecessary. |
 
@@ -58,6 +58,22 @@ x-qeli-guide:
       - Shared routes are grouped by purpose. Examples use `qapi` for `/api/v1` and `qpanel` for `/api`. The panel counterpart of `GET /api/v1/methods` is `GET /api/tokens/methods`. Every other v1 method has a panel route with the same suffix and HTTP method. Use the versioned address for integrations.
 
       The local CLI shares the same store. `qeli api-token create NAME`, `list`, `rotate NAME`, and `revoke NAME` operate on `$STATE_DIRECTORY/api-tokens.json` (default `/var/lib/qeli/api-tokens.json`). Run as the Qeli service user with the same state directory. See the [panel guide](https://github.com/litvinovtd/qeli/blob/dev/docs/eng/manuals/PANEL.md) for deployment details.
+
+      ## Token scopes
+
+      | Scope | Allowed operations |
+      |---|---|
+      | `monitoring` | `GET /ready`, `GET /system`, `GET /metrics` |
+      | `vpn_operator` | Monitoring plus `GET /status`, `/clients`, `/usage`, `/users`, `/groups`. Create, read, edit, delete, enable and disable individual accounts, adjust bandwidth, disconnect sessions, and manage quotas and traffic counters. |
+      | `admin` | All versioned methods, including configuration, secrets and backups. Existing tokens that have no scope keep administrator access. |
+
+      A valid token with insufficient permissions receives HTTP 403. Scope is selected when issuing a token. Rotation preserves scope and expiry.
+
+      ## Pagination and conditional user writes
+
+      Add `page` (starts at 1) or `per_page` (1–200, default 50) to `GET /users` or `GET /clients`. The response adds `pagination` with `page`, `per_page`, `total` and `pages`. Omitting both parameters preserves the full-list response. An out-of-range page is empty. Results can move between requests as users or sessions change.
+
+      Get the user's `revision` from `GET /users/{username}`. Pass it as `expected_revision` on PUT or as the `X-Qeli-Revision` header on DELETE. A stale revision yields HTTP 200 with `ok:false`, `kind:"user_revision_conflict"` and `current_revision` (null when the account is gone). Fetch and reconcile the latest record before retrying. PUT returns the saved revision. Requests without the revision still work.
 
       ## Running examples
 
@@ -76,7 +92,7 @@ x-qeli-guide:
             --request "$method" "$@" "$QELI_URL/api/v1$route"
       }
 
-      qapi GET /status | jq -e 'select(.ok)'
+      qapi GET /ready | jq -e '.worker_ok'
       ```
 
       The same request works in Windows PowerShell. First load the token from your secret store into the session environment.
@@ -84,7 +100,7 @@ x-qeli-guide:
       ```powershell
       $api = 'https://vpn.example.com/qeli/api/v1'
       $headers = @{ Authorization = "Bearer $env:QELI_API_TOKEN" }
-      $status = Invoke-RestMethod -Method Get -Uri "$api/status" -Headers $headers
+      $status = Invoke-RestMethod -Method Get -Uri "$api/ready" -Headers $headers
       if (-not $status.ok -or -not $status.worker_ok) { throw 'Qeli worker unavailable' }
       $status
       ```
@@ -238,7 +254,7 @@ x-qeli-guide:
 
       | Контур | Префикс к URL панели | Авторизация |
       |---|---|---|
-      | Интеграции | `/api/v1` | `Authorization: Bearer <token>`. Полные права администратора. |
+      | Интеграции | `/api/v1` | `Authorization: Bearer <token>`. Выберите права токена. |
       | Панель | `/api` | Cookie `qeli_session` или HTTP Basic для общих методов. Методы `/tokens` и `/tokens/methods` требуют именно действующего сеанса администратора. |
       | Вход | `/api/login` | Имя и пароль администратора в JSON. Существующая сессия для входа не требуется. |
 
@@ -250,6 +266,22 @@ x-qeli-guide:
       - Методы, общие с браузерной панелью, сгруппированы по назначению. Для адресов ниже `qapi` подставляет `/api/v1`; `qpanel` подставляет `/api`. У `GET /api/v1/methods` аналог на панели — `GET /api/tokens/methods`. У всех других методов v1 есть одноимённый метод панели с тем же суффиксом и HTTP-методом. Интеграциям используйте версионированный адрес.
 
       Локальный CLI использует то же хранилище. Команды `qeli api-token create NAME`, `list`, `rotate NAME` и `revoke NAME` работают с `$STATE_DIRECTORY/api-tokens.json` (по умолчанию `/var/lib/qeli/api-tokens.json`). Запускайте их от пользователя службы с тем же каталогом состояния. Подробности в [руководстве панели](https://github.com/litvinovtd/qeli/blob/dev/docs/ru/manuals/PANEL.md).
+
+      ## Права токенов
+
+      | Права | Доступные операции |
+      |---|---|
+      | `monitoring` | `GET /ready`, `GET /system`, `GET /metrics` |
+      | `vpn_operator` | Мониторинг и чтение `/status`, `/clients`, `/usage`, `/users`, `/groups`. Создание, чтение, изменение, удаление, включение и отключение учётных записей, управление скоростью, отключение сессий, квоты и сброс счётчиков. |
+      | `admin` | Все версионные методы, включая настройки, секреты и резервные копии. Действующие токены без указанных прав сохраняют доступ администратора. |
+
+      Действующий токен с недостаточными правами получает HTTP 403. Права выбираются при создании. Перевыпуск сохраняет права и срок действия.
+
+      ## Страницы и условные изменения пользователей
+
+      Передайте `page` (с 1) или `per_page` (1–200, по умолчанию 50) в `GET /users` или `GET /clients`. В ответ добавится `pagination` с полями `page`, `per_page`, `total` и `pages`. Без обоих параметров возвращается полный список. За последней страницей список пуст. Между запросами порядок записей на страницах может измениться при добавлении или удалении пользователей и сессий.
+
+      Возьмите `revision` из `GET /users/{username}`. Передайте её как `expected_revision` для PUT или в заголовке `X-Qeli-Revision` для DELETE. Устаревшая ревизия даёт HTTP 200 с `ok:false`, `kind:"user_revision_conflict"` и `current_revision` (null, если запись удалена). Прочитайте актуальную запись и сверяйте её перед повтором. PUT возвращает сохранённую ревизию. Запросы без ревизии продолжают работать.
 
       ## Запуск примеров
 
@@ -268,7 +300,7 @@ x-qeli-guide:
             --request "$method" "$@" "$QELI_URL/api/v1$route"
       }
 
-      qapi GET /status | jq -e 'select(.ok)'
+      qapi GET /ready | jq -e '.worker_ok'
       ```
 
       Для Windows PowerShell тот же запрос выглядит так. Предварительно загрузите токен в переменную среды сеанса из своего хранилища секретов.
@@ -276,7 +308,7 @@ x-qeli-guide:
       ```powershell
       $api = 'https://vpn.example.com/qeli/api/v1'
       $headers = @{ Authorization = "Bearer $env:QELI_API_TOKEN" }
-      $status = Invoke-RestMethod -Method Get -Uri "$api/status" -Headers $headers
+      $status = Invoke-RestMethod -Method Get -Uri "$api/ready" -Headers $headers
       if (-not $status.ok -or -not $status.worker_ok) { throw 'Qeli worker unavailable' }
       $status
       ```
@@ -463,6 +495,36 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/v1/ready:
+    get:
+      operationId: get-api-v1-ready
+      tags:
+      - Catalog, status and metrics
+      summary: Check VPN worker readiness
+      description: Checks the data-plane worker over its local control socket with a two-second deadline.
+        HTTP 200 requires at least one enabled profile and all enabled listeners to be ready.
+        For end-to-end availability use a client test.
+        Monitoring, VPN operator and administrator tokens can call the versioned route.
+      x-qeli-ru:
+        summary: Проверить готовность обработчика VPN
+        description: Панель проверяет сокет управления обработчика VPN с таймаутом две секунды.
+          HTTP 200 возвращается, если включён хотя бы один профиль и все включённые профили готовы принимать подключения.
+          Прохождение трафика проверяется с клиента.
+          Версионный маршрут доступен токенам мониторинга, оператора VPN и администратора.
+      x-qeli-examples:
+        requestEn: qapi GET /ready
+        requestRu: qapi GET /ready
+        response: '{"ok":true,"worker_ok":true}'
+        responseLanguage: json
+      responses:
+        '200':
+          $ref: '#/components/responses/WorkerReady'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/WorkerUnavailable'
   /api/v1/status:
     get:
       operationId: get-api-v1-status
@@ -965,15 +1027,17 @@ paths:
         assigned tunnel IPs, `ip` is the primary one, and `peer` is the external address and port. Byte and drop
         counters are per session from the server perspective. Version and platform are self-reported and may be
         `null`. An unavailable worker yields a failure instead of an empty list.
+         Supply `page` or `per_page` to page the results. Lists are sorted by profile, username and primary tunnel IP after filtering.
       x-qeli-ru:
         summary: 'Активные подключения. Необязательный параметр: profile'
         description: Список текущих VPN-сессий. `profile` — необязательный точный фильтр по имени. `addresses` перечисляет
           выданные внутренние IP, `ip` — основной, `peer` — внешний адрес и порт. Байты и отброшенные пакеты считаются
           от лица сервера за сессию. Версия и платформа сообщаются самим клиентом и могут быть `null`. Недоступный
           воркер даёт ошибку вместо пустого списка.
+           Передайте `page` или `per_page`, чтобы получить страницу. После фильтрации сессии сортируются по профилю, имени и основному туннельному IP.
       x-qeli-examples:
-        requestEn: qapi GET '/clients?profile=office'
-        requestRu: qapi GET '/clients?profile=office'
+        requestEn: qapi GET '/clients?profile=office&page=1&per_page=50'
+        requestRu: qapi GET '/clients?profile=office&page=1&per_page=50'
         response: |-
           {
             "ok": true,
@@ -993,10 +1057,23 @@ paths:
                 "client_version": "0.8.6",
                 "client_platform": "linux"
               }
-            ]
+            ],
+            "pagination": {"page":1,"per_page":50,"total":1,"pages":1}
           }
         responseLanguage: json
       parameters:
+      - name: page
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 4294967295, default: 1}
+        description: One-based page. Omitting both pagination parameters returns the full list.
+        x-qeli-ru: Номер страницы с 1. Без обоих параметров пагинации возвращается полный список.
+      - name: per_page
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        description: Maximum records per page.
+        x-qeli-ru: Максимальное число записей на страницу.
       - name: profile
         in: query
         required: false
@@ -1530,14 +1607,16 @@ paths:
       description: Reads the effective union of external users INI and inline server sections. An external entry
         wins when names match. `groups` is an object keyed by group name. The password hash and encrypted password
         copy are excluded from responses. See the user schema below.
+         Supply `page` or `per_page` to page the results. Lists are sorted by username and include the full `groups` object.
       x-qeli-ru:
         summary: Список пользователей VPN и групп
         description: Читает эффективное объединение внешнего users INI и встроенных секций серверного файла. Внешняя
           запись имеет приоритет при совпадении имени. `groups` — объект, ключи которого имена групп. Хеш и зашифрованная
           копия пароля из ответа исключены. Схема пользователя приведена ниже.
+           Передайте `page` или `per_page`, чтобы получить страницу. Пользователи сортируются по имени, `groups` возвращается целиком.
       x-qeli-examples:
-        requestEn: qapi GET /users
-        requestRu: qapi GET /users
+        requestEn: qapi GET '/users?page=1&per_page=50'
+        requestRu: qapi GET '/users?page=1&per_page=50'
         response: |-
           {
             "ok": true,
@@ -1561,12 +1640,28 @@ paths:
                 "client_subnets": ["192.0.2.0/24"]
               }
             ],
-            "groups": {"office-gateways":{"bandwidth_limit_mbps":25,"max_sessions":1,"allowed_networks":null}}
+            "groups": {"office-gateways":{"bandwidth_limit_mbps":25,"max_sessions":1,"allowed_networks":null}},
+            "pagination": {"page":1,"per_page":50,"total":1,"pages":1}
           }
         responseLanguage: json
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 4294967295, default: 1}
+        description: One-based page. Omitting both pagination parameters returns the full list.
+        x-qeli-ru: Номер страницы с 1. Без обоих параметров пагинации возвращается полный список.
+      - name: per_page
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        description: Maximum records per page.
+        x-qeli-ru: Максимальное число записей на страницу.
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Users'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/BearerRequired'
         '403':
@@ -1639,17 +1734,18 @@ paths:
       - Users and groups
       summary: Read one VPN user
       description: Returns one effective entry. A missing user yields `ok:false`. `created_at` is Unix seconds,
-        or `null` for a legacy entry without a date.
+        or `null` for a legacy entry without a date. Use the opaque `revision` for conditional updates and deletes.
       x-qeli-ru:
         summary: Сведения о пользователе VPN
         description: Возвращает одну эффективную запись. Отсутствующий пользователь даёт `ok:false`. `created_at`
-          — Unix-секунды, `null` для старой записи без даты.
+          — Unix-секунды, `null` для старой записи без даты. `revision` используется для условного изменения и удаления.
       x-qeli-examples:
         requestEn: qapi GET /users/alice
         requestRu: qapi GET /users/alice
         response: |-
           {
             "ok": true,
+            "revision": "2db43080bcbc1a5d13820ef34109eed801d72955dcf34e42b5cb5403bf56acc1",
             "user": {
               "username": "alice",
               "created_at": 1796724000,
@@ -1697,24 +1793,27 @@ paths:
       summary: Update the supplied attributes of a VPN user
       description: Partial update. Omitted fields are preserved. `null` or an empty string clears `static_ip`, `static_ipv6`,
         or `group`. For arrays, `[]` replaces the existing list. `reload_requested` says whether a reload was queued.
-        The method keeps `username` and `created_at` intact. Quota and expiry use `/usage/{username}/limit`.
+        The method keeps `username` and `created_at` intact. `expected_revision` enables an atomic revision check. Quota and expiry use `/usage/{username}/limit`.
       x-qeli-ru:
         summary: Обновить переданные поля пользователя VPN
         description: Частичное обновление. Пропущенные поля сохраняются. Явный `null` или пустая строка очищает
           `static_ip`, `static_ipv6`, `group`. Для массивов `[]` заменяет прежний список. `reload_requested` показывает,
           поставлено ли перечитывание в очередь. `username` и `created_at` изменяются вне этого метода, квота и
-          срок — отдельным методом `/usage/{username}/limit`.
+          срок меняются отдельным методом `/usage/{username}/limit`. Передайте `expected_revision` для атомарной проверки ревизии.
       x-qeli-examples:
         requestEn: |-
           qapi PUT /users/alice \
-            --json '{"static_ipv6":null,"bandwidth":{"limit_mbps":25},"profiles":["office"],"peer_direct_disabled":true}'
+            --json "$(jq -nc --arg rev "$(qapi GET /users/alice | jq -er '.revision')" \
+              '{expected_revision:$rev,static_ipv6:null,bandwidth:{limit_mbps:25}}')"
         requestRu: |-
           qapi PUT /users/alice \
-            --json '{"static_ipv6":null,"bandwidth":{"limit_mbps":25},"profiles":["office"],"peer_direct_disabled":true}'
+            --json "$(jq -nc --arg rev "$(qapi GET /users/alice | jq -er '.revision')" \
+              '{expected_revision:$rev,static_ipv6:null,bandwidth:{limit_mbps:25}}')"
         response: |-
           {
             "ok": true,
             "message": "user 'alice' updated",
+            "revision": "01b966acc0a0c33cdbc7f02a5bd6bc08a0dc49bcb4e87c2891eba4b52506de28",
             "reload_requested": true
           }
         responseLanguage: json
@@ -1734,6 +1833,7 @@ paths:
             schema:
               $ref: '#/components/schemas/UserPatch'
             example:
+              expected_revision: 2db43080bcbc1a5d13820ef34109eed801d72955dcf34e42b5cb5403bf56acc1
               static_ipv6: null
               bandwidth:
                 limit_mbps: 25
@@ -1762,14 +1862,18 @@ paths:
       - Users and groups
       summary: Delete a VPN user
       description: Deletes an external entry. If the name also exists in an inline server INI section, deletion
-        is refused. The removed account’s sessions end after the worker accepts the reload.
+        is refused. The removed account’s sessions end after the worker accepts the reload. Pass `X-Qeli-Revision` to make deletion conditional.
       x-qeli-ru:
         summary: Удалить пользователя VPN
         description: Удаляет внешнюю запись. Если имя определено также или только во встроенной секции серверного
-          INI, удаление отклоняется. После принятого воркером перечитывания сессии удалённой учётной записи завершаются.
+          INI, удаление отклоняется. После принятого воркером перечитывания сессии удалённой учётной записи завершаются. Для условного удаления передайте `X-Qeli-Revision`.
       x-qeli-examples:
-        requestEn: qapi DELETE /users/alice
-        requestRu: qapi DELETE /users/alice
+        requestEn: |-
+          rev=$(qapi GET /users/alice | jq -er '.revision')
+          qapi DELETE /users/alice --header "X-Qeli-Revision: $rev"
+        requestRu: |-
+          rev=$(qapi GET /users/alice | jq -er '.revision')
+          qapi DELETE /users/alice --header "X-Qeli-Revision: $rev"
         response: |-
           {
             "ok": true,
@@ -1785,6 +1889,13 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          $ref: '#/components/schemas/UserRevision'
+        description: Optional revision obtained from GET of the same account.
+        x-qeli-ru: Необязательная ревизия из GET той же учётной записи.
       responses:
         '200':
           $ref: '#/components/responses/DeleteApiV1UsersUsername'
@@ -3976,7 +4087,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TokenName'
+              $ref: '#/components/schemas/TokenIssue'
             example:
               name: office-monitoring
       responses:
@@ -4142,6 +4253,37 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/ready:
+    get:
+      operationId: get-api-ready
+      tags:
+      - Catalog, status and metrics
+      summary: Check VPN worker readiness
+      description: Checks the data-plane worker over its local control socket with a two-second deadline.
+        HTTP 200 requires at least one enabled profile and all enabled listeners to be ready.
+        For end-to-end availability use a client test.
+        Monitoring, VPN operator and administrator tokens can call the versioned route.
+      x-qeli-ru:
+        summary: Проверить готовность обработчика VPN
+        description: Панель проверяет сокет управления обработчика VPN с таймаутом две секунды.
+          HTTP 200 возвращается, если включён хотя бы один профиль и все включённые профили готовы принимать подключения.
+          Прохождение трафика проверяется с клиента.
+          Версионный маршрут доступен токенам мониторинга, оператора VPN и администратора.
+      x-qeli-alias-for: /api/v1/ready
+      security:
+      - panelSession: []
+      - panelBasic: []
+      responses:
+        '200':
+          $ref: '#/components/responses/WorkerReady'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/WorkerUnavailable'
+        '429':
+          $ref: '#/components/responses/LockedOut'
   /api/status:
     get:
       operationId: get-api-status
@@ -4346,6 +4488,18 @@ paths:
         '429':
           $ref: '#/components/responses/LockedOut'
       parameters:
+      - name: page
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 4294967295, default: 1}
+        description: One-based page. Omitting both pagination parameters returns the full list.
+        x-qeli-ru: Номер страницы с 1. Без обоих параметров пагинации возвращается полный список.
+      - name: per_page
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        description: Maximum records per page.
+        x-qeli-ru: Максимальное число записей на страницу.
       - name: profile
         in: query
         required: false
@@ -4744,9 +4898,24 @@ paths:
       security:
       - panelSession: []
       - panelBasic: []
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 4294967295, default: 1}
+        description: One-based page. Omitting both pagination parameters returns the full list.
+        x-qeli-ru: Номер страницы с 1. Без обоих параметров пагинации возвращается полный список.
+      - name: per_page
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        description: Maximum records per page.
+        x-qeli-ru: Максимальное число записей на страницу.
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Users'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -4873,6 +5042,7 @@ paths:
             schema:
               $ref: '#/components/schemas/UserPatch'
             example:
+              expected_revision: 2db43080bcbc1a5d13820ef34109eed801d72955dcf34e42b5cb5403bf56acc1
               static_ipv6: null
               bandwidth:
                 limit_mbps: 25
@@ -4913,6 +5083,13 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          $ref: '#/components/schemas/UserRevision'
+        description: Optional revision obtained from GET of the same account.
+        x-qeli-ru: Необязательная ревизия из GET той же учётной записи.
   /api/users/{username}/enable:
     post:
       operationId: post-api-users-username-enable
@@ -6311,6 +6488,21 @@ components:
       type: http
       scheme: basic
   schemas:
+    UserRevision:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+      description: Opaque revision of the saved account.
+      x-qeli-ru: Непрозрачная ревизия сохранённой учётной записи.
+    Pagination:
+      type: object
+      required: [page, per_page, total, pages]
+      properties:
+        page: {type: integer, minimum: 1}
+        per_page: {type: integer, minimum: 1, maximum: 200}
+        total: {type: integer, minimum: 0}
+        pages: {type: integer, minimum: 0}
+      description: Counts refer to filtered records. An empty list has zero pages.
+      x-qeli-ru: Подсчёт выполняется после фильтрации. У пустого списка ноль страниц.
     ApiFailure:
       type: object
       properties:
@@ -6477,6 +6669,10 @@ components:
     UserPatch:
       type: object
       properties:
+        expected_revision:
+          $ref: '#/components/schemas/UserRevision'
+          description: Optional revision obtained from GET of the same account.
+          x-qeli-ru: Необязательная ревизия из GET той же учётной записи.
         password:
           type: string
           writeOnly: true
@@ -6795,6 +6991,36 @@ components:
           maxLength: 64
       required:
       - name
+    TokenIssue:
+      allOf:
+      - $ref: '#/components/schemas/TokenName'
+      - type: object
+        properties:
+          scope:
+            type: string
+            enum: [admin, vpn_operator, monitoring]
+            default: admin
+            description: Allowed integration scope. The panel defaults to monitoring.
+            x-qeli-ru: Права интеграции. Панель по умолчанию выбирает мониторинг.
+          valid_for_days:
+            type: [integer, 'null']
+            minimum: 0
+            maximum: 65535
+            description: Token lifetime in days. Zero or null makes it indefinite when expires_at is omitted or null.
+            x-qeli-ru: Срок в днях. Ноль или null означает бессрочный токен, если expires_at отсутствует или равен null.
+          expires_at:
+            type: [integer, 'null']
+            minimum: 1
+            maximum: 8640000000000
+            description: Expiration as future Unix seconds. The token can be used until this instant. Use this field or valid_for_days.
+            x-qeli-ru: Момент окончания в секундах Unix. Токен действует до этого момента. Укажите это поле или valid_for_days.
+        not:
+          required: [valid_for_days, expires_at]
+          properties:
+            valid_for_days:
+              type: integer
+            expires_at:
+              type: integer
     PasswordHashRequest:
       type: object
       properties:
@@ -8268,6 +8494,35 @@ components:
           items:
             $ref: '#/components/schemas/PeerPairRejection'
   responses:
+    WorkerReady:
+      description: The worker answered and all enabled profiles are ready.
+      x-qeli-ru: Обработчик ответил, все включённые профили готовы.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, worker_ok]
+            properties:
+              ok: {const: true}
+              worker_ok: {const: true}
+          example: {ok: true, worker_ok: true}
+    WorkerUnavailable:
+      description: The worker is unavailable or enabled profiles are not ready. An unavailable token store can also cause HTTP 503.
+      x-qeli-ru: Обработчик недоступен или включённые профили ещё не готовы. Недоступное хранилище токенов также может вернуть HTTP 503.
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: '#/components/schemas/ApiFailure'
+            - type: object
+              properties:
+                worker_ok: {type: boolean}
+                kind: {enum: [worker_unavailable, profiles_not_ready]}
+          examples:
+            workerUnavailable:
+              value: {ok: false, worker_ok: false, kind: worker_unavailable, error: data-plane worker unavailable}
+            profilesNotReady:
+              value: {ok: false, worker_ok: true, kind: profiles_not_ready, error: enabled VPN profiles are not ready}
     BadRequest:
       description: Malformed request or rejected input.
       x-qeli-ru: Некорректный запрос или недопустимые параметры.
@@ -9196,6 +9451,8 @@ components:
             oneOf:
             - type: object
               properties:
+                pagination:
+                  $ref: '#/components/schemas/Pagination'
                 ok:
                   const: true
                 clients:
@@ -9625,6 +9882,8 @@ components:
             oneOf:
             - type: object
               properties:
+                pagination:
+                  $ref: '#/components/schemas/Pagination'
                 ok:
                   const: true
                 users:
@@ -9700,16 +9959,20 @@ components:
             oneOf:
             - type: object
               properties:
+                revision:
+                  $ref: '#/components/schemas/UserRevision'
                 ok:
                   const: true
                 user:
                   $ref: '#/components/schemas/User'
               required:
               - ok
+              - revision
               - user
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            revision: 2db43080bcbc1a5d13820ef34109eed801d72955dcf34e42b5cb5403bf56acc1
             user:
               username: alice
               created_at: 1796724000
@@ -9743,6 +10006,8 @@ components:
             oneOf:
             - type: object
               properties:
+                revision:
+                  $ref: '#/components/schemas/UserRevision'
                 ok:
                   const: true
                 message:
@@ -9751,11 +10016,22 @@ components:
                   type: boolean
               required:
               - ok
+              - revision
               - message
               - reload_requested
-            - $ref: '#/components/schemas/ApiFailure'
+            - allOf:
+              - $ref: '#/components/schemas/ApiFailure'
+              - type: object
+                properties:
+                  current_revision:
+                    anyOf:
+                    - $ref: '#/components/schemas/UserRevision'
+                    - type: 'null'
+                    description: Present on user_revision_conflict. Null means the account was removed.
+                    x-qeli-ru: Возвращается при user_revision_conflict. Null означает, что запись удалена.
           example:
             ok: true
+            revision: 01b966acc0a0c33cdbc7f02a5bd6bc08a0dc49bcb4e87c2891eba4b52506de28
             message: user 'alice' updated
             reload_requested: true
     DeleteApiV1UsersUsername:
@@ -9774,7 +10050,16 @@ components:
               required:
               - ok
               - message
-            - $ref: '#/components/schemas/ApiFailure'
+            - allOf:
+              - $ref: '#/components/schemas/ApiFailure'
+              - type: object
+                properties:
+                  current_revision:
+                    anyOf:
+                    - $ref: '#/components/schemas/UserRevision'
+                    - type: 'null'
+                    description: Present on user_revision_conflict. Null means the account was removed.
+                    x-qeli-ru: Возвращается при user_revision_conflict. Null означает, что запись удалена.
           example:
             ok: true
             message: user 'alice' deleted
@@ -11067,6 +11352,15 @@ components:
                   properties:
                     name:
                       type: string
+                    scope:
+                      type: string
+                      enum: [admin, vpn_operator, monitoring]
+                    expires_at:
+                      type: [integer, 'null']
+                      minimum: 1
+                    last_used_at:
+                      type: [integer, 'null']
+                      minimum: 0
                     issued_at:
                       type: integer
                       minimum: 0
@@ -11078,6 +11372,9 @@ components:
             tokens:
             - name: office-monitoring
               issued_at: 1796724000
+              scope: monitoring
+              expires_at: null
+              last_used_at: null
     PostApiTokens:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.

@@ -962,7 +962,13 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
   display:flex; align-items:flex-end; flex-wrap:wrap; gap:.75rem;
   padding:1rem 1.125rem; border-bottom:1px solid var(--line); background:var(--bg-2);
 }
-.api-token-field{ display:grid; gap:.35rem; width:min(100%,25rem); color:var(--txt-mut); font-weight:500; }
+.api-token-field{ display:grid; gap:.35rem; width:min(100%,20rem); color:var(--txt-mut); font-weight:500; }
+.api-token-field-compact{ width:min(100%,12.5rem); }
+.api-token-expiry-field{ width:min(100%,22rem); }
+.api-token-expiry-controls{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.5rem; }
+.api-token-expiry-controls input{ height:2.5rem; }
+.api-token-expiry-note{ flex-basis:100%; color:var(--txt-mut); font-size:.8125rem; }
+.api-token-field input,.api-token-field select{ min-width:0; }
 .api-actions{ display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; }
 .api-secret,.api-notice{
   display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.65rem 1rem;
@@ -977,14 +983,14 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
 .api-empty{ padding:1rem 1.125rem; color:var(--txt-mut); }
 .api-token-list ul{ margin:0; padding:0; list-style:none; }
 .api-token-row{
-  display:grid; grid-template-columns:minmax(0,1fr) minmax(9rem,.7fr) 18.5rem;
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(9rem,.7fr) 14rem;
   align-items:center; gap:.6rem 1rem; padding:.75rem 1.125rem; border-top:1px solid var(--line-soft);
 }
 .api-token-labels{ background:var(--bg-2); color:var(--txt-mut); font-size:.8125rem; font-weight:600; }
 .api-token-labels span:last-child{ text-align:right; }
 .api-token-name{ font-weight:600; overflow-wrap:anywhere; }
 .api-token-row time{ color:var(--txt-mut); font-size:.8125rem; }
-.api-token-row .api-actions{ justify-content:flex-end; }
+.api-token-row .api-actions{ justify-content:flex-end; flex-wrap:nowrap; }
 .api-danger{ color:var(--red); }
 
 .api-browser{ display:grid; grid-template-columns:minmax(16rem,1fr) minmax(0,1.65fr); align-items:start; gap:1rem; }

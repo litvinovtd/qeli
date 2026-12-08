@@ -15,7 +15,7 @@
     <header class="api-card-head">
       <div>
         <h2 id="api-token-title">API tokens</h2>
-        <p>Each token grants administrator access. Use a separate token for each integration.</p>
+        <p>Use a separate token for each integration. Monitoring tokens can check VPN readiness and read metrics. VPN operators can manage VPN accounts and sessions.</p>
       </div>
       <button type="button" class="btn btn-primary" @click="openCreate()" :disabled="busy || !loaded || !!secret"
               x-show="!creating">Create token</button>
@@ -26,10 +26,31 @@
         <span>Token name</span>
         <input x-ref="tokenName" class="inp" x-model="name" maxlength="64" placeholder="automation" autocomplete="off" required>
       </label>
+      <label class="api-token-field api-token-field-compact">
+        <span>Access</span>
+        <select class="inp" x-model="scope">
+          <option value="monitoring">Monitoring only</option>
+          <option value="vpn_operator">VPN operator</option>
+          <option value="admin">Administrator</option>
+        </select>
+      </label>
+      <div class="api-token-field api-token-expiry-field">
+        <label for="api-token-expiry-mode">Token lifetime</label>
+        <div class="api-token-expiry-controls">
+          <select id="api-token-expiry-mode" class="inp" x-model="expiryMode">
+            <option value="date">Until a date</option>
+            <option value="unlimited">No expiry</option>
+          </select>
+          <input class="inp" type="date" x-model="expiryDate" :min="todayDate()"
+                 x-show="expiryMode === 'date'" :disabled="expiryMode !== 'date'" :required="expiryMode === 'date'"
+                 aria-label="Expiration date" aria-describedby="api-token-expiry-note">
+        </div>
+      </div>
       <div class="api-actions">
-        <button type="submit" class="btn btn-primary" :disabled="busy || !loaded || !!secret || !name.trim()">Issue token</button>
+        <button type="submit" class="btn btn-primary" :disabled="!canIssue">Issue token</button>
         <button type="button" class="btn btn-ghost" :disabled="busy" @click="cancelCreate()">Cancel</button>
       </div>
+      <p class="api-token-expiry-note" id="api-token-expiry-note" x-show="expiryMode === 'date'">The token expires at the end of the selected day in your local time.</p>
     </form>
 
     <div class="api-secret" x-show="secret" aria-live="polite">
@@ -56,13 +77,20 @@
       <ul role="list">
         <template x-for="entry in tokens" :key="entry.name">
           <li class="api-token-row">
-            <span class="api-token-name" x-text="entry.name" data-i18n-skip></span>
-            <time :datetime="issuedTime(entry.issued_at)" x-text="issuedDate(entry.issued_at)" data-i18n-skip></time>
+            <div class="min-w-0">
+              <span class="api-token-name" x-text="entry.name" data-i18n-skip></span>
+              <p class="text-xs text-slate-400" x-text="apiScope(entry)"></p>
+            </div>
+            <div class="min-w-0 text-xs">
+              <time :datetime="issuedTime(entry.issued_at)" x-text="issuedDate(entry.issued_at)" data-i18n-skip></time>
+              <p class="text-slate-400" x-text="tokenExpiry(entry)"></p>
+              <p class="text-slate-400" x-text="tokenActivity(entry)"></p>
+            </div>
             <div class="api-actions">
               <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || !!secret"
-                      @click="mutate('PUT', entry.name)">Rotate token</button>
+                      @click="mutate('PUT', entry.name)" x-show="!tokenExpired(entry)" aria-label="Rotate token">Reissue</button>
               <button type="button" class="btn btn-ghost btn-sm api-danger" :disabled="busy || !!secret"
-                      @click="mutate('DELETE', entry.name)">Revoke token</button>
+                      @click="mutate('DELETE', entry.name)" aria-label="Revoke token">Revoke</button>
             </div>
           </li>
         </template>
@@ -186,12 +214,24 @@ const qeliNoBodyActions = new Set([
 function apiShellQuote(value) { return "'" + value.replaceAll("'", "'\"'\"'") + "'"; }
 
 document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () => ({
-  view: 'tokens', language: qeliLang(), name: '', secret: '', tokens: [], methods: [],
+  view: 'tokens', language: qeliLang(), name: '', scope: 'monitoring', expiryMode: 'date', expiryDate: '', secret: '', tokens: [], methods: [],
   filter: '', verb: '', selectedKey: 'GET /api/v1/status', mobileDetail: false,
   tokenError: '', methodsError: '', busy: false, loaded: false, loadingMethods: false, creating: false,
   init() { this.loadTokens(); },
   languageChanged() { this.language = qeliLang(); },
   t(label) { return this.language === 'en' ? label : qeliT(label); },
+  apiScope(entry) {
+    const labels = { monitoring: 'Monitoring only', vpn_operator: 'VPN operator', admin: 'Administrator' };
+    return this.t(labels[entry.scope] || 'Administrator');
+  },
+  tokenExpired(entry) { return !!entry.expires_at && entry.expires_at <= Date.now() / 1000; },
+  tokenExpiry(entry) {
+    if (this.tokenExpired(entry)) return this.t('Expired');
+    return entry.expires_at ? qeliTf('Expires: {}', this.issuedDate(entry.expires_at)) : this.t('No expiry');
+  },
+  tokenActivity(entry) {
+    return entry.last_used_at ? qeliTf('Last used: {}', this.issuedDate(entry.last_used_at)) : this.t('No recorded use');
+  },
   issuedTime(seconds) { return new Date(seconds * 1000).toISOString(); },
   issuedDate(seconds) { return new Date(seconds * 1000).toLocaleString(this.language); },
   baseUrl() { return new URL('api/v1', document.baseURI).href; },
@@ -305,7 +345,28 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
     return this.copyValue("read -rsp " + prompt + " QELI_API_TOKEN\nprintf '\\n'", 'Token setup copied');
   },
   showTokens() { this.view = 'tokens'; },
+  localDate(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  },
+  todayDate() { return this.localDate(new Date()); },
+  get expiresAt() {
+    if (this.expiryMode === 'unlimited') return null;
+    const date = new Date(this.expiryDate + 'T12:00:00');
+    if (this.localDate(date) !== this.expiryDate) return NaN;
+    date.setDate(date.getDate() + 1);
+    date.setHours(0, 0, 0, 0);
+    return date.getTime() / 1000;
+  },
+  get canIssue() {
+    const expiresAt = this.expiresAt;
+    return !this.busy && this.loaded && !this.secret && !!this.name.trim() &&
+      (expiresAt === null || expiresAt > Date.now() / 1000);
+  },
   openCreate() {
+    const date = new Date();
+    date.setDate(date.getDate() + 90);
+    this.expiryMode = 'date';
+    this.expiryDate = this.localDate(date);
     this.creating = true;
     this.$nextTick(() => this.$refs.tokenName.focus());
   },
@@ -338,7 +399,7 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
     } finally { this.loadingMethods = false; }
   },
   async mutate(method, name) {
-    if (!name || this.busy || this.secret || !this.loaded) return;
+    if (!name || this.busy || this.secret || !this.loaded || (method === 'POST' && !this.canIssue)) return;
     this.busy = true;
     try {
       const label = method === 'DELETE' ? 'Revoke token' : 'Rotate token';
@@ -346,7 +407,8 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
           () => qeliTf('The current token for "{}" will stop working immediately.', name),
           {danger: true, label})) return;
       const result = await apiFetch('api/tokens', {
-        method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name}),
+        method, headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(method === 'POST' ? {name, scope:this.scope, expires_at:this.expiresAt} : {name}),
       });
       if (!result.ok || (method !== 'DELETE' && typeof result.token !== 'string')) {
         this.tokenError = result.error || 'Invalid API token response';

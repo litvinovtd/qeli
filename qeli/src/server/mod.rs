@@ -1107,6 +1107,8 @@ mod client_route_tests {
 
 /// Per-profile runtime state (pool, sessions, rate limiter).
 pub struct ProfileRuntime {
+    // Published only after every configured listener has bound.
+    ready: std::sync::atomic::AtomicBool,
     pub name: String,
     pub config: ProfileConfig,
     /// Captured after exclusive creation, never inferred from a proposed config.
@@ -5659,6 +5661,11 @@ impl ProfileScope {
             .as_mut()
             .expect("profile scope owns resources");
         let failures = resources.teardown.failures.clone();
+        if let Some(profile) = &resources.teardown.registered_profile {
+            profile
+                .ready
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
         let result = resources.services.shutdown(&resources.teardown.tasks).await;
         failures.record("profile tasks/services", result);
         resources.teardown.unregister().await;
@@ -5677,6 +5684,11 @@ impl ProfileScope {
 impl Drop for ProfileScope {
     fn drop(&mut self) {
         if let Some(mut resources) = self.resources.take() {
+            if let Some(profile) = &resources.teardown.registered_profile {
+                profile
+                    .ready
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
             resources
                 .services
                 .request_shutdown(&resources.teardown.tasks);
@@ -6647,6 +6659,7 @@ async fn run_profile_generation(
     };
 
     let profile = Arc::new(ProfileRuntime {
+        ready: Default::default(),
         name: name.clone(),
         config: pcfg.clone(),
         preflight_tun: ifindex.map(|index| preflight::LiveTun {
@@ -7987,6 +8000,9 @@ async fn run_profile_generation(
             None => anyhow::bail!("profile '{name}': listener ended before reporting readiness"),
         }
     }
+    profile
+        .ready
+        .store(true, std::sync::atomic::Ordering::Release);
     let _ = startup_ready.send(());
     // Await the listeners CONCURRENTLY.
     //

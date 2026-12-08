@@ -28,6 +28,59 @@ use std::sync::Arc;
 
 pub(super) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
+struct Pagination {
+    page: u32,
+    per_page: u32,
+}
+
+impl Pagination {
+    fn optional(page: Option<u32>, per_page: Option<u32>) -> Result<Option<Self>, &'static str> {
+        if page.is_none() && per_page.is_none() {
+            return Ok(None);
+        }
+        let page = page.unwrap_or(1);
+        let per_page = per_page.unwrap_or(50);
+        if page == 0 || !(1..=200).contains(&per_page) {
+            return Err("page must be at least 1 and per_page must be between 1 and 200");
+        }
+        Ok(Some(Self { page, per_page }))
+    }
+
+    fn apply<T>(self, rows: Vec<T>) -> (Vec<T>, Value) {
+        let total = rows.len();
+        let per_page = self.per_page as usize;
+        let offset = (self.page as usize - 1).saturating_mul(per_page).min(total);
+        let page_rows = rows.into_iter().skip(offset).take(per_page).collect();
+        (
+            page_rows,
+            json!({"page": self.page, "per_page": self.per_page,
+            "total": total, "pages": total.div_ceil(per_page)}),
+        )
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pagination_only_changes_explicitly_paged_requests() {
+    assert!(Pagination::optional(None, None).unwrap().is_none());
+    assert!(Pagination::optional(Some(0), None).is_err());
+    assert!(Pagination::optional(None, Some(201)).is_err());
+
+    let page = Pagination::optional(Some(2), Some(2)).unwrap().unwrap();
+    let (rows, metadata) = page.apply(vec!["alice", "bob", "charlie"]);
+    assert_eq!(rows, vec!["charlie"]);
+    assert_eq!(
+        metadata,
+        json!({"page": 2, "per_page": 2, "total": 3, "pages": 2})
+    );
+
+    let far = Pagination::optional(Some(u32::MAX), None).unwrap().unwrap();
+    let (rows, metadata) = far.apply(vec!["alice"]);
+    assert!(rows.is_empty());
+    assert_eq!(metadata["total"], 1);
+}
+
 /// Mutation endpoints must distinguish a missing field from a malformed body.
 /// Indexing a scalar/array as an object otherwise silently selects default limits.
 pub(super) fn require_json_object(body: &Value) -> Result<(), String> {
@@ -43,6 +96,7 @@ pub fn routes() -> Router<Arc<ServerState>> {
     Router::new()
         // Status & clients
         .route("/status", get(status::status))
+        .route("/ready", get(status::ready))
         .route("/clients", get(status::clients))
         // Host + tunnel metrics (dashboard observability)
         .route("/system", get(system::get_system))

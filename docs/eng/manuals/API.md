@@ -4,6 +4,16 @@
 
 The reference is built from [OpenAPI](../../api/openapi.yaml). The browser edition has method search, filters, request and response examples, authorization rules, and data models. It covers the `/api/v1` integration API and the `/api` panel routes. Server and client configuration is stored as INI.
 
+## Integration API in dev
+
+Use an administrator token for configuration and backups, a VPN operator token for user accounts, quotas and sessions, and a monitoring token for readiness and metrics. Existing administrator tokens keep their scope.
+
+`GET /api/v1/ready` returns HTTP 200 when at least one profile is enabled and all enabled listeners are ready. HTTP 503 distinguishes an unavailable worker from a worker whose profiles are still starting or recovering.
+
+`GET /api/v1/users` and `GET /api/v1/clients` accept optional `page` and `per_page` parameters. For conditional user edits, fetch `revision` with GET, send `expected_revision` with PUT or `X-Qeli-Revision` with DELETE, and handle `user_revision_conflict` by reading the current record again.
+
+The [hosted English reference](https://litvinovtd.github.io/qeli/api/) includes request and response examples for each method.
+
 ## Local build
 
 From the repository root, with Python 3.11 or newer.

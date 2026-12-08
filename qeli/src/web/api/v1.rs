@@ -14,13 +14,14 @@ macro_rules! endpoints {
     ($consumer:ident) => {
         $consumer! {
             GET "/methods" => methods, "List the published API methods.", "Список опубликованных методов API.";
+            GET "/ready" => status::ready, "Check the VPN worker and all enabled listeners. Returns 503 until ready.", "Проверить обработчик и готовность всех включённых профилей VPN. Возвращает 503 до готовности.";
             GET "/status" => status::status, "Read the version, worker health, profiles and connection count.", "Версия, состояние VPN-процесса, профили и число подключений.";
             GET "/system" => system::get_system, "Read host system information.", "Сведения о системе сервера.";
             GET "/metrics" => system::get_metrics, "Read host and tunnel metrics.", "Метрики сервера и туннелей.";
             GET "/transport/health" => transport::health, "Read transport health and diagnostics.", "Состояние и диагностика транспортов.";
             GET "/transport/peers" => transport::peers, "Read Direct Peer connection state.", "Состояние прямых подключений Direct Peer.";
             POST "/transport/peers" => transport::pause_peer_pair, "Pause a Direct Peer pair. JSON: profile, first, second, seconds.", "Приостановить прямое соединение пары. JSON: profile, first, second, seconds.";
-            GET "/clients" => status::clients, "List active clients. Optional query: profile.", "Активные подключения. Необязательный параметр: profile.";
+            GET "/clients" => status::clients, "List active clients. Optional query: profile, page, per_page.", "Активные подключения. Необязательные параметры: profile, page, per_page.";
             POST "/clients/{username}/kick" => status::kick_client, "Disconnect a user. Set profile to target one profile, or omit it to target all.", "Отключить пользователя. Укажите profile для одного профиля или опустите его для всех.";
             POST "/clients/{username}/bandwidth" => status::set_bandwidth, "Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the cap. Optional profile filters the live update.", "Сохранить лимит скорости учётной записи и применить его к активным сессиям. Передайте mbps или 0, чтобы снять лимит. Параметр profile ограничивает применение к активным сессиям.";
             GET "/usage" => usage::get_usage, "Read user traffic usage and quotas.", "Расход трафика и квоты пользователей.";
@@ -31,11 +32,11 @@ macro_rules! endpoints {
             POST "/blocked/clear" => status::unblock_all, "Clear the blocked IP list for the specified surface.", "Очистить список заблокированных IP для выбранной службы.";
             GET "/blocked/settings" => status::blocked_settings, "Read the login lockout policy and its revision.", "Настройки блокировки попыток входа и ревизия.";
             POST "/blocked/settings" => status::set_blocked_settings, "Update the login lockout policy using expected_revision.", "Изменить настройки блокировки попыток входа с expected_revision.";
-            GET "/users" => users::list_users, "List VPN users and groups.", "Список пользователей VPN и групп.";
+            GET "/users" => users::list_users, "List VPN users and groups. Optional query: page, per_page.", "Список пользователей VPN и групп. Необязательные параметры: page, per_page.";
             POST "/users" => users::create_user, "Create a VPN user. JSON includes username and password.", "Создать пользователя VPN. В JSON передаются username и password.";
-            GET "/users/{username}" => users::get_user, "Read one VPN user.", "Сведения о пользователе VPN.";
-            PUT "/users/{username}" => users::update_user, "Update the supplied attributes of a VPN user.", "Обновить переданные поля пользователя VPN.";
-            DELETE "/users/{username}" => users::delete_user, "Delete a VPN user.", "Удалить пользователя VPN.";
+            GET "/users/{username}" => users::get_user, "Read one VPN user and its revision.", "Сведения о пользователе VPN и ревизия.";
+            PUT "/users/{username}" => users::update_user, "Update supplied attributes. Optional expected_revision enables a conditional write.", "Обновить переданные поля. Необязательный expected_revision включает проверку ревизии.";
+            DELETE "/users/{username}" => users::delete_user, "Delete a VPN user. Optional X-Qeli-Revision enables a conditional delete.", "Удалить пользователя VPN. Необязательный X-Qeli-Revision включает проверку ревизии.";
             POST "/users/{username}/enable" => users::enable_user, "Enable a VPN user.", "Включить пользователя VPN.";
             POST "/users/{username}/disable" => users::disable_user, "Disable a VPN user.", "Отключить пользователя VPN.";
             POST "/users/{username}/bandwidth" => users::set_user_bandwidth, "Save a user's bandwidth settings.", "Сохранить настройки скорости пользователя.";
@@ -52,7 +53,7 @@ macro_rules! endpoints {
             PUT "/config/raw" => config::put_config_raw, "Save INI while keeping comments. JSON: raw and expected_revision.", "Сохранить INI с комментариями. JSON: raw и expected_revision.";
             GET "/config/history" => config::list_config_history, "List configuration rollback snapshots.", "Список снимков для отката конфигурации.";
             POST "/config/history/{id}/restore" => config::restore_config_history, "Restore a snapshot. JSON: expected_revision. Apply separately.", "Восстановить снимок. JSON: expected_revision. Применение выполняется отдельно.";
-            POST "/server/restart" => control::restart, "Request a VPN worker restart. Check readiness with GET /status.", "Запросить перезапуск VPN-процесса. Проверить готовность через GET /status.";
+            POST "/server/restart" => control::restart, "Request a VPN worker restart. Check readiness with GET /ready.", "Запросить перезапуск VPN-процесса. Проверить готовность через GET /ready.";
             POST "/server/full-restart" => control::full_restart, "Request a full Qeli restart on supported installations.", "Запросить полный перезапуск Qeli на поддерживаемой установке.";
             GET "/logs" => logs::get_logs, "Read recent server log entries.", "Последние записи журнала сервера.";
             GET "/identity" => identity::list_identity, "List profile identity public keys.", "Публичные ключи профилей сервера.";

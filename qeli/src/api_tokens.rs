@@ -15,6 +15,8 @@ use subtle::ConstantTimeEq;
 const PREFIX: &str = "qeli_api_";
 const MAX_TOKENS: usize = 64;
 const MAX_STORE_BYTES: u64 = 64 * 1024;
+// Latest Unix timestamp representable by the panel's JavaScript Date.
+const MAX_EXPIRES_AT: u64 = 8_640_000_000_000;
 
 pub fn store_path() -> PathBuf {
     std::env::var_os("STATE_DIRECTORY")
@@ -23,10 +25,25 @@ pub fn store_path() -> PathBuf {
         .join("api-tokens.json")
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    #[default]
+    Admin,
+    Monitoring,
+    VpnOperator,
+}
+
 #[derive(Deserialize, Serialize)]
 struct TokenRecord {
     digest: [u8; 32],
     issued_at: u64,
+    #[serde(default)]
+    scope: Scope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_used_at: Option<u64>,
 }
 
 type Records = BTreeMap<String, TokenRecord>;
@@ -35,11 +52,26 @@ type Records = BTreeMap<String, TokenRecord>;
 pub struct TokenInfo {
     pub name: String,
     pub issued_at: u64,
+    pub scope: Scope,
+    pub expires_at: Option<u64>,
+    pub last_used_at: Option<u64>,
+}
+
+pub(crate) struct Identity {
+    pub scope: Scope,
 }
 
 #[derive(Clone, Copy)]
 pub enum Change {
     Issue,
+    IssueWithPolicy {
+        scope: Scope,
+        valid_for_days: Option<u16>,
+    },
+    IssueUntil {
+        scope: Scope,
+        expires_at: u64,
+    },
     Rotate,
     Revoke,
 }
@@ -76,6 +108,9 @@ pub fn list(path: &Path) -> Result<Vec<TokenInfo>> {
         .map(|(name, record)| TokenInfo {
             name,
             issued_at: record.issued_at,
+            scope: record.scope,
+            expires_at: record.expires_at,
+            last_used_at: record.last_used_at,
         })
         .collect())
 }
@@ -89,16 +124,64 @@ pub fn valid_format(token: &str) -> bool {
     })
 }
 
-pub fn verify(path: &Path, token: &str) -> Result<bool> {
+pub(crate) fn authenticate(
+    path: &Path,
+    token: &str,
+    allows: impl FnOnce(Scope) -> bool,
+) -> Result<Option<Identity>> {
     if !valid_format(token) {
-        return Ok(false);
+        return Ok(None);
     }
     let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-    let mut matched = subtle::Choice::from(0);
-    for record in read(path)?.values() {
-        matched |= record.digest.ct_eq(&digest);
+    let records = read(path)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let mut matched = None;
+    for (name, record) in &records {
+        if bool::from(record.digest.ct_eq(&digest))
+            && record.expires_at.is_none_or(|expires| now < expires)
+        {
+            matched = Some((name, record));
+        }
     }
-    Ok(bool::from(matched))
+    let Some((name, record)) = matched else {
+        return Ok(None);
+    };
+    if allows(record.scope)
+        && record
+            .last_used_at
+            .is_none_or(|last| now.saturating_sub(last) >= 60)
+    {
+        // Treat activity as best-effort. Re-read under the writer lock so a concurrent
+        // revoke, rotation or update cannot be overwritten by this request.
+        if let Err(error) = mark_used(path, name, &digest, now) {
+            log::debug!("API token activity timestamp unavailable: {error:#}");
+        }
+    }
+    Ok(Some(Identity {
+        scope: record.scope,
+    }))
+}
+
+fn mark_used(path: &Path, name: &str, digest: &[u8; 32], now: u64) -> Result<()> {
+    let _guard = crate::util::FileLock::acquire_timeout(path, Duration::from_millis(100))?;
+    let mut records = read(path)?;
+    let Some(record) = records.get_mut(name) else {
+        return Ok(());
+    };
+    if bool::from(record.digest.ct_eq(digest))
+        && record
+            .last_used_at
+            .is_none_or(|last| now.saturating_sub(last) >= 60)
+    {
+        record.last_used_at = Some(now);
+        crate::util::write_atomic_private(path, &serde_json::to_vec(&records)?)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn verify(path: &Path, token: &str) -> Result<bool> {
+    Ok(authenticate(path, token, |_| true)?.is_some())
 }
 
 pub fn change(path: &Path, name: &str, action: Change) -> Result<Option<String>> {
@@ -112,15 +195,46 @@ pub fn change(path: &Path, name: &str, action: Change) -> Result<Option<String>>
 
     let _guard = crate::util::FileLock::acquire_timeout(path, Duration::from_secs(5))?;
     let mut records = read(path)?;
-    let exists = records.contains_key(name);
-    match action {
-        Change::Issue if exists => bail!("A token with this name already exists"),
-        Change::Issue if records.len() == MAX_TOKENS => {
-            bail!("The API token limit has been reached")
-        }
-        Change::Rotate | Change::Revoke if !exists => bail!("API token not found"),
-        _ => {}
+    let existing = records.get(name);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let issuance = matches!(
+        action,
+        Change::Issue | Change::IssueWithPolicy { .. } | Change::IssueUntil { .. }
+    );
+    if issuance && existing.is_some() {
+        bail!("A token with this name already exists");
     }
+    if issuance && records.len() >= MAX_TOKENS {
+        bail!("The API token limit has been reached");
+    }
+    if !issuance && existing.is_none() {
+        bail!("API token not found");
+    }
+    let (scope, expires_at) = match action {
+        Change::IssueWithPolicy {
+            scope,
+            valid_for_days,
+        } => (
+            scope,
+            valid_for_days
+                .filter(|days| *days > 0)
+                .map(|days| now + u64::from(days) * 86400),
+        ),
+        Change::IssueUntil { scope, expires_at } => {
+            if expires_at <= now || expires_at > MAX_EXPIRES_AT {
+                bail!("Choose a valid future expiration date.");
+            }
+            (scope, Some(expires_at))
+        }
+        Change::Rotate => {
+            let record = existing.context("API token not found")?;
+            if record.expires_at.is_some_and(|expires| now >= expires) {
+                bail!("This token has expired. Issue a new token.");
+            }
+            (record.scope, record.expires_at)
+        }
+        Change::Issue | Change::Revoke => (Scope::Admin, None),
+    };
 
     let token = if matches!(action, Change::Revoke) {
         records.remove(name);
@@ -132,7 +246,10 @@ pub fn change(path: &Path, name: &str, action: Change) -> Result<Option<String>>
             name.to_owned(),
             TokenRecord {
                 digest: Sha256::digest(token.as_bytes()).into(),
-                issued_at: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+                issued_at: now,
+                scope,
+                expires_at,
+                last_used_at: None,
             },
         );
         Some(token)
@@ -205,6 +322,83 @@ pub(crate) mod tests {
             std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn expired_tokens_are_rejected_and_rotation_retains_scope_and_expiry() {
+        let dir = TestDirectory::new();
+        let path = dir.path().join("tokens.json");
+        let original = change(
+            &path,
+            "monitor",
+            Change::IssueWithPolicy {
+                scope: Scope::Monitoring,
+                valid_for_days: Some(7),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let expiry = list(&path).unwrap()[0].expires_at;
+        let replacement = change(&path, "monitor", Change::Rotate).unwrap().unwrap();
+        assert!(authenticate(&path, &original, |_| true).unwrap().is_none());
+        assert_eq!(
+            authenticate(&path, &replacement, |_| true)
+                .unwrap()
+                .unwrap()
+                .scope,
+            Scope::Monitoring
+        );
+        assert_eq!(list(&path).unwrap()[0].expires_at, expiry);
+        let mut records = read(&path).unwrap();
+        records.get_mut("monitor").unwrap().expires_at = Some(1);
+        crate::util::write_atomic_private(&path, &serde_json::to_vec(&records).unwrap()).unwrap();
+        assert!(authenticate(&path, &replacement, |_| true)
+            .unwrap()
+            .is_none());
+        assert!(change(&path, "monitor", Change::Rotate).is_err());
+    }
+
+    #[test]
+    fn api_token_calendar_expiry_is_exact_and_rejects_invalid_timestamps() {
+        let dir = TestDirectory::new();
+        let path = dir.path().join("tokens.json");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        for expires_at in [0, now, MAX_EXPIRES_AT + 1] {
+            assert!(change(
+                &path,
+                "dated",
+                Change::IssueUntil {
+                    scope: Scope::Monitoring,
+                    expires_at
+                },
+            )
+            .is_err());
+        }
+        assert!(list(&path).unwrap().is_empty());
+        let expires_at = now + 3600;
+        let token = change(
+            &path,
+            "dated",
+            Change::IssueUntil {
+                scope: Scope::Monitoring,
+                expires_at,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(list(&path).unwrap()[0].expires_at, Some(expires_at));
+        assert_eq!(
+            authenticate(&path, &token, |_| true)
+                .unwrap()
+                .unwrap()
+                .scope,
+            Scope::Monitoring
+        );
+        change(&path, "dated", Change::Rotate).unwrap();
+        assert_eq!(list(&path).unwrap()[0].expires_at, Some(expires_at));
     }
 
     #[test]

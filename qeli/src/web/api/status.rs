@@ -51,6 +51,8 @@ fn clean_hostname(raw: &str) -> Option<String> {
 #[derive(Deserialize)]
 pub struct ProfileQuery {
     profile: Option<String>,
+    page: Option<u32>,
+    per_page: Option<u32>,
 }
 
 /// Send a JSON command to the data-plane worker's control socket and parse the
@@ -165,6 +167,63 @@ fn unavailable_roaming_profile(
             "cid_aliases": 0,
         },
     })
+}
+
+/// Hardware and Internet reachability belong to end-to-end tests. This probe
+/// checks the worker and the state of all enabled VPN listeners.
+pub async fn ready(_guard: auth::MetricsGuard) -> (axum::http::StatusCode, Json<Value>) {
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        control(json!({"cmd": "ready"})),
+    )
+    .await;
+    readiness_response(reply.ok().flatten().as_ref())
+}
+
+fn readiness_response(reply: Option<&Value>) -> (axum::http::StatusCode, Json<Value>) {
+    use axum::http::StatusCode;
+
+    match reply
+        .filter(|value| value["ok"].as_bool() == Some(true))
+        .and_then(|value| value["message"].as_str())
+    {
+        Some("ready") => (StatusCode::OK, Json(json!({"ok": true, "worker_ok": true}))),
+        Some("profiles_not_ready") => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false, "worker_ok": true, "kind": "profiles_not_ready",
+                "error": "enabled VPN profiles are not ready",
+            })),
+        ),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false, "worker_ok": false, "kind": "worker_unavailable",
+                "error": "data-plane worker unavailable",
+            })),
+        ),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn vpn_readiness_distinguishes_worker_and_profile_failures() {
+    use axum::http::StatusCode;
+
+    let healthy = json!({"ok": true, "message": "ready"});
+    let starting = json!({"ok": true, "message": "profiles_not_ready"});
+    let invalid = json!({"ok": true});
+    assert_eq!(readiness_response(Some(&healthy)).0, StatusCode::OK);
+    let (status, Json(body)) = readiness_response(Some(&starting));
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["worker_ok"], true);
+    assert_eq!(body["kind"], "profiles_not_ready");
+    for reply in [None, Some(&invalid)] {
+        let (status, Json(body)) = readiness_response(reply);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["worker_ok"], false);
+        assert_eq!(body["kind"], "worker_unavailable");
+    }
 }
 
 pub async fn status(
@@ -444,6 +503,10 @@ pub async fn clients(
     _guard: auth::AuthGuard,
     Query(qs): Query<ProfileQuery>,
 ) -> Result<Json<Value>, AuthError> {
+    let pagination = match super::Pagination::optional(qs.page, qs.per_page) {
+        Ok(pagination) => pagination,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
     let live = control(json!({"cmd": "list-clients"})).await;
     let mut clients = match checked_client_array(&live) {
         Ok(clients) => clients,
@@ -451,6 +514,17 @@ pub async fn clients(
     };
     if let Some(ref filter) = qs.profile {
         clients.retain(|c| c["profile"].as_str() == Some(filter.as_str()));
+    }
+    if let Some(pagination) = pagination {
+        fn session_key(session: &Value) -> [Option<&str>; 3] {
+            ["profile", "username", "ip"].map(|key| session[key].as_str())
+        }
+
+        clients.sort_by(|a, b| session_key(a).cmp(&session_key(b)));
+        let (clients, page) = pagination.apply(clients);
+        return Ok(Json(
+            json!({ "ok": true, "clients": clients, "pagination": page }),
+        ));
     }
     Ok(Json(json!({ "ok": true, "clients": clients })))
 }
@@ -485,6 +559,7 @@ pub(in crate::web) async fn set_bandwidth(
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
     bearer: Option<axum::Extension<crate::web::api_access::BearerAdmin>>,
+    operator: Option<axum::Extension<crate::web::api_access::BearerOperator>>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
     let profile = match command_profile(&body) {
@@ -495,7 +570,7 @@ pub(in crate::web) async fn set_bandwidth(
     // worker's control `Request.mbps` is a u32, so an out-of-range value would also be
     // dropped there as "invalid JSON" while the panel reported success.
     let mbps = match body.get("mbps") {
-        None | Some(Value::Null) if bearer.is_none() => 0,
+        None | Some(Value::Null) if bearer.is_none() && operator.is_none() => 0,
         None | Some(Value::Null) => {
             return Ok(Json(super::err_json(
                 "mbps is required; use 0 to remove the override",

@@ -513,7 +513,8 @@ async fn roaming_status(state: &Arc<ServerState>) -> serde_json::Value {
 async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
     // Audit-log every administrative (state-changing) control command. list-clients
     // is read-only and may be polled, so it is excluded to avoid log spam.
-    if req.cmd != "list-clients"
+    if req.cmd != "ready"
+        && req.cmd != "list-clients"
         && req.cmd != "list-blocked"
         && req.cmd != "roaming-stats"
         && req.cmd != "queue-stats"
@@ -532,6 +533,27 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
         );
     }
     match req.cmd.as_str() {
+        "ready" => {
+            let live = state.profiles.read().await;
+            let mut configured = state
+                .config
+                .profiles
+                .iter()
+                .filter(|profile| profile.enabled)
+                .peekable();
+            let ready = configured.peek().is_some()
+                && configured.all(|profile| {
+                    live.get(&profile.name).is_some_and(|runtime| {
+                        runtime.ready.load(std::sync::atomic::Ordering::Acquire)
+                    })
+                });
+            Response {
+                ok: true,
+                error: None,
+                clients: None,
+                message: Some(if ready { "ready" } else { "profiles_not_ready" }.to_owned()),
+            }
+        }
         "preflight-tun-owners" => {
             let profiles = state.profiles.read().await;
             let tuns: Vec<_> = profiles
