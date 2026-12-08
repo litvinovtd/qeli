@@ -149,7 +149,7 @@ async function apiFetch(url, opts = {}) {
     </a>
     <a href="transport" class="nav-link" :class="{ active: page === 'transport' }" :aria-current="page === 'transport' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 12h3l2-6 4 12 3-9 2 3h4"/></svg>
-      Transport health
+      Status
     </a>
     <a href="quickstart" class="nav-link" :class="{ active: page === 'quickstart' }" :aria-current="page === 'quickstart' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
@@ -277,7 +277,7 @@ async function apiFetch(url, opts = {}) {
   <!-- Page content. Top padding lives on the inner wrapper (not on <main>) so a
        sticky in-page bar can pin flush under the topbar with no gap above it,
        while pages still get their top spacing. -->
-  <main class="flex-1 overflow-auto px-4 md:px-6 pb-6">
+  <main class="panel-main flex-1 overflow-auto px-4 md:px-6 pb-6">
     <div id="page-content" class="pt-6">
       <div x-cloak x-show="pollPaused" role="status" class="card p-3 mb-4 flex flex-wrap items-center justify-between gap-3">
         <span class="text-sm">Automatic refresh paused after repeated read errors. Your displayed data is retained.</span>
@@ -387,7 +387,7 @@ function app() {
     qeliTf(text, ...values) { return window.qeliTf(text, ...values); },
 
     get pageTitle() {
-      return { dashboard: 'Dashboard', transport: 'Transport health', quickstart: 'Quick start', users: 'Users', config: 'Configuration', client: 'Client connections', logs: 'Logs', blocked: 'Blocked IPs', notifications: 'Notifications', 'api-access': 'API' }[this.page] || 'Qeli';
+      return { dashboard: 'Dashboard', transport: 'Status', quickstart: 'Quick start', users: 'Users', config: 'Configuration', client: 'Client connections', logs: 'Logs', blocked: 'Blocked IPs', notifications: 'Notifications', 'api-access': 'API' }[this.page] || 'Qeli';
     },
 
     init() {
@@ -417,7 +417,7 @@ function app() {
         this.version = d.version || '—';
         if (typeof d.hostname === 'string' && d.hostname) {
           this.hostname = d.hostname;
-          document.title = `Qeli · ${d.hostname} — ${this.pageTitle}`;
+          document.title = `Qeli · ${d.hostname} — ${this.qeliT(this.pageTitle)}`;
         }
         this.installKind = d.install_kind || 'other';
         if (d.update_check) this.checkUpdate(); // opt-in; browser-side; runs once

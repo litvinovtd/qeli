@@ -7,7 +7,7 @@
         <time :datetime="snapshotTime()" x-text="updatedAt()" data-i18n-skip></time>
       </div>
     </div>
-    <button type="button" class="btn btn-ghost" @click="refresh()" :disabled="loading"
+    <button type="button" class="btn btn-ghost btn-sm" @click="refresh()" :disabled="loading"
             :aria-busy="loading">Refresh</button>
   </div>
 
@@ -34,10 +34,10 @@
         <h2 id="transport-profiles-title">Profiles</h2>
         <span class="transport-count" x-show="loaded && profiles.length" x-text="profileCount()" data-i18n-skip></span>
       </div>
-      <div class="transport-filters" x-show="loaded && profiles.length">
-        <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp" type="search"
+      <div class="panel-toolbar transport-filters" x-show="loaded && profiles.length">
+        <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp inp-compact" type="search"
                placeholder="Search profiles" aria-label="Search profiles">
-        <select x-model="statusFilter" class="inp inp-fit" aria-label="Filter by state">
+        <select x-model="statusFilter" class="inp inp-compact inp-fit" aria-label="Filter by state">
           <option value="all">All states</option>
           <option value="attention">Needs attention</option>
           <option value="active">Has active sessions</option>
@@ -114,14 +114,16 @@
           </div>
           <button type="button" class="btn btn-ghost btn-sm" @click="closeDetails()" autofocus>Close</button>
         </header>
-        <nav class="transport-detail-nav" aria-label="Profile details">
-          <button type="button" class="btn btn-ghost btn-sm" :aria-pressed="detailView === 'overview'"
-                  @click="detailView = 'overview'">Overview</button>
-          <button type="button" class="btn btn-ghost btn-sm" :aria-pressed="detailView === 'configuration'"
-                  @click="detailView = 'configuration'">Configuration</button>
-          <button type="button" class="btn btn-ghost btn-sm" :aria-pressed="detailView === 'peers'"
-                  @click="detailView = 'peers'">Direct peers</button>
-        </nav>
+        <div class="transport-detail-nav">
+          <div class="segmented" role="group" aria-label="Profile details">
+            <button type="button" :aria-pressed="detailView === 'overview'"
+                    @click="detailView = 'overview'">Overview</button>
+            <button type="button" :aria-pressed="detailView === 'configuration'"
+                    @click="detailView = 'configuration'">Configuration</button>
+            <button type="button" :aria-pressed="detailView === 'peers'"
+                    @click="detailView = 'peers'">Direct peers</button>
+          </div>
+        </div>
 
         <div class="transport-details-body">
           <div class="transport-detail-stack" x-show="detailView === 'overview'">
@@ -220,13 +222,13 @@
             </div>
             <section class="transport-detail-section">
               <h3>Direct peer policy</h3>
-              <dl class="diag-grid">
+              <dl class="diag-grid transport-peer-policy-grid">
                 <dt>Configured direct peers</dt><dd x-text="yesNo(selectedProfile.routing.peer_direct)"></dd>
                 <dt>Worker direct peers</dt><dd x-text="peers ? yesNo(peers.enabled) : qeliT('Unavailable')"></dd>
-                <dt>Worker direct LAN routing</dt><dd x-text="peers ? yesNo(peers.lan_enabled) : qeliT('Unavailable')"></dd>
-                <dt>Configured direct cipher policy</dt><dd x-text="selectedProfile.routing.peer_direct_cipher"></dd>
-                <dt>Worker direct cipher policy</dt><dd x-text="peerCipherLabel()" data-i18n-skip></dd>
-                <dt>UDP observation available</dt><dd x-text="peers ? yesNo(peers.observer_ready) : qeliT('Unavailable')"></dd>
+                <dt>Worker LAN routing</dt><dd x-text="peers ? yesNo(peers.lan_enabled) : qeliT('Unavailable')"></dd>
+                <dt>Configured cipher</dt><dd x-text="selectedProfile.routing.peer_direct_cipher"></dd>
+                <dt>Worker cipher</dt><dd x-text="peerCipherLabel()" data-i18n-skip></dd>
+                <dt>UDP observer</dt><dd x-text="peers && peers.observer_ready ? qeliT('Available') : qeliT('Unavailable')"></dd>
               </dl>
               <p class="text-xs text-red-300" role="alert" x-show="peerActionError" x-text="translate(peerActionError)" data-i18n-skip></p>
               <template x-if="workerOk && peers">
@@ -248,15 +250,30 @@
                       </template>
                     </ul>
                   </details>
-                  <form class="transport-pair-form" @submit.prevent="pausePair(peerFirst, peerSecond)">
-                    <input class="inp inp-compact" x-model.trim="peerFirst" placeholder="First account" aria-label="First account" required maxlength="64">
-                    <input class="inp inp-compact" x-model.trim="peerSecond" placeholder="Second account" aria-label="Second account" required maxlength="64">
-                    <label class="text-xs"><span>Minutes</span> <input type="number" class="inp inp-compact" x-model.number="peerMinutes" min="1" max="1440" required></label>
-                    <button class="btn btn-ghost btn-sm" type="submit" :disabled="!canChangePairs">Pause pair</button>
+                  <form aria-label="Pause direct connection" @submit.prevent="pausePair(peerFirst, peerSecond)">
+                    <fieldset class="transport-pair-form" :disabled="!canChangePairs">
+                      <div class="transport-pair-accounts">
+                        <label class="transport-pair-field" for="transport-peer-first">
+                          <span>First account</span>
+                          <input id="transport-peer-first" class="inp" x-model.trim="peerFirst" autocomplete="off" required maxlength="64">
+                        </label>
+                        <label class="transport-pair-field" for="transport-peer-second">
+                          <span>Second account</span>
+                          <input id="transport-peer-second" class="inp" x-model.trim="peerSecond" autocomplete="off" required maxlength="64">
+                        </label>
+                      </div>
+                      <div class="transport-pair-action">
+                        <label class="transport-pair-field" for="transport-peer-minutes">
+                          <span>Pause (min)</span>
+                          <input id="transport-peer-minutes" type="number" class="inp" x-model.number="peerMinutes" min="1" max="1440" required>
+                        </label>
+                        <button class="btn btn-primary" type="submit" :disabled="!peerFirst || !peerSecond">Use server</button>
+                      </div>
+                    </fieldset>
                   </form>
                   <template x-for="entry in peers.paused" :key="pauseKey(entry)">
-                    <div class="flex items-center justify-between gap-2 text-xs">
-                      <div>
+                    <div class="transport-pair-row">
+                      <div class="min-w-0">
                         <span x-text="entry[0] + ' ↔ ' + entry[1] + ' · ' + peerAge(entry[2])"></span>
                         <span class="text-slate-400" x-show="entry[3] > 0"
                           x-text="qeliT('Revocation pending') + ' · ' + peerAge(entry[3])"></span>
@@ -560,7 +577,7 @@ function transportHealthPage() {
     protocolClass(profile) {
       return {tcp:'badge-tcp', udp:'badge-udp'}[profile.endpoint?.transport] || 'badge-gray';
     },
-    yesNo(value) { return this.translate(value ? 'Enabled' : 'Disabled'); },
+    yesNo(value) { return this.translate(value ? 'On' : 'Off'); },
     statusLabel(status) {
       return this.translate({active:'Has active sessions', ready:'No active sessions', disabled:'Disabled',
         unavailable:'Unavailable'}[status] || status);

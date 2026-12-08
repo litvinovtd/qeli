@@ -1,6 +1,6 @@
 use super::{
-    backup, client, config, control, identity, logs, notify, share, status, system, transport,
-    usage, users,
+    backup, client, config, control, hash, identity, logs, notify, share, status, system,
+    transport, usage, users,
 };
 use crate::server::ServerState;
 use axum::routing::{on, MethodFilter};
@@ -58,6 +58,7 @@ macro_rules! endpoints {
             GET "/identity" => identity::list_identity, "List profile identity public keys.", "Публичные ключи профилей сервера.";
             POST "/identity/{profile}/rotate" => identity::rotate_identity, "Rotate the profile identity. Existing clients must update the pinned key.", "Перевыпустить ключ профиля. Подключавшимся клиентам потребуется обновить закреплённый ключ.";
             POST "/share" => share::share_link, "Create a connection link for a user and profile. Treat the response as a VPN credential.", "Создать ссылку подключения для пользователя и профиля. Ответ содержит данные доступа к VPN.";
+            POST "/hash-password" => hash::hash_password, "Create an Argon2id hash for a password.", "Вычислить хеш Argon2id для пароля.";
             GET "/notify" => notify::get_notify, "Read configured notification channels and events.", "Настройки каналов и событий уведомлений.";
             PUT "/notify" => notify::put_notify, "Save notification settings using expected_revision.", "Сохранить настройки уведомлений с expected_revision.";
             POST "/notify/test" => notify::test_notify, "Send a test notification to the chosen channel.", "Отправить тестовое уведомление в выбранный канал.";

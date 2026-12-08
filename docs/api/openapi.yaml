@@ -2888,6 +2888,57 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
       x-qeli-body-limit-bytes: 16777216
+  /api/v1/hash-password:
+    post:
+      operationId: post-api-v1-hash-password
+      tags:
+      - Server lifecycle, identity and access provisioning
+      summary: Compute an Argon2id password hash
+      description: Computes an Argon2id hash for a password of 1–1,024 UTF-8 bytes without changing any credentials.
+        The sample hash is illustrative; salts vary. An invalid password or a busy hasher can return `ok:false`
+        in an HTTP 200 response.
+      x-qeli-ru:
+        summary: Вычислить хеш Argon2id для пароля
+        description: Вычисляет хеш Argon2id для пароля длиной от 1 до 1 024 байт UTF-8, не меняя существующие
+          пароли. Хеш в примере условный; результат зависит от случайной соли. При недопустимом пароле или
+          перегрузке вычислений ответ с HTTP 200 может содержать `ok:false`.
+      x-qeli-examples:
+        requestEn: |-
+          qapi POST /hash-password \
+            --json '{"password":"replace-with-generated-password"}'
+        requestRu: |-
+          qapi POST /hash-password \
+            --json '{"password":"replace-with-generated-password"}'
+        response: |-
+          {
+            "ok": true,
+            "hash": "$argon2id$v=19$m=19456,t=2,p=1$ZXhhbXBsZS1zYWx0$ZXhhbXBsZS1oYXNo"
+          }
+        responseLanguage: json
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordHashRequest'
+            example:
+              password: replace-with-generated-password
+      responses:
+        '200':
+          $ref: '#/components/responses/PostApiHashPassword'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/MediaType'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      x-qeli-body-limit-bytes: 16777216
   /api/v1/notify:
     get:
       operationId: get-api-v1-notify
@@ -3826,28 +3877,13 @@ paths:
     post:
       operationId: post-api-hash-password
       tags:
-      - Panel-only methods
-      summary: Hash a password
-      description: Computes an Argon2 hash for a string of 1–1,024 bytes. The sample hash is illustrative; salts
-        vary. No password is changed. The handler can return `ok:false` when hashing is busy.
+      - Server lifecycle, identity and access provisioning
+      summary: Compute an Argon2id password hash
+      description: Panel route for the operation documented at `POST /api/v1/hash-password`.
       x-qeli-ru:
-        summary: Вычислить хеш пароля
-        description: Вычисляет Argon2-хеш для переданной строки длиной от 1 до 1 024 байт. Хеш в примере условный,
-          реальный ответ зависит от случайной соли. Метод не меняет ни один пароль. При перегрузке вычислений возможен
-          `ok:false`.
-      x-qeli-examples:
-        requestEn: |-
-          qpanel POST /hash-password \
-            --json '{"password":"replace-with-generated-password"}'
-        requestRu: |-
-          qpanel POST /hash-password \
-            --json '{"password":"replace-with-generated-password"}'
-        response: |-
-          {
-            "ok": true,
-            "hash": "$argon2id$v=19$m=19456,t=2,p=1$ZXhhbXBsZS1zYWx0$ZXhhbXBsZS1oYXNo"
-          }
-        responseLanguage: json
+        summary: Вычислить хеш Argon2id для пароля
+        description: Маршрут панели для операции `POST /api/v1/hash-password`.
+      x-qeli-alias-for: /api/v1/hash-password
       security:
       - panelSession: []
       - panelBasic: []

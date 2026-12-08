@@ -230,7 +230,6 @@
         'Порт {port} уже занят профилем {name}. Сначала измените его порт в Конфигурации, затем запустите снова.',
 
       // ── transport health / structured client diagnostics ──
-      'Transport health': 'Состояние транспорта',
       'Live server sessions joined with the effective, secret-free transport configuration. Open a profile to inspect MTU, DNS, routing, buffers and masking.':
         'Текущие серверные сессии вместе с эффективной конфигурацией транспорта без секретов. Откройте профиль, чтобы проверить MTU, DNS, маршрутизацию, буферы и маскировку.',
       'Total profiles': 'Всего профилей',
@@ -327,7 +326,7 @@
       'Handshake timeout': 'Тайм-аут рукопожатия',
       'Idle timeout': 'Тайм-аут простоя',
       'Outbound connection summary': 'Сводка исходящих подключений',
-      'Transport health is unavailable': 'Состояние транспорта недоступно',
+      'Transport health is unavailable': 'Данные о состоянии недоступны',
       'Failed to load transport health: ': 'Не удалось загрузить состояние транспорта: ',
       'The data-plane worker is unavailable; this profile cannot accept tunnels.':
         'Рабочий процесс data plane недоступен; профиль не может принимать туннели.',
@@ -463,7 +462,10 @@
       'Most data used': 'Больше всего трафика',
       'Recently seen': 'Недавно активные',
       'Group A–Z': 'Группа А–Я',
-      'Status': 'Статус',
+      'Status': 'Состояние',
+      'On': 'Включено',
+      'Available': 'Доступен',
+      'Off': 'Выключено',
       'Static IP': 'Статический IP',
       'Group': 'Группа',
       'Profiles': 'Профили',
@@ -958,15 +960,22 @@
       'Direct peers': 'Прямая связь',
       'Configured direct peers': 'Прямая связь в конфигурации',
       'Worker direct peers': 'Прямая связь в воркере',
-      'Worker direct LAN routing': 'Прямая LAN-маршрутизация в воркере',
-      'Configured direct cipher policy': 'Политика шифрования прямой связи в конфигурации',
-      'Worker direct cipher policy': 'Действующая политика шифрования прямой связи',
-      'UDP observation available': 'Доступен UDP-наблюдатель',
+
+      'Worker LAN routing': 'LAN-маршрутизация воркера',
+
+      'Configured cipher': 'Шифр в конфиге',
+
+      'Worker cipher': 'Шифр в воркере',
+
+      'UDP observer': 'UDP-наблюдатель',
       'Paths and traffic counters come from the sending client. Pauses expire on worker restart.': 'Путь и счётчики сообщает отправитель. Перезапуск воркера снимает временные запреты.',
       'Last direct-peer refusal': 'Последний отказ в прямой связи',
       'First account': 'Первая учётная запись',
       'Second account': 'Вторая учётная запись',
       'Minutes': 'Минуты',
+      'Pause (min)': 'Пауза, мин',
+      'Use server': 'Через сервер',
+      'Pause direct connection': 'Перевод пары на сервер',
       'Pause pair': 'Перевести пару на сервер',
       'Resume pair': 'Снять запрет для пары',
       'No direct peer grants or invitations': 'Нет прямых разрешений или приглашений',
@@ -1667,6 +1676,7 @@
 
       // ── browser-tab titles (rendered server-side into <title>) ──
       'Qeli — Dashboard': 'Qeli — Панель',
+      'Qeli — Status': 'Qeli — Состояние',
       'Qeli — Users': 'Qeli — Пользователи',
       'Qeli — Configuration': 'Qeli — Конфигурация',
       'Qeli — Client': 'Qeli — Клиент',

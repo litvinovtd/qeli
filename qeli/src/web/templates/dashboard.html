@@ -214,8 +214,8 @@
         <h2 class="text-sm font-semibold text-white">Connected Clients</h2>
         <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <input class="inp text-xs py-1.5 px-2 h-8" style="width:12rem" type="search"
+      <div class="panel-toolbar">
+        <input class="inp inp-compact sessions-search" type="search"
                placeholder="Search clients…" aria-label="Search clients…" x-model="search"
                @input.debounce.200ms="[page = 1, refreshView()]">
         <select class="inp inp-compact inp-fit flex-shrink-0"

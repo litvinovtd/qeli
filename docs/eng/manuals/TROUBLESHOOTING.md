@@ -2282,7 +2282,7 @@ fds and remaining entries. Do not raise limits instead of identifying the cause.
 
 ### 6.65. Panel: iptables availability could not be verified
 
-`Could not verify iptables availability` appears in Status/Transport health when the
+`Could not verify iptables availability` appears on the Status page or in the status API when the
 PATH probe fails: timeout, execution permissions, nonzero exit or excessive output.
 Check the installed tool and service-account access, then retry diagnostics. This is
 a warning; confirmed absence of iptables receives a separate critical diagnostic.

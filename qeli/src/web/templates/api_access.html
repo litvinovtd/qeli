@@ -1,9 +1,9 @@
 <div class="api-access" x-data="apiAccessPage" @change.window="languageChanged()" x-cloak>
   <div class="api-page-toolbar">
-    <nav class="api-tabs" aria-label="API">
-      <button type="button" class="api-tab" :aria-pressed="view === 'tokens'" @click="showTokens()">API tokens</button>
-      <button type="button" class="api-tab" :aria-pressed="view === 'methods'" @click="showMethods()">Methods</button>
-    </nav>
+    <div class="segmented" role="group" aria-label="API">
+      <button type="button" :aria-pressed="view === 'tokens'" @click="showTokens()">API tokens</button>
+      <button type="button" :aria-pressed="view === 'methods'" @click="showMethods()">Methods</button>
+    </div>
     <div class="api-base">
       <span>Base URL</span>
       <code class="api-path" x-text="baseUrl()" data-i18n-skip></code>
@@ -77,8 +77,8 @@
         <span class="api-count" x-text="methodCount()" aria-live="polite" data-i18n-skip></span>
       </header>
       <div class="api-search">
-        <input x-ref="methodSearch" class="inp" type="search" x-model="filter" placeholder="Search API methods" aria-label="Search API methods">
-        <select class="inp" x-model="verb" aria-label="Filter by HTTP method">
+        <input x-ref="methodSearch" class="inp inp-compact" type="search" x-model="filter" placeholder="Search API methods" aria-label="Search API methods">
+        <select class="inp inp-compact" x-model="verb" aria-label="Filter by HTTP method">
           <option value="">All methods</option>
           <option value="GET">GET</option><option value="POST">POST</option>
           <option value="PUT">PUT</option><option value="DELETE">DELETE</option>

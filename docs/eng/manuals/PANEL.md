@@ -264,8 +264,8 @@ Below them are the *Connected clients / Active profiles / Total sent / Total rec
 tiles, the per-profile cards and the live-client table (10 s refresh). On narrow screens the
 session list shows cards with the connection details and actions.
 
-### Transport Health
-**Transport health** shows worker availability, the last update, active sessions,
+### Status
+**Status** shows worker availability, the last update, active sessions,
 profiles needing attention and packets dropped by the server. Find a profile by
 name, address, port or protocol. Select **Needs attention** to show profiles with
 warnings and enabled profiles whose worker is unavailable. Traffic and drops
@@ -282,19 +282,19 @@ The page polls every five seconds and suspends background polling in a hidden
 browser tab. On a read error, the page marks the retained snapshot as stale.
 While the worker is unavailable, live counters show a dash.
 
-Status and Transport health share asynchronous iptables discovery. If the tool is
+The status API and the Status page share asynchronous iptables discovery. If the tool is
 not found in standard system directories, its PATH `--version` probe has 15 seconds
 including waiting for a slot. At most four such async iptables/ip6tables probes run
 at once, including Quick Start IPv6 discovery. These two pages skip the probe when
 no profile requests NAT. `Could not verify iptables availability` reports a failed
-check, such as timeout or denied access; Transport health presents it as a warning.
+check, such as timeout or denied access; the Status page presents it as a warning.
 Confirmed tool absence remains critical. Finding the tool does not verify NAT rules.
 [Responsiveness checks and limitations](../reports/audit-0.8.2/AUDIT-Q05-HEALTH-PROBES.md).
 
 The projection selects safe fields individually: obfs/reality credentials, passwords, identity
 private keys and session keys are never returned by `/api/transport/health`.
 
-**Direct peer configuration.** In **Config → Routing**, the operator can allow direct connections and IPv4 LAN routing on a supported TUN profile. Both endpoints consent in their own profiles. Open a profile on **Transport health** and select **Direct peers** to compare its configured policy with the worker's active state. The list shows outstanding invitations and grants, VPN addresses, direct LAN prefixes, remaining lifetime and renewals. Under **Recent direct-peer refusals by pair**, the panel shows the accounts, VPN addresses and reason when both leases are still active. A grant authorizes a path. Each endpoint with negotiated telemetry reports its own preferred path, reason, direct bytes sent and bytes directed to the server path, counted before queue admission. The report freshness threshold starts at 30 seconds and grows with the sender's active grant count. Client-reported counters are separate from server traffic totals and quotas. [Direct peer configuration and diagnostics](DIRECT-PEER.md). **Direct connection encryption** sets the profile's TCP/UDP cipher policy. A worker restart applies the new choice. **Transport health** displays configured and active profile policies. Actual ciphers are shown from fresh reports for each connection. During an account policy change or profile disable, the panel shows revocation pending until acknowledgment or grant expiry. It also shows pending revocation after a session ends when the remaining peer still needs to acknowledge.
+**Direct peer configuration.** In **Config → Routing**, the operator can allow direct connections and IPv4 LAN routing on a supported TUN profile. Both endpoints consent in their own profiles. Open a profile on **Status** and select **Direct peers** to compare its configured policy with the worker's active state. The list shows outstanding invitations and grants, VPN addresses, direct LAN prefixes, remaining lifetime and renewals. Under **Recent direct-peer refusals by pair**, the panel shows the accounts, VPN addresses and reason when both leases are still active. A grant authorizes a path. Each endpoint with negotiated telemetry reports its own preferred path, reason, direct bytes sent and bytes directed to the server path, counted before queue admission. The report freshness threshold starts at 30 seconds and grows with the sender's active grant count. Client-reported counters are separate from server traffic totals and quotas. [Direct peer configuration and diagnostics](DIRECT-PEER.md). **Direct connection encryption** sets the profile's TCP/UDP cipher policy. A worker restart applies the new choice. **Status** displays configured and active profile policies. Actual ciphers are shown from fresh reports for each connection. During an account policy change or profile disable, the panel shows revocation pending until acknowledgment or grant expiry. It also shows pending revocation after a session ends when the remaining peer still needs to acknowledge.
 
 **Pause a pair.** Select the profile and both accounts, then enter 1–1,440 minutes. The worker immediately stops issuing and renewing grants for the pair. The panel shows pending revocation until both clients acknowledge or the last grant expires (at most 30 seconds). Clients without acknowledgment support use the expiry bound. The pause survives reconnection and automatic recovery of one profile within the worker. A profile can hold up to 128 simultaneous pauses. Use **Resume pair** to remove the pause. Pauses expire on worker restart. In **Users**, enable **Use server forwarding for this account** to persist a ban on direct connections for that account. The INI key is `peer_direct_disabled = true`. Normal VPN access remains available. The panel reports the saved INI value and the worker's effective policy separately, including reload delays and failures. Administrative pair actions are recorded in the server log.
 
