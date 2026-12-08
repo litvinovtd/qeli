@@ -614,6 +614,13 @@ paths:
         requestRu: qapi GET /ready
         response: '{"ok":true,"worker_ok":true}'
         responseLanguage: json
+        additionalResponses:
+        - language: json
+          status: 503
+          value: '{"ok":false,"worker_ok":true,"kind":"profiles_not_ready","error":"enabled VPN profiles are not ready"}'
+        - language: json
+          status: 503
+          value: '{"ok":false,"worker_ok":false,"kind":"worker_unavailable","error":"data-plane worker unavailable"}'
       responses:
         '200':
           $ref: '#/components/responses/WorkerReady'
@@ -4349,12 +4356,12 @@ paths:
       tags:
       - Panel-only methods
       summary: Read the v1 catalog from the panel
-      description: Returns the current bilingual method catalog as `/api/v1/methods`. A valid administrator cookie
+      description: Returns the same bilingual method catalog as `/api/v1/methods`. A valid administrator cookie
         and secure transport are sufficient, so the panel can display it before token issuance. The example contains
         one entry.
       x-qeli-ru:
         summary: Прочитать каталог v1 из панели
-        description: Возвращает актуальный двуязычный каталог методов, что и `/api/v1/methods`. Достаточно действующей
+        description: Возвращает тот же двуязычный каталог методов, что и `/api/v1/methods`. Достаточно действующей
           cookie администратора и защищённого соединения, поэтому панель показывает каталог до выпуска токена. Пример
           содержит одну запись.
       x-qeli-examples:
