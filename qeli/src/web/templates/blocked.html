@@ -250,7 +250,7 @@ function blockedPage() {
 
     fmt(s) {
       s = s || 0;
-      return s >= 60 ? (Math.floor(s / 60) + 'm ' + (s % 60) + 's') : (s + 's');
+      return s >= 60 ? qeliTf('{}m {}s', Math.floor(s / 60), s % 60) : qeliTf('{}s', s);
     },
 
     async loadPolicy() {
@@ -304,8 +304,8 @@ function blockedPage() {
     notify(msg, type) { this.$dispatch('notify', { msg, type: type || 'success' }); },
 
     async unblock(surface, ip) {
-      if (!await qeliConfirm(this.t('Unblock'), this.t('Unblock') + ' ' + ip + '?',
-                             { label: this.t('Unblock') })) return;
+      if (!await qeliConfirm('Unblock', () => qeliTf('Unblock {}?', ip),
+                             { label: 'Unblock' })) return;
       this.saving = surface + ':' + ip;
       try {
         const r = await apiFetch('api/blocked/' + encodeURIComponent(ip) + '/unblock?surface=' + surface, { method: 'POST' });
@@ -319,9 +319,9 @@ function blockedPage() {
 
     async clearAll(surface) {
       // Destructive and not undoable — red button, and the title says what is being cleared.
-      if (!await qeliConfirm(this.t('Unblock all'),
-                             this.t('Unblock ALL currently-blocked addresses?'),
-                             { danger: true, label: this.t('Unblock all') })) return;
+      if (!await qeliConfirm('Unblock all',
+                             'Unblock ALL currently-blocked addresses?',
+                             { danger: true, label: 'Unblock all' })) return;
       try {
         const r = await apiFetch('api/blocked/clear?surface=' + surface, { method: 'POST' });
         if (!r.ok) this.notify(r.error || this.t('Failed to clear'), 'error');

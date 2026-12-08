@@ -209,8 +209,8 @@
                 <dt>UDP send / receive</dt><dd x-text="fmt(selectedProfile.buffers.udp_send) + ' / ' + fmt(selectedProfile.buffers.udp_recv) + (selectedProfile.buffers.udp_recv_auto ? ' · ' + qeliT('Automatic') : '')"></dd>
                 <dt>TUN read</dt><dd x-text="fmt(selectedProfile.buffers.tun_read)"></dd>
                 <dt>Max clients</dt><dd x-text="selectedProfile.limits.max_clients"></dd>
-                <dt>Handshake timeout</dt><dd x-text="selectedProfile.limits.handshake_timeout_secs + ' s'"></dd>
-                <dt>Idle timeout</dt><dd x-text="selectedProfile.limits.idle_timeout_secs ? selectedProfile.limits.idle_timeout_secs + ' s' : qeliT('Disabled')"></dd>
+                <dt>Handshake timeout</dt><dd x-text="qeliTf('{} s', selectedProfile.limits.handshake_timeout_secs)"></dd>
+                <dt>Idle timeout</dt><dd x-text="selectedProfile.limits.idle_timeout_secs ? qeliTf('{} s', selectedProfile.limits.idle_timeout_secs) : qeliT('Disabled')"></dd>
               </dl>
             </section>
           </div>
@@ -503,7 +503,7 @@ function transportHealthPage() {
     pausePair(first, second) {
       const minutes = Number(this.peerMinutes);
       if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
-        this.peerActionError = qeliT('Enter a pause between 1 and 1440 minutes');
+        this.peerActionError = 'Enter a pause between 1 and 1440 minutes';
         return;
       }
       return this.updatePair(first, second, minutes * 60);

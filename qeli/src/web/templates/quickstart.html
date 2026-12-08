@@ -228,7 +228,7 @@ function quickstartPage() {
         if (!preview || preview.ok !== true || !preview.profile || preview.profile.name !== m.id) throw new Error(preview?.error || 'Quick Start preview unavailable');
 
         if (!await qeliConfirm('Set up and restart',
-              qeliTf('Set up the "{}" server ({}) and restart now?', m.id, effectiveTag) + '\n\n'
+              () => qeliTf('Set up the "{}" server ({}) and restart now?', m.id, effectiveTag) + '\n\n'
                 + qeliT(existingProfile
                   ? (ipMode === 'auto'
                       ? 'This profile already exists. Quick Start will keep its credentials, IP mode and manual settings, enable it and restart the server.'

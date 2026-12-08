@@ -342,9 +342,9 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
     this.busy = true;
     try {
       const label = method === 'DELETE' ? 'Revoke token' : 'Rotate token';
-      if (method !== 'POST' && !await qeliConfirm(qeliT(label),
-          qeliTf('The current token for "{}" will stop working immediately.', name),
-          {danger: true, label: qeliT(label)})) return;
+      if (method !== 'POST' && !await qeliConfirm(label,
+          () => qeliTf('The current token for "{}" will stop working immediately.', name),
+          {danger: true, label})) return;
       const result = await apiFetch('api/tokens', {
         method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name}),
       });

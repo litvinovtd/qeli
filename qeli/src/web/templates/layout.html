@@ -228,7 +228,7 @@ async function apiFetch(url, opts = {}) {
            /api/status instead of rendered into the public login page, so the host name is
            not disclosed before authentication. -->
       <span x-cloak x-show="hostname" class="server-host-badge"
-            :title="'Server hostname: ' + hostname" :aria-label="'Server hostname: ' + hostname">
+            :title="qeliTf('Server hostname: {}', hostname)" :aria-label="qeliTf('Server hostname: {}', hostname)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
           <rect x="4" y="4" width="16" height="6" rx="1.5" stroke-width="1.8"/>
           <rect x="4" y="14" width="16" height="6" rx="1.5" stroke-width="1.8"/>
@@ -243,7 +243,7 @@ async function apiFetch(url, opts = {}) {
       <span>Inbound sessions: <strong class="text-white" x-text="activeInboundSessions">0</strong></span>
       <span class="flex items-center gap-1.5">
         <span class="panel-poll-dot w-1.5 h-1.5 rounded-full" :data-paused="pollPaused" aria-hidden="true"></span>
-        Status refresh <strong class="text-white" x-text="pollPaused ? qeliT('Paused') : '10s'">10s</strong>
+        Status refresh <strong class="text-white" x-text="pollPaused ? qeliT('Paused') : qeliTf('{}s', 10)">10s</strong>
       </span>
     </div>
   </header>
@@ -319,7 +319,7 @@ async function apiFetch(url, opts = {}) {
        that literal is a dark-theme navy and is simply wrong under data-theme=light. -->
   <div class="modal" id="qeli-confirm-dialog" @click.stop @keydown.tab="confirmTab($event)" style="max-width:440px" role="dialog" aria-modal="true" aria-labelledby="qeli-confirm-title" tabindex="-1">
     <div class="flex items-start justify-between gap-4 px-6 pt-5 pb-4" style="border-bottom:1px solid var(--line)">
-      <h3 id="qeli-confirm-title" class="text-base font-semibold text-white leading-snug" x-text="confirmModal.title"></h3>
+      <h3 id="qeli-confirm-title" class="text-base font-semibold text-white leading-snug" x-text="qeliT(confirmModal.title)"></h3>
       <button class="flex-shrink-0 -mr-1 -mt-0.5 text-slate-500 hover:text-white" @click="confirmResolve(false)" aria-label="Close">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
       </button>
@@ -328,14 +328,14 @@ async function apiFetch(url, opts = {}) {
          blank line — that produced a gap taller than the one under the heading. Single
          newlines inside a paragraph are still honoured. -->
     <div class="px-6 py-5 space-y-2.5">
-      <template x-for="(para, i) in confirmModal.paragraphs" :key="i">
+      <template x-for="(para, i) in confirmParagraphs" :key="i">
         <p class="text-sm leading-relaxed" style="color:var(--txt-mut);white-space:pre-line" x-text="para"></p>
       </template>
     </div>
     <div class="flex gap-2 justify-end px-6 pt-4 pb-5" style="border-top:1px solid var(--line)">
-      <button id="qeli-confirm-cancel" class="btn btn-ghost" @click="confirmResolve(false)" x-text="confirmModal.cancelLabel"></button>
+      <button id="qeli-confirm-cancel" class="btn btn-ghost" @click="confirmResolve(false)" x-text="qeliT(confirmModal.cancelLabel)"></button>
       <button class="btn" :class="confirmModal.danger ? 'btn-danger' : 'btn-primary'"
-              @click="confirmResolve(true)" x-text="confirmModal.label"></button>
+              @click="confirmResolve(true)" x-text="qeliT(confirmModal.label)"></button>
     </div>
   </div>
 </div>
@@ -346,19 +346,14 @@ async function apiFetch(url, opts = {}) {
 // The resolver travels with the event, so several pages can never race over one slot.
 window.qeliConfirm = function (title, message, opts) {
   opts = opts || {};
-  // Translate here, once, rather than at each call site. The dialog's text is bound with
-  // x-text, so the i18n DOM walker never sees it — this is the same reason qeliT() exists.
-  // Unknown keys fall through unchanged, so an interpolated message ("Delete profile
-  // \"web-1\"?") is simply left as-is instead of breaking.
-  var T = window.qeliT || function (s) { return s; };
   return new Promise(function (resolve) {
     window.dispatchEvent(new CustomEvent('qeli-confirm', {
       detail: {
-        title: T(title),
-        message: T(message),
+        title,
+        message,
         danger: !!opts.danger,
-        label: T(opts.label || 'Confirm'),
-        cancelLabel: T(opts.cancelLabel || 'Cancel'),
+        label: opts.label || 'Confirm',
+        cancelLabel: opts.cancelLabel || 'Cancel',
         resolve: resolve,
       },
     }));
@@ -375,7 +370,7 @@ function app() {
     destroyed: false, statusSequence: 0, statusPending: 0, statusTimer: null,
     activeInboundSessions: 0,
     toast: { show: false, msg: '', type: 'success', _t: null },
-    confirmModal: { show: false, title: '', message: '', paragraphs: [], danger: false, label: 'Confirm', cancelLabel: 'Cancel', _resolve: null },
+    confirmModal: { show: false, title: '', message: '', danger: false, label: 'Confirm', cancelLabel: 'Cancel', _resolve: null },
     sidebarOpen: false,   // drawer state; only meaningful below the md breakpoint
     update: { show: false, tag: '', url: '', cmd: '' },
     installKind: 'other',
@@ -528,6 +523,11 @@ function app() {
       this.toast = { show: true, msg, type, _t: setTimeout(() => this.toast.show = false, ms) };
     },
 
+    get confirmParagraphs() {
+      const message = this.confirmModal.message;
+      const text = typeof message === 'function' ? message() : this.qeliT(message || '');
+      return String(text).split(/\n\s*\n/).map(para => para.trim()).filter(Boolean);
+    },
     // Driven by the global qeliConfirm() above via the `qeli-confirm` window event.
     onConfirmRequest(d) {
       if (this.destroyed) { d.resolve(false); return; }
@@ -536,9 +536,7 @@ function app() {
       if (this.confirmModal._resolve) this.confirmModal._resolve(false);
       if (!wasOpen) this.confirmOrigin = origin;
       const sequence = ++this.confirmSequence;
-      const paragraphs = String(d.message || '').split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
       this.confirmModal = { show:true,title:d.title,message:d.message,
-        paragraphs:paragraphs.length?paragraphs:[String(d.message || '')],
         danger:d.danger,label:d.label,cancelLabel:d.cancelLabel,_resolve:d.resolve };
       const focus = () => { if (!this.destroyed && sequence === this.confirmSequence && this.confirmModal.show) this.focusConfirm(); };
       if (typeof this.$nextTick === 'function') this.$nextTick(focus);
@@ -636,9 +634,9 @@ function fmt(b) {
   return (b/1073741824).toFixed(2) + ' GB';
 }
 function dur(s) {
-  if (s < 60) return s + 's';
-  if (s < 3600) return Math.floor(s/60) + 'm ' + (s%60) + 's';
-  return Math.floor(s/3600) + 'h ' + (Math.floor(s/60)%60) + 'm';
+  if (s < 60) return qeliTf('{}s', s);
+  if (s < 3600) return qeliTf('{}m {}s', Math.floor(s/60), s%60);
+  return qeliTf('{}h {}m', Math.floor(s/3600), Math.floor(s/60)%60);
 }
 function esc(s) {
   const d = document.createElement('div');

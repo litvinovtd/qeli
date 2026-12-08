@@ -699,18 +699,19 @@ the explicit worker restart.
   itself — **the user's own value always wins**, and when neither sets it there is no
   limit. Groups can be created, updated and deleted; the worker re-reads the users file
   after a change.
-- **Data cap & expiry** (the ⚙ button on a user): a lifetime **download** cap (GB, `0` =
+- **Actions (⋯) → Set data cap / expiry**: a lifetime **download** cap (GB, `0` =
   unlimited) and an account **expiry** — set it as *Expire in (days)* or pick a concrete
   **calendar date** (*Or until date*, the two fields stay in sync). On/after the expiry
   the user can no longer connect and any live session is dropped, and a *Quota breach*
-  notification fires. The ↺ button resets the lifetime usage counter.
+  notification fires. **Reset usage counter** is in the same menu.
   - **The data quota counts DOWNLOAD only** (server→client). Upload does not count toward
     that quota, so a user cannot be locked out by sending. This is separate from the
     `bandwidth.limit_mbps` rate cap, which limits both directions. The usage column shows
     the two directions separately —
     `↓` download (the metered one, drawn against the cap) and `↑` upload — and the bar
     tracks download vs the cap.
-- Actions: Enable/Disable (kicks sessions), Delete.
+- **Actions (⋯)** also enables, disables or deletes the account. Disabling ends
+  active sessions.
 
 #### Sorting and account creation time
 
@@ -733,9 +734,9 @@ tabs do not issue background requests.
 
 ### Usage & quotas
 The **Data usage** column of the users table (`GET /api/usage`) shows the lifetime
-counters: a "download vs cap" bar, `↓` download (the metered direction), `↑` upload, the
-lifetime connection count (`· N×`) and the expiry. The ⚙ (cap & expiry) and ↺ (reset)
-buttons are described under Users above.
+download (↓) and upload (↑) totals on one line. The download quota, connection
+count and expiry appear below. Volumes use decimal units (1 GB = 10⁹ bytes).
+The quota bar appears when a cap is set. Quota, expiry and counter reset are available under **Actions (⋯)**.
 
 - **Where it lives.** A separate sidecar file, **`/etc/qeli/usage.json`** — not the users
   file (which holds password hashes and is rewritten on every CRUD), so accounting never

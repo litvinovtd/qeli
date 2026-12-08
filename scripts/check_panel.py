@@ -153,7 +153,7 @@ class TemplateAudit(HTMLParser):
                 wrapped = any(element == "label" for element, _, _ in self.element_stack)
                 self.control_fields.append((self.line, data, wrapped))
 
-        for attr in ("title", "aria-label", "data-label"):
+        for attr in ("title", "aria-label", "data-label", "alt"):
             value = data.get(attr)
             if value and not attr.startswith(":") and not value.startswith(("qeliT(", "ev.")):
                 if value not in dictionary and not technical_label(value):

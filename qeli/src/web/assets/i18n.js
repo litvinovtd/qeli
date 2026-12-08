@@ -20,6 +20,8 @@
   const PATTERNS = {
     ru: [
       [/^Server error \((\d+)\)$/, 'Ошибка сервера ($1)'],
+      [/^Network error: (.+)$/, 'Сетевая ошибка: $1'],
+      [/^Failed to load config: (.+)$/, 'Не удалось загрузить конфигурацию: $1'],
       [/^(\d+) users$/, '$1 польз.'],
       [/^(\d+) lines$/, '$1 строк'],
       [/^(\d+) entries$/, '$1 записей'],
@@ -38,6 +40,41 @@
   // English-string -> translation. 'en' is identity (no entry needed).
   const DICT = {
     ru: {
+      "Done": "Готово",
+      "Auto": "Авто",
+      "Prefer": "Предпочитать",
+      "Loading…": "Загрузка…",
+      "metric": "метрика",
+      "Qeli client configuration QR code": "QR-код конфигурации клиента Qeli",
+      "This client does not report its version": "Клиент не сообщает свою версию",
+      "Self-reported by the client, not verified": "Версия указана клиентом без независимой проверки",
+      "{} bonded streams": "Объединённых потоков: {}",
+      "Server hostname: {}": "Имя сервера: {}",
+      "Edit Group · {}": "Изменение группы · {}",
+      "Profile {}": "Профиль {}",
+      "journald (no file)": "journald (без файла)",
+      "(expired)": "(срок истёк)",
+      "Expired": "Срок истёк",
+      "({}d)": "({} дн.)",
+      "{}d": "{} дн.",
+      "{}s": "{} с",
+      "{} s": "{} с",
+      "{}m {}s": "{} мин {} с",
+      "{}h {}m": "{} ч {} мин",
+      "{}d {}h": "{} дн. {} ч",
+      "peak {} Mbps": "пик {} Мбит/с",
+      "−{}s … now": "−{} с … сейчас",
+      "Enter a non-negative whole number for the quota.": "Введите для квоты целое неотрицательное число.",
+      "Enter a non-negative whole number of days.": "Введите целое неотрицательное число дней.",
+      "Enter a valid expiry date.": "Введите корректную дату окончания срока.",
+      "could not allocate a unique RFC 4193 IPv6 prefix for the clone": "Не удалось подобрать свободный префикс IPv6 по RFC 4193 для копии профиля",
+      "Bind": "Привязка",
+      "Roaming": "Роуминг",
+      "Unblock {}?": "Разблокировать {}?",
+      "Client log unavailable": "Журнал клиента недоступен",
+      "data-plane worker unavailable": "Процесс обработки трафика недоступен",
+      "REALITY TLS 1.3 with a genuine HTTP/2 streaming carrier and randomized batching. Server authentication uses qeli identity proof and the pinned key; no transport is literally indistinguishable. Best default.": "REALITY TLS 1.3 с настоящим потоком HTTP/2 и случайной группировкой данных. Клиент проверяет криптографическое подтверждение подлинности сервера Qeli по закреплённому ключу. У любого транспорта могут быть отличимые признаки. Рекомендуется по умолчанию.",
+      "fake-TLS with shallow QUIC-shaped compatibility framing — not genuine QUIC or HTTP/3. Best for mobile.": "fake-TLS с форматом заголовков, похожим на QUIC для совместимости. Сходство с QUIC ограничено заголовками. Рекомендуется для мобильных подключений.",
       "Status refresh": "Обновление статуса",
       "Last update": "Обновлено",
       "Profiles needing attention": "Профили требуют внимания",
@@ -288,6 +325,7 @@
       'All states': 'Все состояния',
       'Active': 'Активен',
       'Fixed': 'Фиксированный',
+      'Static': 'Статика',
       'Ready': 'Готов',
       'Unavailable': 'Недоступен',
       'Refreshing…': 'Обновление…',
@@ -315,7 +353,7 @@
       'DNS listen': 'DNS-слушатель',
       'DNS upstreams': 'Внешние DNS',
       'None': 'Нет',
-      'Heartbeat': 'Heartbeat',
+      'Heartbeat': 'Контроль соединения',
       'Fragmentation': 'Фрагментация',
       'Traffic shaping': 'Шейпинг трафика',
       'Buffers and limits': 'Буферы и лимиты',
@@ -401,8 +439,8 @@
       'Tunnel address': 'Адрес туннеля',
       'Gateway': 'Шлюз',
       'Full tunnel': 'Полный туннель',
-      'Kill switch': 'Kill switch',
-      'Multipath': 'Multipath',
+      'Kill switch': 'Блокировка обхода VPN',
+      'Multipath': 'Многоканальный режим',
       'UDP kernel drops': 'Потери UDP в ядре',
       'UDP internal drops': 'Внутренние потери UDP',
       'UDP receive buffer': 'Буфер приёма UDP',
@@ -456,6 +494,8 @@
       'All statuses': 'Все статусы',
       'Online': 'В сети',
       'Offline': 'Не в сети',
+      'Account disabled': 'Отключён',
+      'Active sessions: {}': 'Активных сессий: {}',
       '● Online': '● В сети',
       '○ Offline': '○ Не в сети',
       'Online first': 'Сначала в сети',
@@ -541,7 +581,7 @@
         'Авто (dual-stack при наличии нативного IPv6 и IPv6-файрвола)',
       'IPv4 only': 'Только IPv4',
       'IPv4 + IPv6': 'IPv4 + IPv6',
-      'Dual-stack (IPv4 + IPv6)': 'Dual-stack (IPv4 + IPv6)',
+      'Dual-stack (IPv4 + IPv6)': 'Двойной стек (IPv4 + IPv6)',
       'IPv6 only': 'Только IPv6',
       'Auto is resolved once and stored; relaunching an existing profile preserves its current mode.':
         'Автоматический режим определяется один раз и сохраняется; повторный запуск существующего профиля сохраняет его текущий режим.',
@@ -1011,7 +1051,7 @@
       'Allow connected clients to communicate with each other': 'Разрешить подключённым клиентам общаться между собой',
       'Forward private networks': 'Проброс приватных сетей',
       'Route traffic to 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 through VPN': 'Маршрутизировать 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 через VPN',
-      'NAT masquerade': 'NAT masquerade',
+      'NAT masquerade': 'Маскарадинг NAT',
       "MASQUERADE client traffic through the server's internet interface": 'MASQUERADE трафика клиентов через интернет-интерфейс сервера',
       'Interface:': 'Интерфейс:',
       'Pushed routes': 'Проброшенные маршруты',
@@ -1129,7 +1169,7 @@
       'Fraction of packets that get padding (0.0–1.0)': 'Доля пакетов с набивкой (0.0–1.0)',
       'Randomize length': 'Случайная длина',
       'Random length in [min,max]; off = fixed min': 'Случайная длина в [min,max]; выкл = фиксированный min',
-      'Heartbeat / keep-alive': 'Heartbeat / keep-alive',
+      'Heartbeat / keep-alive': 'Контроль и поддержание соединения',
       'Send periodic dummy packets to prevent connection timeouts and normalize traffic timing': 'Слать периодические пустышки, чтобы не было таймаутов и нормализовать тайминг трафика',
       'Interval (ms)': 'Интервал (мс)',
       'How often to send heartbeats': 'Как часто слать heartbeat',
@@ -1287,6 +1327,11 @@
       '⤓ Backup': '⤓ Бэкап',
       '⤒ Restore': '⤒ Восстановить',
       'Data usage': 'Использование трафика',
+      'Download': 'Загрузка',
+      'Upload': 'Отдача',
+      'Quota': 'Квота',
+      'Download quota': 'Квота загрузки',
+      'Connection count': 'Подключений',
       'NAT masquerade is enabled on a profile, but `iptables` is not installed — full-tunnel internet egress will NOT work. Install it: apt install iptables.':
         'На профиле включён NAT masquerade, но `iptables` не установлен — полнотуннельный выход в интернет НЕ работает. Установите: apt install iptables.',
 
@@ -1430,7 +1475,7 @@
       'Destination chat — your user id, a group, or a channel (e.g. 123456789 or -1001234567890). Message @userinfobot to get yours.':
         'Чат назначения — ваш user id, группа или канал (например, 123456789 или -1001234567890). Узнать свой — напишите @userinfobot.',
       'Generic webhook': 'Произвольный webhook',
-      'Webhook URL': 'URL webhook',
+      'Webhook URL': 'URL вебхука',
       'An HTTP(S) endpoint that receives a JSON POST: { event, detail, text, ts }. HTTPS recommended.':
         'HTTP(S)-эндпоинт, принимающий JSON POST: { event, detail, text, ts }. Рекомендуется HTTPS.',
       'Events': 'События',
@@ -1465,7 +1510,7 @@
       'on both ends; on UDP jc is sender-only and does not need to match.': 'на обеих сторонах; для UDP jc относится только к отправителю и совпадать не обязан.',
       'Maximum positive cover-traffic budget while shaping is enabled': 'Максимальный положительный бюджет cover-трафика при включённом shaping',
       'Test failed': 'Не удалось отправить тест',
-      'configure Telegram or a webhook URL first': 'сначала настройте Telegram или URL webhook',
+      'configure Telegram or a webhook URL first': 'сначала настройте Telegram или URL вебхука',
 
       // ── blocked IPs page ──
       'Blocked IPs': 'Заблокированные IP',
@@ -1798,23 +1843,31 @@
   };
 
   const STORAGE_KEY = 'qeli_lang';
-  const ATTRS = ['placeholder', 'title', 'aria-label', 'data-label'];
+  const ATTRS = ['placeholder', 'title', 'aria-label', 'data-label', 'alt'];
   const origText = new WeakMap(); // text node -> original EN string
   let lang = localStorage.getItem(STORAGE_KEY) || 'en';
+  let locale = null;
+  document.addEventListener('alpine:init', () => {
+    locale = window.Alpine.reactive({ lang });
+  });
+  const activeLocale = () => locale?.lang ?? lang;
   let observer = null;
   let scheduled = false;
   let origTitle = null; // untranslated document.title, stashed on first apply()
 
   function tr(en) {
-    const d = DICT[lang];
-    if (!d) return en;
-    const key = en.trim();
-    if (!key) return en;
-    if (d[key] !== undefined) return en.replace(key, d[key]);
-    const pats = PATTERNS[lang];
+    const code = activeLocale();
+    const d = DICT[code];
+    if (!d || typeof en !== 'string') return en;
+    const text = en.trim();
+    if (!text) return en;
+    const key = text.replace(/\s+/g, ' ');
+    if (Object.hasOwn(d, text)) return en.replace(text, () => d[text]);
+    if (Object.hasOwn(d, key)) return en.replace(text, () => d[key]);
+    const pats = PATTERNS[code];
     if (pats) {
       for (const [re, rep] of pats) {
-        if (re.test(key)) return en.replace(key, key.replace(re, rep));
+        if (re.test(key)) return en.replace(text, () => key.replace(re, rep));
       }
     }
     return en;
@@ -1944,7 +1997,7 @@
   }
 
   window.QELI_LANGS = LANGS;
-  window.qeliLang = () => lang;
+  window.qeliLang = activeLocale;
   // Translate a string from JS (e.g. confirm()/alert() text the DOM walker can't
   // reach). Falls back to the input for an unknown key or English.
   window.qeliT = (en) => tr(en);
@@ -1958,7 +2011,9 @@
     return tr(en).replace(/\{\}/g, () => (i < args.length ? String(args[i++]) : '{}'));
   };
   window.setQeliLang = function (code) {
+    if (!LANGS.some(language => language.code === code)) return;
     lang = code;
+    if (locale) locale.lang = code;
     try { localStorage.setItem(STORAGE_KEY, code); } catch (e) {}
     apply();
   };

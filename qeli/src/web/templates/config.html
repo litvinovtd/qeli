@@ -66,11 +66,11 @@
           <button type="button" class="config-profile-tab"
             :class="activeTab === i ? 'active' : ''"
             :aria-pressed="activeTab === i"
-            :title="p.name || ('Profile ' + (i+1))"
+            :title="p.name || qeliTf('Profile {}', i+1)"
             @click="activeTab = i">
             <span class="transport-kind" :class="p.bind.transport === 'udp' ? 'transport-kind-udp' : 'transport-kind-tcp'"
               x-text="p.bind.transport === 'udp' ? 'UDP' : 'TCP'"></span>
-            <span class="config-profile-tab-name" x-text="p.name || ('Profile ' + (i+1))"></span>
+            <span class="config-profile-tab-name" x-text="p.name || qeliTf('Profile {}', i+1)" data-i18n-skip></span>
             <span x-show="p.enabled === false" class="badge badge-off" style="font-size:.6rem">off</span>
           </button>
         </template>
@@ -1919,13 +1919,13 @@ function configPage() {
           this.normalizeProfiles(next);
           this.cfg = next; this._original = JSON.stringify(next);
           if (def?.ok === true && def.profile && typeof def.profile === 'object' && !Array.isArray(def.profile)) this.defaultProfile = JSON.parse(JSON.stringify(def.profile));
-          else this.defaultsError = qeliT('New profile defaults were not loaded. Reload before adding a profile.');
+          else this.defaultsError = 'New profile defaults were not loaded. Reload before adding a profile.';
         }
         this.view = kind; this.revision = d.revision; this.needsFullRestart = !!d.needs_full_restart;
         this.loaded = true; this.dirty = false; success = true;
       } catch (e) {
         if (!this.destroyed && sequence === this.readSequence) {
-          this.loaded = false; this.loadError = qeliT('Failed to load config: ') + qeliT(e.message);
+          this.loaded = false; this.loadError = 'Failed to load config: ' + e.message;
           if (kind === 'raw') this.rawError = this.loadError;
           this.$dispatch('notify', {msg:this.loadError,type:'error'});
         }
@@ -1947,7 +1947,7 @@ function configPage() {
         this.identity = d.profiles.map(p => ({name:p.name,bind:p.bind || '',public_key:p.public_key || '',error:p.error || ''}));
         this.identityLoaded = true; this.identityError = ''; return true;
       } catch (e) {
-        if (!this.destroyed && sequence === this.identitySequence) this.identityError = qeliT(e.message);
+        if (!this.destroyed && sequence === this.identitySequence) this.identityError = e.message;
         return false;
       } finally { if (sequence === this.identitySequence) this.identityLoading = false; }
     },
@@ -1956,7 +1956,7 @@ function configPage() {
       if (this.identityLoading || this.identityError || !this.identity.some(p => p.name === name) || !this.beginAction('identity')) return false;
       const owner = this.identity.find(p => p.name === name);
       try {
-        if (!await qeliConfirm('Rotate identity key', qeliTf('Rotate the identity key for "{}"?', name) + '\n\n'
+        if (!await qeliConfirm('Rotate identity key', () => qeliTf('Rotate the identity key for "{}"?', name) + '\n\n'
               + qeliT('Every client of this profile must update its pinned server key, and a restart is needed for it to take effect.'),
               {danger:true,label:'Rotate'})) return false;
         if (this.destroyed || !this.identity.includes(owner)) return false;
@@ -1987,7 +1987,7 @@ function configPage() {
       try {
         const r = await apiFetch('api/hash-password', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
         if (this.destroyed || this.cfg !== owner) return false;
-        if (this.adminPw !== password) { this.adminPwStatus = 'err'; this.adminPwError = qeliT('Password changed while hashing. Run Hash again.'); return false; }
+        if (this.adminPw !== password) { this.adminPwStatus = 'err'; this.adminPwError = 'Password changed while hashing. Run Hash again.'; return false; }
         if (!r || r.ok !== true || typeof r.hash !== 'string' || !r.hash) throw new Error(r?.error || 'Hash failed');
         this.cfg.web.password_hash = r.hash; this.adminPw = ''; this.adminPwStatus = 'ok'; this.markDirty(); return true;
       } catch (e) {
@@ -2182,13 +2182,15 @@ function configPage() {
       try {
         if (typeof revision !== 'string' || !revision.trim()) throw new Error('Settings revision unavailable. Reload before saving.');
         if (!changes.length) { this.dirty = false; return true; }
-        const shown = changes.slice(0,12).map(value => '• ' + (kind === 'raw' ? qeliTf('line {}',value) : value)).join('\n');
-        const more = changes.length > 12 ? '\n' + qeliTf('… and {} more',changes.length-12) : '';
+        const review = () => {
+          const shown = changes.slice(0,12).map(value => '• ' + (kind === 'raw' ? qeliTf('line {}',value) : value)).join('\n');
+          const more = changes.length > 12 ? '\n' + qeliTf('… and {} more',changes.length-12) : '';
+          return qeliTf(kind === 'raw'
+            ? '{} line(s) differ:\n\n{}{}\n\nA private rollback snapshot will be created before the write.'
+            : '{} setting(s) will change:\n\n{}{}\n\nA private rollback snapshot will be created before the write.',changes.length,shown,more);
+        };
         if (!await qeliConfirm(kind === 'raw' ? 'Review raw configuration changes' : 'Review configuration changes',
-            qeliTf(kind === 'raw'
-              ? '{} line(s) differ:\n\n{}{}\n\nA private rollback snapshot will be created before the write.'
-              : '{} setting(s) will change:\n\n{}{}\n\nA private rollback snapshot will be created before the write.',changes.length,shown,more),
-            {label:kind === 'raw' ? 'Save raw config' : 'Save changes'})) return false;
+            review, {label:kind === 'raw' ? 'Save raw config' : 'Save changes'})) return false;
         if (this.destroyed || this.view !== kind || this.revision !== revision || this.cfg !== owner) return false;
         this.saving = true; this.rawError = '';
         const body = kind === 'raw' ? {raw:submitted,expected_revision:revision} : {config:JSON.parse(submitted),expected_revision:revision};
@@ -2196,7 +2198,7 @@ function configPage() {
         if (this.destroyed || this.view !== kind || this.revision !== revision || this.cfg !== owner) return false;
         if (!r || r.ok !== true) throw new Error(r?.error || 'Save failed');
         if (typeof r.revision !== 'string' || !r.revision.trim()) {
-          this.loaded = false; this.loadError = qeliT('Settings revision unavailable. Reload before saving.');
+          this.loaded = false; this.loadError = 'Settings revision unavailable. Reload before saving.';
           throw new Error('Settings revision unavailable. Reload before saving.');
         }
         if (kind === 'raw') { this.rawOriginal = submitted; this.dirty = this.rawText !== submitted; }
@@ -2258,7 +2260,7 @@ function configPage() {
         if (!Array.isArray(r.entries) || r.entries.some(e => !e || typeof e.id !== 'string' || typeof e.revision !== 'string')) throw new Error('Invalid configuration response');
         this.history = r.entries; this.historyLoaded = true; this.historyError = ''; return true;
       } catch (e) {
-        if (!this.destroyed && sequence === this.historySequence) this.historyError = qeliT(e.message);
+        if (!this.destroyed && sequence === this.historySequence) this.historyError = e.message;
         return false;
       } finally { if (sequence === this.historySequence) this.historyLoading = false; }
     },
@@ -2276,7 +2278,7 @@ function configPage() {
       try {
         if (typeof revision !== 'string' || !revision.trim()) throw new Error('Settings revision unavailable. Reload before saving.');
         if (!await qeliConfirm('Restore configuration snapshot',
-            qeliTf('Restore the snapshot from {}?\n\nThe current config will be snapshotted first. A restart is required to apply the restored version.',this.historyTime(entry.created)),
+            () => qeliTf('Restore the snapshot from {}?\n\nThe current config will be snapshotted first. A restart is required to apply the restored version.',this.historyTime(entry.created)),
             {danger:true,label:'Restore snapshot'})) return false;
         if (this.destroyed || this.editorStamp() !== stamp || sequence !== this.historySequence || entry.id !== id) return false;
         this.historyRestoring = id;
@@ -2284,7 +2286,7 @@ function configPage() {
         if (this.destroyed) return false;
         if (!r || r.ok !== true) throw new Error(r?.error || 'Restore failed');
         if (this.editorStamp() !== stamp || typeof r.revision !== 'string' || !r.revision.trim()) {
-          this.loaded = false; this.loadError = qeliT('Settings changed while loading. Retry to reload.'); return false;
+          this.loaded = false; this.loadError = 'Settings changed while loading. Retry to reload.'; return false;
         }
         this.historyOpen = false; this.revision = r.revision;
         this.$dispatch('notify', {msg:r.message || 'Snapshot restored',type:'warn'});
@@ -2459,7 +2461,7 @@ function configPage() {
       if (!profile || !this.beginAction('remove')) return false;
       const snapshot = JSON.stringify(profile);
       try {
-        if (!await qeliConfirm(qeliT('Remove profile'),qeliTf('Remove profile "{}"?',profile.name || i),{danger:true,label:qeliT('Remove')})) return false;
+        if (!await qeliConfirm('Remove profile', () => qeliTf('Remove profile "{}"?',profile.name || i),{danger:true,label:'Remove'})) return false;
         if (this.destroyed || this.cfg !== cfg || JSON.stringify(profile) !== snapshot) return false;
         const index = cfg.profiles.indexOf(profile); if (index < 0) return false;
         cfg.profiles.splice(index,1); this.activeTab = cfg.profiles.length ? 0 : '__global'; this.markDirty(); return true;

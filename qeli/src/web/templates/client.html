@@ -118,7 +118,7 @@
           <div class="text-xs mt-2 text-slate-400" x-show="!diagProfile || !diagProfile.diagnostics">Structured diagnostics unavailable. The log may contain the reason.</div>
         </div>
         <div class="client-summary">
-          <div class="card p-3"><div class="text-[10px]" style="color:var(--txt-dim)">Last reported state</div><div class="text-sm font-semibold text-white mt-1" x-text="diagValue('state')"></div></div>
+          <div class="card p-3"><div class="text-[10px]" style="color:var(--txt-dim)">Last reported state</div><div class="text-sm font-semibold text-white mt-1" x-text="diagValue('state')" data-i18n-skip></div></div>
           <div class="card p-3"><div class="text-xs text-slate-400">Reconnects</div><div class="text-sm font-semibold mt-1" x-text="diagValue('reconnects', '—')"></div></div>
           <div class="card p-3"><div class="text-xs text-slate-400">Sent</div><div class="text-sm font-semibold mt-1" x-text="diagBytes('stats.tx_bytes')"></div></div>
           <div class="card p-3"><div class="text-xs text-slate-400">Received</div><div class="text-sm font-semibold mt-1" x-text="diagBytes('stats.rx_bytes')"></div></div>
@@ -497,7 +497,7 @@ function clientPage() {
       const time = this.valueAt(profile,'updated_at_ms',null);
       if (!Number.isFinite(time) || time <= 0) return this.qeliT('No diagnostic timestamp');
       const label = !profile.connected ? 'Last session snapshot' : (this.loadError || this.snapshotStale(profile) ? 'Stale snapshot' : 'Updated');
-      return this.qeliT(label) + ': ' + new Date(time).toLocaleString();
+      return this.qeliT(label) + ': ' + new Date(time).toLocaleString(window.qeliLang?.());
     },
     trafficLabel(profile) {
       const tx = this.valueAt(profile,'stats.tx_bytes',null), rx = this.valueAt(profile,'stats.rx_bytes',null);
@@ -555,7 +555,7 @@ function clientPage() {
       const n = profile.name;
       const revision = profile.revision;
       if (!await qeliConfirm('Delete client profile',
-                             qeliTf('Delete client profile "{}"?', n)
+                             () => qeliTf('Delete client profile "{}"?', n)
                                + '\n' + qeliT('It is disconnected first.'),
                              { danger: true, label: 'Delete' })) return;
       if (!revision) { this.notify(qeliT('Profile revision unavailable. Reload before deleting.'), 'error'); await this.refresh(); return; }

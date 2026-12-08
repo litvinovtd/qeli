@@ -840,11 +840,11 @@ async function main() {
     let read,confirm,writes=0,restarts=0,sent,prompt;
     const {model}=component('quickstart.html','quickstartPage',{
       apiFetch:(url,opts)=>url.startsWith('api/config/quickstart/') && !opts?.method ? Promise.resolve(builtReply('plain')) : opts?.method ? (writes++,sent=JSON.parse(opts.body),Promise.resolve(builtReply('plain'))) : new Promise(r=>read=r),
-      qeliConfirm:(title,text)=>{prompt=text;return new Promise(r=>confirm=r);},restartServer:async()=>{restarts++;return true;},
+      qeliConfirm:(title,message)=>{prompt=message;return new Promise(r=>confirm=r);},restartServer:async()=>{restarts++;return true;},
     });
     model.ipMode='ipv4';const pending=model.quickStart(model.modes.find(m=>m.id==='plain'));
     model.ipMode='dual';await model.quickStart(model.modes[0]);read(quickReply());
-    for(let n=0;n<100&&!confirm;n++)await Promise.resolve();assert(confirm,'confirmation not reached');assert.match(prompt,/ipv4$/);model.ipMode='ipv6';confirm(true);await pending;
+    for(let n=0;n<100&&!confirm;n++)await Promise.resolve();assert(confirm,'confirmation not reached');assert.match(prompt(),/ipv4$/);model.ipMode='ipv6';assert.match(prompt(),/ipv4$/);confirm(true);await pending;
     assert.equal(sent.ip_mode,'ipv4');assert.equal(sent.expected_revision,'r1');assert.equal(writes,1);assert.equal(restarts,1);assert.equal(model.qs.busy,null);
     assert.equal(model.qs.done.ok,true);
   });
