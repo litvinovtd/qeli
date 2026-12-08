@@ -1106,6 +1106,8 @@ in the [D07 register](../plans/AUDIT-DEBT.md).
 
 ## Integration API and administrator tokens
 
+See the [HTTP API reference](API.md) for all methods, limits, and request and response examples.
+
 Open **API → API tokens → Create token** in the panel to issue an administrator token. Use a distinct
 name for each integration if you need to rotate or revoke them independently.
 Copy the token when issued or rotated. Qeli displays the secret once and stores
@@ -1131,8 +1133,10 @@ Use the panel URL, including its configured `base_path`, with `/api/v1` appended
 Authenticate with `Authorization: Bearer <token>` over HTTPS or through the panel's
 loopback SSH tunnel. The panel IP allowlist also applies to the integration API.
 `GET /api/v1/methods` provides the catalog as JSON. The API uses the panel's 16 MiB request-body limit. Client commands accept an
-optional string `profile`. Omitting it targets all profiles for that user. A live
-bandwidth override requires an explicit `mbps`. Use `0` to remove it. For configuration writes, read
+optional string `profile`. Omitting it targets all profiles for that user. The v1
+bandwidth command requires an explicit `mbps` and saves the cap for the entire account.
+The `profile` filter only narrows immediate application to live sessions. Use `0` to
+clear the per-account cap. For configuration writes, read
 the current `revision` first, submit it as `expected_revision`, and explicitly apply
 the saved settings when ready. Check the HTTP status and the `ok` field when the response includes it. System and metrics return data directly.
 

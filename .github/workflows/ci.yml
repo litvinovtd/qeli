@@ -502,6 +502,18 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_check_docs.py'
           python3 -B -m unittest discover -s scripts -p 'test_prepare_site_docs_release.py'
           python3 scripts/check_docs.py
+      - name: Build API reference and verify registered routes
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qeli-api-python"
+          "$RUNNER_TEMP/qeli-api-python/bin/python" -m pip install --disable-pip-version-check --no-cache-dir -r docs/api/requirements.txt
+          "$RUNNER_TEMP/qeli-api-python/bin/python" -B scripts/build_api_docs.py --out "$RUNNER_TEMP/qeli-api-docs"
+      - name: Upload offline API reference
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: qeli-api-reference
+          path: ${{ runner.temp }}/qeli-api-docs
+          if-no-files-found: error
       - name: Server INI example and default contracts
         run: python3 -B -m unittest discover -s scripts -p 'test_server_config*.py'
       - name: Release publication admission contracts

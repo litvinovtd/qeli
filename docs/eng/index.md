@@ -32,6 +32,7 @@ Practical installation, configuration and operations guides.
 | [DIRECT-PEER.md](manuals/DIRECT-PEER.md) | Direct connections within one profile, setup and verification |
 | [OPERATIONS.md](manuals/OPERATIONS.md) | Compatibility, upgrades, rollback, backup and firewall operations |
 | [PANEL.md](manuals/PANEL.md) | Web panel installation and use |
+| [API.md](manuals/API.md) | Qeli HTTP API, endpoints, authorization and examples |
 | [IPV6.md](manuals/IPV6.md) | IPv4/IPv6/dual-stack setup, `off/manual/route/nat66`, NDP proxy and diagnostics |
 | [OBFUSCATION.md](manuals/OBFUSCATION.md) | Recordizer setup, masking-layer compatibility and tuning profiles |
 | [TROUBLESHOOTING.md](manuals/TROUBLESHOOTING.md) | Connection diagnostics and error reference |

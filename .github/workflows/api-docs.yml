@@ -1,0 +1,59 @@
+name: API documentation
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the generated reference to GitHub Pages
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-documentation
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install documentation dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qeli-api-python"
+          "$RUNNER_TEMP/qeli-api-python/bin/python" -m pip install --disable-pip-version-check --no-cache-dir -r docs/api/requirements.txt
+      - name: Build and verify the API reference
+        run: |
+          "$RUNNER_TEMP/qeli-api-python/bin/python" -B scripts/build_api_docs.py --out "$RUNNER_TEMP/qeli-api-docs"
+      - name: Upload offline API reference
+        if: inputs.publish == false
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: qeli-api-reference
+          path: ${{ runner.temp }}/qeli-api-docs
+          if-no-files-found: error
+      - name: Upload the Pages deployment artifact
+        if: inputs.publish
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/qeli-api-docs
+
+  deploy:
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Deploy API reference
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -32,6 +32,7 @@
 | [DIRECT-PEER.md](manuals/DIRECT-PEER.md) | Прямая связь клиентов одного профиля, настройка и проверка |
 | [OPERATIONS.md](manuals/OPERATIONS.md) | Совместимость, обновление, откат, резервное копирование и firewall |
 | [PANEL.md](manuals/PANEL.md) | Установка и использование веб-панели |
+| [API.md](manuals/API.md) | HTTP API Qeli, методы, права доступа и примеры |
 | [IPV6.md](manuals/IPV6.md) | IPv4/IPv6/dual-stack, `off/manual/route/nat66`, NDP proxy и диагностика |
 | [OBFUSCATION.md](manuals/OBFUSCATION.md) | Recordizer, совместимость слоёв маскировки и профили тюнинга |
 | [TROUBLESHOOTING.md](manuals/TROUBLESHOOTING.md) | Диагностика подключения и справочник ошибок |
