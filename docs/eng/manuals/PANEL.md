@@ -1105,15 +1105,22 @@ restart. These boundaries are checked by the shared
 [runtime scenario](../../../scripts/audit_panel_config_lifecycle.py) and recorded
 in the [D07 register](../plans/AUDIT-DEBT.md).
 
-## Integration API and administrator tokens
+## Integration API and token scopes
 
 See the [HTTP API reference](API.md) for all methods, limits, and request and response examples.
 
-Open **API → API tokens → Create token** in the panel to issue an administrator token. Use a distinct
-name for each integration if you need to rotate or revoke them independently.
-Copy the token when issued or rotated. Qeli displays the secret once and stores
-only its hash. Rotating or revoking takes effect on the next request, without a
-server restart. **API → Methods** lets you search routes, filter by HTTP verb, and copy the selected endpoint or Bash request. Use **Copy token setup** to prepare the shell before running a request.
+Open **API → API tokens → Create token** and choose the scope and lifetime.
+
+- **Monitoring only** permits `GET /api/v1/ready`, `GET /api/v1/system` and `GET /api/v1/metrics`.
+- **VPN operator** adds access to VPN accounts, live sessions, quotas and traffic counters, with read access to group templates.
+- **Administrator** permits all versioned methods, including configuration and backups. Existing tokens issued with administrator access keep their permissions.
+
+Select **Until a date** for a token valid through the end of that day in the
+browser's time zone, or select **No expiry**. The form initially selects a date
+90 days ahead. At expiry the server rejects the token. Rotation preserves scope
+and expiry. Successful access updates the last-use timestamp at most once per minute.
+Qeli displays the secret when issuing or rotating the token. Copy it then.
+Use **API → Methods** to search and copy a request.
 
 The local CLI shares the panel's token store. Run it as the Qeli service user
 (`qeli` for the default Debian installation, or the container user in Docker).

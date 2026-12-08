@@ -2792,12 +2792,12 @@ paths:
       operationId: post-api-v1-server-restart
       tags:
       - Server lifecycle, identity and access provisioning
-      summary: Request a VPN worker restart. Check readiness with GET /status
+      summary: Request a VPN worker restart. Check readiness with GET /ready
       description: 'Validates on-disk configuration and queues a VPN worker restart. The supervisor and panel stay
         up while VPN sessions reconnect. Check `/status` and target profiles after the transition. A startup-only
         change returns `kind: full_restart_required`.'
       x-qeli-ru:
-        summary: Запросить перезапуск VPN-процесса. Проверить готовность через GET /status
+        summary: Запросить перезапуск VPN-процесса. Проверить готовность через GET /ready
         description: 'Проверяет конфигурацию на диске и ставит перезапуск VPN-воркера в очередь. Супервизор и панель
           остаются, VPN-сессии поднимаются заново. Проверяйте `/status` и нужные профили после переходного периода.
           При изменении настроек, читаемых только при запуске супервизора, ответ содержит `kind: full_restart_required`.'
@@ -4040,7 +4040,7 @@ paths:
         response: |-
           {
             "ok": true,
-            "tokens": [{"name":"office-monitoring","issued_at":1796724000}]
+            "tokens": [{"name":"office-monitoring","issued_at":1796724000,"scope":"monitoring","expires_at":1799316000,"last_used_at":null}]
           }
         responseLanguage: json
       security:
@@ -4061,19 +4061,19 @@ paths:
       summary: Issue a token
       description: Issues a token with a unique name and returns the secret once. Names are 1–64 characters without
         control characters or surrounding whitespace. Up to 64 tokens per server. Store the result in your secret
-        store. Duplicate names and store write failures are returned as HTTP 400.
+        store. Set `scope` explicitly for limited access. Sending only a name issues an administrator token. Duplicate names and store write failures are returned as HTTP 400.
       x-qeli-ru:
         summary: Выпустить токен
         description: Выпускает токен с уникальным именем и возвращает секрет один раз. Имя 1–64 символа, без управляющих
-          символов и внешних пробелов. До 64 токенов на сервер. Сохраните ответ в хранилище секретов. Дубликат имени
+          символов и внешних пробелов. До 64 токенов на сервер. Сохраните ответ в хранилище секретов. Для ограниченного доступа явно укажите `scope`. Запрос с одним именем выпускает токен администратора. Дубликат имени
           и ошибки записи возвращаются как HTTP 400.
       x-qeli-examples:
         requestEn: |-
           qpanel POST /tokens \
-            --json '{"name":"office-monitoring"}'
+            --json '{"name":"office-monitoring","scope":"monitoring","valid_for_days":30}'
         requestRu: |-
           qpanel POST /tokens \
-            --json '{"name":"office-monitoring"}'
+            --json '{"name":"office-monitoring","scope":"monitoring","valid_for_days":30}'
         response: |-
           {
             "ok": true,
@@ -4090,6 +4090,8 @@ paths:
               $ref: '#/components/schemas/TokenIssue'
             example:
               name: office-monitoring
+              scope: monitoring
+              valid_for_days: 30
       responses:
         '200':
           $ref: '#/components/responses/PostApiTokens'
@@ -5711,10 +5713,10 @@ paths:
       operationId: post-api-server-restart
       tags:
       - Server lifecycle, identity and access provisioning
-      summary: Request a VPN worker restart. Check readiness with GET /status
+      summary: Request a VPN worker restart. Check readiness with GET /ready
       description: Panel route for the operation documented at `POST /api/v1/server/restart`.
       x-qeli-ru:
-        summary: Запросить перезапуск VPN-процесса. Проверить готовность через GET /status
+        summary: Запросить перезапуск VPN-процесса. Проверить готовность через GET /ready
         description: Маршрут панели для операции `POST /api/v1/server/restart`.
       x-qeli-alias-for: /api/v1/server/restart
       security:
