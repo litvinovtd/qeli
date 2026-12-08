@@ -37,6 +37,8 @@ pub enum Scope {
 #[derive(Deserialize, Serialize)]
 struct TokenRecord {
     digest: [u8; 32],
+    #[serde(default)]
+    policy_digest: bool,
     issued_at: u64,
     #[serde(default)]
     scope: Scope,
@@ -124,6 +126,13 @@ pub fn valid_format(token: &str) -> bool {
     })
 }
 
+fn with_token_policy(digest: &[u8; 32]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"qeli-api-token-policy-v1\0");
+    hasher.update(digest);
+    hasher.finalize().into()
+}
+
 pub(crate) fn authenticate(
     path: &Path,
     token: &str,
@@ -133,11 +142,17 @@ pub(crate) fn authenticate(
         return Ok(None);
     }
     let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    let protected = with_token_policy(&digest);
     let records = read(path)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let mut matched = None;
     for (name, record) in &records {
-        if bool::from(record.digest.ct_eq(&digest))
+        let candidate = if record.policy_digest {
+            &protected
+        } else {
+            &digest
+        };
+        if bool::from(record.digest.ct_eq(candidate))
             && record.expires_at.is_none_or(|expires| now < expires)
         {
             matched = Some((name, record));
@@ -153,7 +168,7 @@ pub(crate) fn authenticate(
     {
         // Treat activity as best-effort. Re-read under the writer lock so a concurrent
         // revoke, rotation or update cannot be overwritten by this request.
-        if let Err(error) = mark_used(path, name, &digest, now) {
+        if let Err(error) = mark_used(path, name, &record.digest, now) {
             log::debug!("API token activity timestamp unavailable: {error:#}");
         }
     }
@@ -242,10 +257,20 @@ pub fn change(path: &Path, name: &str, action: Change) -> Result<Option<String>>
     } else {
         let secret = rand::random::<[u8; 32]>();
         let token = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(secret));
+        let digest = Sha256::digest(token.as_bytes()).into();
+        // Older versions authenticate by plain SHA-256 and ignore scope and expiry.
+        // Keep their digest format only for unbounded administrator tokens.
+        let policy_digest = scope != Scope::Admin || expires_at.is_some();
+        let digest = if policy_digest {
+            with_token_policy(&digest)
+        } else {
+            digest
+        };
         records.insert(
             name.to_owned(),
             TokenRecord {
-                digest: Sha256::digest(token.as_bytes()).into(),
+                digest,
+                policy_digest,
                 issued_at: now,
                 scope,
                 expires_at,
@@ -294,6 +319,52 @@ pub(crate) mod tests {
     impl Drop for TestDirectory {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn api_token_policy_cannot_be_ignored_by_legacy_verifiers() {
+        let directory = TestDirectory::new();
+        let path = directory.path().join("tokens.json");
+        for (name, action, protected) in [
+            ("legacy", Change::Issue, false),
+            (
+                "monitor",
+                Change::IssueWithPolicy {
+                    scope: Scope::Monitoring,
+                    valid_for_days: None,
+                },
+                true,
+            ),
+            (
+                "operator",
+                Change::IssueWithPolicy {
+                    scope: Scope::VpnOperator,
+                    valid_for_days: None,
+                },
+                true,
+            ),
+            (
+                "expiring-admin",
+                Change::IssueWithPolicy {
+                    scope: Scope::Admin,
+                    valid_for_days: Some(1),
+                },
+                true,
+            ),
+        ] {
+            let token = change(&path, name, action).unwrap().unwrap();
+            let legacy_digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+            let stored = read(&path).unwrap().remove(name).unwrap();
+            assert_ne!(stored.digest == legacy_digest, protected, "{name}");
+            assert!(verify(&path, &token).unwrap());
+            assert!(list(&path)
+                .unwrap()
+                .into_iter()
+                .find(|token| token.name == name)
+                .unwrap()
+                .last_used_at
+                .is_some());
         }
     }
 
