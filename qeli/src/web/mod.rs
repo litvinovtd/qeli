@@ -36,10 +36,12 @@ fn token_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
 }
 
 fn integration_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
-    api::v1::routes().route_layer(middleware::from_fn_with_state(
-        state,
-        api_access::require_bearer,
-    ))
+    api::v1::routes()
+        .layer(axum::extract::DefaultBodyLimit::max(api::MAX_BODY_BYTES))
+        .route_layer(middleware::from_fn_with_state(
+            state,
+            api_access::require_bearer,
+        ))
 }
 
 /// Normalize a base-path prefix to canonical form: "" (root) or "/qeli" (leading

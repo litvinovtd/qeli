@@ -1,101 +1,173 @@
-<div x-data="transportHealthPage" @keydown.escape.window="closeDetails()">
-  <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-5">
-    <div>
-      <h2 class="text-lg font-bold text-white">Transport health</h2>
-      <p class="text-xs mt-1 max-w-2xl" style="color:var(--txt-dim)">Live server sessions joined with the effective, secret-free transport configuration. Open a profile to inspect MTU, DNS, routing, buffers and masking.</p>
+<div class="transport-page" x-data="transportHealthPage" @change.window="languageChanged()" x-cloak>
+  <div class="transport-overview">
+    <div class="transport-live">
+      <span class="badge" :class="workerClass()" x-text="workerLabel()" data-i18n-skip></span>
+      <div class="transport-update" x-show="generatedAt">
+        <span>Last update</span>
+        <time :datetime="snapshotTime()" x-text="updatedAt()" data-i18n-skip></time>
+      </div>
     </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <input x-model.debounce.200ms="query" class="inp inp-compact w-52" type="search" placeholder="Search profiles" aria-label="Search profiles">
-      <select x-model="statusFilter" class="inp inp-compact inp-fit" aria-label="Filter by state">
-        <option value="all">All states</option>
-        <option value="active">Active</option>
-        <option value="ready">Ready</option>
-        <option value="disabled">Disabled</option>
-        <option value="unavailable">Unavailable</option>
-      </select>
-      <button type="button" class="btn btn-ghost" @click="refresh()" :disabled="loading">
-        <span x-show="!loading">Refresh</span><span x-show="loading">Refreshing…</span>
-      </button>
-    </div>
+    <button type="button" class="btn btn-ghost" @click="refresh()" :disabled="loading"
+            :aria-busy="loading">Refresh</button>
   </div>
 
-  <div class="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3 mb-5">
+  <div x-show="error" role="alert" class="transport-notice transport-notice-danger">
+    <strong x-text="loadErrorLabel()" data-i18n-skip></strong>
+    <p x-text="translate(error)" data-i18n-skip></p>
+  </div>
+  <div x-show="loaded && !workerOk && !error" role="status" class="transport-notice transport-notice-warn">
+    <p>Configured profiles are shown, but their listeners and sessions cannot be verified.</p>
+  </div>
+
+  <dl x-show="loaded" class="transport-summary">
     <template x-for="item in summaryCards" :key="item.label">
-      <div class="stat-card transport-stat min-w-0" :title="qeliT(item.help)">
-        <div class="stat-val truncate" x-text="item.value"></div>
-        <div class="stat-lbl truncate" x-text="qeliT(item.label)"></div>
+      <div class="card transport-summary-item">
+        <dt x-text="translate(item.label)" data-i18n-skip></dt>
+        <dd x-text="item.value" :class="item.highlight ? 'transport-number-warn' : ''" data-i18n-skip></dd>
       </div>
     </template>
-  </div>
+  </dl>
 
-  <div x-show="error" role="alert" class="card p-4 mb-4" style="border-color:rgba(255,93,108,.45);color:var(--red)" x-text="error"></div>
-  <div x-show="!workerOk && !error" class="card p-4 mb-4" style="border-color:rgba(255,93,108,.45)">
-    <div class="font-semibold" style="color:var(--red)">Data-plane worker unavailable</div>
-    <div class="text-xs mt-1" style="color:var(--txt-mut)">Configured profiles are shown, but their listeners and sessions cannot be verified.</div>
-  </div>
+  <section class="card transport-list" aria-labelledby="transport-profiles-title">
+    <header class="transport-list-head">
+      <div class="transport-section-title">
+        <h2 id="transport-profiles-title">Profiles</h2>
+        <span class="transport-count" x-show="loaded && profiles.length" x-text="profileCount()" data-i18n-skip></span>
+      </div>
+      <div class="transport-filters" x-show="loaded && profiles.length">
+        <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp" type="search"
+               placeholder="Search profiles" aria-label="Search profiles">
+        <select x-model="statusFilter" class="inp inp-fit" aria-label="Filter by state">
+          <option value="all">All states</option>
+          <option value="attention">Needs attention</option>
+          <option value="active">Has active sessions</option>
+          <option value="ready">No active sessions</option>
+          <option value="unavailable">Unavailable</option>
+          <option value="disabled">Disabled</option>
+        </select>
+      </div>
+    </header>
 
-  <div x-show="!loading && visibleProfiles.length===0" class="card p-10 text-center text-sm" style="color:var(--txt-dim)">No profiles match the current filter.</div>
+    <p x-show="!loaded && loading" role="status" class="transport-empty">Loading profiles…</p>
+    <p x-show="loaded && !profiles.length" class="transport-empty">No transport profiles configured.</p>
+    <div x-show="loaded && profiles.length && !visibleProfiles.length" class="transport-empty">
+      <p>No profiles match the current filter.</p>
+      <button type="button" class="btn btn-ghost btn-sm" @click="resetFilters()">Reset filters</button>
+    </div>
 
-  <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-    <template x-for="profile in visibleProfiles" :key="profile.name">
-      <article class="card p-4 min-w-0 transport-card" :class="selectedName===profile.name ? 'transport-card-selected' : ''">
-        <div class="flex items-start justify-between gap-3">
-          <div class="min-w-0">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="font-semibold text-white truncate" x-text="profile.name"></span>
-              <span class="badge flex-shrink-0" :class="statusClass(profile.status)" x-text="statusLabel(profile.status)"></span>
+    <div x-show="visibleProfiles.length" class="transport-profile-labels transport-profile-grid" aria-hidden="true">
+      <span>Profile</span><span>State</span><span>Sessions</span><span>Session traffic</span>
+    </div>
+    <ul class="transport-profiles" role="list">
+      <template x-for="profile in visibleProfiles" :key="profile.name">
+        <li class="transport-profile-row transport-profile-grid">
+          <div class="transport-profile-id">
+            <h3>
+              <button type="button" class="transport-profile-open" aria-haspopup="dialog" @click="openDetails(profile)">
+                <span x-text="profile.name" data-i18n-skip></span>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <path d="m9 6 6 6-6 6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </h3>
+            <div class="transport-profile-address">
+              <span class="badge" :class="protocolClass(profile)" x-text="protocol(profile)" data-i18n-skip></span>
+              <code x-text="endpoint(profile)" data-i18n-skip></code>
             </div>
-            <div class="text-[11px] font-mono mt-1 truncate" style="color:var(--txt-dim)" x-text="endpoint(profile)"></div>
           </div>
-          <span class="badge" x-text="profile.endpoint.transport.toUpperCase()"></span>
-        </div>
+          <div class="transport-profile-state">
+            <span class="badge" :class="statusClass(profile.status)" x-text="statusLabel(profile.status)" data-i18n-skip></span>
+          </div>
+          <dl class="transport-row-sessions">
+            <dt class="transport-mobile-label">Sessions</dt>
+            <dd x-text="metric(profile.sessions)" data-i18n-skip></dd>
+          </dl>
+          <dl class="transport-row-traffic">
+            <div><dt>To clients</dt><dd x-text="metric(profile.bytes_sent, true)" data-i18n-skip></dd></div>
+            <div><dt>From clients</dt><dd x-text="metric(profile.bytes_recv, true)" data-i18n-skip></dd></div>
+          </dl>
+          <div class="transport-row-alert" :data-severity="rowAlertSeverity(profile)"
+               x-show="priorityAlert(profile)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" stroke-width="1.7"/><path d="M12 7v5m0 4h.01" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+            <span x-text="rowAlertText(profile)" data-i18n-skip></span>
+            <span class="transport-more-alerts" x-show="profile.alerts.length > 1"
+                  x-text="extraAlerts(profile)" data-i18n-skip></span>
+          </div>
+        </li>
+      </template>
+    </ul>
+  </section>
 
-        <div class="grid grid-cols-4 gap-2 mt-4">
-          <div><div class="text-[10px]" style="color:var(--txt-dim)">Sessions</div><div class="text-sm font-semibold text-white" x-text="profile.sessions"></div></div>
-          <div><div class="text-[10px]" style="color:var(--txt-dim)">Streams</div><div class="text-sm font-semibold text-white" x-text="profile.streams"></div></div>
-          <div><div class="text-[10px]" style="color:var(--txt-dim)">To clients</div><div class="text-sm font-semibold text-white truncate" x-text="fmt(profile.bytes_sent)"></div></div>
-          <div><div class="text-[10px]" style="color:var(--txt-dim)">From clients</div><div class="text-sm font-semibold text-white truncate" x-text="fmt(profile.bytes_recv)"></div></div>
-        </div>
-
-        <div class="flex flex-wrap gap-1.5 mt-3">
-          <span class="badge" x-text="profile.wire.mode"></span>
-          <span class="badge" x-text="'MTU ' + profile.tunnel.mtu"></span>
-          <span class="badge" x-show="profile.wire.multipath" x-text="profile.wire.multipath_adaptive ? 'multipath auto' : 'multipath ×' + profile.wire.max_streams"></span>
-          <span class="badge" x-show="profile.wire.quic">QUIC</span>
-          <span class="badge" x-show="profile.routing.nat">NAT</span>
-          <span class="badge" x-show="profile.dns.enabled">DNS</span>
-        </div>
-
-        <div x-show="profile.alerts.length" class="space-y-1.5 mt-3">
-          <template x-for="alert in profile.alerts" :key="alert.message">
-            <div class="text-[11px] rounded-lg px-2.5 py-2" :style="alert.severity==='critical' ? 'background:rgba(255,93,108,.10);color:var(--red)' : 'background:rgba(251,191,36,.10);color:var(--amber)'" x-text="qeliT(alert.message)"></div>
-          </template>
-        </div>
-
-        <button type="button" class="btn btn-ghost btn-sm w-full mt-3" @click="openDetails(profile)" :aria-expanded="selectedName===profile.name">
-          <span>Show details</span>
-        </button>
-
-      </article>
-    </template>
-  </div>
-
-  <!-- Kept outside the profile grid so opening details never resizes sibling cards. -->
-  <div x-cloak x-show="selectedName" x-transition.opacity class="transport-drawer-backdrop"
-       @click.self="closeDetails()" role="presentation">
-    <aside class="transport-drawer" role="dialog" aria-modal="true" aria-labelledby="transport-details-title">
-      <template x-if="selectedProfile">
-        <div>
-          <header class="transport-drawer-header">
-            <div class="min-w-0">
-              <div id="transport-details-title" class="text-lg font-bold text-white truncate" x-text="selectedProfile.name"></div>
-              <div class="text-[11px] font-mono mt-1 truncate" style="color:var(--txt-dim)" x-text="endpoint(selectedProfile)"></div>
+  <dialog class="transport-details-dialog" x-ref="details" aria-labelledby="transport-details-title"
+          @cancel.prevent="closeDetails()" @click.self="closeDetails()">
+    <template x-if="selectedProfile">
+      <div class="transport-details-inner">
+        <header class="transport-details-header">
+          <div class="min-w-0">
+            <h2 id="transport-details-title" x-text="selectedProfile.name" data-i18n-skip></h2>
+            <div class="transport-profile-address">
+              <span class="badge" :class="protocolClass(selectedProfile)" x-text="protocol(selectedProfile)" data-i18n-skip></span>
+              <code x-text="endpoint(selectedProfile)" data-i18n-skip></code>
             </div>
-            <button type="button" class="btn btn-ghost btn-sm" @click="closeDetails()" aria-label="Close">Close</button>
-          </header>
-          <div class="transport-drawer-body space-y-5">
-            <section>
-              <div class="text-[10px] uppercase tracking-wide mb-2" style="color:var(--txt-dim)">Tunnel and routing</div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" @click="closeDetails()" autofocus>Close</button>
+        </header>
+        <nav class="transport-detail-nav" aria-label="Profile details">
+          <button type="button" class="btn btn-ghost btn-sm" :aria-pressed="detailView === 'overview'"
+                  @click="detailView = 'overview'">Overview</button>
+          <button type="button" class="btn btn-ghost btn-sm" :aria-pressed="detailView === 'configuration'"
+                  @click="detailView = 'configuration'">Configuration</button>
+          <button type="button" class="btn btn-ghost btn-sm" :aria-pressed="detailView === 'peers'"
+                  @click="detailView = 'peers'">Direct peers</button>
+        </nav>
+
+        <div class="transport-details-body">
+          <div class="transport-detail-stack" x-show="detailView === 'overview'">
+            <section class="transport-detail-section">
+              <h3>Session traffic</h3>
+              <dl class="diag-grid">
+                <dt>State</dt><dd x-text="statusLabel(selectedProfile.status)" data-i18n-skip></dd>
+                <dt>Sessions</dt><dd x-text="metric(selectedProfile.sessions)" data-i18n-skip></dd>
+                <dt>Streams</dt><dd x-text="metric(selectedProfile.streams)" data-i18n-skip></dd>
+                <dt>Server to clients</dt><dd x-text="metric(selectedProfile.bytes_sent, true)" data-i18n-skip></dd>
+                <dt>Clients to server</dt><dd x-text="metric(selectedProfile.bytes_recv, true)" data-i18n-skip></dd>
+                <dt>Packets dropped by server</dt><dd x-text="metric(selectedProfile.dropped)" data-i18n-skip></dd>
+              </dl>
+              <p class="transport-detail-note">Traffic and drops cover currently connected sessions.</p>
+            </section>
+            <section class="transport-detail-section" x-show="selectedProfile.alerts.length">
+              <h3>Warnings</h3>
+              <ul class="transport-alert-list" role="list">
+                <template x-for="(alert, index) in selectedProfile.alerts" :key="index">
+                  <li class="transport-row-alert" :data-severity="alert.severity"
+                      x-text="translate(alert.message)" data-i18n-skip></li>
+                </template>
+              </ul>
+            </section>
+            <template x-if="workerOk && selectedProfile.udp_receive_queue">
+              <section class="transport-detail-section">
+                <h3>UDP receive queue</h3>
+                <div class="transport-queue-usage">
+                  <span x-text="queueDepth(selectedProfile.udp_receive_queue)" data-i18n-skip></span>
+                  <progress :value="selectedProfile.udp_receive_queue.queued_packets"
+                            :max="selectedProfile.udp_receive_queue.limit_packets || 1"
+                            aria-label="UDP receive queue"></progress>
+                </div>
+                <dl class="diag-grid">
+                  <dt>Peak queue depth</dt><dd x-text="number(selectedProfile.udp_receive_queue.peak_packets)" data-i18n-skip></dd>
+                  <dt>Queue wait p95</dt><dd x-text="queueWait(selectedProfile.udp_receive_queue)" data-i18n-skip></dd>
+                  <dt>Dequeued packets</dt><dd x-text="number(selectedProfile.udp_receive_queue.delivered_packets)" data-i18n-skip></dd>
+                  <dt>Cancelled packets</dt><dd x-text="number(selectedProfile.udp_receive_queue.cancelled_packets)" data-i18n-skip></dd>
+                </dl>
+                <p class="transport-detail-note">Queue wait measures packet handoff inside the server.</p>
+              </section>
+            </template>
+          </div>
+          <div class="transport-detail-stack" x-show="detailView === 'configuration'">
+            <section class="transport-detail-section">
+              <h3>Tunnel and routing</h3>
               <dl class="diag-grid">
                 <dt>Device</dt><dd x-text="selectedProfile.tunnel.device"></dd>
                 <dt>Inner IP mode</dt><dd x-text="selectedProfile.tunnel.ip_mode"></dd>
@@ -103,6 +175,7 @@
                 <dd x-show="selectedProfile.tunnel.ip_mode !== 'ipv6'" x-text="selectedProfile.tunnel.ipv4_address + ' · ' + selectedProfile.tunnel.ipv4_pool"></dd>
                 <dt x-show="selectedProfile.tunnel.ip_mode !== 'ipv4'">IPv6 address / pool</dt>
                 <dd x-show="selectedProfile.tunnel.ip_mode !== 'ipv4'" x-text="(selectedProfile.tunnel.ipv6_address || '—') + ' · ' + (selectedProfile.tunnel.ipv6_pool || '—')"></dd>
+                <dt>Tunnel MTU</dt><dd x-text="selectedProfile.tunnel.mtu"></dd>
                 <dt>Queues</dt><dd x-text="selectedProfile.tunnel.queues===0 ? qeliT('Automatic') : selectedProfile.tunnel.queues"></dd>
                 <dt>TX queue</dt><dd x-text="selectedProfile.tunnel.tx_queue_len"></dd>
                 <dt>NAT</dt><dd x-text="yesNo(selectedProfile.routing.nat) + (selectedProfile.routing.nat ? ' · ' + selectedProfile.routing.nat_interface : '')"></dd>
@@ -111,42 +184,75 @@
                 <dt>Advertised routes</dt><dd x-text="selectedProfile.routing.advertised_routes"></dd>
               </dl>
             </section>
-            <section class="space-y-3" x-show="selectedProfile.routing.peer_direct || (peers && (peers.enabled || peers.paused.length || peers.policy_revoking_secs))">
-              <h3 class="text-sm font-semibold text-white">Direct peers</h3>
+            <section class="transport-detail-section">
+              <h3>DNS and wire</h3>
+              <dl class="diag-grid">
+                <dt>DNS proxy</dt><dd x-text="yesNo(selectedProfile.dns.enabled)"></dd>
+                <dt>DNS listen</dt><dd x-text="selectedProfile.dns.listen + ':' + selectedProfile.dns.port"></dd>
+                <dt x-show="selectedProfile.dns.listen_ipv6">DNS listen IPv6</dt>
+                <dd x-show="selectedProfile.dns.listen_ipv6" x-text="'[' + selectedProfile.dns.listen_ipv6 + ']:' + selectedProfile.dns.port"></dd>
+                <dt>DNS upstreams</dt><dd x-text="selectedProfile.dns.upstreams.join(', ') || qeliT('None')"></dd>
+                <dt>Masking mode</dt><dd x-text="selectedProfile.wire.mode" data-i18n-skip></dd>
+                <dt>Multipath</dt><dd x-text="multipathLabel(selectedProfile.wire)" data-i18n-skip></dd>
+                <dt>QUIC</dt><dd x-text="yesNo(selectedProfile.wire.quic)"></dd>
+                <dt>Heartbeat</dt><dd x-text="selectedProfile.wire.heartbeat ? selectedProfile.wire.heartbeat_interval_ms + ' ms' : qeliT('Disabled')"></dd>
+                <dt>Fragmentation</dt><dd x-text="yesNo(selectedProfile.wire.fragmentation)"></dd>
+                <dt>Traffic shaping</dt><dd x-text="yesNo(selectedProfile.wire.shaping)"></dd>
+              </dl>
+            </section>
+            <section class="transport-detail-section">
+              <h3>Buffers and limits</h3>
+              <dl class="diag-grid">
+                <dt>TCP send / receive</dt><dd x-text="tcpBuffer(selectedProfile.buffers.tcp_send) + ' / ' + tcpBuffer(selectedProfile.buffers.tcp_recv)"></dd>
+                <dt>UDP send / receive</dt><dd x-text="fmt(selectedProfile.buffers.udp_send) + ' / ' + fmt(selectedProfile.buffers.udp_recv) + (selectedProfile.buffers.udp_recv_auto ? ' · ' + qeliT('Automatic') : '')"></dd>
+                <dt>TUN read</dt><dd x-text="fmt(selectedProfile.buffers.tun_read)"></dd>
+                <dt>Max clients</dt><dd x-text="selectedProfile.limits.max_clients"></dd>
+                <dt>Handshake timeout</dt><dd x-text="selectedProfile.limits.handshake_timeout_secs + ' s'"></dd>
+                <dt>Idle timeout</dt><dd x-text="selectedProfile.limits.idle_timeout_secs ? selectedProfile.limits.idle_timeout_secs + ' s' : qeliT('Disabled')"></dd>
+              </dl>
+            </section>
+          </div>
+          <div class="transport-detail-stack" x-show="detailView === 'peers'">
+            <p class="transport-detail-note" x-show="peerLoading && !peers" role="status">Loading direct peer status…</p>
+            <div class="transport-notice transport-notice-warn" x-show="!workerOk || peerError" role="status">
+              <strong>Direct peer status is unavailable</strong>
+              <p x-text="translate(peerError)" data-i18n-skip></p>
+            </div>
+            <section class="transport-detail-section">
+              <h3>Direct peer policy</h3>
               <dl class="diag-grid">
                 <dt>Configured direct peers</dt><dd x-text="yesNo(selectedProfile.routing.peer_direct)"></dd>
                 <dt>Worker direct peers</dt><dd x-text="peers ? yesNo(peers.enabled) : qeliT('Unavailable')"></dd>
                 <dt>Worker direct LAN routing</dt><dd x-text="peers ? yesNo(peers.lan_enabled) : qeliT('Unavailable')"></dd>
                 <dt>Configured direct cipher policy</dt><dd x-text="selectedProfile.routing.peer_direct_cipher"></dd>
-                <dt>Worker direct cipher policy</dt><dd x-text="peers?.cipher ?? qeliT('Unavailable')"></dd>
+                <dt>Worker direct cipher policy</dt><dd x-text="peerCipherLabel()" data-i18n-skip></dd>
                 <dt>UDP observation available</dt><dd x-text="peers ? yesNo(peers.observer_ready) : qeliT('Unavailable')"></dd>
               </dl>
-              <p class="text-xs" role="status" x-show="peerError" x-text="peerError"></p>
-              <p class="text-xs text-red-300" role="alert" x-show="peerActionError" x-text="peerActionError"></p>
-              <template x-if="peers">
+              <p class="text-xs text-red-300" role="alert" x-show="peerActionError" x-text="translate(peerActionError)" data-i18n-skip></p>
+              <template x-if="workerOk && peers">
                 <div class="space-y-3">
-                  <p class="text-xs text-slate-400">Paths and traffic counters come from the sending client. Pauses expire on worker restart.</p>
-                  <div x-show="peers.policy_revoking_secs > 0" class="text-xs text-slate-400" role="status">
+                  <p class="transport-detail-note">Paths and traffic counters come from the sending client. Pauses expire on worker restart.</p>
+                  <div x-show="peers.policy_revoking_secs > 0" class="transport-detail-note" role="status">
                     <span>Policy revocation pending</span> · <span x-text="peerAge(peers.policy_revoking_secs)"></span>
                   </div>
-                  <div x-show="peers.last_rejection && !peers.pair_rejections?.length" class="text-xs text-slate-400">
+                  <div x-show="peers.last_rejection && !pairRejections.length" class="transport-detail-note">
                     <span>Last direct-peer refusal</span>
                     <span x-text="peerRejectionLabel()"></span>
                     <span x-text="peerRejectionAge()"></span>
                   </div>
-                  <details x-show="peers.pair_rejections?.length" class="text-xs text-slate-400">
+                  <details x-show="pairRejections.length" class="transport-detail-note">
                     <summary>Recent direct-peer refusals by pair</summary>
                     <ul>
-                      <template x-for="entry in peers.pair_rejections" :key="entry.endpoints.map(endpoint => endpoint.vpn_address).join('|')">
+                      <template x-for="entry in pairRejections" :key="peerRejectionKey(entry)">
                         <li x-text="peerRejectionPair(entry)"></li>
                       </template>
                     </ul>
                   </details>
-                  <form class="flex flex-wrap gap-2" @submit.prevent="pausePair(peerFirst, peerSecond)">
+                  <form class="transport-pair-form" @submit.prevent="pausePair(peerFirst, peerSecond)">
                     <input class="inp inp-compact" x-model.trim="peerFirst" placeholder="First account" aria-label="First account" required maxlength="64">
                     <input class="inp inp-compact" x-model.trim="peerSecond" placeholder="Second account" aria-label="Second account" required maxlength="64">
-                    <label class="text-xs"><span>Minutes</span> <input type="number" class="inp inp-compact w-20" x-model.number="peerMinutes" min="1" max="1440" required></label>
-                    <button class="btn btn-ghost btn-sm" type="submit" :disabled="pairSaving">Pause pair</button>
+                    <label class="text-xs"><span>Minutes</span> <input type="number" class="inp inp-compact" x-model.number="peerMinutes" min="1" max="1440" required></label>
+                    <button class="btn btn-ghost btn-sm" type="submit" :disabled="!canChangePairs">Pause pair</button>
                   </form>
                   <template x-for="entry in peers.paused" :key="pauseKey(entry)">
                     <div class="flex items-center justify-between gap-2 text-xs">
@@ -155,17 +261,17 @@
                         <span class="text-slate-400" x-show="entry[3] > 0"
                           x-text="qeliT('Revocation pending') + ' · ' + peerAge(entry[3])"></span>
                       </div>
-                      <button class="btn btn-ghost btn-sm" :disabled="pairSaving" @click="updatePair(entry[0], entry[1], 0)">Resume pair</button>
+                      <button class="btn btn-ghost btn-sm" :disabled="!canChangePairs" @click="updatePair(entry[0], entry[1], 0)">Resume pair</button>
                     </div>
                   </template>
-                  <p class="text-xs text-slate-400" x-show="!peers.total">No direct peer grants or invitations</p>
+                  <p class="transport-detail-note" x-show="!peers.total">No direct peer grants or invitations</p>
                   <template x-for="pair in peers.pairs" :key="pair.id">
-                    <div class="card p-3 space-y-2">
+                    <div class="transport-peer-pair">
                       <div class="flex flex-wrap items-center justify-between gap-2">
                         <div class="text-sm" x-text="pairAccounts(pair)"></div>
-                        <button class="btn btn-ghost btn-sm" :disabled="pairSaving" @click="pausePair(pair.endpoints[0].user, pair.endpoints[1].user)">Pause pair</button>
+                        <button class="btn btn-ghost btn-sm" :disabled="!canChangePairs" @click="pausePair(pair.endpoints[0].user, pair.endpoints[1].user)">Pause pair</button>
                       </div>
-                      <div class="text-xs text-slate-400">
+                      <div class="transport-detail-note">
                         <span x-text="peerLabel(pair.status) + ' · ' + peerAge(pair.remaining_secs)"></span>
                         <span>Renewals</span> <span x-text="pair.renewals"></span>
                         <span x-show="pair.renewing">Renewal pending</span>
@@ -192,45 +298,21 @@
                 </div>
               </template>
             </section>
-            <section>
-              <div class="text-[10px] uppercase tracking-wide mb-2" style="color:var(--txt-dim)">DNS and wire</div>
-              <dl class="diag-grid">
-                <dt>DNS proxy</dt><dd x-text="yesNo(selectedProfile.dns.enabled)"></dd>
-                <dt>DNS listen</dt><dd x-text="selectedProfile.dns.listen + ':' + selectedProfile.dns.port"></dd>
-                <dt x-show="selectedProfile.dns.listen_ipv6">DNS listen IPv6</dt>
-                <dd x-show="selectedProfile.dns.listen_ipv6" x-text="'[' + selectedProfile.dns.listen_ipv6 + ']:' + selectedProfile.dns.port"></dd>
-                <dt>DNS upstreams</dt><dd x-text="selectedProfile.dns.upstreams.join(', ') || qeliT('None')"></dd>
-                <dt>Heartbeat</dt><dd x-text="selectedProfile.wire.heartbeat ? selectedProfile.wire.heartbeat_interval_ms + ' ms' : qeliT('Disabled')"></dd>
-                <dt>Fragmentation</dt><dd x-text="yesNo(selectedProfile.wire.fragmentation)"></dd>
-                <dt>Traffic shaping</dt><dd x-text="yesNo(selectedProfile.wire.shaping)"></dd>
-              </dl>
-            </section>
-            <section>
-              <div class="text-[10px] uppercase tracking-wide mb-2" style="color:var(--txt-dim)">Buffers and limits</div>
-              <dl class="diag-grid">
-                <dt>TCP send / receive</dt><dd x-text="fmt(selectedProfile.buffers.tcp_send) + ' / ' + fmt(selectedProfile.buffers.tcp_recv)"></dd>
-                <dt>UDP send / receive</dt><dd x-text="fmt(selectedProfile.buffers.udp_send) + ' / ' + fmt(selectedProfile.buffers.udp_recv) + (selectedProfile.buffers.udp_recv_auto ? ' · ' + qeliT('Automatic') : '')"></dd>
-                <dt>TUN read</dt><dd x-text="fmt(selectedProfile.buffers.tun_read)"></dd>
-                <dt>Max clients</dt><dd x-text="selectedProfile.limits.max_clients"></dd>
-                <dt>Handshake timeout</dt><dd x-text="selectedProfile.limits.handshake_timeout_secs + ' s'"></dd>
-                <dt>Idle timeout</dt><dd x-text="selectedProfile.limits.idle_timeout_secs ? selectedProfile.limits.idle_timeout_secs + ' s' : qeliT('Disabled')"></dd>
-              </dl>
-            </section>
           </div>
         </div>
-      </template>
-    </aside>
-  </div>
-
-  <div class="text-[10px] mt-4 text-right" style="color:var(--txt-dim)" x-show="updatedAt" x-text="qeliT('Updated') + ': ' + updatedAt"></div>
+      </div>
+    </template>
+  </dialog>
 </div>
 
 <script>
 function transportHealthPage() {
   return {
-    profiles: [], summary: {}, workerOk: false, loading: false, error: '',
+    profiles: [], summary: {}, workerOk: false, loaded: false, loading: false, error: '',
+    language: typeof qeliLang === 'function' ? qeliLang() : 'en',
     loadSequence: 0, pendingLoads: 0, destroyed: false,
-    query: '', statusFilter: 'all', selectedName: null, updatedAt: '', timer: null,
+    query: '', statusFilter: 'all', selectedName: null, generatedAt: 0, timer: null,
+    detailView: 'overview', detailSequence: 0,
     peers: null, peerOffset: 0, peerSequence: 0, peerError: '', peerActionError: '', peerLoading: false, pairSaving: false,
     peerFirst: '', peerSecond: '', peerMinutes: 10,
     fmt(value) { return window.fmt ? window.fmt(value) : String(value); },
@@ -243,6 +325,7 @@ function transportHealthPage() {
       this.destroyed = true;
       this.loadSequence++;
       this.loading = false;
+      this.closeDetails();
       qeliStopPoll(this.timer);
       this.timer = null;
     },
@@ -254,45 +337,111 @@ function transportHealthPage() {
       try {
         const response = await apiFetch('api/transport/health');
         if (this.destroyed || sequence !== this.loadSequence) return;
-        if (!response.ok) throw new Error(response.error || qeliT('Transport health is unavailable'));
-        this.profiles = response.profiles || [];
+        if (!response?.ok || !Array.isArray(response.profiles) ||
+            response.profiles.some(profile => !profile || typeof profile.name !== 'string' || !Array.isArray(profile.alerts))) {
+          throw new Error(response?.error || 'Invalid transport health response');
+        }
+        this.profiles = response.profiles;
         if (this.selectedName && !this.profiles.some(profile => profile.name === this.selectedName)) this.closeDetails();
         this.summary = response.summary || {};
         this.workerOk = !!response.worker_ok;
-        this.updatedAt = response.generated_at_ms ? new Date(response.generated_at_ms).toLocaleTimeString() : '';
+        this.generatedAt = Number.isFinite(response.generated_at_ms) && response.generated_at_ms > 0 &&
+          response.generated_at_ms <= 8.64e15 ? response.generated_at_ms : 0;
+        this.loaded = true;
         this.error = '';
       } catch (error) {
-        if (!this.destroyed && sequence === this.loadSequence) this.error = qeliT('Failed to load transport health: ') + error.message;
+        if (!this.destroyed && sequence === this.loadSequence) this.error = error.message || 'Transport health is unavailable';
       } finally {
         this.pendingLoads--;
         if (sequence === this.loadSequence) this.loading = false;
       }
     },
+    languageChanged() {
+      if (typeof qeliLang === 'function') this.language = qeliLang();
+    },
+    translate(text) { return !text || this.language === 'en' ? (text || '') : qeliT(text); },
+    workerLabel() {
+      if (this.error) return this.translate(this.loaded ? 'Data may be out of date' : 'Transport health is unavailable');
+      if (!this.loaded) return this.translate('Checking worker status…');
+      return this.translate(this.workerOk ? 'Worker responding' : 'Data-plane worker unavailable');
+    },
+    workerClass() {
+      if (this.error || !this.loaded) return 'badge-gray';
+      return this.workerOk ? 'badge-green' : 'badge-red';
+    },
+    loadErrorLabel() {
+      return this.translate(this.loaded ? 'Showing the last successful snapshot' : 'Could not load transport status');
+    },
+    snapshotTime() { return this.generatedAt ? new Date(this.generatedAt).toISOString() : ''; },
+    updatedAt() { return this.generatedAt ? new Date(this.generatedAt).toLocaleTimeString(this.language) : '—'; },
+    number(value) { return Number.isFinite(value) ? value.toLocaleString(this.language) : '—'; },
+    metric(value, bytes = false) { return this.workerOk && Number.isFinite(value) ? (bytes ? this.fmt(value) : this.number(value)) : '—'; },
+    priorityAlert(profile) {
+      if (profile.status === 'disabled') return null;
+      return profile.alerts?.find(alert => alert.severity === 'critical') || profile.alerts?.[0] || null;
+    },
+    rowAlertSeverity(profile) { return this.priorityAlert(profile)?.severity || ''; },
+    rowAlertText(profile) { return this.translate(this.priorityAlert(profile)?.message); },
+    extraAlerts(profile) { return '+' + this.number(profile.alerts.length - 1); },
+    priority(profile) {
+      const alert = this.priorityAlert(profile);
+      if (alert?.severity === 'critical' || profile.status === 'unavailable') return 3;
+      if (alert) return 2;
+      return profile.status === 'disabled' ? -1 : (profile.status === 'active' ? 1 : 0);
+    },
     get visibleProfiles() {
       const query = this.query.trim().toLowerCase();
-      return this.profiles.filter(profile =>
-        (this.statusFilter === 'all' || profile.status === this.statusFilter) &&
-        (!query || profile.name.toLowerCase().includes(query) || this.endpoint(profile).toLowerCase().includes(query)));
+      return this.profiles.filter(profile => {
+        const statusMatches = this.statusFilter === 'all' || profile.status === this.statusFilter ||
+          (this.statusFilter === 'attention' && this.priority(profile) >= 2);
+        return statusMatches && (!query || profile.name.toLowerCase().includes(query) ||
+          this.endpoint(profile).toLowerCase().includes(query) || this.protocol(profile).toLowerCase() === query);
+      }).sort((a, b) => this.priority(b) - this.priority(a) || a.name.localeCompare(b.name, this.language));
+    },
+    profileCount() { return this.number(this.visibleProfiles.length) + ' / ' + this.number(this.profiles.length); },
+    resetFilters() {
+      this.query = '';
+      this.statusFilter = 'all';
+      this.$nextTick(() => this.$refs.profileSearch?.focus());
     },
     get summaryCards() {
+      const attention = this.profiles.filter(profile => this.priority(profile) >= 2).length;
       return [
-        { label: 'Total profiles', help: 'Configured transport profiles, including disabled profiles.', value: this.summary.profiles || 0 },
-        { label: 'Profiles with clients', help: 'Profiles that currently have at least one authenticated session.', value: this.summary.active_profiles || 0 },
-        { label: 'Active sessions', help: 'Authenticated client sessions across all profiles.', value: this.summary.sessions || 0 },
-        { label: 'Warnings', help: 'Current configuration or runtime warnings across all profiles.', value: this.summary.alerts || 0 },
-        { label: 'Server to clients', help: 'IP payload sent by the server to connected clients.', value: fmt(this.summary.bytes_sent || 0) },
-        { label: 'Clients to server', help: 'IP payload received by the server from connected clients.', value: fmt(this.summary.bytes_recv || 0) },
-        { label: 'Dropped by server', help: 'Outbound packets dropped by server backpressure or rate limiting.', value: this.summary.dropped || 0 },
+        {label:'Total profiles', value:this.number(this.profiles.length)},
+        {label:'Active sessions', value:this.metric(this.summary.sessions)},
+        {label:'Profiles needing attention', value:this.number(attention), highlight:attention > 0},
+        {label:'Packets dropped by server', value:this.metric(this.summary.dropped),
+          highlight:this.workerOk && this.summary.dropped > 0},
       ];
+    },
+    queueDepth(queue) { return this.number(queue.queued_packets) + ' / ' + this.number(queue.limit_packets); },
+    queueWait(queue) {
+      if (!queue.delivered_packets || !Number.isFinite(queue.wait_p95_upper_us)) return '—';
+      return '≤ ' + (queue.wait_p95_upper_us >= 1000
+        ? this.number(queue.wait_p95_upper_us / 1000) + ' ms'
+        : this.number(queue.wait_p95_upper_us) + ' µs');
+    },
+    tcpBuffer(value) { return value === 0 ? this.translate('Automatic') : this.fmt(value); },
+    multipathLabel(wire) {
+      if (!wire.multipath) return this.translate('Disabled');
+      return wire.multipath_adaptive ? this.translate('Automatic') : this.translate('Enabled') + ' ×' + this.number(wire.max_streams);
     },
     get selectedProfile() { return this.profiles.find(profile => profile.name === this.selectedName) || null; },
     openDetails(profile) {
       this.closeDetails();
       this.selectedName = profile.name;
+      this.detailView = 'overview';
+      this.$nextTick(() => {
+        const dialog = this.$refs.details;
+        if (this.selectedName === profile.name && dialog && !dialog.open) dialog.showModal();
+      });
       this.refreshPeers();
     },
     closeDetails() {
+      const dialog = this.$refs?.details;
+      if (dialog?.open) dialog.close();
       this.selectedName = null;
+      this.detailSequence++;
       this.peerSequence++;
       this.peerLoading = false;
       this.peerOffset = 0;
@@ -304,14 +453,16 @@ function transportHealthPage() {
     },
     async refreshPeers(background = false) {
       const profile = this.selectedName;
-      if (!profile || this.destroyed || (background && this.peerLoading)) return;
+      if (!profile || this.destroyed || !this.workerOk || (background && this.peerLoading)) return;
       const sequence = ++this.peerSequence;
       this.peerLoading = true;
       try {
         const query = new URLSearchParams({profile, offset: this.peerOffset});
         const reply = await apiFetch('api/transport/peers?' + query);
         if (sequence !== this.peerSequence || this.destroyed) return;
-        if (!reply.ok) throw new Error(reply.error || qeliT('Direct peer status is unavailable'));
+        if (!reply?.ok || !reply.status || !Array.isArray(reply.status.pairs) || !Array.isArray(reply.status.paused)) {
+          throw new Error(reply?.error || 'Direct peer status is unavailable');
+        }
         this.peers = reply.status;
         this.peerError = '';
         if (this.peerOffset > 0 && this.peerOffset >= this.peers.total) {
@@ -328,7 +479,7 @@ function transportHealthPage() {
       }
     },
     peerPage(direction) {
-      if (!this.peers) return;
+      if (!this.peers || !this.workerOk || this.peerLoading || this.peerError) return;
       this.peerOffset = Math.max(0, this.peerOffset + direction * this.peers.page_size);
       this.refreshPeers();
     },
@@ -340,9 +491,11 @@ function transportHealthPage() {
       }
       return this.updatePair(first, second, minutes * 60);
     },
+    get canChangePairs() { return this.workerOk && this.peers && !this.error && !this.peerError && !this.pairSaving; },
     async updatePair(first, second, seconds) {
       const profile = this.selectedName;
-      if (!profile || this.pairSaving || !first || !second) return;
+      if (!profile || !this.canChangePairs || !first || !second) return;
+      const owner = this.detailSequence;
       this.pairSaving = true;
       this.peerActionError = '';
       try {
@@ -350,17 +503,20 @@ function transportHealthPage() {
           method: 'POST', headers: {'Content-Type':'application/json'},
           body: JSON.stringify({profile, first, second, seconds}),
         });
-        if (profile !== this.selectedName || this.destroyed) return;
+        if (owner !== this.detailSequence || this.destroyed) return;
         if (!reply.ok) throw new Error(reply.error);
         await this.refreshPeers();
       } catch (error) {
-        if (profile === this.selectedName && !this.destroyed) this.peerActionError = error.message;
+        if (owner === this.detailSequence && !this.destroyed) this.peerActionError = error.message;
       } finally {
         this.pairSaving = false;
       }
     },
     pauseKey(entry) { return JSON.stringify(entry.slice(0, 2)); },
     pairAccounts(pair) { return pair.endpoints.map(endpoint => endpoint.user).join(' ↔ '); },
+    peerCipherLabel() { return this.peers?.cipher ?? this.translate('Unavailable'); },
+    get pairRejections() { return this.peers?.pair_rejections || []; },
+    peerRejectionKey(entry) { return entry.endpoints.map(endpoint => endpoint.vpn_address).join('|'); },
     peerRejectionLabel() { return this.peerLabel(this.peers?.last_rejection?.reason); },
     peerRejectionAge() { return this.peerAge(this.peers?.last_rejection?.age_secs); },
     peerRejectionPair(entry) {
@@ -395,10 +551,19 @@ function transportHealthPage() {
         udp_unavailable:'UDP unavailable', tcp_unavailable:'TCP unavailable', tcp_preferred:'TCP preferred',
         no_verified_path:'No verified direct path', udp_only:'UDP only', tcp_only:'TCP only'}[status] || status || '—');
     },
-    endpoint(profile) { return `${profile.endpoint.address}:${profile.endpoint.port}`; },
-    yesNo(value) { return qeliT(value ? 'Enabled' : 'Disabled'); },
+    endpoint(profile) {
+      const address = profile.endpoint?.address || '';
+      const host = address.includes(':') && !address.startsWith('[') ? '[' + address + ']' : address;
+      return host ? host + ':' + profile.endpoint.port : '—';
+    },
+    protocol(profile) { return profile.endpoint?.transport?.toUpperCase() || '—'; },
+    protocolClass(profile) {
+      return {tcp:'badge-tcp', udp:'badge-udp'}[profile.endpoint?.transport] || 'badge-gray';
+    },
+    yesNo(value) { return this.translate(value ? 'Enabled' : 'Disabled'); },
     statusLabel(status) {
-      return qeliT({active:'Active', ready:'Ready', disabled:'Disabled', unavailable:'Unavailable'}[status] || status);
+      return this.translate({active:'Has active sessions', ready:'No active sessions', disabled:'Disabled',
+        unavailable:'Unavailable'}[status] || status);
     },
     statusClass(status) {
       return {active:'badge-green', ready:'badge-blue', disabled:'badge-gray', unavailable:'badge-red'}[status] || 'badge-gray';

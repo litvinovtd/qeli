@@ -27,21 +27,21 @@
       <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 007.07 0l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.07 0l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
       No client profiles yet — Import a qeli:// link or Add one manually.
     </div>
-    <table class="w-full client-profile-table" x-show="profiles.length > 0">
-      <thead>
-        <tr>
-          <th class="tbl-th">Profile</th>
-          <th class="tbl-th">Server</th>
-          <th class="tbl-th">Mode</th>
-          <th class="tbl-th">Status</th>
-          <th class="tbl-th">Traffic and network</th>
-          <th class="tbl-th text-right">Actions</th>
+    <table role="table" aria-label="Client connections" class="w-full responsive-table client-profile-table" x-show="profiles.length > 0">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader" class="tbl-th">Profile</th>
+          <th scope="col" role="columnheader" class="tbl-th">Server</th>
+          <th scope="col" role="columnheader" class="tbl-th">Mode</th>
+          <th scope="col" role="columnheader" class="tbl-th">Status</th>
+          <th scope="col" role="columnheader" class="tbl-th">Traffic and network</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup">
         <template x-for="p in profiles" :key="p.name">
-          <tr>
-            <td class="tbl-td" :data-label="qeliT('Profile')">
+          <tr role="row">
+            <td class="tbl-td record-title record-wide" role="cell" data-label="Profile">
               <div class="font-semibold text-white whitespace-nowrap" x-text="p.name"></div>
               <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
                 <span class="text-[10px] text-slate-500 font-mono" x-text="p.dev"></span>
@@ -49,12 +49,12 @@
                 <span x-show="p.gateway" class="badge text-[10px]" style="background:rgba(255,176,32,.14);color:var(--amber)">⚠ full-tunnel</span>
               </div>
             </td>
-            <td class="tbl-td font-mono text-slate-300 text-xs" :data-label="qeliT('Server')" x-text="p.server"></td>
-            <td class="tbl-td text-xs" :data-label="qeliT('Mode')">
+            <td class="tbl-td record-wide font-mono text-slate-300 text-xs" x-text="p.server" role="cell" data-label="Server"></td>
+            <td class="tbl-td text-xs" role="cell" data-label="Mode">
               <span class="badge" :class="p.proto==='udp' ? 'badge-udp' : 'badge-tcp'" x-text="p.proto"></span>
               <span class="badge badge-off whitespace-nowrap" x-text="p.mode || '—'"></span>
             </td>
-            <td class="tbl-td" :data-label="qeliT('Status')">
+            <td class="tbl-td" role="cell" data-label="Status">
               <span class="badge"
                 :class="displayState(p)==='up' ? 'badge-on' : (displayState(p)==='down' ? 'badge-off' : '')"
                 :style="displayState(p)==='error' ? 'background:rgba(239,68,68,.16);color:#f87171' : (displayState(p)!=='up' && displayState(p)!=='down' ? 'color:var(--amber)' : '')"
@@ -69,12 +69,12 @@
                 :title="(p.diagnostics && p.diagnostics.last_error) || lastLine(p.log_tail)"
                 x-text="(p.diagnostics && p.diagnostics.last_error) || lastLine(p.log_tail)"></div>
             </td>
-            <td class="tbl-td text-xs text-slate-300" :data-label="qeliT('Traffic and network')">
+            <td class="tbl-td record-wide text-xs text-slate-300" role="cell" data-label="Traffic and network">
               <div x-text="trafficLabel(p)"></div>
               <div class="mt-1" x-text="networkLabel(p)"></div>
               <div class="text-slate-400 mt-1" x-show="p.diagnostics" x-text="reconnectLabel(p)"></div>
             </td>
-            <td class="tbl-td text-right" :data-label="qeliT('Actions')">
+            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
               <div class="flex items-center justify-end gap-1.5">
                 <button x-show="!p.connected" class="btn btn-success btn-sm" @click="connect(p.name)">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-5.197-3.03A1 1 0 008 9.03v5.94a1 1 0 001.555.832l5.197-3.03a1 1 0 000-1.664z"/></svg>
@@ -85,11 +85,11 @@
                   Disconnect
                 </button>
                 <button class="btn btn-ghost btn-sm" @click="openDiagnostics(p)" title="Diagnostics and log">Details</button>
-                <button class="btn btn-ghost btn-sm" @click="openEdit(p.name)" title="Edit">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                <button class="btn btn-ghost btn-sm" @click="openEdit(p.name)" title="Edit" aria-label="Edit">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
-                <button class="btn btn-danger btn-sm" @click="del(p)" title="Delete">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                <button class="btn btn-danger btn-sm" @click="del(p)" title="Delete" aria-label="Delete">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg><span class="record-action-text" aria-hidden="true">Delete</span>
                 </button>
               </div>
             </td>

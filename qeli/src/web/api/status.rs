@@ -455,36 +455,52 @@ pub async fn clients(
     Ok(Json(json!({ "ok": true, "clients": clients })))
 }
 
+fn command_profile(body: &Value) -> Result<&str, String> {
+    super::require_json_object(body)?;
+    match body.get("profile") {
+        None => Ok(""),
+        Some(Value::String(profile)) => Ok(profile),
+        Some(_) => Err("profile must be a string".to_owned()),
+    }
+}
+
 pub async fn kick_client(
     State(_state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
-    let profile = body["profile"].as_str().unwrap_or("");
+    let profile = match command_profile(&body) {
+        Ok(profile) => profile,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
     let reply = control(json!({"cmd": "kick", "username": username, "profile": profile}))
         .await
         .unwrap_or_else(|| super::err_json("data-plane worker unavailable"));
     Ok(Json(reply))
 }
 
-pub async fn set_bandwidth(
+pub(in crate::web) async fn set_bandwidth(
     State(_state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
+    bearer: Option<axum::Extension<crate::web::api_access::BearerAdmin>>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
-    if let Err(error) = super::require_json_object(&body) {
-        return Ok(Json(super::err_json(error)));
-    }
-    if body.get("profile").is_some_and(|value| !value.is_string()) {
-        return Ok(Json(super::err_json("profile must be a string")));
-    }
+    let profile = match command_profile(&body) {
+        Ok(profile) => profile,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
     // Reject an invalid/oversized number rather than coercing to 0 (= unlimited); the
     // worker's control `Request.mbps` is a u32, so an out-of-range value would also be
     // dropped there as "invalid JSON" while the panel reported success.
     let mbps = match body.get("mbps") {
-        None | Some(serde_json::Value::Null) => 0u64,
+        None | Some(Value::Null) if bearer.is_none() => 0,
+        None | Some(Value::Null) => {
+            return Ok(Json(super::err_json(
+                "mbps is required; use 0 to remove the override",
+            )));
+        }
         Some(v) => match v.as_u64() {
             Some(n) if n <= u32::MAX as u64 => n,
             _ => {
@@ -495,7 +511,6 @@ pub async fn set_bandwidth(
             }
         },
     };
-    let profile = body["profile"].as_str().unwrap_or("");
     let reply = control(
         json!({"cmd": "set-bandwidth", "username": username, "mbps": mbps, "profile": profile}),
     )

@@ -49,6 +49,34 @@ function userMutationFixture() {
   return {apiFetch,writes,finish:response=>finish(response)};
 }
 async function main() {
+  await check('transport status distinguishes loading, stale and unavailable snapshots', async () => {
+    let response = {ok:true, worker_ok:true, profiles:[
+      {name:'idle',status:'ready',alerts:[]},
+      {name:'paused',status:'disabled',alerts:[{severity:'warning',message:'old'}]},
+      {name:'busy',status:'active',alerts:[{severity:'warning',message:'drop'}],
+        endpoint:{address:'2001:db8::11',port:443,transport:'udp'}},
+    ], summary:{sessions:2,dropped:42}};
+    const {model} = component('transport.html','transportHealthPage',{apiFetch:async()=>response});
+    assert.equal(model.workerLabel(),'Checking worker status…');
+    assert.equal(model.metric(0),'—');
+    await model.refresh();
+    assert.equal(model.workerLabel(),'Worker responding');
+    assert.equal(model.statusLabel('ready'),'No active sessions');
+    assert.equal(model.visibleProfiles[0].name,'busy');
+    assert.equal(model.endpoint(model.visibleProfiles[0]),'[2001:db8::11]:443');
+    model.statusFilter='attention';
+    assert.equal(model.visibleProfiles.length,1);
+    response={ok:true,profiles:{}};
+    await model.refresh();
+    assert.equal(model.workerLabel(),'Data may be out of date');
+    assert.equal(model.visibleProfiles[0].name,'busy');
+    response={ok:true,worker_ok:false,profiles:[],summary:{sessions:0,dropped:0}};
+    await model.refresh();
+    assert.equal(model.workerLabel(),'Data-plane worker unavailable');
+    assert.equal(model.metric(0),'—');
+    assert.equal(model.queueWait({delivered_packets:0,wait_p95_upper_us:0}),'—');
+    assert.equal(model.queueWait({delivered_packets:2,wait_p95_upper_us:2500}),'≤ 2.5 ms');
+  });
   await check('direct-peer refusals identify the pair and translate LAN pacing', () => {
     const {model, html} = component('transport.html', 'transportHealthPage', {
       qeliT: key => ({
@@ -619,7 +647,7 @@ async function main() {
 
   for (const [file, factory, method, success, dataKey] of [
     ['logs.html', 'logsPage', 'load', { ok: true, lines: ['INFO fresh'], path: '/fresh' }, 'lines'],
-    ['transport.html', 'transportHealthPage', 'refresh', { ok: true, profiles: [{ name: 'fresh' }], worker_ok: true }, 'profiles'],
+    ['transport.html', 'transportHealthPage', 'refresh', { ok: true, profiles: [{ name: 'fresh', alerts: [] }], worker_ok: true }, 'profiles'],
     ['blocked.html', 'blockedPage', 'load', { ok: true, blocked: { vpn: [{ ip: 'fresh', unblock_in_secs: 8 }], panel: [] } }, 'blocked'],
   ]) {
     await check(factory + ' ignores obsolete responses and bounds background polls', async () => {
@@ -880,6 +908,37 @@ async function main() {
       const {model,context}=component('notifications.html','notificationsPage',{apiFetch:async()=>notifyReply('r1')});await model.init();model.cfg.telegram_token='draft';let writes=0;context.apiFetch=async()=>{writes++;return reply;};await model.save();await model.save();assert.equal(writes,1);assert(model.loadFailed);assert.equal(model.cfg.telegram_token,'draft');assert.equal(model.revision,'r1');
     }
   });
+  await check('notification channel drafts stay separate and tests use only the selected destination', async () => {
+    const calls = [];
+    const {model,context} = component('notifications.html','notificationsPage',{apiFetch:async()=>notifyReply('r1')});
+    await model.init();
+    assert(!model.dirty);
+    model.toggleChannel();
+    assert(model.dirty);
+    assert.equal(model.channelState('telegram'),'Will be disabled');
+    assert(model.discardingToken());
+    model.selectChannel('webhook');
+    model.toggleEvent('webhook','on_server_start');
+    assert(!model.eventEnabled('on_server_start'));
+    assert(model.cfg.telegram_events.on_server_start);
+    model.cfg.telegram_token = 'draft-telegram';
+    context.apiFetch = async (url, opts) => {
+      calls.push({url, body:JSON.parse(opts.body)});
+      return {ok:true,result:{ok:true,status:204}};
+    };
+    await model.testChan('webhook');
+    assert.deepEqual(calls[0].body,{channel:'webhook',server_name:'fixture',webhook_url:'https://fixture.invalid'});
+    await model.testChan('telegram');
+    assert.deepEqual(calls[1].body,{channel:'telegram',server_name:'fixture',telegram_token:'draft-telegram',telegram_chat_id:'123'});
+    assert(model.resultOk('telegram') && model.resultOk('webhook'));
+    const pending = model.snapshot(model.cfg);
+    context.apiFetch = async () => ({ok:true,revision:'r2',config:{...pending,telegram_token_set:false}});
+    await model.save();
+    assert(!model.dirty);
+    assert(!model.discardingToken());
+    assert.equal(model.cfg.telegram_token,'');
+    assert.equal(model.channelState('telegram'),'Disabled');
+  });
   await check('notification tests remain independent, reject duplicates and hide results for edited credentials',async()=>{
     const {model,context,events}=component('notifications.html','notificationsPage',{apiFetch:async()=>notifyReply('r1')});await model.init();events.length=0;
     const pending=[];context.apiFetch=(url,opts)=>new Promise(resolve=>pending.push({body:JSON.parse(opts.body),resolve}));
@@ -1033,6 +1092,48 @@ async function main() {
     model.onConfirmRequest({title:'fixture',message:'fixture',resolve:v=>answer=v});assert.equal(active,cancel);let prevented=0;model.confirmTab({shiftKey:true,preventDefault(){prevented++;}});assert.equal(active,close);model.confirmTab({shiftKey:true,preventDefault(){}});assert.equal(active,apply);model.confirmTab({shiftKey:false,preventDefault(){}});assert.equal(active,close);assert.equal(prevented,1);
     origin.focus();model.confirmFocusIn({target:origin});assert.equal(active,cancel);model.confirmResolve(false);assert.equal(answer,false);frames.splice(0).forEach(f=>f());assert.equal(active,origin);
     const answers=[];model.onConfirmRequest({resolve:v=>answers.push(['old',v])});model.onConfirmRequest({resolve:v=>answers.push(['new',v])});model.confirmResolve(true);frames.splice(0).forEach(f=>f());assert.deepEqual(answers,[['old',false],['new',true]]);assert.equal(active,origin);
+  });
+
+  await check('API catalog filters methods and produces commands for the selected endpoint', async () => {
+    let factory;
+    const methods = [
+      {method:'GET',path:'/api/v1/status',en:'Status',ru:'Состояние'},
+      {method:'PUT',path:'/api/v1/config',en:'Save configuration',ru:'Сохранить настройки'},
+      {method:'GET',path:'/api/v1/users/{username}',en:'Read VPN user',ru:'Пользователь VPN'},
+      {method:'POST',path:'/api/v1/clients/{username}/bandwidth',en:'Set bandwidth',ru:'Лимит скорости'},
+    ];
+    let copied;
+    const {model,html} = component('api_access.html','apiAccessPage',{
+      URL, qeliLang:()=> 'ru', qeliT:value=>value, apiAccessPage:()=>factory(),
+      Alpine:{data:(name,fn)=>{assert.equal(name,'apiAccessPage');factory=fn;}},
+      document:{baseURI:'https://qeli.example/qeli/',addEventListener:(name,fn)=>{if(name==='alpine:init')fn();}},
+      window:{matchMedia:()=>({matches:false})},
+      navigator:{clipboard:{writeText:async value=>{copied=value;}}},
+      apiFetch:async url=>{assert.equal(url,'api/tokens/methods');return {ok:true,methods};},
+    });
+    model.notify=()=>{};
+    await model.showMethods();
+    assert.equal(model.activeMethod.path,'/api/v1/status');
+    assert.match(model.endpointPath(), /^\/qeli\/api\/v1\/status$/);
+    assert(!html.includes('<details'));
+    model.verb='PUT';
+    assert.equal(model.activeMethod.path,'/api/v1/config');
+    await model.copyRequest();
+    assert.match(copied,/expected_revision/);
+    assert.match(copied,/server\/restart/);
+    model.verb='';
+    model.filter='пользователь vpn';
+    assert.equal(model.filteredMethods.length,1);
+    const command=model.curlExample(model.activeMethod);
+    assert.match(command,/jq -rn --arg value "\$\{QELI_USERNAME:\?\}"/);
+    assert.match(command,/https:\/\/qeli\.example\/qeli\/api\/v1/);
+    assert.doesNotMatch(command,/request\.json/);
+    assert.match(model.curlExample(methods[3]),/--data-binary '\{"mbps":25,"profile":"office"\}'/);
+    assert.match(model.curlExample({method:'PUT',path:'/api/v1/config/raw'}),/--data-binary @request\.json/);
+    assert.match(model.curlExample({method:'GET',path:'/api/v1/metrics'}),/if type != "object" then \./);
+    model.filter='unmatched method';
+    assert.equal(model.activeMethod,null);
+    assert.equal(model.curlExample(model.activeMethod),'');
   });
 
   console.log(`Panel editor regressions: ${passed} passed`);

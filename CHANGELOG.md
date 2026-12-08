@@ -137,6 +137,14 @@
 - В статической документации обновлены загрузка ресурсов, поиск и мобильная
   навигация RU/EN.
 
+- Добавлен версионированный API `/api/v1` для интеграций с панелью.
+  Именованные токены администратора можно выпускать, перевыпускать и отзывать
+  через панель и CLI. В панели есть каталог с поиском, фильтром и копированием
+  Bash-запроса. API учитывает актуальную политику доверенных прокси, сохраняет
+  лимит тела панели и валидирует параметры команд для клиентов.
+
+- В панели уведомлений появились отдельные настройки Telegram и webhook, проверка доставки до включения канала и предупреждение об удалении токена. Общие настройки и сохранение доступны при переключении каналов.
+
 ### English changelog
 
 - **Direct Peer.** Compatible clients on one profile can opt in with `peer_direct = true`. The server matches their assigned VPN addresses, verifies both participants' consent, and authorizes paths on demand. In `auto`, verified UDP comes first, then verified TCP, then server forwarding. `prefer_tcp`, `udp_only`, and `tcp_only` are also available. TCP and UDP can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. If the peers cannot agree on a cipher or verify a path, they use server forwarding.
@@ -146,6 +154,10 @@
 - **Windows.** An available route and usable IP address trigger faster reconnect after Winsock 10051/10065. Winsock 10022 diagnostics include the UDP phase, socket operation, and observed route. Adapter sharing omits CLIXML progress. The chart legend fits on one line. Windows GUI instances in the same user session share a tray icon, with commands for each instance and handoff if the owner exits. A follower can recover its window if shared tray registration is unavailable.
 - **Mobile and macOS.** Android keeps DNS, sockets, and TUN bound to the same physical carrier for a connection attempt. A newer carrier selection takes precedence over stale path commands. Android and macOS exclude link-local IPv4 from carrier readiness. The common UDP transport reconnects when negotiated path migration is unavailable or fails and the old path stops receiving. macOS adds a 120-second traffic graph and copyable IPv4/IPv6 tunnel addresses.
 - **Packaging and documentation.** OpenWrt SDK pins the verified source archive and requires Direct Peer on supported architectures. Rust dependencies, Gradle 9.9.3, native license bundles, and reproducible Windows/macOS/Android native libraries were refreshed. Docker keeps queued builds. Its `latest` follows the newest published prerelease until the first stable release, then follows the newest stable release after source, platform, and signature verification. Publication admission can use completed CI for the exact SHA while a duplicate tag run starts, or wait up to two hours. The static documentation updates asset loading and RU/EN navigation and search.
+
+- **Integration API.** The versioned `/api/v1` supports named administrator tokens managed in the panel or CLI. The panel has a searchable method catalog, HTTP verb filtering and copyable Bash requests. The API follows the current trusted proxy policy, shares the panel request-body limit, and validates live client commands.
+
+- **Notifications.** The panel separates Telegram and webhook settings, shows the test result for each channel, and warns when saving will remove a Telegram token. Test delivery is available before turning on automatic notifications.
 
 ## [0.8.5] — 2026-11-26
 

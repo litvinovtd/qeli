@@ -185,18 +185,16 @@ pub(crate) mod tests {
         let dir = TestDirectory::new();
         let path = dir.path().join("tokens.json");
         assert!(list(&path).unwrap().is_empty());
-        let first = change(&path, "NetworkHelm", Change::Issue)
-            .unwrap()
-            .unwrap();
+        let first = change(&path, "automation", Change::Issue).unwrap().unwrap();
         let second = change(&path, "monitoring", Change::Issue).unwrap().unwrap();
         assert!(verify(&path, &first).unwrap());
-        assert!(change(&path, "NetworkHelm", Change::Issue).is_err());
-        let replacement = change(&path, "NetworkHelm", Change::Rotate)
+        assert!(change(&path, "automation", Change::Issue).is_err());
+        let replacement = change(&path, "automation", Change::Rotate)
             .unwrap()
             .unwrap();
         assert!(!verify(&path, &first).unwrap());
         assert!(verify(&path, &replacement).unwrap());
-        change(&path, "NetworkHelm", Change::Revoke).unwrap();
+        change(&path, "automation", Change::Revoke).unwrap();
         assert!(!verify(&path, &replacement).unwrap());
         assert!(verify(&path, &second).unwrap());
         assert!(!std::fs::read_to_string(&path).unwrap().contains(&second));

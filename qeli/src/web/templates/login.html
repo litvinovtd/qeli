@@ -8,28 +8,32 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Qeli VPN — Sign in</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Ccircle cx='54' cy='54' r='30' stroke='%234a9eff' stroke-width='11' fill='none'/%3E%3Cline x1='72' y1='72' x2='96' y2='96' stroke='%234a9eff' stroke-width='11' stroke-linecap='round'/%3E%3Ccircle cx='98' cy='98' r='12' fill='%2300e676'/%3E%3C/svg%3E">
+<script>(function(){try{if(localStorage.getItem('qeli_theme')==='light')document.documentElement.dataset.theme='light';}catch(e){}})();</script>
 <!-- Anti-FOUC: hide until i18n.js translates (non-English only); timeout reveals anyway. -->
 <script>(function(){try{if((localStorage.getItem('qeli_lang')||'en')!=='en'){var d=document.documentElement;d.style.visibility='hidden';setTimeout(function(){d.style.visibility='';},1500);}}catch(e){}})();</script>
 <!-- i18n: same DOM-translation layer + language dropdown as the main panel. -->
 <script defer src="assets/i18n.js"></script>
+<link rel="stylesheet" href="assets/fonts.css">
 <style>
-  /* Self-hosted Inter (no Google Fonts CDN) — works on an air-gapped server. */
-  @font-face{font-family:'Inter';font-weight:400;font-display:swap;src:url('assets/inter-400.woff2') format('woff2')}
-  @font-face{font-family:'Inter';font-weight:500;font-display:swap;src:url('assets/inter-500.woff2') format('woff2')}
-  @font-face{font-family:'Inter';font-weight:600;font-display:swap;src:url('assets/inter-600.woff2') format('woff2')}
-  @font-face{font-family:'Inter';font-weight:700;font-display:swap;src:url('assets/inter-700.woff2') format('woff2')}
-  @font-face{font-family:'Inter';font-weight:800;font-display:swap;src:url('assets/inter-800.woff2') format('woff2')}
   :root{
     --bg:#080b14; --bg-card:#111a2e; --bg-2:#0d1322;
     --line:rgba(120,150,210,.14); --txt:#e8edf7; --txt-mut:#93a2c0; --txt-dim:#6b7a9b;
     --blue:#4a9eff; --blue-2:#6fb7ff; --green:#00e676; --red:#ff5d6c;
     --glow-blue:0 0 40px -10px rgba(74,158,255,.55);
   }
+  html[data-theme=light]{
+    --bg:#f3f6fb; --bg-card:#fff; --bg-2:#eaeef6;
+    --line:rgba(31,58,110,.16); --txt:#101a2c; --txt-mut:#475569; --txt-dim:#64748b;
+    --blue:#2f7fe6; --blue-2:#1d6fe0; --red:#b91c1c; --glow-blue:0 8px 24px -12px rgba(47,127,230,.45);
+  }
+  html[data-theme=light] .bg-grid{ display:none }
+  html[data-theme=light] .bg-glow{ opacity:.12 }
+  html[data-theme=light] .card{ box-shadow:0 24px 60px -20px rgba(15,26,44,.28) }
   *{margin:0;padding:0;box-sizing:border-box}
   body{
     font-family:'Inter',system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--txt);
-    min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px;
-    -webkit-font-smoothing:antialiased; overflow:hidden; position:relative;
+    min-height:100vh; min-height:100dvh; display:grid; place-items:center; padding:64px 20px 24px;
+    -webkit-font-smoothing:antialiased; overflow-x:hidden; position:relative;
   }
   .bg-grid{ position:fixed; inset:0; z-index:0; pointer-events:none;
     background:
@@ -60,7 +64,7 @@
     transition:border-color .15s, box-shadow .15s;
   }
   input:focus{ border-color:rgba(74,158,255,.55); box-shadow:0 0 0 3px rgba(74,158,255,.12); }
-  input::placeholder{ color:#4a5878; }
+  input::placeholder{ color:var(--txt-dim); opacity:1; }
   /* Keep Chrome/Safari autofill on-theme — no cream-yellow fields. */
   input:-webkit-autofill,
   input:-webkit-autofill:hover,
@@ -90,7 +94,7 @@
   button{
     width:100%; margin-top:16px; padding:12px; border:none; border-radius:10px; cursor:pointer;
     font-family:inherit; font-size:14px; font-weight:700; color:#fff;
-    background:linear-gradient(110deg,var(--blue),#2f7fe6); box-shadow:var(--glow-blue);
+    background:linear-gradient(110deg,#2268c2,#1754ad); box-shadow:var(--glow-blue);
     transition:box-shadow .2s, opacity .2s; display:flex; align-items:center; justify-content:center; gap:8px;
   }
   button:hover:not(:disabled){ box-shadow:0 0 46px -6px rgba(74,158,255,.7); }
@@ -100,7 +104,7 @@
 
   .err{
     display:none; margin-bottom:16px; padding:10px 12px; border-radius:9px; font-size:13px;
-    background:rgba(255,93,108,.1); border:1px solid rgba(255,93,108,.3); color:#ff8794;
+    background:rgba(255,93,108,.1); border:1px solid rgba(255,93,108,.3); color:var(--red);
   }
   .err.show{ display:block; }
   .foot{ margin-top:20px; text-align:center; font-size:11px; color:var(--txt-dim); }

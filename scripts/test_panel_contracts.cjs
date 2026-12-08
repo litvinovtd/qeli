@@ -144,13 +144,26 @@ async function main() {
     assert.equal(model.networkLabel(model.profiles[0]),'Network plan unavailable');
     assert.equal(model.diagBytes('stats.tx_bytes'),'—');
   });
-  await check('outbound table has localized mobile labels and scoped stacked layout', () => {
+  await check('panel tables use the shared mobile cards and localized labels', () => {
+    const fs=require('node:fs');
+    const path=require('node:path');
+    const web=path.join(__dirname,'../qeli/src/web');
+    const tables={dashboard:1,users:2,blocked:2,quickstart:1,client:1};
+    for (const [page,count] of Object.entries(tables)) {
+      const source=fs.readFileSync(path.join(web,'templates',page+'.html'),'utf8');
+      const rendered=[...source.matchAll(/<table\b[^>]*\bclass="[^"]*\bresponsive-table\b[^"]*"[^>]*>/g)];
+      assert.equal(rendered.length,count,page);
+      assert(rendered.every(([table])=>table.includes('role="table"')),page);
+      assert(source.includes('record-actions'),page);
+    }
     const {html}=component('client.html','clientPage');
-    for(const label of ['Profile','Server','Mode','Status','Traffic and network','Actions'])assert(html.includes(':data-label="qeliT(\''+label+'\')"'));
-    const css=require('node:fs').readFileSync(require('node:path').join(__dirname,'../qeli/web-assets/input.css'),'utf8');
-    assert(css.includes('.client-profile-table tbody tr{display:block;'));
-    assert(css.includes('.card>table.client-profile-table{min-width:0}'));
+    for(const label of ['Profile','Server','Mode','Status','Traffic and network','Actions'])assert(html.includes('data-label="'+label+'"'));
+    const css=fs.readFileSync(path.join(__dirname,'../qeli/web-assets/input.css'),'utf8');
+    assert(css.includes('.responsive-table,.responsive-table tbody{ display:block; min-width:0; width:100%; }'));
+    assert(css.includes('.responsive-table tbody tr{'));
     assert(css.includes('.client-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))'));
+    const i18n=fs.readFileSync(path.join(web,'assets/i18n.js'),'utf8');
+    assert.match(i18n,/const ATTRS = \[[^\]]*'data-label'/);
   });
   await check('client diagnostics follow polls and late log responses cannot cross profiles', async () => {
     let finish;const finishes=[];const {model,context}=component('client.html','clientPage',{apiFetch:()=>new Promise(r=>{finish=r;finishes.push(r);})});

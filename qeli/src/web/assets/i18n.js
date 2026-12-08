@@ -19,6 +19,7 @@
   // Regex fallbacks for strings with embedded values (tried after exact match).
   const PATTERNS = {
     ru: [
+      [/^Server error \((\d+)\)$/, 'Ошибка сервера ($1)'],
       [/^(\d+) users$/, '$1 польз.'],
       [/^(\d+) lines$/, '$1 строк'],
       [/^(\d+) entries$/, '$1 записей'],
@@ -30,12 +31,45 @@
       [/^(\d+) selected$/, 'Выбрано: $1'],
       [/^● Online ×(\d+)$/, '● В сети ×$1'],
       [/^(\d+) outbound packet\(s\) were dropped by server backpressure\.$/, '$1 исходящих пакетов потеряно из-за backpressure сервера.'],
+      [/^The server dropped (\d+) packet\(s\) in current sessions\.$/, 'Сервер отбросил пакеты в текущих сессиях ($1).'],
     ],
   };
 
   // English-string -> translation. 'en' is identity (no entry needed).
   const DICT = {
     ru: {
+      "Status refresh": "Обновление статуса",
+      "Last update": "Обновлено",
+      "Profiles needing attention": "Профили требуют внимания",
+      "Has active sessions": "Есть сессии",
+      "No active sessions": "Без активных сессий",
+      "Loading profiles…": "Загружаем профили…",
+      "No transport profiles configured.": "Транспортные профили не настроены.",
+      "Session traffic": "Трафик сессий",
+      "Profile details": "Подробности профиля",
+      "Overview": "Обзор",
+      "Packets dropped by server": "Пакеты отброшены сервером",
+      "Traffic and drops cover currently connected sessions.": "Трафик и отброшенные пакеты учитываются по текущим сессиям.",
+      "UDP receive queue": "Очередь приёма UDP",
+      "Peak queue depth": "Пиковая глубина очереди",
+      "Queue wait p95": "Время ожидания p95",
+      "Dequeued packets": "Пакеты, извлечённые из очереди",
+      "Cancelled packets": "Отменённые пакеты",
+      "Queue wait measures packet handoff inside the server.": "Время ожидания измеряется при передаче пакетов внутри сервера.",
+      "Checking worker status…": "Проверяем состояние воркера…",
+      "Worker responding": "Воркер отвечает",
+      "Data may be out of date": "Возможно, данные устарели",
+      "Showing the last successful snapshot": "Показаны данные последнего успешного запроса",
+      "Could not load transport status": "Не удалось загрузить состояние транспорта",
+      "Invalid transport health response": "Некорректный ответ о состоянии транспорта",
+      "Loading direct peer status…": "Загружаем состояние прямых связей…",
+      "Direct peer policy": "Политика прямой связи",
+      "Tunnel MTU": "MTU туннеля",
+      "Launch a profile": "Запуск профиля",
+      "Choose a masking mode. The panel checks the interface, subnet and port, then saves the profile and requests a worker restart.": "Выберите режим маскировки. Панель проверит интерфейс, подсеть и порт, затем сохранит профиль и запросит перезапуск воркера.",
+      "What the profile includes": "Что входит в профиль",
+      "Quick Start configures TUN, NAT, DNS, MTU 1400 and authenticated roaming. TCP profiles also enable stream bonding.": "Быстрый старт настраивает TUN, NAT, DNS, MTU 1400 и роуминг с аутентификацией. В TCP-профилях также включается объединение потоков.",
+      "Choose which server events to send to Telegram or a webhook. Each channel has separate settings and a test button.": "Выберите события сервера для отправки в Telegram или webhook. У каждого канала свои настройки и кнопка проверки.",
       'Created': 'Создан',
       'Paused': 'Приостановлено',
       'Revocation pending': 'Ожидается отзыв разрешения',
@@ -77,11 +111,45 @@
       'Users': 'Пользователи',
       'Config': 'Конфигурация',
       'Configuration': 'Конфигурация',
-      'API sections': 'Разделы API',
-      'API users': 'Пользователи API',
+      'Session expired — please reload the page': 'Сессия истекла. Обновите страницу.',
+      'Network error — the server may be restarting': 'Ошибка сети. Возможно, сервер перезапускается.',
+      'API tokens': 'Токены API',
+      'Qeli API token:': 'Токен API Qeli:',
+      'VPN password for': 'Пароль VPN для',
+      'Read the configuration and its revision together.': 'Прочитайте конфигурацию вместе с её ревизией.',
+      'Change only the selected profile and preserve the original revision.': 'Измените только выбранный профиль и сохраните исходную ревизию.',
+      'Missing configuration revision': 'Отсутствует ревизия конфигурации',
+      'Expected one profile named': 'Ожидался один профиль с именем',
+      'Stop on a stale revision or other save failure.': 'При конфликте ревизии или ошибке сохранения остановите выполнение.',
+      'Review the saved settings and use the panel to restart Qeli.': 'Проверьте сохранённые настройки и перезапустите Qeli через панель.',
+      'Set {} first.': 'Сначала задайте {}.',
+      'Qeli rejected the request': 'Qeli отклонил запрос',
+      'The API token limit has been reached': 'Достигнут лимит токенов API',
+      'Token name must contain 1–64 characters without control characters or surrounding spaces': 'Имя токена должно содержать от 1 до 64 символов без управляющих символов и пробелов по краям',
+      'Each token grants administrator access. Use a separate token for each integration.': 'Каждый токен даёт права администратора. Используйте отдельный токен для каждой интеграции.',
+      'Base URL': 'Базовый URL',
+      'Copy URL': 'Скопировать URL',
+      'Create token': 'Создать токен',
+      'Copy token': 'Скопировать токен',
+      'Loading tokens…': 'Загружаем токены…',
+      'Loading methods…': 'Загружаем методы…',
+      'Filter by HTTP method': 'Фильтр по HTTP-методу',
+      'All methods': 'Все методы',
+      'Back to methods': 'К списку методов',
+      'Copy endpoint': 'Скопировать адрес',
+      'Example request': 'Пример запроса',
+      'Copy request': 'Скопировать запрос',
+      'Bash command': 'Команда Bash',
+      'Set QELI_API_TOKEN in the same shell before running the request.': 'Задайте QELI_API_TOKEN в той же оболочке перед запуском запроса.',
+      'Copy token setup': 'Скопировать ввод токена',
+      'Save the JSON body as request.json before running this request.': 'Перед запуском сохраните тело JSON в файле request.json.',
+      "This example changes the selected profile's MTU and requests a worker restart.": 'Пример меняет MTU выбранного профиля и запрашивает перезапуск VPN-процесса.',
+      'URL copied': 'URL скопирован',
+      'Endpoint copied': 'Адрес скопирован',
+      'Request copied': 'Запрос скопирован',
+      'Token setup copied': 'Команда для ввода токена скопирована',
       'API methods': 'Методы API',
       'Methods': 'Методы',
-      'Each token grants administrator access to the API. Give each integration its own token so you can revoke it independently.': 'Каждый токен даёт права администратора API. Выдавайте отдельный токен каждой интеграции, чтобы отзывать их по одному.',
       'Token name': 'Имя токена',
       'Issue token': 'Выпустить токен',
       'Copy this token now. Its value is shown only once.': 'Скопируйте токен. Его значение показывается только один раз.',
@@ -89,15 +157,7 @@
       'Rotate token': 'Перевыпустить токен',
       'Revoke token': 'Отозвать токен',
       'No API tokens issued.': 'Токены API ещё не выпущены.',
-      'Send your token in the Authorization header over HTTPS.': 'Передавайте токен в заголовке Authorization по HTTPS.',
-      'API base path': 'Базовый путь API',
       'Search API methods': 'Поиск по методам API',
-      'The examples use Bash, curl and jq. Enter your API token once in the same shell.': 'В примерах используются Bash, curl и jq. Введите токен API один раз в той же оболочке.',
-      'Example: read, edit, save and apply': 'Пример: прочитать, изменить, сохранить и применить',
-      'curl example': 'Пример curl',
-      'The example changes the chosen profile\'s MTU. The restart response confirms that Qeli accepted the request.': 'Пример меняет MTU выбранного профиля. Ответ на перезапуск подтверждает, что Qeli принял запрос.',
-      'Copy example': 'Копировать пример',
-      'Example copied': 'Пример скопирован',
       'No matching API methods.': 'Подходящих методов API нет.',
       'Invalid API method response': 'Некорректный ответ со списком методов API',
       'Invalid API token response': 'Некорректный ответ API токенов',
@@ -192,6 +252,39 @@
       'Live server sessions joined with the effective, secret-free transport configuration. Expand a profile to inspect MTU, DNS, routing, buffers and masking.':
         'Текущие серверные сессии вместе с эффективной конфигурацией транспорта без секретов. Разверните профиль, чтобы проверить MTU, DNS, маршрутизацию, буферы и маскировку.',
       'Search profiles': 'Поиск профилей',
+      'Profile enabled': 'Профиль включён',
+      'IPv6 forwarding interface': 'Интерфейс IPv6-пересылки',
+      'NDP proxy interface': 'Интерфейс NDP-прокси',
+      'NAT interface': 'Интерфейс NAT',
+      'Recordizer policy': 'Политика Recordizer',
+      'Allowed IP or CIDR': 'Разрешённый IP или CIDR',
+      'Allowed browser origin': 'Разрешённый источник браузера',
+      'Trusted proxy address': 'Адрес доверенного прокси',
+      'Extra listener': 'Дополнительный адрес прослушивания',
+      'Excluded IPv6 address': 'Исключённый IPv6-адрес',
+      'Excluded IP': 'Исключённый IP',
+      'Reservation username': 'Пользователь для резервирования',
+      'Reserved IPv4 address': 'Зарезервированный IPv4-адрес',
+      'Reserved IPv6 address': 'Зарезервированный IPv6-адрес',
+      'Route network': 'Сеть маршрута',
+      'Route gateway': 'Шлюз маршрута',
+      'Route metric': 'Метрика маршрута',
+      'Route description': 'Описание маршрута',
+      'DNS server pushed to clients': 'DNS-сервер для отправки клиентам',
+      'Upstream DNS server': 'Внешний DNS-сервер',
+      'Blocked domain': 'Заблокированный домен',
+      'Accepted short_id': 'Допустимый short_id',
+      'Round size (bytes)': 'Размер округления (байты)',
+      'Remove item': 'Удалить запись',
+      'Select user {}': 'Выбрать пользователя {}',
+      'Select users on this page': 'Выбрать пользователей на странице',
+      'Active blocks': 'Активные блокировки',
+      'Line limit': 'Лимит строк',
+      'Rows per page': 'Строк на странице',
+      'Sort by': 'Сортировка',
+      'Filter by profile': 'Фильтр по профилю',
+      'Reset filters': 'Сбросить фильтры',
+      'Masking mode': 'Режим маскировки',
       'Filter by state': 'Фильтр по состоянию',
       'All states': 'Все состояния',
       'Active': 'Активен',
@@ -345,7 +438,8 @@
       'Uptime': 'Время в сети',
       '↑ Sent': '↑ Отпр.',
       '↓ Recv': '↓ Прин.',
-      'Bandwidth': 'Полоса',
+      'Default': 'По умолчанию',
+      'Bandwidth': 'Лимит скорости',
       'Actions': 'Действия',
       'Set bandwidth': 'Задать полосу',
       'Kick': 'Отключить',
@@ -1292,6 +1386,33 @@
       'Notification settings were not loaded:': 'Настройки уведомлений не загружены:',
       'Notification settings were not loaded: ': 'Настройки уведомлений не загружены: ',
       'Test sent — see the result': 'Тест отправлен — см. результат',
+      'Loading notification settings…': 'Загружаем настройки уведомлений…',
+      'Could not load current notification settings': 'Не удалось загрузить актуальные настройки уведомлений',
+      'Delivery channels': 'Каналы доставки',
+      'Shared settings': 'Общие настройки',
+      'Shown in messages from both channels. Optional.': 'Имя отображается в сообщениях обоих каналов. Поле необязательное.',
+      'Automatic notifications': 'Автоматическая отправка',
+      'Destination': 'Получатель',
+      'Get a bot token from @BotFather.': 'Токен бота можно получить в @BotFather.',
+      'Leave blank to keep the saved token.': 'Пустое поле сохраняет действующий токен.',
+      'Token saved': 'Токен сохранён',
+      'ID of the user, group or channel that receives messages.': 'ID пользователя, группы или канала для получения сообщений.',
+      'Receives events as JSON over HTTP POST. Use HTTPS for encrypted delivery.': 'Получает события в формате JSON через HTTP POST. HTTPS шифрует доставку.',
+      'Sending test…': 'Отправляем тест…',
+      'Fill in the destination to send a test.': 'Укажите получателя для пробной отправки.',
+      'Uses the values entered here.': 'Тест использует значения из полей.',
+      'Saving with Telegram disabled removes the bot token.': 'При сохранении настроек с выключенным Telegram токен бота удаляется.',
+      'Will be enabled': 'Включится после сохранения',
+      'Will be disabled': 'Выключится после сохранения',
+      'Reload settings before saving.': 'Обновите настройки перед сохранением.',
+      'No unsaved changes': 'Все изменения сохранены',
+      'Test notification sent': 'Пробное уведомление отправлено',
+      'Test delivery failed': 'Доставить пробное уведомление не удалось',
+      'Saving…': 'Сохраняем…',
+      'No events selected': 'События не выбраны',
+      'Select at least one event for automatic delivery.': 'Выберите хотя бы одно событие для автоматической отправки.',
+      'Notification settings changed while saving; reload and retry': 'Настройки уведомлений изменились. Обновите их и повторите сохранение.',
+      'Webhook is enabled but its URL is empty': 'Автоотправка через webhook включена. Укажите URL.',
       'Bot token': 'Токен бота',
       'Create a bot with @BotFather and paste its token. Write-only — leave blank to keep the current one.':
         'Создайте бота через @BotFather и вставьте его токен. Только запись — оставьте пустым, чтобы сохранить текущий.',
@@ -1304,8 +1425,8 @@
       'An HTTP(S) endpoint that receives a JSON POST: { event, detail, text, ts }. HTTPS recommended.':
         'HTTP(S)-эндпоинт, принимающий JSON POST: { event, detail, text, ts }. Рекомендуется HTTPS.',
       'Events': 'События',
-      'Server start / restart': 'Старт / рестарт сервера',
-      'The control plane came up (e.g. after a restart).': 'Управляющий слой поднялся (например, после рестарта).',
+      'Server start / restart': 'Запуск или перезапуск сервера',
+      'Qeli started or restarted.': 'Qeli запустился или перезапустился.',
       'Quota breach': 'Превышение квоты',
       'A user hit their data cap or their subscription expired.': 'Пользователь исчерпал лимит трафика или истёк срок подписки.',
       'Panel login lockout': 'Блокировка входа в панель',
@@ -1313,11 +1434,11 @@
       'VPN auth IP lockout': 'Блокировка IP (VPN-авторизация)',
       'An IP was locked out after repeated wrong VPN login/password.': 'IP заблокирован после повторного неверного логина/пароля VPN.',
       'Config restored': 'Конфиг восстановлен',
-      'The /etc/qeli config was restored from a backup.': 'Конфиг /etc/qeli восстановлен из бэкапа.',
+      'Settings were restored from a backup.': 'Настройки восстановлены из резервной копии.',
       'Client connected': 'Клиент подключился',
-      'A client established a new tunnel session. Can be frequent — off by default.': 'Клиент установил новую туннельную сессию. Может быть частым — по умолчанию выкл.',
+      'A client established a new VPN session. This event can be frequent.': 'Клиент установил VPN-сессию. Событие может приходить часто.',
       'Client disconnected': 'Клиент отключился',
-      'A client tunnel session ended (TCP clean close). Off by default.': 'Туннельная сессия клиента завершилась (чистое TCP-закрытие). По умолчанию выкл.',
+      'A client VPN session ended.': 'VPN-сессия клиента завершилась.',
       'Send test': 'Отправить тест',
       'Test result': 'Результат теста',
       'Password changed while hashing. Run Hash again.': 'Пароль изменён во время хеширования. Нажмите «Hash» повторно.',
@@ -1401,6 +1522,7 @@
       "No recoverable password for this user (created before re-issue was enabled, or the key changed). Reset to issue a new config — the user's old config will stop working.": 'Пароль этого пользователя восстановить нельзя (создан до включения перевыпуска или ключ сменился). Нажмите «Сброс», чтобы выдать новый конфиг — старый конфиг пользователя перестанет работать.',
 
       // ── blocked IPs ──
+      'VPN and panel blocks are listed separately. Both lists refresh every 5 seconds.': 'Блокировки VPN и панели показаны отдельно. Оба списка обновляются каждые 5 секунд.',
       'Source IPs currently locked by brute-force protection, kept as two separate journals. Locks clear on their own after the timeout; here you can release them early. Auto-refreshes every 5s.':
         'IP-адреса, заблокированные сейчас защитой от подбора; хранятся двумя отдельными журналами. Блокировки снимаются сами по истечении таймаута — здесь их можно снять досрочно. Автообновление каждые 5 с.',
 
@@ -1520,6 +1642,7 @@
       'Peer': 'Пир',
       'Drop': 'Потери',
       'metrics sampler unreachable': 'сборщик метрик недоступен',
+      'Load overlay': 'Нагрузка',
       'Overlay host CPU % (dashed) and client count (dotted)':
         'Наложить % CPU хоста (пунктир) и число клиентов (точки)',
       'Packets dropped by writer backpressure / rate-limit':
@@ -1665,7 +1788,7 @@
   };
 
   const STORAGE_KEY = 'qeli_lang';
-  const ATTRS = ['placeholder', 'title', 'aria-label'];
+  const ATTRS = ['placeholder', 'title', 'aria-label', 'data-label'];
   const origText = new WeakMap(); // text node -> original EN string
   let lang = localStorage.getItem(STORAGE_KEY) || 'en';
   let observer = null;
@@ -1710,7 +1833,7 @@
   function processAttrs(el) {
     if (!el.hasAttribute) return;
     for (const a of ATTRS) {
-      if (!el.hasAttribute(a)) continue;
+      if (!el.hasAttribute(a) || el.hasAttribute(':' + a) || el.hasAttribute('x-bind:' + a)) continue;
       const stash = 'data-i18n-' + a;
       let en = el.getAttribute(stash);
       if (en === null) {
@@ -1730,7 +1853,7 @@
     let n;
     while ((n = tw.nextNode())) nodes.push(n);
     nodes.forEach(processText);
-    if (root.querySelectorAll) root.querySelectorAll('[placeholder],[title]').forEach(processAttrs);
+    if (root.querySelectorAll) root.querySelectorAll(ATTRS.map(name => '[' + name + ']').join(',')).forEach(processAttrs);
     if (root.nodeType === Node.ELEMENT_NODE) processAttrs(root);
   }
 
@@ -1770,6 +1893,7 @@
 
   function apply() {
     if (!observer) return;
+    document.documentElement.lang = lang;
     // <title> lives in <head>, which the body walker never reaches — translate the
     // browser-tab title here against the same dictionary (keys are the rendered
     // strings, e.g. 'Qeli — Dashboard').

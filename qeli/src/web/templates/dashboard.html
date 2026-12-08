@@ -112,7 +112,7 @@
           <span><span class="inline-block w-2 h-2 rounded-sm align-middle" style="background:var(--blue-2)"></span> ↓ <span class="text-white font-mono" x-text="sys.down_mbps || 0"></span></span>
           <span><span class="inline-block w-2 h-2 rounded-sm align-middle" style="background:var(--green-2,#10b981)"></span> ↑ <span class="text-white font-mono" x-text="sys.up_mbps || 0"></span></span>
           <span style="color:var(--txt-dim)">Mbps</span>
-          <button class="btn btn-ghost btn-sm py-0.5 px-2" @click="showLoad = !showLoad" :class="showLoad ? 'text-amber-400' : ''" title="Overlay host CPU % (dashed) and client count (dotted)">load</button>
+          <button class="btn btn-ghost btn-sm py-0.5 px-2" @click="showLoad = !showLoad" :class="showLoad ? 'text-amber-400' : ''" :aria-pressed="showLoad" title="Overlay host CPU % (dashed) and client count (dotted)">Load overlay</button>
         </div>
       </div>
       <svg viewBox="0 0 334 104" preserveAspectRatio="none" class="w-full" style="height:118px">
@@ -216,17 +216,17 @@
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <input class="inp text-xs py-1.5 px-2 h-8" style="width:12rem" type="search"
-               placeholder="Search clients…" x-model="search"
+               placeholder="Search clients…" aria-label="Search clients…" x-model="search"
                @input.debounce.200ms="[page = 1, refreshView()]">
         <select class="inp inp-compact inp-fit flex-shrink-0"
-                x-model="filterProfile" @change="[page = 1, refreshView()]">
+                aria-label="Filter by profile" x-model="filterProfile" @change="[page = 1, refreshView()]">
           <option value="">All profiles</option>
           <template x-for="p in profiles" :key="p.name">
             <option data-i18n-skip :value="p.name" x-text="p.name"></option>
           </template>
         </select>
         <select class="inp inp-compact inp-fit flex-shrink-0"
-                x-model="sortMode" @change="[page = 1, refreshView()]">
+                aria-label="Sort by" x-model="sortMode" @change="[page = 1, refreshView()]">
           <option value="uptime_desc">Longest online</option>
           <option value="username_asc">Username A–Z</option>
           <option value="profile_asc">Profile A–Z</option>
@@ -234,7 +234,7 @@
           <option value="drops_desc">Most drops</option>
         </select>
         <select class="inp inp-compact inp-fit flex-shrink-0"
-                x-model.number="pageSize" @change="page = 1">
+                aria-label="Rows per page" x-model.number="pageSize" @change="page = 1">
           <option value="25">25 rows</option>
           <option value="50">50 rows</option>
           <option value="100">100 rows</option>
@@ -252,52 +252,52 @@
     </div>
 
     <div class="overflow-x-auto" x-show="filtered.length > 0">
-    <table class="w-full" style="min-width:1120px">
-      <thead>
-        <tr>
-          <th class="tbl-th">Profile</th>
-          <th class="tbl-th">Username</th>
-          <th class="tbl-th">IP Address</th>
-          <th class="tbl-th">Peer</th>
-          <th class="tbl-th" title="Self-reported by the client, not verified by the server">Client</th>
-          <th class="tbl-th">Uptime</th>
-          <th class="tbl-th text-right">↑ Sent</th>
-          <th class="tbl-th text-right">↓ Recv</th>
-          <th class="tbl-th text-right" title="Packets dropped by writer backpressure / rate-limit">Drop</th>
-          <th class="tbl-th text-right">Bandwidth</th>
-          <th class="tbl-th text-right">Actions</th>
+    <table role="table" aria-label="Connected Clients" class="w-full responsive-table responsive-sessions">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader" class="tbl-th">Profile</th>
+          <th scope="col" role="columnheader" class="tbl-th">Username</th>
+          <th scope="col" role="columnheader" class="tbl-th">IP Address</th>
+          <th scope="col" role="columnheader" class="tbl-th">Peer</th>
+          <th scope="col" role="columnheader" class="tbl-th" title="Self-reported by the client, not verified by the server">Client</th>
+          <th scope="col" role="columnheader" class="tbl-th">Uptime</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">↑ Sent</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">↓ Recv</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right" title="Packets dropped by writer backpressure / rate-limit">Drop</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Bandwidth</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup">
         <template x-for="c in pageClients" :key="clientKey(c)">
-          <tr>
-            <td class="tbl-td">
+          <tr role="row">
+            <td class="tbl-td" role="cell" data-label="Profile">
               <span class="badge" :class="c.profile.includes('udp') ? 'badge-udp' : 'badge-tcp'" x-text="c.profile"></span>
               <span x-show="(c.streams || 1) > 1" class="text-xs text-slate-500 ml-1" :title="c.streams + ' bonded streams'" x-text="'×' + c.streams"></span>
             </td>
-            <td class="tbl-td font-medium text-white" x-text="c.username"></td>
-            <td class="tbl-td font-mono text-slate-300 text-xs" x-text="c.ip"></td>
-            <td class="tbl-td font-mono text-slate-400 text-xs" x-text="c.peer || '—'"></td>
-            <td class="tbl-td text-xs" :title="c.client_version ? 'Self-reported by the client, not verified' : 'This client does not report its version'">
+            <td class="tbl-td record-title record-wide font-medium text-white" x-text="c.username" role="cell" data-label="Username"></td>
+            <td class="tbl-td font-mono text-slate-300 text-xs" x-text="c.ip" role="cell" data-label="IP Address"></td>
+            <td class="tbl-td font-mono text-slate-400 text-xs" x-text="c.peer || '—'" role="cell" data-label="Peer"></td>
+            <td class="tbl-td text-xs" :title="c.client_version ? 'Self-reported by the client, not verified' : 'This client does not report its version'" role="cell" data-label="Client">
               <span x-show="c.client_version" class="text-slate-300" x-text="c.client_version"></span>
               <span x-show="c.client_version && c.client_platform" class="text-slate-500 ml-1" x-text="c.client_platform"></span>
               <span x-show="!c.client_version" class="text-slate-600">—</span>
             </td>
-            <td class="tbl-td text-slate-300" x-text="dur(c.connected_secs)"></td>
-            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_sent)"></td>
-            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_recv)"></td>
-            <td class="tbl-td text-right text-xs" :class="(c.dropped||0) > 0 ? 'text-amber-400' : 'text-slate-600'" x-text="c.dropped || 0"></td>
-            <td class="tbl-td text-right">
+            <td class="tbl-td text-slate-300" x-text="dur(c.connected_secs)" role="cell" data-label="Uptime"></td>
+            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_sent)" role="cell" data-label="↑ Sent"></td>
+            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_recv)" role="cell" data-label="↓ Recv"></td>
+            <td class="tbl-td text-right text-xs" :class="(c.dropped||0) > 0 ? 'text-amber-400' : 'text-slate-600'" x-text="c.dropped || 0" role="cell" data-label="Drop"></td>
+            <td class="tbl-td text-right" role="cell" data-label="Bandwidth">
               <span x-show="c.bandwidth_limit_mbps === 0" class="text-slate-500 text-xs">∞</span>
               <span x-show="c.bandwidth_limit_mbps > 0" class="text-slate-300" x-text="c.bandwidth_limit_mbps + ' Mbps'"></span>
             </td>
-            <td class="tbl-td text-right">
+            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
               <div class="flex items-center justify-end gap-1.5">
-                <button class="btn btn-warn btn-sm" @click="openBw(c)" title="Set bandwidth">
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                <button class="btn btn-warn btn-sm" @click="openBw(c)" title="Set bandwidth" aria-label="Set bandwidth">
+                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span class="record-action-text" aria-hidden="true">Set bandwidth</span>
                 </button>
-                <button class="btn btn-danger btn-sm" @click="kick(c)" title="Kick">
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                <button class="btn btn-danger btn-sm" @click="kick(c)" title="Kick" aria-label="Kick">
+                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg><span class="record-action-text" aria-hidden="true">Kick</span>
                 </button>
               </div>
             </td>

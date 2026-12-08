@@ -26,7 +26,7 @@ use axum::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Mutation endpoints must distinguish a missing field from a malformed body.
 /// Indexing a scalar/array as an object otherwise silently selects default limits.

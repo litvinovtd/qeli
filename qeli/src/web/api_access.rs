@@ -1,4 +1,4 @@
-use crate::{api_tokens, server::ServerState};
+use crate::{api_tokens, config::server::WebConfig, server::ServerState};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::Next;
@@ -33,8 +33,7 @@ fn unauthorized() -> Response {
     response
 }
 
-fn secure_transport(state: &ServerState, req: &Request) -> bool {
-    let settings = &state.config.web;
+fn secure_transport(settings: &WebConfig, req: &Request) -> bool {
     if settings.tls {
         return true;
     }
@@ -72,7 +71,7 @@ pub(super) async fn require_bearer(
     let Some(token) = bearer(req.headers()) else {
         return unauthorized();
     };
-    if !secure_transport(&state, &req) {
+    if !secure_transport(&*state.live_web.read().await, &req) {
         return error(
             StatusCode::FORBIDDEN,
             "Use HTTPS or a loopback SSH tunnel for the Qeli API",
@@ -109,18 +108,20 @@ pub(super) async fn require_panel_admin(
     req: Request,
     next: Next,
 ) -> Response {
-    if !super::auth::is_panel_admin(req.headers(), &*state.live_web.read().await) {
+    let web = state.live_web.read().await;
+    if !super::auth::is_panel_admin(req.headers(), &web) {
         return error(
             StatusCode::UNAUTHORIZED,
             "Sign in to the panel as administrator",
         );
     }
-    if !secure_transport(&state, &req) {
+    if !secure_transport(&web, &req) {
         return error(
             StatusCode::FORBIDDEN,
             "Use HTTPS or a loopback SSH tunnel to manage tokens",
         );
     }
+    drop(web);
     next.run(req).await
 }
 
@@ -171,6 +172,127 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
+    async fn api_token_routes_follow_the_live_proxy_policy() {
+        let directory = api_tokens::tests::TestDirectory::new();
+        let path = directory.path().join("tokens.json");
+        let token = api_tokens::change(&path, "automation", api_tokens::Change::Issue)
+            .unwrap()
+            .unwrap();
+        let mut config = crate::config::server::ServerConfig::default();
+        config.web.password_hash = "test-password-hash".into();
+        config.web.persist_session_key = false;
+        config.web.tls = false;
+        let cookie = format!(
+            "{}={}",
+            super::super::auth::COOKIE_NAME,
+            super::super::auth::make_session_token(&config.web)
+        );
+        let state = crate::server::test_api_state(config, &directory.path().join("server.conf"));
+        let app = axum::Router::new()
+            .nest("/api/v1", super::super::integration_routes(state.clone()))
+            .nest("/api", super::super::token_routes(state.clone()))
+            .layer(Extension(TokenStore(path)))
+            .with_state(state.clone());
+        let proxy: SocketAddr = "192.0.2.14:41000".parse().unwrap();
+        let call = |uri, header, value: &str| {
+            let req = HttpRequest::builder()
+                .uri(uri)
+                .header("x-forwarded-proto", "https")
+                .header(header, value)
+                .extension(ConnectInfo(proxy))
+                .body(Body::empty())
+                .unwrap();
+            app.clone().oneshot(req)
+        };
+        let bearer = format!("Bearer {token}");
+        state.live_web.write().await.trusted_proxies = vec![proxy.ip().to_string()];
+        for (uri, header, value) in [
+            ("/api/v1/methods", header::AUTHORIZATION, bearer.as_str()),
+            ("/api/tokens", header::COOKIE, cookie.as_str()),
+        ] {
+            assert_eq!(
+                call(uri, header, value).await.unwrap().status(),
+                StatusCode::OK
+            );
+        }
+        state.live_web.write().await.trusted_proxies.clear();
+        for (uri, header, value) in [
+            ("/api/v1/methods", header::AUTHORIZATION, bearer.as_str()),
+            ("/api/tokens", header::COOKIE, cookie.as_str()),
+        ] {
+            assert_eq!(
+                call(uri, header, value).await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn api_token_config_body_limit_and_client_command_validation() {
+        let directory = api_tokens::tests::TestDirectory::new();
+        let path = directory.path().join("tokens.json");
+        let token = api_tokens::change(&path, "automation", api_tokens::Change::Issue)
+            .unwrap()
+            .unwrap();
+        let mut config = crate::config::server::ServerConfig::default();
+        config.web.tls = true;
+        let state = crate::server::test_api_state(config, &directory.path().join("server.conf"));
+        let app = super::super::integration_routes(state.clone())
+            .layer(Extension(TokenStore(path)))
+            .with_state(state);
+        let call = |method, uri, body: serde_json::Value| {
+            let req = HttpRequest::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            app.clone().oneshot(req)
+        };
+        let raw = "# ".to_owned() + &"x".repeat(2 * 1024 * 1024) + "\n";
+        // An invalid revision keeps this a read-only test. The handler must see
+        // the complete payload and report its regular configuration error.
+        let response = call(
+            "PUT",
+            "/config/raw",
+            json!({"raw":raw,"expected_revision":"stale"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        for (uri, body, expected) in [
+            (
+                "/clients/alice/kick",
+                json!({"profile":42}),
+                "profile must be a string",
+            ),
+            (
+                "/clients/alice/kick",
+                json!([]),
+                "request body must be a JSON object",
+            ),
+            (
+                "/clients/alice/bandwidth",
+                json!({}),
+                "mbps is required; use 0 to remove the override",
+            ),
+            (
+                "/clients/alice/bandwidth",
+                json!({"mbps":null}),
+                "mbps is required; use 0 to remove the override",
+            ),
+        ] {
+            let response = call("POST", uri, body).await.unwrap();
+            let reply: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(reply["ok"], false);
+            assert_eq!(reply["error"], expected);
+        }
+    }
+
+    #[tokio::test]
     async fn api_token_routes_separate_bearer_from_panel_and_observe_revocation() {
         let directory = api_tokens::tests::TestDirectory::new();
         let path = directory.path().join("tokens.json");
@@ -218,7 +340,7 @@ mod tests {
                 req = req.header(header::ORIGIN, origin);
             }
             app.clone()
-                .oneshot(req.body(Body::from(r#"{"name":"NetworkHelm"}"#)).unwrap())
+                .oneshot(req.body(Body::from(r#"{"name":"automation"}"#)).unwrap())
         };
 
         let response = call(
@@ -264,7 +386,39 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
-        let replacement = api_tokens::change(&path, "NetworkHelm", api_tokens::Change::Rotate)
+        for (method, endpoint) in [
+            ("POST", "/api/v1/usage/alice/limit"),
+            ("POST", "/api/v1/blocked/clear?surface=panel"),
+            ("GET", "/api/v1/backup"),
+            ("POST", "/api/v1/restore"),
+            ("POST", "/api/v1/identity/tcp/rotate"),
+            ("POST", "/api/v1/notify/test"),
+            ("GET", "/api/v1/client/profiles"),
+        ] {
+            let response = call(method, endpoint, Some(cookie.clone()), None, None)
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{endpoint}");
+        }
+        let response = call("GET", "/api/v1/methods", None, Some(token.clone()), None)
+            .await
+            .unwrap();
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        let methods = catalog["methods"].as_array().unwrap();
+        assert!(methods
+            .iter()
+            .any(|entry| entry["path"] == "/api/v1/backup" && entry["method"] == "GET"));
+        assert!(methods.iter().any(|entry| entry["path"]
+            == "/api/v1/client/profiles/{name}/connect"
+            && entry["method"] == "POST"));
+        assert!(methods.iter().all(|entry| !entry["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("/api/v1/tokens")));
+
+        let replacement = api_tokens::change(&path, "automation", api_tokens::Change::Rotate)
             .unwrap()
             .unwrap();
         let response = call("GET", "/api/v1/methods", None, Some(token), None)

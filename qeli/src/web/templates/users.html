@@ -27,10 +27,10 @@
 
   <div class="flex flex-wrap items-center gap-2 mb-3">
     <input class="inp text-xs py-1.5 px-2 h-8" style="width:14rem" type="search"
-           placeholder="Search users…" x-model="search"
+           placeholder="Search users…" aria-label="Search users…" x-model="search"
            @input.debounce.200ms="[page = 1, refreshUserView()]">
     <select class="inp inp-compact inp-fit"
-            x-model="statusFilter" @change="[page = 1, refreshUserView()]">
+            aria-label="Filter by state" x-model="statusFilter" @change="[page = 1, refreshUserView()]">
       <option value="">All statuses</option>
       <option value="online">Online</option>
       <option value="offline">Offline</option>
@@ -38,7 +38,7 @@
       <option value="disabled">Disabled</option>
     </select>
     <select class="inp inp-compact inp-fit"
-            x-model="sortMode" @change="[page = 1, refreshUserView()]">
+            aria-label="Sort by" x-model="sortMode" @change="[page = 1, refreshUserView()]">
       <option value="online_desc">Online first</option>
       <option value="online_asc">Offline first</option>
       <option value="username_asc">Username A–Z</option>
@@ -60,7 +60,7 @@
       <option value="created_asc">Oldest users</option>
     </select>
     <select class="inp inp-compact inp-fit"
-            x-model.number="pageSize" @change="page = 1">
+            aria-label="Rows per page" x-model.number="pageSize" @change="page = 1">
       <option value="25">25 rows</option>
       <option value="50">50 rows</option>
       <option value="100">100 rows</option>
@@ -84,30 +84,34 @@
       <span x-text="users.length ? 'No matching users' : 'No users configured'"></span>
     </div>
     <div class="overflow-x-auto" x-show="filteredUsers.length > 0">
-    <table class="w-full" style="min-width:1080px">
-      <thead>
-        <tr>
-          <th class="tbl-th" style="width:2rem"><input type="checkbox" :checked="allSel" @change="toggleAll()"></th>
-          <th class="tbl-th" :aria-sort="sortState('username')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('username')"><span>Username</span><span aria-hidden="true" x-text="sortMark('username')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('online')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('online')"><span>Status</span><span aria-hidden="true" x-text="sortMark('online')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('address')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('address')"><span>Tunnel addresses</span><span aria-hidden="true" x-text="sortMark('address')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('bandwidth')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('bandwidth')"><span>Bandwidth</span><span aria-hidden="true" x-text="sortMark('bandwidth')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('usage')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('usage')"><span>Data usage</span><span aria-hidden="true" x-text="sortMark('usage')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('group')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('group')"><span>Group</span><span aria-hidden="true" x-text="sortMark('group')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('profiles')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('profiles')"><span>Profiles</span><span aria-hidden="true" x-text="sortMark('profiles')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('sessions')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('sessions')"><span>Max Sessions</span><span aria-hidden="true" x-text="sortMark('sessions')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('created')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('created')"><span>Created</span><span aria-hidden="true" x-text="sortMark('created')"></span></button></th>
-          <th class="tbl-th text-right">Actions</th>
+      <label class="record-page-selection">
+        <input type="checkbox" :checked="allSel" @change="toggleAll()">
+        <span>Select users on this page</span>
+      </label>
+    <table role="table" aria-label="Users" class="w-full responsive-table responsive-users">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader" class="tbl-th" style="width:2rem"><input type="checkbox" aria-label="Select users on this page" :checked="allSel" @change="toggleAll()"></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('username')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('username')"><span>Username</span><span aria-hidden="true" x-text="sortMark('username')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('online')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('online')"><span>Status</span><span aria-hidden="true" x-text="sortMark('online')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('address')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('address')"><span>Tunnel addresses</span><span aria-hidden="true" x-text="sortMark('address')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('bandwidth')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('bandwidth')"><span>Bandwidth</span><span aria-hidden="true" x-text="sortMark('bandwidth')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('usage')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('usage')"><span>Data usage</span><span aria-hidden="true" x-text="sortMark('usage')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('group')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('group')"><span>Group</span><span aria-hidden="true" x-text="sortMark('group')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('profiles')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('profiles')"><span>Profiles</span><span aria-hidden="true" x-text="sortMark('profiles')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('sessions')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('sessions')"><span>Max Sessions</span><span aria-hidden="true" x-text="sortMark('sessions')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('created')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('created')"><span>Created</span><span aria-hidden="true" x-text="sortMark('created')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup">
         <template x-for="u in pageUsers" :key="u.username">
-          <tr>
-            <td class="tbl-td"><input type="checkbox" :checked="selected.includes(u.username)" @change="toggleSel(u.username)"></td>
-            <td class="tbl-td">
+          <tr role="row">
+            <td class="tbl-td record-selection" role="cell"><input type="checkbox" :aria-label="qeliTf('Select user {}', u.username)" :checked="selected.includes(u.username)" @change="toggleSel(u.username)"></td>
+            <td class="tbl-td record-title" role="cell" data-label="Username">
               <div class="font-semibold text-white" x-text="u.username"></div>
             </td>
-            <td class="tbl-td">
+            <td class="tbl-td" role="cell" data-label="Status">
               <div class="flex flex-col items-start gap-1">
                 <span class="badge" :class="usageFor(u.username).online ? 'badge-on' : 'badge-off'"
                       x-text="usageFor(u.username).online ? ('● Online' + ((usageFor(u.username).online_sessions || 0) > 1 ? ' ×' + usageFor(u.username).online_sessions : '')) : '○ Offline'"></span>
@@ -115,7 +119,7 @@
                       x-text="u.enabled ? 'Enabled' : 'Disabled'"></span>
               </div>
             </td>
-            <td class="tbl-td font-mono text-slate-300 text-xs">
+            <td class="tbl-td font-mono text-slate-300 text-xs" role="cell" data-label="Tunnel addresses">
               <template x-for="entry in addressRows(u)" :key="entry.address">
                 <div class="flex items-center gap-1.5 mb-1 last:mb-0">
                   <span x-text="entry.address"></span>
@@ -125,28 +129,28 @@
               </template>
               <div x-show="addressRows(u).length === 0">—</div>
             </td>
-            <td class="tbl-td text-xs">
+            <td class="tbl-td text-xs" role="cell" data-label="Bandwidth">
               <span class="text-slate-500" x-show="effectiveBandwidth(u) === 0">Unlimited</span>
               <span class="text-slate-300" x-show="effectiveBandwidth(u) > 0">
                 <span x-text="effectiveBandwidth(u)"></span> Mbps
               </span>
             </td>
-            <td class="tbl-td text-xs">
+            <td class="tbl-td record-wide text-xs" role="cell" data-label="Data usage">
               <div class="flex items-center gap-1.5">
                 <div class="h-1.5 rounded-full overflow-hidden flex-shrink-0" style="width:64px;background:var(--line)" :title="'Download vs cap'"><div class="h-full rounded-full" :style="'width:' + usagePct(usageFor(u.username)) + '%;background:' + usageColor(usageFor(u.username))"></div></div>
                 <span style="color:var(--txt-mut)" :title="'Download (server→client) — the metered direction'" x-text="'↓ ' + fmt(usageFor(u.username).used_down || 0) + (usageFor(u.username).data_limit_gb ? '/' + usageFor(u.username).data_limit_gb + 'G' : '')"></span>
                 <span style="color:var(--txt-dim)" :title="'Upload (client→server) — not metered'" x-text="'↑ ' + fmt(usageFor(u.username).used_up || 0)"></span>
                 <span style="color:var(--txt-dim)" x-show="usageFor(u.username).sessions" :title="usageFor(u.username).sessions + ' lifetime connections'" x-text="'· ' + usageFor(u.username).sessions + '×'"></span>
                 <span style="color:var(--txt-dim)" x-show="expStr(usageFor(u.username))" x-text="expStr(usageFor(u.username))"></span>
-                <button class="btn btn-ghost btn-sm ml-auto" style="padding:2px 7px" @click="openUsage(u.username, usageFor(u.username), 'limit')" title="Set data cap / expiry">⚙</button>
-                <button class="btn btn-ghost btn-sm" style="padding:2px 7px" @click="openUsage(u.username, usageFor(u.username), 'reset')" title="Reset usage counter">↺</button>
+                <button class="btn btn-ghost btn-sm ml-auto" style="padding:2px 7px" @click="openUsage(u.username, usageFor(u.username), 'limit')" title="Set data cap / expiry" aria-label="Set data cap / expiry">⚙<span class="record-action-text" aria-hidden="true">Set data cap / expiry</span></button>
+                <button class="btn btn-ghost btn-sm" style="padding:2px 7px" @click="openUsage(u.username, usageFor(u.username), 'reset')" title="Reset usage counter" aria-label="Reset usage counter">↺<span class="record-action-text" aria-hidden="true">Reset usage counter</span></button>
               </div>
             </td>
-            <td class="tbl-td">
+            <td class="tbl-td" role="cell" data-label="Group">
               <span class="text-slate-500 text-xs" x-show="!u.group">—</span>
               <span class="badge badge-tcp text-xs" x-show="u.group" x-text="u.group"></span>
             </td>
-            <td class="tbl-td">
+            <td class="tbl-td" role="cell" data-label="Profiles">
               <span class="text-slate-500 text-xs" x-show="!u.profiles || u.profiles.length === 0">all</span>
               <span class="flex flex-wrap gap-1" x-show="u.profiles && u.profiles.length">
                 <template x-for="pn in (u.profiles || [])" :key="pn">
@@ -154,15 +158,15 @@
                 </template>
               </span>
             </td>
-            <td class="tbl-td text-slate-400 text-xs" x-text="u.max_sessions > 0 ? u.max_sessions : 'default'"></td>
-            <td class="tbl-td text-xs whitespace-nowrap" :title="createdTitle(u)" x-text="fmtCreated(u)"></td>
-            <td class="tbl-td text-right">
+            <td class="tbl-td text-slate-400 text-xs" x-text="u.max_sessions > 0 ? u.max_sessions : 'Default'" role="cell" data-label="Max Sessions"></td>
+            <td class="tbl-td text-xs whitespace-nowrap" :title="createdTitle(u)" x-text="fmtCreated(u)" role="cell" data-label="Created"></td>
+            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
               <div class="flex items-center justify-end gap-1.5">
-                <button class="btn btn-ghost btn-sm" @click="openShare(u)" title="Share / QR">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm10 3h3m-3 3h6m0-6v3"/></svg>
+                <button class="btn btn-ghost btn-sm" @click="openShare(u)" title="Share / QR" aria-label="Share / QR">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm10 3h3m-3 3h6m0-6v3"/></svg><span class="record-action-text" aria-hidden="true">Share / QR</span>
                 </button>
-                <button class="btn btn-ghost btn-sm" @click="openEdit(u)" title="Edit">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                <button class="btn btn-ghost btn-sm" @click="openEdit(u)" title="Edit" aria-label="Edit">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
                 <template x-if="u.enabled">
                   <button class="btn btn-warn btn-sm" @click="setEnabled(u, false)" :disabled="saving === u.username" title="Disable">
@@ -178,8 +182,8 @@
                     Enable
                   </button>
                 </template>
-                <button class="btn btn-danger btn-sm" @click="del(u)" title="Delete">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                <button class="btn btn-danger btn-sm" @click="del(u)" title="Delete" aria-label="Delete">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg><span class="record-action-text" aria-hidden="true">Delete</span>
                 </button>
               </div>
             </td>
@@ -201,7 +205,7 @@
   </div>
 
   <!-- ── Groups ── -->
-  <div class="flex items-center justify-between mt-8 mb-4">
+  <div class="flex flex-wrap items-center justify-between gap-2 mt-8 mb-4">
     <h2 class="text-sm font-semibold text-white">Group templates <span class="text-slate-500 font-normal">— defaults a user inherits unless it overrides them</span></h2>
     <button class="btn btn-ghost btn-sm" @click="openGroup()">
       <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
@@ -210,30 +214,30 @@
   </div>
   <div class="card">
     <div x-show="groupsLoaded && !readErrors.groups && groups.length === 0" class="py-10 text-center text-slate-600 text-sm">No groups defined</div>
-    <table class="w-full" x-show="groups.length > 0">
-      <thead>
-        <tr>
-          <th class="tbl-th">Group</th>
-          <th class="tbl-th">Bandwidth limit</th>
-          <th class="tbl-th">Max sessions</th>
-          <th class="tbl-th">Allowed networks</th>
-          <th class="tbl-th text-right">Actions</th>
+    <table role="table" aria-label="Group templates" class="w-full responsive-table" x-show="groups.length > 0">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader" class="tbl-th">Group</th>
+          <th scope="col" role="columnheader" class="tbl-th">Bandwidth limit</th>
+          <th scope="col" role="columnheader" class="tbl-th">Max sessions</th>
+          <th scope="col" role="columnheader" class="tbl-th">Allowed networks</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup">
         <template x-for="g in groups" :key="g.name">
-          <tr>
-            <td class="tbl-td font-semibold text-white" x-text="g.name"></td>
-            <td class="tbl-td text-xs text-slate-300" x-text="g.bandwidth_limit_mbps != null ? (g.bandwidth_limit_mbps + ' Mbps') : '—'"></td>
-            <td class="tbl-td text-xs text-slate-300" x-text="g.max_sessions != null ? g.max_sessions : '—'"></td>
-            <td class="tbl-td text-xs font-mono text-slate-400" x-text="(g.allowed_networks && g.allowed_networks.length) ? g.allowed_networks.join(', ') : '—'"></td>
-            <td class="tbl-td text-right">
+          <tr role="row">
+            <td class="tbl-td record-title record-wide font-semibold text-white" x-text="g.name" role="cell" data-label="Group"></td>
+            <td class="tbl-td text-xs text-slate-300" x-text="g.bandwidth_limit_mbps != null ? (g.bandwidth_limit_mbps + ' Mbps') : '—'" role="cell" data-label="Bandwidth limit"></td>
+            <td class="tbl-td text-xs text-slate-300" x-text="g.max_sessions != null ? g.max_sessions : '—'" role="cell" data-label="Max sessions"></td>
+            <td class="tbl-td record-wide text-xs font-mono text-slate-400" x-text="(g.allowed_networks && g.allowed_networks.length) ? g.allowed_networks.join(', ') : '—'" role="cell" data-label="Allowed networks"></td>
+            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
               <div class="flex items-center justify-end gap-1.5">
-                <button class="btn btn-ghost btn-sm" @click="openGroup(g)" title="Edit">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                <button class="btn btn-ghost btn-sm" @click="openGroup(g)" title="Edit" aria-label="Edit">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
-                <button class="btn btn-danger btn-sm" @click="delGroup(g)" title="Delete">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                <button class="btn btn-danger btn-sm" @click="delGroup(g)" title="Delete" aria-label="Delete">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg><span class="record-action-text" aria-hidden="true">Delete</span>
                 </button>
               </div>
             </td>

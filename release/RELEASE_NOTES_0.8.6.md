@@ -21,6 +21,10 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 - В macOS появился график трафика за 120 секунд и отдельное копирование IPv4/IPv6 туннеля. Windows показывает легенду графика одной строкой. Оба клиента аккуратнее обрабатывают временный IPv4 `169.254.x.x` при восстановлении пути.
 - Обновлены зависимости Rust, Gradle и лицензионные пакеты. В Docker до первого стабильного выпуска `latest` следует за новейшей опубликованной prerelease. После появления stable он выбирает новейшую стабильную версию. Перед переключением проверяются исходный коммит, архитектуры и подпись образа.
 
+### API интеграций
+
+Версионированный `/api/v1` позволяет интеграциям читать состояние сервера и управлять настройками и пользователями с правами администратора. Именованные токены выдаются и отзываются через панель или CLI. В каталоге методов есть поиск и готовые Bash-запросы. [Руководство по API](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/PANEL.md#api-для-интеграций-и-токены-администратора).
+
 ### Проверка
 
 На Linux-стенде с отдельным NAT на офис, 33 шлюзами и 24 подсетями на шлюз все 528 пар подняли прямой UDP. При включённом kill switch переключение UDP → прямой TCP → сервер → UDP сохранило 33 интерфейса TUN и 528 прикладных TCP-соединений. В отчёте указаны сборка, условия и ограничения прогона. Этот результат относится к проверенному стенду и сборке.
@@ -45,6 +49,10 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and office gateways on 
 - Windows waits for a usable address and route to the server after a path loss and reports the failing Winsock stage. Adapter sharing logs omit PowerShell CLIXML progress. Windows GUI instances in the same user session share a tray icon, with controls for opening, connecting, and disconnecting individual instances. Another instance takes over the icon when its owner exits.
 - macOS adds a 120-second traffic graph and copyable IPv4/IPv6 tunnel addresses. The Windows chart legend fits on one line. Both clients handle temporary `169.254.x.x` IPv4 addresses during path recovery.
 - Rust dependencies, Gradle, and license bundles were updated. Docker `latest` follows the newest published prerelease until the first stable release, then follows the newest stable release. Promotion verifies the source commit, architectures, and image signature.
+
+### Integration API
+
+The versioned `/api/v1` lets integrations read server status and manage configuration and users with administrator access. Issue and revoke named tokens from the panel or CLI. The method catalog includes search and copyable Bash requests. [API guide](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/PANEL.md#integration-api-and-administrator-tokens).
 
 ### Validation
 

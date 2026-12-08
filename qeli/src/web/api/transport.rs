@@ -131,7 +131,7 @@ pub async fn health(
         if dropped > 0 {
             alerts.push(json!({
                 "severity": "warning",
-                "message": format!("{dropped} outbound packet(s) were dropped by server backpressure."),
+                "message": format!("The server dropped {dropped} packet(s) in current sessions."),
             }));
         }
         if profile.routing.nat.enabled {

@@ -1,4 +1,7 @@
-use super::{config, control, logs, status, system, transport, usage, users};
+use super::{
+    backup, client, config, control, identity, logs, notify, share, status, system, transport,
+    usage, users,
+};
 use crate::server::ServerState;
 use axum::routing::{on, MethodFilter};
 use axum::{Json, Router};
@@ -16,10 +19,18 @@ macro_rules! endpoints {
             GET "/metrics" => system::get_metrics, "Read host and tunnel metrics.", "Метрики сервера и туннелей.";
             GET "/transport/health" => transport::health, "Read transport health and diagnostics.", "Состояние и диагностика транспортов.";
             GET "/transport/peers" => transport::peers, "Read Direct Peer connection state.", "Состояние прямых подключений Direct Peer.";
+            POST "/transport/peers" => transport::pause_peer_pair, "Pause a Direct Peer pair. JSON: profile, first, second, seconds.", "Приостановить прямое соединение пары. JSON: profile, first, second, seconds.";
             GET "/clients" => status::clients, "List active clients. Optional query: profile.", "Активные подключения. Необязательный параметр: profile.";
-            POST "/clients/{username}/kick" => status::kick_client, "Disconnect a user. JSON: optional profile.", "Отключить пользователя. В JSON можно указать profile.";
-            POST "/clients/{username}/bandwidth" => status::set_bandwidth, "Set a live bandwidth override. JSON: mbps, optional profile.", "Задать временный лимит скорости. JSON: mbps, необязательный profile.";
+            POST "/clients/{username}/kick" => status::kick_client, "Disconnect a user. Set profile to target one profile, or omit it to target all.", "Отключить пользователя. Укажите profile для одного профиля или опустите его для всех.";
+            POST "/clients/{username}/bandwidth" => status::set_bandwidth, "Set a live bandwidth override. Send mbps and optionally profile. Use 0 to remove the override.", "Задать временный лимит скорости. Передайте mbps и при необходимости profile. Значение 0 снимает лимит.";
             GET "/usage" => usage::get_usage, "Read user traffic usage and quotas.", "Расход трафика и квоты пользователей.";
+            POST "/usage/{username}/limit" => usage::set_limit, "Change the traffic quota or expiry. JSON: data_limit_gb, expire_at (Unix seconds or null).", "Изменить квоту трафика или срок действия. JSON: data_limit_gb, expire_at (Unix-время или null).";
+            POST "/usage/{username}/reset" => usage::reset_usage, "Reset a user's lifetime traffic counter.", "Обнулить накопленный счётчик трафика пользователя.";
+            GET "/blocked" => status::blocked, "List IP addresses blocked by the panel and VPN worker.", "IP-адреса, заблокированные панелью и VPN-процессом.";
+            POST "/blocked/{ip}/unblock" => status::unblock, "Unblock one IP address. Query: surface=panel or surface=vpn.", "Разблокировать IP-адрес. Параметр запроса: surface=panel или surface=vpn.";
+            POST "/blocked/clear" => status::unblock_all, "Clear the blocked IP list for the specified surface.", "Очистить список заблокированных IP для выбранной службы.";
+            GET "/blocked/settings" => status::blocked_settings, "Read the login lockout policy and its revision.", "Настройки блокировки попыток входа и ревизия.";
+            POST "/blocked/settings" => status::set_blocked_settings, "Update the login lockout policy using expected_revision.", "Изменить настройки блокировки попыток входа с expected_revision.";
             GET "/users" => users::list_users, "List VPN users and groups.", "Список пользователей VPN и групп.";
             POST "/users" => users::create_user, "Create a VPN user. JSON includes username and password.", "Создать пользователя VPN. В JSON передаются username и password.";
             GET "/users/{username}" => users::get_user, "Read one VPN user.", "Сведения о пользователе VPN.";
@@ -35,6 +46,8 @@ macro_rules! endpoints {
             GET "/config" => config::get_config, "Read structured configuration and its revision.", "Прочитать структурированную конфигурацию и её ревизию.";
             PUT "/config" => config::put_config, "Save structured settings. JSON: config and expected_revision. Apply separately.", "Сохранить настройки. JSON: config и expected_revision. Применение выполняется отдельно.";
             GET "/config/defaults" => config::get_config_defaults, "Read the server's default profile template.", "Шаблон профиля по умолчанию.";
+            GET "/config/quickstart/{mode}" => config::get_quickstart_profile, "Preview a Quick Start profile.", "Предпросмотр профиля быстрого старта.";
+            POST "/config/quickstart/{mode}" => config::apply_quickstart_profile, "Save a Quick Start profile. Apply separately.", "Сохранить профиль быстрого старта. Применяется отдельным действием.";
             GET "/config/raw" => config::get_config_raw, "Read INI text with secrets masked and the current revision.", "INI с замаскированными секретами и текущая ревизия.";
             PUT "/config/raw" => config::put_config_raw, "Save INI while keeping comments. JSON: raw and expected_revision.", "Сохранить INI с комментариями. JSON: raw и expected_revision.";
             GET "/config/history" => config::list_config_history, "List configuration rollback snapshots.", "Список снимков для отката конфигурации.";
@@ -42,6 +55,24 @@ macro_rules! endpoints {
             POST "/server/restart" => control::restart, "Request a VPN worker restart. Check readiness with GET /status.", "Запросить перезапуск VPN-процесса. Проверить готовность через GET /status.";
             POST "/server/full-restart" => control::full_restart, "Request a full Qeli restart on supported installations.", "Запросить полный перезапуск Qeli на поддерживаемой установке.";
             GET "/logs" => logs::get_logs, "Read recent server log entries.", "Последние записи журнала сервера.";
+            GET "/identity" => identity::list_identity, "List profile identity public keys.", "Публичные ключи профилей сервера.";
+            POST "/identity/{profile}/rotate" => identity::rotate_identity, "Rotate the profile identity. Existing clients must update the pinned key.", "Перевыпустить ключ профиля. Подключавшимся клиентам потребуется обновить закреплённый ключ.";
+            POST "/share" => share::share_link, "Create a connection link for a user and profile. Treat the response as a VPN credential.", "Создать ссылку подключения для пользователя и профиля. Ответ содержит данные доступа к VPN.";
+            GET "/notify" => notify::get_notify, "Read configured notification channels and events.", "Настройки каналов и событий уведомлений.";
+            PUT "/notify" => notify::put_notify, "Save notification settings using expected_revision.", "Сохранить настройки уведомлений с expected_revision.";
+            POST "/notify/test" => notify::test_notify, "Send a test notification to the chosen channel.", "Отправить тестовое уведомление в выбранный канал.";
+            GET "/backup" => backup::download_backup, "Download a gzip-compressed configuration archive.", "Скачать архив конфигурации в формате tar.gz.";
+            POST "/restore" => backup::restore_backup, "Restore a configuration archive. Send the tar.gz bytes. Query: exact=true additionally removes files absent from the archive.", "Восстановить конфигурацию из tar.gz. Параметр exact=true также удаляет файлы, которых нет в архиве.";
+            GET "/client/profiles" => client::list_profiles, "List outgoing tunnel profiles and their current state.", "Исходящие туннели и их текущее состояние.";
+            POST "/client/profiles" => client::save_profile, "Save an outgoing tunnel profile.", "Сохранить профиль исходящего туннеля.";
+            POST "/client/import" => client::import_link, "Import a Qeli connection link as an outgoing tunnel profile.", "Импортировать ссылку Qeli в профиль исходящего туннеля.";
+            POST "/client/preview" => client::preview_profile, "Preview the outgoing tunnel configuration without saving it.", "Предпросмотр конфигурации исходящего туннеля перед сохранением.";
+            GET "/client/profiles/{name}" => client::get_profile, "Read an outgoing tunnel profile.", "Настройки исходящего туннеля.";
+            DELETE "/client/profiles/{name}" => client::delete_profile, "Delete an outgoing tunnel profile.", "Удалить профиль исходящего туннеля.";
+            POST "/client/profiles/{name}/connect" => client::connect, "Start an outgoing tunnel profile.", "Подключить исходящий туннель.";
+            POST "/client/profiles/{name}/disconnect" => client::disconnect, "Stop an outgoing tunnel profile.", "Отключить исходящий туннель.";
+            GET "/client/profiles/{name}/log" => client::get_profile_log, "Read recent outgoing tunnel log entries.", "Последние события в журнале исходящего туннеля.";
+            GET "/client/profiles/{name}/log/download" => client::download_profile_log, "Download the local log for an outgoing tunnel profile.", "Скачать локальный журнал исходящего туннеля.";
         }
     };
 }
