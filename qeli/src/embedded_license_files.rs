@@ -2,7 +2,7 @@
 // LZ4 block storage only; every exported byte remains canonical.
 pub const UNPACKED_LEN: usize = 4413384;
 #[rustfmt::skip]
-pub const UNPACKED_SHA256: [u8; 32] = [233, 48, 23, 6, 3, 72, 143, 157, 59, 153, 22, 127, 57, 156, 169, 112, 50, 7, 28, 35, 89, 70, 191, 193, 87, 252, 104, 188, 143, 117, 24, 13];
+pub const UNPACKED_SHA256: [u8; 32] = [211, 232, 13, 27, 45, 98, 34, 86, 12, 88, 254, 232, 188, 150, 129, 235, 159, 204, 246, 9, 194, 29, 68, 22, 224, 90, 123, 129, 148, 234, 33, 115];
 pub const PACKED: &[u8] = include_bytes!("embedded_licenses.lz4");
 #[rustfmt::skip]
 pub const FILES: &[(&str, usize, usize)] = &[
@@ -316,12 +316,12 @@ pub const FILES: &[(&str, usize, usize)] = &[
     ("rust/files/same-file/1.0.6/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", 391518, 1081),
     ("rust/files/semver/1.0.28/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", 41008, 9723),
     ("rust/files/semver/1.0.28/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", 50731, 1023),
-    ("rust/files/serde/1.0.229/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", 41008, 9723),
-    ("rust/files/serde/1.0.229/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", 50731, 1023),
-    ("rust/files/serde_core/1.0.229/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", 41008, 9723),
-    ("rust/files/serde_core/1.0.229/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", 50731, 1023),
-    ("rust/files/serde_derive/1.0.229/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", 41008, 9723),
-    ("rust/files/serde_derive/1.0.229/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", 50731, 1023),
+    ("rust/files/serde/1.0.230/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", 41008, 9723),
+    ("rust/files/serde/1.0.230/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", 50731, 1023),
+    ("rust/files/serde_core/1.0.230/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", 41008, 9723),
+    ("rust/files/serde_core/1.0.230/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", 50731, 1023),
+    ("rust/files/serde_derive/1.0.230/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", 41008, 9723),
+    ("rust/files/serde_derive/1.0.230/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", 50731, 1023),
     ("rust/files/serde_ignored/0.1.14/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", 41008, 9723),
     ("rust/files/serde_ignored/0.1.14/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", 50731, 1023),
     ("rust/files/serde_json/1.0.157/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", 41008, 9723),
@@ -852,12 +852,12 @@ pub const ORIGINALS: &[(&str, &[u8])] = &[
     ("rust/files/same-file/1.0.6/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/same-file/1.0.6/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt"))),
     ("rust/files/semver/1.0.28/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/semver/1.0.28/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt"))),
     ("rust/files/semver/1.0.28/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/semver/1.0.28/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt"))),
-    ("rust/files/serde/1.0.229/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde/1.0.229/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt"))),
-    ("rust/files/serde/1.0.229/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde/1.0.229/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt"))),
-    ("rust/files/serde_core/1.0.229/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_core/1.0.229/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt"))),
-    ("rust/files/serde_core/1.0.229/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_core/1.0.229/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt"))),
-    ("rust/files/serde_derive/1.0.229/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_derive/1.0.229/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt"))),
-    ("rust/files/serde_derive/1.0.229/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_derive/1.0.229/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt"))),
+    ("rust/files/serde/1.0.230/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde/1.0.230/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt"))),
+    ("rust/files/serde/1.0.230/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde/1.0.230/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt"))),
+    ("rust/files/serde_core/1.0.230/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_core/1.0.230/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt"))),
+    ("rust/files/serde_core/1.0.230/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_core/1.0.230/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt"))),
+    ("rust/files/serde_derive/1.0.230/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_derive/1.0.230/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt"))),
+    ("rust/files/serde_derive/1.0.230/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_derive/1.0.230/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt"))),
     ("rust/files/serde_ignored/0.1.14/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_ignored/0.1.14/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt"))),
     ("rust/files/serde_ignored/0.1.14/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_ignored/0.1.14/421f8eecf75a1acdd7907667d6c14e9f8870cb90a7cc499459c8418a93cdc8b0.txt"))),
     ("rust/files/serde_json/1.0.157/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-notices/rust/files/serde_json/1.0.157/1b7a45280246f35fb01cab2d321fa3a6e3f65d9a30857a5372d928db90cf7231.txt"))),

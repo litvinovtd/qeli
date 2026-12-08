@@ -154,9 +154,9 @@ rustversion	1.0.22	MIT OR Apache-2.0	b39cdef0fa800fc44525c84ccb54a029961a8215f96
 ryu	1.0.23	Apache-2.0 OR BSL-1.0	9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f	https://static.crates.io/crates/ryu/ryu-1.0.23.crate
 same-file	1.0.6	Unlicense/MIT	93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502	https://static.crates.io/crates/same-file/same-file-1.0.6.crate
 semver	1.0.28	MIT OR Apache-2.0	8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd	https://static.crates.io/crates/semver/semver-1.0.28.crate
-serde	1.0.229	MIT OR Apache-2.0	4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba	https://static.crates.io/crates/serde/serde-1.0.229.crate
-serde_core	1.0.229	MIT OR Apache-2.0	67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48	https://static.crates.io/crates/serde_core/serde_core-1.0.229.crate
-serde_derive	1.0.229	MIT OR Apache-2.0	e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348	https://static.crates.io/crates/serde_derive/serde_derive-1.0.229.crate
+serde	1.0.230	MIT OR Apache-2.0	8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9	https://static.crates.io/crates/serde/serde-1.0.230.crate
+serde_core	1.0.230	MIT OR Apache-2.0	10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28	https://static.crates.io/crates/serde_core/serde_core-1.0.230.crate
+serde_derive	1.0.230	MIT OR Apache-2.0	b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e	https://static.crates.io/crates/serde_derive/serde_derive-1.0.230.crate
 serde_ignored	0.1.14	MIT OR Apache-2.0	115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798	https://static.crates.io/crates/serde_ignored/serde_ignored-0.1.14.crate
 serde_json	1.0.157	MIT OR Apache-2.0	debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc	https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate
 serde_path_to_error	0.1.20	MIT OR Apache-2.0	10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457	https://static.crates.io/crates/serde_path_to_error/serde_path_to_error-0.1.20.crate
