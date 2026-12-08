@@ -12,6 +12,9 @@ panel.
 **Документация на русском → [docs/ru/index.md](docs/ru/index.md)** ·
 **Documentation in English → [docs/eng/index.md](docs/eng/index.md)**
 
+**Интерактивный справочник HTTP API / Interactive HTTP API reference →**
+**[Русский](https://litvinovtd.github.io/qeli/api/ru/)** · **[English](https://litvinovtd.github.io/qeli/api/)**
+
 **Сценарии использования → [RU](docs/ru/scenarios/README.md)** ·
 **Use cases → [EN](docs/eng/scenarios/README.md)**
 
