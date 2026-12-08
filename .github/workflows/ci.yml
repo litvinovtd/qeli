@@ -506,6 +506,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/qeli-api-python"
           "$RUNNER_TEMP/qeli-api-python/bin/python" -m pip install --disable-pip-version-check --no-cache-dir -r docs/api/requirements.txt
+          "$RUNNER_TEMP/qeli-api-python/bin/python" -B scripts/test_api_docs.py
           "$RUNNER_TEMP/qeli-api-python/bin/python" -B scripts/build_api_docs.py --out "$RUNNER_TEMP/qeli-api-docs"
       - name: Upload offline API reference
         if: github.event_name == 'push' && github.ref == 'refs/heads/dev'

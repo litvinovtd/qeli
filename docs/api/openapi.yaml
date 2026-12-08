@@ -100,7 +100,7 @@ x-qeli-guide:
             --request "$method" "$@" "$QELI_URL/api/v1$route"
       }
 
-      qapi GET /ready | jq -e '.worker_ok'
+      (set -o pipefail; qapi GET /ready | jq -e '.ok == true and .worker_ok == true')
       ```
 
       The same request works in Windows PowerShell. First load the token from your secret store into the session environment.
@@ -280,7 +280,7 @@ x-qeli-guide:
 
       ### Outgoing webhook events
 
-      An enabled webhook receives a POST with `Content-Type: application/json`. Normal events contain `event`, `server`, `detail`, `text`, and `ts`. The timestamp is Unix seconds. IDs `server_start`, `quota_breach`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, and `client_disconnect` correspond to the `on_*` switches. A test sends `event:"test"` without `detail`. A receiver HTTP 2xx indicates a successful test. The destination must be reachable and redirects are not followed. Destination validation blocks private, loopback and link-local addresses.
+      An enabled webhook receives a POST with `Content-Type: application/json`. Normal events contain `event`, `server`, `detail`, `text`, and `ts`. The timestamp is Unix seconds. IDs `server_start`, `quota_breach`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable`, and `worker_recovered` correspond to the `on_*` switches. A test sends `event:"test"` without `detail`. A receiver HTTP 2xx indicates a successful test. The destination must be reachable and redirects are not followed. Destination validation blocks private, loopback and link-local addresses.
 
       ```json
       {
@@ -357,7 +357,7 @@ x-qeli-guide:
             --request "$method" "$@" "$QELI_URL/api/v1$route"
       }
 
-      qapi GET /ready | jq -e '.worker_ok'
+      (set -o pipefail; qapi GET /ready | jq -e '.ok == true and .worker_ok == true')
       ```
 
       Для Windows PowerShell тот же запрос выглядит так. Предварительно загрузите токен в переменную среды сеанса из своего хранилища секретов.
@@ -537,7 +537,7 @@ x-qeli-guide:
 
       ### Исходящие события Webhook
 
-      Включённый Webhook получает POST с `Content-Type: application/json`. Поля обычного события — `event`, `server`, `detail`, `text`, `ts`. `ts` в Unix-секундах. Идентификаторы `server_start`, `quota_breach`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect` соответствуют переключателям `on_*`. Тест отправляет `event:"test"` без `detail`. HTTP 2xx получателя означает успех теста. Требуется доступный адрес получателя, перенаправления не выполняются. Приватные, loopback и link-local назначения блокируются проверкой назначения.
+      Включённый Webhook получает POST с `Content-Type: application/json`. Поля обычного события — `event`, `server`, `detail`, `text`, `ts`. `ts` в Unix-секундах. Идентификаторы `server_start`, `quota_breach`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable` и `worker_recovered` соответствуют переключателям `on_*`. Тест отправляет `event:"test"` без `detail`. HTTP 2xx получателя означает успех теста. Требуется доступный адрес получателя, перенаправления не выполняются. Приватные, loopback и link-local назначения блокируются проверкой назначения.
 
       ```json
       {
@@ -1161,6 +1161,7 @@ paths:
                 "ip": "10.77.0.2",
                 "addresses": ["10.77.0.2","fd77::2"],
                 "peer": "203.0.113.42:52134",
+                "session_id": "480",
                 "connected_secs": 120,
                 "bytes_sent": 420000,
                 "bytes_recv": 180000,
@@ -1915,13 +1916,21 @@ paths:
           срок меняются отдельным методом `/usage/{username}/limit`. Передайте `expected_revision` для атомарной проверки ревизии.
       x-qeli-examples:
         requestEn: |-
-          qapi PUT /users/alice \
-            --json "$(jq -nc --arg rev "$(qapi GET /users/alice | jq -er '.revision')" \
-              '{expected_revision:$rev,static_ipv6:null,bandwidth:{limit_mbps:25}}')"
+          (
+            set -o pipefail
+            rev=$(qapi GET /users/alice |
+              jq -er 'select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$"))') &&
+              body=$(jq -nc --arg rev "$rev" '{expected_revision:$rev,static_ipv6:null,bandwidth:{limit_mbps:25}}') &&
+              qapi PUT /users/alice --json "$body"
+          )
         requestRu: |-
-          qapi PUT /users/alice \
-            --json "$(jq -nc --arg rev "$(qapi GET /users/alice | jq -er '.revision')" \
-              '{expected_revision:$rev,static_ipv6:null,bandwidth:{limit_mbps:25}}')"
+          (
+            set -o pipefail
+            rev=$(qapi GET /users/alice |
+              jq -er 'select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$"))') &&
+              body=$(jq -nc --arg rev "$rev" '{expected_revision:$rev,static_ipv6:null,bandwidth:{limit_mbps:25}}') &&
+              qapi PUT /users/alice --json "$body"
+          )
         response: |-
           {
             "ok": true,
@@ -1982,11 +1991,19 @@ paths:
           INI, удаление отклоняется. После принятого воркером перечитывания сессии удалённой учётной записи завершаются. Для условного удаления передайте `X-Qeli-Revision`.
       x-qeli-examples:
         requestEn: |-
-          rev=$(qapi GET /users/alice | jq -er '.revision')
-          qapi DELETE /users/alice --header "X-Qeli-Revision: $rev"
+          (
+            set -o pipefail
+            rev=$(qapi GET /users/alice |
+              jq -er 'select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$"))') &&
+              qapi DELETE /users/alice --header "X-Qeli-Revision: $rev"
+          )
         requestRu: |-
-          rev=$(qapi GET /users/alice | jq -er '.revision')
-          qapi DELETE /users/alice --header "X-Qeli-Revision: $rev"
+          (
+            set -o pipefail
+            rev=$(qapi GET /users/alice |
+              jq -er 'select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$"))') &&
+              qapi DELETE /users/alice --header "X-Qeli-Revision: $rev"
+          )
         response: |-
           {
             "ok": true,
@@ -4140,12 +4157,12 @@ paths:
       operationId: get-api-tokens
       tags:
       - Panel-only methods
-      summary: List administrator tokens
-      description: Lists token names and issue times in Unix seconds. Secrets and digests are omitted. Requires
+      summary: List integration tokens
+      description: Lists token names, scopes, issue times, expiry and last use. Secrets and digests are omitted. Requires
         a valid administrator cookie and secure transport.
       x-qeli-ru:
-        summary: Получить список токенов
-        description: Читает имена токенов и Unix-время выдачи в секундах. Секреты и хеши не возвращаются. Требуется
+        summary: Получить список токенов интеграций
+        description: Возвращает имена, права, время выдачи, срок действия и последнее использование токенов. Секреты и хеши не возвращаются. Требуется
           действующая cookie администратора и защищённое соединение.
       x-qeli-examples:
         requestEn: qpanel GET /tokens
@@ -4332,12 +4349,12 @@ paths:
       tags:
       - Panel-only methods
       summary: Read the v1 catalog from the panel
-      description: Returns the same 60-entry bilingual catalog as `/api/v1/methods`. A valid administrator cookie
+      description: Returns the current bilingual method catalog as `/api/v1/methods`. A valid administrator cookie
         and secure transport are sufficient, so the panel can display it before token issuance. The example contains
         one entry.
       x-qeli-ru:
         summary: Прочитать каталог v1 из панели
-        description: Возвращает тот же двуязычный каталог из 60 методов, что и `/api/v1/methods`. Достаточно действующей
+        description: Возвращает актуальный двуязычный каталог методов, что и `/api/v1/methods`. Достаточно действующей
           cookie администратора и защищённого соединения, поэтому панель показывает каталог до выпуска токена. Пример
           содержит одну запись.
       x-qeli-examples:
@@ -6622,10 +6639,20 @@ paths:
         '200':
           description: The operation result as JSON. Check ok before using the payload.
           x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/TcpDiagnostics'
+                - $ref: '#/components/schemas/ApiFailure'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/LockedOut'
       parameters:
       - name: profile
         in: query
@@ -6636,8 +6663,7 @@ paths:
         in: query
         required: true
         schema:
-          type: string
-          pattern: '^[0-9]+$'
+          $ref: '#/components/schemas/SessionId'
         description: Decimal session ID from GET /api/clients.
         x-qeli-ru: Десятичный идентификатор сессии из GET /api/clients.
   /api/transport/office-routes/preview:
@@ -6654,13 +6680,17 @@ paths:
       - panelSession: []
       - panelBasic: []
       x-qeli-examples:
-        requestEn: "qpanel POST '/transport/office-routes/preview' '{\"profile\": \"office\", \"gateways\": [\"branch-a\", \"branch-b\"]}'"
-        requestRu: "qpanel POST '/transport/office-routes/preview' '{\"profile\": \"office\", \"gateways\": [\"branch-a\", \"branch-b\"]}'"
+        requestEn: |-
+          qpanel POST /transport/office-routes/preview \
+            --json '{"profile":"office","gateways":["branch-a","branch-b"]}'
+        requestRu: |-
+          qpanel POST /transport/office-routes/preview \
+            --json '{"profile":"office","gateways":["branch-a","branch-b"]}'
         responseLanguage: json
         response: |-
           {
             "ok": true,
-            "revision": "example-revision",
+            "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             "updates": [
               {
                 "username": "branch-a",
@@ -6682,43 +6712,67 @@ paths:
         '200':
           description: The operation result as JSON. Check ok before using the payload.
           x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/OfficeRoutePreview'
+                - $ref: '#/components/schemas/ApiFailure'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/MediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/LockedOut'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                profile:
-                  type: string
-                gateways:
-                  type: array
-                  minItems: 2
-                  items:
-                    type: string
-                expected_revision:
-                  type: string
-              required: [profile, gateways]
+              $ref: '#/components/schemas/OfficeRoutePreviewRequest'
+      x-qeli-body-limit-bytes: 16777216
   /api/transport/office-routes/apply:
     post:
       operationId: post-api-transport-office-routes-apply
       tags:
       - Panel-only methods
       summary: "Save the reviewed office routes"
-      description: "Save all updates atomically. Send the same profile and gateways and the revision returned by preview."
+      description: "Save all updates atomically. Send the same profile and gateway order as in preview, with the returned revision. If the plan changed, run preview again. When a write reports published:true, read back the current state before retrying."
       x-qeli-ru:
         summary: "Сохранить проверенные маршруты офисов"
-        description: "Сохранить все изменения атомарно. Передайте прежние профиль, список шлюзов и ревизию предварительного расчёта."
+        description: "Сохранить все изменения атомарно. Передайте тот же профиль, тот же порядок шлюзов и ревизию предварительного расчёта. Если план изменился, повторите расчёт. При published:true перечитайте текущее состояние перед повтором записи."
       security:
       - panelSession: []
       - panelBasic: []
       x-qeli-examples:
-        requestEn: "qpanel POST '/transport/office-routes/apply' '{\"profile\": \"office\", \"gateways\": [\"branch-a\", \"branch-b\"], \"expected_revision\": \"example-revision\"}'"
-        requestRu: "qpanel POST '/transport/office-routes/apply' '{\"profile\": \"office\", \"gateways\": [\"branch-a\", \"branch-b\"], \"expected_revision\": \"example-revision\"}'"
+        requestEn: |-
+          (
+            request='{"profile":"office","gateways":["branch-a","branch-b"]}'
+            plan=$(qpanel POST /transport/office-routes/preview --json "$request") &&
+              body=$(jq -ce --argjson request "$request" '
+                select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$")) |
+                $request + {expected_revision:.}
+              ' <<<"$plan") &&
+              qpanel POST /transport/office-routes/apply --json "$body"
+          )
+        requestRu: |-
+          (
+            request='{"profile":"office","gateways":["branch-a","branch-b"]}'
+            plan=$(qpanel POST /transport/office-routes/preview --json "$request") &&
+              body=$(jq -ce --argjson request "$request" '
+                select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$")) |
+                $request + {expected_revision:.}
+              ' <<<"$plan") &&
+              qpanel POST /transport/office-routes/apply --json "$body"
+          )
         responseLanguage: json
         response: |-
           {
@@ -6730,37 +6784,43 @@ paths:
         '200':
           description: The operation result as JSON. Check ok before using the payload.
           x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/OfficeRouteApply'
+                - $ref: '#/components/schemas/ApiFailure'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/MediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/LockedOut'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                profile:
-                  type: string
-                gateways:
-                  type: array
-                  minItems: 2
-                  items:
-                    type: string
-                expected_revision:
-                  type: string
-              required: [profile, gateways, expected_revision]
+              $ref: '#/components/schemas/OfficeRouteApplyRequest'
+      x-qeli-body-limit-bytes: 16777216
   /api/notify/deliveries:
     get:
       operationId: get-api-notify-deliveries
       tags:
       - Panel-only methods
       summary: "Read notification delivery history"
-      description: "Bounded automatic delivery results from the supervisor and worker."
+      description: "Up to 20 automatic delivery results per channel and process, newest first. The worker history is null when unavailable."
       x-qeli-ru:
         summary: "История отправки уведомлений"
-        description: "Ограниченная история автоматических отправок супервизора и обработчика."
+        description: "До 20 автоматических отправок на канал и процесс, от новых к старым. Если история обработчика недоступна, worker равен null."
       security:
       - panelSession: []
       - panelBasic: []
@@ -6796,20 +6856,28 @@ paths:
         '200':
           description: The operation result as JSON. Check ok before using the payload.
           x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
-        '400':
-          $ref: '#/components/responses/BadRequest'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/NotificationDeliveries'
+                - $ref: '#/components/schemas/ApiFailure'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/LockedOut'
   /api/logs/operations:
     get:
       operationId: get-api-logs-operations
       tags:
       - Panel-only methods
       summary: "Read administrative operations"
-      description: "List up to 200 actions newest first. A null actor denotes the local panel administrator."
+      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available."
       x-qeli-ru:
         summary: "Журнал действий администратора"
-        description: "До 200 последних действий. Пустой actor обозначает администратора панели."
+        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить."
       security:
       - panelSession: []
       - panelBasic: []
@@ -6835,10 +6903,18 @@ paths:
         '200':
           description: The operation result as JSON. Check ok before using the payload.
           x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
-        '400':
-          $ref: '#/components/responses/BadRequest'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/OperationJournal'
+                - $ref: '#/components/schemas/ApiFailure'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/LockedOut'
 webhooks:
   notification:
     post:
@@ -6879,6 +6955,156 @@ components:
       type: http
       scheme: basic
   schemas:
+    SessionId:
+      type: string
+      pattern: '^[0-9]{1,20}$'
+      description: Unsigned 64-bit session identifier in decimal, represented as a string.
+      x-qeli-ru: Десятичный 64-битный идентификатор сессии, передаваемый строкой.
+    TcpDiagnostics:
+      type: object
+      required: [ok, diagnostics]
+      properties:
+        ok: {const: true}
+        diagnostics:
+          type: object
+          required: [slots, outcome]
+          properties:
+            slots:
+              type: array
+              items:
+                $ref: '#/components/schemas/TcpSlotSample'
+            outcome:
+              anyOf:
+              - type: object
+                required: [slot, committed, age_secs]
+                properties:
+                  slot: {type: integer, minimum: 0}
+                  committed: {type: boolean}
+                  age_secs: {type: integer, minimum: 0}
+              - type: 'null'
+    TcpSlotSample:
+      type: object
+      required: [slot, age_ms, rtt_us, min_rtt_us, acked_bytes_per_second, pending_bytes, retransmissions]
+      properties:
+        slot: {type: integer, minimum: 0}
+        age_ms: {type: integer, minimum: 0}
+        rtt_us: {type: integer, minimum: 0}
+        min_rtt_us: {type: integer, minimum: 0}
+        acked_bytes_per_second: {type: integer, minimum: 0}
+        pending_bytes: {type: integer, minimum: 0}
+        retransmissions: {type: integer, minimum: 0}
+    OfficeRouteRevision:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+      description: Revision returned for this profile, gateway order and proposed routes.
+      x-qeli-ru: Ревизия, возвращённая для профиля, порядка шлюзов и предлагаемых маршрутов.
+    OfficeRoutePreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [profile, gateways]
+      properties:
+        profile: {type: string}
+        gateways:
+          type: array
+          minItems: 2
+          items: {type: string}
+          description: Usernames of at least two distinct gateways restricted to this profile.
+          x-qeli-ru: Имена минимум двух разных шлюзов, закреплённых за этим профилем.
+        expected_revision:
+          anyOf:
+          - $ref: '#/components/schemas/OfficeRouteRevision'
+          - type: 'null'
+    OfficeRouteApplyRequest:
+      allOf:
+      - $ref: '#/components/schemas/OfficeRoutePreviewRequest'
+      - type: object
+        required: [expected_revision]
+        properties:
+          expected_revision:
+            $ref: '#/components/schemas/OfficeRouteRevision'
+    OfficeRoutePreview:
+      type: object
+      required: [ok, revision, updates]
+      properties:
+        ok: {const: true}
+        revision:
+          $ref: '#/components/schemas/OfficeRouteRevision'
+        updates:
+          type: array
+          items:
+            type: object
+            required: [username, previously_inherited, added, routes]
+            properties:
+              username: {type: string}
+              previously_inherited: {type: boolean}
+              added:
+                type: array
+                items: {type: string}
+              routes:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UserRoute'
+    OfficeRouteApply:
+      type: object
+      required: [ok, updated, reload_requested]
+      properties:
+        ok: {const: true}
+        updated: {type: integer, minimum: 1}
+        reload_requested: {type: boolean}
+    NotificationDeliveries:
+      type: object
+      required: [ok, supervisor, worker]
+      properties:
+        ok: {const: true}
+        supervisor:
+          $ref: '#/components/schemas/DeliveryHistory'
+        worker:
+          anyOf:
+          - $ref: '#/components/schemas/DeliveryHistory'
+          - type: 'null'
+    DeliveryHistory:
+      type: object
+      required: [telegram, webhook]
+      properties:
+        telegram:
+          $ref: '#/components/schemas/DeliveryChannel'
+        webhook:
+          $ref: '#/components/schemas/DeliveryChannel'
+    DeliveryChannel:
+      type: object
+      required: [last_success, discarded, recent]
+      properties:
+        last_success: {type: [integer, 'null']}
+        discarded: {type: integer, minimum: 0}
+        recent:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            required: [at, event, result, http_status]
+            properties:
+              at: {type: integer}
+              event: {type: string}
+              result: {enum: [delivered, http_error, network_error, discarded]}
+              http_status: {type: [integer, 'null'], minimum: 100, maximum: 999}
+    OperationJournal:
+      type: object
+      required: [ok, entries]
+      properties:
+        ok: {const: true}
+        entries:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            required: [at, actor, action, target, status, accepted]
+            properties:
+              at: {type: integer, minimum: 0}
+              actor: {type: [string, 'null']}
+              action: {type: string}
+              target: {type: [string, 'null']}
+              status: {type: integer, minimum: 100, maximum: 999}
+              accepted: {type: [boolean, 'null']}
     UserRevision:
       type: string
       pattern: '^[a-f0-9]{64}$'
@@ -7357,6 +7583,8 @@ components:
           - restore
           - client_connect
           - client_disconnect
+          - worker_unavailable
+          - worker_recovered
           - test
         server:
           type: string
@@ -9869,6 +10097,10 @@ components:
                           type: string
                       peer:
                         type: string
+                      session_id:
+                        $ref: '#/components/schemas/SessionId'
+                        description: Decimal session ID, when reported by the worker.
+                        x-qeli-ru: Десятичный идентификатор сессии, если его сообщает обработчик.
                       connected_secs:
                         type: integer
                         minimum: 0
@@ -9909,6 +10141,7 @@ components:
               - 10.77.0.2
               - fd77::2
               peer: 203.0.113.42:52134
+              session_id: '480'
               connected_secs: 120
               bytes_sent: 420000
               bytes_recv: 180000

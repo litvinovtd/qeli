@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Verify the documented API contract and run selected Bash examples against fixtures."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import unittest
+from urllib.parse import unquote
+
+from jsonschema import Draft202012Validator
+import yaml
+
+from build_api_docs import ASSETS, MARKDOWN, ROOT, ContractLoader, operations, verify_routes
+
+
+REVISION = "ab" * 32
+OFFICE_PLAN = {"profile": "office", "gateways": ["branch-a", "branch-b"]}
+BASH = shutil.which("bash") or "bash"
+REQUEST_LINE = re.compile(r"\b(qapi|qpanel)\s+(GET|POST|PUT|DELETE)\s+([^\s\\]+)")
+BODY_OPTION = re.compile(r"(?<!\S)(?:--json|--data(?:-binary|-raw|-urlencode)?|--upload-file|-d|-T)(?=\s|=)")
+
+
+class ApiDocsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.spec = yaml.load((ASSETS / "openapi.yaml").read_text(encoding="utf-8"), Loader=ContractLoader)
+        cls.methods = operations(cls.spec)
+
+    def dereference(self, node):
+        if "$ref" not in node:
+            return node
+        value = self.spec
+        for token in node["$ref"].removeprefix("#/").split("/"):
+            value = value[token.replace("~1", "/").replace("~0", "~")]
+        return value
+
+    def validator(self, schema):
+        return Draft202012Validator({"components": self.spec["components"], **schema})
+
+    def check_content_examples(self, content):
+        for media, definition in content.items():
+            if media != "application/json" or "schema" not in definition:
+                continue
+            validator = self.validator(definition["schema"])
+            if "example" in definition:
+                validator.validate(definition["example"])
+            for example in definition.get("examples", {}).values():
+                if "value" in example:
+                    validator.validate(example["value"])
+
+    def operation_example(self, verb, path):
+        operation = self.methods[verb, path]
+        alias = operation.get("x-qeli-alias-for")
+        original = self.methods[verb, alias] if alias else operation
+        return original["x-qeli-examples"], alias
+
+    def test_routes_examples_and_schemas(self):
+        verify_routes(self.spec)
+        shell = []
+        for (verb, path), op in self.methods.items():
+            examples, alias = self.operation_example(verb, path)
+            addon = "/api/v1" if path.startswith("/api/v1/") else "/api"
+            verb_pattern = re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(path.removeprefix(addon)))
+            for label in ("requestEn", "requestRu"):
+                with self.subTest(path=path, verb=verb, example=label):
+                    command = examples[label]
+                    if alias:
+                        command = re.sub(r"\bqapi (?=GET|POST|PUT|DELETE)", "qpanel ", command)
+                    shell.append(command)
+                    self.assertTrue(any(
+                        wrapper == ("qapi" if addon == "/api/v1" else "qpanel")
+                        and method.lower() == verb
+                        and re.fullmatch(verb_pattern, unquote(url.strip("'\"").split("?")[0]))
+                        for wrapper, method, url in REQUEST_LINE.findall(command)
+                    ), "Request should address the documented method")
+                    if "requestBody" in op:
+                        body = self.dereference(op["requestBody"])
+                        if body.get("required"):
+                            self.assertRegex(command, BODY_OPTION, "The request must send its body")
+                        schema = body["content"].get("application/json", {}).get("schema")
+                        if schema:
+                            validator = self.validator(schema)
+                            for literal in re.findall(r"--json\s+'([^']*)'", command):
+                                validator.validate(json.loads(literal))
+            with self.subTest(path=path, verb=verb, part="responses"):
+                response_schemas = {
+                    status: self.dereference(response).get("content", {}).get("application/json", {}).get("schema")
+                    for status, response in op["responses"].items()
+                }
+                if examples["responseLanguage"] == "json":
+                    schema = response_schemas.get("200")
+                    self.assertIsNotNone(schema, "JSON responses must declare a schema")
+                    self.validator(schema).validate(json.loads(examples["response"]))
+                for extra in examples.get("additionalResponses", []):
+                    if extra["language"] != "json":
+                        continue
+                    payload = json.loads(extra["value"])
+                    schemas = [response_schemas.get(str(extra["status"]))] if "status" in extra else response_schemas.values()
+                    self.assertTrue(any(
+                        schema is not None and self.validator(schema).is_valid(payload) for schema in schemas
+                    ), "Alternate JSON response must match a documented status and schema")
+            with self.subTest(path=path, verb=verb, part="OpenAPI examples"):
+                if "requestBody" in op:
+                    self.check_content_examples(self.dereference(op["requestBody"])["content"])
+                for param in op.get("parameters", []):
+                    if "example" in param:
+                        self.validator(param["schema"]).validate(param["example"])
+        for name, response in self.spec["components"]["responses"].items():
+            with self.subTest(response=name):
+                self.check_content_examples(response.get("content", {}))
+        for guide in self.spec["x-qeli-guide"].values():
+            shell += [token.content for token in MARKDOWN.parse(guide["usage"])
+                      if token.type == "fence" and token.info == "bash"]
+        result = subprocess.run(
+            [BASH, "--noprofile", "--norc", "-n"], input="\n\n".join(shell) + "\n",
+            capture_output=True, encoding="utf-8", timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_kind_table_matches_handlers(self):
+        web = ROOT / "qeli/src/web"
+        runtime = {
+            kind for file in web.rglob("*.rs")
+            for kind in re.findall(r'"kind":\s*"([^"]+)"', file.read_text(encoding="utf-8"))
+        }
+        self.assertTrue(runtime)
+        for lang, guide in self.spec["x-qeli-guide"].items():
+            with self.subTest(language=lang):
+                documented = re.findall(r"^\| `([^\x60]+)` \| \d{3}\b", guide["usage"], re.M)
+                self.assertCountEqual(documented, runtime)
+
+    def test_new_panel_routes_document_session_ids_and_typed_request_errors(self):
+        response = self.dereference(self.methods["get", "/api/clients"]["responses"]["200"])
+        schema = response["content"]["application/json"]["schema"]["oneOf"][0]
+        session_id = schema["properties"]["clients"]["items"]["properties"]["session_id"]
+        validator = self.validator(session_id)
+        validator.validate("18446744073709551615")
+        self.assertFalse(validator.is_valid(480))
+        for action in ("preview", "apply"):
+            method = self.methods["post", f"/api/transport/office-routes/{action}"]
+            self.assertTrue({"400", "401", "403", "413", "415", "422", "429"} <= method["responses"].keys())
+
+    def test_webhook_event_contract(self):
+        source = (ROOT / "qeli/src/server/notify.rs").read_text(encoding="utf-8")
+        event_ids = source.split("fn id(self)", 1)[1].split("fn title(self)", 1)[0]
+        events = set(re.findall(r'Event::\w+ => "([^"]+)"', event_ids))
+        self.assertTrue(events)
+        webhook = self.spec["webhooks"]["notification"]["post"]["requestBody"]["content"]["application/json"]
+        self.check_content_examples({"application/json": webhook})
+        declared = self.dereference(webhook["schema"])["properties"]["event"]["enum"]
+        self.assertCountEqual(declared, events | {"test"})
+        validator = self.validator(webhook["schema"])
+        payload = {"server": "test", "text": "test", "ts": 1796724000}
+        for event in events:
+            with self.subTest(event=event):
+                validator.validate({**payload, "event": event, "detail": "fixture"})
+                self.assertFalse(validator.is_valid({**payload, "event": event}))
+        validator.validate({**payload, "event": "test"})
+        for guide in self.spec["x-qeli-guide"].values():
+            webhook_text = next(line for line in guide["models"].splitlines() if 'event:"test"' in line)
+            self.assertTrue(all(f"`{event}`" in webhook_text for event in events))
+
+    def run_example(self, command, fixture, reply, status):
+        env = dict(os.environ, QELI_DOC_REPLY=json.dumps(reply), QELI_DOC_HTTP_EXIT=str(status))
+        return subprocess.run(
+            [BASH, "--noprofile", "--norc", "-s"], input=fixture + "\n" + command + "\n",
+            capture_output=True, encoding="utf-8", env=env, timeout=15,
+        )
+
+    def test_readiness_example_reports_failure(self):
+        fixture = """
+qapi() {
+  printf '%s\\n' "$QELI_DOC_REPLY"
+  return "$QELI_DOC_HTTP_EXIT"
+}
+"""
+        for lang, guide in self.spec["x-qeli-guide"].items():
+            command, = [line.strip() for line in guide["usage"].splitlines() if "qapi GET /ready |" in line]
+            for result, status, ready in [
+                ({"ok": True, "worker_ok": True}, 0, True),
+                ({"ok": False, "worker_ok": True, "kind": "profiles_not_ready"}, 22, False),
+                ({"ok": False, "worker_ok": False, "kind": "worker_unavailable"}, 22, False),
+                ({"ok": True, "worker_ok": True}, 56, False),
+            ]:
+                with self.subTest(language=lang, result=result, transport=status):
+                    outcome = self.run_example(command, fixture, result, status)
+                    self.assertEqual(outcome.returncode == 0, ready, outcome.stderr)
+
+    def test_user_delete_and_office_apply_require_a_valid_revision(self):
+        delete_fixture = """
+qapi() {
+  if [[ $1 == GET && $2 == /users/alice ]]; then
+    printf '%s\\n' "$QELI_DOC_REPLY"
+    return "$QELI_DOC_HTTP_EXIT"
+  fi
+  if [[ $1 == DELETE && $2 == /users/alice ]]; then
+    printf '%s\\n' "$3" "$4"
+    return 0
+  fi
+  return 92
+}
+"""
+        office_fixture = """
+qpanel() {
+  if [[ $1 == POST && $2 == /transport/office-routes/preview && $3 == --json ]]; then
+    test "$(jq -cS . <<<"$4")" = '{"gateways":["branch-a","branch-b"],"profile":"office"}' || return 92
+    printf '%s\\n' "$QELI_DOC_REPLY"
+    return "$QELI_DOC_HTTP_EXIT"
+  fi
+  if [[ $1 == POST && $2 == /transport/office-routes/apply ]]; then
+    printf '%s\\n' "$3" "$4"
+    return 0
+  fi
+  return 92
+}
+"""
+        scenarios = [
+            ("delete", "/api/v1/users/{username}", delete_fixture, "--header", "X-Qeli-Revision: " + REVISION),
+            ("post", "/api/transport/office-routes/apply", office_fixture, "--json",
+             {**OFFICE_PLAN, "expected_revision": REVISION}),
+        ]
+        for verb, path, fixture, argument, expected in scenarios:
+            examples, _ = self.operation_example(verb, path)
+            for lang in ("requestEn", "requestRu"):
+                for reply, status, accepted in [
+                    ({"ok": True, "revision": REVISION}, 0, True),
+                    ({"ok": True, "revision": REVISION}, 56, False),
+                    ({"ok": False, "revision": REVISION}, 0, False),
+                    ({"ok": True, "revision": "invalid"}, 0, False),
+                    ({"ok": True}, 0, False),
+                ]:
+                    with self.subTest(method=path, language=lang, reply=reply, transport=status):
+                        result = self.run_example(examples[lang], fixture, reply, status)
+                        self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                        if accepted:
+                            option, value = result.stdout.splitlines()
+                            self.assertEqual(option, argument)
+                            self.assertEqual(json.loads(value) if argument == "--json" else value, expected)
+                        else:
+                            self.assertEqual(result.stdout, "", "The mutation was invoked after a failed read")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
