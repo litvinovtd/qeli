@@ -59,6 +59,14 @@ x-qeli-guide:
 
       The local CLI shares the same store. `qeli api-token create NAME`, `list`, `rotate NAME`, and `revoke NAME` operate on `$STATE_DIRECTORY/api-tokens.json` (default `/var/lib/qeli/api-tokens.json`). Run as the Qeli service user with the same state directory. See the [panel guide](https://github.com/litvinovtd/qeli/blob/dev/docs/eng/manuals/PANEL.md) for deployment details.
 
+      ## v1 compatibility
+
+      Use `/api/v1` for integrations. Its version is independent of the Qeli release number. This reference follows `dev`. Check the release notes and the installed server's API when using a recently added feature. An administrator token can use `GET /api/v1/methods` to discover available methods.
+
+      - Within v1, existing request formats, required fields and documented response semantics stay compatible. New methods, optional request fields, response fields and enum values can be added. Ignore unknown response fields and handle unknown values with the HTTP status and `ok` when present.
+      - Planned removals and incompatible changes use a new API version. If a method is deprecated, mark it in OpenAPI and the release notes, and describe its replacement and any announced support window.
+      - Browser panel routes under `/api` follow the panel's lifecycle. Use the versioned Bearer endpoints as the integration contract.
+
       ## Token scopes
 
       | Scope | Allowed operations |
@@ -122,6 +130,30 @@ x-qeli-guide:
       }
       ```
 
+      ## Polling and retries
+
+      | Read | Suggested starting interval |
+      |---|---|
+      | `GET /ready`, `GET /system` | 5–10 seconds for monitoring. `/ready` reports worker and enabled listener readiness. `/system` exposes the latest sample from the 1 Hz sampler. |
+      | `GET /metrics` | 5–10 seconds for collecting history. Each response includes up to 300 samples about one second apart. Reuse samples already seen when merging successive responses. |
+      | Session lists, Direct Peer and logs | Start at 15–30 seconds when continuous polling is useful. Poll only the profiles, pages and logs being observed. |
+
+      These intervals are recommendations. Qeli caps concurrent Bearer verification at **32 in-flight checks per panel process** across tokens. When all slots are occupied, the request returns HTTP 503. The cap applies to authentication. The integration API has no general requests-per-second quota. A reverse proxy can impose its own limits. HTTP 429 on panel login or HTTP Basic can indicate a temporary login lockout.
+
+      Wait for an in-flight poll to finish before starting another for the same resource. For a transient network failure or HTTP 503 on a read, increase the retry delay with jitter and cap it. Honor `Retry-After` if supplied. For `GET /ready`, use `kind` when present to distinguish a worker outage from profiles starting. Give readiness checks an overall deadline when waiting for a deployment. After a timeout or interrupted response on a write, read back the affected state before deciding whether to resend it.
+
+      ## Server time budgets
+
+      | Operation | Server budget and scope |
+      |---|---|
+      | `GET /ready` | **2 s** for the local worker control round trip, after authentication. |
+      | `POST /notify/test` | **10 s** to await a test delivery through the notification queue. |
+      | `GET /backup`, `POST /restore` | **60 s** internal archive budget starting in the handler. It covers waiting for the configuration lock and bounded archive processing. A restore upload is read before this budget starts. |
+      | Writes to server INI or users INI | **5 s** to acquire the file lock shared with CLI writers. Validation, publication and requesting a reload have separate costs. |
+      | `POST /server/full-restart` | **15 s** for the background `systemctl restart` command after the HTTP reply and a second preflight. The reply acknowledges scheduling. Poll `GET /ready` to check availability. |
+
+      Set the HTTP client timeout and any reverse proxy timeout with room for transfer, authentication and any processing outside the listed budget. For example, start with a 90-second client timeout for archive requests over a reliable connection and allow more time for slow uploads or downloads. After an interrupted restore, inspect the saved configuration and worker state before retrying.
+
       ## Checking the result
 
       Check HTTP status and JSON `ok`. Most application failures return **HTTP 200 with `ok:false`**. Check any applicable nested result as well, including `result.ok`, `worker_ok`, `vpn_available`, or `web_settings_applied`. Treat human-readable `error` and `message` as diagnostics. Branch on HTTP status, `ok`, and `kind` when supplied. After a network failure during a write, read back state first because the operation may already have completed.
@@ -137,7 +169,7 @@ x-qeli-guide:
       | `413` / `415` / `422` | Request exceeds the body cap, lacks a supported JSON Content-Type, or contains valid JSON that fails typed extraction. |
       | `429` | Temporary panel login or HTTP Basic lockout. |
       | `500` | Server error for some operations, including downloads, restore or session revocation. |
-      | `503` | The token store is unavailable or the concurrent Bearer verification limit is reached. |
+      | `503` | The token store is unavailable, the concurrent Bearer verification limit is reached, or the worker or enabled profiles are unready on `GET /ready`. |
 
       A typical application error looks like this.
 
@@ -149,6 +181,23 @@ x-qeli-guide:
       ```
 
       The body depends on which layer rejects the request. HTTP/JSON extraction, proxy and archive errors can return text or an empty body. Save binary responses to a file and check status and `Content-Type`.
+
+      ## Error kinds
+
+      This table lists the top-level `kind` values emitted by the current v1 handlers. The field is optional. For an absent or unfamiliar `kind`, use the HTTP status and `ok` if present. Avoid matching the human-readable `error` text.
+
+      | `kind` | HTTP and operation | Meaning and action |
+      |---|---|---|
+      | `config_revision_required` | 200, revision-protected configuration writes and existing outgoing profiles | The write needs a revision from the corresponding GET. If an import would overwrite an existing profile name, choose a new name or edit the existing profile. |
+      | `config_conflict` | 200, revision-protected server, notification, lockout and outgoing profile settings | The checked state changed. Read the current object, reconcile changes and submit its fresh revision. `current_revision` can be null for a deleted outgoing profile. |
+      | `invalid_user_revision` | 200, PUT or DELETE of `/users/{username}` | The supplied revision is malformed. Use the opaque `revision` from the account's GET. |
+      | `user_revision_conflict` | 200, PUT or DELETE of `/users/{username}` | The account changed or was removed. Read it again before retrying. `current_revision:null` indicates that the account is absent. |
+      | `full_restart_required` | 200, `POST /server/restart` | A setting read only at startup changed. Apply it with a full Qeli process restart. |
+      | `polkit_missing` | 200, `POST /server/full-restart` | Polkit denied the panel process permission to restart the unit. Have an administrator check the policy for the service user and unit. |
+      | `no_systemd` | 200, `POST /server/full-restart` | Qeli is outside a supported systemd environment. Restart using the process manager for the installation. |
+      | `no_systemctl` | 200, `POST /server/full-restart` | The `systemctl` executable is unavailable. Use the installation's usual restart procedure. |
+      | `worker_unavailable` | 503, `GET /ready` | Qeli could not confirm a valid worker reply. Retry the probe with backoff and check the service if it persists. |
+      | `profiles_not_ready` | 503, `GET /ready` | The worker replied. At least one enabled profile is still unready, or all profiles are disabled. Wait for startup or check the profile configuration. |
 
       ## Revisions and applying changes
 
@@ -267,6 +316,14 @@ x-qeli-guide:
 
       Локальный CLI использует то же хранилище. Команды `qeli api-token create NAME`, `list`, `rotate NAME` и `revoke NAME` работают с `$STATE_DIRECTORY/api-tokens.json` (по умолчанию `/var/lib/qeli/api-tokens.json`). Запускайте их от пользователя службы с тем же каталогом состояния. Подробности в [руководстве панели](https://github.com/litvinovtd/qeli/blob/dev/docs/ru/manuals/PANEL.md).
 
+      ## Совместимость v1
+
+      Для интеграций используйте `/api/v1`. Версия API независима от версии Qeli. Этот справочник описывает ветку `dev`. Для новой возможности проверьте примечания к выпуску и API установленного сервера. Токен администратора может получить список доступных методов через `GET /api/v1/methods`.
+
+      - В пределах v1 сохраняются форматы существующих запросов, обязательные поля и описанное поведение ответов. Могут добавляться методы, необязательные параметры, поля ответов и значения перечислений. Пропускайте незнакомые поля ответа. При незнакомых значениях ориентируйтесь на HTTP-статус и `ok`, если оно возвращается.
+      - Плановые удаления методов и несовместимые изменения требуют новой версии API. При объявлении метода устаревшим отметка появляется в OpenAPI и примечаниях к выпуску. Там же указываются замена и объявленный срок поддержки, если он задан.
+      - Маршруты браузерной панели под `/api` развиваются вместе с интерфейсом. Для интеграций используйте версионные маршруты с Bearer-токеном.
+
       ## Права токенов
 
       | Права | Доступные операции |
@@ -330,6 +387,30 @@ x-qeli-guide:
       }
       ```
 
+      ## Частота опроса и повторы
+
+      | Запрос | Рекомендуемый начальный интервал |
+      |---|---|
+      | `GET /ready`, `GET /system` | 5–10 секунд для мониторинга. `/ready` показывает готовность обработчика и включённых профилей. `/system` отдаёт последний снимок, который обновляется с частотой 1 Гц. |
+      | `GET /metrics` | 5–10 секунд для сбора истории. Ответ содержит до 300 точек с шагом около секунды. При объединении ответов учитывайте уже полученные точки. |
+      | Списки сессий, Direct Peer и журналы | Начните с 15–30 секунд, если требуется постоянный опрос. Запрашивайте только нужные профили, страницы и журналы. |
+
+      Интервалы в таблице рекомендательные. Qeli допускает **32 одновременные проверки Bearer-токенов на процесс панели**. Когда все слоты заняты, запрос получает HTTP 503. Ограничение относится к аутентификации. Общей квоты запросов в секунду у API интеграций нет. Обратный прокси может иметь собственные лимиты. HTTP 429 при входе в панель или при HTTP Basic может означать временную блокировку попыток входа.
+
+      Дождитесь ответа на предыдущий запрос к ресурсу перед следующим опросом. После временного сетевого сбоя или HTTP 503 при чтении увеличивайте интервал повторов до заданного предела и добавляйте случайный разброс. Учитывайте `Retry-After`, если заголовок передан. При `GET /ready` поле `kind`, если оно есть, различает недоступного обработчика и неготовые профили. Ожидание готовности при развёртывании ограничивайте общим сроком. После таймаута или обрыва ответа на запись перечитайте состояние перед решением о повторе.
+
+      ## Серверные таймауты
+
+      | Операция | Таймаут и его область |
+      |---|---|
+      | `GET /ready` | **2 с** на запрос и ответ по локальному сокету обработчика после аутентификации. |
+      | `POST /notify/test` | **10 с** на ожидание результата тестовой отправки через очередь уведомлений. |
+      | `GET /backup`, `POST /restore` | **60 с** внутреннего бюджета архива с момента входа в обработчик. Он включает ожидание блокировки конфигурации и ограниченные по времени операции с архивом. Тело запроса на восстановление читается до начала этого отсчёта. |
+      | Запись серверного INI или users INI | **5 с** на получение файловой блокировки, общей с CLI. Проверка данных, запись и запрос перечитывания требуют дополнительного времени. |
+      | `POST /server/full-restart` | **15 с** на фоновую команду `systemctl restart` после HTTP-ответа и повторной предварительной проверки. Ответ подтверждает постановку запроса. Для проверки доступности используйте `GET /ready`. |
+
+      Задавайте таймаут HTTP-клиента и обратного прокси с запасом на передачу данных, аутентификацию и операции за пределами указанного бюджета. Например, для архива по стабильному каналу начните с 90 секунд на стороне клиента. Для медленной загрузки или скачивания нужен больший запас. Если ответ на восстановление прервался, проверьте сохранённую конфигурацию и состояние обработчика перед повтором.
+
       ## Как проверять результат
 
       Проверяйте HTTP-статус и JSON-поле `ok`. Большинство прикладных отказов возвращается как **HTTP 200 с `ok:false`**. Для вложенных результатов также проверяйте `result.ok`, `worker_ok`, `vpn_available` или `web_settings_applied` по смыслу метода. Поля `error` и `message` предназначены для диагностики, автоматику привязывайте к статусу, `ok` и `kind`, если оно возвращается. При сетевой ошибке на записи сначала перечитайте состояние, поскольку сервер мог завершить операцию до разрыва ответа.
@@ -345,7 +426,7 @@ x-qeli-guide:
       | `413` / `415` / `422` | Превышен лимит тела, отсутствует подходящий JSON Content-Type, либо JSON не соответствует строго типизированному входу. |
       | `429` | Временная блокировка попыток входа панели или HTTP Basic. |
       | `500` | Серверная ошибка отдельных операций, например скачивания, восстановления или отзыва сессий. |
-      | `503` | Хранилище токенов недоступно или исчерпан лимит параллельной проверки Bearer-токенов. |
+      | `503` | Хранилище токенов недоступно, исчерпан лимит параллельной проверки Bearer-токенов или `GET /ready` сообщает о неготовности обработчика либо профилей. |
 
       Обычная прикладная ошибка имеет такой вид.
 
@@ -357,6 +438,23 @@ x-qeli-guide:
       ```
 
       Формат тела ошибки зависит от слоя. Отклонения парсера HTTP/JSON, прокси и архива могут возвращать текст или пустое тело. Бинарные ответы сохраняйте в файл и проверяйте статус и `Content-Type`.
+
+      ## Коды ошибок kind
+
+      В таблице приведены все значения поля `kind` верхнего уровня, которые возвращают текущие обработчики v1. Поле необязательное. При его отсутствии или незнакомом значении ориентируйтесь на HTTP-статус и `ok`, если оно есть. Текст `error` предназначен для диагностики.
+
+      | `kind` | HTTP и операция | Значение и действие |
+      |---|---|---|
+      | `config_revision_required` | 200, запись настроек с проверкой ревизии и изменение существующего исходящего профиля | Для записи нужна ревизия из соответствующего GET. Если импорт использует занятое имя профиля, выберите новое имя или откройте существующий профиль для редактирования. |
+      | `config_conflict` | 200, запись настроек сервера, уведомлений, блокировки входа или исходящих профилей с проверкой ревизии | Состояние изменилось. Перечитайте объект, сверьте правки и отправьте актуальную ревизию. Для удалённого исходящего профиля `current_revision` может быть null. |
+      | `invalid_user_revision` | 200, PUT или DELETE для `/users/{username}` | Передана некорректная ревизия. Возьмите поле `revision` из GET этой учётной записи. |
+      | `user_revision_conflict` | 200, PUT или DELETE для `/users/{username}` | Учётная запись изменилась или была удалена. Перечитайте её перед повтором. `current_revision:null` означает, что записи уже нет. |
+      | `full_restart_required` | 200, `POST /server/restart` | Изменились настройки, которые Qeli читает при запуске. Примените их полным перезапуском процесса. |
+      | `polkit_missing` | 200, `POST /server/full-restart` | Polkit запретил панели перезапуск службы. Администратору следует проверить правило для пользователя и службы Qeli. |
+      | `no_systemd` | 200, `POST /server/full-restart` | Qeli работает вне поддерживаемой среды systemd. Перезапустите процесс средствами этой установки. |
+      | `no_systemctl` | 200, `POST /server/full-restart` | Команда `systemctl` недоступна. Используйте штатный способ перезапуска этой установки. |
+      | `worker_unavailable` | 503, `GET /ready` | Qeli не получил корректного ответа обработчика. Повторите проверку с увеличением интервала. Если ошибка сохраняется, проверьте службу. |
+      | `profiles_not_ready` | 503, `GET /ready` | Обработчик ответил. Один или несколько включённых профилей ещё не готовы, либо все профили выключены. Дождитесь запуска или проверьте настройки профилей. |
 
       ## Ревизии и применение настроек
 
