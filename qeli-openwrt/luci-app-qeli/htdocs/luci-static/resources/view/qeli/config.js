@@ -18,6 +18,7 @@ var callQeliServiceAction = rpc.declare({
 var callQeliServiceStatus = rpc.declare({
 	object: 'luci.qeli',
 	method: 'service_status',
+	params: [ 'peer_capabilities' ],
 	expect: { '': {} }
 });
 
@@ -115,8 +116,8 @@ function statusText(running, enabled) {
 	return enabled ? _('○ stopped (autostart ON — starts again on boot)') : _('○ stopped');
 }
 
-function getTunnelStatus() {
-    return callQeliServiceStatus().catch(function () { return {}; });
+function getTunnelStatus(peerCapabilities) {
+    return callQeliServiceStatus(peerCapabilities === true).catch(function () { return {}; });
 }
 
 function tunnelText(status) {
@@ -167,7 +168,7 @@ function updateClientStatus(element, status) {
 return view.extend({
 	load: function () {
 		return Promise.all([
-			getTunnelStatus(),
+			getTunnelStatus(true),
 			L.resolveDefault(callQeliSecretStatus(), { pass: false, obfs_key: false })
 		]);
 	},
@@ -392,6 +393,20 @@ return view.extend({
 
 		o = s.option(form.Flag, 'allow_ipv4_leak', _('Allow IPv4 WAN bypass'),
 			_('Unsafe escape hatch used only when the negotiated tunnel has no IPv4. Off blocks native IPv4 in full-tunnel mode; on lets it bypass through WAN.'));
+
+		var peerCapabilities = status.peer_capabilities || {};
+		if (peerCapabilities.direct === true) {
+			o = s.option(form.Flag, 'peer_direct', _('Allow direct peer connections'));
+			o.default = '0';
+
+			if (peerCapabilities.idle === true) {
+				o = s.option(form.Flag, 'peer_direct_idle', _('Keep direct connections while idle'),
+					_('Enable idle renewal on both clients.'));
+				o.depends('peer_direct', '1');
+				o.default = '0';
+				o.retain = true;
+			}
+		}
 
 		o = s.option(form.ListValue, 'log_level', _('Log level'));
 		o.value('error'); o.value('warn'); o.value('info'); o.value('debug');

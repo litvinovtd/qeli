@@ -40,5 +40,20 @@ public static unsafe class ConfigCore
         }
         finally { CryptographicOperations.ZeroMemory(input); CryptographicOperations.ZeroMemory(output); }
     }
+    private static readonly Lazy<HashSet<string>> SchemaKeys = new(() =>
+    {
+        try
+        {
+            return Call(new { version = 1, op = "schema" }).GetProperty("fields")
+                .EnumerateArray().Select(field => field.GetProperty("key").GetString()!).ToHashSet();
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException
+                                   or InvalidOperationException or ArgumentException)
+        {
+            return new HashSet<string>();
+        }
+    });
+    public static bool SupportsField(string key) => SchemaKeys.Value.Contains(key);
+
     public static JsonElement Policy(string operation, object? data = null) => Call(new { version=1, op="policy", operation, data });
 }

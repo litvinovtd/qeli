@@ -100,7 +100,7 @@ class NativeRecipeTests(unittest.TestCase):
             self.assertIn("/var/tmp/qeli-native-repro/", command)
         self.assertIn("--features transport-core-ffi,experimental-peer-client --lib", builds[-1])
         self.assertIn("--features transport-core-ffi,experimental-peer-client --lib", builds[1])
-        self.assertNotIn("experimental-peer-client", builds[0])
+        self.assertIn("--features transport-core-ffi,experimental-peer-client --lib", builds[0])
         self.assertNotEqual(desktop.REMOTE_SOURCE, android.REMOTE_SOURCE)
 
     def test_independent_artifacts_still_have_distinct_storage(self):
@@ -638,6 +638,10 @@ class NativeRecipeTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertEqual(desktop.EXPECTED_CLIENT_EXPORTS, "23")
+        self.assertEqual(desktop.EXPECTED_WINDOWS_CLIENT_EXPORTS, "24")
+        desktop_source = (Path(__file__).parent / "build_native_libs_p4.py").read_text(encoding="utf-8")
+        self.assertIn("qeli_client_set_windows_peer_policy$", desktop_source)
+        self.assertIn('peer_policy.strip() != "1"', desktop_source)
         self.assertIn('EXPECTED_CLIENT_EXPORTS = "23"', source)
         self.assertIn('EXPECTED_JNI_EXPORTS = "22"', source)
         jni_source = (Path(__file__).resolve().parents[1] / "qeli/src/transport_core/jni.rs").read_text(encoding="utf-8")
@@ -708,10 +712,12 @@ class NativeRecipeTests(unittest.TestCase):
                     return "0" if label.startswith(self.missing) else "1"
                 if label == "Windows Software Device callback export":
                     return "1"
+                if label == "Windows Direct Peer firewall callback export":
+                    return "0" if self.missing == "Windows Direct Peer" else "1"
                 if label.endswith("Reality exports"):
                     return "6"
                 if label.endswith("client exports"):
-                    return "23"
+                    return "24" if label.startswith("Windows") else "23"
                 if label.endswith("JNI exports"):
                     return "22"
                 if label.endswith("configuration editor export") or label.endswith("configuration JNI export"):
@@ -730,6 +736,8 @@ class NativeRecipeTests(unittest.TestCase):
             with self.subTest(platform=missing):
                 with self.assertRaisesRegex(RuntimeError, "ABI 1.17 carrier diagnostics API"):
                     android.verify_exports(ExportClient(missing))
+        with self.assertRaisesRegex(RuntimeError, "Direct Peer firewall callback"):
+            desktop.verify_exports(ExportClient("Windows Direct Peer"))
 
     def test_windows_export_guard_rejects_missing_swdevice_bridge(self):
         class ExportClient:

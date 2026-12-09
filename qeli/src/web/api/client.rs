@@ -494,6 +494,11 @@ fn ini_from_fields(b: &Value) -> String {
     if flag("route_local") {
         s.push_str("route_local = true\n");
     }
+    for key in ["peer_direct", "peer_direct_idle"] {
+        if flag(key) {
+            s.push_str(&format!("{key} = true\n"));
+        }
+    }
     for key in ["include", "exclude", "lan_subnet_ipv6"] {
         let value = g(key);
         if !value.is_empty() {
@@ -1328,6 +1333,24 @@ mod diagnostic_tests {
         assert!(ini.contains("lan_subnet_ipv6 = fd42:50::/64\n"));
         assert!(ini.contains("allow_ipv4_leak = true\n"));
         assert!(ini.contains("allow_ipv6_leak = true\n"));
+    }
+
+    #[cfg(feature = "experimental-peer-client")]
+    #[test]
+    fn field_form_preserves_idle_preference_when_direct_peer_is_disabled() {
+        for enabled in [false, true] {
+            let ini = ini_from_fields(&json!({
+                "server": "vpn.example.com:443",
+                "user": "alice",
+                "pass": "secret",
+                "peer_direct": enabled,
+                "peer_direct_idle": true
+            }));
+            let doc = IniDoc::parse(&ini).unwrap();
+            let config = ClientConfig::from_ini(&doc).unwrap();
+            assert_eq!(config.routing.peer_direct, enabled);
+            assert!(config.routing.peer_direct_idle);
+        }
     }
 
     #[test]

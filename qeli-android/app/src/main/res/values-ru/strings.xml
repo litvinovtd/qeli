@@ -289,4 +289,6 @@
     <string name="report_failed">Не удалось сохранить отчёт. Повторите попытку.</string>
     <string name="report_expired">Отчёт устарел или был очищен. Выполните экспорт снова.</string>
     <string name="report_clear_failed">Не удалось удалить диагностические данные. Повторите очистку.</string>
+    <string name="enable_direct_peer">Разрешить прямую связь</string>
+    <string name="keep_direct_peer_idle">Поддерживать прямую связь в простое</string>
 </resources>

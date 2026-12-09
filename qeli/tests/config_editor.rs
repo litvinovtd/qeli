@@ -55,6 +55,11 @@ fn peer_direct_roundtrips_through_native_editor_and_stays_local() {
         assert_eq!(imported["values"]["peer_direct"], true);
         assert_eq!(imported["values"]["peer_direct_idle"], true);
         ok(json!({"op":"runtime","source":text}));
+        let edited = ok(json!({"op":"export","source":text,"patch":{"peer_direct":false}}));
+        let reopened = ok(json!({"op":"import","source":edited["text"]}));
+        assert_eq!(reopened["values"]["peer_direct"], false);
+        assert_eq!(reopened["values"]["peer_direct_idle"], true);
+        assert_eq!(reopened["values"]["user"], "bob");
         let uri = ok(json!({"op":"uri","source":text}));
         let shared = ok(json!({"op":"import","source":uri["text"]}));
         assert_eq!(shared["values"]["peer_direct"], false);

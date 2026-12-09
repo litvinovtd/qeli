@@ -22,11 +22,12 @@ function fixture(options = {}) {
     FormMap.prototype.render = function () { return fields; };
     const context = vm.createContext({
         view: { extend: v => v }, form: { Map: FormMap }, poll: {},
+        L: { resolveDefault: (result, fallback) => result.catch(() => fallback) },
         ui: { addNotification() {} }, E: () => ({}), _: v => v,
         rpc: { declare: spec => async (action, value) => {
             if (spec.method === 'service_status') {
                 if (options.statusFailure) throw new Error('status unavailable');
-                return { enabled: options.backendEnabled };
+                return { enabled: options.backendEnabled, peer_capabilities: action === true ? options.peerCapabilities : undefined };
             }
             if (spec.method === 'set_secret') { events.push(['secret', action, value]); return !options.failSecret; }
             if (spec.method !== 'service_action') return {};
@@ -48,7 +49,7 @@ function fixture(options = {}) {
     });
     vm.runInContext("String.prototype.format = function(v) { return this.replace('%s',v); };", context);
     const view = vm.runInContext('(function(){' + source.replace('return view.extend({', 'globalThis.audit = { controlService, getTunnelStatus, statusText, setSecret, tunnelText, tunnelColor }; return view.extend({') + '\n})()', context);
-    return { fields: () => view.render([{}, {}]), control: context.audit.controlService, status: async () => {
+    return { fields: () => view.render([{}, {}]), loadFields: async () => view.render(await view.load()), control: context.audit.controlService, status: async () => {
         const value = await context.audit.getTunnelStatus();
         return typeof value.enabled === 'boolean' ? value.enabled : null;
     }, text: context.audit.statusText, secret: context.audit.setSecret, events, tunnelText: context.audit.tunnelText, tunnelColor: context.audit.tunnelColor };
@@ -68,6 +69,21 @@ async function flush() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
         assert.deepEqual(probe.dependencies, [['proto', 'udp']]);
         assert.equal(probe.default, '1');
         assert.equal(probe.rmempty, false);
+    });
+    await test('Direct Peer fields follow installed router capabilities', async () => {
+        const older = await fixture({ peerCapabilities: { direct: true, idle: false } }).loadFields();
+        assert.equal(older.get('peer_direct').default, '0');
+        assert.equal(older.has('peer_direct_idle'), false);
+
+        const current = await fixture({ peerCapabilities: { direct: true, idle: true } }).loadFields();
+        const idle = current.get('peer_direct_idle');
+        assert.equal(idle.default, '0');
+        assert.deepEqual(idle.dependencies, [['peer_direct', '1']]);
+        assert.equal(idle.retain, true);
+
+        const unsupported = await fixture({ peerCapabilities: { direct: false, idle: false } }).loadFields();
+        assert.equal(unsupported.has('peer_direct'), false);
+        assert.equal(unsupported.has('peer_direct_idle'), false);
     });
     await test('connect waits for confirmed UCI before enable/start', async () => {
         const apply = deferred(), f = fixture({ apply });

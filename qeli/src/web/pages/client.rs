@@ -18,7 +18,10 @@ pub async fn client_page(State(state): State<Arc<ServerState>>, headers: HeaderM
         .find(|field| field.key == "gateway")
         .expect("gateway field in client schema")
         .default;
-    let content = CLIENT_PAGE.replace("{{client_gateway_default}}", gateway_default);
+    let peer_direct_supported = cfg!(feature = "experimental-peer-client").to_string();
+    let content = CLIENT_PAGE
+        .replace("{{client_gateway_default}}", gateway_default)
+        .replace("{{client_peer_direct_supported}}", &peer_direct_supported);
     let html = LAYOUT
         .replace("{{title}}", "Client")
         .replace("{{assetver}}", &crate::server::web::assets::asset_ver())

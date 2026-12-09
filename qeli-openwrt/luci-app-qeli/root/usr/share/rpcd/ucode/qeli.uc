@@ -153,6 +153,12 @@ function clientStatus(reserve) {
     };
 }
 
+function peerCapabilities() {
+    const direct = system('/usr/bin/qeli-client --print-peer-support 2>/dev/null | grep -qx true') === 0;
+    const idle = direct && system('/usr/bin/qeli-client --print-peer-idle-support 2>/dev/null | grep -qx true') === 0;
+    return { direct, idle };
+}
+
 const methods = {
     confirm_router_policy: {
         call: function() {
@@ -167,8 +173,11 @@ const methods = {
         }
     },
 	service_status: {
-		call: function() {
+		args: { peer_capabilities: false },
+		call: function(request) {
 			const status = clientStatus(false);
+			if (request?.args?.peer_capabilities === true)
+				status.peer_capabilities = peerCapabilities();
 			if (fs.lstat('/etc/init.d/qeli-fin')?.type == 'file')
 				status.reserve = clientStatus(true);
 			return status;

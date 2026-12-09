@@ -7,7 +7,9 @@
 ## [0.8.6] — не выпущен
 
 - `peer_direct_idle = true` на обоих клиентах сохраняет проверенную прямую
-  связь между VPN-адресами в простое. Настройка по умолчанию выключена.
+  связь между VPN-адресами в простое. Оба переключателя Direct Peer доступны
+  в поддерживаемых редакторах профилей, в том числе Android, iOS и macOS.
+  По умолчанию оба выключены.
 - **HTTP API.** Добавлен версионированный API интеграций `/api/v1`.
   Именованные токены администратора, оператора VPN и мониторинга можно выпустить,
   перевыпустить и отозвать. Панель позволяет указать дату окончания и показывает
@@ -103,7 +105,8 @@
   использует серверную пересылку.
   Ядро также доступно в нативных сборках macOS/iOS и в поддерживаемых
   сборках OpenWrt/Keenetic. При kill switch Qeli в macOS, а также в
-  штатных Windows и MIPS применяется серверная пересылка.
+  MIPS применяется серверная пересылка. Рецепт Windows DLL для GUI и CLI
+  включает Direct Peer и проверяет наличие обработчика правил kill switch.
   [Настройка и матрица платформ](docs/ru/manuals/DIRECT-PEER.md).
 - Android показывает смену прямого пути UDP, TCP или серверной пересылки в
   журнале. Отчёт сохраняет счётчики, включая последний снимок при завершении
@@ -182,7 +185,9 @@
 ### English changelog
 
 - Enable `peer_direct_idle = true` on both clients to keep a verified direct
-  VPN pair authorized while idle. The setting is off by default.
+  VPN pair authorized while idle. Both Direct Peer switches are available
+  in supported profile editors, including Android, iOS and macOS.
+  Both are off by default.
 - **Integration API.** The versioned `/api/v1` supports named administrator, VPN
   operator and monitoring tokens with optional expiry. The server rejects expired
   tokens and preserves scope and expiry on rotation. Newly issued scoped or
@@ -206,7 +211,7 @@
 - **Direct Peer.** Compatible clients on one profile can opt in with `peer_direct = true`. The server matches their assigned VPN addresses, verifies both participants' consent, and authorizes paths on demand. In `auto`, verified UDP comes first, then verified TCP, then server forwarding. `prefer_tcp`, `udp_only`, and `tcp_only` are also available. TCP and UDP can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. If the peers cannot agree on a cipher or verify a path, they use server forwarding.
 - **Office LANs.** The server batches `client_subnet` installation with a 16 KiB account budget. Direct grants carry longer IPv4 prefix lists in `PEER_LAN_V2` with a separate 4 KiB budget, up to 792 prefixes across the pair. Old gateways use V1 for short lists and relay when a full compatible grant is unavailable. The server paces initial invitations, retries incomplete V2 grants without changing their identity, and preserves unrelated host routes during cleanup.
 - **Recovery.** Verified LAN grants renew while idle. Probes check both reachability and delivery at packet sizes used by the session. Qeli recovers the direct path after an outage, retries grant revocation, and lets unsent packets fall back to the server. Oversized direct UDP packets fall back to the server path, with queue capacity reserved for the main TCP tunnel. On Linux, recovery of a stalled main TCP connection verifies the replacement socket before switching.
-- **Availability and controls.** Stock Linux amd64/arm64 and Android, macOS/iOS native recipes, and supported OpenWrt/Keenetic builds include the shared direct core. macOS with the Qeli kill switch and stock Windows/MIPS use server forwarding. Android reports path changes and final counters. The panel shows directional traffic, ciphers, recent refusals, and pending revocations. Operators can pause pairs or require server forwarding for an account with `peer_direct_disabled`. TCP profiles release the UDP observation socket after a reload disables direct connections.
+- **Availability and controls.** Stock Linux amd64/arm64 and Android, macOS/iOS native recipes, and supported OpenWrt/Keenetic builds include the shared direct core. macOS with the Qeli kill switch and MIPS use server forwarding. The Windows GUI and CLI native recipe enables Direct Peer and verifies the kill-switch callback export. Android reports path changes and final counters. The panel shows directional traffic, ciphers, recent refusals, and pending revocations. Operators can pause pairs or require server forwarding for an account with `peer_direct_disabled`. TCP profiles release the UDP observation socket after a reload disables direct connections.
 - **Windows.** An available route and usable IP address trigger faster reconnect after Winsock 10051/10065. Winsock 10022 diagnostics include the UDP phase, socket operation, and observed route. Adapter sharing omits CLIXML progress. The chart legend fits on one line. Windows GUI instances in the same user session share a tray icon, with commands for each instance and handoff if the owner exits. A follower can recover its window if shared tray registration is unavailable.
 - **Mobile and macOS.** Android keeps DNS, sockets, and TUN bound to the same physical carrier for a connection attempt. A newer carrier selection takes precedence over stale path commands. Android and macOS exclude link-local IPv4 from carrier readiness. The common UDP transport reconnects when negotiated path migration is unavailable or fails and the old path stops receiving. macOS adds a 120-second traffic graph and copyable IPv4/IPv6 tunnel addresses.
 - **Android profile storage.** Oversized encrypted profile envelopes are

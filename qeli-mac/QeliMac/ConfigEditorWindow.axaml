@@ -196,6 +196,10 @@
                                        Foreground="{DynamicResource FgDim}" FontSize="11.5" Margin="0,0,0,16"/>
 
                             <CheckBox x:Name="PullRoutesBox" Content="{l:Loc PullRoutes}" IsChecked="True" Margin="0,0,0,8"/>
+                            <StackPanel x:Name="PeerOptionsPanel" Margin="0,0,0,8">
+                                <CheckBox x:Name="PeerDirectBox" Content="{l:Loc EnableDirectPeer}"/>
+                                <CheckBox x:Name="PeerDirectIdleBox" Content="{l:Loc KeepDirectPeerIdle}" IsEnabled="{Binding #PeerDirectBox.IsChecked}" Margin="16,0,0,0" ToolTip.Tip="{l:Loc DirectPeerIdleHint}"/>
+                            </StackPanel>
                         <CheckBox x:Name="LocalBox" Content="{l:Loc RouteLocal}" Margin="0,0,0,12"/>
                             <CheckBox x:Name="KillSwitchBox" Content="{l:Loc KillSwitch}" Margin="0,0,0,18"/>
                             <StackPanel x:Name="FamilyLeakPanel" Margin="0,0,0,18">

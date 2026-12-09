@@ -15,9 +15,10 @@ Use this feature between trusted devices or office gateways to reduce forwarding
 | macOS | Native recipe includes the core. With the Qeli kill switch, peer traffic uses server forwarding. | The universal2 library built and passed ABI checks. Network testing on macOS is pending. |
 | iOS | Native recipe includes the core. | Build and network qualification require the iPhone SDK and an iOS test device or simulator. |
 | OpenWrt and Keenetic | OpenWrt x86_64, ARM64 and ARMv7 and Keenetic ARM64 can be built with direct paths. | The x86_64 router binary passed a Linux lab network test. ARM builds were checked. On-device router testing is pending. |
-| Windows and MIPS | Stock Windows packages and MIPS router binaries use server forwarding. Omit `peer_direct`, `peer_direct_idle`, `peer_direct_transport` and `peer_direct_cipher` from their INI. | The experimental Windows DLL passed UDP, TCP and relay tests with a simulated network plan. Testing the stock app with Wintun and WinDivert is pending. |
+| Windows x64 | The Windows native recipe includes Direct Peer for both GUI and CLI. With the full-tunnel kill switch, Qeli opens scoped permits for its own peer sockets. | The experimental core previously passed UDP, TCP and relay tests with a simulated network plan. A live Wintun and WinDivert test is pending. |
+| MIPS | Router binaries use server forwarding. Omit the Direct Peer keys from their INI. | Direct Peer is unavailable. |
 
-A Windows x64 test library can include the shared direct peer transport with `transport-core-ffi,experimental-peer-client`. It supports negotiating a direct path between VPN addresses for a profile with `peer_direct = true`. With `kill_switch = true`, direct peers require a Windows runtime that registers the peer firewall callback. The Windows runtime scopes the permits to the Qeli executable, the physical interface, and the endpoints of exclusive Qeli sockets. If the callback is missing or denies the permit, traffic uses the server. Stock Windows packages continue to use server forwarding.
+Windows packages expose both profile switches when their DLL includes Direct Peer. In full-tunnel Wintun mode, the application registers a firewall callback before connecting. It scopes Windows Firewall permits to the Qeli executable, the physical interface and the endpoints of exclusive Qeli sockets. The WinDivert drop gate permits the corresponding tuples. If the callback is missing or denies a permit, the pair uses server forwarding. Profiles using the per-application filter with a kill switch also use server forwarding.
 
 Clients must connect to the **same active TUN profile** with the pinned server key (`key`) and `bind_static = true`. Both dynamic and static VPN addresses work. Dual-stack clients can establish separate IPv4 and IPv6 pairs. For a direct path, update the server and both clients to builds with a compatible protocol version. If the endpoints cannot negotiate a compatible direct protocol, traffic uses the main tunnel through the server. With a compatible direct protocol, peers can exchange traffic even when one version lacks telemetry. The panel shows the path for each direction that supplies reports.
 
@@ -43,13 +44,13 @@ Both accounts must allow forwarding within the profile. A destination ACL, bandw
    sudo systemctl restart qeli
    ```
 
-2. Add the following line to the existing `[qeli]` section of each consenting client.
+2. Enable direct connections in each participating client's profile editor or add the following line to its existing `[qeli]` section.
 
    ```ini
    peer_direct = true
    ```
 
-   On Linux, edit the INI used by `qeli client --config` or the service. On Android, add the key to the INI in **Edit profile** or import a complete INI. On macOS and iOS, edit or import the full INI. On Keenetic ARM64, edit the INI loaded by the Entware service. On OpenWrt, enable `qeli.main.peer_direct` in UCI and optionally set `qeli.main.peer_direct_transport`; apply the change by restarting the qeli service. `qeli-client --print-peer-support` displays whether the router binary supports this option. Consent remains on the device. It is omitted from `qeli://` links and QR codes.
+   In the Android, iOS and desktop profile editors, select **Allow direct peer connections**. Switches are shown when the installed native core supports them. In the web panel, open **Client → Edit profile → Form** for an outgoing connection. On compatible OpenWrt builds, enable the option in LuCI or set `qeli.main.peer_direct` in UCI and restart Qeli. Check router binary support with `qeli-client --print-peer-support`. On headless Linux and Keenetic ARM64, edit the INI used by the client service. Consent is set on each device. Share links and QR codes do not carry it.
 3. Reconnect the clients. Access services at the VPN addresses assigned by the server. For example, `ping 10.77.0.3` checks reachability if the destination allows ICMP. Send payload and read the counters to identify the path.
 
 With split tunneling, make sure the route to the peer's VPN address goes through the TUN. Direct peer configuration does not add that route. The service on the receiving device needs to listen on its VPN address and be allowed by the local firewall.
@@ -134,6 +135,8 @@ Add these keys to the local INI on both clients:
 peer_direct = true
 peer_direct_idle = true
 ```
+
+In a supported profile editor, first enable **Allow direct peer connections**, then select **Keep direct connections while idle**. Set it on both clients and reconnect.
 
 The default is `peer_direct_idle = false`. After applying the profile, application
 traffic starts negotiation. Once both directions of a direct UDP or TCP path

@@ -361,6 +361,10 @@
               <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.autostart"> Auto-connect this profile when the server/panel starts</label>
               <label class="flex items-center gap-2 text-xs text-slate-300" title="Only the broad RFC1918 blanket (10/8, 172.16/12, 192.168/16). Routes the server advertises are applied anyway."><input type="checkbox" x-model="form.route_local"> Route ALL private ranges (RFC1918) through the tunnel — server-pushed routes apply regardless</label>
               <label class="flex items-center gap-2 text-xs"><input type="checkbox" x-model="form.gateway"><span style="color:var(--amber)">Full-tunnel (route ALL traffic) — can cut off this panel / SSH on a server box.</span></label>
+              <div x-show="peerDirectSupported" class="space-y-2">
+                <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.peer_direct"> Allow direct peer connections</label>
+                <label class="ml-5 flex items-center gap-2 text-xs text-slate-300" title="Enable idle renewal on both clients."><input type="checkbox" x-model="form.peer_direct_idle" :disabled="!form.peer_direct"> Keep direct connections while idle</label>
+              </div>
             </div>
 
             <p class="text-[11px] text-slate-500">Need MTU, DNS, kill switch, routes or logging? Switch to Raw INI for advanced settings; form-managed and raw-only keys round-trip together.</p>
@@ -481,8 +485,9 @@ function clientPage() {
     formOpen: false,
     formConverting: false,
     onClientTransportChange() { if (this.form.proto !== 'udp') this.form.quic = false; },
-    form: { saving:false, editing:false, rawMode:false, raw:'', revision:null, name:'', server:'', proto:'tcp', mode:'fake-tls', user:'', pass:'', dev:'', key:'', sni:'', rsid:'', obfs_key:'', front:'websocket', awg:false, jc:0, jmin:40, jmax:300, quic:false, ipv6:'auto', include:'', exclude:'', lan_subnet_ipv6:'', allow_ipv4_leak:false, allow_ipv6_leak:false, gateway:false, route_local:false, autostart:false },
-    blankForm() { return { saving:false, editing:false, rawMode:false, raw:'', revision:null, name:'', server:'', proto:'tcp', mode:'fake-tls', user:'', pass:'', dev:'', key:'', sni:'', rsid:'', obfs_key:'', front:'websocket', awg:false, jc:0, jmin:40, jmax:300, quic:false, ipv6:'auto', include:'', exclude:'', lan_subnet_ipv6:'', allow_ipv4_leak:false, allow_ipv6_leak:false, gateway:false, route_local:false, autostart:false }; },
+    peerDirectSupported: '{{client_peer_direct_supported}}' === 'true',
+    form: { saving:false, editing:false, rawMode:false, raw:'', revision:null, name:'', server:'', proto:'tcp', mode:'fake-tls', user:'', pass:'', dev:'', key:'', sni:'', rsid:'', obfs_key:'', front:'websocket', awg:false, jc:0, jmin:40, jmax:300, quic:false, ipv6:'auto', include:'', exclude:'', lan_subnet_ipv6:'', allow_ipv4_leak:false, allow_ipv6_leak:false, gateway:false, route_local:false, peer_direct:false, peer_direct_idle:false, autostart:false },
+    blankForm() { return { saving:false, editing:false, rawMode:false, raw:'', revision:null, name:'', server:'', proto:'tcp', mode:'fake-tls', user:'', pass:'', dev:'', key:'', sni:'', rsid:'', obfs_key:'', front:'websocket', awg:false, jc:0, jmin:40, jmax:300, quic:false, ipv6:'auto', include:'', exclude:'', lan_subnet_ipv6:'', allow_ipv4_leak:false, allow_ipv6_leak:false, gateway:false, route_local:false, peer_direct:false, peer_direct_idle:false, autostart:false }; },
 
     async load() { await this.refresh(); },
     async refresh(background = false) {
@@ -681,6 +686,7 @@ function clientPage() {
       next.saving = !!f.saving; next.name = f.name; next.editing = f.editing; next.raw = raw; next.rawMode = f.rawMode; next.revision = f.revision;
       const map = {server:'server',proto:'proto',user:'user',pass:'pass',dev:'dev',key:'key',mode:'mode',sni:'sni',reality_sid:'rsid',obfs_key:'obfs_key',front:'front',include:'include',exclude:'exclude',lan_subnet_ipv6:'lan_subnet_ipv6',ipv6:'ipv6'};
       const flags = new Set(['awg','quic','gateway','route_local','autostart','allow_ipv4_leak','allow_ipv6_leak']);
+      if (this.peerDirectSupported) flags.add('peer_direct').add('peer_direct_idle');
       const numbers = new Set(['jc','jmin','jmax']);
       const lists = new Set(['include','exclude']);
       next._extraQeli = []; next._extraSections = [];
@@ -713,7 +719,7 @@ function clientPage() {
         } else if (flags.has(k)) {
           const lower = v.toLowerCase();
           if (['true','yes','on','1'].includes(lower)) next[k] = true;
-          else if (['false','no','off','0'].includes(lower) || (lower === '' && k !== 'gateway')) next[k] = false;
+          else if (['false','no','off','0'].includes(lower) || (lower === '' && !['gateway','peer_direct','peer_direct_idle'].includes(k))) next[k] = false;
           else throw new Error(qeliT('Invalid INI boolean: ') + k);
         } else if (numbers.has(k)) {
           if (v !== '' && !/^\+?\d+$/.test(v)) throw new Error(qeliT('Invalid INI number: ') + k);

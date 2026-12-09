@@ -35,6 +35,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.tabs.TabLayout
 import com.qeli.databinding.ActivityMainBinding
 import com.qeli.databinding.ItemProfileBinding
+import androidx.core.widget.doAfterTextChanged
 import com.qeli.databinding.DialogConfigEditorBinding
 import com.qeli.model.ProtectionScope
 import com.qeli.model.ProtectionSummary
@@ -1305,12 +1306,51 @@ ipv6 = auto
         val initialRoaming = runCatching { VpnConfig.parse(initialConfigText).roaming }.getOrDefault("auto")
         dlgBinding.spinnerRoaming.setSelection(roamingPolicies.indexOf(initialRoaming).coerceAtLeast(0))
 
+        val peerDirectSupported = ConfigCore.supportsField("peer_direct")
+        dlgBinding.peerDirectOptions.visibility = if (peerDirectSupported) View.VISIBLE else View.GONE
+        dlgBinding.peerDirectIdle.visibility =
+            if (ConfigCore.supportsField("peer_direct_idle")) View.VISIBLE else View.GONE
+        var syncingPeerOptions = false
+        val syncPeerOptions = Runnable {
+            val values = runCatching {
+                ConfigCore.readProfileValues(dlgBinding.editJson.text.toString())
+            }.getOrNull()
+            syncingPeerOptions = true
+            dlgBinding.peerDirect.isChecked = values?.optBoolean("peer_direct") == true
+            dlgBinding.peerDirectIdle.isChecked = values?.optBoolean("peer_direct_idle") == true
+            dlgBinding.peerDirect.isEnabled = values != null
+            dlgBinding.peerDirectIdle.isEnabled = values != null && dlgBinding.peerDirect.isChecked
+            syncingPeerOptions = false
+        }
+        if (peerDirectSupported) {
+            fun updatePeerOption(key: String, enabled: Boolean) {
+                if (syncingPeerOptions) return
+                try {
+                    val current = dlgBinding.editJson.text.toString()
+                    val updated = ConfigCore.patchProfileFlag(current, key, enabled)
+                    if (updated != current) dlgBinding.editJson.setText(updated)
+                } catch (e: Exception) {
+                    Toast.makeText(this, getString(R.string.invalid_config, e.message ?: ""), Toast.LENGTH_LONG).show()
+                }
+                dlgBinding.editJson.removeCallbacks(syncPeerOptions)
+                syncPeerOptions.run()
+            }
+            dlgBinding.peerDirect.setOnCheckedChangeListener { _, checked -> updatePeerOption("peer_direct", checked) }
+            dlgBinding.peerDirectIdle.setOnCheckedChangeListener { _, checked -> updatePeerOption("peer_direct_idle", checked) }
+            dlgBinding.editJson.doAfterTextChanged {
+                dlgBinding.editJson.removeCallbacks(syncPeerOptions)
+                dlgBinding.editJson.postDelayed(syncPeerOptions, 180)
+            }
+            syncPeerOptions.run()
+        }
+
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(getString(if (index < 0) R.string.new_profile_title else R.string.edit_profile_title))
             .setView(dlgBinding.root)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.save, null)   // override below to validate
             .create()
+        dialog.setOnDismissListener { dlgBinding.editJson.removeCallbacks(syncPeerOptions) }
         dialog.show()
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val cfgText = dlgBinding.editJson.text.toString()

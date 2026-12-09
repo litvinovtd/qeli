@@ -55,6 +55,9 @@
 "Enabled · UDP and TCP traffic" = "Включена · трафик по UDP и TCP";
 "Enabled · no path data" = "Включена · нет данных о пути";
 "Session roaming" = "Роуминг сессии";
+"Allow direct peer connections" = "Разрешить прямую связь";
+"Keep direct connections while idle" = "Поддерживать прямую связь в простое";
+"Enable idle renewal on both clients." = "Включите продление в простое на обоих клиентах.";
 "Automatic (when supported)" = "Автоматически (если поддерживается)";
 "Required" = "Обязательно";
 "Disabled" = "Отключено";

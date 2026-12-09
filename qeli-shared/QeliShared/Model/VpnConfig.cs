@@ -105,6 +105,22 @@ public sealed partial class VpnConfig : INotifyPropertyChanged
     public List<string> IncludeRoutes { get; init; } = new();
     public List<string> ExcludeRoutes { get; init; } = new();
     public bool PullRoutes { get; init; } = ConfigDefaults.PullRoutes;
+    [JsonIgnore]
+    public bool PeerDirectEnabled => CarriedBoolean("peer_direct");
+    [JsonIgnore]
+    public bool PeerDirectIdleEnabled => CarriedBoolean("peer_direct_idle");
+
+    private bool CarriedBoolean(string key) =>
+        CarriedKeys.GetValueOrDefault(key)?.Trim().ToLowerInvariant() is "true" or "yes" or "on" or "1";
+
+    private IReadOnlyDictionary<string, string> WithPeerSettings(bool? direct, bool? idle)
+    {
+        if (direct == null && idle == null) return CarriedKeys;
+        var keys = new Dictionary<string, string>(CarriedKeys);
+        if (direct is bool enabled) keys["peer_direct"] = enabled ? "true" : "false";
+        if (idle is bool keepIdle) keys["peer_direct_idle"] = keepIdle ? "true" : "false";
+        return keys;
+    }
     public bool WindowsDisableSharing { get; init; } = ConfigDefaults.WindowsDisableSharing;
     public bool WindowsPersistentAdapter { get; init; } = ConfigDefaults.WindowsPersistentAdapter;
     /// <summary>Application-resolved Windows policy carried only in a trusted service
@@ -348,7 +364,8 @@ public sealed partial class VpnConfig : INotifyPropertyChanged
         bool? mtuProbe = null, bool? killSwitch = null, string? dnsMode = null,
         string? ipv6Policy = null, string? roamingPolicy = null,
         bool? allowIpv4Leak = null, bool? allowIpv6Leak = null, bool? pullRoutes = null, bool? windowsDisableSharing = null,
-        bool? windowsPersistentAdapter = null, string? devNode = null, int? udpPayloadSize = null) => new()
+        bool? windowsPersistentAdapter = null, string? devNode = null, int? udpPayloadSize = null,
+        bool? peerDirect = null, bool? peerDirectIdle = null) => new()
     {
         // ── form-edited fields (from params) ──
         ServerAddress = serverAddress, Port = port, Protocol = protocol, WireMode = wireMode,
@@ -403,7 +420,7 @@ public sealed partial class VpnConfig : INotifyPropertyChanged
         // editor and pressing Save still deleted them. The conformance test only exercised the
         // direct parse/serialize pair, so it stayed green throughout.
         // (Audit 2026-08-02, follow-up.)
-        CarriedKeys = CarriedKeys,
+        CarriedKeys = WithPeerSettings(peerDirect, peerDirectIdle),
         // The other two typo markers must survive as well, for the same reason as the booleans
         // below — and they were the ones still being laundered.
         //
@@ -440,6 +457,8 @@ public sealed partial class VpnConfig : INotifyPropertyChanged
             .Where(kv => pullRoutes == null || kv.Key != "pull_routes")
             .Where(kv => windowsDisableSharing == null || kv.Key != "windows_disable_sharing")
             .Where(kv => windowsPersistentAdapter == null || kv.Key != "windows_persistent_adapter")
+            .Where(kv => peerDirectIdle == null || kv.Key != "peer_direct_idle")
+            .Where(kv => peerDirect == null || kv.Key != "peer_direct")
             .ToDictionary(kv => kv.Key, kv => kv.Value),
             // Carried, MINUS whatever this form just rewrote.
             //
@@ -458,6 +477,8 @@ public sealed partial class VpnConfig : INotifyPropertyChanged
             .Where(k => pullRoutes == null || k != "pull_routes")
             .Where(k => windowsDisableSharing == null || k != "windows_disable_sharing")
             .Where(k => windowsPersistentAdapter == null || k != "windows_persistent_adapter")
+            .Where(k => peerDirectIdle == null || k != "peer_direct_idle")
+            .Where(k => peerDirect == null || k != "peer_direct")
             .ToArray(),
             // The native source preserves duplicate declarations until the document is
             // explicitly repaired. Keep the UI diagnostics across unrelated form edits too.

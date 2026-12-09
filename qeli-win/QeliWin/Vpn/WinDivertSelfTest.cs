@@ -352,6 +352,15 @@ internal static class WinDivertSelfTest
                 WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0, out _, out _)
             && WinDivertNative.WinDivertHelperCompileFilter(peerFilter,
                 WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0, out _, out _));
+        var tcpPeerScope = peerScope with { Protocol = 6 };
+        string tcpPeerFilter = WinDivertKillSwitchGate.BuildFilter(
+            42, new[] { "203.0.113.7" }, Array.Empty<string>(), new[] { tcpPeerScope });
+        check("peer kill-switch: direct TCP has its own exact tuple and relay stays permitted",
+            tcpPeerFilter.Contains("tcp and tcp.SrcPort == 49800 and tcp.DstPort == 49801", StringComparison.Ordinal)
+            && tcpPeerFilter.Contains("ip.DstAddr == 203.0.113.7", StringComparison.Ordinal)
+            && !killSwitchFilter.Contains("198.51.100.20", StringComparison.Ordinal)
+            && WinDivertNative.WinDivertHelperCompileFilter(tcpPeerFilter,
+                WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0, out _, out _));
         string peerRules = peerScope.AddRules(9, "qeli_ks", @"C:\Program Files\Qeli\qeli-cli.exe", "Ethernet");
         check("peer kill-switch: firewall permits are bound to the executable and exact sockets",
             peerRules.Contains(@"-Program 'C:\Program Files\Qeli\qeli-cli.exe'", StringComparison.Ordinal)

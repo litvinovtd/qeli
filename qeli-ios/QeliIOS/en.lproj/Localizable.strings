@@ -55,6 +55,9 @@
 "Enabled · UDP and TCP traffic" = "Enabled · UDP and TCP traffic";
 "Enabled · no path data" = "Enabled · no path data";
 "Session roaming" = "Session roaming";
+"Allow direct peer connections" = "Allow direct peer connections";
+"Keep direct connections while idle" = "Keep direct connections while idle";
+"Enable idle renewal on both clients." = "Enable idle renewal on both clients.";
 "Automatic (when supported)" = "Automatic (when supported)";
 "Required" = "Required";
 "Disabled" = "Disabled";

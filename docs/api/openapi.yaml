@@ -276,6 +276,7 @@ x-qeli-guide:
       | `jc`, `jmin`, `jmax` | Integer or integer-string AWG fields. |
       | `dev`, `ipv6`, `include`, `exclude`, `lan_subnet_ipv6` | Strings. `ipv6` accepts `auto`, `required`, and `off`. A device name in the form can use up to 15 ASCII characters. Qeli selects a free `vpnN` when needed. |
       | `gateway`, `route_local`, `kill_switch`, `autostart`, `allow_ipv4_leak`, `allow_ipv6_leak` | Booleans. Forms default to `gateway=false`. |
+      | `peer_direct`, `peer_direct_idle` | Boolean profile options for supported builds. Both default to false. Enable idle renewal on both clients. |
       | `_extraQeli`, `_extraSections` | Optional string arrays for additional `[qeli]` keys and sections. Use complete `raw` for precise edits. |
 
       The panel validates INI using the common client parser. It rejects `post_up`, `post_down`, and `password_command` in panel-managed profiles. `password_file` is restricted to the managed configuration directory. The profile read limit is 256 KiB. Optional `diagnostics` includes `schema:1`, `profile`, `state`, `updated_at_ms`, `generation`, `reconnects`, `retry_in_secs`, `last_error`, `plan`, and `stats`. The latter two describe the applied network plan and TCP, UDP, TUN and Direct Peer counters, subject to client build features. Use top-level `profiles[].state` for current status.
@@ -535,6 +536,7 @@ x-qeli-guide:
       | `jc`, `jmin`, `jmax` | Целые или строки с целым для AWG. |
       | `dev`, `ipv6`, `include`, `exclude`, `lan_subnet_ipv6` | Строки. `ipv6` поддерживает `auto`, `required`, `off`. Имя устройства из формы до 15 ASCII-символов. При необходимости Qeli выбирает свободное `vpnN`. |
       | `gateway`, `route_local`, `kill_switch`, `autostart`, `allow_ipv4_leak`, `allow_ipv6_leak` | Булевы. Форма по умолчанию сохраняет `gateway=false`. |
+      | `peer_direct`, `peer_direct_idle` | Булевы параметры профиля для сборок с поддержкой Direct Peer. По умолчанию выключены. Включите продление в простое на обоих клиентах. |
       | `_extraQeli`, `_extraSections` | Необязательные массивы строк для дополнительных ключей `[qeli]` и секций. Для точного редактирования используйте полный `raw`. |
 
       Панель валидирует INI общим клиентским парсером. Команды `post_up`, `post_down`, `password_command` не принимаются в управляемых панелью профилях. `password_file` допускается только в управляемом каталоге. Бюджет чтения профиля 256 КиБ. В `diagnostics` доступны `schema:1`, `profile`, `state`, `updated_at_ms`, `generation`, `reconnects`, `retry_in_secs`, `last_error`, `plan` и `stats`. Последние два объекта описывают применённый план сети и счётчики TCP, UDP, TUN и Direct Peer по возможностям сборки. Живой статус верхнего уровня берите из `profiles[].state`.
@@ -7876,6 +7878,12 @@ components:
           type: boolean
         autostart:
           type: boolean
+        peer_direct:
+          type: boolean
+          default: false
+        peer_direct_idle:
+          type: boolean
+          default: false
         allow_ipv4_leak:
           type: boolean
         allow_ipv6_leak:
@@ -7961,6 +7969,12 @@ components:
           type: boolean
         autostart:
           type: boolean
+        peer_direct:
+          type: boolean
+          default: false
+        peer_direct_idle:
+          type: boolean
+          default: false
         allow_ipv4_leak:
           type: boolean
         allow_ipv6_leak:

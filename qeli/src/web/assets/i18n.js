@@ -1648,6 +1648,9 @@
       'Auto-connect this profile when the server/panel starts': 'Автоподключение профиля при старте сервера/панели',
       'Route ALL private ranges (RFC1918) through the tunnel — server-pushed routes apply regardless':
         'Заворачивать ВСЕ приватные диапазоны (RFC1918) в туннель — маршруты, раздаваемые сервером, применяются в любом случае',
+      'Allow direct peer connections': 'Разрешить прямую связь',
+      'Keep direct connections while idle': 'Поддерживать прямую связь в простое',
+      'Enable idle renewal on both clients.': 'Включите продление в простое на обоих клиентах.',
       'Full-tunnel (route ALL traffic) — can cut off this panel / SSH on a server box.':
         'Полный туннель (ВЕСЬ трафик) — на сервере может отрезать эту панель / SSH.',
       'Need dev / mtu / dns / kill_switch / [logging]? Switch to Raw INI for the full config.':

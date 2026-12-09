@@ -10,7 +10,8 @@ function component(file, factory, overrides = {}) {
   if (file === 'client.html') {
     const schema = fs.readFileSync(path.join(templates, '../../config/editor/schema.rs'), 'utf8');
     const gatewayDefault = schema.match(/field!\("gateway",\s*"bool",\s*"(true|false)"/)[1];
-    html = html.replace('{{client_gateway_default}}', gatewayDefault);
+    html = html.replace('{{client_gateway_default}}', gatewayDefault)
+      .replace('{{client_peer_direct_supported}}', String(overrides.peerDirectSupported ?? true));
   }
   const events = [];
   const context = {
@@ -612,9 +613,27 @@ async function main() {
     let sent; const { model } = component('client.html', 'clientPage', {apiFetch:async(u,o)=>{sent=JSON.parse(o.body);return {ok:true,raw:'fixture response'};}}); const f = model.blankForm();
     model.parseIni('[qeli]\nserver=x:443\ninclude=10.0.0.0/8\ninclude=192.168.0.0/16\nkill_switch=true\npeer_direct=true\npeer_direct_idle=true\n[logging]\nlevel=debug\n', f);
     model.form = f; await model.formToIni(); assert.equal(sent.include,'10.0.0.0/8, 192.168.0.0/16'); assert(sent._extraQeli.includes('kill_switch=true'));
-    assert(sent._extraQeli.includes('peer_direct=true'));
-    assert(sent._extraQeli.includes('peer_direct_idle=true'));
+    assert.equal(sent.peer_direct, true);
+    assert.equal(sent.peer_direct_idle, true);
+    assert(!sent._extraQeli.some(line => line.startsWith('peer_direct')));
     assert(sent._extraSections.includes('[logging]')); assert(sent._extraSections.includes('level=debug'));
+  });
+  await check('Direct Peer fields preserve a dormant idle preference and are carried on older builds', async () => {
+    const raw = '[qeli]\nserver=x:443\npeer_direct=off\npeer_direct_idle=yes\n';
+    const { model } = component('client.html', 'clientPage');
+    assert.equal(model.blankForm().peer_direct_idle, false);
+    const form = model.blankForm();
+    model.parseIni(raw, form);
+    assert.equal(form.peer_direct, false);
+    assert.equal(form.peer_direct_idle, true);
+    assert.throws(() => model.parseIni(raw.replace('idle=yes', 'idle='), form), /Invalid INI boolean/);
+
+    const { model: older } = component('client.html', 'clientPage', { peerDirectSupported: false });
+    const existing = older.blankForm();
+    older.parseIni(raw, existing);
+    assert.equal(older.peerDirectSupported, false);
+    assert.equal(existing.peer_direct_idle, false);
+    assert.deepEqual(Array.from(existing._extraQeli), ['peer_direct=off', 'peer_direct_idle=yes']);
   });
   await check('changing quota preserves exact expiry; editing or clearing date remains supported', async () => {
     let sent; const { model } = component('users.html', 'usersPage', { apiFetch: async (u, opts) => { sent = JSON.parse(opts.body); return { ok: true }; } });

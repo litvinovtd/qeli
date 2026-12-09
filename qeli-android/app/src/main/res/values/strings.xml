@@ -279,4 +279,6 @@
     <string name="report_failed">Could not save the report. Please try again.</string>
     <string name="report_expired">The report expired or was cleared. Export it again.</string>
     <string name="report_clear_failed">Could not delete diagnostic data. Please try Clear again.</string>
+    <string name="enable_direct_peer">Allow direct peer connections</string>
+    <string name="keep_direct_peer_idle">Keep direct connections while idle</string>
 </resources>

@@ -26,6 +26,23 @@ object ConfigCore {
             return result.getJSONObject("result")
         } finally { output.fill(0) }
     }
+    private val schemaKeys by lazy {
+        runCatching {
+            val fields = call(JSONObject().put("version", 1).put("op", "schema")).getJSONArray("fields")
+            (0 until fields.length()).map { fields.getJSONObject(it).getString("key") }.toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    fun supportsField(key: String) = key in schemaKeys
+
+    fun readProfileValues(text: String): JSONObject =
+        call(JSONObject().put("version", 1).put("op", "import").put("source", text))
+            .getJSONObject("values")
+
+    fun patchProfileFlag(text: String, key: String, enabled: Boolean): String =
+        call(JSONObject().put("version", 1).put("op", "export").put("source", text)
+            .put("patch", JSONObject().put(key, enabled))).getString("text")
+
     fun policy(operation: String, data: JSONObject = JSONObject()): JSONObject =
         call(JSONObject().put("version",1).put("op","policy").put("operation",operation).put("data",data))
 }

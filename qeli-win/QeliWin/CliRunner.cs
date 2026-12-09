@@ -104,6 +104,15 @@ public static class CliRunner
         RunGroup("DNS lifecycle", () => NetworkConfigurator.RunDnsLifecycleSelfTest(Check));
         RunGroup("route lifecycle", () => NetworkConfigurator.RunRouteLifecycleSelfTest(Check));
         RunGroup("native roaming capability", () => VpnTunnel.RunRoamingCapabilitySelfTest(Check));
+        RunGroup("Direct Peer profile editor", () =>
+        {
+            if (System.Windows.Application.Current == null)
+            {
+                var app = new App();
+                app.InitializeComponent();
+            }
+            ConfigEditorWindow.RunPeerSettingsSelfTest(Check);
+        });
         RunGroup("Wintun probe", () =>
         {
             bool wintunLoaded;
