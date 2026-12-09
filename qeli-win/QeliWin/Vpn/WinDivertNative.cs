@@ -47,6 +47,10 @@ internal static class WinDivertNative
     public static extern bool WinDivertHelperCompileFilter(string filter, int layer,
         IntPtr objectBuf, uint objectLen, out IntPtr errorStr, out uint errorPos);
 
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, SetLastError = true)]
+    public static extern bool WinDivertHelperEvalFilter(string filter, byte[] packet,
+        uint packetLen, in WinDivertAddress address);
+
     public const int WINDIVERT_PARAM_QUEUE_LENGTH = 0;
     public const int WINDIVERT_PARAM_QUEUE_TIME = 1;
     public const int WINDIVERT_PARAM_QUEUE_SIZE = 2;

@@ -361,6 +361,37 @@ internal static class WinDivertSelfTest
             && !killSwitchFilter.Contains("198.51.100.20", StringComparison.Ordinal)
             && WinDivertNative.WinDivertHelperCompileFilter(tcpPeerFilter,
                 WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0, out _, out _));
+
+        // Evaluate the production drop expressions against local test vectors.
+        // Neither the WinDivert driver nor host routes/firewall rules are changed.
+        static bool Dropped(string expression, byte[] packet, uint index)
+        {
+            var address = new WinDivertNative.WinDivertAddress { IfIdx = index, Outbound = true };
+            bool matches = WinDivertNative.WinDivertHelperEvalFilter(expression, packet,
+                checked((uint)packet.Length), in address);
+            int error = Marshal.GetLastPInvokeError();
+            if (error != 0)
+                throw new System.ComponentModel.Win32Exception(error, "evaluating kill-switch filter");
+            return matches;
+        }
+
+        byte[] peerUdp = BuildIpv4UdpDatagram(peerScope.Local, peerScope.Remote, 49800, 49801, 4);
+        byte[] peerTcp = BuildIpv4TcpSegment(peerScope.Local, peerScope.Remote, 49800, 49801, 4);
+        byte[] wrongPort = BuildIpv4UdpDatagram(peerScope.Local, peerScope.Remote, 49800, 49802, 4);
+        byte[] wrongEndpoint = BuildIpv4TcpSegment(peerScope.Local, IPAddress.Parse("198.51.100.21"), 49800, 49801, 4);
+        byte[] relayPacket = BuildIpv4TcpSegment(peerScope.Local, IPAddress.Parse("203.0.113.7"), 49800, 4553, 4);
+        check("peer kill-switch packets: scope is exact for UDP and TCP",
+            !Dropped(peerFilter, peerUdp, 7) && !Dropped(tcpPeerFilter, peerTcp, 7)
+            && Dropped(peerFilter, peerTcp, 7) && Dropped(tcpPeerFilter, peerUdp, 7));
+        check("peer kill-switch packets: wrong interface, port and endpoint stay blocked",
+            Dropped(peerFilter, peerUdp, 8) && Dropped(peerFilter, wrongPort, 7)
+            && Dropped(tcpPeerFilter, wrongEndpoint, 7));
+        check("peer kill-switch packets: removing a permit blocks the peer but not the relay or TUN",
+            Dropped(killSwitchFilter, peerUdp, 7) && Dropped(killSwitchFilter, peerTcp, 7)
+            && !Dropped(killSwitchFilter, relayPacket, 7)
+            && !Dropped(peerFilter, relayPacket, 7)
+            && !Dropped(killSwitchFilter, peerUdp, 42));
+
         string peerRules = peerScope.AddRules(9, "qeli_ks", @"C:\Program Files\Qeli\qeli-cli.exe", "Ethernet");
         check("peer kill-switch: firewall permits are bound to the executable and exact sockets",
             peerRules.Contains(@"-Program 'C:\Program Files\Qeli\qeli-cli.exe'", StringComparison.Ordinal)
