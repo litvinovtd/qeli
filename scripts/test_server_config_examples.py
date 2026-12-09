@@ -54,9 +54,19 @@ class ServerConfigExampleTests(unittest.TestCase):
             guide = (ROOT / f"docs/{lang}/manuals/DIRECT-PEER.md").read_text(encoding="utf-8")
             peer_examples = [example for example in ini_examples(guide)
                              if re.search(r"(?m)^\s*routing\.peer_direct\s*=", example)]
-            self.assertEqual(len(peer_examples), 1, lang)
-            for key in ("routing.client_to_client", "routing.peer_direct"):
-                self.assertRegex(peer_examples[0], rf"(?m)^\s*{re.escape(key)}\s*=\s*true\s*$", lang)
+            self.assertEqual(len(peer_examples), 2, lang)
+            vpn_examples = []
+            subnet_examples = []
+            for example in peer_examples:
+                for key in ("routing.client_to_client", "routing.peer_direct"):
+                    self.assertRegex(example, rf"(?m)^\s*{re.escape(key)}\s*=\s*true\s*$", lang)
+                if re.search(r"(?m)^\s*routing\.peer_direct_lan\s*=", example):
+                    self.assertRegex(example, r"(?m)^\s*routing\.peer_direct_lan\s*=\s*true\s*$", lang)
+                    subnet_examples.append(example)
+                else:
+                    vpn_examples.append(example)
+            self.assertEqual(len(vpn_examples), 1, f"{lang}: VPN-address-only Direct Peer")
+            self.assertEqual(len(subnet_examples), 1, f"{lang}: Direct Peer between subnet gateways")
             self.assertTrue(examples)
             check_examples(guide)
 
