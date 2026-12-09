@@ -1,6 +1,6 @@
 # Client config: current contract and the 0.7.14 → 0.7.15 migration
 
-This table records the **86 standard and two additional experimental `[qeli]` keys** for all five clients while
+This table records the **86 standard and four additional Direct Peer `[qeli]` keys** for all five clients while
 retaining the refactor history. “Before” is released 0.7.14 behaviour; “after” began as
 the 0.7.15 shared-core contract and is extended here with current code, including
 NetworkPlan v2 and complete IPv6.
@@ -25,10 +25,10 @@ can apply it; separately exposed controls are identified in the notes.
 
 | Keys | CLI | Windows | macOS | Android | iOS | Current contract / change |
 |---|:-:|:-:|:-:|:-:|:-:|---|
-| `peer_direct` | N→A | N→C | N→A | N→A | N→A | Linux, Android, macOS, iOS and supported OpenWrt and Keenetic builds apply these local settings. Support requires the `experimental-peer-client` Cargo feature. Without it, the editor preserves the fields in an INI draft and strict validation reports them as unknown. Sharing a `qeli://` link omits consent. [Guide](../manuals/DIRECT-PEER.md). |
-| `peer_direct_idle` | N→A | N→C | N→A | N→A | N→A | Local idle renewal for verified VPN pairs. Sharing a `qeli://` link omits the setting. |
-| `peer_direct_transport` | N→A | N→C | N→A | N→A | N→A | Local direct transport policy. Sharing a `qeli://` link omits this setting. [Guide](../manuals/DIRECT-PEER.md#direct-transport-selection). |
-| `peer_direct_cipher` | N→A | N→C | N→A | N→A | N→A | Local cipher requirement for direct TCP/UDP. Sharing a `qeli://` link omits it. |
+| `peer_direct` | N→A | N→A | N→A | N→A | N→A | Linux, Windows x64, Android, macOS, iOS and supported OpenWrt and Keenetic builds apply these local settings. Support requires the `experimental-peer-client` Cargo feature. Without it, the editor preserves the fields in an INI draft and strict validation reports them as unknown. Sharing a `qeli://` link omits consent. [Guide](../manuals/DIRECT-PEER.md). |
+| `peer_direct_idle` | N→A | N→A | N→A | N→A | N→A | Local idle renewal for verified VPN pairs. Graphical profile editors expose `peer_direct` and `peer_direct_idle` when the installed core supports them. Sharing a `qeli://` link omits the setting. |
+| `peer_direct_transport` | N→A | N→A | N→A | N→A | N→A | Local direct transport policy. Sharing a `qeli://` link omits this setting. [Guide](../manuals/DIRECT-PEER.md#direct-transport-selection). |
+| `peer_direct_cipher` | N→A | N→A | N→A | N→A | N→A | Local cipher requirement for direct TCP/UDP. Sharing a `qeli://` link omits it. |
 | `udp_payload_size` | N→A | N→A | N→A | N→A | N→A | `0` automatic; `548..65507` manual outer UDP limit including wrappers, without active PMTU probes in either direction. Inner MTU is unchanged; TCP preserves but ignores it. Requires an updated server. |
 | `server` `proto` `user` `pass` `key` `bind_static` `mode` `sni` `obfs_key` `front` `reality_sid` `quic` `awg` `jc` `jmin` `jmax` `mtu` `mtu_probe` `gateway` `route_local` `include` `exclude` `dns` `ipv6` `allow_ipv6_leak` `allow_ipv4_leak` | A→A | A→A | A→A | A→A | A→A | IPv6 is negotiated inside authenticated capabilities/NetworkPlan v2. The `auto`, `required`, and `off` modes and symmetric leak controls are shared across all adapters. The shared `gateway` default is `true`; explicit `false` enables split tunnel. |
 | `pull_routes` | N→A | N→A | N→A | N→A | N→A | 0.8.3: default `true`; `false` ignores only server routes, preserving local routes, independent full tunnel and protected DNS. INI/URI/model parity. |
