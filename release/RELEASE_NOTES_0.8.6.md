@@ -57,6 +57,8 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 
 В [матрице кандидата](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/certification/0.8.6.json) сохранены 20 автоматизированных Linux-проверок IPv4/IPv6. Физические сценарии в матрице остаются открытыми.
 
+[Замеры TCP P1/P4 по 12 профилям](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/reports/RELEASE-086-TCP12-2026-12-10.md): Linux amd64 `f4447ed9…`, Recordizer `required`, IPv4/IPv6 в обе стороны. Медианная дельта к 0.8.5 — **+0,65%** по 96 окнам. `udp-faketls-awg` IPv6 download P4 показал **−13,6%** в одном окне; результат требует повтора.
+
 [Руководство Direct Peer](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md) · [Панель](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/PANEL.md#состояние) · [Отчёт стенда](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Полный changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md)
 
 ## English
@@ -112,5 +114,7 @@ qualification.
 The Linux lab used 33 gateways, each behind a separate NAT and routing 24 subnets. All 528 pairs reached direct UDP. With the kill switch enabled, the UDP → direct TCP → server → UDP cycle preserved 33 TUN interfaces and all 528 application TCP connections. The report identifies the tested build and conditions.
 
 The [candidate matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/certification/0.8.6.json) records 20 automated Linux IPv4/IPv6 cases. Physical cases remain pending.
+
+[TCP P1/P4 measurements across 12 profiles](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/reports/RELEASE-086-TCP12-2026-12-10.md): Linux amd64 `f4447ed9…`, Recordizer `required`, IPv4/IPv6 in both directions. The median change across 96 windows was **+0.65%** versus 0.8.5. One `udp-faketls-awg` IPv6 download P4 window was **−13.6%** and needs a repeat.
 
 [Direct Peer guide](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md) · [Panel](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/PANEL.md#status) · [Lab results](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Full changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md#english-changelog)
