@@ -777,13 +777,20 @@
                 <div class="text-xs text-slate-500">Allow connected clients to communicate with each other</div>
               </div>
             </div>
-            <label class="field-toggle" x-show="{{peerDirectSupported}} && cfg.profiles[activeTab].routing.client_to_client && cfg.profiles[activeTab].tun.device_type === 'tun'">
-              <input type="checkbox" x-model="cfg.profiles[activeTab].routing.peer_direct" @change="onPeerRoutingChange(activeTab)">
-              <span>
-                <span class="block text-sm font-medium text-white">Allow direct connections between consenting peers</span>
-                <span class="block text-xs text-slate-500">Both clients must opt in. Direct traffic is encrypted but uses its own format without server tunnel masking. The server does not count direct bytes.</span>
-              </span>
-            </label>
+            <div class="field-toggle" x-show="{{peerDirectSupported}} && cfg.profiles[activeTab].routing.client_to_client && cfg.profiles[activeTab].tun.device_type === 'tun'">
+              <button type="button" id="config-peer-direct-switch" class="toggle-wrap"
+                :aria-checked="cfg.profiles[activeTab].routing.peer_direct ? 'true' : 'false'"
+                aria-labelledby="config-peer-direct-label" aria-describedby="config-peer-direct-help"
+                @click="[cfg.profiles[activeTab].routing.peer_direct = !cfg.profiles[activeTab].routing.peer_direct, onPeerRoutingChange(activeTab)]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].routing.peer_direct ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.peer_direct ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
+              <label for="config-peer-direct-switch" class="cursor-pointer">
+                <span id="config-peer-direct-label" class="block text-sm font-medium text-white">Allow direct connections between consenting peers</span>
+                <span id="config-peer-direct-help" class="block text-xs text-slate-500">Both clients must opt in. Direct traffic is encrypted but uses its own format without server tunnel masking. The server does not count direct bytes.</span>
+              </label>
+            </div>
             <label class="field-toggle" x-show="{{peerDirectSupported}} && cfg.profiles[activeTab].routing.peer_direct">
               <span class="flex-1">
                 <span class="block text-sm font-medium text-white">Direct connection encryption</span>
@@ -797,11 +804,18 @@
                 <option value="chacha20_poly1305">ChaCha20-Poly1305</option>
               </select>
             </label>
-            <label class="flex items-center gap-2"
-                   x-show="cfg.profiles[activeTab].routing.peer_direct && cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
-              <input type="checkbox" x-model="cfg.profiles[activeTab].routing.peer_direct_lan" @change="markDirty()">
-              <span class="text-sm font-medium text-white">Allow direct routing between client IPv4 LANs</span>
-            </label>
+            <div class="field-toggle"
+                 x-show="cfg.profiles[activeTab].routing.peer_direct && cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
+              <button type="button" id="config-peer-direct-lan-switch" class="toggle-wrap"
+                :aria-checked="cfg.profiles[activeTab].routing.peer_direct_lan ? 'true' : 'false'"
+                aria-labelledby="config-peer-direct-lan-label"
+                @click="[cfg.profiles[activeTab].routing.peer_direct_lan = !cfg.profiles[activeTab].routing.peer_direct_lan, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].routing.peer_direct_lan ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.peer_direct_lan ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
+              <label id="config-peer-direct-lan-label" for="config-peer-direct-lan-switch" class="cursor-pointer text-sm font-medium text-white">Allow direct routing between client IPv4 LANs</label>
+            </div>
             <div class="field-toggle" x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'">
               <div class="flex-1">
                 <div class="text-sm font-medium text-white">IPv6 forwarding / NAT66</div>
@@ -854,9 +868,29 @@
                   <p id="ndp-refresh-error" class="text-xs text-red-400" role="alert" x-show="!ndpRefreshValid(activeTab)">Enter 0 or a whole number from 10 to 86400.</p>
                 </div>
               </div>
-              <div class="flex flex-wrap gap-4 text-sm">
-                <label><input type="checkbox" x-model="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router" @change="markDirty()"> Router flag</label>
-                <label><input type="checkbox" x-model="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override" @change="markDirty()"> Override flag (unsolicited announcements only)</label>
+              <div class="space-y-3">
+                <div class="field-toggle">
+                  <button type="button" id="config-ndp-router-switch" class="toggle-wrap"
+                    :aria-checked="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router ? 'true' : 'false'"
+                    aria-labelledby="config-ndp-router-label"
+                    @click="[cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router = !cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router, markDirty()]">
+                    <span class="toggle block" :class="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router ? 'bg-blue-600' : 'bg-slate-700'">
+                      <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                    </span>
+                  </button>
+                  <label id="config-ndp-router-label" for="config-ndp-router-switch" class="cursor-pointer text-sm font-medium text-white">Router flag</label>
+                </div>
+                <div class="field-toggle">
+                  <button type="button" id="config-ndp-override-switch" class="toggle-wrap"
+                    :aria-checked="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override ? 'true' : 'false'"
+                    aria-labelledby="config-ndp-override-label"
+                    @click="[cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override = !cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override, markDirty()]">
+                    <span class="toggle block" :class="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override ? 'bg-blue-600' : 'bg-slate-700'">
+                      <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                    </span>
+                  </button>
+                  <label id="config-ndp-override-label" for="config-ndp-override-switch" class="cursor-pointer text-sm font-medium text-white">Override flag (unsolicited announcements only)</label>
+                </div>
               </div>
               <p class="field-desc">Expert settings: leave both flags off unless required by your upstream. Override may replace an existing neighbor entry; solicited proxy replies and DAD replies never set it.</p>
             </div>

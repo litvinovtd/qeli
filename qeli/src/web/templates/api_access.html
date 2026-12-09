@@ -167,7 +167,7 @@ printf '\n'
 user=$(printf '%s' "$VPN_PASSWORD" | jq -Rs --arg username "$USERNAME" '{username:$username, password:.}')
 qeli_api -X POST -H 'Content-Type: application/json' \
   --data-binary @<(printf '%s' "$user") "$QELI_API_URL/users" | qeli_ok`,
-  'PUT /api/v1/config': t => String.raw`PROFILE=office
+  'PUT /api/v1/config': t => String.raw`PROFILE=main
 MTU=1360
 
 # ${t('Read the configuration and its revision together.')}
@@ -199,8 +199,8 @@ qeli_api -X POST "$QELI_API_URL/server/restart" | qeli_ok`,
 };
 
 const qeliRequestBodies = {
-  'POST /api/v1/clients/{username}/kick': { profile: 'office' },
-  'POST /api/v1/clients/{username}/bandwidth': { mbps: 25, profile: 'office' },
+  'POST /api/v1/clients/{username}/kick': { profile: 'main' },
+  'POST /api/v1/clients/{username}/bandwidth': { mbps: 25, profile: 'main' },
   'PUT /api/v1/users/{username}': { max_sessions: 3 },
   'POST /api/v1/users/{username}/bandwidth': { limit_mbps: 25, burst_mbps: 40 },
   'PUT /api/v1/groups/{name}': { bandwidth_limit_mbps: 25, max_sessions: 3 },

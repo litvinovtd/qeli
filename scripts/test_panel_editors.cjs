@@ -1215,7 +1215,7 @@ async function main() {
     assert.match(command,/jq -rn --arg value "\$\{QELI_USERNAME:\?\}"/);
     assert.match(command,/https:\/\/qeli\.example\/qeli\/api\/v1/);
     assert.doesNotMatch(command,/request\.json/);
-    assert.match(model.curlExample(methods[3]),/--data-binary '\{"mbps":25,"profile":"office"\}'/);
+    assert.match(model.curlExample(methods[3]),/--data-binary '\{"mbps":25,"profile":"main"\}'/);
     assert.match(model.curlExample({method:'PUT',path:'/api/v1/config/raw'}),/--data-binary @request\.json/);
     assert.match(model.curlExample({method:'GET',path:'/api/v1/metrics'}),/if type != "object" then \./);
     model.filter='unmatched method';
