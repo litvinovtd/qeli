@@ -75,6 +75,12 @@ class PanelFixture(NatFixture):
                 return None
         return row
 
+    def direct_pairs_count(self):
+        status, response, _ = self.request('/api/transport/health')
+        assert status == 200 and response['ok'], response
+        profile = next(profile for profile in response['profiles'] if profile['name'] == 'pair')
+        return profile['direct_pairs']
+
     def pending(self):
         return next((entry[3] for entry in self.get()['paused'] if entry[:2] == ['a', 'b']), None)
 
@@ -124,12 +130,16 @@ table ip peer_pause_test {{
         if self.legacy is None:
             assert all(e['report']['udp_cipher'] == 'chacha20_poly1305' for e in row['endpoints'])
         assert all(role['vpn_address'].startswith('10.77.0.') for role in row['endpoints'])
+        if self.legacy is None:
+            wait(lambda: self.direct_pairs_count() == 2, 10, 'profile counts each direct pair once')
         self.cut('udp', True)
         tcp = wait(lambda: self.direct('tcp'), 30, 'panel shows TCP fallback')
         assert all(e['report']['reason'] == 'udp_unavailable'
                    for e in tcp['endpoints'] if e['telemetry_supported'])
         self.cut('tcp', True)
         wait(lambda: self.direct('server'), 30, 'panel shows relayed fallback')
+        if self.legacy is None:
+            wait(lambda: self.direct_pairs_count() == 1, 10, 'profile excludes the relayed pair')
         self.cut('udp', False)
         self.cut('tcp', False)
         wait(lambda: self.direct('udp'), 30, 'panel shows restored UDP')

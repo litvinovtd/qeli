@@ -185,7 +185,7 @@ pushed routes).
 
 ### Direct connections
 
-On compatible builds set `qeli.main.peer_direct`, `qeli.main.peer_direct_transport`, and optionally `qeli.main.peer_direct_cipher`. `qeli-client --print-peer-support` checks basic direct peer support. For an explicit cipher `qeli-client --print-peer-cipher-support` must print `true`. Keep the binary and the package in sync. If the binary lacks the selected feature, init retains the previous INI and reports the reason. [Direct peer setup](DIRECT-PEER.md)
+On compatible builds set `qeli.main.peer_direct`, `qeli.main.peer_direct_transport`, and optionally `qeli.main.peer_direct_cipher`. `qeli-client --print-peer-support` checks basic direct peer support. For an explicit cipher `qeli-client --print-peer-cipher-support` must print `true`. Keep the binary and the package in sync. If the binary lacks the selected feature, init retains the previous INI and reports the reason. For idle renewal set `qeli.main.peer_direct_idle=1` on both compatible clients. Check support with `qeli-client --print-peer-idle-support`. [Direct peer setup](DIRECT-PEER.md)
 
 ## 4. Run
 

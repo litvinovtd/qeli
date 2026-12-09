@@ -212,6 +212,8 @@ data class VpnConfig(
 
     /** Validation and serialization use the Rust document service; fromIni can open a draft. */
     fun validate() { ConfigProjection.operation(this,"validate") }
+    val peerDirectEnabled: Boolean get() = carriedKeys["peer_direct"] == "true"
+
     fun toQeliUri(name: String? = null): String = ConfigProjection.operation(this,"uri",name).getString("text")
     fun toIni(label: String? = null): String = ConfigProjection.operation(this,"export",label).getString("text")
     fun toTransportCoreIni(label: String? = null): String = ConfigProjection.operation(this,"runtime",label).getString("text")

@@ -296,6 +296,9 @@ class VpnServiceImpl : VpnService() {
         @JvmField
         var liveConnectionProperties: LiveConnectionProperties? = null
 
+        @Volatile
+        internal var liveDirectPeerActivity: DirectPeerActivity? = null
+
         /**
          * Everything else the server pushed, as applied. Route list is capped at the source
          * (see [PushedFacts]) so neither this field nor the UI can be handed an unbounded
@@ -1849,6 +1852,9 @@ class VpnServiceImpl : VpnService() {
                 val sample = carrierDiagnosticsSampler.sample(
                     runCatching { core.carrierDiagnostics() }.getOrNull(), includeCarrierLines,
                 )
+                if (config.peerDirectEnabled && activeCarrierAttempt === attempt) {
+                    liveDirectPeerActivity = if (finalSample) null else sample.directPeerActivity
+                }
                 diagnosticJournal.updateCarrierDiagnostics(sample.snapshot, preserveLastOnUnavailable = finalSample)
                 sample.lines.forEach { broadcastLog(it) }
             }
@@ -1861,9 +1867,6 @@ class VpnServiceImpl : VpnService() {
                 var reportedInternalDrops = previous.udpInternalDrops
                 var lastTelemetryAt = previousAt
                 var lastCarrierDiagnosticsAt = previousAt
-                val monitorDirectPeer = config.carriedKeys.any { (key, value) ->
-                    key.equals("peer_direct", ignoreCase = true) && value == "true"
-                }
                 var udpReadyLogged = false
                 while (currentCoroutineContext().isActive && transportCore === core) {
                     delay(1000)
@@ -1872,7 +1875,7 @@ class VpnServiceImpl : VpnService() {
                     if (now - lastCarrierDiagnosticsAt >= 20_000) {
                         captureCarrierDiagnostics()
                         lastCarrierDiagnosticsAt = now
-                    } else if (monitorDirectPeer) {
+                    } else if (config.peerDirectEnabled) {
                         captureCarrierDiagnostics(includeCarrierLines = false)
                     }
                     val elapsed = (now - previousAt).coerceAtLeast(1)
@@ -3139,6 +3142,7 @@ class VpnServiceImpl : VpnService() {
             if (status != STATUS_CONNECTED) {
                 liveUpdatePrivatePath = false
                 liveConnectionProperties = null
+                liveDirectPeerActivity = null
             }
         }
         sendBroadcast(Intent(BROADCAST_STATUS).apply {
@@ -3831,6 +3835,7 @@ class VpnServiceImpl : VpnService() {
         liveUpdatePrivatePath = connectedConfig?.let {
             UpdateChecker.hasPrivatePath(it, globalAllowLan)
         } == true
+        liveDirectPeerActivity = null
         liveConnectionProperties = connectedConfig?.let {
             LiveConnectionProperties.of(it, globalAllowLan)
         }

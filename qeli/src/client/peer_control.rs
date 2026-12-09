@@ -36,6 +36,7 @@ pub(super) struct Intent {
 pub(super) struct SessionConsent {
     pub(super) telemetry: bool,
     cipher: PeerCipher,
+    keep_idle: bool,
     cipher_negotiated: bool,
     details: bool,
     leases: Vec<IpAddr>,
@@ -83,6 +84,7 @@ impl SessionConsent {
             .ok()?;
         consent.lifecycle = self.lifecycle;
         consent.cipher = self.cipher;
+        consent.keep_idle = self.keep_idle;
         consent.details = self.details;
         if intent.outbound {
             consent.note_demand(now);
@@ -265,6 +267,7 @@ pub(super) fn peer_consent_session(
         Arc::new(Mutex::new(SessionConsent {
             leases,
             cipher: config.routing.peer_direct_cipher,
+            keep_idle: config.routing.peer_direct_idle,
             cipher_negotiated: client.is_some_and(|caps| {
                 caps.core_bits & crate::protocol::capabilities::client_capability::PEER_CIPHER_V1
                     != 0
@@ -456,8 +459,15 @@ enum State {
         details: bool,
         round: u32,
         until: Instant,
-        verified_lan: bool,
+        verified_path: bool,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum IdleRetention {
+    OnDemand,
+    VerifiedVpn,
+    VerifiedLan,
 }
 
 pub(crate) struct PeerConsent {
@@ -468,6 +478,7 @@ pub(crate) struct PeerConsent {
     key: Arc<Zeroizing<KeyPair>>,
     listen_port: u16,
     last_demand: Option<Instant>,
+    keep_idle: bool,
     retry_after: Option<Instant>,
     renewal: Option<Pending>,
     lifecycle: bool,
@@ -493,6 +504,7 @@ impl PeerConsent {
             listen_port,
             key: Arc::new(Zeroizing::new(KeyPair::generate()?)),
             last_demand: None,
+            keep_idle: false,
             retry_after: None,
             renewal: None,
             lifecycle: false,
@@ -518,7 +530,7 @@ impl PeerConsent {
         self.addresses
     }
 
-    /// Record traffic demand for this exact pair, separately from LAN persistence.
+    /// Record traffic demand for this exact pair, separately from idle retention.
     pub(super) fn note_demand(&mut self, now: Instant) {
         self.last_demand = Some(now);
     }
@@ -528,16 +540,35 @@ impl PeerConsent {
             .is_some_and(|seen| now.saturating_duration_since(seen) < DEMAND_WINDOW)
     }
 
-    pub(super) fn note_verified_lan_path(&mut self, grant: &PeerGrant, now: Instant) {
-        if grant.lan.is_some() && self.permits(grant, now) {
-            if let State::Granted { verified_lan, .. } = &mut self.state {
-                *verified_lan = true;
-            }
+    pub(super) fn note_verified_path(&mut self, grant: &PeerGrant, now: Instant) {
+        if !(grant.lan.is_some() || self.keep_idle) || !self.permits(grant, now) {
+            return;
+        }
+        if let State::Granted { verified_path, .. } = &mut self.state {
+            *verified_path = true;
         }
     }
 
-    pub(super) fn keeps_lan_grant(&self, now: Instant) -> bool {
-        matches!(self.state, State::Granted { verified_lan: true, until, .. } if now < until)
+    pub(super) fn idle_retention(&self, now: Instant) -> IdleRetention {
+        match &self.state {
+            State::Granted {
+                verified_path: true,
+                until,
+                lan,
+                ..
+            } if now < *until => {
+                if lan.is_some() {
+                    IdleRetention::VerifiedLan
+                } else {
+                    IdleRetention::VerifiedVpn
+                }
+            }
+            _ => IdleRetention::OnDemand,
+        }
+    }
+
+    pub(super) fn keeps_idle_grant(&self, now: Instant) -> bool {
+        self.idle_retention(now) != IdleRetention::OnDemand
     }
 
     pub(super) fn idle(&mut self, now: Instant) -> bool {
@@ -559,8 +590,8 @@ impl PeerConsent {
     }
 
     /// Called by the session's existing supervisor. At most four frames per offer, including
-    /// the initial frame. Only traffic starts an offer. A verified LAN grant can
-    /// renew during idle periods, but always needs a fresh bilateral server reply.
+    /// the initial frame. Only traffic starts an offer. Verified LAN grants and
+    /// opted-in VPN grants can renew in idle periods with a fresh bilateral server reply.
     pub(crate) fn poll(&mut self, now: Instant) -> Option<Message> {
         self.expire(now);
         if let State::Granted {
@@ -573,7 +604,7 @@ impl PeerConsent {
                 }
             }
             if until.saturating_duration_since(now) > RENEW_AHEAD
-                || !(self.has_demand(now) || self.keeps_lan_grant(now))
+                || !(self.has_demand(now) || self.keeps_idle_grant(now))
             {
                 return None;
             }
@@ -713,7 +744,7 @@ impl PeerConsent {
                         details,
                         round: 0,
                         until,
-                        verified_lan: false,
+                        verified_path: false,
                     };
                 }
             }
@@ -1060,6 +1091,8 @@ mod tests {
         let time = |offset| start + Duration::from_secs(offset);
         let (initial, _) = sent(&mut client, start);
         client.receive(grant(&client, initial, ID, 30), start);
+        let grant = client.grant(start).unwrap();
+        client.note_verified_path(&grant, start);
         assert!(client.poll(time(18)).is_none());
         client.note_demand(time(19));
         let Some(Message::Renew {
@@ -1144,7 +1177,7 @@ mod tests {
             let mut client = client();
             client.addresses.peer = IpAddr::from([10, 7, 1, office]);
             let grant = idle_lan_grant(&mut client, start);
-            client.note_verified_lan_path(&grant, start);
+            client.note_verified_path(&grant, start);
             let _ = client.observation.next_probe(start);
             session.pairs.push_back(Arc::new(Mutex::new(client)));
         }
@@ -1177,7 +1210,7 @@ mod tests {
             client.poll(first).is_none(),
             "receiving a grant is not path verification"
         );
-        client.note_verified_lan_path(&grant, first);
+        client.note_verified_path(&grant, first);
 
         let mut last_refresh = None;
         for expected_round in 1..=4 {
@@ -1205,10 +1238,56 @@ mod tests {
         let revoked = start + Duration::from_secs(76);
         client.receive(Message::Revoke { id: ID }, revoked);
         client.receive(last_refresh.unwrap(), revoked);
-        client.note_verified_lan_path(&grant, revoked);
+        client.note_verified_path(&grant, revoked);
         assert!(!client.permits(&grant, revoked));
-        assert!(!client.keeps_lan_grant(revoked));
+        assert!(!client.keeps_idle_grant(revoked));
         assert!(client.poll(revoked + Duration::from_secs(30)).is_none());
+    }
+
+    #[test]
+    fn opted_in_vpn_requires_verification_and_renews_in_idle_until_revocation() {
+        let mut client = client();
+        client.keep_idle = true;
+        let start = Instant::now();
+        assert!(client.poll(start).is_none());
+        let (initial, _) = sent(&mut client, start);
+        client.receive(grant(&client, initial, ID, MAX_GRANT_SECONDS), start);
+        let grant = client.grant(start).unwrap();
+        assert!(grant.lan.is_none());
+        let first = start + Duration::from_secs(18);
+        assert!(client.poll(first).is_none());
+        client.note_verified_path(&grant, first);
+        assert!(client.idle_retention(first) == IdleRetention::VerifiedVpn);
+
+        let mut refresh = None;
+        for round in 1..=12 {
+            let at = start + Duration::from_secs(18 * u64::from(round));
+            let Some(Message::Renew {
+                id,
+                round: seen,
+                request_id,
+            }) = client.poll(at)
+            else {
+                panic!("opted-in VPN pair lost its idle renewal");
+            };
+            assert_eq!((id, seen), (ID, round));
+            let reply = Message::Refresh {
+                id,
+                round,
+                request_id,
+                valid_seconds: MAX_GRANT_SECONDS,
+            };
+            client.receive(reply.clone(), at + Duration::from_secs(1));
+            assert!(client.permits(&grant, at + Duration::from_secs(29)));
+            refresh = Some(reply);
+        }
+        let revoked = start + Duration::from_secs(220);
+        client.receive(Message::Revoke { id: ID }, revoked);
+        client.receive(refresh.unwrap(), revoked);
+        client.note_verified_path(&grant, revoked);
+        assert!(!client.permits(&grant, revoked));
+        assert!(!client.keeps_idle_grant(revoked));
+        assert!(client.poll(revoked).is_none());
     }
 
     #[test]
@@ -1216,7 +1295,7 @@ mod tests {
         let mut client = client();
         let start = Instant::now();
         let grant = idle_lan_grant(&mut client, start);
-        client.note_verified_lan_path(&grant, start);
+        client.note_verified_path(&grant, start);
         assert!(matches!(
             client.poll(start + Duration::from_secs(18)),
             Some(Message::Renew { .. })
@@ -1225,7 +1304,7 @@ mod tests {
         assert!(!client.permits(&grant, expired));
         assert!(client.poll(expired).is_none());
         assert!(client.idle(expired));
-        assert!(!client.keeps_lan_grant(expired));
+        assert!(!client.keeps_idle_grant(expired));
     }
 
     #[test]

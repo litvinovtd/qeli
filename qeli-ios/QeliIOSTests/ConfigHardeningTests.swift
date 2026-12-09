@@ -440,7 +440,7 @@ final class ConfigHardeningTests: XCTestCase {
                 case "pass": value = "secret"
                 case "tun.tx_queue_len": value = "500"
                 case "udp_payload_size": value = "1472"
-                case "peer_direct": value = "true"
+                case "peer_direct", "peer_direct_idle": value = "true"
                 case "peer_direct_transport": value = "prefer_tcp"
                 case "peer_direct_cipher": value = "aes_256_gcm"
                 case "pull_routes": value = "false"
@@ -458,9 +458,10 @@ final class ConfigHardeningTests: XCTestCase {
         config.password = "edited"
         let raw = try XCTUnwrap(ConfigCore.call(["version":1,"op":"import","source":config.toINI()])["raw"] as? [String:[String]])
         let peerEnabled = fields.contains { ($0["key"] as? String) == "peer_direct" }
-        XCTAssertEqual(fields.count, peerEnabled ? 92 : 89)
+        XCTAssertEqual(fields.count, peerEnabled ? 93 : 89)
         if peerEnabled {
             XCTAssertEqual(raw["peer_direct"], ["true"])
+            XCTAssertEqual(raw["peer_direct_idle"], ["true"])
             XCTAssertEqual(raw["peer_direct_transport"], ["prefer_tcp"])
             XCTAssertEqual(raw["peer_direct_cipher"], ["aes_256_gcm"])
         }

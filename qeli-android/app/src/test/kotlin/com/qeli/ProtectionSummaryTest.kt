@@ -177,6 +177,7 @@ class ProtectionSummaryTest {
             quicEnabled = true,
             mtu = 1312,
             reconnectEnabled = false,
+            carriedKeys = mapOf("peer_direct" to "true"),
         )
         val live = LiveConnectionProperties.of(config, globalAllowLan = true)
 
@@ -185,6 +186,8 @@ class ProtectionSummaryTest {
         assertEquals("udp", live.protocol)
         assertEquals(1312, live.configuredMtu)
         assertFalse(live.reconnectEnabled)
+        assertTrue(live.peerDirectEnabled)
+        assertFalse(LiveConnectionProperties.of(config.copy(carriedKeys = emptyMap()), false).peerDirectEnabled)
         assertTrue(live.protection.warnings.contains(ProtectionWarning.IPV6_OUTSIDE))
         assertTrue(live.protection.warnings.contains(ProtectionWarning.LAN_OUTSIDE))
         // The snapshot type deliberately has no credential or session-token fields. Keep the

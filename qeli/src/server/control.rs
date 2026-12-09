@@ -702,6 +702,15 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     )
                 })
                 .collect();
+            #[cfg(feature = "experimental-peer-control")]
+            let direct_pairs = profiles
+                .iter()
+                .filter_map(|(name, profile)| {
+                    super::peer_control::direct_pair_count(profile).map(|count| (name, count))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
+            #[cfg(not(feature = "experimental-peer-control"))]
+            let direct_pairs = serde_json::Value::Null;
             let queues: std::collections::BTreeMap<_, _> = profiles
                 .iter()
                 .map(|(name, profile)| {
@@ -717,7 +726,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 clients: None,
                 message: Some(
                     serde_json::json!({"profiles": queues, "scope": "udp_batch_handoff", "data_fragmentation": fragmentation, "udp_socket_buffers": buffers,
-                        "losses": losses, "tun_pipeline": tun_pipeline, "worker_pid": std::process::id()})
+                        "losses": losses, "tun_pipeline": tun_pipeline, "direct_pairs": direct_pairs, "worker_pid": std::process::id()})
                         .to_string(),
                 ),
             }

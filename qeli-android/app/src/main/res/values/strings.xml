@@ -241,6 +241,12 @@
     <string name="detail_ipv6">IPv6</string>
     <string name="detail_dual_stack">Dual-stack</string>
     <string name="detail_carrier">Carrier</string>
+    <string name="detail_direct_peer">Direct Peer</string>
+    <string name="detail_direct_peer_idle">Enabled · no direct traffic</string>
+    <string name="detail_direct_peer_udp">Enabled · UDP traffic</string>
+    <string name="detail_direct_peer_tcp">Enabled · TCP traffic</string>
+    <string name="detail_direct_peer_both">Enabled · UDP and TCP traffic</string>
+    <string name="detail_direct_peer_unknown">Enabled · no path data</string>
     <string name="detail_recordizer">Packet recordizer</string>
     <string name="detail_roaming">Session roaming</string>
     <string name="detail_legacy_packet_record">Legacy packet-per-record</string>

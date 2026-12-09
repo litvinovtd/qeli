@@ -53,6 +53,10 @@ struct Cli {
     #[arg(long)]
     print_peer_support: bool,
 
+    /// Print whether this build accepts idle Direct Peer renewal.
+    #[arg(long)]
+    print_peer_idle_support: bool,
+
     /// Print whether this build accepts an explicit direct cipher.
     #[arg(long)]
     print_peer_cipher_support: bool,
@@ -78,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Router(args)) => return qeli::router::run(args).await,
         None => {}
     }
-    if cli.print_peer_cipher_support || cli.print_peer_support {
+    if cli.print_peer_cipher_support || cli.print_peer_support || cli.print_peer_idle_support {
         println!("{}", cfg!(feature = "experimental-peer-client"));
         return Ok(());
     }

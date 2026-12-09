@@ -234,6 +234,9 @@ jobs:
         run: |
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five-idle
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" udp five-idle
+      - name: Renew ordinary Direct Peer sessions during idle traffic
+        timeout-minutes: 7
+        run: sudo python3 -B ../scripts/p2p_profile_vpn_idle.py "$PWD/target/release/qeli"
       - name: Recover direct office TCP and UDP and check transport policies
         timeout-minutes: 8
         run: |

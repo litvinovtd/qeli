@@ -45,6 +45,7 @@ struct LiveConnectionProperties: Codable, Equatable, Sendable {
     var quicEnabled: Bool
     var configuredMTU: Int
     var reconnectEnabled: Bool
+    var peerDirectEnabled: Bool?
     var scope: LiveProtectionScope
     var appCount: Int
     var excludedRouteCount: Int
@@ -56,6 +57,10 @@ struct LiveConnectionProperties: Codable, Equatable, Sendable {
     var displayEndpoint: String {
         serverAddress.contains(":") ? "[\(serverAddress)]:\(port)" : "\(serverAddress):\(port)"
     }
+}
+
+enum DirectPeerActivity: String, Codable, Equatable, Sendable {
+    case idle, udp, tcp, udpAndTCP
 }
 
 struct TunnelSnapshot: Codable, Equatable, Sendable {
@@ -84,6 +89,9 @@ struct TunnelSnapshot: Codable, Equatable, Sendable {
     /// Display-safe properties of the config actually loaded by PacketTunnel. Optional so
     /// snapshots written by an older app/extension build remain decodable during upgrades.
     var liveConnectionProperties: LiveConnectionProperties?
+
+    /// Recent direct payload by transport. Nil also covers older native cores without peer counters.
+    var directPeerActivity: DirectPeerActivity?
 
     // ── negotiated facts the UI cannot derive from the profile ──
     // The protection card states what is actually in force, and these are only known after

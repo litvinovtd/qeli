@@ -1,7 +1,9 @@
 //! Direct carriers share the primary session's TUN. Only the exact authorized
 //! lease pair is eligible, and lack of an authenticated, responsive path leaves
 //! the original packet with the ordinary relay writer.
-use super::peer_control::{PeerConsent, PeerGrant, SessionConsent, SharedPeerConsent};
+use super::peer_control::{
+    IdleRetention, PeerConsent, PeerGrant, SessionConsent, SharedPeerConsent,
+};
 use super::peer_socket::{PeerSockets, PeerUnderlay, Reservation};
 use super::{peer_wire, TunWriter};
 use crate::config::{client::PeerDirectTransport, peer_cipher::PeerCipher};
@@ -42,6 +44,7 @@ const SAMPLE_TTL: Duration = Duration::from_millis(1500);
 const RECOVERY_QUEUE: usize = 64;
 const KEEPALIVE_PERIOD: Duration = Duration::from_secs(3);
 const UNAVAILABLE_SLOT_LIMIT: Duration = Duration::from_secs(16);
+const VERIFIED_VPN_OUTAGE_LIMIT: Duration = Duration::from_secs(90);
 // Leave time for local firewall setup, within one grant interval.
 const UNAVAILABLE_SETUP_LIMIT: Duration =
     Duration::from_secs(crate::protocol::control_v2::peer::MAX_GRANT_SECONDS as u64);
@@ -509,7 +512,14 @@ fn eligible(
     }
 }
 
-fn unavailable_slot_deadline(since: Instant, first_open_result: Option<Instant>) -> Instant {
+fn unavailable_slot_deadline(
+    since: Instant,
+    first_open_result: Option<Instant>,
+    retention: IdleRetention,
+) -> Instant {
+    if retention == IdleRetention::VerifiedVpn {
+        return since + VERIFIED_VPN_OUTAGE_LIMIT;
+    }
     let setup_deadline = since + UNAVAILABLE_SETUP_LIMIT;
     first_open_result.map_or(setup_deadline, |opened| {
         setup_deadline.min(since.max(opened) + UNAVAILABLE_SLOT_LIMIT)
@@ -580,6 +590,7 @@ impl Controller {
         if let Some(old) = &c.current {
             old.retired.store(true, Ordering::Release);
         }
+        c.unavailable_since = None;
         c.current = grant.map(|grant| {
             Arc::new(Pair {
                 grant,
@@ -632,23 +643,26 @@ impl Controller {
         admitted
     }
 
-    fn holds_unusable_slot(&mut self, now: Instant) -> bool {
-        let unavailable = self.current.as_ref().filter(|pair| {
+    fn holds_unusable_slot(&mut self, now: Instant, lifecycle: bool) -> bool {
+        let unavailable = self.current.as_ref().and_then(|pair| {
             let consent = lock_or_recover(&pair.consent, "peer::consent");
-            pair.authorized(&consent, now)
-                && !consent.keeps_lan_grant(now)
+            let retention = consent.idle_retention(now);
+            (pair.authorized(&consent, now)
+                && (retention == IdleRetention::VerifiedVpn
+                    || (retention == IdleRetention::OnDemand && lifecycle))
                 && !pair.outlets.iter().any(|slot| {
                     lock_or_recover(slot, "peer::outlet")
                         .as_ref()
                         .is_some_and(|path| path.ready(now))
-                })
+                }))
+            .then_some((pair, retention))
         });
-        let Some(pair) = unavailable else {
+        let Some((pair, retention)) = unavailable else {
             self.unavailable_since = None;
             return false;
         };
         let since = *self.unavailable_since.get_or_insert(now);
-        now >= unavailable_slot_deadline(since, pair.first_open_result.get().copied())
+        now >= unavailable_slot_deadline(since, pair.first_open_result.get().copied(), retention)
     }
 
     fn retire(&mut self) {
@@ -790,7 +804,7 @@ impl DirectPaths {
         if now.saturating_duration_since(session.last_keepalive.0) < KEEPALIVE_PERIOD
             || (current == session.last_keepalive.1
                 && !session.controllers.iter().any(|controller| {
-                    lock_or_recover(&controller.consent, "peer::consent").keeps_lan_grant(now)
+                    lock_or_recover(&controller.consent, "peer::consent").keeps_idle_grant(now)
                 }))
         {
             return None;
@@ -912,7 +926,7 @@ impl PathSession {
         let mut index = 0;
         while index < self.controllers.len() {
             let controller = &mut self.controllers[index];
-            let evict = lifecycle && controller.holds_unusable_slot(now);
+            let evict = controller.holds_unusable_slot(now, lifecycle);
             if evict
                 || !controller.reservation.current()
                 || lock_or_recover(&controller.consent, "peer::pair").idle(now)
@@ -1399,11 +1413,8 @@ async fn pump(
                     }
                     PONG | READY_PONG => {
                         proof.answer(token, bytes.len(), kind == READY_PONG, now);
-                        if pair.grant.lan.is_some()
-                            && proof.ready(now)
-                            && !consent.keeps_lan_grant(now)
-                        {
-                            consent.note_verified_lan_path(&pair.grant, now);
+                        if proof.ready(now) && !consent.keeps_idle_grant(now) {
+                            consent.note_verified_path(&pair.grant, now);
                         }
                     }
                     SAMPLE_ACK => proof.acknowledge(token, now),
@@ -1634,11 +1645,30 @@ mod tests {
     fn unverified_slot_allows_firewall_setup_with_a_bounded_deadline() {
         let start = Instant::now();
         let after = |seconds| start + Duration::from_secs(seconds);
-        assert_eq!(unavailable_slot_deadline(start, Some(after(0))), after(16));
-        assert_eq!(unavailable_slot_deadline(start, Some(after(10))), after(26));
-        assert_eq!(unavailable_slot_deadline(start, Some(after(25))), after(30));
-        assert_eq!(unavailable_slot_deadline(start, None), after(30));
-        assert_eq!(unavailable_slot_deadline(after(40), Some(start)), after(56));
+        assert_eq!(
+            unavailable_slot_deadline(start, Some(after(0)), IdleRetention::OnDemand),
+            after(16)
+        );
+        assert_eq!(
+            unavailable_slot_deadline(start, Some(after(10)), IdleRetention::OnDemand),
+            after(26)
+        );
+        assert_eq!(
+            unavailable_slot_deadline(start, Some(after(25)), IdleRetention::OnDemand),
+            after(30)
+        );
+        assert_eq!(
+            unavailable_slot_deadline(start, None, IdleRetention::OnDemand),
+            after(30)
+        );
+        assert_eq!(
+            unavailable_slot_deadline(after(40), Some(start), IdleRetention::OnDemand),
+            after(56)
+        );
+        assert_eq!(
+            unavailable_slot_deadline(after(40), Some(start), IdleRetention::VerifiedVpn),
+            after(130)
+        );
     }
 
     #[test]

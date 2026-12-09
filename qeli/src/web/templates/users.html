@@ -135,12 +135,12 @@
                     :title="usageFor(u.username).online_sessions > 1 ? qeliTf('Active sessions: {}', usageFor(u.username).online_sessions) : null"
                     x-text="!u.enabled ? 'Account disabled' : usageFor(u.username).online ? 'Online' : 'Offline'"></span>
             </td>
-            <td class="tbl-td font-mono text-slate-300 text-xs" role="cell" data-label="Tunnel addresses">
+            <td class="tbl-td text-slate-300" role="cell" data-label="Tunnel addresses">
               <template x-for="entry in addressRows(u)" :key="entry.address">
                 <div class="flex items-center gap-1.5 mb-1 last:mb-0">
-                  <span x-text="entry.address"></span>
-                  <span x-show="entry.active" class="badge badge-on text-[9px]" x-text="qeliT('Active')"></span>
-                  <span x-show="entry.fixed" class="badge badge-off text-[9px]" x-text="qeliT('Static')"></span>
+                  <span class="font-mono" x-text="entry.address"></span>
+                  <span x-show="entry.active" class="badge badge-on users-status-badge" x-text="qeliT('Active')"></span>
+                  <span x-show="entry.fixed" class="badge badge-off users-status-badge" x-text="qeliT('Static')"></span>
                 </div>
               </template>
               <div x-show="addressRows(u).length === 0">—</div>

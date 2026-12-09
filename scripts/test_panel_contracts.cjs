@@ -40,6 +40,50 @@ async function main() {
     }
     assert.equal(ru('unrecognized server detail: fixture'), 'unrecognized server detail: fixture');
   });
+  await check('delivery history lists both channels and keeps the original recipient across settings edits', async () => {
+    const {model, context, html} = component('notifications.html', 'notificationsPage');
+    assert(html.indexOf('class="card notify-history"') > html.indexOf('class="notify-save card"'));
+    const deliveries = {
+      ok: true,
+      supervisor: {
+        telegram: {
+          last_success: 100, discarded: 0,
+          recent: [{ at: 100, recipient: '-100123', event: 'test', result: 'delivered', http_status: 200 }],
+        },
+        webhook: {
+          last_success: null, discarded: 1,
+          recent: [{ at: 130, recipient: 'hooks.example:8443', event: 'server_start', result: 'discarded' }],
+        },
+      },
+      worker: {
+        telegram: { last_success: null, discarded: 0,
+          recent: [{ at: 110, event: 'worker_unavailable', result: 'network_error' }] },
+      },
+    };
+    context.apiFetch = async (url, options) => {
+      assert.equal(url, 'api/notify/deliveries');
+      assert.equal(options.cache, 'no-store');
+      return deliveries;
+    };
+    await model.loadDeliveryHistory();
+    assert.equal(JSON.stringify(model.deliveryRows.map(row => row.at)), '[130,110,100]');
+    assert.equal(model.deliveryEvent(model.deliveryRows[2].event), 'Test notification');
+    assert.equal(model.deliveryResult(model.deliveryRows[2]), 'Delivered · HTTP 200');
+    assert.equal(model.deliveryDateTime(model.deliveryRows[2].at), '1970-01-01T00:01:40.000Z');
+    assert.equal(model.discardedDeliveries(), 1);
+    model.cfg.telegram_chat_id = '999';
+    model.cfg.webhook_url = 'https://changed.example';
+    model.selectChannel('webhook');
+    assert.equal(model.deliveryRows.length, 3);
+    model.deliveryChannel = 'telegram';
+    assert.equal(model.deliveryRows.length, 2);
+    assert.equal(model.deliveryRows[0].recipient, undefined);
+    assert.equal(model.deliveryRows[1].recipient, '-100123');
+    context.apiFetch = async () => ({ ok: false, error: 'fixture unavailable' });
+    await model.loadDeliveryHistory();
+    assert.equal(model.deliveryError, 'fixture unavailable');
+    assert.equal(model.deliveryRows.length, 2);
+  });
   await check('import is split by default; full tunnel is an explicit independent choice', async () => {
     const bodies = [];
     const {model} = component('client.html','clientPage', {apiFetch:async (u,o)=>{bodies.push(JSON.parse(o.body));return {ok:true};}});

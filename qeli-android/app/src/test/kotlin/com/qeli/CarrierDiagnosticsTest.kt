@@ -2,6 +2,7 @@ package com.qeli
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -135,6 +136,27 @@ class CarrierDiagnosticsTest {
         assertTrue(clean.getJSONArray("peer_direct_peers").length() == 64)
         assertTrue(clean.getLong("peer_direct_peer_count") == 70L)
         assertFalse(clean.toString().contains("10.77.0.3"))
+    }
+
+    @Test
+    fun `direct peer activity reflects recent payload and resets when samples change generation`() {
+        val sampler = CarrierDiagnosticsSampler()
+        fun sample(elapsed: Long, udp: Long, tcp: Long, run: Long = 1, total: Long = 1) =
+            sampler.sample(snapshot(elapsed, 1000, run = run)
+                .put("peer_direct_peers", JSONArray().put(
+                    peer("server", "no_verified_direct_path", udpBytes = udp)
+                        .put("peer_id", 1).put("tcp_rx_bytes", tcp)
+                )).put("peer_direct_peer_count", total).toString(), includeCarrierLines = false)
+                .directPeerActivity
+
+        assertNull(sample(1000, 0, 0))
+        assertEquals(DirectPeerActivity.UDP, sample(2000, 100, 0))
+        assertEquals(DirectPeerActivity.TCP, sample(3000, 100, 50))
+        assertEquals(DirectPeerActivity.UDP_AND_TCP, sample(4000, 120, 80))
+        assertEquals(DirectPeerActivity.NONE, sample(5000, 120, 80))
+        assertNull(sample(6000, 120, 80, total = 2))
+        assertNull(sample(1000, 120, 80, run = 2))
+        assertNull(sampler.sample(null).directPeerActivity)
     }
 
     @Test

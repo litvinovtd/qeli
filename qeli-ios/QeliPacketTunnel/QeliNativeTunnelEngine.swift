@@ -147,6 +147,8 @@ final class QeliNativeTunnelEngine: @unchecked Sendable {
     private var lastStatsDate = Date()
     private let carrierDiagnosticsSampler = CarrierDiagnosticsSampler()
     private var lastCarrierDiagnosticsAt: TimeInterval?
+    private var lastPeerDiagnosticsAt: TimeInterval?
+    private var lastPeerDiagnostics: CarrierDiagnosticsSnapshot?
     private var udpKernelDrops: UInt64 = 0
     private var udpInternalDrops: UInt64 = 0
     private var udpBufferGrows: UInt64 = 0
@@ -1558,9 +1560,12 @@ final class QeliNativeTunnelEngine: @unchecked Sendable {
             sampledDownload = stats.rxBytes
             lastStatsDate = now
             let monotonicNow = ProcessInfo.processInfo.systemUptime
-            if lastCarrierDiagnosticsAt.map({ monotonicNow - $0 >= 20 }) ?? true {
-                captureCarrierDiagnosticsLocked(transport)
-                lastCarrierDiagnosticsAt = monotonicNow
+            let reportDue = lastCarrierDiagnosticsAt.map { monotonicNow - $0 >= 20 } ?? true
+            let peerSampleDue = config.peerDirectEnabled && snapshot.phase == .connected
+                && (lastPeerDiagnosticsAt.map { monotonicNow - $0 >= 2 } ?? true)
+            if reportDue || peerSampleDue {
+                captureCarrierDiagnosticsLocked(transport, fullReport: reportDue)
+                if reportDue { lastCarrierDiagnosticsAt = monotonicNow }
             }
             if stats.udpKernelDrops < udpKernelDrops
                 || stats.udpInternalDrops < udpInternalDrops
@@ -1619,9 +1624,20 @@ final class QeliNativeTunnelEngine: @unchecked Sendable {
     /// 64 KiB cap and never invokes Swift callbacks. Keep capture/publication together so
     /// a cancelled stats worker cannot overwrite a replacement generation's report.
     private func captureCarrierDiagnosticsLocked(
-        _ transport: QeliNativeTransport, finalSample: Bool = false
+        _ transport: QeliNativeTransport, finalSample: Bool = false, fullReport: Bool = true
     ) {
-        let sample = carrierDiagnosticsSampler.sample(transport.carrierDiagnostics())
+        let diagnostics = transport.carrierDiagnostics()
+        if finalSample {
+            lastPeerDiagnostics = nil
+            lastPeerDiagnosticsAt = nil
+            snapshot.directPeerActivity = nil
+        } else if config.peerDirectEnabled && snapshot.phase == .connected {
+            snapshot.directPeerActivity = diagnostics?.directPeerActivity(since: lastPeerDiagnostics)
+            lastPeerDiagnostics = diagnostics
+            lastPeerDiagnosticsAt = ProcessInfo.processInfo.systemUptime
+        }
+        guard fullReport else { return }
+        let sample = carrierDiagnosticsSampler.sample(diagnostics)
         sharedStore.updateCarrierDiagnostics(
             sample.snapshot, preserveLastOnUnavailable: finalSample)
         sample.lines.forEach { sharedStore.appendLog($0) }

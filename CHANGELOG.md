@@ -6,6 +6,8 @@
 
 ## [0.8.6] — не выпущен
 
+- `peer_direct_idle = true` на обоих клиентах сохраняет проверенную прямую
+  связь между VPN-адресами в простое. Настройка по умолчанию выключена.
 - **HTTP API.** Добавлен версионированный API интеграций `/api/v1`.
   Именованные токены администратора, оператора VPN и мониторинга можно выпустить,
   перевыпустить и отозвать. Панель позволяет указать дату окончания и показывает
@@ -179,6 +181,8 @@
 
 ### English changelog
 
+- Enable `peer_direct_idle = true` on both clients to keep a verified direct
+  VPN pair authorized while idle. The setting is off by default.
 - **Integration API.** The versioned `/api/v1` supports named administrator, VPN
   operator and monitoring tokens with optional expiry. The server rejects expired
   tokens and preserves scope and expiry on rotation. Newly issued scoped or

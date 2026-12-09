@@ -281,7 +281,9 @@ profiles needing attention and packets dropped by the server. Find a profile by
 name, address, port or protocol. Select **Needs attention** to show profiles with
 warnings and enabled profiles whose worker is unavailable. Traffic and drops
 cover the current sessions. **No active sessions** describes the session count.
-The address and port come from the saved configuration.
+The address and port come from the saved configuration. **Direct pairs** counts
+each pair of active client sessions once if at least one direction has a fresh
+report of a direct UDP or TCP path. A dash means the metric is unavailable.
 
 Select a profile name to open its diagnostics. **Overview** shows warnings,
 session counters and the UDP receive queue when telemetry is available. The p95
@@ -306,6 +308,19 @@ The projection selects safe fields individually: obfs/reality credentials, passw
 private keys and session keys are never returned by `/api/transport/health`.
 
 **Direct peer configuration.** In **Config → Routing**, the operator can allow direct connections and IPv4 LAN routing on a supported TUN profile. Both endpoints consent in their own profiles. Open a profile on **Status** and select **Direct peers** to compare its configured policy with the worker's active state. The list shows outstanding invitations and grants, VPN addresses, direct LAN prefixes, remaining lifetime and renewals. Under **Recent direct-peer refusals by pair**, the panel shows the accounts, VPN addresses and reason when both leases are still active. A grant authorizes a path. Each endpoint with negotiated telemetry reports its own preferred path, reason, direct bytes sent and bytes directed to the server path, counted before queue admission. The report freshness threshold starts at 30 seconds and grows with the sender's active grant count. Client-reported counters are separate from server traffic totals and quotas. [Direct peer configuration and diagnostics](DIRECT-PEER.md). **Direct connection encryption** sets the profile's TCP/UDP cipher policy. A worker restart applies the new choice. **Status** displays configured and active profile policies. Actual ciphers are shown from fresh reports for each connection. During an account policy change or profile disable, the panel shows revocation pending until acknowledgment or grant expiry. It also shows pending revocation after a session ends when the remaining peer still needs to acknowledge.
+
+**Announced external address** combines the client IP visible to the VPN server
+with the port announced for direct connections. **UDP address seen by server**
+shows the latest UDP source tuple confirmed by the server observer for the grant,
+when available. NAT can use a different mapping towards another peer.
+
+**Direct path since** shows when the worker first received a direct UDP or TCP
+report for that direction in the current reporting interval. Grant renewals and
+switches between direct UDP and TCP preserve the time. A report of server
+forwarding, a gap beyond the freshness window or a new grant starts a new
+interval on the next direct report. The panel displays the time in the browser's
+time zone. Pair results are paged in groups of 24. Use the search, path filter
+and page controls above the list.
 
 **Pause a pair.** Select the profile and both accounts, then enter 1–1,440 minutes. The worker immediately stops issuing and renewing grants for the pair. The panel shows pending revocation until both clients acknowledge or the last grant expires (at most 30 seconds). Clients without acknowledgment support use the expiry bound. The pause survives reconnection and automatic recovery of one profile within the worker. A profile can hold up to 128 simultaneous pauses. Use **Resume pair** to remove the pause. Pauses expire on worker restart. In **Users**, enable **Disable direct peer connections** to persist a ban on direct connections for that account. The INI key is `peer_direct_disabled = true`. Normal VPN access remains available. The panel reports the saved INI value and the worker's effective policy separately, including reload delays and failures. Administrative pair actions are recorded in the server log.
 
@@ -963,11 +978,14 @@ a trusted / loopback bind). The same policies are also editable in **Config → 
 
 ### Notifications
 
-**Recent deliveries** shows the last successful automatic send, discarded
-deliveries and recent outcomes for the selected channel. The worker and
-supervisor each hold 20 outcomes per channel in memory. Credentials and
-destination URLs are excluded. The optional worker availability alerts fire
-after 30 seconds without a response and when the worker responds again.
+**Delivery history** is a full-width table below the notification settings.
+It shows the date and time in the browser's time zone, channel, recipient,
+event and result for automatic and test deliveries. Filter by channel or see
+both together. The worker and supervisor each hold 20 outcomes per channel in
+memory. Telegram displays the chat ID or public handle. Webhook displays the
+host and any non-default port. Credentials, URL paths and queries are excluded.
+The optional worker availability alerts fire after 30 seconds without a response
+and when the worker responds again.
 
 Open **Notifications** and choose **Telegram** or **Webhook**. Set a destination,
 select the events and turn on **Automatic notifications** for the relevant

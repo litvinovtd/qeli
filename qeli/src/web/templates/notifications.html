@@ -121,32 +121,6 @@
                x-model="cfg.server_name" placeholder="e.g. prod-eu" :disabled="!canEdit()">
         <p id="notify-server-name-help">Shown in messages from both channels. Optional.</p>
       </div>
-      <section class="notify-fields" aria-labelledby="delivery-status-title">
-        <div class="panel-toolbar">
-          <h3 id="delivery-status-title">Recent deliveries</h3>
-          <button type="button" class="btn btn-ghost btn-sm" @click="loadDeliveryHistory()" :disabled="deliveryLoading"
-                  x-text="deliveryHistory ? 'Refresh' : 'Load delivery history'"></button>
-        </div>
-        <p class="transport-detail-note" x-show="deliveryError" role="alert" x-text="translate(deliveryError)"></p>
-        <p class="transport-detail-note" x-show="deliveryLoading" role="status">Loading…</p>
-        <div x-show="deliveryHistory">
-          <p class="transport-detail-note" x-show="workerHistoryUnavailable">Worker delivery history is unavailable.</p>
-          <dl class="diag-grid">
-            <dt>Last successful delivery</dt><dd x-text="latestDelivery()" data-i18n-skip></dd>
-            <dt>Discarded deliveries</dt><dd x-text="discardedDeliveries()"></dd>
-          </dl>
-          <p class="transport-detail-note" x-show="!deliveryRows.length">No automatic deliveries recorded yet.</p>
-          <ul class="divide-y border-t border-[#21314e]" role="list">
-            <template x-for="(entry, index) in deliveryRows" :key="index">
-              <li class="flex flex-wrap items-center gap-2 py-2 text-xs">
-                <time class="text-slate-400" x-text="deliveryTime(entry.at)" data-i18n-skip></time>
-                <span x-text="deliveryEvent(entry.event)"></span>
-                <span class="badge" :class="entry.result === 'delivered' ? 'badge-on' : 'badge-off'" x-text="deliveryResult(entry)"></span>
-              </li>
-            </template>
-          </ul>
-        </div>
-      </section>
     </section>
   </div>
 
@@ -158,6 +132,52 @@
     <p class="notify-token-warning" x-show="discardingToken()">Saving with Telegram disabled removes the bot token.</p>
     <p class="notify-save-error" role="alert" x-show="saveError && !loadFailed" x-text="translate(saveError)" data-i18n-skip></p>
   </div>
+
+  <section class="card notify-history" aria-labelledby="delivery-status-title" x-init="loadDeliveryHistory()">
+    <header class="notify-history-head">
+      <h2 id="delivery-status-title">Delivery history</h2>
+      <div class="panel-toolbar">
+        <select class="inp inp-fit" x-model="deliveryChannel" aria-label="Delivery channel">
+          <option value="all">All channels</option>
+          <option value="telegram">Telegram</option>
+          <option value="webhook">Webhook</option>
+        </select>
+        <button type="button" class="btn btn-ghost btn-sm" @click="loadDeliveryHistory()" :disabled="deliveryLoading">Refresh</button>
+      </div>
+    </header>
+    <div class="notify-history-info">
+      <p x-show="deliveryLoading" role="status">Loading…</p>
+      <p class="text-red-400" x-show="deliveryError" role="alert" x-text="translate(deliveryError)" data-i18n-skip></p>
+      <p x-show="workerHistoryUnavailable">Worker delivery history is unavailable.</p>
+      <dl class="notify-history-totals" x-show="deliveryHistory">
+        <div><dt>Last successful delivery</dt><dd x-text="latestDelivery()" data-i18n-skip></dd></div>
+        <div><dt>Discarded deliveries</dt><dd x-text="discardedDeliveries()" data-i18n-skip></dd></div>
+      </dl>
+      <p x-show="deliveryHistory && !deliveryLoading && !deliveryRows.length">No deliveries recorded for this selection.</p>
+    </div>
+    <table class="notify-history-table responsive-table" role="table" aria-labelledby="delivery-status-title" x-show="deliveryRows.length">
+      <thead>
+        <tr><th scope="col" class="tbl-th">Date and time</th><th scope="col" class="tbl-th">Channel</th>
+            <th scope="col" class="tbl-th">Recipient</th><th scope="col" class="tbl-th">Event</th>
+            <th scope="col" class="tbl-th">Result</th></tr>
+      </thead>
+      <tbody role="rowgroup">
+        <template x-for="(entry, index) in deliveryRows" :key="index">
+          <tr role="row">
+            <td role="cell" class="tbl-td" data-label="Date and time"><time :datetime="deliveryDateTime(entry.at)" x-text="deliveryTime(entry.at)" data-i18n-skip></time></td>
+            <td role="cell" class="tbl-td" data-label="Channel" x-text="channelTitle(entry.channel)" data-i18n-skip></td>
+            <td role="cell" class="tbl-td record-wide" data-label="Recipient">
+              <code class="notify-tech" x-text="entry.recipient || '—'" data-i18n-skip></code>
+            </td>
+            <td role="cell" class="tbl-td" data-label="Event" x-text="deliveryEvent(entry.event)" data-i18n-skip></td>
+            <td role="cell" class="tbl-td" data-label="Result">
+              <span class="badge" :class="deliveryBadge(entry.result)" x-text="deliveryResult(entry)" data-i18n-skip></span>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+  </section>
 </div>
 
 <script>
@@ -185,7 +205,7 @@ function notificationsPage() {
     testInputTg: '',
     testInputWh: '',
     busy: false,
-    deliveryHistory: null, deliveryLoading: false, deliveryError: '',
+    deliveryHistory: null, deliveryLoading: false, deliveryError: '', deliveryChannel: 'all',
     testingTg: false,
     testingWh: false,
     resultTg: null,
@@ -209,36 +229,47 @@ function notificationsPage() {
     },
     translate(text) { return !text || this.language === 'en' ? (text || '') : qeliT(text); },
     selectChannel(channel) { this.activeChannel = channel; },
-    get workerHistoryUnavailable() { return !this.deliveryHistory?.worker; },
+    get workerHistoryUnavailable() { return this.deliveryHistory !== null && !this.deliveryHistory.worker; },
     get channelHistories() {
-      return [this.deliveryHistory?.supervisor?.[this.activeChannel],
-        this.deliveryHistory?.worker?.[this.activeChannel]].filter(Boolean);
+      const channels = this.deliveryChannel === 'all' ? ['telegram', 'webhook'] : [this.deliveryChannel];
+      return [this.deliveryHistory?.supervisor, this.deliveryHistory?.worker].flatMap(source =>
+        channels.filter(channel => source?.[channel]).map(channel => ({ channel, history: source[channel] })));
     },
     get deliveryRows() {
-      return this.channelHistories.flatMap(history => history.recent || [])
-        .sort((a,b) => b.at - a.at).slice(0,20);
+      return this.channelHistories.flatMap(({ channel, history }) =>
+        (Array.isArray(history.recent) ? history.recent : []).map(entry => ({ ...entry, channel })))
+        .sort((a, b) => b.at - a.at);
     },
-    deliveryTime(at) { return at ? new Date(at * 1000).toLocaleString(this.language) : '—'; },
+    deliveryTime(at) {
+      return this.deliveryDateTime(at) ? new Date(at * 1000).toLocaleString(this.language) : '—';
+    },
+    deliveryDateTime(at) {
+      return Number.isSafeInteger(at) && at > 0 && at <= 8640000000000 ? new Date(at * 1000).toISOString() : null;
+    },
     latestDelivery() {
-      return this.deliveryTime(Math.max(0, ...this.channelHistories.map(history => history.last_success || 0)));
+      return this.deliveryTime(Math.max(0, ...this.channelHistories.map(({ history }) => history.last_success || 0)));
     },
     discardedDeliveries() {
-      return this.channelHistories.reduce((count, history) => count + history.discarded, 0);
+      return this.channelHistories.reduce((count, { history }) => count + (history.discarded || 0), 0);
     },
     deliveryEvent(event) {
+      if (event === 'test') return this.translate('Test notification');
       return this.translate(this.eventDefs.find(item => item.key === 'on_' + event)?.label || 'Notification');
     },
     deliveryResult(entry) {
       const labels = { delivered:'Delivered', discarded:'Discarded', http_error:'Rejected by destination', network_error:'Delivery failed' };
       return this.translate(labels[entry.result] || 'Unknown') + (entry.http_status ? ' · HTTP ' + entry.http_status : '');
     },
+    deliveryBadge(result) {
+      return result === 'delivered' ? 'badge-on' : result === 'discarded' ? 'badge-off' : 'badge-red';
+    },
     async loadDeliveryHistory() {
       if (this.deliveryLoading || this.destroyed) return;
       this.deliveryLoading = true;
       try {
-        const reply = await apiFetch('api/notify/deliveries');
+        const reply = await apiFetch('api/notify/deliveries', { cache: 'no-store' });
         if (this.destroyed) return;
-        if (!reply.ok) throw new Error(reply.error || 'Delivery history unavailable');
+        if (!reply?.ok || !reply.supervisor) throw new Error(reply?.error || 'Delivery history unavailable');
         this.deliveryHistory = reply;
         this.deliveryError = '';
       } catch (error) {
@@ -247,7 +278,7 @@ function notificationsPage() {
         if (!this.destroyed) this.deliveryLoading = false;
       }
     },
-    channelTitle() { return this.activeChannel === 'telegram' ? 'Telegram' : 'Webhook'; },
+    channelTitle(channel = this.activeChannel) { return channel === 'telegram' ? 'Telegram' : 'Webhook'; },
     channelEnabled(channel) { return this.cfg[channel + '_enabled']; },
     channelPending(channel) {
       return this.savedSettings !== null && this.channelEnabled(channel) !== this.savedSettings[channel + '_enabled'];
@@ -413,6 +444,7 @@ function notificationsPage() {
         const result = d?.ok === true && d.result && typeof d.result.ok === 'boolean'
           ? d.result : { ok: false, error: d?.error || 'Test failed' };
         this['result' + suffix] = result; this['testInput' + suffix] = input;
+        if (d?.ok === true && this.deliveryHistory) this.loadDeliveryHistory();
         if (channel !== this.activeChannel && input === this.testInput(channel)) this.$dispatch('notify', {
           msg: result.ok ? 'Test notification sent' : 'Test delivery failed',
           type: result.ok ? 'success' : 'error',

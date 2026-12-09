@@ -1471,7 +1471,7 @@
               <h3 id="recordizer-title" class="config-tuning-title">PACKET_MUX recordizer</h3>
               <p class="config-tuning-help">Transport-independent packet/record boundary masking. The server pushes these values after authentication.</p>
             </header>
-            <div class="grid config-tuning-fields config-tuning-choices">
+            <div class="grid config-tuning-fields">
               <div>
                 <label for="recordizer-policy" class="field-label">Recordizer policy</label>
                 <select id="recordizer-policy" class="inp" aria-describedby="recordizer-policy-help" x-model="cfg.profiles[activeTab].obfuscation.recordizer.policy" @change="markDirty()">
@@ -1651,7 +1651,7 @@
         <div id="sec-performance" class="card grid gap-4 p-5 cfg-anchor config-performance-card">
           <div class="section-hdr">Performance</div>
 
-          <section class="config-tuning-panel config-performance-wide" aria-labelledby="config-connection-limits-title">
+          <section class="config-tuning-panel" aria-labelledby="config-connection-limits-title">
             <h3 id="config-connection-limits-title" class="config-tuning-title">Connection Limits</h3>
             <div class="grid config-tuning-fields">
               <div>
@@ -1695,7 +1695,7 @@
                 <div class="text-xs text-slate-500">Disable Nagle's algorithm — lower latency, less throughput</div>
               </div>
             </div>
-            <div class="grid config-tuning-fields config-tuning-tcp-fields">
+            <div class="grid config-tuning-fields">
               <div>
                 <label for="config-profile-performance-tcp-keepalive-secs" class="field-label">Keepalive interval (s)</label>
                 <input id="config-profile-performance-tcp-keepalive-secs" class="inp" type="number" min="10" x-model.number="cfg.profiles[activeTab].performance.tcp.keepalive_secs" @input="markDirty()">
@@ -1714,12 +1714,10 @@
 
           <section class="config-tuning-panel" aria-labelledby="config-tun-buffer-title">
             <h3 id="config-tun-buffer-title" class="config-tuning-title">TUN Buffer</h3>
-            <div class="config-tuning-single">
-              <div>
-                <label for="config-profile-performance-tun-read-buffer-size" class="field-label">Read buffer size (bytes)</label>
-                <p class="field-desc">Buffer for reading from the TUN interface</p>
-                <input id="config-profile-performance-tun-read-buffer-size" class="inp" type="number" min="1500" x-model.number="cfg.profiles[activeTab].performance.tun.read_buffer_size" @input="markDirty()">
-              </div>
+            <div>
+              <label for="config-profile-performance-tun-read-buffer-size" class="field-label">Read buffer size (bytes)</label>
+              <p class="field-desc">Buffer for reading from the TUN interface</p>
+              <input id="config-profile-performance-tun-read-buffer-size" class="inp" type="number" min="1500" x-model.number="cfg.profiles[activeTab].performance.tun.read_buffer_size" @input="markDirty()">
             </div>
           </section>
         </div>

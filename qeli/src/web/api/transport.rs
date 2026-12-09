@@ -208,6 +208,8 @@ pub async fn health(
             "name": profile.name,
             "status": status,
             "sessions": sessions.len(),
+            "direct_pairs": packet_path.as_ref().filter(|_| worker_ok)
+                .and_then(|message| diagnostic::<u64>(message, "direct_pairs", &profile.name)),
             "streams": streams,
             "bytes_sent": sent,
             "bytes_recv": recv,

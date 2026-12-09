@@ -259,6 +259,8 @@ x-qeli-guide:
       - `wait_mean_us`, `wait_total_us`, `wait_max_us`, `wait_p50_upper_us`, `wait_p95_upper_us`, and `wait_p99_upper_us` are microseconds from receive completion through dequeue. `wait_histogram_packets` and `wait_bucket_upper_us` are parallel histogram arrays. The final bucket bound is the maximum `u64`. These metrics cover local queue wait. RTT is a separate measurement.
       - `status.pairs[].id` identifies an exchange, `lan` contains two prefix arrays aligned with endpoints or `null`, and `remaining_secs` is the remaining grant lifetime. `renewals` is the completed renewal round and `renewing` indicates a renewal in progress.
       - `report` can be `null`. For a present report, check `stale` or compare `age_secs` with `stale_after_secs`. `udp_bytes` and `tcp_bytes` count direct sends. `relay_admitted_bytes` counts bytes accepted into the local relay path. Reasons include `udp_verified`, `udp_unavailable`, `no_verified_path`, `tcp_unavailable`, `tcp_preferred`, `udp_only`, and `tcp_only`. `udp_cipher` and `tcp_cipher` describe the negotiated cipher or `null`. `status.cipher` is the profile policy `auto`, `aes_128_gcm`, `aes_256_gcm`, or `chacha20_poly1305`.
+      - `announced_endpoint` is the client IP as seen on the authenticated VPN connection with the declared direct listening port. `observed_udp_endpoint` is the latest UDP address and port confirmed by the server observer for this grant. A peer-facing NAT mapping can differ. The fields are nullable and older workers can omit them. IPv6 uses `[address]:port`.
+      - `direct_since_unix_secs` is when the worker first received a direct-path report in the current reporting interval for this direction, in Unix seconds. Direct UDP/TCP switches and grant renewals preserve it. It is `null` for stale reports and server forwarding. Older workers omit the field.
       - `paused` is an array of tuples `[first, second, remaining_secs, revoking_secs]`. Nonzero `policy_revoking_secs` means a policy-triggered revocation may still be in progress. `last_rejection` is the latest rejection with `reason` and `age_secs`, or `null`. `pair_rejections` also includes two `endpoints` objects with `user` and `vpn_address`. These are diagnostics. Use fresh reports from both peers when assessing path availability.
 
       See the [Direct Peer guide](https://github.com/litvinovtd/qeli/blob/dev/docs/eng/manuals/DIRECT-PEER.md), [telemetry model](https://github.com/litvinovtd/qeli/blob/dev/qeli/src/server/peer_control.rs) and [UDP queue structure](https://github.com/litvinovtd/qeli/blob/dev/qeli/src/transport_core/receive_queue.rs).
@@ -516,6 +518,8 @@ x-qeli-guide:
       - `wait_mean_us`, `wait_total_us`, `wait_max_us`, `wait_p50_upper_us`, `wait_p95_upper_us`, `wait_p99_upper_us` — микросекунды ожидания с момента приёма до извлечения партии. `wait_histogram_packets` и `wait_bucket_upper_us` — параллельные массивы гистограммы. Последняя граница — максимальное значение `u64`. Эти метрики описывают локальную очередь, RTT измеряется отдельно.
       - `status.pairs[].id` — идентификатор согласования, `lan` — два списка подсетей в порядке endpoints или `null`, `remaining_secs` — оставшееся время разрешения. `renewals` — номер подтверждённого продления, `renewing` показывает, идёт ли следующее.
       - `report` может быть `null`. Для ненулевого отчёта сравнивайте `age_secs` и `stale_after_secs` или проверяйте `stale`. `udp_bytes` и `tcp_bytes` отражают прямую отправку, `relay_admitted_bytes` — принятые в локальный серверный путь байты. Значения `reason` включают `udp_verified`, `udp_unavailable`, `no_verified_path`, `tcp_unavailable`, `tcp_preferred`, `udp_only`, `tcp_only`. Поля `udp_cipher` и `tcp_cipher` — согласованный шифр для соответствующего пути или `null`. `status.cipher` — политика профиля `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`.
+      - `announced_endpoint` содержит IP клиента, видимый серверу на VPN-соединении, и заявленный порт прямой связи. `observed_udp_endpoint` содержит последние подтверждённые серверным UDP-наблюдателем адрес и порт для этого разрешения. NAT может использовать другой порт для соединения с пиром. Поля допускают `null`, более ранние версии воркера могут их не возвращать. Для IPv6 используется формат `[адрес]:порт`.
+      - `direct_since_unix_secs` — время получения воркером первого отчёта о прямом пути за текущий период для этого направления, в секундах Unix. Переключение между прямыми UDP и TCP и продление разрешения сохраняют отсчёт. Для устаревшего отчёта и серверного пути возвращается `null`. Более ранние версии воркера не возвращают поле.
       - `paused` содержит массив кортежей `[first, second, remaining_secs, revoking_secs]`. Ненулевой `policy_revoking_secs` означает, что отзыв ранее выданных разрешений ещё может продолжаться. `last_rejection` — последнее событие с `reason` и `age_secs` или `null`. `pair_rejections` дополнительно возвращает два объекта `endpoints` с `user` и `vpn_address`. Отказы и отчёты являются диагностикой, доступность пути подтверждается свежими показаниями пиров.
 
       См. [руководство Direct Peer](https://github.com/litvinovtd/qeli/blob/dev/docs/ru/manuals/DIRECT-PEER.md), [модель телеметрии](https://github.com/litvinovtd/qeli/blob/dev/qeli/src/server/peer_control.rs) и [структуру UDP-очереди](https://github.com/litvinovtd/qeli/blob/dev/qeli/src/transport_core/receive_queue.rs).
@@ -848,14 +852,17 @@ paths:
         `ready`, or `active`. `active_profiles` counts profiles with sessions. `dropped` aggregates several causes
         across current sessions. `generated_at_ms` is Unix milliseconds. `advertised_routes` is a route count. `udp_receive_queue`
         can be `null` when metrics are unavailable. With `worker_ok:false`, zeros do not establish that there were
-        no drops. See the queue schema below.
+        no drops. `direct_pairs` counts unique pairs of active client sessions with a live grant and a fresh direct
+        UDP or TCP report in at least one direction. It is `null` if unavailable.
       x-qeli-ru:
         summary: Состояние и диагностика транспортов
         description: Соединяет настройки на диске с состоянием текущих сессий. `status` принимает `disabled`, `unavailable`,
           `ready`, `active`. `active_profiles` считает профили с сессиями. `dropped` относится к текущим сессиям
           и включает несколько причин. `generated_at_ms` — Unix-миллисекунды. `advertised_routes` здесь число маршрутов.
           `udp_receive_queue` может быть `null` при недоступности метрик. При `worker_ok:false` нулевые значения
-          не подтверждают отсутствие потерь. Схема очереди приведена ниже.
+          не подтверждают отсутствие потерь. `direct_pairs` считает уникальные пары активных клиентских сессий
+          с действующим разрешением и свежим отчётом о прямом UDP или TCP хотя бы в одном направлении.
+          При недоступности метрики возвращается `null`.
       x-qeli-examples:
         requestEn: qapi GET /transport/health
         requestRu: qapi GET /transport/health
@@ -878,6 +885,7 @@ paths:
                 "name": "office",
                 "status": "active",
                 "sessions": 2,
+                "direct_pairs": 1,
                 "streams": 2,
                 "bytes_sent": 420000,
                 "bytes_recv": 180000,
@@ -990,6 +998,8 @@ paths:
                     {
                       "user": "alice",
                       "vpn_address": "10.77.0.2",
+                      "announced_endpoint": "192.0.2.10:45444",
+                      "observed_udp_endpoint": "192.0.2.10:53121",
                       "telemetry_supported": true,
                       "report": {
                         "path": "udp",
@@ -997,6 +1007,7 @@ paths:
                         "age_secs": 2,
                         "stale_after_secs": 30,
                         "stale": false,
+                        "direct_since_unix_secs": 1736179500,
                         "udp_bytes": 1048576,
                         "tcp_bytes": 0,
                         "udp_cipher": "chacha20_poly1305",
@@ -1007,6 +1018,8 @@ paths:
                     {
                       "user": "bob",
                       "vpn_address": "10.77.0.3",
+                      "announced_endpoint": "198.51.100.10:45445",
+                      "observed_udp_endpoint": "198.51.100.10:55222",
                       "telemetry_supported": true,
                       "report": {
                         "path": "udp",
@@ -1014,6 +1027,7 @@ paths:
                         "age_secs": 2,
                         "stale_after_secs": 30,
                         "stale": false,
+                        "direct_since_unix_secs": 1736179500,
                         "udp_bytes": 1048576,
                         "tcp_bytes": 0,
                         "udp_cipher": "chacha20_poly1305",
@@ -6824,10 +6838,10 @@ paths:
       tags:
       - Panel-only methods
       summary: "Read notification delivery history"
-      description: "Up to 20 automatic delivery results per channel and process, newest first. The worker history is null when unavailable."
+      description: "Up to 20 automatic or test delivery outcomes per channel and process, newest first. The timestamp is the outcome time. Telegram recipients are chat IDs or public handles. Webhook recipients show the host and non-default port. The worker history is null when unavailable."
       x-qeli-ru:
         summary: "История отправки уведомлений"
-        description: "До 20 автоматических отправок на канал и процесс, от новых к старым. Если история обработчика недоступна, worker равен null."
+        description: "До 20 результатов автоматических и пробных отправок на канал и процесс, от новых к старым. Время относится к результату попытки. Для Telegram указан ID чата или публичное имя, для webhook — хост и нестандартный порт. Если история обработчика недоступна, worker равен null."
       security:
       - panelSession: []
       - panelBasic: []
@@ -6846,6 +6860,7 @@ paths:
                   {
                     "at": 1790000000,
                     "event": "worker_recovered",
+                    "recipient": "-1001234567890",
                     "result": "delivered",
                     "http_status": 200
                   }
@@ -7092,6 +7107,11 @@ components:
             properties:
               at: {type: integer}
               event: {type: string}
+              recipient:
+                type: [string, 'null']
+                maxLength: 260
+                description: Telegram chat ID or public handle, or webhook host and optional port. It can be absent in older snapshots.
+                x-qeli-ru: ID чата или публичное имя Telegram либо хост и необязательный порт webhook. В старых снимках поле может отсутствовать.
               result: {enum: [delivered, http_error, network_error, discarded]}
               http_status: {type: [integer, 'null'], minimum: 100, maximum: 999}
     OperationJournal:
@@ -9008,6 +9028,10 @@ components:
           minimum: 0
         stale:
           type: boolean
+        direct_since_unix_secs:
+          type: [integer, 'null']
+          minimum: 0
+          description: Worker receipt time of the first direct-path report for this direction in the current reporting interval, in Unix seconds. Null for stale reports and server forwarding.
         udp_bytes:
           type: integer
           minimum: 0
@@ -9035,6 +9059,12 @@ components:
           type: string
         vpn_address:
           type: string
+        announced_endpoint:
+          type: [string, 'null']
+          description: Client IP seen on the authenticated VPN connection and the announced direct listening port, as IP:port.
+        observed_udp_endpoint:
+          type: [string, 'null']
+          description: Latest IP and UDP port confirmed by the server observer for the grant. May differ from the peer-facing NAT mapping.
         telemetry_supported:
           type: boolean
         report:
@@ -9712,6 +9742,9 @@ components:
                       sessions:
                         type: integer
                         minimum: 0
+                      direct_pairs:
+                        type: [integer, 'null']
+                        minimum: 0
                       streams:
                         type: integer
                         minimum: 0
@@ -9922,6 +9955,7 @@ components:
             - name: office
               status: active
               sessions: 2
+              direct_pairs: 1
               streams: 2
               bytes_sent: 420000
               bytes_recv: 180000
@@ -10023,6 +10057,8 @@ components:
                 endpoints:
                 - user: alice
                   vpn_address: 10.77.0.2
+                  announced_endpoint: '192.0.2.10:45444'
+                  observed_udp_endpoint: '192.0.2.10:53121'
                   telemetry_supported: true
                   report:
                     path: udp
@@ -10030,6 +10066,7 @@ components:
                     age_secs: 2
                     stale_after_secs: 30
                     stale: false
+                    direct_since_unix_secs: 1736179500
                     udp_bytes: 1048576
                     tcp_bytes: 0
                     udp_cipher: chacha20_poly1305
@@ -10037,6 +10074,8 @@ components:
                     relay_admitted_bytes: 0
                 - user: bob
                   vpn_address: 10.77.0.3
+                  announced_endpoint: '198.51.100.10:45445'
+                  observed_udp_endpoint: '198.51.100.10:55222'
                   telemetry_supported: true
                   report:
                     path: udp
@@ -10044,6 +10083,7 @@ components:
                     age_secs: 2
                     stale_after_secs: 30
                     stale: false
+                    direct_since_unix_secs: 1736179500
                     udp_bytes: 1048576
                     tcp_bytes: 0
                     udp_cipher: chacha20_poly1305

@@ -1894,6 +1894,7 @@ UDP/QUIC-настройки нет. Возможность активна тол
 | `gateway` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | full-tunnel; общий дефолт CLI/GUI `true`; `gateway=false` явно выбирает split-tunnel |
 | `pull_routes` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | Принимать только серверные pushed routes; `false` сохраняет local routes, gateway и обязательные tunnel DNS routes; переносится в qeli:// |
 | `peer_direct` | `false` | ✓* | — | ✓* | ✓* | ✓* | Разрешить автоматическую прямую связь с клиентами профиля. Согласие остаётся в локальном INI. |
+| `peer_direct_idle` | `false` | ✓* | — | ✓* | ✓* | ✓* | Сохранять проверенную прямую связь VPN-пары в простое. Требует включения на обоих клиентах. |
 | `peer_direct_transport` | `auto` | ✓* | — | ✓* | ✓* | ✓* | Выбор прямого транспорта. Допустимы `auto`, `prefer_tcp`, `udp_only`, `tcp_only`. |
 | `peer_direct_cipher` | `auto` | ✓* | — | ✓* | ✓* | ✓* | Шифр прямого TCP/UDP для клиента. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
 | `windows_disable_sharing` | `false` | — | ✓ | — | — | — | Отключать Microsoft sharing и LLDP/LLTD discovery только на своём Wintun, с проверкой GUID/LUID и результата; не применяется к WinDivert |

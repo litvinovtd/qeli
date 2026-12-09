@@ -3,7 +3,13 @@ package com.qeli
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class CarrierDiagnosticsSample(val snapshot: String?, val lines: List<String>)
+internal enum class DirectPeerActivity { NONE, UDP, TCP, UDP_AND_TCP }
+
+internal data class CarrierDiagnosticsSample(
+    val snapshot: String?,
+    val lines: List<String>,
+    val directPeerActivity: DirectPeerActivity? = null,
+)
 
 /** Only numeric counters and known protocol labels cross into the incident report. */
 internal object CarrierDiagnostics {
@@ -127,6 +133,54 @@ internal class CarrierDiagnosticsSampler {
     private var lastPeerRun: Long? = null
     private var lastPeerPath: Pair<String, String>? = null
     private var lastAutomaticPaths = emptyMap<Long, Pair<String, String>>()
+    private var lastPeerTraffic: Map<Long, PeerTraffic>? = null
+    private var lastPeerTrafficAt = 0L
+    private var lastPeerActivity: DirectPeerActivity? = null
+
+    private data class PeerTraffic(val udpTx: Long, val udpRx: Long, val tcpTx: Long, val tcpRx: Long) {
+        companion object {
+            val empty = PeerTraffic(0, 0, 0, 0)
+        }
+    }
+
+    private fun samplePeerActivity(snapshot: JSONObject, sameRun: Boolean, now: Long): DirectPeerActivity? {
+        val rows = snapshot.optJSONArray("peer_direct_peers")
+        if (!snapshot.getBoolean("runtime_available") || snapshot.getBoolean("finished") ||
+            rows == null || snapshot.getLong("peer_direct_peer_count") != rows.length().toLong()
+        ) {
+            lastPeerTraffic = null
+            return null
+        }
+        val previous = lastPeerTraffic.takeIf { sameRun }
+        if (previous != null && now <= lastPeerTrafficAt) return lastPeerActivity
+        val current = buildMap {
+            for (index in 0 until rows.length()) {
+                val row = rows.getJSONObject(index)
+                put(row.getLong("peer_id"), PeerTraffic(
+                    row.getLong("udp_tx_bytes"), row.getLong("udp_rx_bytes"),
+                    row.getLong("tcp_tx_bytes"), row.getLong("tcp_rx_bytes"),
+                ))
+            }
+        }
+        lastPeerTraffic = current
+        lastPeerTrafficAt = now
+        if (current.isEmpty()) return DirectPeerActivity.NONE
+        if (previous == null) return null
+        val udp = current.any { (id, value) ->
+            val before = previous[id] ?: PeerTraffic.empty
+            value.udpTx > before.udpTx || value.udpRx > before.udpRx
+        }
+        val tcp = current.any { (id, value) ->
+            val before = previous[id] ?: PeerTraffic.empty
+            value.tcpTx > before.tcpTx || value.tcpRx > before.tcpRx
+        }
+        return when {
+            udp && tcp -> DirectPeerActivity.UDP_AND_TCP
+            udp -> DirectPeerActivity.UDP
+            tcp -> DirectPeerActivity.TCP
+            else -> DirectPeerActivity.NONE
+        }
+    }
 
     @Synchronized
     fun sample(raw: String?, includeCarrierLines: Boolean = true): CarrierDiagnosticsSample {
@@ -138,6 +192,8 @@ internal class CarrierDiagnosticsSampler {
             lastPeerRun = null
             lastPeerPath = null
             lastAutomaticPaths = emptyMap()
+            lastPeerTraffic = null
+            lastPeerActivity = null
             return CarrierDiagnosticsSample(null, emptyList())
         }
         val snapshot = JSONObject(clean)
@@ -146,7 +202,7 @@ internal class CarrierDiagnosticsSampler {
         if (currentRun == runId && (now < elapsedMs || (now == elapsedMs && clean == lastSnapshot))) {
             // A frozen terminal sample or repeated poll is not a new observation. Do not
             // invent a zero-rate point, replay closed events, or move the sample clock back.
-            return CarrierDiagnosticsSample(lastSnapshot, emptyList())
+            return CarrierDiagnosticsSample(lastSnapshot, emptyList(), lastPeerActivity)
         }
         val lines = mutableListOf<String>()
         val peer = snapshot.optJSONObject("peer_direct")
@@ -170,12 +226,13 @@ internal class CarrierDiagnosticsSampler {
                 }
             }
         }
+        lastPeerActivity = samplePeerActivity(snapshot, currentRun == lastPeerRun, now)
         lastAutomaticPaths = nextAutomaticPaths
         lastPeerRun = currentRun
         lastPeerPath = peerPath
         if (!includeCarrierLines) {
             // Fast peer polls leave the slower TCP carrier rate baseline intact.
-            return CarrierDiagnosticsSample(clean, lines)
+            return CarrierDiagnosticsSample(clean, lines, lastPeerActivity)
         }
         val sameRun = currentRun == runId
         val deltaMs = if (sameRun) now - elapsedMs else 0L
@@ -224,6 +281,6 @@ internal class CarrierDiagnosticsSampler {
         elapsedMs = now
         previous = next
         lastSnapshot = clean
-        return CarrierDiagnosticsSample(clean, lines)
+        return CarrierDiagnosticsSample(clean, lines, lastPeerActivity)
     }
 }

@@ -332,6 +332,27 @@ sync_firewall_device
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('peer_direct', self.config())
 
+    def test_idle_renewal_is_opt_in_and_requires_binary_support(self):
+        render = """peer_binary() {
+            case "$1" in
+                --print-peer-support) echo true ;;
+                --print-peer-idle-support) printf '%s\n' "$QELI_TEST_peer_idle_support" ;;
+            esac
+        }; BIN=peer_binary; render_conf"""
+        result = self.run_shell(render, peer_direct='1', peer_direct_idle='1', peer_idle_support='true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('peer_direct_idle = "true"\n', self.config())
+        previous = self.config()
+        unsupported = self.run_shell(render, peer_direct='1', peer_direct_idle='1')
+        self.assertNotEqual(unsupported.returncode, 0)
+        self.assertEqual(self.config(), previous)
+        default = self.run_shell(render, peer_direct='1')
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertNotIn('peer_direct_idle', self.config())
+        disabled = self.run_shell(render, peer_direct_idle='1', peer_idle_support='true')
+        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+        self.assertNotIn('peer_direct_idle', self.config())
+
     def test_invalid_udp_policy_keeps_previous_runtime_configuration(self):
         for option, value in [('udp_payload_size', '547'), ('udp_payload_size', '65508'),
                 ('udp_payload_size', '1452\npost_down=bad'), ('mtu_probe', 'true'),

@@ -1929,6 +1929,7 @@ failed roam.
 | `gateway` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | full tunnel; common CLI/GUI default `true`; `gateway=false` explicitly selects split tunnel |
 | `pull_routes` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | Accept server-pushed routes; false preserves local routes, gateway and protected tunnel DNS routes; carried in qeli:// |
 | `peer_direct` | `false` | ✓* | — | ✓* | ✓* | ✓* | Allow automatic direct paths within the profile. Consent stays in the local INI. |
+| `peer_direct_idle` | `false` | ✓* | — | ✓* | ✓* | ✓* | Keep a verified VPN pair authorized while idle. Enable on both clients. |
 | `peer_direct_transport` | `auto` | ✓* | — | ✓* | ✓* | ✓* | Direct transport policy. Accepts `auto`, `prefer_tcp`, `udp_only`, and `tcp_only`. |
 | `peer_direct_cipher` | `auto` | ✓* | — | ✓* | ✓* | ✓* | Cipher policy for direct TCP/UDP on this client. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
 | `windows_disable_sharing` | `false` | — | ✓ | — | — | — | Disable Microsoft sharing and LLDP/LLTD discovery bindings only on the owned Wintun, with GUID/LUID and readback checks; not used by WinDivert |

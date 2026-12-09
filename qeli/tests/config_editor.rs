@@ -26,32 +26,45 @@ fn native_schema_exposes_exactly_the_enabled_profile_fields() {
             .count(),
         3
     );
-    assert_eq!(keys.len(), if enabled { 92 } else { 89 });
-    for key in ["peer_direct", "peer_direct_transport", "peer_direct_cipher"] {
+    assert_eq!(keys.len(), if enabled { 93 } else { 89 });
+    for key in [
+        "peer_direct",
+        "peer_direct_idle",
+        "peer_direct_transport",
+        "peer_direct_cipher",
+    ] {
         assert_eq!(keys.contains(&key), enabled);
     }
 }
 
 #[test]
 fn peer_direct_roundtrips_through_native_editor_and_stays_local() {
-    let source = format!("{BASE}key = {}\npeer_direct = true\n", "ab".repeat(32));
+    let source = format!(
+        "{BASE}key = {}\npeer_direct = true\npeer_direct_idle = true\n",
+        "ab".repeat(32)
+    );
     let imported = ok(json!({"op":"import","source":source}));
     let exported = ok(json!({"op":"export","source":imported["source"],
         "values":{"peer_direct":true,"user":"bob"}}));
     let text = exported["text"].as_str().unwrap();
     assert!(text.lines().any(|line| line == "user = bob"));
     assert!(text.lines().any(|line| line == "peer_direct = true"));
+    assert!(text.lines().any(|line| line == "peer_direct_idle = true"));
     if cfg!(feature = "experimental-peer-client") {
         assert!(imported["diagnostics"].as_array().unwrap().is_empty());
         assert_eq!(imported["values"]["peer_direct"], true);
+        assert_eq!(imported["values"]["peer_direct_idle"], true);
         ok(json!({"op":"runtime","source":text}));
         let uri = ok(json!({"op":"uri","source":text}));
         let shared = ok(json!({"op":"import","source":uri["text"]}));
         assert_eq!(shared["values"]["peer_direct"], false);
-        assert_eq!(
-            call(json!({"op":"runtime","source":text,"patch":{"peer_direct":"auto"}}))["ok"],
-            false
-        );
+        assert_eq!(shared["values"]["peer_direct_idle"], false);
+        for key in ["peer_direct", "peer_direct_idle"] {
+            assert_eq!(
+                call(json!({"op":"runtime","source":text,"patch":{(key):"auto"}}))["ok"],
+                false
+            );
+        }
     } else {
         let unknown: Vec<_> = imported["diagnostics"]
             .as_array()
@@ -60,7 +73,7 @@ fn peer_direct_roundtrips_through_native_editor_and_stays_local() {
             .filter(|v| v["code"] == "unknown")
             .map(|v| v["key"].as_str().unwrap())
             .collect();
-        assert_eq!(unknown, ["peer_direct"]);
+        assert_eq!(unknown, ["peer_direct", "peer_direct_idle"]);
         assert_eq!(call(json!({"op":"runtime","source":text}))["ok"], false);
     }
 }
@@ -874,7 +887,7 @@ fn every_schema_field_survives_runtime_projection() {
             "reality_sid" => "0123456789abcdef".to_string(),
             "mtu" => "1400".to_string(),
             "udp_payload_size" => "1472".to_string(),
-            "peer_direct" => "true".to_string(),
+            "peer_direct" | "peer_direct_idle" => "true".to_string(),
             "peer_direct_transport" => "prefer_tcp".to_string(),
             "peer_direct_cipher" => "aes_256_gcm".to_string(),
             "dns" => "system".to_string(),

@@ -49,6 +49,8 @@ pub const FIELDS: &[Field] = &[
     #[cfg(feature = "experimental-peer-client")]
     field!("peer_direct", "bool", "false", "-", "-", "-"),
     #[cfg(feature = "experimental-peer-client")]
+    field!("peer_direct_idle", "bool", "false", "-", "-", "-"),
+    #[cfg(feature = "experimental-peer-client")]
     field!("peer_direct_transport", "string", "auto", "-", "-", "-"),
     #[cfg(feature = "experimental-peer-client")]
     field!("peer_direct_cipher", "string", "auto", "-", "-", "-"),

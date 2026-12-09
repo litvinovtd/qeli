@@ -48,6 +48,12 @@
 "Edit profile" = "Изменить профиль";
 "Profile name" = "Имя профиля";
 "Config (INI)" = "Конфигурация (INI)";
+"Direct Peer" = "Прямая связь";
+"Enabled · no direct traffic" = "Включена · нет прямого трафика";
+"Enabled · UDP traffic" = "Включена · трафик по UDP";
+"Enabled · TCP traffic" = "Включена · трафик по TCP";
+"Enabled · UDP and TCP traffic" = "Включена · трафик по UDP и TCP";
+"Enabled · no path data" = "Включена · нет данных о пути";
 "Session roaming" = "Роуминг сессии";
 "Automatic (when supported)" = "Автоматически (если поддерживается)";
 "Required" = "Обязательно";

@@ -51,9 +51,9 @@ function userMutationFixture() {
 async function main() {
   await check('transport status distinguishes loading, stale and unavailable snapshots', async () => {
     let response = {ok:true, worker_ok:true, generated_at_ms:1796745600000, profiles:[
-      {name:'idle',status:'ready',alerts:[]},
+      {name:'idle',status:'ready',alerts:[],direct_pairs:0},
       {name:'paused',status:'disabled',alerts:[{severity:'warning',message:'old'}]},
-      {name:'busy',status:'active',alerts:[{severity:'warning',message:'drop'}],
+      {name:'busy',status:'active',direct_pairs:2,alerts:[{severity:'warning',message:'drop'}],
         endpoint:{address:'2001:db8::11',port:443,transport:'udp'}},
     ], summary:{sessions:2,dropped:42}};
     const {model} = component('transport.html','transportHealthPage',{apiFetch:async()=>response});
@@ -66,6 +66,9 @@ async function main() {
     const lastUpdate = model.snapshotTime();
     assert.equal(model.statusLabel('ready'),'No active sessions');
     assert.equal(model.visibleProfiles[0].name,'busy');
+    assert.equal(model.metric(model.profiles.find(p=>p.name==='busy').direct_pairs),'2');
+    assert.equal(model.metric(model.profiles.find(p=>p.name==='idle').direct_pairs),'0');
+    assert.equal(model.metric(model.profiles.find(p=>p.name==='paused').direct_pairs),'—');
     assert.equal(model.endpoint(model.visibleProfiles[0]),'[2001:db8::11]:443');
     model.statusFilter='attention';
     assert.equal(model.visibleProfiles.length,1);
@@ -97,6 +100,50 @@ async function main() {
     assert.match(html, /peerRejectionPair\(entry\)/);
     assert.equal(model.peerRejectionPair(entry),
       'office-a (10.77.0.2) ↔ office-b (10.77.0.3) · Ожидание очереди согласования LAN · 3 с');
+  });
+  await check('direct peers show per-direction time only for fresh direct reports', () => {
+    const {model, html} = component('transport.html', 'transportHealthPage');
+    assert(html.includes('<span>Direct path since</span>'));
+    const report = {path:'udp', stale:false, direct_since_unix_secs:1736179500};
+    const iso = new Date(report.direct_since_unix_secs * 1000).toISOString();
+    assert.equal(model.peerDirectSince({report}).toISOString(), iso);
+    assert.equal(model.peerDirectSince({report:{...report, path:'tcp'}}).toISOString(), iso);
+    assert.equal(model.peerDirectSince({report:{...report, path:'server'}}), null);
+    assert.equal(model.peerDirectSince({report:{...report, stale:true}}), null);
+    assert.equal(model.peerDirectSince({report:{path:'udp'}}), null);
+    assert.equal(model.peerDirectSince({report:{...report, direct_since_unix_secs:1e15}}), null);
+    assert.equal(model.peerDirectSince({report:null}), null);
+  });
+  await check('50 direct peer pairs use three pages and filtering returns to the first', async () => {
+    let calls = 0;
+    const pairs = Array.from({length:50}, (_, index) => ({id:index}));
+    const {model, html} = component('transport.html', 'transportHealthPage', {
+      URLSearchParams,
+      apiFetch: async url => {
+        calls++;
+        const query = new URLSearchParams(url.split('?')[1]);
+        const offset = Number(query.get('offset'));
+        const matching = query.get('path') === 'udp' ? pairs.slice(0, 2) : pairs;
+        return {ok:true, status:{offset, page_size:24, total:matching.length,
+          pairs:matching.slice(offset, offset + 24), paused:[]}};
+      },
+    });
+    model.selectedName = 'udp-quic';
+    model.workerOk = true;
+    const pager = html.indexOf('aria-label="Direct peer pages"');
+    assert(pager >= 0 && pager < html.indexOf('pair in peers.pairs'));
+    await model.refreshPeers();
+    assert.equal(model.peerPageRange(), '1–24 / 50');
+    await model.peerPage(1);
+    assert.equal(model.peerPageRange(), '25–48 / 50');
+    await model.peerPage(1);
+    assert.equal(model.peerPageRange(), '49–50 / 50');
+    assert.deepEqual(model.peers.pairs.map(pair => pair.id), [48, 49]);
+    await model.peerPage(1);
+    assert.equal(calls, 3);
+    model.peerPath = 'udp';
+    await model.filterPeers();
+    assert.equal(model.peerPageRange(), '1–2 / 2');
   });
   await check('direct cipher editing sends every supported value and preserves it when routing is disabled', async () => {
     const submitted = [];
@@ -563,8 +610,11 @@ async function main() {
   });
   await check('repeated route lists and non-form sections reach the common serializer', async () => {
     let sent; const { model } = component('client.html', 'clientPage', {apiFetch:async(u,o)=>{sent=JSON.parse(o.body);return {ok:true,raw:'fixture response'};}}); const f = model.blankForm();
-    model.parseIni('[qeli]\nserver=x:443\ninclude=10.0.0.0/8\ninclude=192.168.0.0/16\nkill_switch=true\n[logging]\nlevel=debug\n', f);
-    model.form = f; await model.formToIni(); assert.equal(sent.include,'10.0.0.0/8, 192.168.0.0/16'); assert(sent._extraQeli.includes('kill_switch=true')); assert(sent._extraSections.includes('[logging]')); assert(sent._extraSections.includes('level=debug'));
+    model.parseIni('[qeli]\nserver=x:443\ninclude=10.0.0.0/8\ninclude=192.168.0.0/16\nkill_switch=true\npeer_direct=true\npeer_direct_idle=true\n[logging]\nlevel=debug\n', f);
+    model.form = f; await model.formToIni(); assert.equal(sent.include,'10.0.0.0/8, 192.168.0.0/16'); assert(sent._extraQeli.includes('kill_switch=true'));
+    assert(sent._extraQeli.includes('peer_direct=true'));
+    assert(sent._extraQeli.includes('peer_direct_idle=true'));
+    assert(sent._extraSections.includes('[logging]')); assert(sent._extraSections.includes('level=debug'));
   });
   await check('changing quota preserves exact expiry; editing or clearing date remains supported', async () => {
     let sent; const { model } = component('users.html', 'usersPage', { apiFetch: async (u, opts) => { sent = JSON.parse(opts.body); return { ok: true }; } });

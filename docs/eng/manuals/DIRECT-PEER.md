@@ -15,7 +15,7 @@ Use this feature between trusted devices or office gateways to reduce forwarding
 | macOS | Native recipe includes the core. With the Qeli kill switch, peer traffic uses server forwarding. | The universal2 library built and passed ABI checks. Network testing on macOS is pending. |
 | iOS | Native recipe includes the core. | Build and network qualification require the iPhone SDK and an iOS test device or simulator. |
 | OpenWrt and Keenetic | OpenWrt x86_64, ARM64 and ARMv7 and Keenetic ARM64 can be built with direct paths. | The x86_64 router binary passed a Linux lab network test. ARM builds were checked. On-device router testing is pending. |
-| Windows and MIPS | Stock Windows packages and MIPS router binaries use server forwarding. Omit `peer_direct`, `peer_direct_transport` and `peer_direct_cipher` from their INI. | The experimental Windows DLL passed UDP, TCP and relay tests with a simulated network plan. Testing the stock app with Wintun and WinDivert is pending. |
+| Windows and MIPS | Stock Windows packages and MIPS router binaries use server forwarding. Omit `peer_direct`, `peer_direct_idle`, `peer_direct_transport` and `peer_direct_cipher` from their INI. | The experimental Windows DLL passed UDP, TCP and relay tests with a simulated network plan. Testing the stock app with Wintun and WinDivert is pending. |
 
 A Windows x64 test library can include the shared direct peer transport with `transport-core-ffi,experimental-peer-client`. It supports negotiating a direct path between VPN addresses for a profile with `peer_direct = true`. With `kill_switch = true`, direct peers require a Windows runtime that registers the peer firewall callback. The Windows runtime scopes the permits to the Qeli executable, the physical interface, and the endpoints of exclusive Qeli sockets. If the callback is missing or denies the permit, traffic uses the server. Stock Windows packages continue to use server forwarding.
 
@@ -119,11 +119,35 @@ All 528 application TCP connections and 33 TUN interfaces survived 120.98 second
 ## What happens after connection
 
 1. The first eligible packets go through the server. The server checks the two current VPN lease owners, their consent and the profile policy. It then tells the sender it can request a direct path for this pair. Both clients automatically reserve local ports.
-2. With mutual consent, the server grants the pair up to 30 seconds and supplies key fingerprints and the pair's external addresses and ports. Ordinary pairs renew while carrying traffic. Verified LAN pairs also renew while idle. Short authenticated messages on the main channel keep the server session active. The client creates pairs on demand. New negotiations are rate-limited. Traffic uses the server while a pair is pending, or when sockets or other resources are unavailable.
+2. With mutual consent, the server grants the pair up to 30 seconds and supplies key fingerprints and the pair's external addresses and ports. Ordinary pairs renew on traffic by default. Verified LAN pairs and ordinary pairs with `peer_direct_idle = true` on both clients also renew while idle. Short authenticated messages on the main channel keep the server session active. The client creates pairs on demand. New negotiations are rate-limited. Traffic uses the server while a pair is pending, or when sockets or other resources are unavailable.
 3. If the policy allows UDP and TCP, the clients attempt them in parallel. TCP uses mutual TLS 1.3. On UDP, mutual TLS 1.3 establishes separate keys for encrypted datagrams. Each path verifies both directions with short messages. A direct path uses its own framing and datagram budget. Larger delivery checks run independently of path health.
 4. Qeli chooses a verified path using the sender's policy and waits for the receiver to be ready. It samples TUN queue delivery separately for each packet-size band. If confirmation is missed, the failed size and larger packets in the same band use a fallback. Smaller packets in that band can stay direct. Recovery checks the failed size and then confirms delivery of an application packet of that size or larger. On revocation or path change, Qeli returns untouched packets to the server through a bounded queue owned by the active VPN session. Packets already sent may be lost. An application with a short timeout can close its connection even while the TUN and VPN addresses stay in place.
 
 Clients renew grants through the server. During a temporary loss of server reachability, direct forwarding depends on a valid grant and a retained main session. If the main and direct paths both become unavailable, traffic resumes when a path recovers.
+
+### Idle Direct Peer for VPN addresses
+
+Add these keys to the local INI on both clients:
+
+```ini
+[qeli]
+peer_direct = true
+peer_direct_idle = true
+```
+
+The default is `peer_direct_idle = false`. After applying the profile, application
+traffic starts negotiation. Once both directions of a direct UDP or TCP path
+are verified, both clients request renewal of the same grant even without
+traffic. The server checks both sessions and policy at each renewal. The
+setting stays local and is omitted from `qeli://` links. Verified LAN grants
+retain their existing idle renewal behavior.
+
+While both direct transports are unavailable, traffic uses the main tunnel.
+The clients keep probing and can resume direct traffic on the same grant.
+After 90 seconds of continuous direct-path unavailability, an ordinary VPN
+pair releases its slot. Subsequent traffic starts a new negotiation.
+Session disconnect, server revocation or grant expiry stops direct forwarding
+regardless of `peer_direct_idle`.
 
 ### Direct transport selection
 
@@ -213,6 +237,12 @@ On Linux, use the client log at `info` level or run the client with `QELI_CLIENT
 | `peer payload path=server reason=no_live_grant` | Check consent on both sides, the VPN addresses, the pin, build support and both account policies. |
 | `peer payload path=server reason=no_verified_direct_path` | Check the peer port, firewalls, NAT, TCP reachability and outer IP family on the physical network. For cipher conflicts compare the two clients' policies with the worker's active policy. |
 | `relay_admitted_bytes` | Eligible bytes directed to the ordinary path, counted before queue admission. This does not confirm delivery at the server or peer. |
+
+On Android and iOS, open **Connection properties**. **Direct Peer** appears
+when the connected profile has `peer_direct = true`. It shows recent direct
+traffic over UDP, TCP, or both. An idle direct path can remain ready while its
+counters are unchanged. If peer counters are missing or incomplete, the app
+shows **no path data**.
 
 If there is no `stats.peer_direct_peers` and no path message, check build support and negotiation, the local VPN address family and traffic to the selected peer.
 

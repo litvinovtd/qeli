@@ -193,6 +193,7 @@ extension LiveConnectionProperties {
             quicEnabled: config.quicEnabled,
             configuredMTU: config.mtu,
             reconnectEnabled: config.reconnectEnabled,
+            peerDirectEnabled: config.peerDirectEnabled,
             scope: liveScope,
             appCount: summary.appCount,
             excludedRouteCount: summary.excludedRouteCount,

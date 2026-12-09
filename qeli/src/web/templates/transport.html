@@ -53,7 +53,9 @@
     </div>
 
     <div x-show="visibleProfiles.length" class="transport-profile-labels transport-profile-grid" aria-hidden="true">
-      <span>Profile</span><span>State</span><span>Sessions</span><span>Session traffic</span>
+      <span>Profile</span><span>State</span><span>Sessions</span>
+      <span title="Pairs with a fresh direct UDP or TCP report in at least one direction">Direct pairs</span>
+      <span>Session traffic</span>
     </div>
     <ul class="transport-profiles" role="list">
       <template x-for="profile in visibleProfiles" :key="profile.name">
@@ -75,9 +77,13 @@
           <div class="transport-profile-state">
             <span class="badge" :class="statusClass(profile.status)" x-text="statusLabel(profile.status)" data-i18n-skip></span>
           </div>
-          <dl class="transport-row-sessions">
+          <dl class="transport-row-count">
             <dt class="transport-mobile-label">Sessions</dt>
             <dd x-text="metric(profile.sessions)" data-i18n-skip></dd>
+          </dl>
+          <dl class="transport-row-count" title="Pairs with a fresh direct UDP or TCP report in at least one direction">
+            <dt class="transport-mobile-label">Direct pairs</dt>
+            <dd x-text="metric(profile.direct_pairs)" data-i18n-skip></dd>
           </dl>
           <dl class="transport-row-traffic">
             <div><dt>To clients</dt><dd x-text="metric(profile.bytes_sent, true)" data-i18n-skip></dd></div>
@@ -371,6 +377,12 @@
                   </div>
                   <p class="transport-detail-note" x-show="!peers.total && (peerSearch || peerPath)">No matching direct peers</p>
                   <p class="transport-detail-note" x-show="!peers.total && !peerSearch && !peerPath">No direct peer grants or invitations</p>
+                  <nav class="flex items-center justify-between gap-2" aria-label="Direct peer pages"
+                       x-show="peers.total > peers.page_size || peers.offset">
+                    <button type="button" class="btn btn-ghost btn-sm" :disabled="peerLoading || !peers.offset" @click="peerPage(-1)">Previous</button>
+                    <span class="text-xs text-slate-400" role="status" x-text="peerPageRange()" data-i18n-skip></span>
+                    <button type="button" class="btn btn-ghost btn-sm" :disabled="peerLoading || peers.offset + peers.page_size >= peers.total" @click="peerPage(1)">Next</button>
+                  </nav>
                   <template x-for="pair in peers.pairs" :key="pair.id">
                     <div class="transport-peer-pair">
                       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -385,6 +397,21 @@
                       <template x-for="(endpoint, index) in pair.endpoints" :key="endpoint.vpn_address">
                         <div class="text-xs break-words">
                           <div x-text="endpoint.vpn_address + ' → ' + pair.endpoints[1-index].vpn_address + ' · ' + reportLabel(endpoint)"></div>
+                          <div x-show="endpoint.announced_endpoint || endpoint.observed_udp_endpoint"
+                               class="flex flex-wrap gap-x-3 text-slate-400">
+                            <span x-show="endpoint.announced_endpoint">
+                              <span>Announced external address</span>
+                              <code x-text="endpoint.announced_endpoint" data-i18n-skip></code>
+                            </span>
+                            <span x-show="endpoint.observed_udp_endpoint">
+                              <span>UDP address seen by server</span>
+                              <code x-text="endpoint.observed_udp_endpoint" data-i18n-skip></code>
+                            </span>
+                          </div>
+                          <div x-show="peerDirectSince(endpoint)" class="text-slate-400">
+                            <span>Direct path since</span>
+                            <time :datetime="peerDirectSinceIso(endpoint)" x-text="peerDirectSinceText(endpoint)" data-i18n-skip></time>
+                          </div>
                           <div x-show="endpoint.report" class="text-slate-400">
                             <span x-text="peerReportAge(endpoint)"></span> ·
                             <span x-text="peerReportTraffic(endpoint)"></span> ·
@@ -396,11 +423,6 @@
                       </template>
                     </div>
                   </template>
-                  <div class="flex items-center justify-between gap-2" x-show="peers.total > peers.page_size || peerOffset">
-                    <button class="btn btn-ghost btn-sm" :disabled="!peerOffset" @click="peerPage(-1)">Previous</button>
-                    <span class="text-xs" x-text="(peers.pairs.length ? peerOffset + 1 : 0) + '–' + (peerOffset + peers.pairs.length) + ' / ' + peers.total"></span>
-                    <button class="btn btn-ghost btn-sm" :disabled="peerOffset + peers.page_size >= peers.total" @click="peerPage(1)">Next</button>
-                  </div>
                 </div>
               </template>
             </section>
@@ -695,10 +717,18 @@ function transportHealthPage() {
         if (sequence === this.peerSequence) this.peerLoading = false;
       }
     },
+    peerPageRange() {
+      const { offset, pairs, total } = this.peers;
+      if (!pairs.length) return '0 / ' + this.number(total);
+      return this.number(offset + 1) + '–' + this.number(offset + pairs.length) + ' / ' + this.number(total);
+    },
     peerPage(direction) {
       if (!this.peers || !this.workerOk || this.peerLoading || this.peerError) return;
-      this.peerOffset = Math.max(0, this.peerOffset + direction * this.peers.page_size);
-      this.refreshPeers();
+      const { offset, page_size, total } = this.peers;
+      const next = offset + direction * page_size;
+      if (next < 0 || next >= total) return;
+      this.peerOffset = next;
+      return this.refreshPeers();
     },
     pausePair(first, second) {
       const minutes = Number(this.peerMinutes);
@@ -739,6 +769,18 @@ function transportHealthPage() {
     peerRejectionPair(entry) {
       const endpoints = entry.endpoints.map(endpoint => endpoint.user + ' (' + endpoint.vpn_address + ')');
       return endpoints.join(' ↔ ') + ' · ' + this.peerLabel(entry.reason) + ' · ' + this.peerAge(entry.age_secs);
+    },
+    peerDirectSince(endpoint) {
+      const report = endpoint.report;
+      if (!report || report.stale || !['udp', 'tcp'].includes(report.path)) return null;
+      const at = report.direct_since_unix_secs;
+      return Number.isSafeInteger(at) && at >= 0 && at <= 8640000000000 ? new Date(at * 1000) : null;
+    },
+    peerDirectSinceIso(endpoint) { return this.peerDirectSince(endpoint)?.toISOString() ?? null; },
+    peerDirectSinceText(endpoint) {
+      return this.peerDirectSince(endpoint)?.toLocaleString(this.language, {
+        dateStyle: 'short', timeStyle: 'medium',
+      }) || '';
     },
     peerReportAge(endpoint) { return this.peerAge(endpoint.report?.age_secs); },
     peerReportTraffic(endpoint) {

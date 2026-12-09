@@ -316,6 +316,10 @@ pub struct ClientRoutingConfig {
     #[cfg(feature = "experimental-peer-client")]
     #[serde(default)]
     pub peer_direct: bool,
+    /// Keep a verified direct VPN pair authorized while idle.
+    #[cfg(feature = "experimental-peer-client")]
+    #[serde(default)]
+    pub peer_direct_idle: bool,
     #[cfg(feature = "experimental-peer-client")]
     #[serde(default)]
     pub peer_direct_transport: PeerDirectTransport,
@@ -890,6 +894,12 @@ impl ClientConfig {
             cfg.routing.peer_direct = value
                 .parse::<bool>()
                 .map_err(|_| anyhow::anyhow!("peer_direct must be true or false"))?;
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if let Some(value) = q.get("peer_direct_idle") {
+            cfg.routing.peer_direct_idle = value
+                .parse::<bool>()
+                .map_err(|_| anyhow::anyhow!("peer_direct_idle must be true or false"))?;
         }
         #[cfg(feature = "experimental-peer-client")]
         if let Some(value) = q.get("peer_direct_transport") {
@@ -1826,6 +1836,10 @@ impl ClientConfig {
             q.set("peer_direct", "true");
         }
         #[cfg(feature = "experimental-peer-client")]
+        if self.routing.peer_direct_idle {
+            q.set("peer_direct_idle", "true");
+        }
+        #[cfg(feature = "experimental-peer-client")]
         if self.routing.peer_direct_transport != PeerDirectTransport::Auto {
             q.set(
                 "peer_direct_transport",
@@ -2270,6 +2284,27 @@ sni    = www.cloudflare.com
                 .peer_direct
         );
         assert!(parse("peer_direct=auto").is_err());
+        assert!(!auto.routing.peer_direct_idle);
+        assert!(
+            !parse("peer_direct_idle=false")
+                .unwrap()
+                .routing
+                .peer_direct_idle
+        );
+        assert!(parse("peer_direct_idle=auto").is_err());
+        let idle = parse("peer_direct=true\npeer_direct_idle=true").unwrap();
+        assert!(idle.routing.peer_direct_idle);
+        assert!(
+            ClientConfig::from_ini(&IniDoc::parse(&idle.to_ini_string()).unwrap())
+                .unwrap()
+                .routing
+                .peer_direct_idle
+        );
+        assert!(
+            !ClientConfig::from_link(&idle.to_link(None))
+                .routing
+                .peer_direct_idle
+        );
         assert_eq!(
             auto.routing.peer_direct_transport,
             PeerDirectTransport::Auto

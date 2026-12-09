@@ -13,8 +13,11 @@ use crate::util::lock_or_recover;
 use ipnet::Ipv4Net;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{atomic::Ordering, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{
+    atomic::{AtomicU16, Ordering},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_RECENT_HINTS: usize = 16;
 const HINT_INTERVAL: Duration = Duration::from_secs(2);
@@ -207,6 +210,40 @@ struct GrantAck {
 struct TimedReport {
     report: PeerReport,
     received_at: Instant,
+    direct_since_unix_secs: Option<u64>,
+}
+
+impl TimedReport {
+    fn observe(
+        report: PeerReport,
+        now: Instant,
+        wall_time: SystemTime,
+        previous: Option<Self>,
+        stale_after: Duration,
+    ) -> Self {
+        let direct_since_unix_secs = if report.path == ReportPath::Server {
+            None
+        } else {
+            previous
+                .filter(|old| !old.is_stale(now, stale_after))
+                .and_then(|old| old.direct_since_unix_secs)
+                .or_else(|| {
+                    wall_time
+                        .duration_since(UNIX_EPOCH)
+                        .ok()
+                        .map(|age| age.as_secs())
+                })
+        };
+        Self {
+            report,
+            received_at: now,
+            direct_since_unix_secs,
+        }
+    }
+
+    fn is_stale(self, now: Instant, stale_after: Duration) -> bool {
+        now.saturating_duration_since(self.received_at) >= stale_after
+    }
 }
 
 const MAX_PAUSED_PAIRS: usize = 128;
@@ -313,24 +350,42 @@ struct Exchange {
     pending_renewals: [Option<RequestId>; 2],
     completed_renewals: [Option<RequestId>; 2],
     reports: [Option<TimedReport>; 2],
+    // The observer publishes under the session map's read lock.
+    observed_udp_ports: Arc<[AtomicU16; 2]>,
     deadline: Instant,
     last_proposal_reply: Instant,
     last_acceptance_reply: Instant,
 }
 
 impl Exchange {
+    fn has_active_grant(&self, now: Instant) -> bool {
+        self.acceptance.is_some() && self.deadline > now
+    }
+
     fn contains(&self, session_id: u64) -> bool {
         [self.initiator.session_id, self.invited.session_id].contains(&session_id)
     }
 
-    fn observed_ip(&self, session_id: u64) -> Option<IpAddr> {
+    fn announced_endpoint(&self, session_id: u64) -> Option<SocketAddr> {
         if self.initiator.session_id == session_id {
-            Some(self.initiator_endpoint.ip())
+            Some(self.initiator_endpoint)
         } else if self.invited.session_id == session_id {
-            self.acceptance.map(|(_, _, endpoint)| endpoint.ip())
+            self.acceptance.map(|(_, _, endpoint)| endpoint)
         } else {
             None
         }
+    }
+
+    fn observed_ip(&self, session_id: u64) -> Option<IpAddr> {
+        self.announced_endpoint(session_id)
+            .map(|endpoint| endpoint.ip())
+    }
+
+    fn observed_udp_endpoint(&self, session_id: u64) -> Option<SocketAddr> {
+        let address = self.observed_ip(session_id)?;
+        let role = usize::from(self.invited.session_id == session_id);
+        let port = self.observed_udp_ports[role].load(Ordering::Relaxed);
+        (port != 0).then(|| SocketAddr::new(address, port))
     }
 
     fn grant(&self, id: ExchangeId, local: Participant, now: Instant) -> Option<Message> {
@@ -1033,6 +1088,7 @@ impl SessionMap {
                     pending_renewals: [None; 2],
                     completed_renewals: [None; 2],
                     reports: [None; 2],
+                    observed_udp_ports: Arc::default(),
                     deadline: now + INVITATION_LIFETIME,
                     last_proposal_reply: now,
                     last_acceptance_reply: now,
@@ -1290,13 +1346,8 @@ impl SessionMap {
         {
             return;
         }
-        let slot = &mut self
-            .peer_exchanges
-            .active
-            .get_mut(&id)
-            .expect("locked exchange")
-            .reports[role];
-        if slot.is_some_and(|old| {
+        let previous = exchange.reports[role];
+        if previous.is_some_and(|old| {
             now.saturating_duration_since(old.received_at) < Duration::from_secs(2)
                 || report.sequence <= old.report.sequence
                 || report.udp_bytes < old.report.udp_bytes
@@ -1305,10 +1356,28 @@ impl SessionMap {
         }) {
             return;
         }
-        *slot = Some(TimedReport {
-            report,
-            received_at: now,
-        });
+        // For short gaps the minimum is sufficient. Count grants only when
+        // a continuing direct path could have exceeded its freshness window.
+        let mut stale_after = MIN_REPORT_STALE_AFTER;
+        if report.path != ReportPath::Server
+            && previous.is_some_and(|old| {
+                old.direct_since_unix_secs.is_some() && old.is_stale(now, stale_after)
+            })
+        {
+            let grants = self
+                .peer_exchanges
+                .active
+                .values()
+                .filter(|exchange| exchange.has_active_grant(now) && exchange.contains(session_id))
+                .count() as u32;
+            stale_after = report_stale_after(grants);
+        }
+        let sample = TimedReport::observe(report, now, SystemTime::now(), previous, stale_after);
+        self.peer_exchanges
+            .active
+            .get_mut(&id)
+            .expect("locked exchange")
+            .reports[role] = Some(sample);
     }
 
     fn live_pair(
@@ -1663,6 +1732,65 @@ pub(super) async fn pause_pair(
     Ok(())
 }
 
+fn report_grant_counts(exchanges: &Exchanges, now: Instant) -> HashMap<u64, u32> {
+    let mut counts = HashMap::new();
+    for exchange in exchanges
+        .active
+        .values()
+        .filter(|e| e.has_active_grant(now))
+    {
+        for participant in [exchange.initiator, exchange.invited] {
+            *counts.entry(participant.session_id).or_default() += 1;
+        }
+    }
+    counts
+}
+
+fn count_direct_pairs(sessions: &SessionMap, now: Instant) -> usize {
+    let exchanges = &sessions.peer_exchanges;
+    let counts = report_grant_counts(exchanges, now);
+    let mut pairs = HashSet::new();
+    for exchange in exchanges
+        .active
+        .values()
+        .filter(|e| e.has_active_grant(now))
+    {
+        let participants = [exchange.initiator, exchange.invited];
+        let direct = participants
+            .into_iter()
+            .zip(exchange.reports)
+            .any(|(peer, report)| {
+                let freshness = report_stale_after(counts[&peer.session_id]);
+                report.is_some_and(|sample| {
+                    !sample.is_stale(now, freshness) && sample.report.path != ReportPath::Server
+                })
+            });
+        if direct
+            && participants.into_iter().all(|peer| {
+                sessions
+                    .get_by_address(peer.address)
+                    .is_some_and(|session| {
+                        session.session_id == peer.session_id && sessions.is_current_owner(session)
+                    })
+            })
+        {
+            // IPv4 and IPv6 grants for the same two sessions are one client pair.
+            let mut ids = participants.map(|peer| peer.session_id);
+            ids.sort_unstable();
+            pairs.insert(ids);
+        }
+    }
+    pairs.len()
+}
+
+pub(super) fn direct_pair_count(profile: &ProfileRuntime) -> Option<usize> {
+    if !profile.peer_direct_enabled.load(Ordering::Acquire) {
+        return Some(0);
+    }
+    let sessions = profile.sessions.try_read().ok()?;
+    Some(count_direct_pairs(&sessions, Instant::now()))
+}
+
 pub(super) async fn panel_snapshot(
     profile: &ProfileRuntime,
     offset: usize,
@@ -1678,14 +1806,7 @@ pub(super) async fn panel_snapshot(
         .iter()
         .filter(|(_, exchange)| exchange.deadline > now)
         .collect();
-    let mut report_grants = HashMap::<u64, u32>::new();
-    for (_, exchange) in &active {
-        if exchange.acceptance.is_some() {
-            for participant in [exchange.initiator, exchange.invited] {
-                *report_grants.entry(participant.session_id).or_default() += 1;
-            }
-        }
-    }
+    let report_grants = report_grant_counts(exchanges, now);
     active.sort_unstable_by_key(|(id, _)| **id);
     let search = search.trim().to_ascii_lowercase();
     let mut totals = [0usize; 5];
@@ -1705,15 +1826,11 @@ pub(super) async fn panel_snapshot(
         else {
             continue;
         };
-        let paths = participants.map(|p| report_grants.get(&p.session_id).copied().unwrap_or(0));
+        let freshness = participants
+            .map(|p| report_stale_after(report_grants.get(&p.session_id).copied().unwrap_or(0)));
         let categories = [0, 1].map(|role| match exchange.reports[role] {
             None => 4,
-            Some(sample)
-                if now.saturating_duration_since(sample.received_at)
-                    >= report_stale_after(paths[role]) =>
-            {
-                3
-            }
+            Some(sample) if sample.is_stale(now, freshness[role]) => 3,
             Some(sample) => match sample.report.path {
                 ReportPath::Udp | ReportPath::UdpFallback | ReportPath::UdpOnly => 0,
                 ReportPath::Tcp | ReportPath::TcpPreferred | ReportPath::TcpOnly => 1,
@@ -1769,16 +1886,24 @@ pub(super) async fn panel_snapshot(
                         ReportPath::UdpOnly => ("udp", "udp_only"),
                         ReportPath::TcpOnly => ("tcp", "tcp_only"),
                     };
-                    let stale_after =
-                        report_stale_after(report_grants.get(&p.session_id).copied().unwrap_or(0));
+                    let stale_after = freshness[role];
+                    let stale = sample.is_stale(now, stale_after);
+                    let direct_since = if stale {
+                        None
+                    } else {
+                        sample.direct_since_unix_secs
+                    };
                     json!({"path": path, "reason": reason, "age_secs": age.as_secs(),
-                    "stale_after_secs": stale_after.as_secs(), "stale": age >= stale_after,
+                    "stale_after_secs": stale_after.as_secs(), "stale": stale,
+                    "direct_since_unix_secs": direct_since,
                     "udp_bytes": sample.report.udp_bytes, "tcp_bytes": sample.report.tcp_bytes,
                     "udp_cipher": sample.report.ciphers[0].map(PeerCipher::as_str),
                     "tcp_cipher": sample.report.ciphers[1].map(PeerCipher::as_str),
                     "relay_admitted_bytes": sample.report.relay_admitted_bytes})
                 });
                 Some(json!({"user":session.username, "vpn_address":p.address,
+                "announced_endpoint": exchange.announced_endpoint(p.session_id),
+                "observed_udp_endpoint": exchange.observed_udp_endpoint(p.session_id),
                 "telemetry_supported": telemetry, "report":report}))
             };
             let lan = exchange.lan.as_ref().map(|scope| {
@@ -1945,7 +2070,7 @@ pub(super) fn observed(
     let Ok(users) = profile.peer_users.try_read() else {
         return;
     };
-    let Some(exchange) = sessions.peer_exchanges.active.get(&id).cloned() else {
+    let Some(exchange) = sessions.peer_exchanges.active.get(&id) else {
         return;
     };
     if exchange.round != round
@@ -1956,7 +2081,7 @@ pub(super) fn observed(
         return;
     }
     let policy = Policy::profile(profile, &users);
-    let Some(pair) = sessions.live_pair(policy, &exchange) else {
+    let Some(pair) = sessions.live_pair(policy, exchange) else {
         return;
     };
     let role = usize::from(reporter == exchange.invited.session_id);
@@ -1971,6 +2096,7 @@ pub(super) fn observed(
             },
         ),
         super::peer_observation::Reply::Publish(port) => {
+            exchange.observed_udp_ports[role].store(port, Ordering::Relaxed);
             send(&pair[1 - role], Message::ObservedPort { id, round, port })
         }
     }
@@ -2360,9 +2486,138 @@ mod tests {
     }
 
     #[test]
+    fn peer_status_keeps_announced_addresses_and_observed_udp_ports_separate() {
+        let mut f = Fixture::new("10.76.0.2", "10.76.0.3");
+        let id = f.invite();
+        let exchange = &f.map.peer_exchanges.active[&id];
+        assert_eq!(
+            exchange.announced_endpoint(1),
+            Some("198.51.100.1:45444".parse().unwrap())
+        );
+        assert_eq!(exchange.announced_endpoint(2), None);
+        assert_eq!(exchange.observed_udp_endpoint(1), None);
+
+        let grants = f.receive(
+            2,
+            Message::Accept {
+                id,
+                request_id: CONSENT,
+                listen_port: 45445,
+                cipher: None,
+                local_key: SECOND,
+            },
+            Duration::from_secs(1),
+        );
+        assert_eq!(grants.len(), 2);
+        let exchange = &f.map.peer_exchanges.active[&id];
+        exchange.observed_udp_ports[1].store(53121, Ordering::Relaxed);
+        assert_eq!(
+            exchange.announced_endpoint(2),
+            Some("198.51.100.2:45445".parse().unwrap())
+        );
+        assert_eq!(
+            exchange.observed_udp_endpoint(2),
+            Some("198.51.100.2:53121".parse().unwrap())
+        );
+        assert_eq!(exchange.observed_udp_endpoint(1), None);
+        assert_eq!(exchange.observed_udp_endpoint(3), None);
+    }
+
+    #[test]
+    fn direct_pair_count_uses_live_grants_and_fresh_reports_and_deduplicates_sessions() {
+        let mut f = Fixture::with_telemetry("10.76.0.2", "10.76.0.3", true);
+        let id = f.invite();
+        let now = f.now + Duration::from_secs(2);
+        assert_eq!(count_direct_pairs(&f.map, now), 0);
+        f.receive(
+            2,
+            Message::Accept {
+                id,
+                request_id: CONSENT,
+                listen_port: 45445,
+                cipher: None,
+                local_key: SECOND,
+            },
+            Duration::from_secs(1),
+        );
+        let report = |path| TimedReport {
+            report: PeerReport {
+                path,
+                sequence: 1,
+                udp_bytes: 0,
+                tcp_bytes: 0,
+                relay_admitted_bytes: 0,
+                ciphers: [None, None],
+            },
+            received_at: now,
+            direct_since_unix_secs: None,
+        };
+        let active = &mut f.map.peer_exchanges.active;
+        let exchange = active.get_mut(&id).unwrap();
+        exchange.deadline = now + Duration::from_secs(30);
+        exchange.reports = [
+            Some(report(ReportPath::Udp)),
+            Some(report(ReportPath::TcpOnly)),
+        ];
+        let mut duplicate = exchange.clone();
+        std::mem::swap(&mut duplicate.initiator, &mut duplicate.invited);
+        active.insert([0; 16], duplicate);
+        assert_eq!(count_direct_pairs(&f.map, now), 1);
+
+        f.map.peer_exchanges.active.retain(|pair, _| *pair == id);
+        let exchange = f.map.peer_exchanges.active.get_mut(&id).unwrap();
+        exchange.reports[1] = Some(report(ReportPath::Server));
+        assert_eq!(count_direct_pairs(&f.map, now), 1);
+        let exchange = f.map.peer_exchanges.active.get_mut(&id).unwrap();
+        exchange.reports[0].as_mut().unwrap().received_at = now - MIN_REPORT_STALE_AFTER;
+        assert_eq!(count_direct_pairs(&f.map, now), 0);
+        let expired = now + Duration::from_secs(30);
+        let exchange = f.map.peer_exchanges.active.get_mut(&id).unwrap();
+        exchange.reports[0].as_mut().unwrap().received_at = expired;
+        assert_eq!(count_direct_pairs(&f.map, expired), 0);
+    }
+
+    #[test]
     fn peer_telemetry_freshness_allows_a_reporting_round_for_many_neighbors() {
         assert_eq!(report_stale_after(1), Duration::from_secs(30));
         assert!(report_stale_after(127) > Duration::from_millis(300 * 127));
+    }
+
+    #[test]
+    fn direct_report_time_survives_transport_changes_and_restarts_after_a_gap_or_relay() {
+        let start = Instant::now();
+        let observed_at = 1_800_000_000;
+        let observe = |path, seconds, previous, active_grants| {
+            TimedReport::observe(
+                PeerReport {
+                    sequence: seconds as u32,
+                    path,
+                    udp_bytes: 0,
+                    tcp_bytes: 0,
+                    relay_admitted_bytes: 0,
+                    ciphers: [None, None],
+                },
+                start + Duration::from_secs(seconds),
+                UNIX_EPOCH + Duration::from_secs(observed_at + seconds),
+                previous,
+                report_stale_after(active_grants),
+            )
+        };
+        let udp = observe(ReportPath::Udp, 0, None, 1);
+        assert_eq!(udp.direct_since_unix_secs, Some(observed_at));
+        assert!(udp.is_stale(start + Duration::from_secs(30), report_stale_after(1)));
+
+        let tcp = observe(ReportPath::TcpPreferred, 2, Some(udp), 1);
+        assert_eq!(tcp.direct_since_unix_secs, Some(observed_at));
+        let slow_report = observe(ReportPath::UdpFallback, 33, Some(tcp), 127);
+        assert_eq!(slow_report.direct_since_unix_secs, Some(observed_at));
+
+        let after_gap = observe(ReportPath::UdpOnly, 32, Some(tcp), 1);
+        assert_eq!(after_gap.direct_since_unix_secs, Some(observed_at + 32));
+        let relay = observe(ReportPath::Server, 34, Some(after_gap), 1);
+        assert_eq!(relay.direct_since_unix_secs, None);
+        let recovered = observe(ReportPath::TcpOnly, 36, Some(relay), 1);
+        assert_eq!(recovered.direct_since_unix_secs, Some(observed_at + 36));
     }
 
     #[test]
