@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an idle five-office TCP mesh and automatic recovery behind NAT."""
+"""Verify an idle TCP mesh with five gateways and automatic recovery behind NAT."""
 from itertools import combinations
 import json
 from pathlib import Path

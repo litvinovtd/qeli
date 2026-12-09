@@ -38,8 +38,8 @@ SCM регистрирует настоящий `bin\qeli-cli.exe`, не CMD-ф�
 ```cmd
 qeli-cli.cmd --help
 qeli-cli.cmd version --json
-qeli-cli.cmd config validate --config "C:\VPN\office.ini"
-qeli-cli.cmd run --config "C:\VPN\office.ini"
+qeli-cli.cmd config validate --config "C:\VPN\client.ini"
+qeli-cli.cmd run --config "C:\VPN\client.ini"
 ```
 
 `run` работает в текущем процессе до Ctrl+C/Ctrl+Break. Не имеет неявного лимита
@@ -57,7 +57,7 @@ cleanup нельзя гарантировать, журналы восстано
 процесса и службы SYSTEM могут различаться; они не копируются автоматически.
 
 ```cmd
-qeli-cli.cmd config validate --config - --json < "C:\VPN\office.ini"
+qeli-cli.cmd config validate --config - --json < "C:\VPN\client.ini"
 ```
 
 В PowerShell 5.1 для текстового pipeline в stdin сначала задайте
@@ -108,7 +108,7 @@ GUI-предпочтения не меняют CLI-профиль. `windows_pers
 
 ```cmd
 qeli-cli.cmd service install
-qeli-cli.cmd connect --config "C:\VPN\office.ini" --timeout 60
+qeli-cli.cmd connect --config "C:\VPN\client.ini" --timeout 60
 qeli-cli.cmd status --json
 qeli-cli.cmd wait --state connected --timeout 60
 qeli-cli.cmd logs --follow
@@ -143,7 +143,7 @@ CMD/batch:
 
 ```bat
 @echo off
-call qeli-cli.cmd connect --config "C:\VPN\office.ini" --timeout 60 --json
+call qeli-cli.cmd connect --config "C:\VPN\client.ini" --timeout 60 --json
 if errorlevel 1 exit /b %errorlevel%
 call qeli-cli.cmd status --json
 rem Выполните нужную работу через VPN.
@@ -154,7 +154,7 @@ exit /b %errorlevel%
 PowerShell:
 
 ```powershell
-& .\qeli-cli.cmd connect --config 'C:\VPN\office.ini' --timeout 60 --json
+& .\qeli-cli.cmd connect --config 'C:\VPN\client.ini' --timeout 60 --json
 if ($LASTEXITCODE -ne 0) { throw 'VPN connection failed' }
 $status = & .\qeli-cli.cmd status --json | ConvertFrom-Json
 $status.data.state

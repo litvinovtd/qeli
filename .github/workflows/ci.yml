@@ -223,13 +223,13 @@ jobs:
       - name: Verify direct peer management and telemetry through the panel
         timeout-minutes: 10
         run: sudo python3 -B ../scripts/p2p_peer_panel_netns.py "$PWD/target/release/qeli"
-      - name: Route the full office mesh with five and six gateways
+      - name: Route subnets across five and six gateways
         timeout-minutes: 7
         run: |
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five-nat
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp six-dual
-      - name: Renew idle office LANs until disconnect or server revocation
+      - name: Renew subnet grants while idle until disconnect or server revocation
         timeout-minutes: 7
         run: |
           sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five-idle
@@ -237,7 +237,7 @@ jobs:
       - name: Renew ordinary Direct Peer sessions during idle traffic
         timeout-minutes: 7
         run: sudo python3 -B ../scripts/p2p_profile_vpn_idle.py "$PWD/target/release/qeli"
-      - name: Recover direct office TCP and UDP and check transport policies
+      - name: Recover direct TCP and UDP between gateways and check transport policies
         timeout-minutes: 8
         run: |
           sudo python3 -B ../scripts/p2p_profile_lan_recovery.py "$PWD/target/release/qeli" tcp

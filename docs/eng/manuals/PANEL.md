@@ -725,7 +725,9 @@ as explicit routes in the new list. The existing limit of 256 pushed routes per 
 
 **Apply routes** saves the entire reviewed update under one users-file
 lock. If the plan changed after preview, run the preview again. Reconnect the
-gateways to receive the new pushed routes. [Direct Peer](DIRECT-PEER.md).
+gateways to receive the new pushed routes. For direct paths, enable server-side
+direct subnet routing and configure both gateways using the
+[Direct Peer guide](DIRECT-PEER.md#direct-routing-between-ipv4-networks-behind-linux-gateways).
 
 ### Users & groups
 - **Create/edit:** enter the password in **plaintext** — the server hashes it

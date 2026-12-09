@@ -4,7 +4,7 @@
 
 Qeli clients on the same profile can exchange packets directly using their assigned VPN addresses. The server resolves the destination address to a live session and authorizes pairs on demand. Server forwarding remains available throughout. The feature is experimental and disabled by default.
 
-Use this feature between trusted devices or office gateways to reduce forwarding through the server. Direct paths use their own encrypted traffic format, without the masking configured for the tunnel to the server. A network that filters traffic may block the direct path separately. Only bytes forwarded by the server appear in its traffic totals.
+Use this feature between trusted devices, including local network gateways, to reduce forwarding through the server. Direct paths use their own encrypted traffic format, without the masking configured for the tunnel to the server. A network that filters traffic may block the direct path separately. Only bytes forwarded by the server appear in its traffic totals.
 
 ## Availability
 
@@ -22,60 +22,183 @@ Windows packages expose both profile switches when their DLL includes Direct Pee
 
 Clients must connect to the **same active TUN profile** with the pinned server key (`key`) and `bind_static = true`. Both dynamic and static VPN addresses work. Dual-stack clients can establish separate IPv4 and IPv6 pairs. For a direct path, update the server and both clients to builds with a compatible protocol version. If the endpoints cannot negotiate a compatible direct protocol, traffic uses the main tunnel through the server. With a compatible direct protocol, peers can exchange traffic even when one version lacks telemetry. The panel shows the path for each direction that supplies reports.
 
-Both accounts must allow forwarding within the profile. A destination ACL, bandwidth limit, traffic quota or account expiration setting makes the account ineligible for a direct grant. Group settings count for destination ACLs and bandwidth limits. Server traffic statistics cover packets forwarded by the server. They exclude direct payload.
-
 ## Enable the feature
 
-1. Add these settings to the existing server profile. Keep the rest of the profile and its address allocation settings.
+1. Add these settings to the existing server profile. Replace `main` with your
+   profile name and keep its addresses, pool and transport settings.
 
    ```ini
-   [profile:office]
+   [profile:main]
    tun.device_type = tun
    routing.client_to_client = true
    routing.peer_direct = true
    ```
 
-   `routing.client_to_client` enables ordinary forwarding within the whole profile, subject to its ACLs. This also affects clients with direct connections disabled.
+   `routing.client_to_client` enables ordinary forwarding within the whole profile,
+   subject to its ACLs. This also affects clients with direct connections disabled.
+   The server withholds direct grants if either account has destination restrictions
+   (`allowed_networks`), a rate limit, a quota, an expiry or `peer_direct_disabled`.
+   Group destination and rate limits also apply. Use a profile with trusted participants.
 
-   In the web panel, open the profile configuration and go to **Routing**. Enable **Client-to-client routing**, then **Allow direct connections between consenting peers**. The second switch is available for TUN on a supported build. Use **Apply & Restart** to apply the changes. On a standard systemd installation, you can validate the configuration and restart the service.
+   In the panel, open **Config → profile → Routing**. Enable **Client-to-client routing**
+   and **Allow direct connections between consenting peers**. Save and restart the VPN
+   worker. With systemd, use **Apply & Restart** or validate the INI and restart the service:
 
    ```sh
    sudo qeli check-config --config /etc/qeli/server.conf
    sudo systemctl restart qeli
    ```
 
-2. Enable direct connections in each participating client's profile editor or add the following line to its existing `[qeli]` section.
+2. On both devices, edit the connection to the same server TUN profile and enable
+   **Allow direct peer connections**. The INI equivalent is `peer_direct = true`
+   under `[qeli]`. Keep `bind_static = true` and the pinned public key for that profile
+   in `key`. Compare it with the key shown by
+   `qeli show-identity --config /etc/qeli/server.conf` on the server.
+   `bind_static` binds the key to the session. The VPN address may be dynamic.
 
-   ```ini
-   peer_direct = true
+   | Client | Where to edit the profile |
+   |---|---|
+   | Android and iOS | Open the profile editor from **Profiles**. |
+   | Windows and macOS | Open the saved profile editor. Windows CLI reads the INI passed to `--config`. |
+   | Outbound connection in the panel | **Client → Edit profile → Form**. |
+   | Headless Linux and Keenetic ARM64 | Edit the INI used by the client service. |
+   | OpenWrt | **LuCI → Services → qeli VPN → Allow direct peer connections**, or use UCI as shown below. |
+
+   The switch appears when the installed core supports the option. After importing
+   a `qeli://` link or QR code, enable it separately on each device. On OpenWrt,
+   `qeli-client --print-peer-support` must return `true`. The LuCI switch is equivalent to:
+
+   ```sh
+   uci set qeli.main.peer_direct='1'
+   uci commit qeli
+   /etc/init.d/qeli restart
    ```
 
-   In the Android, iOS and desktop profile editors, select **Allow direct peer connections**. Switches are shown when the installed native core supports them. In the web panel, open **Client → Edit profile → Form** for an outgoing connection. On compatible OpenWrt builds, enable the option in LuCI or set `qeli.main.peer_direct` in UCI and restart Qeli. Check router binary support with `qeli-client --print-peer-support`. On headless Linux and Keenetic ARM64, edit the INI used by the client service. Consent is set on each device. Share links and QR codes do not carry it.
-3. Reconnect the clients. Access services at the VPN addresses assigned by the server. For example, `ping 10.77.0.3` checks reachability if the destination allows ICMP. Send payload and read the counters to identify the path.
-
-With split tunneling, make sure the route to the peer's VPN address goes through the TUN. Direct peer configuration does not add that route. The service on the receiving device needs to listen on its VPN address and be allowed by the local firewall.
+3. Save and reconnect both devices. Find their assigned VPN addresses in connection
+   properties or the server's client list. With split tunneling, verify that the
+   route to the peer's VPN address goes through the TUN. If the route is missing,
+   add the VPN pool subnet to `include` in the client profile. Send traffic to this address,
+   for example a ping if the destination allows ICMP. For TCP, use a service reachable
+   on the VPN address. Initial packets may use the server. In **Status → profile →
+   Direct peers**, look for a fresh **Direct UDP** or **Direct TCP** report and an
+   increase in the direct counters during the transfer. A successful ping establishes
+   reachability. Verify the path using the report or [client counters](#check-the-path-and-disable-the-feature).
 
 ## Direct routing between IPv4 networks behind Linux gateways
 
-Give each office its own account and non-overlapping LAN. On the server TUN profile, enable `routing.client_to_client = true`, `routing.peer_direct = true`, and `routing.peer_direct_lan = true`. The third option is **Allow direct routing between client IPv4 LANs** in the panel. It is off by default.
+Two Linux clients route traffic between their local subnets through one Qeli
+profile. For example, `192.168.10.0/24` is behind gateway A and `192.168.20.0/24`
+is behind B. Use a separate account for each gateway. The subnets must be private
+IPv4 and must not overlap each other, the VPN pool or assigned VPN addresses.
 
-Add each LAN as a `client_subnet` in the users file, and push the remote LAN as a `route`:
+1. On the server, keep `tun.ip_mode = ipv4` or `tun.ip_mode = dual` in the existing
+   profile. Add `routing.peer_direct_lan = true` to the Direct Peer settings.
+   The panel switch is **Allow direct routing between client IPv4 LANs**.
+   Save and restart the VPN worker.
 
-```ini
-[user:office-a]
-client_subnet = 192.168.10.0/24
-route = 192.168.20.0/24
+   ```ini
+   [profile:main]
+   tun.device_type = tun
+   routing.client_to_client = true
+   routing.peer_direct = true
+   routing.peer_direct_lan = true
+   ```
 
-[user:office-b]
-client_subnet = 192.168.20.0/24
-route = 192.168.10.0/24
-```
+2. Extend the existing gateway accounts in the users file configured in
+   `auth.users_file`. Keep their credentials. `client_subnet` registers the subnet
+   behind this gateway. `route` pushes the route to the remote subnet through VPN.
 
-Keep the existing account credentials. On both gateways, keep the pinned key, enable `forward = true`, and set `peer_direct = true`. Keep `gateway_nat = false` and `exit_node = false`. LAN hosts need a route to the other office through their local gateway. Host IPs are preserved. Qeli discovers the WAN endpoints and ports automatically.
+   ```ini
+   [user:gateway-a]
+   profiles = main
+   client_subnet = 192.168.10.0/24
+   route = 192.168.20.0/24
 
-For an office with several subnets, repeat `client_subnet` for its own prefixes and `route` for the remote LANs it needs to reach. The server accepts up to 16 KiB of `client_subnet` entries per account. The direct grant has a separate budget. [Account routing](CONFIG.md#1-client_subnet-per-user-server--a-subnet-behind-a-client-openvpn-iroute).
+   [user:gateway-b]
+   profiles = main
+   client_subnet = 192.168.20.0/24
+   route = 192.168.10.0/24
+   ```
 
-Traffic starts on the relay. In `auto` mode, the client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. When each side has at most eight eligible prefixes, the server uses the original `PEER_LAN_V1` grant. Larger lists use `PEER_LAN_V2` when the server and both gateways support it. The complete grant has a 4 KiB budget, including control fields, and can carry up to 792 eligible IPv4 prefixes across the two gateways combined. Qeli sends it in authenticated parts that may arrive out of order. A gateway checks the entire grant before using any of its prefixes. When V2 is unavailable or the full grant exceeds the budget, the office traffic for that pair uses the server. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes also use server routing.
+   In the panel, enter each gateway's own networks under **Client subnets**, assign
+   both accounts to this profile only, and prepare the reciprocal routes in
+   **Status → profile → Direct peers → Subnet routes**.
+   [Preview and apply the plan](PANEL.md#subnet-routes).
+   When editing manually, carry over any needed profile routes into the account:
+   a nonempty per-user `route` list replaces the profile's advertised routes.
+   Validate the configuration and reload the users, for example with
+   `systemctl reload qeli` on a systemd installation. Reconnect the gateways
+   to apply the newly pushed routes.
+
+3. Keep the pinned `key` and set the following under `[qeli]` in both Linux
+   gateway profiles:
+
+   ```ini
+   [qeli]
+   device_type = tun
+   bind_static = true
+   peer_direct = true
+   gateway = false
+   pull_routes = true
+   forward = true
+   gateway_nat = false
+   exit_node = false
+   ```
+
+   `forward = true` enables layer-3 forwarding without NAT. `pull_routes = true`
+   accepts the routes from step 2 and `gateway = false` keeps ordinary Internet
+   traffic on the local uplink. The core requires `forward` with `gateway_nat`
+   and `exit_node` off to negotiate a LAN grant. Verified LAN pairs renew while
+   idle with the standard settings, regardless of `peer_direct_idle`.
+
+4. Route the remote subnet through the local Qeli gateway on the hosts or on
+   their main LAN router. If the Qeli gateway is already the hosts' default
+   gateway, no separate host route is needed. For example, gateway A has LAN
+   address `192.168.10.2` and B has `192.168.20.2`, with another device as the
+   default gateway on each side. Add the following routes to the main LAN routers:
+
+   ```sh
+   # On LAN router A
+   sudo ip route add 192.168.20.0/24 via 192.168.10.2
+   # On LAN router B
+   sudo ip route add 192.168.10.0/24 via 192.168.20.2
+   ```
+
+   These examples are for Linux routers. Persist the routes using your system's
+   own configuration. Allow the required traffic between LAN and TUN in both
+   directions in the gateway and endpoint firewalls. Preserve LAN source addresses
+   on the path from the host to the TUN and back. On router packages, check the
+   effective `forward` setting and firewall after applying the router configuration.
+   The LuCI switch controls consent for Direct Peer. It does not configure LAN
+   forwarding. The `forward = true` recipe is for Linux with its own TUN.
+   Keenetic OpkgTun with `dev_attach = true` disallows this setting. The stock
+   OpenWrt package uses NAT in its full-tunnel zone by default, so LAN paths in
+   those router configurations need separate verification.
+
+5. Reconnect both gateways. From each, verify that the route to a host in the
+   remote subnet uses the TUN, for example `ip route get 192.168.20.10` on A.
+   From host `192.168.10.10`, access a service on `192.168.20.10`, then test in
+   the opposite direction. The receiver should see the original source address
+   from the other LAN. In **Status → profile → Direct peers**, verify that
+   **Worker LAN routing** is enabled and that the pair lists both subnets. While
+   the hosts are exchanging traffic, look for a fresh direct UDP or TCP report
+   and increasing direct counters for that direction. Check LAN traffic separately
+   from a ping to the gateway's VPN address. A VPN-address ping may go direct even
+   when the pair has no LAN grant.
+
+If packets cannot reach the other LAN through the server, first check registered
+`client_subnet` entries, received routes, return paths, firewalls and NAT.
+If server forwarding works but the grant has no subnets, check LAN support on
+both gateways, the settings from step 3 and overlaps with other accounts' subnets
+on the profile. If the grant lists both subnets but the path uses the server,
+check direct UDP/TCP reachability and refusal reasons in the panel.
+
+For several subnets, repeat `client_subnet` for your own prefixes and `route` for
+the remote subnets you need to reach. The server accepts up to 16 KiB of `client_subnet`
+entries per account. The direct grant has a separate budget.
+[Account routing](CONFIG.md#1-client_subnet-per-user-server--a-subnet-behind-a-client-openvpn-iroute).
+
+Traffic starts on the relay. In `auto` mode, the client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. When each side has at most eight eligible prefixes, the server uses the original `PEER_LAN_V1` grant. Larger lists use `PEER_LAN_V2` when the server and both gateways support it. The complete grant has a 4 KiB budget, including control fields, and can carry up to 792 eligible IPv4 prefixes across the two gateways combined. Qeli sends it in authenticated parts that may arrive out of order. A gateway checks the entire grant before using any of its prefixes. When V2 is unavailable or the full grant exceeds the budget, the traffic between the pair's subnets uses the server. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes are excluded from direct grants. Server forwarding still requires working routes and the applicable profile policy.
 
 After starting a profile, the server waits 30 seconds before issuing LAN grants. This lets any grants still held by gateways from the previous profile instance expire. After a revocation, the server waits for the old grant to expire before assigning a conflicting prefix to a different gateway. Unrelated pairs can negotiate during that interval. A successful reload can disable LAN grants. Enabling them requires a worker restart.
 
@@ -83,7 +206,7 @@ In a LAN-enabled profile, the server spaces new invitations between IPv4 peers t
 
 ### Idle renewal and path recovery
 
-After the first successful bidirectional check over UDP or TCP, both office gateways request LAN grant renewals even without application traffic. Each grant lasts up to 30 seconds. The server renews it while both sessions remain active and the profile policy permits direct forwarding. Both gateways need idle renewal support. The existing direct-peer settings cover it. Control messages keep the main tunnel active, and probes check direct reachability and help maintain NAT mappings.
+After the first successful bidirectional check over UDP or TCP, both gateways request LAN grant renewals even without application traffic. Each grant lasts up to 30 seconds. The server renews it while both sessions remain active and the profile policy permits direct forwarding. Both gateways need idle renewal support. The existing direct-peer settings cover it. Control messages keep the main tunnel active, and probes check direct reachability and help maintain NAT mappings.
 
 Renewal requests take precedence over optional NAT observation. When both peers support the new control messages, a ready lane moves to three-second probes after five seconds without payload. Active or recovering lanes probe about once per second. A pair with mixed versions retains one-second probes. Server grant renewal uses a separate timer.
 
@@ -93,25 +216,25 @@ Receiving a revocation stops direct forwarding. When one gateway session ends, t
 
 In a separate two-gateway Linux test, after one gateway stopped, its new TUN appeared at 5.35 seconds, the first reply via the server arrived at 7.40 seconds and the first reply over a new direct UDP path arrived at 32.14 seconds. These timings are based on the first observed ICMP replies. [Reconnect measurement](../../../release/lab-results/direct-peer-0.8.6.json).
 
-### Five or more offices
+### Five or more gateways
 
-For five offices, assign different networks such as `192.168.10.0/24` through `192.168.50.0/24` in steps of ten. Each office has its own `client_subnet`. For all-to-all connectivity, add a separate `route` to every remote office subnet in each account. Hosts need a route to those networks through their own Qeli gateway. Update the remote routes when adding an office. Peer addresses and external ports are discovered automatically.
+For five gateways, assign different networks such as `192.168.10.0/24` through `192.168.50.0/24` in steps of ten. Each gateway has its own `client_subnet`. For all-to-all connectivity, add a separate `route` to every remote subnet in each account. Hosts need a route to those networks through their own Qeli gateway. Update the remote routes when adding a gateway. Peer addresses and external ports are discovered automatically.
 
 The gateways themselves can use dynamic VPN addresses. If they need fixed addresses, reserve them in the profile with `pool.reservation.<user>`. The pool excludes those addresses from dynamic assignment.
 
-Simultaneous traffic creates ten pairs for five offices and fifteen for six. Each pair verifies its path independently. If two offices cannot communicate directly, their packets use the server while other pairs keep their healthy paths. The Android report shows up to 64 peer rows and the total count to fit its size budget.
+Simultaneous traffic creates ten pairs for five gateways and fifteen for six. Each pair verifies its path independently. If two gateways cannot communicate directly, their packets use the server while other pairs keep their healthy paths. The Android report shows up to 64 peer rows and the total count to fit its size budget.
 
-In the lab, all 10 pairs across five offices and all 15 across six carried traffic over direct UDP. A dual-stack profile also carried direct IPv6 traffic between the gateways' VPN addresses. When both direct paths failed for one pair, the other pairs stayed direct and a new pair negotiated while the affected pair used the server.
+In the lab, all 10 pairs across five gateways and all 15 across six carried traffic over direct UDP. A dual-stack profile also carried direct IPv6 traffic between the gateways' VPN addresses. When both direct paths failed for one pair, the other pairs stayed direct and a new pair negotiated while the affected pair used the server.
 
 With five independent NATs that allowed inbound TCP to the negotiated ports and with the kill switch enabled, all 10 pairs persisted through 70 seconds without application traffic. With UDP unavailable, the first packets after idle used direct TCP. After blocking both direct paths, the test verified server forwarding, then direct TCP recovery, then UDP recovery. All ten pairs returned to UDP within 3.8–10.0 seconds in this eight-cycle Linux lab run. The previous run of the same topology took 4.1–9.9 seconds. [Cycle timings](../../../release/lab-results/direct-peer-0.8.6.json). Open application TCP connections and the TUN interfaces survived. The lab tested the main tunnel over TCP and UDP separately.
 
-Additional Linux runs with a UDP main tunnel and kill switch covered 31 offices with 30 pairs and 180 seconds of idle time, and 33 offices with 32 pairs and 96 seconds of idle time. Both runs retained the grants and sent the first packets after idle directly. [Lab results](../../../release/lab-results/direct-peer-0.8.6.json).
+Additional Linux runs with a UDP main tunnel and kill switch covered 31 gateways with 30 pairs and 180 seconds of idle time, and 33 gateways with 32 pairs and 96 seconds of idle time. Both runs retained the grants and sent the first packets after idle directly. [Lab results](../../../release/lab-results/direct-peer-0.8.6.json).
 
-A separate one-hour Linux run covered 31 offices and 30 grants, including path changes, one gateway reconnect and grant revocation. [Renewal and resource measurements](../../../release/lab-results/direct-peer-0.8.6.json).
+A separate one-hour Linux run covered 31 gateways and 30 grants, including path changes, one gateway reconnect and grant revocation. [Renewal and resource measurements](../../../release/lab-results/direct-peer-0.8.6.json).
 
-### Simultaneous startup across 33 offices
+### Simultaneous startup across 33 gateways
 
-The two-vCPU Linux lab used a separate NAT for every gateway, a UDP main tunnel and an enabled kill switch. All 33 gateways started within 0.93 seconds, with 24 private IPv4 subnets per office. The server installed 792 routes. Each pair exchanged application traffic between the 24th subnets of the two offices, and the server confirmed the full prefix lists in their `PEER_LAN_V2` grants.
+The two-vCPU Linux lab used a separate NAT for every gateway, a UDP main tunnel and an enabled kill switch. All 33 gateways started within 0.93 seconds, with 24 private IPv4 subnets per gateway. The server installed 792 routes. Each pair exchanged application traffic between the 24th subnets behind the two gateways, and the server confirmed the full prefix lists in their `PEER_LAN_V2` grants.
 
 The first 24-subnet run reached 100 of 528 direct UDP pairs within 600 seconds. The server now checks subnet ownership against ranges built from current routes and account settings. Spacing new invitations reduced the burst of socket and firewall operations. In the final repeat, all 528 pairs verified direct UDP in 225.11 seconds from the first gateway start. Traffic continued through the server while pairs negotiated.
 
@@ -249,7 +372,9 @@ shows **no path data**.
 
 If there is no `stats.peer_direct_peers` and no path message, check build support and negotiation, the local VPN address family and traffic to the selected peer.
 
-To check fallback, block only direct UDP and then direct TCP in an isolated test with separate management access. Keep the main server path available. Restore the direct paths and check that each path's counters increase as it is selected. Verify that an open connection continues transferring data after each switch. To check renewal, pause application traffic for longer than a single grant and use the counters to verify the path of the first packets. CI tests automatic discovery with four clients and separately tests idle renewal, gateway loss and revocation with five offices. The LAN V2 scenario uses 24 prefixes per NAT gateway, checks the complete grant and follows one TCP connection across path changes with the kill switch enabled.
+To check fallback, block only direct UDP and then direct TCP in an isolated test with separate management access. Keep the main server path available. Restore the direct paths and check that each path's counters increase as it is selected. Verify that an open connection continues transferring data after each switch. To check renewal, pause application traffic for longer than a single grant and use the counters to verify the path of the first packets. CI tests automatic discovery with four clients and separately tests idle renewal, gateway loss and revocation with five gateways. The LAN V2 scenario uses 24 prefixes per NAT gateway, checks the complete grant and follows one TCP connection across path changes with the kill switch enabled.
+
+To disable direct paths only for subnets, set `routing.peer_direct_lan = false` and reload the server configuration. A successful reload revokes the LAN grants. Reciprocal routes continue through the server and ordinary direct connections between VPN addresses can still be negotiated.
 
 To disable the feature on one device, set `peer_direct = false` and reconnect. To disable it for the profile, set `routing.peer_direct = false` and apply the valid configuration. A successful reload revokes outstanding grants without a restart. If a revoke is lost, the grant expires on its own. Leave `routing.client_to_client = true` if both clients should still be able to communicate through the server. Restart the worker to enable direct connections again. A successful reload releases the optional UDP observer socket of a TCP profile. The main TCP and UDP listeners stay available.
 

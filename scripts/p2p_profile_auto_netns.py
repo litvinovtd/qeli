@@ -287,7 +287,7 @@ table ip {table} {{
         started = time.monotonic()
         processes = [process for process in reversed(self.processes) if process.poll() is None]
         # Peer socket and firewall cleanup runs during Qeli's graceful exit.
-        # Drain one process at a time because one office can close dozens of
+        # Drain one process at a time because one gateway can close dozens of
         # peer sockets. Leave room for the server's 45-second shutdown budget.
         forced, errors, process_seconds = [], [], []
         for process in processes:

@@ -357,8 +357,8 @@ applied and connection fails. `net_gateway` inside a comment has no effect.
 Blank lines and full-line or inline `#`/`;` comments are ignored:
 
 ```text
-# Office networks
-10.20.0.0/16      # office LAN
+# Subnets behind a gateway
+10.20.0.0/16      # private subnet
 192.0.2.0/24      ; test segment
 route 172.16.0.0 255.255.0.0 vpn_gateway
 route-ipv6 2001:db8:42::/48
@@ -3303,8 +3303,8 @@ Top-level schema:
 {
   "hook_api": 1,
   "event": "post_up",
-  "profile": "office",
-  "config_path": "/etc/qeli/clients/office.conf",
+  "profile": "main",
+  "config_path": "/etc/qeli/clients/main.conf",
   "process_id": 1234,
   "interface": { "name": "vpn0", "index": "17", "device_type": "tun", "reused": false },
   "server": { "configured_host": "vpn.example.com", "port": 443, "endpoint": "vpn.example.com:443", "protocol": "tcp", "wire_mode": "reality-tls", "fronting": "none" },
@@ -3361,9 +3361,9 @@ Install and validate it:
 
 ```sh
 sudo install -o root -g root -m 0700 client-route.sh /etc/qeli/hooks/client-route.sh
-sudo chown root:root /etc/qeli/clients/office.conf
-sudo chmod 0600 /etc/qeli/clients/office.conf
-sudo qeli check-config --client /etc/qeli/clients/office.conf
+sudo chown root:root /etc/qeli/clients/main.conf
+sudo chmod 0600 /etc/qeli/clients/main.conf
+sudo qeli check-config --client /etc/qeli/clients/main.conf
 ```
 
 A temporary diagnostic hook can inspect the contract without changing networking:

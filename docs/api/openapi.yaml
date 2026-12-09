@@ -288,9 +288,9 @@ x-qeli-guide:
       ```json
       {
         "event": "client_connect",
-        "server": "Office VPN",
-        "detail": "alice connected on office",
-        "text": "[Office VPN] Client connected\nalice connected on office",
+        "server": "Example VPN",
+        "detail": "alice connected on main",
+        "text": "[Example VPN] Client connected\nalice connected on main",
         "ts": 1796724000
       }
       ```
@@ -548,9 +548,9 @@ x-qeli-guide:
       ```json
       {
         "event": "client_connect",
-        "server": "Office VPN",
-        "detail": "alice connected on office",
-        "text": "[Office VPN] Client connected\nalice connected on office",
+        "server": "Example VPN",
+        "detail": "alice connected on main",
+        "text": "[Example VPN] Client connected\nalice connected on main",
         "ts": 1796724000
       }
       ```
@@ -667,12 +667,12 @@ paths:
             "client_count": 1,
             "profiles": [
               {
-                "name": "office",
+                "name": "main",
                 "enabled": true,
                 "client_count": 1,
                 "bind": {"transport":"udp","address":"0.0.0.0","port":8448,"listen":[]},
                 "roaming": {
-                  "name": "office",
+                  "name": "main",
                   "enabled": false,
                   "feature_compiled": true,
                   "transport": "udp",
@@ -884,7 +884,7 @@ paths:
             },
             "profiles": [
               {
-                "name": "office",
+                "name": "main",
                 "status": "active",
                 "sessions": 2,
                 "direct_pairs": 1,
@@ -978,8 +978,8 @@ paths:
           путь `udp`, `tcp` или `server` читается отдельно из свежих `endpoints[].report`. Поддержка метода зависит
           от сборки воркера и доступности профиля. Подробности полей приведены ниже.'
       x-qeli-examples:
-        requestEn: qapi GET '/transport/peers?profile=office&offset=0'
-        requestRu: qapi GET '/transport/peers?profile=office&offset=0'
+        requestEn: qapi GET '/transport/peers?profile=main&offset=0'
+        requestRu: qapi GET '/transport/peers?profile=main&offset=0'
         response: |-
           {
             "ok": true,
@@ -1058,7 +1058,7 @@ paths:
           type: string
         description: Server profile name.
         x-qeli-ru: Имя серверного профиля.
-        example: office
+        example: main
       - name: offset
         in: query
         required: false
@@ -1074,8 +1074,8 @@ paths:
         required: false
         schema:
           type: string
-        description: Match a username, VPN address or office LAN prefix. Up to 256 UTF-8 bytes.
-        x-qeli-ru: Поиск по имени, VPN-адресу или офисному префиксу. До 256 байт UTF-8.
+        description: Match a username, VPN address or subnet prefix behind a gateway. Up to 256 UTF-8 bytes.
+        x-qeli-ru: Поиск по имени, VPN-адресу или префиксу подсети за шлюзом. До 256 байт UTF-8.
       - name: path
         in: query
         required: false
@@ -1115,10 +1115,10 @@ paths:
       x-qeli-examples:
         requestEn: |-
           qapi POST /transport/peers \
-            --json '{"profile":"office","first":"alice","second":"bob","seconds":300}'
+            --json '{"profile":"main","first":"alice","second":"bob","seconds":300}'
         requestRu: |-
           qapi POST /transport/peers \
-            --json '{"profile":"office","first":"alice","second":"bob","seconds":300}'
+            --json '{"profile":"main","first":"alice","second":"bob","seconds":300}'
         response: |-
           {
             "ok": true
@@ -1131,7 +1131,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PeerPause'
             example:
-              profile: office
+              profile: main
               first: alice
               second: bob
               seconds: 300
@@ -1172,14 +1172,14 @@ paths:
           воркер даёт ошибку вместо пустого списка.
            Передайте `page` или `per_page`, чтобы получить страницу. После фильтрации сессии сортируются по профилю, имени и основному туннельному IP.
       x-qeli-examples:
-        requestEn: qapi GET '/clients?profile=office&page=1&per_page=50'
-        requestRu: qapi GET '/clients?profile=office&page=1&per_page=50'
+        requestEn: qapi GET '/clients?profile=main&page=1&per_page=50'
+        requestRu: qapi GET '/clients?profile=main&page=1&per_page=50'
         response: |-
           {
             "ok": true,
             "clients": [
               {
-                "profile": "office",
+                "profile": "main",
                 "username": "alice",
                 "ip": "10.77.0.2",
                 "addresses": ["10.77.0.2","fd77::2"],
@@ -1218,7 +1218,7 @@ paths:
           type: string
         description: Server profile name.
         x-qeli-ru: Имя серверного профиля.
-        example: office
+        example: main
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Clients'
@@ -1246,10 +1246,10 @@ paths:
       x-qeli-examples:
         requestEn: |-
           qapi POST /clients/alice/kick \
-            --json '{"profile":"office"}'
+            --json '{"profile":"main"}'
         requestRu: |-
           qapi POST /clients/alice/kick \
-            --json '{"profile":"office"}'
+            --json '{"profile":"main"}'
         response: |-
           {
             "ok": true,
@@ -1272,7 +1272,7 @@ paths:
             schema:
               $ref: '#/components/schemas/ClientCommand'
             example:
-              profile: office
+              profile: main
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ClientsUsernameKick'
@@ -1311,10 +1311,10 @@ paths:
       x-qeli-examples:
         requestEn: |-
           qapi POST /clients/alice/bandwidth \
-            --json '{"profile":"office","mbps":25}'
+            --json '{"profile":"main","mbps":25}'
         requestRu: |-
           qapi POST /clients/alice/bandwidth \
-            --json '{"profile":"office","mbps":25}'
+            --json '{"profile":"main","mbps":25}'
         response: |-
           {
             "ok": true,
@@ -1337,7 +1337,7 @@ paths:
             schema:
               $ref: '#/components/schemas/ClientBandwidth'
             example:
-              profile: office
+              profile: main
               mbps: 25
       responses:
         '200':
@@ -1766,18 +1766,18 @@ paths:
                 "enabled": true,
                 "peer_direct_disabled": false,
                 "allowed_networks": [],
-                "group": "office-gateways",
+                "group": "vpn-gateways",
                 "max_sessions": 1,
                 "data_limit_gb": 50,
                 "expire_at": null,
-                "profiles": ["office"],
+                "profiles": ["main"],
                 "bandwidth": {"limit_mbps":25,"burst_mbps":0},
                 "metadata": {},
                 "routes": [{"cidr":"198.51.100.0/24","gateway":null,"metric":10}],
                 "client_subnets": ["192.0.2.0/24"]
               }
             ],
-            "groups": {"office-gateways":{"bandwidth_limit_mbps":25,"max_sessions":1,"allowed_networks":null}},
+            "groups": {"vpn-gateways":{"bandwidth_limit_mbps":25,"max_sessions":1,"allowed_networks":null}},
             "pagination": {"page":1,"per_page":50,"total":1,"pages":1}
           }
         responseLanguage: json
@@ -1825,10 +1825,10 @@ paths:
       x-qeli-examples:
         requestEn: |-
           qapi POST /users \
-            --json '{"username":"alice","password":"replace-with-generated-password","profiles":["office"],"group":"office-gateways","max_sessions":1}'
+            --json '{"username":"alice","password":"replace-with-generated-password","profiles":["main"],"group":"vpn-gateways","max_sessions":1}'
         requestRu: |-
           qapi POST /users \
-            --json '{"username":"alice","password":"replace-with-generated-password","profiles":["office"],"group":"office-gateways","max_sessions":1}'
+            --json '{"username":"alice","password":"replace-with-generated-password","profiles":["main"],"group":"vpn-gateways","max_sessions":1}'
         response: |-
           {
             "ok": true,
@@ -1845,8 +1845,8 @@ paths:
               username: alice
               password: replace-with-generated-password
               profiles:
-              - office
-              group: office-gateways
+              - main
+              group: vpn-gateways
               max_sessions: 1
       responses:
         '200':
@@ -1891,11 +1891,11 @@ paths:
               "enabled": true,
               "peer_direct_disabled": false,
               "allowed_networks": [],
-              "group": "office-gateways",
+              "group": "vpn-gateways",
               "max_sessions": 1,
               "data_limit_gb": 50,
               "expire_at": null,
-              "profiles": ["office"],
+              "profiles": ["main"],
               "bandwidth": {"limit_mbps":25,"burst_mbps":0},
               "metadata": {},
               "routes": [{"cidr":"198.51.100.0/24","gateway":null,"metric":10}],
@@ -1983,7 +1983,7 @@ paths:
               bandwidth:
                 limit_mbps: 25
               profiles:
-              - office
+              - main
               peer_direct_disabled: true
       responses:
         '200':
@@ -2267,7 +2267,7 @@ paths:
         response: |-
           {
             "ok": true,
-            "groups": {"office-gateways":{"bandwidth_limit_mbps":25,"max_sessions":1,"allowed_networks":null}}
+            "groups": {"vpn-gateways":{"bandwidth_limit_mbps":25,"max_sessions":1,"allowed_networks":null}}
           }
         responseLanguage: json
       responses:
@@ -2297,15 +2297,15 @@ paths:
           CIDR.
       x-qeli-examples:
         requestEn: |-
-          qapi PUT /groups/office-gateways \
+          qapi PUT /groups/vpn-gateways \
             --json '{"bandwidth_limit_mbps":25,"max_sessions":1,"allowed_networks":["192.0.2.0/24"]}'
         requestRu: |-
-          qapi PUT /groups/office-gateways \
+          qapi PUT /groups/vpn-gateways \
             --json '{"bandwidth_limit_mbps":25,"max_sessions":1,"allowed_networks":["192.0.2.0/24"]}'
         response: |-
           {
             "ok": true,
-            "message": "group 'office-gateways' saved"
+            "message": "group 'vpn-gateways' saved"
           }
         responseLanguage: json
       parameters:
@@ -2316,7 +2316,7 @@ paths:
           type: string
         description: Group name.
         x-qeli-ru: Имя группы.
-        example: office-gateways
+        example: vpn-gateways
       requestBody:
         required: true
         content:
@@ -2357,12 +2357,12 @@ paths:
           также в серверном INI. Записи пользователей остаются, поэтому проверьте, какие ограничения будут действовать
           после удаления шаблона.
       x-qeli-examples:
-        requestEn: qapi DELETE /groups/office-gateways
-        requestRu: qapi DELETE /groups/office-gateways
+        requestEn: qapi DELETE /groups/vpn-gateways
+        requestRu: qapi DELETE /groups/vpn-gateways
         response: |-
           {
             "ok": true,
-            "message": "group 'office-gateways' deleted"
+            "message": "group 'vpn-gateways' deleted"
           }
         responseLanguage: json
       parameters:
@@ -2373,7 +2373,7 @@ paths:
           type: string
         description: Group name.
         x-qeli-ru: Имя группы.
-        example: office-gateways
+        example: vpn-gateways
       responses:
         '200':
           $ref: '#/components/responses/DeleteApiV1GroupsName'
@@ -3028,7 +3028,7 @@ paths:
             "ok": true,
             "profiles": [
               {
-                "name": "office",
+                "name": "main",
                 "bind": "udp://0.0.0.0:8448",
                 "public_key": "1111111111111111111111111111111111111111111111111111111111111111"
               }
@@ -3058,13 +3058,13 @@ paths:
           перезапуск и замену `auth.server_public_key` на клиентах, иначе при следующем подключении они отвергнут
           новый серверный ключ.
       x-qeli-examples:
-        requestEn: qapi POST /identity/office/rotate
-        requestRu: qapi POST /identity/office/rotate
+        requestEn: qapi POST /identity/main/rotate
+        requestRu: qapi POST /identity/main/rotate
         response: |-
           {
             "ok": true,
             "public_key": "1111111111111111111111111111111111111111111111111111111111111111",
-            "message": "rotated identity for 'office' — restart to apply, then update auth.server_public_key on its clients"
+            "message": "rotated identity for 'main' — restart to apply, then update auth.server_public_key on its clients"
           }
         responseLanguage: json
       parameters:
@@ -3075,7 +3075,7 @@ paths:
           type: string
         description: Server profile name.
         x-qeli-ru: Имя серверного профиля.
-        example: office
+        example: main
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1IdentityProfileRotate'
@@ -3110,14 +3110,14 @@ paths:
       x-qeli-examples:
         requestEn: |-
           qapi POST /share \
-            --json '{"profile":"office","host":"vpn.example.com","user":"alice","label":"Office"}'
+            --json '{"profile":"main","host":"vpn.example.com","user":"alice","label":"Main"}'
         requestRu: |-
           qapi POST /share \
-            --json '{"profile":"office","host":"vpn.example.com","user":"alice","label":"Office"}'
+            --json '{"profile":"main","host":"vpn.example.com","user":"alice","label":"Main"}'
         response: |-
           {
             "ok": true,
-            "uri": "qeli://alice:fictional-password@vpn.example.com:8448?proto=udp&mode=fake-tls&key=1111111111111111111111111111111111111111111111111111111111111111#Office",
+            "uri": "qeli://alice:fictional-password@vpn.example.com:8448?proto=udp&mode=fake-tls&key=1111111111111111111111111111111111111111111111111111111111111111#Main",
             "qr_svg": null,
             "reset": false,
             "new_password": null
@@ -3130,10 +3130,10 @@ paths:
             schema:
               $ref: '#/components/schemas/ShareRequest'
             example:
-              profile: office
+              profile: main
               host: vpn.example.com
               user: alice
-              label: Office
+              label: Main
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1Share'
@@ -3222,7 +3222,7 @@ paths:
           {
             "ok": true,
             "config": {
-              "server_name": "Office VPN",
+              "server_name": "Example VPN",
               "telegram_enabled": false,
               "telegram_token_set": false,
               "telegram_token_hint": "",
@@ -3290,7 +3290,7 @@ paths:
           {
             "ok": true,
             "config": {
-              "server_name": "Office VPN",
+              "server_name": "Example VPN",
               "telegram_enabled": false,
               "telegram_token_set": false,
               "telegram_token_hint": "",
@@ -4193,7 +4193,7 @@ paths:
         response: |-
           {
             "ok": true,
-            "tokens": [{"name":"office-monitoring","issued_at":1796724000,"scope":"monitoring","expires_at":1799316000,"last_used_at":null}]
+            "tokens": [{"name":"vpn-monitoring","issued_at":1796724000,"scope":"monitoring","expires_at":1799316000,"last_used_at":null}]
           }
         responseLanguage: json
       security:
@@ -4223,10 +4223,10 @@ paths:
       x-qeli-examples:
         requestEn: |-
           qpanel POST /tokens \
-            --json '{"name":"office-monitoring","scope":"monitoring","valid_for_days":30}'
+            --json '{"name":"vpn-monitoring","scope":"monitoring","valid_for_days":30}'
         requestRu: |-
           qpanel POST /tokens \
-            --json '{"name":"office-monitoring","scope":"monitoring","valid_for_days":30}'
+            --json '{"name":"vpn-monitoring","scope":"monitoring","valid_for_days":30}'
         response: |-
           {
             "ok": true,
@@ -4242,7 +4242,7 @@ paths:
             schema:
               $ref: '#/components/schemas/TokenIssue'
             example:
-              name: office-monitoring
+              name: vpn-monitoring
               scope: monitoring
               valid_for_days: 30
       responses:
@@ -4277,10 +4277,10 @@ paths:
       x-qeli-examples:
         requestEn: |-
           qpanel PUT /tokens \
-            --json '{"name":"office-monitoring"}'
+            --json '{"name":"vpn-monitoring"}'
         requestRu: |-
           qpanel PUT /tokens \
-            --json '{"name":"office-monitoring"}'
+            --json '{"name":"vpn-monitoring"}'
         response: |-
           {
             "ok": true,
@@ -4296,7 +4296,7 @@ paths:
             schema:
               $ref: '#/components/schemas/TokenName'
             example:
-              name: office-monitoring
+              name: vpn-monitoring
       responses:
         '200':
           $ref: '#/components/responses/PutApiTokens'
@@ -4329,10 +4329,10 @@ paths:
       x-qeli-examples:
         requestEn: |-
           qpanel DELETE /tokens \
-            --json '{"name":"office-monitoring"}'
+            --json '{"name":"vpn-monitoring"}'
         requestRu: |-
           qpanel DELETE /tokens \
-            --json '{"name":"office-monitoring"}'
+            --json '{"name":"vpn-monitoring"}'
         response: |-
           {
             "ok": true
@@ -4347,7 +4347,7 @@ paths:
             schema:
               $ref: '#/components/schemas/TokenName'
             example:
-              name: office-monitoring
+              name: vpn-monitoring
       responses:
         '200':
           $ref: '#/components/responses/DeleteApiTokens'
@@ -4564,7 +4564,7 @@ paths:
           type: string
         description: Server profile name.
         x-qeli-ru: Имя серверного профиля.
-        example: office
+        example: main
       - name: offset
         in: query
         required: false
@@ -4580,8 +4580,8 @@ paths:
         required: false
         schema:
           type: string
-        description: Match a username, VPN address or office LAN prefix. Up to 256 UTF-8 bytes.
-        x-qeli-ru: Поиск по имени, VPN-адресу или офисному префиксу. До 256 байт UTF-8.
+        description: Match a username, VPN address or subnet prefix behind a gateway. Up to 256 UTF-8 bytes.
+        x-qeli-ru: Поиск по имени, VPN-адресу или префиксу подсети за шлюзом. До 256 байт UTF-8.
       - name: path
         in: query
         required: false
@@ -4627,7 +4627,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PeerPause'
             example:
-              profile: office
+              profile: main
               first: alice
               second: bob
               seconds: 300
@@ -4677,7 +4677,7 @@ paths:
           type: string
         description: Server profile name.
         x-qeli-ru: Имя серверного профиля.
-        example: office
+        example: main
   /api/clients/{username}/kick:
     post:
       operationId: post-api-clients-username-kick
@@ -4723,7 +4723,7 @@ paths:
             schema:
               $ref: '#/components/schemas/ClientCommand'
             example:
-              profile: office
+              profile: main
       x-qeli-body-limit-bytes: 16777216
   /api/clients/{username}/bandwidth:
     post:
@@ -4774,7 +4774,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PanelClientBandwidth'
             example:
-              profile: office
+              profile: main
               mbps: 25
       x-qeli-body-limit-bytes: 16777216
   /api/usage:
@@ -5130,8 +5130,8 @@ paths:
               username: alice
               password: replace-with-generated-password
               profiles:
-              - office
-              group: office-gateways
+              - main
+              group: vpn-gateways
               max_sessions: 1
       x-qeli-body-limit-bytes: 16777216
   /api/users/{username}:
@@ -5217,7 +5217,7 @@ paths:
               bandwidth:
                 limit_mbps: 25
               profiles:
-              - office
+              - main
               peer_direct_disabled: true
       x-qeli-body-limit-bytes: 16777216
     delete:
@@ -5470,7 +5470,7 @@ paths:
           type: string
         description: Group name.
         x-qeli-ru: Имя группы.
-        example: office-gateways
+        example: vpn-gateways
       requestBody:
         required: true
         content:
@@ -5515,7 +5515,7 @@ paths:
           type: string
         description: Group name.
         x-qeli-ru: Имя группы.
-        example: office-gateways
+        example: vpn-gateways
   /api/config:
     get:
       operationId: get-api-config
@@ -6022,7 +6022,7 @@ paths:
           type: string
         description: Server profile name.
         x-qeli-ru: Имя серверного профиля.
-        example: office
+        example: main
   /api/share:
     post:
       operationId: post-api-share
@@ -6061,10 +6061,10 @@ paths:
             schema:
               $ref: '#/components/schemas/ShareRequest'
             example:
-              profile: office
+              profile: main
               host: vpn.example.com
               user: alice
-              label: Office
+              label: Main
       x-qeli-body-limit-bytes: 16777216
   /api/notify:
     get:
@@ -6633,8 +6633,8 @@ paths:
       - panelSession: []
       - panelBasic: []
       x-qeli-examples:
-        requestEn: "qpanel GET '/transport/tcp?profile=office&session=480'"
-        requestRu: "qpanel GET '/transport/tcp?profile=office&session=480'"
+        requestEn: "qpanel GET '/transport/tcp?profile=main&session=480'"
+        requestRu: "qpanel GET '/transport/tcp?profile=main&session=480'"
         responseLanguage: json
         response: |-
           {
@@ -6705,10 +6705,10 @@ paths:
       x-qeli-examples:
         requestEn: |-
           qpanel POST /transport/office-routes/preview \
-            --json '{"profile":"office","gateways":["branch-a","branch-b"]}'
+            --json '{"profile":"main","gateways":["gateway-a","gateway-b"]}'
         requestRu: |-
           qpanel POST /transport/office-routes/preview \
-            --json '{"profile":"office","gateways":["branch-a","branch-b"]}'
+            --json '{"profile":"main","gateways":["gateway-a","gateway-b"]}'
         responseLanguage: json
         response: |-
           {
@@ -6716,7 +6716,7 @@ paths:
             "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             "updates": [
               {
-                "username": "branch-a",
+                "username": "gateway-a",
                 "previously_inherited": false,
                 "added": [
                   "192.168.20.0/24"
@@ -6778,7 +6778,7 @@ paths:
       x-qeli-examples:
         requestEn: |-
           (
-            request='{"profile":"office","gateways":["branch-a","branch-b"]}'
+            request='{"profile":"main","gateways":["gateway-a","gateway-b"]}'
             plan=$(qpanel POST /transport/office-routes/preview --json "$request") &&
               body=$(jq -ce --argjson request "$request" '
                 select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$")) |
@@ -6788,7 +6788,7 @@ paths:
           )
         requestRu: |-
           (
-            request='{"profile":"office","gateways":["branch-a","branch-b"]}'
+            request='{"profile":"main","gateways":["gateway-a","gateway-b"]}'
             plan=$(qpanel POST /transport/office-routes/preview --json "$request") &&
               body=$(jq -ce --argjson request "$request" '
                 select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$")) |
@@ -6917,7 +6917,7 @@ paths:
                 "at": 1790000000,
                 "actor": "automation",
                 "action": "Update user",
-                "target": "branch-a",
+                "target": "gateway-a",
                 "status": 200,
                 "accepted": true
               }
@@ -6957,8 +6957,8 @@ webhooks:
               $ref: '#/components/schemas/WebhookEvent'
             example:
               event: test
-              server: Office VPN
-              text: '[Office VPN] ✅ qeli test notification'
+              server: Example VPN
+              text: '[Example VPN] ✅ qeli test notification'
               ts: 1796724000
       responses:
         2XX:
@@ -9467,7 +9467,7 @@ components:
             install_kind: deb
             client_count: 1
             profiles:
-            - name: office
+            - name: main
               enabled: true
               client_count: 1
               bind:
@@ -9476,7 +9476,7 @@ components:
                 port: 8448
                 listen: []
               roaming:
-                name: office
+                name: main
                 enabled: false
                 feature_compiled: true
                 transport: udp
@@ -9966,7 +9966,7 @@ components:
               bytes_recv: 180000
               dropped: 0
             profiles:
-            - name: office
+            - name: main
               status: active
               sessions: 2
               direct_pairs: 1
@@ -10195,7 +10195,7 @@ components:
           example:
             ok: true
             clients:
-            - profile: office
+            - profile: main
               username: alice
               ip: 10.77.0.2
               addresses:
@@ -10600,12 +10600,12 @@ components:
               enabled: true
               peer_direct_disabled: false
               allowed_networks: []
-              group: office-gateways
+              group: vpn-gateways
               max_sessions: 1
               data_limit_gb: 50
               expire_at: null
               profiles:
-              - office
+              - main
               bandwidth:
                 limit_mbps: 25
                 burst_mbps: 0
@@ -10617,7 +10617,7 @@ components:
               client_subnets:
               - 192.0.2.0/24
             groups:
-              office-gateways:
+              vpn-gateways:
                 bandwidth_limit_mbps: 25
                 max_sessions: 1
                 allowed_networks: null
@@ -10672,12 +10672,12 @@ components:
               enabled: true
               peer_direct_disabled: false
               allowed_networks: []
-              group: office-gateways
+              group: vpn-gateways
               max_sessions: 1
               data_limit_gb: 50
               expire_at: null
               profiles:
-              - office
+              - main
               bandwidth:
                 limit_mbps: 25
                 burst_mbps: 0
@@ -10872,7 +10872,7 @@ components:
           example:
             ok: true
             groups:
-              office-gateways:
+              vpn-gateways:
                 bandwidth_limit_mbps: 25
                 max_sessions: 1
                 allowed_networks: null
@@ -10895,7 +10895,7 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
-            message: group 'office-gateways' saved
+            message: group 'vpn-gateways' saved
     DeleteApiV1GroupsName:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -10915,7 +10915,7 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
-            message: group 'office-gateways' deleted
+            message: group 'vpn-gateways' deleted
     GetApiV1Config:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -11414,7 +11414,7 @@ components:
           example:
             ok: true
             profiles:
-            - name: office
+            - name: main
               bind: udp://0.0.0.0:8448
               public_key: '1111111111111111111111111111111111111111111111111111111111111111'
     PostApiV1IdentityProfileRotate:
@@ -11441,7 +11441,7 @@ components:
           example:
             ok: true
             public_key: '1111111111111111111111111111111111111111111111111111111111111111'
-            message: rotated identity for 'office' — restart to apply, then update auth.server_public_key on its
+            message: rotated identity for 'main' — restart to apply, then update auth.server_public_key on its
               clients
     PostApiV1Share:
       description: Response from Qeli.
@@ -11475,7 +11475,7 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
-            uri: qeli://alice:fictional-password@vpn.example.com:8448?proto=udp&mode=fake-tls&key=1111111111111111111111111111111111111111111111111111111111111111#Office
+            uri: qeli://alice:fictional-password@vpn.example.com:8448?proto=udp&mode=fake-tls&key=1111111111111111111111111111111111111111111111111111111111111111#Main
             qr_svg: null
             reset: false
             new_password: null
@@ -11503,7 +11503,7 @@ components:
           example:
             ok: true
             config:
-              server_name: Office VPN
+              server_name: Example VPN
               telegram_enabled: false
               telegram_token_set: false
               telegram_token_hint: ''
@@ -11551,7 +11551,7 @@ components:
           example:
             ok: true
             config:
-              server_name: Office VPN
+              server_name: Example VPN
               telegram_enabled: false
               telegram_token_set: false
               telegram_token_hint: ''
@@ -12061,7 +12061,7 @@ components:
           example:
             ok: true
             tokens:
-            - name: office-monitoring
+            - name: vpn-monitoring
               issued_at: 1796724000
               scope: monitoring
               expires_at: null

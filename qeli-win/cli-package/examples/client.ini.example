@@ -1,4 +1,4 @@
-# Copy to a private location (for example C:\VPN\office.ini), then edit.
+# Copy to a private location (for example C:\VPN\client.ini), then edit.
 # Documentation only: never commit real credentials.
 # Prefer the complete server-generated INI and verify the server public key.
 [qeli]

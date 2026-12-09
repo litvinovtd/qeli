@@ -17,7 +17,7 @@ from build_api_docs import ASSETS, MARKDOWN, ROOT, ContractLoader, operations, v
 
 
 REVISION = "ab" * 32
-OFFICE_PLAN = {"profile": "office", "gateways": ["branch-a", "branch-b"]}
+OFFICE_PLAN = {"profile": "main", "gateways": ["gateway-a", "gateway-b"]}
 BASH = shutil.which("bash") or "bash"
 REQUEST_LINE = re.compile(r"\b(qapi|qpanel)\s+(GET|POST|PUT|DELETE)\s+([^\s\\]+)")
 BODY_OPTION = re.compile(r"(?<!\S)(?:--json|--data(?:-binary|-raw|-urlencode)?|--upload-file|-d|-T)(?=\s|=)")
@@ -206,7 +206,7 @@ qapi() {
         office_fixture = """
 qpanel() {
   if [[ $1 == POST && $2 == /transport/office-routes/preview && $3 == --json ]]; then
-    test "$(jq -cS . <<<"$4")" = '{"gateways":["branch-a","branch-b"],"profile":"office"}' || return 92
+    test "$(jq -cS . <<<"$4")" = '{"gateways":["gateway-a","gateway-b"],"profile":"main"}' || return 92
     printf '%s\\n' "$QELI_DOC_REPLY"
     return "$QELI_DOC_HTTP_EXIT"
   fi

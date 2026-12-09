@@ -2,6 +2,10 @@
 
 Connect two site LANs through Qeli on a VPS without NAT. A Linux client acts as a
 router at each site; ordinary Internet access retains each site's local gateway.
+This setup forwards traffic through the server with `allowed_networks` destination
+restrictions. For direct paths, prepare a trusted profile using the
+[Direct Peer guide](../manuals/DIRECT-PEER.md#direct-routing-between-ipv4-networks-behind-linux-gateways).
+An active destination ACL keeps the pair on server forwarding.
 
 [Catalog and preparation](README.md) · [Русский](../../ru/scenarios/SITE-TO-SITE.md)
 

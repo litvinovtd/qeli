@@ -49,7 +49,7 @@ class LanFixture(Fixture):
             server = self.work / "server.conf"
             with server.open("a") as profile:
                 profile.write("routing.peer_direct_lan = true\n")
-                # The pool must reserve the office IPs before dynamic clients log in.
+                # The pool must reserve the gateway IPs before dynamic clients log in.
                 for index, name in enumerate(self.networks, 41):
                     profile.write(f"pool.reservation.{name} = 10.77.0.{index}\n")
             users = self.work / "users.conf"
@@ -298,7 +298,7 @@ class OfficeMesh(LanFixture):
                        self.hosts[name], str(ECHO_PORT))
             wait(lambda: "READY" in (self.work / f"echo-{name}.log").read_text(), 6, "LAN listener")
 
-        # Add one pair later to exercise discovery while the other offices stay connected.
+        # Add one pair later to exercise discovery while the other gateways stay connected.
         late = pairs[-1]
 
         def start_flow(a, b):
@@ -314,7 +314,7 @@ class OfficeMesh(LanFixture):
 
         for a, b in pairs[:-1]:
             start_flow(a, b)
-        wait(lambda: all(path(a, b, "udp") for a, b in pairs[:-1]), 85, "initial office mesh UDP")
+        wait(lambda: all(path(a, b, "udp") for a, b in pairs[:-1]), 85, "initial direct UDP between gateways")
         print(json.dumps({"offices": len(names), "initial_direct_udp_pairs": len(pairs) - 1}), flush=True)
 
         def ab_ids():
@@ -331,11 +331,11 @@ class OfficeMesh(LanFixture):
         assert all(path(a, b, "udp") for a, b in pairs[:-1] if (a, b) != ("a", "b"))
         start_flow(*late)
         wait(lambda: path(*late, "udp"), 20, "new pair while ab relies on relay")
-        # A previously verified office grant keeps its identity during fallback.
+        # A previously verified subnet grant keeps its identity during fallback.
         assert ab_ids() == initial_ab_ids
         self.cut("udp", False)
         self.cut("tcp", False)
-        wait(lambda: all(path(a, b, "udp") for a, b in pairs), 40, "complete office mesh UDP")
+        wait(lambda: all(path(a, b, "udp") for a, b in pairs), 40, "direct UDP for all gateway pairs")
         assert ab_ids() == initial_ab_ids
         assert all(self.identity(name) == identities[name] for name in names)
         for (a, b), initial in flows.items():
@@ -463,7 +463,7 @@ class IdleOfficeMesh(NatOfficeMesh):
         # inactivity threshold, the 30-second reaper cadence and status propagation.
         disconnect_limit = 48 if self.primary == "udp" else 23
         wait(lambda: all(addresses["b"] not in self.peers(name) for name in survivors),
-             disconnect_limit, "all surviving offices drop their pair with the disconnected office")
+             disconnect_limit, "all surviving gateways drop their pair with the disconnected gateway")
         assert all(row["peer_id"] == before[link]["peer_id"] for link, row in all_udp(remaining).items())
         print(json.dumps({"case": "peer_disconnected", "seconds": round(time.monotonic() - disconnect_start, 1),
                           "removed_pairs": 4,
@@ -474,7 +474,7 @@ class IdleOfficeMesh(NatOfficeMesh):
                                                      "routing.peer_direct_lan = false"))
         self.server.send_signal(signal.SIGHUP)
         wait(lambda: all(not row for row in direct_rows(remaining).values()),
-             20, "server revokes the six remaining office pairs")
+             20, "server revokes the six remaining gateway pairs")
         for a, b in remaining:
             run(*self.ns("h" + a, "ping", "-n", "-c", "1", "-W", "2", self.hosts[b]))
         assert all(not row for row in direct_rows(remaining).values())

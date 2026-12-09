@@ -38,8 +38,8 @@ moving an installed service. Keep writable profiles and logs outside the install
 ```cmd
 qeli-cli.cmd --help
 qeli-cli.cmd version --json
-qeli-cli.cmd config validate --config "C:\VPN\office.ini"
-qeli-cli.cmd run --config "C:\VPN\office.ini"
+qeli-cli.cmd config validate --config "C:\VPN\client.ini"
+qeli-cli.cmd run --config "C:\VPN\client.ini"
 ```
 
 `run` stays in the current process until Ctrl+C/Ctrl+Break. There is no implicit
@@ -58,7 +58,7 @@ Trust/device identity can differ between the user process and the SYSTEM service
 their stores are not copied automatically.
 
 ```cmd
-qeli-cli.cmd config validate --config - --json < "C:\VPN\office.ini"
+qeli-cli.cmd config validate --config - --json < "C:\VPN\client.ini"
 ```
 
 For a text pipeline into stdin in PowerShell 5.1, first set
@@ -110,7 +110,7 @@ For Direct Peer, set `peer_direct = true` in the `[qeli]` section of the file pa
 
 ```cmd
 qeli-cli.cmd service install
-qeli-cli.cmd connect --config "C:\VPN\office.ini" --timeout 60
+qeli-cli.cmd connect --config "C:\VPN\client.ini" --timeout 60
 qeli-cli.cmd status --json
 qeli-cli.cmd wait --state connected --timeout 60
 qeli-cli.cmd logs --follow
@@ -146,7 +146,7 @@ CMD/batch:
 
 ```bat
 @echo off
-call qeli-cli.cmd connect --config "C:\VPN\office.ini" --timeout 60 --json
+call qeli-cli.cmd connect --config "C:\VPN\client.ini" --timeout 60 --json
 if errorlevel 1 exit /b %errorlevel%
 call qeli-cli.cmd status --json
 rem Perform the required work through the VPN.
@@ -157,7 +157,7 @@ exit /b %errorlevel%
 PowerShell:
 
 ```powershell
-& .\qeli-cli.cmd connect --config 'C:\VPN\office.ini' --timeout 60 --json
+& .\qeli-cli.cmd connect --config 'C:\VPN\client.ini' --timeout 60 --json
 if ($LASTEXITCODE -ne 0) { throw 'VPN connection failed' }
 $status = & .\qeli-cli.cmd status --json | ConvertFrom-Json
 $status.data.state

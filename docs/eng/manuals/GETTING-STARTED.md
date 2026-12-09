@@ -686,7 +686,7 @@ internet egresses with the server's IP.
 
 ### 7.3. Pushed routes at the profile level (to all clients of the profile)
 
-To give clients access to a network **behind the server** (e.g. an office
+To give clients access to a subnet **behind the server** (such as
 `192.168.50.0/24`), the server "pushes" a route — the client adds it to its table on
 connect:
 
