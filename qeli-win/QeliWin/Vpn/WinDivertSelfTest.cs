@@ -370,7 +370,9 @@ internal static class WinDivertSelfTest
             bool matches = WinDivertNative.WinDivertHelperEvalFilter(expression, packet,
                 checked((uint)packet.Length), in address);
             int error = Marshal.GetLastPInvokeError();
-            if (error != 0)
+            // A successful match is authoritative; WinDivert can leave a
+            // nonzero last error from a non-matching address-family branch.
+            if (!matches && error != 0)
                 throw new System.ComponentModel.Win32Exception(error, "evaluating kill-switch filter");
             return matches;
         }
