@@ -885,17 +885,16 @@ feed. CI точного среза, проверки архитектур и с�
 
 ### 0.8.6 candidate source pin
 
-The feed recipe pins commit `5ff6f61d9a7016192479e2522ca75d1c26d7df64` and the
+The feed recipe pins commit `7036d3b1f7c076d04ae49a87d1e90d95c67711f3` and the
 SDK 24.10.4 source archive with SHA-256
-`d0c73baf36cba3cde4712df5443f4b209231474ba81d51a01c7227befb4f0dda`.
-The SDK archive was reproduced for that source cut. Before assembling release
-packages, refresh the pin and archive hash for the release's exact `qeli/` tree
-and run the source gate. The source export result covers the pinned tree.
+`d71aaee5f2d9ace66b932a82dfb0fca1143915062432d945b0f356b9936850b1`.
+Two independent SDK exports produced the same archive. The SDK prepare step
+matched the pinned source tree. This verifies download and prepare, not an IPK
+build, an upgrade, or a physical router.
 
-Рецепт 0.8.6 закреплён на указанном коммите и архиве SDK 24.10.4. Перед сборкой
-пакетов выпуска обновите коммит и хеш архива под точное дерево `qeli/`
-кандидата и пройдите проверку исходников. Результат экспорта относится к
-закреплённому срезу.
+Два независимых экспорта SDK дали одинаковый архив; результат SDK prepare
+сверен с закреплённым срезом. Это проверка скачивания и подготовки исходников,
+а не сборка IPK, обновление или испытание на физическом роутере.
 
 ### Previous release source cut (0.8.5)
 
