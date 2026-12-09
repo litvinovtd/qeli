@@ -154,10 +154,12 @@ evidence на новый digest. Windows managed conformance self-test с это
 | `third-party/windows-x64/windivert/WinDivert.dll` и `WinDivert64.sys` | x86_64 | `qeli-win/QeliWin/windivert/` |
 
 Все четыре first-party библиотеки собираются из одного Rust-крейта `qeli`
-с `--no-default-features --features transport-core-ffi`; серверный/web stack
-в них не входит. Экспортная поверхность содержит 6 Reality C ABI,
-23 `qeli_client_*`, `qeli_config_request` (чистый API редактора INI),
-а Android дополнительно требует 22 `Java_com_qeli_TransportCore_*`.
+с `--no-default-features --features transport-core-ffi,experimental-peer-client`;
+серверный/web stack в них не входит. Экспортная поверхность содержит
+6 Reality C ABI, `qeli_config_request` (чистый API редактора INI) и
+23 `qeli_client_*` на macOS и Android. На Windows — 24 `qeli_client_*`,
+в том числе `qeli_client_set_windows_peer_policy` для точечных правил Direct Peer
+при kill switch. Android дополнительно требует 22 `Java_com_qeli_TransportCore_*`.
 Платформенные приложения хранят интерфейс, системные разрешения и TUN;
 общее ядро выполняет parsing/policy, transport, handshake и data plane.
 Исходный `qeli/src/client` Linux `rp_filter` код компилируется только для Linux
