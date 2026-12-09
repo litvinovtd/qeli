@@ -836,6 +836,8 @@ connecting *to* this machine.
   start, `route_local` and full-tunnel. The **Raw INI ↦** toggle in the same dialog gives
   the full config, and keys the form doesn't manage survive a round-trip through it.
 
+In **Client → Edit profile → Form**, enable **Allow direct peer connections** for the outbound profile. **Keep direct connections while idle** becomes editable when direct connections are enabled. Both switches are off by default and appear on panel builds with Direct Peer support. Save the profile and reconnect the outbound client. Enable idle renewal on both clients. [Direct peer requirements](DIRECT-PEER.md).
+
 Set the Linux client TUN queue size here through **Raw INI**:
 `tun.tx_queue_len = 1000` under `[qeli]` (default `1000` packets, range `1..32767`,
 no auto mode). There is no dedicated form control; the key is local, absent from
@@ -882,9 +884,8 @@ or exceeds the limit is skipped.
 
 This does not create a separate client systemd service: the manager inside the main
 Qeli starts `/etc/qeli/clients/<name>.conf`. `autostart=true` controls startup;
-`reconnect=true` controls retries in the running client. In **planned 0.8.4**, Linux
-`post_up` will repeat after successful TUN recreation to restore custom routes;
-0.8.3 does not do this. Hooks remain file-only: edit the file on the server, not through
+`reconnect=true` controls retries in the running client. Linux runs `post_up` after
+successful TUN recreation on a full reconnect to restore custom routes. Hooks remain file-only: edit the file on the server, not through
 panel/API saves. Autostart is not a watchdog for an exited process; use Connect to
 start it again. [A → B recipe](../scenarios/CHAINED-SERVERS.md).
 

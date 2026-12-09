@@ -9,11 +9,11 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 ### Прямая связь и офисные сети
 
 - В режиме `auto` Qeli предпочитает проверенный UDP, затем проверенный TCP. В INI доступны `prefer_tcp`, `udp_only` и `tcp_only`. Для прямого канала можно выбрать AES-128-GCM, AES-256-GCM или ChaCha20-Poly1305. При несовместимых настройках или недоступности выбранного транспорта работает серверная пересылка.
-- Штатные Linux amd64/arm64, Android и Windows x64 поддерживают прямые пути. В Windows GUI доступны переключатели прямого соединения и продления в простое; kill switch разрешает только проверенные сокеты Qeli, иначе пара использует сервер. Нативные сборки macOS и iOS включают ядро Direct Peer. При включённом kill switch Qeli в macOS прямой трафик идёт через сервер. Поддержка OpenWrt и Keenetic зависит от архитектуры и рецепта; MIPS использует сервер. [Матрица платформ](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md#где-работает).
+- Штатные Linux amd64/arm64 и Android поддерживают прямые пути. Рецепт DLL Windows x64 включает Direct Peer для GUI и CLI. При полном туннеле через Wintun и включённом kill switch разрешения Windows Firewall и WinDivert ограничены сокетами Qeli. При отказе в разрешении или при kill switch с фильтрацией по приложениям пара использует сервер. Нативные сборки macOS и iOS включают ядро Direct Peer. При включённом kill switch Qeli в macOS прямой трафик идёт через сервер. Поддержка OpenWrt и Keenetic зависит от архитектуры и рецепта. MIPS использует сервер. [Матрица платформ](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md#где-работает).
 - Linux-шлюзы могут напрямую связывать частные IPv4-подсети. Сервер устанавливает маршруты пакетами с бюджетом 16 КиБ на учётную запись. Для прямого разрешения `PEER_LAN_V2` действует отдельный бюджет 4 КиБ, до 792 IPv4-префиксов на пару. Старые шлюзы сохраняют `PEER_LAN_V1` для коротких списков. Если полный список не согласован, трафик этой пары идёт через сервер.
-- Для обычных пар `peer_direct_idle = true` на обоих клиентах сохраняет проверенную прямую связь в простое. Настройка по умолчанию выключена.
+- В редакторах профилей Android, iOS, macOS, Windows, веб-панели и LuCI можно включить прямую связь и её продление в простое, если эти параметры поддерживает установленное ядро. Оба переключателя по умолчанию выключены. Для продления проверенной VPN-пары в простое включите `peer_direct_idle` на обоих клиентах и переподключитесь.
 - Подтверждённое офисное разрешение продлевается в простое. Qeli восстанавливает прямой путь после обрыва, переотправляет части согласования LAN V2, а неотправленные пакеты по возможности возвращает в серверный канал. Истечение или отзыв разрешения прекращает прямой обмен.
-- В панели виден путь по каждому направлению, счётчики, действующие шифры и причины отказов. Администратор может временно перевести отдельную пару на сервер или запретить прямой обмен для учётной записи. Прямые байты не входят в счётчик серверной пересылки. Android показывает смену пути в журнале.
+- В панели виден путь по каждому направлению, счётчики, действующие шифры и причины отказов. Администратор может временно перевести отдельную пару на сервер или запретить прямой обмен для учётной записи. Прямые байты не входят в счётчик серверной пересылки. Android пишет смену пути в журнал. Android и iOS показывают недавний прямой трафик в свойствах соединения.
 
 ### Восстановление соединения и интерфейс
 
@@ -35,15 +35,22 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 ### Панель и уведомления
 
 - Раздел «Состояние» показывает потери UDP и TUN, список подключений выбранного
-  профиля и TCP-метрики отдельных сокетов сессии. В таблицах есть фильтры и
+  профиля, TCP-метрики отдельных сокетов сессии и число прямых пар по свежим
+  отчётам. В постраничном списке пар видны внешние IP и порты, а для каждого
+  направления — время начала прямого пути по отчётам клиента. В таблицах есть фильтры и
   компактные меню действий. Обновлены русские и английские подписи.
 - Мастер маршрутов подсетей показывает изменения до применения и проверяет, не
   изменились ли маршруты и учётные записи после просмотра плана.
-- Журнал действий администратора помогает отследить изменения. Telegram и
-  webhook показывают историю доставки. Можно получать уведомления о
-  недоступности и восстановлении обработчика VPN.
+- Журнал действий администратора помогает отследить изменения. История Telegram
+  и webhook показывает время, получателя, событие и результат автоматических и
+  тестовых отправок. Можно получать уведомления о недоступности и восстановлении
+  обработчика VPN.
 
 ### Проверка
+
+Локальная Windows DLL прошла проверки переключателей, регистрации обработчика
+и правил UDP/TCP. Обновление штатной DLL и сквозной прогон с Wintun и WinDivert
+требуют отдельной проверки.
 
 На Linux-стенде с отдельным NAT на офис, 33 шлюзами и 24 подсетями на шлюз все 528 пар подняли прямой UDP. При включённом kill switch переключение UDP → прямой TCP → сервер → UDP сохранило 33 интерфейса TUN и 528 прикладных TCP-соединений. В отчёте указаны сборка, условия и ограничения прогона. Этот результат относится к проверенному стенду и сборке.
 
@@ -58,11 +65,11 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and office gateways on 
 ### Direct paths and office networks
 
 - In `auto` mode, Qeli prefers verified UDP, followed by verified TCP. The INI also supports `prefer_tcp`, `udp_only`, and `tcp_only`. Direct connections can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. Server forwarding remains available when cipher policies differ or the selected transport is unavailable.
-- Stock Linux amd64/arm64, Android and Windows x64 builds support direct paths. Windows GUI exposes both direct and idle-renewal switches. With the Windows kill switch enabled, only verified Qeli sockets receive scoped permits; otherwise the pair uses server forwarding. macOS and iOS native recipes include the Direct Peer core; macOS uses the server when the Qeli kill switch is active. OpenWrt and Keenetic support depends on architecture and build recipe; MIPS uses server forwarding. [Platform matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md#availability).
+- Stock Linux amd64/arm64 and Android builds support direct paths. The Windows x64 DLL recipe enables Direct Peer for GUI and CLI. With the full-tunnel Wintun kill switch, Windows Firewall and WinDivert permits are scoped to Qeli sockets. The pair uses server forwarding if a permit is denied or the kill switch is active with per-app filtering. macOS and iOS native recipes include the Direct Peer core. macOS uses the server when the Qeli kill switch is active. OpenWrt and Keenetic support depends on architecture and build recipe. MIPS uses server forwarding. [Platform matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md#availability).
 - Linux gateways can connect private IPv4 LANs directly. The server batches route installation, with a 16 KiB budget per account. The separate `PEER_LAN_V2` grant budget is 4 KiB, up to 792 IPv4 prefixes across the pair. Older gateways use `PEER_LAN_V1` for short lists. If the full list cannot be negotiated, the pair uses server forwarding.
-- Enable `peer_direct_idle = true` on both clients to keep a verified direct VPN pair authorized while idle. The setting is off by default.
+- Profile editors on Android, iOS, macOS, Windows, the web panel and LuCI expose Direct Peer and idle renewal when their core supports the options. Both switches are off by default. Enable `peer_direct_idle` on both clients and reconnect to keep a verified VPN pair authorized while idle.
 - Verified office links renew their grants while idle. Qeli recovers direct paths after an outage, retries LAN V2 grant parts, and returns unsent packets to the server path when possible. Expiry or revocation ends direct exchange.
-- The panel shows each direction's reported path, counters, ciphers, and refusal reasons. Administrators can pause a pair or require server forwarding for an account. Direct bytes are excluded from server forwarding totals. Android logs direct path transitions.
+- The panel shows each direction's reported path, counters, ciphers, and refusal reasons. Administrators can pause a pair or require server forwarding for an account. Direct bytes are excluded from server forwarding totals. Android logs direct path transitions. Android and iOS show recent direct traffic in connection properties.
 
 ### Recovery and desktop clients
 
@@ -84,14 +91,21 @@ deletions check the record revision. Existing v1 requests continue to work.
 ### Panel and notifications
 
 - Status shows UDP and TUN drops, active sessions for the selected profile and
-  TCP socket metrics for each session. Tables add filters and compact action
+  TCP socket metrics for each session. Status counts direct pairs from fresh
+  reports and shows their external endpoints and directional direct-path start
+  times in a paginated list. Tables add filters and compact action
   menus. English and Russian labels were updated.
 - The subnet route planner previews changes and checks whether routes or
   accounts changed before applying the plan.
-- The administrative action log records changes. Telegram and webhook show
-  delivery history and can notify when the VPN worker goes down or recovers.
+- The administrative action log records changes. Telegram and webhook delivery
+  history shows the time, recipient, event and outcome of automatic and test
+  sends. Notifications can report when the VPN worker goes down or recovers.
 
 ### Validation
+
+The local Windows DLL passed tests for the switches, callback registration and
+UDP/TCP rules. The stock DLL and a live Wintun and WinDivert run still need
+qualification.
 
 The Linux lab used a separate NAT for every office, 33 gateways, and 24 subnets per gateway. All 528 pairs reached direct UDP. With the kill switch enabled, the UDP → direct TCP → server → UDP cycle preserved 33 TUN interfaces and all 528 application TCP connections. The report identifies the tested build and conditions.
 

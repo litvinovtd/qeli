@@ -82,6 +82,8 @@ DLL. `Software Device callback bridge is missing` means the complete bundle must
 be updated (rebuild the native core when building from source). Device creation
 still requires administrator rights; disabling UAC is not necessary.
 
+For Direct Peer, set `peer_direct = true` in the `[qeli]` section of the file passed to `--config`. For idle renewal, set `peer_direct_idle = true` on both clients. Use a DLL with Direct Peer and a server that supports it. With the kill switch, direct paths are available in full-tunnel Wintun mode. When per-app filtering and the kill switch are active together, traffic uses server forwarding. Reconnect after editing the INI.
+
 ## Commands
 
 | Command | Purpose |

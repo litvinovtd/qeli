@@ -171,6 +171,8 @@ NAT LAN через туннель. `gateway = 0` — split tunnel: только 
 
 ### Прямая связь
 
+В LuCI откройте **Службы → qeli VPN**. Если установленный клиент поддерживает прямую связь, здесь доступен переключатель **Allow direct peer connections**. При поддержке продления в простое и включённой прямой связи появляется **Keep direct connections while idle**. Сохраните настройки и переподключите клиент.
+
 Для совместимых сборок настройте `qeli.main.peer_direct`, `qeli.main.peer_direct_transport` и при необходимости `qeli.main.peer_direct_cipher`. `qeli-client --print-peer-support` проверяет поддержку прямого обмена в целом. Для явного шифра `qeli-client --print-peer-cipher-support` должен вернуть `true`. Обновите бинарник вместе с пакетом. При несовместимой паре init сохраняет прежний INI и сообщает причину. Для продления в простое задайте `qeli.main.peer_direct_idle=1` на обоих клиентах с совместимым бинарником. Проверка поддержки — `qeli-client --print-peer-idle-support`. [Настройка прямой связи](DIRECT-PEER.md)
 
 ## 4. Запуск

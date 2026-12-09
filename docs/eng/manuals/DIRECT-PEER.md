@@ -15,7 +15,7 @@ Use this feature between trusted devices or office gateways to reduce forwarding
 | macOS | Native recipe includes the core. With the Qeli kill switch, peer traffic uses server forwarding. | The universal2 library built and passed ABI checks. Network testing on macOS is pending. |
 | iOS | Native recipe includes the core. | Build and network qualification require the iPhone SDK and an iOS test device or simulator. |
 | OpenWrt and Keenetic | OpenWrt x86_64, ARM64 and ARMv7 and Keenetic ARM64 can be built with direct paths. | The x86_64 router binary passed a Linux lab network test. ARM builds were checked. On-device router testing is pending. |
-| Windows x64 | The Windows native recipe includes Direct Peer for both GUI and CLI. With the full-tunnel kill switch, Qeli opens scoped permits for its own peer sockets. | The experimental core previously passed UDP, TCP and relay tests with a simulated network plan. A live Wintun and WinDivert test is pending. |
+| Windows x64 | The Windows native recipe includes Direct Peer for both GUI and CLI. With the full-tunnel kill switch, Qeli opens scoped permits for its own peer sockets. | The local DLL passed tests for both switches, callback registration and UDP/TCP rules. Earlier data-path and relay tests used a simulated network plan. The stock DLL needs an A/B rebuild and a live Wintun and WinDivert run. |
 | MIPS | Router binaries use server forwarding. Omit the Direct Peer keys from their INI. | Direct Peer is unavailable. |
 
 Windows packages expose both profile switches when their DLL includes Direct Peer. In full-tunnel Wintun mode, the application registers a firewall callback before connecting. It scopes Windows Firewall permits to the Qeli executable, the physical interface and the endpoints of exclusive Qeli sockets. The WinDivert drop gate permits the corresponding tuples. If the callback is missing or denies a permit, the pair uses server forwarding. Profiles using the per-application filter with a kill switch also use server forwarding.
@@ -128,15 +128,15 @@ Clients renew grants through the server. During a temporary loss of server reach
 
 ### Idle Direct Peer for VPN addresses
 
-Add these keys to the local INI on both clients:
+In a supported profile editor, first enable **Allow direct peer connections**, then select **Keep direct connections while idle**. Set it on both clients and reconnect. Turning direct connections off preserves the idle preference for the next time direct connections are enabled.
+
+If configuring via INI, add the following under `[qeli]` on both clients:
 
 ```ini
 [qeli]
 peer_direct = true
 peer_direct_idle = true
 ```
-
-In a supported profile editor, first enable **Allow direct peer connections**, then select **Keep direct connections while idle**. Set it on both clients and reconnect.
 
 The default is `peer_direct_idle = false`. After applying the profile, application
 traffic starts negotiation. Once both directions of a direct UDP or TCP path

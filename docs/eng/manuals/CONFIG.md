@@ -1861,7 +1861,8 @@ Clients: **CLI** — Rust `qeli client` / `qeli-client` (Linux, routers, headles
 **Win** — Windows desktop (C#); **mac** — macOS desktop (C#); **And** — Android (Kotlin);
 **iOS** — iPhone (Swift).
 Legend: **✓** read and applied, **—** recognized and preserved when a GUI saves the profile
-but not applied on this platform, **✓\*** with a caveat (footnote).
+but not applied on this platform, **✓\*** with a caveat. The `peer_direct*`
+keys require a build with `experimental-peer-client`.
 
 > The **iOS** column states what is **implemented in code**, not what was verified on a
 > device — that client has never been run on hardware (see
@@ -1928,10 +1929,10 @@ failed roam.
 | `udp_payload_size` | `0` | ✓ | ✓ | ✓ | ✓ | ✓ | `0` automatic; `548..65507` manual outer UDP payload, no active probes in either direction; not the inner MTU |
 | `gateway` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | full tunnel; common CLI/GUI default `true`; `gateway=false` explicitly selects split tunnel |
 | `pull_routes` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | Accept server-pushed routes; false preserves local routes, gateway and protected tunnel DNS routes; carried in qeli:// |
-| `peer_direct` | `false` | ✓* | — | ✓* | ✓* | ✓* | Allow automatic direct paths within the profile. Consent stays in the local INI. |
-| `peer_direct_idle` | `false` | ✓* | — | ✓* | ✓* | ✓* | Keep a verified VPN pair authorized while idle. Enable on both clients. |
-| `peer_direct_transport` | `auto` | ✓* | — | ✓* | ✓* | ✓* | Direct transport policy. Accepts `auto`, `prefer_tcp`, `udp_only`, and `tcp_only`. |
-| `peer_direct_cipher` | `auto` | ✓* | — | ✓* | ✓* | ✓* | Cipher policy for direct TCP/UDP on this client. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
+| `peer_direct` | `false` | ✓* | ✓* | ✓* | ✓* | ✓* | Allow automatic direct paths within the profile. Consent stays in the local INI. |
+| `peer_direct_idle` | `false` | ✓* | ✓* | ✓* | ✓* | ✓* | Keep a verified VPN pair authorized while idle. Enable on both clients. |
+| `peer_direct_transport` | `auto` | ✓* | ✓* | ✓* | ✓* | ✓* | Direct transport policy. Accepts `auto`, `prefer_tcp`, `udp_only`, and `tcp_only`. |
+| `peer_direct_cipher` | `auto` | ✓* | ✓* | ✓* | ✓* | ✓* | Cipher policy for direct TCP/UDP on this client. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
 | `windows_disable_sharing` | `false` | — | ✓ | — | — | — | Disable Microsoft sharing and LLDP/LLTD discovery bindings only on the owned Wintun, with GUID/LUID and readback checks; not used by WinDivert |
 | `windows_persistent_adapter` | `false` | — | ✓ | — | — | — | Profile opt-in for experimental permanent Wintun, honored only in app-wide Per profile mode. App default Off; global mode does not edit the flag. Explicit removal, session IP/DNS/route rollback; not `persist_tun`/WinDivert. Other clients preserve it inactive. Reboot qualification pending; see below |
 | `route_local` | `false` | ✓ | ✓ | ✓ | ✓ | ✓ | pull IPv4 RFC1918 into the tunnel; does not alter IPv6 policy |
@@ -2066,9 +2067,9 @@ The server option `routing.peer_direct_lan` enables direct forwarding between pr
 ### Direct connections within one profile
 
 `routing.peer_direct` defaults to false. Enabling it requires a TUN profile,
-`routing.client_to_client = true` and a worker restart. Set `peer_direct = true`
-in each consenting client's `[qeli]` section and use a pinned `key` with
-`bind_static = true`. The server finds peers by their assigned VPN addresses.
+`routing.client_to_client = true` and a worker restart. On both clients, enable
+**Allow direct peer connections** in the profile editor or set `peer_direct = true`
+in the `[qeli]` section. Use a pinned `key` with `bind_static = true`. The server finds peers by their assigned VPN addresses.
 Clients reserve ports on demand. Concurrent direct paths depend on gateway resources and peer reachability.
 
 Supported client builds are listed in the [direct peer guide](DIRECT-PEER.md#availability).
@@ -2077,8 +2078,9 @@ account has a destination ACL, bandwidth limit, quota or expiration setting.
 Qeli prefers verified UDP, followed by TCP. If both are unavailable, it uses the
 existing server session.
 
-The [direct peer guide](DIRECT-PEER.md) covers setup in the panel and INI,
-mutual consent, NAT, the kill switch, counters and disabling the feature.
+To renew a verified VPN pair while idle, enable **Keep direct connections while idle**
+or set `peer_direct_idle = true` on both clients. Save the profiles and reconnect.
+Both options are off by default. [Direct peer setup and diagnostics](DIRECT-PEER.md).
 
 <a id="client-tun-tx-queue"></a>
 

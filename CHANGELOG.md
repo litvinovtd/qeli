@@ -8,8 +8,9 @@
 
 - `peer_direct_idle = true` на обоих клиентах сохраняет проверенную прямую
   связь между VPN-адресами в простое. Оба переключателя Direct Peer доступны
-  в поддерживаемых редакторах профилей, в том числе Android, iOS и macOS.
-  По умолчанию оба выключены.
+  в Android, iOS, macOS, Windows, форме исходящих подключений панели и LuCI
+  при поддержке установленным ядром. По умолчанию оба выключены.
+  В Android и iOS свойства соединения показывают недавний прямой трафик по UDP/TCP.
 - **HTTP API.** Добавлен версионированный API интеграций `/api/v1`.
   Именованные токены администратора, оператора VPN и мониторинга можно выпустить,
   перевыпустить и отозвать. Панель позволяет указать дату окончания и показывает
@@ -23,13 +24,18 @@
   дополнительных параметров сохраняют прежний формат и поведение v1.
   Действия над живыми сессиями учитывают выбранный профиль.
 - **Панель.** Экран «Состояние» показывает разбивку серверных потерь UDP и TUN,
-  TCP-метрики по сокетам выбранной сессии, активные подключения и поиск Direct Peer.
+  TCP-метрики по сокетам выбранной сессии и активные подключения.
+  В таблице профилей показано число прямых пар по свежим отчётам. В деталях пары
+  видны внешние IP и порты, а для каждого направления — время первого свежего
+  отчёта о прямом пути.
+  Список пар поддерживает поиск, фильтрацию и пагинацию.
   Мастер маршрутов подсетей показывает план до сохранения и проверяет ревизию
   перед применением. Добавлены журнал действий администратора, фильтры пользователей
   по группе, профилю, квоте и сроку, компактные меню действий, единые диалоги
   диагностики, шрифты и локализация интерфейса на русском и английском.
 - **Уведомления.** Telegram и webhook настраиваются отдельно. Можно проверить
-  доставку до включения канала и посмотреть историю результатов.
+  доставку до включения канала. Отдельная таблица истории показывает время,
+  получателя, событие и результат автоматических и тестовых отправок.
   Добавлены события недоступности и восстановления обработчика VPN
   (`worker_unavailable`, `worker_recovered`). По умолчанию они выключены.
 
@@ -166,7 +172,8 @@
   пересылку. Синхронизирован публичный заголовок C ABI для iOS и исправлена сборка
   обёрток ошибок сокетов в минимальных профилях Rust.
 - **Зависимости.** Обновлены в том числе `clap`, `anyhow`, `env_logger`, `h2`,
-  `http`, `ipnet`, `qrcode`, `rand`, `rustls` 0.23.47, `sha2` и Gradle 9.9.3.
+  `http`, `ipnet`, `qrcode`, `rand`, `rustls` 0.23.47, Serde 1.0.230, `sha2`
+  и Gradle 9.9.3. Serde обновлён в основном и fuzz lockfile после отзыва 1.0.229.
   Обновлены лицензионные пакеты и воспроизводимые нативные библиотеки Windows,
   macOS и Android для зафиксированных срезов исходников.
 - **Проверки выпуска.** Допуск сравнивает версии в руководствах и проверяет
@@ -186,8 +193,9 @@
 
 - Enable `peer_direct_idle = true` on both clients to keep a verified direct
   VPN pair authorized while idle. Both Direct Peer switches are available
-  in supported profile editors, including Android, iOS and macOS.
-  Both are off by default.
+  in Android, iOS, macOS, Windows, the panel's outbound profile form and LuCI
+  when supported by the installed core. Both are off by default.
+  Android and iOS connection properties show recent direct UDP/TCP traffic.
 - **Integration API.** The versioned `/api/v1` supports named administrator, VPN
   operator and monitoring tokens with optional expiry. The server rejects expired
   tokens and preserves scope and expiry on rotation. Newly issued scoped or
@@ -199,13 +207,16 @@
   edits and deletions reject stale revisions. Existing v1 requests retain their
   behavior and response shape. Live client commands honor the selected profile.
 - **Panel.** Status shows UDP and TUN drop breakdowns, per-session TCP socket
-  metrics, active sessions and Direct Peer search. Subnet routes can be previewed
+  metrics and active sessions. It counts direct pairs from fresh reports and shows
+  external endpoints and the start time of each reported direct path. The pair list
+  supports search, filtering and pagination. Subnet routes can be previewed
   and applied with a revision check. The panel adds an administrative action log,
   filters for group, profile, quota and expiry, compact action menus, consistent
   diagnostics dialogs, fonts, and updated English and Russian labels.
 - **Notifications.** Telegram and webhook settings and test delivery are
-  separate. The panel shows recent delivery results and can notify when the VPN
-  worker becomes unavailable or recovers (`worker_unavailable` and
+  separate. A delivery history table shows the time, recipient, event and outcome
+  of automatic and test sends. The panel can notify when the VPN worker becomes
+  unavailable or recovers (`worker_unavailable` and
   `worker_recovered`, both off by default).
 
 - **Direct Peer.** Compatible clients on one profile can opt in with `peer_direct = true`. The server matches their assigned VPN addresses, verifies both participants' consent, and authorizes paths on demand. In `auto`, verified UDP comes first, then verified TCP, then server forwarding. `prefer_tcp`, `udp_only`, and `tcp_only` are also available. TCP and UDP can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. If the peers cannot agree on a cipher or verify a path, they use server forwarding.
@@ -224,8 +235,8 @@
   forwarding. The public iOS C ABI header matches the core, and minimal Rust
   builds retain socket error context.
 - **Dependencies.** Updated `clap`, `anyhow`, `env_logger`, `h2`, `http`,
-  `ipnet`, `qrcode`, `rand`, `rustls` 0.23.47, `sha2` and Gradle 9.9.3,
-  among others. Refreshed license bundles and reproducible Windows, macOS and
+  `ipnet`, `qrcode`, `rand`, `rustls` 0.23.47, Serde 1.0.230, `sha2` and
+  Gradle 9.9.3. Both production and fuzz lockfiles move off the yanked Serde 1.0.229. Refreshed license bundles and reproducible Windows, macOS and
   Android native libraries for recorded source snapshots.
 - **Release tooling.** Docker retains queued version builds. Before the first
   stable release, `latest` follows the newest published prerelease. It then
