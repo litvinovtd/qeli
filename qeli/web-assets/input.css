@@ -40,6 +40,11 @@
 @layer base {
   *, ::before, ::after, ::backdrop, ::file-selector-button { border-color: #e5e7eb; }
   option { padding: revert; }
+  :where(button, select, input:is([type="button"], [type="submit"], [type="reset"], [type="checkbox"], [type="radio"], [type="file"])):enabled,
+  summary,
+  label:has(> input:is([type="checkbox"], [type="radio"]):enabled) { cursor:pointer; }
+  :where(button, select, input, textarea):disabled { cursor:not-allowed; }
+  input[type="file"]::file-selector-button { cursor:inherit; }
 }
 
 
@@ -156,14 +161,14 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
   display:inline-flex; align-items:center; gap:.4rem; flex:0 0 auto;
   padding:.45rem .7rem; border:1px solid rgba(74,158,255,.28); border-radius:9px;
   color:var(--blue-2); background:rgba(74,158,255,.08); font-size:.78rem; font-weight:600;
-  cursor:pointer; transition:color .16s,background .16s,border-color .16s;
+  transition:color .16s,background .16s,border-color .16s;
 }
 .config-profile-add:hover{ color:var(--txt); background:rgba(74,158,255,.14); border-color:rgba(74,158,255,.42); }
 .config-profile-tab{
   display:inline-flex; align-items:center; gap:.5rem; flex:0 0 auto; width:auto; max-width:100%; min-height:40px;
   padding:.5rem .625rem; border:1px solid transparent; border-radius:9px;
   color:var(--txt-mut); background:var(--bg-2); font-size:.78rem; font-weight:600;
-  cursor:pointer; transition:color .16s,background .16s,border-color .16s;
+  transition:color .16s,background .16s,border-color .16s;
 }
 .config-profile-tab:hover{ color:var(--txt); background:rgba(255,255,255,.04); }
 .config-profile-tab.active{
@@ -600,6 +605,7 @@ tr:hover .tbl-td{ background:rgba(74,158,255,.04); }
 /* ── modal ── */
 .modal-bg{ position:fixed; inset:0; background:rgba(4,7,14,.72); backdrop-filter:blur(4px); z-index:50; display:flex; align-items:center; justify-content:center; padding:16px; }
 .modal{ background:var(--bg-card); border:1px solid var(--line); border-radius:var(--radius); width:100%; max-width:480px; box-shadow:0 30px 80px -24px rgba(0,0,0,.7); }
+.modal-close.btn{ flex:none; justify-content:center; width:2rem; height:2rem; padding:0; }
 
 .modal.users-form-modal{
   display:flex;
@@ -906,21 +912,25 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
 .inp[type="date"]::-webkit-datetime-edit { padding-block: 1px; }
 
 /* Outbound clients: keep state, network and actions visible on narrow screens. */
-.client-details-dialog{ height:min(38rem,calc(100dvh - 2.5rem)); overflow:hidden; }
+.client-details-dialog{
+  width:min(66rem,calc(100% - 2rem)); height:min(52rem,calc(100dvh - 2.5rem)); overflow:hidden;
+}
 .client-details-dialog .transport-details-inner{
   display:grid; height:100%; min-width:0; grid-template-rows:auto auto minmax(0,1fr);
 }
 .client-details-dialog .transport-details-body{ overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
-.client-details-dialog .transport-detail-section h3{ font-size:.9375rem; font-weight:600; }
+.client-details-dialog .transport-detail-nav button{ min-height:2.25rem; font-size:.8125rem; }
+.client-details-dialog .transport-detail-section h3{ font-size:1rem; font-weight:600; }
+.client-details-dialog .diag-grid,.client-details-dialog .transport-detail-note{ font-size:.875rem; }
 .client-details-dialog .transport-detail-section .badge{ max-width:100%; overflow-wrap:anywhere; }
 .client-log-actions{ justify-content:flex-start; }
 .client-log-text{
   min-width:0; padding:.75rem; border:1px solid var(--line); border-radius:var(--qeli-radius-sm);
-  background:var(--bg-card); color:var(--txt); font-size:.75rem; line-height:1.5;
+  background:var(--bg-card); color:var(--txt); font-size:.8125rem; line-height:1.55;
   white-space:pre-wrap; overflow-wrap:anywhere;
 }
 .client-log-text > div + div{ margin-top:.3rem; }
-@media(max-width:639px){ .client-details-dialog{ height:100dvh; } }
+@media(max-width:639px){ .client-details-dialog{ width:100%; height:100dvh; } }
 /* Compact records keep every value and action in the same table at narrow widths. */
 .responsive-sessions{ min-width:1120px; }
 .responsive-users{ min-width:1080px; }

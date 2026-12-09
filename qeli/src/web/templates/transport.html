@@ -193,7 +193,7 @@
           <div class="transport-detail-stack" x-show="detailView === 'offices'">
             <section class="transport-detail-section">
               <div class="panel-toolbar">
-                <h3>Office routes</h3>
+                <h3>Subnet routes</h3>
                 <button type="button" class="btn btn-ghost btn-sm" @click="detailView = 'peers'">Back</button>
               </div>
               <p class="transport-detail-note">Choose gateways assigned only to this profile. Set each gateway’s IPv4 LAN subnets in Users first.</p>
@@ -210,15 +210,15 @@
                   </label>
                 </template>
               </div>
-              <p class="transport-detail-note" x-show="!officeLoading && !officeAccounts.length && !officeError">No eligible office gateways</p>
+              <p class="transport-detail-note" x-show="!officeLoading && !officeAccounts.length && !officeError">No eligible gateways</p>
               <div class="panel-toolbar">
                 <button type="button" class="btn btn-ghost btn-sm" @click="previewOfficeRoutes()" :disabled="officeSelected.length < 2 || officeBusy">Preview routes</button>
-                <button type="button" class="btn btn-primary btn-sm" x-show="hasOfficeChanges" @click="applyOfficeRoutes()" :disabled="officeBusy">Apply office routes</button>
+                <button type="button" class="btn btn-primary btn-sm" x-show="hasOfficeChanges" @click="applyOfficeRoutes()" :disabled="officeBusy">Apply routes</button>
               </div>
               <p class="transport-detail-note" x-show="officeMessage" role="status" x-text="translate(officeMessage)"></p>
               <template x-if="officePlan">
                 <div class="space-y-2">
-                  <p class="transport-detail-note" x-show="!hasOfficeChanges">No office routes need updating</p>
+                  <p class="transport-detail-note" x-show="!hasOfficeChanges">Routes are up to date</p>
                   <template x-for="update in officePlan.updates" :key="update.username">
                     <details class="transport-detail-note">
                       <summary>
@@ -289,7 +289,7 @@
             <section class="transport-detail-section">
               <div class="panel-toolbar">
                 <h3>Direct peer policy</h3>
-                <button type="button" class="btn btn-ghost btn-sm" @click="openOfficeRoutes()">Office routes</button>
+                <button type="button" class="btn btn-ghost btn-sm" @click="openOfficeRoutes()">Subnet routes</button>
               </div>
               <dl class="diag-grid transport-peer-policy-grid">
                 <dt>Configured direct peers</dt><dd x-text="yesNo(selectedProfile.routing.peer_direct)"></dd>
@@ -359,7 +359,7 @@
                   <p class="transport-detail-note" x-show="peers.paths">The totals count directions. One pair can use different paths in each direction.</p>
                   <div class="panel-toolbar">
                     <input type="search" class="inp inp-compact" maxlength="64" x-model="peerSearch"
-                           @input.debounce.250ms="filterPeers()" placeholder="Find office, VPN IP or subnet" aria-label="Find office, VPN IP or subnet">
+                           @input.debounce.250ms="filterPeers()" placeholder="Find user, VPN IP or subnet" aria-label="Find user, VPN IP or subnet">
                     <select class="inp inp-compact" x-model="peerPath" @change="filterPeers()" aria-label="Direct peer path">
                       <option value="">All paths</option>
                       <option value="udp">Direct UDP</option>
@@ -574,7 +574,7 @@ function transportHealthPage() {
       try {
         const reply = await apiFetch('api/users');
         if (sequence !== this.officeRequest || this.destroyed) return;
-        if (!reply.ok || !Array.isArray(reply.users)) throw new Error(reply.error || 'Could not load office gateways');
+        if (!reply.ok || !Array.isArray(reply.users)) throw new Error(reply.error || 'Could not load gateways');
         this.officeAccounts = reply.users.filter(user => user.enabled && user.profiles?.length === 1
           && user.profiles[0] === profile && user.client_subnets?.length);
       } catch (error) {
@@ -600,12 +600,12 @@ function transportHealthPage() {
           method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
         });
         if (this.destroyed || sequence !== this.officeRequest) return;
-        if (!reply.ok) throw new Error(reply.error || 'Could not prepare office routes');
+        if (!reply.ok) throw new Error(reply.error || 'Could not prepare subnet routes');
         if (apply) {
           this.officePlan = null;
           this.officeMessage = reply.reload_requested
-            ? 'Office routes saved. Reconnect the gateways to receive the new routes.'
-            : 'Office routes saved. Reload the worker and reconnect the gateways.';
+            ? 'Routes saved. Reconnect the gateways to receive the new routes.'
+            : 'Routes saved. Reload the worker and reconnect the gateways.';
         } else {
           this.officePlan = reply;
         }

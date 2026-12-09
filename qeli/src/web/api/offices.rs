@@ -1,4 +1,4 @@
-//! Preview and atomically save reciprocal IPv4 routes for office gateways.
+//! Preview and atomically save reciprocal IPv4 subnet routes for gateways.
 use crate::{
     config::{
         server::ServerConfig,
@@ -63,18 +63,18 @@ fn plan(config: &ServerConfig, users: &UsersDb, request: &Request) -> anyhow::Re
         "Enable client-to-client routing first"
     );
     let names: BTreeSet<&str> = request.gateways.iter().map(String::as_str).collect();
-    anyhow::ensure!(names.len() >= 2, "Select at least two office gateways");
+    anyhow::ensure!(names.len() >= 2, "Select at least two gateways");
     let mut gateways = BTreeMap::new();
     for name in &names {
         let user = users
             .find_user(name)
             .filter(|user| allowed(user, &request.profile))
-            .ok_or_else(|| anyhow::anyhow!("Office gateway is unavailable: {name}"))?;
+            .ok_or_else(|| anyhow::anyhow!("Gateway is unavailable: {name}"))?;
         // Per-account routes apply everywhere an account connects. Require ownership
-        // by this profile before copying inherited routes or adding office prefixes.
+        // by this profile before copying inherited routes or adding subnet routes.
         anyhow::ensure!(
             user.profiles.as_slice() == [request.profile.as_str()],
-            "Restrict the office gateway to this profile: {name}"
+            "Restrict the gateway to this profile: {name}"
         );
         let nets: BTreeSet<_> = user
             .client_subnets
@@ -83,7 +83,7 @@ fn plan(config: &ServerConfig, users: &UsersDb, request: &Request) -> anyhow::Re
             .collect();
         anyhow::ensure!(
             !nets.is_empty(),
-            "Configure IPv4 LAN subnets for office gateway: {name}"
+            "Configure IPv4 LAN subnets for gateway: {name}"
         );
         gateways.insert(*name, (user, nets));
     }
@@ -103,13 +103,13 @@ fn plan(config: &ServerConfig, users: &UsersDb, request: &Request) -> anyhow::Re
     for (name, (_, nets)) in &gateways {
         for &net in nets {
             if tunnel_pool.is_some_and(|pool| overlaps(pool, net)) {
-                anyhow::bail!("Office subnet overlaps the tunnel pool: {name} {net}");
+                anyhow::bail!("Subnet overlaps the tunnel pool: {name} {net}");
             }
             if let Some((other, conflict)) = other_nets
                 .iter()
                 .find(|(other, other_net)| other != name && overlaps(net, *other_net))
             {
-                anyhow::bail!("Office subnet overlap: {name} {net} / {other} {conflict}");
+                anyhow::bail!("Subnet overlap: {name} {net} / {other} {conflict}");
             }
         }
     }
@@ -144,13 +144,13 @@ fn plan(config: &ServerConfig, users: &UsersDb, request: &Request) -> anyhow::Re
                             .gateway
                             .as_deref()
                             .is_none_or(|gateway| gateway == profile.tun.address),
-                        "Existing office route has a different gateway: {name} {network}"
+                        "Existing subnet route has a different gateway: {name} {network}"
                     );
                     continue;
                 }
                 anyhow::ensure!(
                     routes.len() < crate::transport_core::MAX_ROUTES,
-                    "Office route count exceeds the supported limit: {name}"
+                    "Subnet route count exceeds the supported limit: {name}"
                 );
                 let cidr = network.to_string();
                 added.push(cidr.clone());
@@ -213,9 +213,9 @@ pub(super) async fn apply(
         let updates = plan(&config, &current, &request)?;
         anyhow::ensure!(
             request.expected_revision.as_deref() == Some(revision(&request, &updates)?.as_str()),
-            "Office routes changed. Preview the plan again."
+            "Subnet routes changed. Preview the plan again."
         );
-        anyhow::ensure!(!updates.is_empty(), "No office routes need updating");
+        anyhow::ensure!(!updates.is_empty(), "Routes are up to date");
         for update in &updates {
             if let Some(account) = external
                 .users
@@ -226,7 +226,7 @@ pub(super) async fn apply(
             } else {
                 let mut account = current
                     .find_user(&update.username)
-                    .ok_or_else(|| anyhow::anyhow!("Office gateway is unavailable"))?
+                    .ok_or_else(|| anyhow::anyhow!("Gateway is unavailable"))?
                     .clone();
                 account.routes.clone_from(&update.routes);
                 external.users.push(account);

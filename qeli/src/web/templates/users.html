@@ -295,7 +295,7 @@
           <p class="text-xs text-slate-500 mt-0.5" x-show="modal === 'edit'" x-text="'@' + form.username"></p>
           <p class="text-xs text-slate-400 mt-1" x-show="modal === 'edit'" x-text="lastActivity(form.username)"></p>
         </div>
-        <button class="text-slate-500 hover:text-white" @click="closeModal()">
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -447,7 +447,7 @@
     <div class="modal" @click.stop style="max-width:480px">
       <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
         <h3 class="text-base font-semibold text-white" x-text="groupForm.isNew ? 'New Group' : qeliTf('Edit Group · {}', groupForm.name)"></h3>
-        <button class="text-slate-500 hover:text-white" @click="closeModal()">
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -537,7 +537,7 @@
           <h3 class="text-base font-semibold text-white">Share connection (QR)</h3>
           <p class="text-xs text-slate-500 mt-0.5" x-text="'@' + share.user"></p>
         </div>
-        <button class="text-slate-500 hover:text-white" @click="closeModal()">
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>

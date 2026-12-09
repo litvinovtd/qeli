@@ -20,7 +20,7 @@
   Действия над живыми сессиями учитывают выбранный профиль.
 - **Панель.** Экран «Состояние» показывает разбивку серверных потерь UDP и TUN,
   TCP-метрики по сокетам выбранной сессии, активные подключения и поиск Direct Peer.
-  Мастер офисных маршрутов показывает план до сохранения и проверяет ревизию
+  Мастер маршрутов подсетей показывает план до сохранения и проверяет ревизию
   перед применением. Добавлены журнал действий администратора, фильтры пользователей
   по группе, профилю, квоте и сроку, компактные меню действий, единые диалоги
   диагностики, шрифты и локализация интерфейса на русском и английском.
@@ -190,7 +190,7 @@
   edits and deletions reject stale revisions. Existing v1 requests retain their
   behavior and response shape. Live client commands honor the selected profile.
 - **Panel.** Status shows UDP and TUN drop breakdowns, per-session TCP socket
-  metrics, active sessions and Direct Peer search. Office routes can be previewed
+  metrics, active sessions and Direct Peer search. Subnet routes can be previewed
   and applied with a revision check. The panel adds an administrative action log,
   filters for group, profile, quota and expiry, compact action menus, consistent
   diagnostics dialogs, fonts, and updated English and Russian labels.

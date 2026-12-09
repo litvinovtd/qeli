@@ -697,9 +697,9 @@ The Identity list reads the persisted key. After rotation it shows the new key e
 while the running worker still holds the old one; coordinate client pin updates with
 the explicit worker restart.
 
-### Office routes
+### Subnet routes
 
-Open **Status → profile → Direct peers → Office routes** to prepare reciprocal
+Open **Status → profile → Direct peers → Subnet routes** to prepare reciprocal
 IPv4 routes for two or more gateways. In **Users**, set each gateway’s
 `client_subnet` values and restrict its account to the selected profile.
 Enable client-to-client routing on that profile. **Preview routes** lists the
@@ -708,7 +708,7 @@ and other accounts on the profile. Existing per-user routes are preserved. If
 a gateway inherits the profile's advertised routes, the preview retains them
 as explicit routes in the new list. The existing limit of 256 pushed routes per account applies.
 
-**Apply office routes** saves the entire reviewed update under one users-file
+**Apply routes** saves the entire reviewed update under one users-file
 lock. If the plan changed after preview, run the preview again. Reconnect the
 gateways to receive the new pushed routes. [Direct Peer](DIRECT-PEER.md).
 

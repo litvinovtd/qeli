@@ -36,7 +36,7 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 - Раздел «Состояние» показывает потери UDP и TUN, список подключений выбранного
   профиля и TCP-метрики отдельных сокетов сессии. В таблицах есть фильтры и
   компактные меню действий. Обновлены русские и английские подписи.
-- Мастер офисных маршрутов показывает изменения до применения и проверяет, не
+- Мастер маршрутов подсетей показывает изменения до применения и проверяет, не
   изменились ли маршруты и учётные записи после просмотра плана.
 - Журнал действий администратора помогает отследить изменения. Telegram и
   webhook показывают историю доставки. Можно получать уведомления о
@@ -84,7 +84,7 @@ deletions check the record revision. Existing v1 requests continue to work.
 - Status shows UDP and TUN drops, active sessions for the selected profile and
   TCP socket metrics for each session. Tables add filters and compact action
   menus. English and Russian labels were updated.
-- The office route planner previews changes and checks whether routes or
+- The subnet route planner previews changes and checks whether routes or
   accounts changed before applying the plan.
 - The administrative action log records changes. Telegram and webhook show
   delivery history and can notify when the VPN worker goes down or recovers.

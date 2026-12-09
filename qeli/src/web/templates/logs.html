@@ -19,7 +19,7 @@
       <template x-for="(entry, index) in filteredOperations" :key="index">
         <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-xs">
           <time class="text-slate-400" x-text="operationTime(entry)" data-i18n-skip></time>
-          <strong x-text="qeliT(entry.action)"></strong>
+          <strong x-text="operationLabel(entry)"></strong>
           <span class="font-mono break-all" x-text="entry.target" data-i18n-skip></span>
           <span class="text-slate-400" x-text="operationActor(entry)" data-i18n-skip></span>
           <span class="badge" :class="entry.accepted === true ? 'badge-on' : 'badge-off'" x-text="operationResult(entry)"></span>
@@ -133,8 +133,11 @@ function logsPage() {
     },
     get filteredOperations() {
       const filter = this.operationFilter.trim().toLowerCase();
-      return this.operations.filter(entry => !filter || [entry.target, entry.actor, entry.action, qeliT(entry.action)]
+      return this.operations.filter(entry => !filter || [entry.target, entry.actor, entry.action, this.operationLabel(entry)]
         .some(value => String(value || '').toLowerCase().includes(filter)));
+    },
+    operationLabel(entry) {
+      return qeliT(entry.action === 'Office route update' ? 'Subnet route update' : entry.action);
     },
     operationTime(entry) { return new Date(entry.at * 1000).toLocaleString(window.qeliLang?.()); },
     operationActor(entry) { return entry.actor ? qeliTf('API token {}', entry.actor) : qeliT('Panel administrator'); },

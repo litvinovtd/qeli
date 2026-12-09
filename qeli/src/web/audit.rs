@@ -109,7 +109,7 @@ fn operation(method: &Method, route: &str) -> Option<&'static str> {
         ("POST", "blocked/clear") => Some("Unblock all"),
         ("POST", "blocked/settings") => Some("Save lockout policy"),
         ("POST", "transport/peers") => Some("Change direct peer policy"),
-        ("POST", "transport/office-routes/apply") => Some("Office route update"),
+        ("POST", "transport/office-routes/apply") => Some("Subnet route update"),
         ("PUT", "notify") => Some("Save notification settings"),
         ("POST", "restore") => Some("Restore backup"),
         ("POST", "tokens") => Some("Issue token"),

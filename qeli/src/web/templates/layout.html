@@ -390,7 +390,7 @@ async function apiFetch(url, opts = {}) {
   <div class="modal" id="qeli-confirm-dialog" @click.stop @keydown.tab="confirmTab($event)" style="max-width:440px" role="dialog" aria-modal="true" aria-labelledby="qeli-confirm-title" tabindex="-1">
     <div class="flex items-start justify-between gap-4 px-6 pt-5 pb-4" style="border-bottom:1px solid var(--line)">
       <h3 id="qeli-confirm-title" class="text-base font-semibold text-white leading-snug" x-text="qeliT(confirmModal.title)"></h3>
-      <button class="flex-shrink-0 -mr-1 -mt-0.5 text-slate-500 hover:text-white" @click="confirmResolve(false)" aria-label="Close">
+      <button type="button" class="btn btn-ghost btn-sm modal-close" @click="confirmResolve(false)" :aria-label="qeliT('Close')">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
       </button>
     </div>

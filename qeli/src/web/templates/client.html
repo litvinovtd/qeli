@@ -227,7 +227,7 @@
     <div class="modal" @click.stop style="max-width:560px">
       <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
         <h3 class="text-base font-semibold text-white">Import qeli:// link</h3>
-        <button class="text-slate-500 hover:text-white" @click="importOpen=false">
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="importOpen=false" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -258,7 +258,7 @@
         <h3 class="text-base font-semibold text-white" x-text="form.editing ? 'Edit profile' : 'Add client profile'"></h3>
         <div class="flex items-center gap-2">
           <button class="btn btn-ghost btn-sm" @click="toggleRaw()" :disabled="form.saving || formConverting" x-text="form.rawMode ? '↤ Form view' : 'Raw INI ↦'"></button>
-          <button class="text-slate-500 hover:text-white" @click="closeForm()">
+          <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeForm()" :aria-label="qeliT('Close')">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
           </button>
         </div>

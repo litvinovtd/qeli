@@ -6678,10 +6678,10 @@ paths:
       operationId: post-api-transport-office-routes-preview
       tags:
       - Panel-only methods
-      summary: "Preview reciprocal office routes"
+      summary: "Preview reciprocal subnet routes"
       description: "Calculate missing routes for gateways restricted to the same profile. The preview checks address overlaps and does not commit changes."
       x-qeli-ru:
-        summary: "Проверить маршруты офисов"
+        summary: "Проверить маршруты подсетей"
         description: "Рассчитать встречные маршруты шлюзов одного профиля и проверить адресные пересечения перед сохранением."
       security:
       - panelSession: []
@@ -6751,10 +6751,10 @@ paths:
       operationId: post-api-transport-office-routes-apply
       tags:
       - Panel-only methods
-      summary: "Save the reviewed office routes"
+      summary: "Save the reviewed subnet routes"
       description: "Save all updates atomically. Send the same profile and gateway order as in preview, with the returned revision. If the plan changed, run preview again. When a write reports published:true, read back the current state before retrying."
       x-qeli-ru:
-        summary: "Сохранить проверенные маршруты офисов"
+        summary: "Сохранить проверенные маршруты подсетей"
         description: "Сохранить все изменения атомарно. Передайте тот же профиль, тот же порядок шлюзов и ревизию предварительного расчёта. Если план изменился, повторите расчёт. При published:true перечитайте текущее состояние перед повтором записи."
       security:
       - panelSession: []
