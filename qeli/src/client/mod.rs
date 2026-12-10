@@ -1518,6 +1518,7 @@ pub(crate) struct LinuxPathController {
     core: Arc<std::sync::Mutex<ClientCore>>,
     shared: CorePathController,
     tunnel_interface: String,
+    server_port: u16,
     prepared_routes: std::sync::Mutex<Option<PreparedLinuxPath>>,
     route_owner: std::sync::Mutex<Option<route::RouteScope>>,
     same_network_nat_failure_tx: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<()>>>,
@@ -1526,11 +1527,16 @@ pub(crate) struct LinuxPathController {
 
 #[cfg(all(feature = "experimental-roaming", target_os = "linux"))]
 impl LinuxPathController {
-    fn new(core: Arc<std::sync::Mutex<ClientCore>>, tunnel_interface: String) -> Self {
+    fn new(
+        core: Arc<std::sync::Mutex<ClientCore>>,
+        tunnel_interface: String,
+        server_port: u16,
+    ) -> Self {
         Self {
             shared: CorePathController::new(core.clone()),
             core,
             tunnel_interface,
+            server_port,
             prepared_routes: std::sync::Mutex::new(None),
             route_owner: std::sync::Mutex::new(None),
             same_network_nat_failure_tx: std::sync::Mutex::new(None),
@@ -1676,7 +1682,8 @@ impl LinuxPathController {
                     gateway::refresh_exit_paths_if_active(&self.tunnel_interface)
                 })?;
                 mark_carrier_candidates_pinned(&[address]);
-                note_connected_peer(address);
+                // Fresh Direct Peer reservations need the UDP observer on the committed path.
+                note_connected_socket(std::net::SocketAddr::new(address, self.server_port));
                 #[cfg(feature = "experimental-peer-client")]
                 peer_socket::primary_path_committed();
                 *current = None;
@@ -2437,6 +2444,7 @@ impl LinuxCoreAdapter {
         let path_controller = Arc::new(LinuxPathController::new(
             core.clone(),
             config.tun.name.clone(),
+            config.server.port,
         ));
         let counters = Arc::new(RuntimeCounters::default());
         let (identity_verifier, identity_worker) = if config.auth.server_public_key.is_none() {
