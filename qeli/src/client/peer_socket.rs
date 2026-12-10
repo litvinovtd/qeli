@@ -6,6 +6,7 @@ use crate::config::client::PeerDirectTransport;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::watch;
 
@@ -239,27 +240,31 @@ impl PeerUnderlay {
             .is_ok_and(|binding| binding == connector.binding)
     }
 
-    fn connector(&self, binding: Binding, peer: SocketAddr) -> PeerConnector {
-        PeerConnector {
-            binding,
-            primary_path: COMMITTED_PATH.subscribe(),
-            mark: rand::random::<u32>().max(1),
-            peer,
-            local_port: 0,
-            observer: *crate::util::lock_or_recover(&super::OBSERVATION_RELAY, "peer::observer"),
-            protected_tun: self.kill_switch.then(|| self.tun.clone()),
-        }
-    }
-
     pub(super) async fn reserve(
         &self,
         transport: PeerDirectTransport,
     ) -> anyhow::Result<Reservation> {
         let primary = COMMITTED_PATH.subscribe();
         let binding = self.binding(None).await?;
-        let unassigned = SocketAddr::new(binding.local, 0);
-        let mut connector = self.connector(binding, unassigned);
-        connector.primary_path = primary;
+        let peer = SocketAddr::new(binding.local, 0);
+        let family = if binding.local.is_ipv4() { "-4" } else { "-6" };
+        let mark = tokio::task::spawn_blocking(move || {
+            let rules = crate::system_command::Command::new("ip")
+                .args([family, "rule", "show"])
+                .output_until(Instant::now() + Duration::from_secs(3))?;
+            anyhow::ensure!(rules.status.success(), "could not read peer routing marks");
+            peer_mark(&String::from_utf8_lossy(&rules.stdout))
+        })
+        .await??;
+        let mut connector = PeerConnector {
+            binding,
+            primary_path: primary,
+            mark,
+            peer,
+            local_port: 0,
+            observer: *crate::util::lock_or_recover(&super::OBSERVATION_RELAY, "peer::observer"),
+            protected_tun: self.kill_switch.then(|| self.tun.clone()),
+        };
         let ports = super::peer_ports::reserve(transport, |kind, protocol, port| {
             std::future::ready(connector.socket(kind, protocol, port))
         })
@@ -325,9 +330,57 @@ impl PeerUnderlay {
     }
 }
 
+fn peer_mark(routing_rules: &str) -> anyhow::Result<u32> {
+    let parse = |value: &str| match value.strip_prefix("0x") {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => value.parse(),
+    };
+    let mut selectors = Vec::new();
+    for rule in routing_rules.lines() {
+        let mut fields = rule.split_ascii_whitespace();
+        if fields.any(|field| field == "fwmark") {
+            let selector = fields
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("missing fwmark routing selector"))?;
+            let (value, mask) = match selector.split_once('/') {
+                Some((value, mask)) => (parse(value)?, parse(mask)?),
+                None => (parse(selector)?, u32::MAX),
+            };
+            if value != 0 {
+                selectors.push((value, mask));
+            }
+        }
+    }
+
+    // A socket mark identifies an owned socket in the kill switch. Avoid
+    // also selecting an existing policy route, which may ignore the WAN gateway.
+    let spare_bits = !selectors
+        .iter()
+        .filter(|&&(_, mask)| mask != u32::MAX)
+        .fold(0, |bits, &(_, mask)| bits | mask);
+    (0..32)
+        .map(|_| rand::random::<u32>() & spare_bits)
+        .chain((0..32).map(|_| rand::random::<u32>()))
+        .find(|&mark| mark != 0 && selectors.iter().all(|&(value, mask)| mark & mask != value))
+        .ok_or_else(|| anyhow::anyhow!("no peer socket mark outside routing policy"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_socket_mark_avoids_existing_policy_selectors() {
+        let rules = "900: from all fwmark 0x10000/0xff0000 lookup 201\n\
+                     904: from all fwmark 0x20000000/0x20000000 lookup 206\n\
+                     905: from all fwmark 1 lookup 207\n\
+                     2001: from all fwmark 0/0x3f00 lookup main";
+        for _ in 0..64 {
+            let mark = peer_mark(rules).unwrap();
+            assert!(mark > 1);
+            assert_eq!(mark & 0x20ff0000, 0);
+        }
+    }
 
     #[cfg(feature = "experimental-roaming")]
     #[tokio::test]

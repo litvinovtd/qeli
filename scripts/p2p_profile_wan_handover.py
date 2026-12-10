@@ -84,6 +84,14 @@ table ip peer_nat {{
         run(*ip, "link", "set", old, "down")
 
     def remap_wan1(self):
+        # Routed marks used by OpenWrt policies must not match Qeli's socket mark.
+        # Leave the low byte available, and scope the conflicting default to WAN1.
+        ip = ("ip", "-n", self.names["a"], "-4")
+        run(*ip, "route", "add", "table", "206", "default", "dev", "wan")
+        for bit in range(8, 32):
+            mask = f"{1 << bit:#x}"
+            run(*ip, "rule", "add", "pref", str(904 + bit), "oif", "wan",
+                "fwmark", f"{mask}/{mask}", "lookup", "206")
         # The same public port is visible to the observer and the peer.
         # Match the observation header so the main UDP session stays untouched.
         run(*self.ns("na", "nft", "-f", "-"), input=f"""
