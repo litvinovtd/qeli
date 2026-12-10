@@ -10,7 +10,7 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 
 - **Маскировка.** В 0.8.6 прямые соединения Direct Peer по UDP и TCP шифруются и используют собственный формат пакетов. Маскировка, настроенная для туннеля до сервера, на прямом пути не применяется.
 - В режиме `auto` Qeli предпочитает проверенный UDP, затем проверенный TCP. В INI доступны `prefer_tcp`, `udp_only` и `tcp_only`. Для прямого канала можно выбрать AES-128-GCM, AES-256-GCM или ChaCha20-Poly1305. При несовместимых настройках или недоступности выбранного транспорта работает серверная пересылка.
-- Штатные Linux amd64/arm64 и Android поддерживают прямые пути. Рецепт DLL Windows x64 включает Direct Peer для GUI и CLI. При полном туннеле через Wintun и включённом kill switch разрешения Windows Firewall и WinDivert ограничены сокетами Qeli. При отказе в разрешении или при kill switch с фильтрацией по приложениям пара использует сервер. Нативные сборки macOS и iOS включают ядро Direct Peer. При включённом kill switch Qeli в macOS прямой трафик идёт через сервер. Поддержка OpenWrt и Keenetic зависит от архитектуры и рецепта. MIPS использует сервер. [Матрица платформ](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md#где-работает).
+- Штатные Linux amd64/arm64 и Android поддерживают прямые пути. Direct Peer включён в штатной DLL Windows x64 для GUI и CLI. При полном туннеле через Wintun и включённом kill switch разрешения Windows Firewall и WinDivert ограничены сокетами Qeli. При отказе в разрешении или при kill switch с фильтрацией по приложениям пара использует сервер. Нативные сборки macOS и iOS включают ядро Direct Peer. При включённом kill switch Qeli в macOS прямой трафик идёт через сервер. Поддержка OpenWrt и Keenetic зависит от архитектуры и рецепта. MIPS использует сервер. [Матрица платформ](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md#где-работает).
 - Linux-шлюзы могут напрямую связывать частные IPv4-подсети. Сервер устанавливает маршруты пакетами с бюджетом 16 КиБ на учётную запись. Для прямого разрешения `PEER_LAN_V2` действует отдельный бюджет 4 КиБ, до 792 IPv4-префиксов на пару. Старые шлюзы сохраняют `PEER_LAN_V1` для коротких списков. Если полный список не согласован, трафик этой пары идёт через сервер.
 - В редакторах профилей Android, iOS, macOS, Windows, веб-панели и LuCI можно включить прямую связь и её продление в простое, если эти параметры поддерживает установленное ядро. Оба переключателя по умолчанию выключены. Для продления проверенной VPN-пары в простое включите `peer_direct_idle` на обоих клиентах и переподключитесь.
 - Разрешение для подсетей продлевается в простое после проверки прямого пути. Qeli восстанавливает прямой путь после обрыва, переотправляет части согласования LAN V2, а неотправленные пакеты по возможности возвращает в серверный канал. Истечение или отзыв разрешения прекращает прямой обмен.
@@ -49,15 +49,16 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 
 ### Проверка
 
-Локальная Windows DLL прошла проверки переключателей, регистрации обработчика
-и правил UDP/TCP. Обновление штатной DLL и сквозной прогон с Wintun и WinDivert
-требуют отдельной проверки.
+В обоих Windows GUI EXE и обоих CLI ZIP проверена штатная DLL с Direct Peer.
+Автоматические тесты проверили оба переключателя, регистрацию обработчика и
+правила UDP/TCP. Сквозной прогон с Wintun и WinDivert при включённом
+kill switch ещё не выполнен.
 
 На Linux-стенде все 528 пар подняли прямой UDP. В прогоне участвовали 33 шлюза, у каждого отдельный NAT и 24 подсети. При включённом kill switch переключение UDP → прямой TCP → сервер → UDP сохранило 33 интерфейса TUN и 528 прикладных TCP-соединений. В отчёте указаны сборка, условия и ограничения прогона. Этот результат относится к проверенному стенду и сборке.
 
-В [матрице кандидата](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/certification/0.8.6.json) сохранены 20 автоматизированных Linux-проверок IPv4/IPv6. Физические сценарии в матрице остаются открытыми.
+В [матрице кандидата](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/certification/0.8.6.json) пройдены все 20 автоматизированных Linux-проверок IPv4/IPv6. Ещё 21 физический сценарий остаётся открытым. Непроведённые физические проверки рекомендательны для Beta; выполненная проверка с обнаруженной регрессией блокирует выпуск.
 
-[Замеры TCP P1/P4 по 12 профилям](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/reports/RELEASE-086-TCP12-2026-12-10.md): Linux amd64 `f4447ed9…`, Recordizer `required`, IPv4/IPv6 в обе стороны. Медианная дельта к 0.8.5 — **+0,65%** по 96 окнам. `udp-faketls-awg` IPv6 download P4 показал **−13,6%** в одном окне; результат требует повтора.
+[Предварительные замеры TCP P1/P4 по 12 профилям](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/reports/RELEASE-086-TCP12-2026-12-10.md) выполнены на Linux amd64 `f4447ed9…`, а в релизный комплект входит `0741794f…`. Медианная дельта **+0,65%** по 96 окнам и **−13,6%** в одном окне `udp-faketls-awg` (IPv6 download P4) относятся только к предварительной сборке. Чтобы судить о производительности релиза, этот сценарий нужно повторить на комплектном бинарнике.
 
 [Руководство Direct Peer](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md) · [Панель](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/PANEL.md#состояние) · [Отчёт стенда](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Полный changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md)
 
@@ -69,7 +70,7 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and local network gatew
 
 - **Traffic masking.** In 0.8.6, Direct Peer encrypts direct UDP and TCP connections and uses its own packet format. The masking configured for the tunnel to the server does not apply to a direct path.
 - In `auto` mode, Qeli prefers verified UDP, followed by verified TCP. The INI also supports `prefer_tcp`, `udp_only`, and `tcp_only`. Direct connections can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. Server forwarding remains available when cipher policies differ or the selected transport is unavailable.
-- Stock Linux amd64/arm64 and Android builds support direct paths. The Windows x64 DLL recipe enables Direct Peer for GUI and CLI. With the full-tunnel Wintun kill switch, Windows Firewall and WinDivert permits are scoped to Qeli sockets. The pair uses server forwarding if a permit is denied or the kill switch is active with per-app filtering. macOS and iOS native recipes include the Direct Peer core. macOS uses the server when the Qeli kill switch is active. OpenWrt and Keenetic support depends on architecture and build recipe. MIPS uses server forwarding. [Platform matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md#availability).
+- Stock Linux amd64/arm64 and Android builds support direct paths. The stock Windows x64 DLL includes Direct Peer for GUI and CLI. With the full-tunnel Wintun kill switch, Windows Firewall and WinDivert permits are scoped to Qeli sockets. The pair uses server forwarding if a permit is denied or the kill switch is active with per-app filtering. macOS and iOS native recipes include the Direct Peer core. macOS uses the server when the Qeli kill switch is active. OpenWrt and Keenetic support depends on architecture and build recipe. MIPS uses server forwarding. [Platform matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md#availability).
 - Linux gateways can connect private IPv4 LANs directly. The server batches route installation, with a 16 KiB budget per account. The separate `PEER_LAN_V2` grant budget is 4 KiB, up to 792 IPv4 prefixes across the pair. Older gateways use `PEER_LAN_V1` for short lists. If the full list cannot be negotiated, the pair uses server forwarding.
 - Profile editors on Android, iOS, macOS, Windows, the web panel and LuCI expose Direct Peer and idle renewal when their core supports the options. Both switches are off by default. Enable `peer_direct_idle` on both clients and reconnect to keep a verified VPN pair authorized while idle.
 - Gateways renew subnet grants while idle after verifying a direct path. Qeli recovers direct paths after an outage, retries LAN V2 grant parts, and returns unsent packets to the server path when possible. Expiry or revocation ends direct exchange.
@@ -107,14 +108,15 @@ deletions check the record revision. Existing v1 requests continue to work.
 
 ### Validation
 
-The local Windows DLL passed tests for the switches, callback registration and
-UDP/TCP rules. The stock DLL and a live Wintun and WinDivert run still need
-qualification.
+Both Windows GUI EXEs and both CLI ZIPs were verified to contain the stock DLL
+with Direct Peer. Automated tests covered both switches, callback registration
+and UDP/TCP rules. An end-to-end Wintun and WinDivert run with the kill switch
+enabled is still pending.
 
 The Linux lab used 33 gateways, each behind a separate NAT and routing 24 subnets. All 528 pairs reached direct UDP. With the kill switch enabled, the UDP → direct TCP → server → UDP cycle preserved 33 TUN interfaces and all 528 application TCP connections. The report identifies the tested build and conditions.
 
-The [candidate matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/certification/0.8.6.json) records 20 automated Linux IPv4/IPv6 cases. Physical cases remain pending.
+All 20 automated Linux IPv4/IPv6 checks passed in the [candidate matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/certification/0.8.6.json). Another 21 physical scenarios remain pending. Pending physical checks are advisory for Beta; a regression found by an executed check blocks release.
 
-[TCP P1/P4 measurements across 12 profiles](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/reports/RELEASE-086-TCP12-2026-12-10.md): Linux amd64 `f4447ed9…`, Recordizer `required`, IPv4/IPv6 in both directions. The median change across 96 windows was **+0.65%** versus 0.8.5. One `udp-faketls-awg` IPv6 download P4 window was **−13.6%** and needs a repeat.
+[Exploratory TCP P1/P4 measurements across 12 profiles](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/reports/RELEASE-086-TCP12-2026-12-10.md) used Linux amd64 `f4447ed9…`; the release bundle contains `0741794f…`. The **+0.65%** median across 96 windows and the **−13.6%** result in one `udp-faketls-awg` window (IPv6 download P4) apply only to the exploratory build. Repeat that scenario on the packaged binary before drawing release performance conclusions.
 
 [Direct Peer guide](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md) · [Panel](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/PANEL.md#status) · [Lab results](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Full changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md#english-changelog)
