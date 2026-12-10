@@ -885,9 +885,9 @@ feed. CI точного среза, проверки архитектур и с�
 
 ### 0.8.6 candidate source pin
 
-The feed recipe pins commit `2d66a0a8d078831b0d594273ed789025657e5349` and the
+The feed recipe pins commit `ff6483f8d4ea0ad7c1d3b255c9199e1c2972e502` and the
 SDK 24.10.4 source archive with SHA-256
-`558f2be3dc8b8e23efd23e0756274ee397d1d47c370028087cf2698f6a89be6c`.
+`bba2076b3d8ccd8da299048ddee51e4598f76638f5b6517f586481c68fe88fbb`.
 Two independent SDK exports produced the same archive. The SDK prepare step
 matched the pinned source tree. This verifies download and prepare, not an IPK
 build, an upgrade, or a physical router.
