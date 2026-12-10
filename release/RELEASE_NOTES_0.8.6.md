@@ -11,7 +11,15 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 - **Маскировка.** В 0.8.6 прямые соединения Direct Peer по UDP и TCP шифруются и используют собственный формат пакетов. Маскировка, настроенная для туннеля до сервера, на прямом пути не применяется.
 - В режиме `auto` Qeli предпочитает проверенный UDP, затем проверенный TCP. В INI доступны `prefer_tcp`, `udp_only` и `tcp_only`. Для прямого канала можно выбрать AES-128-GCM, AES-256-GCM или ChaCha20-Poly1305. При несовместимых настройках или недоступности выбранного транспорта работает серверная пересылка.
 - Штатные Linux amd64/arm64 и Android поддерживают прямые пути. Direct Peer включён в штатной DLL Windows x64 для GUI и CLI. При полном туннеле через Wintun и включённом kill switch разрешения Windows Firewall и WinDivert ограничены сокетами Qeli. При отказе в разрешении или при kill switch с фильтрацией по приложениям пара использует сервер. Нативные сборки macOS и iOS включают ядро Direct Peer. При включённом kill switch Qeli в macOS прямой трафик идёт через сервер. Поддержка OpenWrt и Keenetic зависит от архитектуры и рецепта. MIPS использует сервер. [Матрица платформ](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md#где-работает).
-- Linux-шлюзы могут напрямую связывать частные IPv4-подсети. Сервер устанавливает маршруты пакетами с бюджетом 16 КиБ на учётную запись. Для прямого разрешения `PEER_LAN_V2` действует отдельный бюджет 4 КиБ, до 792 IPv4-префиксов на пару. Старые шлюзы сохраняют `PEER_LAN_V1` для коротких списков. Если полный список не согласован, трафик этой пары идёт через сервер.
+- Linux-шлюзы могут напрямую связывать частные IPv4-подсети. Для этого в
+  веб-панели откройте **Конфигурация → нужный TUN-профиль → Маршрутизация**.
+  При включённых **Маршрутизация клиент-клиент** и **Разрешить прямую связь
+  между клиентами, включившими её** включите отдельный переключатель
+  **Разрешить прямую маршрутизацию между IPv4-сетями клиентов**. Он доступен
+  в профилях IPv4 и dual-stack. В серверном INI ему соответствует
+  `routing.peer_direct_lan = true` в секции `[profile:<имя>]`. Сохраните изменения
+  и перезапустите обработчик VPN (**Применить и перезапустить** в панели).
+  Сервер устанавливает маршруты пакетами с бюджетом 16 КиБ на учётную запись. Для прямого разрешения `PEER_LAN_V2` действует отдельный бюджет 4 КиБ, до 792 IPv4-префиксов на пару. Старые шлюзы сохраняют `PEER_LAN_V1` для коротких списков. Если полный список не согласован, трафик этой пары идёт через сервер.
 - В редакторах профилей Android, iOS, macOS, Windows, веб-панели и LuCI можно включить прямую связь и её продление в простое, если эти параметры поддерживает установленное ядро. Оба переключателя по умолчанию выключены. Для продления проверенной VPN-пары в простое включите `peer_direct_idle` на обоих клиентах и переподключитесь.
 - Разрешение для подсетей продлевается в простое после проверки прямого пути. Qeli восстанавливает прямой путь после обрыва, переотправляет части согласования LAN V2, а неотправленные пакеты по возможности возвращает в серверный канал. Истечение или отзыв разрешения прекращает прямой обмен.
 - В панели виден путь по каждому направлению, счётчики, действующие шифры и причины отказов. Администратор может временно перевести отдельную пару на сервер или запретить прямой обмен для учётной записи. Прямые байты не входят в счётчик серверной пересылки. Android пишет смену пути в журнал. Android и iOS показывают недавний прямой трафик в свойствах соединения.
@@ -27,11 +35,12 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 
 ### API интеграций
 
-В `/api/v1` можно выпускать токены администратора, оператора VPN и мониторинга
-со сроком действия. Токен мониторинга подходит для проверки готовности VPN и
-сбора метрик. Списки пользователей и сессий можно получать постранично.
-Условное изменение и удаление пользователя проверяют ревизию. Прежние
-запросы v1 продолжают работать. [Справочник HTTP API](https://litvinovtd.github.io/qeli/api/ru/).
+В 0.8.6 появился API интеграций `/api/v1`. Для него можно выпускать токены
+администратора, оператора VPN и мониторинга с необязательным сроком действия.
+Токен мониторинга подходит для проверки готовности VPN и сбора метрик.
+Пагинация списков пользователей и сессий необязательна: без `page` и `per_page`
+ответ не разбивается на страницы. Условное изменение и удаление пользователя
+проверяют ревизию. [Справочник HTTP API](https://litvinovtd.github.io/qeli/api/ru/).
 
 ### Панель и уведомления
 
@@ -71,7 +80,14 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and local network gatew
 - **Traffic masking.** In 0.8.6, Direct Peer encrypts direct UDP and TCP connections and uses its own packet format. The masking configured for the tunnel to the server does not apply to a direct path.
 - In `auto` mode, Qeli prefers verified UDP, followed by verified TCP. The INI also supports `prefer_tcp`, `udp_only`, and `tcp_only`. Direct connections can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. Server forwarding remains available when cipher policies differ or the selected transport is unavailable.
 - Stock Linux amd64/arm64 and Android builds support direct paths. The stock Windows x64 DLL includes Direct Peer for GUI and CLI. With the full-tunnel Wintun kill switch, Windows Firewall and WinDivert permits are scoped to Qeli sockets. The pair uses server forwarding if a permit is denied or the kill switch is active with per-app filtering. macOS and iOS native recipes include the Direct Peer core. macOS uses the server when the Qeli kill switch is active. OpenWrt and Keenetic support depends on architecture and build recipe. MIPS uses server forwarding. [Platform matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md#availability).
-- Linux gateways can connect private IPv4 LANs directly. The server batches route installation, with a 16 KiB budget per account. The separate `PEER_LAN_V2` grant budget is 4 KiB, up to 792 IPv4 prefixes across the pair. Older gateways use `PEER_LAN_V1` for short lists. If the full list cannot be negotiated, the pair uses server forwarding.
+- Linux gateways can connect private IPv4 LANs directly. In the web panel, open
+  **Config → the relevant TUN profile → Routing**. With **Client-to-client
+  routing** and **Allow direct connections between consenting peers** on,
+  enable the separate **Allow direct routing between client IPv4 LANs** switch.
+  It is available for IPv4 and dual-stack profiles. In the server INI, set
+  `routing.peer_direct_lan = true` in the relevant `[profile:<name>]` section.
+  Save and restart the VPN worker (**Apply & Restart** in the panel).
+  The server batches route installation, with a 16 KiB budget per account. The separate `PEER_LAN_V2` grant budget is 4 KiB, up to 792 IPv4 prefixes across the pair. Older gateways use `PEER_LAN_V1` for short lists. If the full list cannot be negotiated, the pair uses server forwarding.
 - Profile editors on Android, iOS, macOS, Windows, the web panel and LuCI expose Direct Peer and idle renewal when their core supports the options. Both switches are off by default. Enable `peer_direct_idle` on both clients and reconnect to keep a verified VPN pair authorized while idle.
 - Gateways renew subnet grants while idle after verifying a direct path. Qeli recovers direct paths after an outage, retries LAN V2 grant parts, and returns unsent packets to the server path when possible. Expiry or revocation ends direct exchange.
 - The panel shows each direction's reported path, counters, ciphers, and refusal reasons. Administrators can pause a pair or require server forwarding for an account. Direct bytes are excluded from server forwarding totals. Android logs direct path transitions. Android and iOS show recent direct traffic in connection properties.
@@ -87,10 +103,11 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and local network gatew
 
 ### Integration API
 
-With `/api/v1`, integrations can use administrator, VPN operator or monitoring
-tokens with optional expiry. Monitoring access covers VPN readiness and metrics.
-User and session lists support optional pagination. Conditional user edits and
-deletions check the record revision. Existing v1 requests continue to work.
+Qeli 0.8.6 introduces the `/api/v1` integration API. It supports administrator,
+VPN operator and monitoring tokens with optional expiry. Monitoring access
+covers VPN readiness and metrics. Pagination is optional for user and session
+lists: leave out both `page` and `per_page` to get an unpaginated response.
+Conditional user edits and deletions check the record revision.
 [HTTP API reference](https://litvinovtd.github.io/qeli/api/).
 
 ### Panel and notifications
