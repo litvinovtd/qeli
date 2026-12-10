@@ -361,9 +361,9 @@
               <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.autostart"> Auto-connect this profile when the server/panel starts</label>
               <label class="flex items-center gap-2 text-xs text-slate-300" title="Only the broad RFC1918 blanket (10/8, 172.16/12, 192.168/16). Routes the server advertises are applied anyway."><input type="checkbox" x-model="form.route_local"> Route ALL private ranges (RFC1918) through the tunnel — server-pushed routes apply regardless</label>
               <label class="flex items-center gap-2 text-xs"><input type="checkbox" x-model="form.gateway"><span style="color:var(--amber)">Full-tunnel (route ALL traffic) — can cut off this panel / SSH on a server box.</span></label>
-              <div x-show="peerDirectSupported" class="space-y-2">
+              <div x-show="peerDirectSupported" class="space-y-2.5">
                 <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.peer_direct"> Allow direct peer connections</label>
-                <label class="ml-5 flex items-center gap-2 text-xs text-slate-300" title="Enable idle renewal on both clients."><input type="checkbox" x-model="form.peer_direct_idle" :disabled="!form.peer_direct"> Keep direct connections while idle</label>
+                <label class="flex items-center gap-2 text-xs text-slate-300" title="Enable idle renewal on both clients."><input type="checkbox" x-model="form.peer_direct_idle" :disabled="!form.peer_direct"> Keep direct connections while idle</label>
               </div>
             </div>
 
