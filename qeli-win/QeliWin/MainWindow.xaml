@@ -184,7 +184,7 @@
                         <TextBlock Text="{local:Loc New}" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
-                <Button x:Name="ImportBtn" Grid.Column="2" Click="OnImport" HorizontalAlignment="Stretch">
+                <Button x:Name="ImportBtn" Grid.Column="2" Click="OnImport" FontWeight="SemiBold" HorizontalAlignment="Stretch">
                     <StackPanel Orientation="Horizontal">
                         <Viewbox Width="14" Height="14" Margin="0,0,7,0" VerticalAlignment="Center">
                             <Path Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
