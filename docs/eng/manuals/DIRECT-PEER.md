@@ -214,6 +214,8 @@ The server, regular client, and gateway must support a mixed Direct Peer grant. 
 
 The grant binds the regular client's current VPN address to the private IPv4 prefixes that the gateway owns unambiguously. Both clients check these addresses on send and receive. The **Subnet routes** planner prepares reciprocal routes for two or more gateways. For a single gateway, add the regular client's route in its account settings.
 
+The end-to-end test uses two independent NATs and the kill switch. At cold start the VPN addresses switched to direct UDP in 4.40 seconds, before the routed grant was issued. Removing a conflicting route enabled direct forwarding to the subnet. With both TCP and UDP main tunnels, the test retained the TUN interfaces and an open TCP connection through path changes, 39 seconds of idle time, and grant revocation. [Lab results](../../../release/lab-results/direct-peer-host-lan-review-20261210.json).
+
 ### Idle renewal and path recovery
 
 After the first successful bidirectional check over UDP or TCP, both gateways request LAN grant renewals even without application traffic. Each grant lasts up to 30 seconds. The server renews it while both sessions remain active and the profile policy permits direct forwarding. Both gateways need idle renewal support. The existing direct-peer settings cover it. Control messages keep the main tunnel active, and probes check direct reachability and help maintain NAT mappings.

@@ -1,0 +1,283 @@
+{
+  "result": "PASS",
+  "source_commit": "0e32f9a420d69a2b53809da2269a595a3b3c57ad",
+  "linux_test_binary_sha256": "427ba4a7985fbce1286ded09352a50c4048b77c4a5c9f403d866202d4c759b9b",
+  "rust_peer_tests_passed": 112,
+  "topology": "Two Linux clients behind separate NATs with kill switch, one private IPv4 subnet behind the gateway. Controlled inbound TCP mapping on the test NAT.",
+  "scope": "Ordinary VPN client to registered gateway subnet and return traffic. TCP and UDP main tunnels.",
+  "cold_start_tcp": [
+    {
+      "case": "vpn_first",
+      "primary": "tcp",
+      "scope": null,
+      "direct_udp_seconds": 4.397
+    },
+    {
+      "case": "mixed_udp",
+      "primary": "tcp",
+      "path": "udp_direct",
+      "seconds": 2.0,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 36677,
+        "tcp_direct": 1334,
+        "relay": 59432
+      }
+    },
+    {
+      "case": "udp_blocked",
+      "primary": "tcp",
+      "path": "tcp_direct",
+      "seconds": 5.162,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 13829,
+        "tcp_direct": 87804,
+        "relay": 8387
+      }
+    },
+    {
+      "case": "both_blocked",
+      "primary": "tcp",
+      "path": "relay",
+      "seconds": 5.142,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 5301,
+        "tcp_direct": 12528,
+        "relay": 98600
+      }
+    },
+    {
+      "case": "udp_restored",
+      "primary": "tcp",
+      "path": "udp_direct",
+      "seconds": 2.987,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 38670,
+        "tcp_direct": 51027,
+        "relay": 53550
+      }
+    },
+    {
+      "case": "udp_after_idle",
+      "primary": "tcp",
+      "path": "udp_direct",
+      "seconds": 2.02,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 81129,
+        "tcp_direct": 274,
+        "relay": 3762
+      }
+    },
+    {
+      "case": "idle_renewal",
+      "primary": "tcp",
+      "idle_seconds": 39,
+      "renewals": 3
+    },
+    {
+      "case": "revoked_lan",
+      "primary": "tcp",
+      "path": "relay",
+      "seconds": 2.012,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 0,
+        "tcp_direct": 0,
+        "relay": 89648
+      }
+    }
+  ],
+  "conflict_removed_udp": [
+    {
+      "case": "vpn_first",
+      "primary": "udp",
+      "scope": null,
+      "direct_udp_seconds": 10.438
+    },
+    {
+      "case": "conflict_relay",
+      "primary": "udp",
+      "path": "relay",
+      "seconds": 2.143,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 0,
+        "tcp_direct": 0,
+        "relay": 106286
+      }
+    },
+    {
+      "case": "mixed_udp",
+      "primary": "udp",
+      "path": "udp_direct",
+      "seconds": 3.626,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 34044,
+        "tcp_direct": 1563,
+        "relay": 136530
+      }
+    },
+    {
+      "case": "udp_blocked",
+      "primary": "udp",
+      "path": "tcp_direct",
+      "seconds": 5.149,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 13550,
+        "tcp_direct": 82055,
+        "relay": 2668
+      }
+    },
+    {
+      "case": "both_blocked",
+      "primary": "udp",
+      "path": "relay",
+      "seconds": 5.311,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 5580,
+        "tcp_direct": 11295,
+        "relay": 101157
+      }
+    },
+    {
+      "case": "udp_restored",
+      "primary": "udp",
+      "path": "udp_direct",
+      "seconds": 3.1,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 39589,
+        "tcp_direct": 1884,
+        "relay": 108039
+      }
+    },
+    {
+      "case": "udp_after_idle",
+      "primary": "udp",
+      "path": "udp_direct",
+      "seconds": 1.853,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 81532,
+        "tcp_direct": 222,
+        "relay": 884
+      }
+    },
+    {
+      "case": "idle_renewal",
+      "primary": "udp",
+      "idle_seconds": 39,
+      "renewals": 2
+    },
+    {
+      "case": "revoked_lan",
+      "primary": "udp",
+      "path": "relay",
+      "seconds": 2.141,
+      "app_tcp_retained": true,
+      "tun_retained": true,
+      "bytes": {
+        "udp_direct": 0,
+        "tcp_direct": 52,
+        "relay": 98083
+      }
+    }
+  ],
+  "two_gateway_lan_v2": [
+    {
+      "case": "direct_udp",
+      "path": "udp_direct",
+      "seconds": 32.534,
+      "bytes": {
+        "udp_direct": 37343,
+        "tcp_direct": 222,
+        "relay": 565
+      },
+      "lan_source_retained": true,
+      "app_tcp_retained": true,
+      "tun_retained": true
+    },
+    {
+      "case": "peer_lan_v2",
+      "prefixes_per_gateway": 24,
+      "kernel_routes": 48,
+      "source_and_destination_prefix": 24
+    },
+    {
+      "case": "udp_blocked",
+      "path": "tcp_direct",
+      "seconds": 5.941,
+      "bytes": {
+        "udp_direct": 837,
+        "tcp_direct": 39810,
+        "relay": 399
+      },
+      "lan_source_retained": true,
+      "app_tcp_retained": true,
+      "tun_retained": true
+    },
+    {
+      "case": "both_blocked",
+      "path": "relay",
+      "seconds": 2.318,
+      "bytes": {
+        "udp_direct": 2511,
+        "tcp_direct": 120,
+        "relay": 107198
+      },
+      "lan_source_retained": true,
+      "app_tcp_retained": true,
+      "tun_retained": true
+    },
+    {
+      "case": "udp_restored",
+      "path": "udp_direct",
+      "seconds": 4.533,
+      "bytes": {
+        "udp_direct": 38407,
+        "tcp_direct": 274,
+        "relay": 463
+      },
+      "lan_source_retained": true,
+      "app_tcp_retained": true,
+      "tun_retained": true
+    },
+    {
+      "case": "revoked_lan",
+      "path": "relay",
+      "seconds": 2.624,
+      "bytes": {
+        "udp_direct": 0,
+        "tcp_direct": 0,
+        "relay": 98697
+      },
+      "lan_source_retained": true,
+      "app_tcp_retained": true,
+      "tun_retained": true
+    },
+    {
+      "case": "lan_route_cleanup",
+      "owned_removed": 23,
+      "foreign_preserved": true
+    }
+  ]
+}
