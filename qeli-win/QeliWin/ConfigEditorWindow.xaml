@@ -263,8 +263,8 @@
 
                         <CheckBox x:Name="PullRoutesBox" Content="{l:Loc PullRoutes}" IsChecked="True" Margin="0,0,0,8"/>
                         <StackPanel x:Name="PeerOptionsPanel" Margin="0,0,0,8">
-                            <CheckBox x:Name="PeerDirectBox" Content="{l:Loc EnableDirectPeer}"/>
-                            <CheckBox x:Name="PeerDirectIdleBox" Content="{l:Loc KeepDirectPeerIdle}" IsEnabled="{Binding IsChecked, ElementName=PeerDirectBox}" Margin="16,0,0,0" ToolTip="{l:Loc DirectPeerIdleHint}"/>
+                            <CheckBox x:Name="PeerDirectBox" Content="{l:Loc EnableDirectPeer}" Margin="0,0,0,8"/>
+                            <CheckBox x:Name="PeerDirectIdleBox" Content="{l:Loc KeepDirectPeerIdle}" IsEnabled="{Binding IsChecked, ElementName=PeerDirectBox}" ToolTip="{l:Loc DirectPeerIdleHint}"/>
                         </StackPanel>
                         <CheckBox x:Name="DisableSharingBox" Content="{l:Loc DisableSharing}" ToolTip="{l:Loc DisableSharingHint}" Margin="0,0,0,8"/>
                         <CheckBox x:Name="PersistentAdapterBox" Content="{l:Loc PersistentAdapter}" ToolTip="{l:Loc PersistentAdapterHint}" Margin="0,0,0,8"/>
