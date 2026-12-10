@@ -814,7 +814,7 @@
                   <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.peer_direct_lan ? 'translate-x-4' : 'translate-x-0.5'"></span>
                 </span>
               </button>
-              <label id="config-peer-direct-lan-label" for="config-peer-direct-lan-switch" class="cursor-pointer text-sm font-medium text-white">Allow direct routing between client IPv4 LANs</label>
+              <label id="config-peer-direct-lan-label" for="config-peer-direct-lan-switch" class="cursor-pointer text-sm font-medium text-white">Allow direct access to IPv4 subnets behind gateways</label>
             </div>
             <div class="field-toggle" x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'">
               <div class="flex-1">

@@ -93,7 +93,7 @@ IPv4 and must not overlap each other, the VPN pool or assigned VPN addresses.
 
 1. On the server, keep `tun.ip_mode = ipv4` or `tun.ip_mode = dual` in the existing
    profile. Add `routing.peer_direct_lan = true` to the Direct Peer settings.
-   The panel switch is **Allow direct routing between client IPv4 LANs**.
+   The panel switch is **Allow direct access to IPv4 subnets behind gateways**.
    Save and restart the VPN worker.
 
    ```ini
@@ -210,7 +210,7 @@ The server, regular client, and gateway must support a mixed Direct Peer grant. 
 
 1. Set `client_subnet = 192.168.3.0/24` on the OpenWrt account. Set `forward = true` on the gateway, and allow forwarding between the VPN and LAN in its firewall. The direct path requires forwarding to the LAN without NAT.
 2. Give the regular client a route to `192.168.3.0/24`, for example with `route = 192.168.3.0/24` on its account and `pull_routes` enabled. Only the gateway needs a `client_subnet` entry. If OpenWrt is not the LAN's default router, add a return route to the VPN pool via OpenWrt on that router.
-3. Reconnect and contact a LAN host. Traffic uses server forwarding while Qeli verifies the direct path. Once verified, the selected transport policy applies. Older clients continue to use server forwarding for the mixed pair. To renew in idle periods, enable `peer_direct_idle = true` on both participants.
+3. Reconnect and contact a LAN host. Traffic uses server forwarding while Qeli verifies the direct path. Once verified, the selected transport policy applies. After a cold start, the VPN addresses can connect directly during the LAN safety hold. When the hold ends or an overlapping prefix is removed, the server renegotiates an eligible VPN pair with the routed grant. Server forwarding carries traffic during renegotiation. Older clients continue to use server forwarding for the mixed pair. To renew in idle periods, enable `peer_direct_idle = true` on both participants.
 
 The grant binds the regular client's current VPN address to the private IPv4 prefixes that the gateway owns unambiguously. Both clients check these addresses on send and receive. The **Subnet routes** planner prepares reciprocal routes for two or more gateways. For a single gateway, add the regular client's route in its account settings.
 

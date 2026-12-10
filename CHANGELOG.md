@@ -6,6 +6,7 @@
 
 ## [0.8.6] — не выпущен
 
+- **VPN-клиент и подсеть за шлюзом.** Direct Peer связывает выданный IPv4-адрес обычного клиента с разрешённой подсетью за Linux-шлюзом. При появлении доступной подсети действующая VPN-пара согласует новое разрешение. Старые клиенты обращаются к подсети через сервер.
 - `peer_direct_idle = true` на обоих клиентах сохраняет проверенную прямую
   связь между VPN-адресами в простое. Оба переключателя Direct Peer доступны
   в Android, iOS, macOS, Windows, форме исходящих подключений панели и LuCI
@@ -220,6 +221,7 @@
   `worker_recovered`, both off by default).
 
 - **Direct Peer.** Compatible clients on one profile can opt in with `peer_direct = true`. The server matches their assigned VPN addresses, verifies both participants' consent, and authorizes paths on demand. In `auto`, verified UDP comes first, then verified TCP, then server forwarding. `prefer_tcp`, `udp_only`, and `tcp_only` are also available. TCP and UDP can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. If the peers cannot agree on a cipher or verify a path, they use server forwarding.
+- **VPN client to a gateway subnet.** Direct Peer connects a regular client's assigned IPv4 address to an authorized subnet behind a Linux gateway. An existing VPN pair renegotiates when the subnet becomes eligible. Older clients reach it through the server.
 - **Subnets behind gateways.** The server batches `client_subnet` installation with a 16 KiB account budget. Direct grants carry longer IPv4 prefix lists in `PEER_LAN_V2` with a separate 4 KiB budget, up to 792 prefixes across the pair. Old gateways use V1 for short lists and relay when a full compatible grant is unavailable. The server paces initial invitations, retries incomplete V2 grants without changing their identity, and preserves unrelated host routes during cleanup.
 - **Recovery.** Verified LAN grants renew while idle. Probes check both reachability and delivery at packet sizes used by the session. Qeli recovers the direct path after an outage, retries grant revocation, and lets unsent packets fall back to the server. Oversized direct UDP packets fall back to the server path, with queue capacity reserved for the main TCP tunnel. On Linux, recovery of a stalled main TCP connection verifies the replacement socket before switching.
 - **Availability and controls.** Stock Linux amd64/arm64 and Android, macOS/iOS native recipes, and supported OpenWrt/Keenetic builds include the shared direct core. macOS with the Qeli kill switch and MIPS use server forwarding. The Windows GUI and CLI native recipe enables Direct Peer and verifies the kill-switch callback export. Android reports path changes and final counters. The panel shows directional traffic, ciphers, recent refusals, and pending revocations. Operators can pause pairs or require server forwarding for an account with `peer_direct_disabled`. TCP profiles release the UDP observation socket after a reload disables direct connections.

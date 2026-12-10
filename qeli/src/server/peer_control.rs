@@ -1160,43 +1160,18 @@ impl SessionMap {
             );
             return None;
         }
-        let lan = (exchange.initiator.address.is_ipv4() && exchange.invited.address.is_ipv4())
-            .then(|| policy.scope(self, &initiator, &invited)).flatten().filter(|scope| {
-            [exchange.initiator_endpoint.ip(), endpoint.ip()].into_iter().all(|ip| {
-                !matches!(ip, IpAddr::V4(ip) if scope.local.iter().chain(scope.peer.iter()).any(|net| net.contains(&ip)))
-            })
-        });
-        if exchange.acceptance.is_none()
-            && lan.as_ref().is_some_and(|scope| {
-                !self.peer_exchanges.allows_scope(
-                    scope,
-                    [initiator.session_id, invited.session_id],
-                    now,
-                ) || self.peer_exchanges.active.values().any(|old| {
-                    if old.deadline <= now || old.acceptance.is_none() {
-                        return false;
-                    }
-                    let Some(previous) = old.lan.as_ref() else {
-                        return false;
-                    };
-                    let new = [
-                        (initiator.session_id, &scope.local),
-                        (invited.session_id, &scope.peer),
-                    ];
-                    let previous = [
-                        (old.initiator.session_id, &previous.local),
-                        (old.invited.session_id, &previous.peer),
-                    ];
-                    new.iter().any(|(owner, prefix)| {
-                        previous.iter().any(|(old_owner, old_prefix)| {
-                            owner != old_owner && prefix.overlaps_with(old_prefix)
-                        })
-                    })
-                })
-            })
-        {
-            return None;
-        }
+        let lan = if exchange.acceptance.is_none() {
+            let pair = [&*initiator, &*invited];
+            match self.routed_scope(policy, &exchange, pair, endpoint) {
+                Some(scope) if self.routed_scope_allowed(&scope, pair, now) => Some(scope),
+                Some(scope) if !scope.is_host_lan() => return None,
+                // The startup and prefix ownership guards restrict routed
+                // addresses. The two exact leases can still form a VPN pair.
+                _ => None,
+            }
+        } else {
+            None
+        };
         let stored = self.peer_exchanges.active.get_mut(&id)?;
         if let Some(accepted) = stored.acceptance {
             if accepted != (request_id, key, endpoint)
@@ -1261,6 +1236,11 @@ impl SessionMap {
         if expected_ip != observed {
             // Roaming changed the authenticated underlay. Both owners must authorize a new pair.
             return self.revoke_pair(id);
+        }
+        if self.mixed_upgrade_ready(policy, &old, &pair, now) {
+            // Scope changes require fresh bilateral consent. Release the old
+            // VPN-only grant and let active traffic negotiate the routed pair.
+            return self.retry_pair(id);
         }
         let stored = self
             .peer_exchanges
@@ -1393,6 +1373,74 @@ impl SessionMap {
             .get_mut(&id)
             .expect("locked exchange")
             .reports[role] = Some(sample);
+    }
+
+    fn routed_scope(
+        &self,
+        policy: Policy<'_>,
+        exchange: &Exchange,
+        pair: [&SessionShared; 2],
+        invited_endpoint: SocketAddr,
+    ) -> Option<LanScope> {
+        if !exchange.initiator.address.is_ipv4() || !exchange.invited.address.is_ipv4() {
+            return None;
+        }
+        let scope = policy.scope(self, pair[0], pair[1])?;
+        let endpoints = [exchange.initiator_endpoint.ip(), invited_endpoint.ip()];
+        (!endpoints.into_iter().any(|ip| {
+            matches!(ip, IpAddr::V4(ip) if scope.local.iter().chain(scope.peer.iter()).any(|net| net.contains(&ip)))
+        })).then_some(scope)
+    }
+
+    fn routed_scope_allowed(
+        &self,
+        scope: &LanScope,
+        pair: [&SessionShared; 2],
+        now: Instant,
+    ) -> bool {
+        self.peer_exchanges
+            .allows_scope(scope, pair.map(|session| session.session_id), now)
+            && !self.peer_exchanges.active.values().any(|old| {
+                let Some(previous) = old.lan.as_ref().filter(|_| old.has_active_grant(now)) else {
+                    return false;
+                };
+                let new = [
+                    (pair[0].session_id, &scope.local),
+                    (pair[1].session_id, &scope.peer),
+                ];
+                let previous = [
+                    (old.initiator.session_id, &previous.local),
+                    (old.invited.session_id, &previous.peer),
+                ];
+                new.iter().any(|(owner, prefix)| {
+                    previous.iter().any(|(old_owner, old_prefix)| {
+                        owner != old_owner && prefix.overlaps_with(old_prefix)
+                    })
+                })
+            })
+    }
+
+    fn mixed_upgrade_ready(
+        &self,
+        policy: Policy<'_>,
+        exchange: &Exchange,
+        pair: &[Arc<SessionShared>; 2],
+        now: Instant,
+    ) -> bool {
+        let Some((_, _, endpoint)) = exchange.acceptance else {
+            return false;
+        };
+        if exchange.lan.is_some()
+            || !exchange.has_active_grant(now)
+            || !self.peer_exchanges.lan_ready(now)
+        {
+            return false;
+        }
+        let pair = pair.each_ref().map(Arc::as_ref);
+        self.routed_scope(policy, exchange, pair, endpoint)
+            .is_some_and(|scope| {
+                scope.is_host_lan() && self.routed_scope_allowed(&scope, pair, now)
+            })
     }
 
     fn live_pair(
@@ -1994,19 +2042,28 @@ pub(super) async fn reconcile(profile: &ProfileRuntime) {
     let users = profile.peer_users.read().await;
     let mut sessions = profile.sessions.write().await;
     let policy = Policy::profile(profile, &users);
-    let revoked: Vec<_> = sessions
+    let now = Instant::now();
+    let changed: Vec<_> = sessions
         .peer_exchanges
         .active
         .iter()
-        .filter_map(|(id, exchange)| {
-            sessions
-                .live_pair(policy, exchange)
-                .is_none()
-                .then_some(*id)
-        })
+        .filter_map(
+            |(&id, exchange)| match sessions.live_pair(policy, exchange) {
+                None => Some((id, false)),
+                Some(pair) if sessions.mixed_upgrade_ready(policy, exchange, &pair, now) => {
+                    Some((id, true))
+                }
+                _ => None,
+            },
+        )
         .collect();
-    for id in revoked {
-        for (recipient, frame) in sessions.revoke_policy_pair(id, Instant::now()) {
+    for (id, upgrade) in changed {
+        let deliveries = if upgrade {
+            sessions.retry_pair(id)
+        } else {
+            sessions.revoke_policy_pair(id, now)
+        };
+        for (recipient, frame) in deliveries {
             send(&recipient, frame);
         }
     }

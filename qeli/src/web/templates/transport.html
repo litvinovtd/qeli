@@ -792,7 +792,10 @@ function transportHealthPage() {
       return [['UDP', endpoint.report.udp_cipher], ['TCP', endpoint.report.tcp_cipher]]
         .filter(([, cipher]) => cipher).map(([transport, cipher]) => transport + ' · ' + cipher).join(' / ');
     },
-    peerLanPrefixes(pair, index) { return pair.lan?.[index]?.join(', ') || ''; },
+    peerLanPrefixes(pair, index) {
+      const prefixes = pair.lan?.[index];
+      return prefixes ? (prefixes.length ? prefixes.join(', ') : qeliT('VPN address only')) : '';
+    },
     peerAge(value) { return value == null ? '—' : value + ' ' + qeliT('sec'); },
     reportLabel(endpoint) {
       if (!endpoint.telemetry_supported) return qeliT('Client telemetry unavailable');

@@ -1,5 +1,5 @@
-//! Direct carriers share the primary session's TUN. Only the exact authorized
-//! lease pair is eligible, and lack of an authenticated, responsive path leaves
+//! Direct carriers share the primary session's TUN. The authorized VPN leases
+//! and routed IPv4 scope govern eligibility. Without a verified path, the client leaves
 //! the original packet with the ordinary relay writer.
 use super::peer_control::{
     IdleRetention, PeerConsent, PeerGrant, SessionConsent, SharedPeerConsent,

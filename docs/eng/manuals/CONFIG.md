@@ -2062,7 +2062,7 @@ else, only takes effect on UDP; an explicit `mtu` does not disable probing.
 
 <a id="direct-peer"></a>
 
-The server option `routing.peer_direct_lan` enables direct forwarding between private IPv4 LANs routed through Linux gateways. [Setup and limitations](DIRECT-PEER.md#direct-routing-between-ipv4-networks-behind-linux-gateways).
+The server option `routing.peer_direct_lan` enables direct forwarding between private IPv4 subnets behind Linux gateways and between a regular client's VPN address and a routed subnet. [Setup and limitations](DIRECT-PEER.md#a-vpn-client-and-a-subnet-behind-one-gateway).
 
 ### Direct connections within one profile
 
@@ -3994,7 +3994,7 @@ Server-side routing for the profile (client-side routing keys are in the "Client
 | `enabled` | `true` | whether this profile is active. `true` = bound and served; `false` = kept in the config but **skipped at startup** (turn an interface off without deleting it). Omitting the key keeps the profile enabled. At least one profile must remain enabled; `check-config`, server startup and panel saves reject an INI with every profile disabled |
 | `routing.client_to_client` | `false` | allow client↔client traffic within the tunnel subnet. **Enforced** server-side: when `false` (the default) a packet whose source IP is one client and whose destination is another client is dropped — clients are isolated. Internet traffic (external source) is unaffected |
 | `routing.peer_direct` | `false` | Enables the experimental direct peer feature on supported builds for TUN profiles that allow `routing.client_to_client`. [Configuration and diagnostics](#direct-peer) |
-| `routing.peer_direct_lan` | `false` | Allows direct forwarding between private IPv4 LANs behind Linux gateways. Requires `routing.peer_direct` and an IPv4 or dual-stack TUN. |
+| `routing.peer_direct_lan` | `false` | Allows direct forwarding between private IPv4 subnets behind Linux gateways and between a VPN client and one of those subnets. Requires `routing.peer_direct` and an IPv4 or dual-stack TUN. |
 | `routing.peer_direct_cipher` | `auto` | Cipher policy for direct TCP/UDP in this profile. Applied after a worker restart. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
 | `routing.forward_private` | `true` | with NAT44 disabled, enable source-preserving IPv4 transit through the server; with `routing.nat.enabled = true`, this key adds no separate LAN permits; inactive in IPv6-only mode |
 | `routing.nat.enabled` | `false` | IPv4 NAT44/MASQUERADE for client Internet traffic; rejected in IPv6-only mode. TUN traffic to destinations outside RFC1918 through any interface other than the selected WAN is dropped even with `FORWARD ACCEPT`; RFC1918 destinations (`10/8`, `172.16/12`, `192.168/16`) retain the administrator firewall policy and can leave another interface without NAT. For LANs using other address ranges, use source-preserving routing without NAT or the selected WAN |

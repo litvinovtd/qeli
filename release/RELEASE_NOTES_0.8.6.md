@@ -8,6 +8,7 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 
 ### Прямая связь и подсети за шлюзами
 
+- Обычный VPN-клиент может обращаться напрямую к частной IPv4-подсети за Linux-шлюзом. Сервер согласует разрешение по выданному VPN-адресу и маршруту учётной записи шлюза. Для старых клиентов пересылка в подсеть идёт через сервер.
 - **Маскировка.** В 0.8.6 прямые соединения Direct Peer по UDP и TCP шифруются и используют собственный формат пакетов. Маскировка, настроенная для туннеля до сервера, на прямом пути не применяется.
 - В режиме `auto` Qeli предпочитает проверенный UDP, затем проверенный TCP. В INI доступны `prefer_tcp`, `udp_only` и `tcp_only`. Для прямого канала можно выбрать AES-128-GCM, AES-256-GCM или ChaCha20-Poly1305. При несовместимых настройках или недоступности выбранного транспорта работает серверная пересылка.
 - Штатные Linux amd64/arm64 и Android поддерживают прямые пути. Direct Peer включён в штатной DLL Windows x64 для GUI и CLI. При полном туннеле через Wintun и включённом kill switch разрешения Windows Firewall и WinDivert ограничены сокетами Qeli. При отказе в разрешении или при kill switch с фильтрацией по приложениям пара использует сервер. Нативные сборки macOS и iOS включают ядро Direct Peer. При включённом kill switch Qeli в macOS прямой трафик идёт через сервер. Поддержка OpenWrt и Keenetic зависит от архитектуры и рецепта. MIPS использует сервер. [Матрица платформ](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md#где-работает).
@@ -15,7 +16,7 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
   веб-панели откройте **Конфигурация → нужный TUN-профиль → Маршрутизация**.
   При включённых **Маршрутизация клиент-клиент** и **Разрешить прямую связь
   между клиентами, включившими её** включите отдельный переключатель
-  **Разрешить прямую маршрутизацию между IPv4-сетями клиентов**. Он доступен
+  **Разрешить прямой доступ к IPv4-подсетям за шлюзами**. Он доступен
   в профилях IPv4 и dual-stack. В серверном INI ему соответствует
   `routing.peer_direct_lan = true` в секции `[profile:<имя>]`. Сохраните изменения
   и перезапустите обработчик VPN (**Применить и перезапустить** в панели).
@@ -77,13 +78,14 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and local network gatew
 
 ### Direct paths and subnets behind gateways
 
+- A regular VPN client can connect directly to a private IPv4 subnet behind a Linux gateway. The server authorizes the assigned VPN address and the subnet registered to the gateway account. Older clients reach the subnet through the server.
 - **Traffic masking.** In 0.8.6, Direct Peer encrypts direct UDP and TCP connections and uses its own packet format. The masking configured for the tunnel to the server does not apply to a direct path.
 - In `auto` mode, Qeli prefers verified UDP, followed by verified TCP. The INI also supports `prefer_tcp`, `udp_only`, and `tcp_only`. Direct connections can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. Server forwarding remains available when cipher policies differ or the selected transport is unavailable.
 - Stock Linux amd64/arm64 and Android builds support direct paths. The stock Windows x64 DLL includes Direct Peer for GUI and CLI. With the full-tunnel Wintun kill switch, Windows Firewall and WinDivert permits are scoped to Qeli sockets. The pair uses server forwarding if a permit is denied or the kill switch is active with per-app filtering. macOS and iOS native recipes include the Direct Peer core. macOS uses the server when the Qeli kill switch is active. OpenWrt and Keenetic support depends on architecture and build recipe. MIPS uses server forwarding. [Platform matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md#availability).
 - Linux gateways can connect private IPv4 LANs directly. In the web panel, open
   **Config → the relevant TUN profile → Routing**. With **Client-to-client
   routing** and **Allow direct connections between consenting peers** on,
-  enable the separate **Allow direct routing between client IPv4 LANs** switch.
+  enable the separate **Allow direct access to IPv4 subnets behind gateways** switch.
   It is available for IPv4 and dual-stack profiles. In the server INI, set
   `routing.peer_direct_lan = true` in the relevant `[profile:<name>]` section.
   Save and restart the VPN worker (**Apply & Restart** in the panel).
