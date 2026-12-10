@@ -144,8 +144,15 @@ pub struct LanScope {
 }
 
 impl LanScope {
+    /// One empty list restricts that side to its authenticated VPN lease.
+    pub(crate) fn is_host_lan(&self) -> bool {
+        self.local.is_empty() != self.peer.is_empty()
+    }
+
     pub(crate) fn requires_v2(&self) -> bool {
-        self.local.0.len() > LAN_V1_PREFIXES || self.peer.0.len() > LAN_V1_PREFIXES
+        self.is_host_lan()
+            || self.local.0.len() > LAN_V1_PREFIXES
+            || self.peer.0.len() > LAN_V1_PREFIXES
     }
 
     pub(crate) fn fits_v2(&self) -> bool {
@@ -159,8 +166,7 @@ impl LanScope {
         let IpAddr::V4(peer) = addresses.peer else {
             return false;
         };
-        !self.local.is_empty()
-            && !self.peer.is_empty()
+        !(self.local.is_empty() && self.peer.is_empty())
             && !self.local.contains(local.into())
             && !self.local.contains(peer.into())
             && !self.peer.contains(local.into())
@@ -168,23 +174,30 @@ impl LanScope {
             && !self.local.overlaps_with(&self.peer)
     }
 
-    #[cfg(all(
-        feature = "experimental-peer-client",
-        any(
-            target_os = "linux",
-            target_os = "android",
-            target_os = "windows",
-            target_os = "macos",
-            target_os = "ios"
+    #[cfg(any(
+        test,
+        feature = "experimental-peer-control",
+        all(
+            feature = "experimental-peer-client",
+            any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            )
         )
     ))]
-    pub(crate) fn matches(&self, local: IpAddr, peer: IpAddr) -> bool {
-        let host = |prefixes: &LanPrefixes, address| {
+    pub(crate) fn matches(&self, leases: Addresses, local: IpAddr, peer: IpAddr) -> bool {
+        let host = |prefixes: &LanPrefixes, lease, address| {
+            if prefixes.is_empty() {
+                return address == lease;
+            }
             matches!(address, IpAddr::V4(ip) if valid_lease(address) && prefixes.iter().any(|net| {
                 net.contains(&ip) && (net.prefix_len() >= 31 || (ip != net.network() && ip != net.broadcast()))
             }))
         };
-        host(&self.local, local) && host(&self.peer, peer)
+        host(&self.local, leases.local, local) && host(&self.peer, leases.peer, peer)
     }
 }
 
@@ -209,7 +222,7 @@ fn read_prefixes(input: &mut &[u8], v2: bool) -> Result<LanPrefixes, ControlV2Er
         let [count] = take(input)?;
         usize::from(count)
     };
-    if count == 0 || count > input.len() / PREFIX_BYTES || (!v2 && count > LAN_V1_PREFIXES) {
+    if count > input.len() / PREFIX_BYTES || (!v2 && !(1..=LAN_V1_PREFIXES).contains(&count)) {
         return Err(Invalid);
     }
     let mut prefixes = LanPrefixes::default();
@@ -1003,6 +1016,59 @@ mod tests {
                 .insert(unsafe_network.parse().unwrap())
                 .is_none());
         }
+    }
+
+    #[test]
+    fn peer_host_lan_grant_round_trips_in_both_directions() {
+        let pair = addresses("10.77.0.2", "10.77.0.3");
+        let mut lan = LanPrefixes::default();
+        lan.insert("192.168.10.0/24".parse().unwrap()).unwrap();
+        let host = "192.168.10.10".parse().unwrap();
+        let outside = "192.168.20.10".parse().unwrap();
+        let broadcast = "192.168.10.255".parse().unwrap();
+        let other_lease = "10.77.0.9".parse().unwrap();
+        let outbound = LanScope {
+            local: LanPrefixes::default(),
+            peer: lan.clone(),
+        };
+        let inbound = LanScope {
+            local: lan,
+            peer: LanPrefixes::default(),
+        };
+        assert!(outbound.matches(pair, pair.local, host));
+        assert!(!outbound.matches(pair, other_lease, host));
+        assert!(!outbound.matches(pair, pair.local, outside));
+        assert!(!outbound.matches(pair, pair.local, broadcast));
+        let reversed = Addresses {
+            local: pair.peer,
+            peer: pair.local,
+        };
+        assert!(inbound.matches(reversed, host, pair.local));
+        assert!(!inbound.matches(reversed, host, other_lease));
+
+        let grant = |addresses, scope| Message::Grant {
+            id: ID,
+            request_id: REQUEST,
+            addresses,
+            local_key: FIRST,
+            peer_key: SECOND,
+            endpoint: "198.51.100.2:45444".parse().unwrap(),
+            lan: Some(scope),
+            cipher: PeerCipher::Auto,
+            details: false,
+            valid_seconds: MAX_GRANT_SECONDS,
+        };
+        for message in [grant(pair, outbound), grant(reversed, inbound)] {
+            let packet = message.encode(1).unwrap();
+            let frame = control_v2::decode(&packet).unwrap();
+            assert_eq!(frame.message_type, LAN_GRANT_V2);
+            assert!(Message::decode(frame, Direction::ServerToClient).unwrap() == Some(message));
+        }
+        let empty = LanScope {
+            local: LanPrefixes::default(),
+            peer: LanPrefixes::default(),
+        };
+        assert!(grant(pair, empty).encode(1).is_err());
     }
 
     #[test]

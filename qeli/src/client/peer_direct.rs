@@ -450,7 +450,7 @@ fn eligible(
         (ip.destination, ip.source)
     };
     if (local, remote) != (pair.local, pair.peer)
-        && !lan.is_some_and(|scope| scope.matches(local, remote))
+        && !lan.is_some_and(|scope| scope.matches(pair, local, remote))
     {
         return false;
     }
@@ -782,7 +782,7 @@ impl DirectPaths {
                     .as_ref()
                     .and_then(|current| current.grant.lan.as_ref());
                 (c.pair == pair
-                    || lan.is_some_and(|scope| scope.matches(ip.source, ip.destination)))
+                    || lan.is_some_and(|scope| scope.matches(c.pair, ip.source, ip.destination)))
                     && eligible(packet, c.pair, lan, s.sink.mtu, true)
             })
             .is_some_and(|c| c.try_send(packet))

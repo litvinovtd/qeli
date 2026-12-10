@@ -202,7 +202,17 @@ Traffic starts on the relay. In `auto` mode, the client then prefers verified UD
 
 After starting a profile, the server waits 30 seconds before issuing LAN grants. This lets any grants still held by gateways from the previous profile instance expire. After a revocation, the server waits for the old grant to expire before assigning a conflicting prefix to a different gateway. Unrelated pairs can negotiate during that interval. A successful reload can disable LAN grants. Enabling them requires a worker restart.
 
-In a LAN-enabled profile, the server spaces new invitations between IPv4 peers that both advertise `PEER_LAN_V2` at least 250 ms apart. This spreads out direct socket and kill-switch setup and also applies when the pair can use a short V1 grant. Existing grants renew on their own schedule. Traffic uses the server while a pair waits. The server reports this delay as `lan_proposal_pacing`.
+In a LAN-enabled profile, the server spaces new IPv4 invitations at least 250 ms apart when both gateways advertise `PEER_LAN_V2` or both peers support mixed grants. This spreads out direct socket and kill-switch setup and also applies when the pair can use a short V1 grant. Existing grants renew on their own schedule. Traffic uses the server while a pair waits. The server reports this delay as `lan_proposal_pacing`.
+
+### A VPN client and a subnet behind one gateway
+
+The server, regular client, and gateway must support a mixed Direct Peer grant. Both participants need an IPv4 VPN address. On the server, use `routing.client_to_client = true`, `routing.peer_direct = true`, and `routing.peer_direct_lan = true`. Set `peer_direct = true` on both clients.
+
+1. Set `client_subnet = 192.168.3.0/24` on the OpenWrt account. Set `forward = true` on the gateway, and allow forwarding between the VPN and LAN in its firewall. The direct path requires forwarding to the LAN without NAT.
+2. Give the regular client a route to `192.168.3.0/24`, for example with `route = 192.168.3.0/24` on its account and `pull_routes` enabled. Only the gateway needs a `client_subnet` entry. If OpenWrt is not the LAN's default router, add a return route to the VPN pool via OpenWrt on that router.
+3. Reconnect and contact a LAN host. Traffic uses server forwarding while Qeli verifies the direct path. Once verified, the selected transport policy applies. Older clients continue to use server forwarding for the mixed pair. To renew in idle periods, enable `peer_direct_idle = true` on both participants.
+
+The grant binds the regular client's current VPN address to the private IPv4 prefixes that the gateway owns unambiguously. Both clients check these addresses on send and receive. The **Subnet routes** planner prepares reciprocal routes for two or more gateways. For a single gateway, add the regular client's route in its account settings.
 
 ### Idle renewal and path recovery
 

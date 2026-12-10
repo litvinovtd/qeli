@@ -42,6 +42,7 @@ pub(super) struct SessionConsent {
     leases: Vec<IpAddr>,
     lan_enabled: bool,
     lan_v2: bool,
+    host_lan: bool,
     lan_frames: control_v2::Reassembler,
     pub(super) lifecycle: bool,
     releases: VecDeque<ExchangeId>,
@@ -189,8 +190,13 @@ impl SessionConsent {
                 details,
                 ..
             } => {
-                if (lan.is_none() || self.lan_enabled)
-                    && (cipher == PeerCipher::Auto || self.cipher_negotiated)
+                if lan.as_ref().is_none_or(|scope| {
+                    if scope.is_host_lan() {
+                        self.host_lan && (scope.local.is_empty() || self.lan_enabled)
+                    } else {
+                        self.lan_enabled && (!scope.requires_v2() || self.lan_v2)
+                    }
+                }) && (cipher == PeerCipher::Auto || self.cipher_negotiated)
                     && (!details || self.details)
                     && !self.is_retired(id)
                 {
@@ -303,6 +309,15 @@ pub(super) fn peer_consent_session(
             }) && client.is_some_and(|caps| {
                 caps.core_bits & crate::protocol::capabilities::client_capability::PEER_LAN_V2 != 0
             }),
+            host_lan: server.is_some_and(|caps| {
+                caps.contains(
+                    crate::protocol::capabilities::server_capability::PEER_LAN_V2
+                        | crate::protocol::capabilities::server_capability::PEER_LAN_HOST_V1,
+                )
+            }) && client.is_some_and(|caps| {
+                caps.core_bits & crate::protocol::capabilities::client_capability::PEER_LAN_HOST_V1
+                    != 0
+            }),
             lifecycle: server.is_some_and(|caps| {
                 caps.contains(crate::protocol::capabilities::server_capability::PEER_LIFECYCLE_V1)
             }) && client.is_some_and(|caps| {
@@ -325,7 +340,7 @@ pub(super) fn receive_peer_control(state: &SharedPeerConsent, bytes: &[u8]) -> b
         let now = Instant::now();
         let assembled;
         let frame = if frame.message_type == peer::LAN_GRANT_V2 {
-            if !state.lan_enabled || !state.lan_v2 {
+            if !(state.lan_v2 || state.host_lan) {
                 return true;
             }
             let Ok(control_v2::ReassemblyOutcome::Complete(message)) =
@@ -541,7 +556,9 @@ impl PeerConsent {
     }
 
     pub(super) fn note_verified_path(&mut self, grant: &PeerGrant, now: Instant) {
-        if !(grant.lan.is_some() || self.keep_idle) || !self.permits(grant, now) {
+        if !(grant.lan.as_ref().is_some_and(|scope| !scope.is_host_lan()) || self.keep_idle)
+            || !self.permits(grant, now)
+        {
             return;
         }
         if let State::Granted { verified_path, .. } = &mut self.state {
@@ -557,7 +574,7 @@ impl PeerConsent {
                 lan,
                 ..
             } if now < *until => {
-                if lan.is_some() {
+                if lan.as_ref().is_some_and(|scope| !scope.is_host_lan()) {
                     IdleRetention::VerifiedLan
                 } else {
                     IdleRetention::VerifiedVpn
@@ -1198,6 +1215,61 @@ mod tests {
             Message::decode(frame, peer::Direction::ClientToServer).unwrap(),
             Some(Message::RequestObservation { .. })
         ));
+    }
+
+    #[test]
+    fn peer_host_lan_requires_negotiation_and_explicit_idle_opt_in() {
+        let start = Instant::now();
+        for (host_lan, forwards_lan, local_prefix, idle, admitted) in [
+            (false, false, false, false, false),
+            (false, true, true, false, false),
+            (true, false, true, false, false),
+            (true, true, true, false, true),
+            (true, false, false, false, true),
+            (true, false, false, true, true),
+        ] {
+            let mut client = client();
+            client.keep_idle = idle;
+            let (request, _) = sent(&mut client, start);
+            let mut message = grant(&client, request, ID, MAX_GRANT_SECONDS);
+            let Message::Grant { lan, .. } = &mut message else {
+                unreachable!()
+            };
+            let mut scope = LanScope {
+                local: Default::default(),
+                peer: Default::default(),
+            };
+            let prefixes = if local_prefix {
+                &mut scope.local
+            } else {
+                &mut scope.peer
+            };
+            prefixes.insert("192.168.10.0/24".parse().unwrap()).unwrap();
+            *lan = Some(scope);
+            let pair = Arc::new(Mutex::new(client));
+            let session = Some(Arc::new(Mutex::new(SessionConsent {
+                host_lan,
+                lan_enabled: forwards_lan,
+                lan_v2: forwards_lan,
+                pairs: VecDeque::from([pair.clone()]),
+                ..SessionConsent::default()
+            })));
+            for packet in message.encode_frames(1).unwrap() {
+                assert!(receive_peer_control(&session, &packet));
+            }
+            let mut consent = lock_or_recover(&pair, "test");
+            let now = Instant::now() + Duration::from_secs(18);
+            let received = consent.grant(now);
+            assert_eq!(received.is_some(), admitted);
+            if let Some(grant) = received {
+                consent.note_verified_path(&grant, now);
+                assert_eq!(consent.keeps_idle_grant(now), idle);
+                assert_eq!(
+                    matches!(consent.poll(now), Some(Message::Renew { .. })),
+                    idle
+                );
+            }
+        }
     }
 
     #[test]

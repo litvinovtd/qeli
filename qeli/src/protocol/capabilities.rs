@@ -44,6 +44,7 @@ pub mod server_capability {
     pub const PEER_CONTINUITY_V1: u64 = 1 << 17;
     pub const PEER_LAN_V1: u64 = 1 << 18;
     pub const PEER_LAN_V2: u64 = 1 << 26;
+    pub const PEER_LAN_HOST_V1: u64 = 1 << 27;
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 19;
     pub const TCP_ACK_RECOVERY_V1: u64 = 1 << 20;
     pub const TCP_ACK_RECOVERY_V2: u64 = 1 << 21;
@@ -78,6 +79,7 @@ pub mod client_capability {
     pub const PEER_CONTINUITY_V1: u64 = 1 << 16;
     pub const PEER_LAN_V1: u64 = 1 << 17;
     pub const PEER_LAN_V2: u64 = 1 << 23;
+    pub const PEER_LAN_HOST_V1: u64 = 1 << 24;
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 18;
     pub const PEER_TELEMETRY_V1: u64 = 1 << 19;
     pub const PEER_REVOKE_ACK_V1: u64 = 1 << 20;
@@ -462,6 +464,9 @@ pub fn negotiate_client_capabilities(
         }
         if server.contains(server_capability::PEER_DETAILS_V1) {
             core_bits |= client_capability::PEER_DETAILS_V1;
+        }
+        if server.contains(server_capability::PEER_LAN_V2 | server_capability::PEER_LAN_HOST_V1) {
+            core_bits |= client_capability::PEER_LAN_HOST_V1;
         }
     }
     #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]

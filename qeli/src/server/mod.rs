@@ -555,9 +555,8 @@ impl SessionMap {
             .map(|route| &route.session)
     }
 
-    /// Classify a packet whose source has already passed `source_owned_by`. Only
-    /// two exact leases can identify a peer pair. The existing relay also serves
-    /// delegated networks and authorized exit traffic.
+    /// Classify a packet whose source has already passed `source_owned_by`.
+    /// The relay distinguishes exact leases from routed subnets and exit traffic.
     fn client_relay_destination(
         &self,
         source_session_id: u64,
@@ -1198,7 +1197,8 @@ impl ProfileRuntime {
             return crate::protocol::capabilities::ServerCapabilities {
                 bits: caps.bits
                     | crate::protocol::capabilities::server_capability::PEER_LAN_V1
-                    | crate::protocol::capabilities::server_capability::PEER_LAN_V2,
+                    | crate::protocol::capabilities::server_capability::PEER_LAN_V2
+                    | crate::protocol::capabilities::server_capability::PEER_LAN_HOST_V1,
                 ..caps
             };
         }

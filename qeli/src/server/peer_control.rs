@@ -36,6 +36,7 @@ pub(crate) struct Discovery {
     recent: std::sync::Mutex<VecDeque<(Addresses, Instant)>>,
     lan: bool,
     lan_v2: bool,
+    host_lan: bool,
     lifecycle: bool,
     telemetry: bool,
     revoke_ack: bool,
@@ -63,6 +64,10 @@ impl Discovery {
                 server_capability::PEER_LAN_V2,
                 client_capability::PEER_LAN_V2,
             ),
+            host_lan: both(
+                server_capability::PEER_LAN_V2 | server_capability::PEER_LAN_HOST_V1,
+                client_capability::PEER_LAN_HOST_V1,
+            ),
             lifecycle: both(
                 server_capability::PEER_LIFECYCLE_V1,
                 client_capability::PEER_LIFECYCLE_V1,
@@ -84,6 +89,14 @@ impl Discovery {
                 client_capability::PEER_DETAILS_V1,
             ),
         })
+    }
+
+    fn host_lan_with(&self, other: &Self) -> bool {
+        self.host_lan && other.host_lan && (self.lan || other.lan)
+    }
+
+    fn lan_with(&self, other: &Self) -> bool {
+        (self.lan && other.lan) || self.host_lan_with(other)
     }
 
     fn admit(&self, pair: Addresses, now: Instant) -> bool {
@@ -127,28 +140,30 @@ pub(super) fn hint(
         if !profile.peer_lan_enabled.load(Ordering::Acquire) {
             return;
         }
-        let Some((source, destination)) = sessions
-            .source_route_lookup(local)
-            .zip(sessions.source_route_lookup(peer))
-        else {
+        if !local.is_ipv4() || !peer.is_ipv4() {
+            return;
+        }
+        let owner = |address| {
+            sessions
+                .get_by_address(address)
+                .or_else(|| sessions.source_route_lookup(address))
+        };
+        let Some((source, destination)) = owner(local).zip(owner(peer)) else {
             return;
         };
-        let addresses = Addresses {
-            local: source.client_ip,
-            peer: destination.client_ip,
-        };
-        if !local.is_ipv4()
-            || !peer.is_ipv4()
-            || !addresses.local.is_ipv4()
-            || !source.peer_discovery.as_ref().is_some_and(|cap| cap.lan)
-            || !destination
-                .peer_discovery
-                .as_ref()
-                .is_some_and(|cap| cap.lan)
+        if !source
+            .peer_discovery
+            .as_ref()
+            .zip(destination.peer_discovery.as_ref())
+            .is_some_and(|(first, second)| first.lan_with(second))
         {
             return;
         }
-        (source, destination, addresses, true)
+        let vpn_v4 = |session: &SessionShared| session.assigned_addresses().find(IpAddr::is_ipv4);
+        let Some((local, peer)) = vpn_v4(source).zip(vpn_v4(destination)) else {
+            return;
+        };
+        (source, destination, Addresses { local, peer }, true)
     };
     if source.session_id != sender
         || source.session_id == destination.session_id
@@ -179,13 +194,7 @@ pub(super) fn hint(
     if routed
         && !policy
             .scope(sessions, source, destination)
-            .is_some_and(|scope| {
-                let (IpAddr::V4(local), IpAddr::V4(peer)) = (local, peer) else {
-                    return false;
-                };
-                scope.local.iter().any(|net| net.contains(&local))
-                    && scope.peer.iter().any(|net| net.contains(&peer))
-            })
+            .is_some_and(|scope| scope.matches(addresses, local, peer))
     {
         return;
     }
@@ -680,9 +689,9 @@ impl<'a> Policy<'a> {
         remote: &SessionShared,
     ) -> Option<LanScope> {
         let pool = self.lan_pool?;
-        if !local.peer_discovery.as_ref().is_some_and(|cap| cap.lan)
-            || !remote.peer_discovery.as_ref().is_some_and(|cap| cap.lan)
-        {
+        let local_cap = local.peer_discovery.as_ref()?;
+        let remote_cap = remote.peer_discovery.as_ref()?;
+        if !local_cap.lan_with(remote_cap) {
             return None;
         }
         // Rebuild from current state on each policy check. Parse configured
@@ -719,7 +728,11 @@ impl<'a> Policy<'a> {
                 IpAddr::V6(_) => None,
             })
             .collect();
-        let owned = |session: &SessionShared| {
+        let owned = |session: &SessionShared, gateway: bool| {
+            let mut prefixes = LanPrefixes::default();
+            if !gateway {
+                return Some(prefixes);
+            }
             let user = self.users.find_user(&session.username)?;
             let declared: HashSet<_> = user
                 .client_subnets
@@ -737,26 +750,27 @@ impl<'a> Policy<'a> {
                             (owner != user.username.as_str()).then_some(net)
                         })),
                 );
-            let mut prefixes = LanPrefixes::default();
             for &(owner, net) in &routes {
                 if owner == session.session_id && declared.contains(&net) && !blocked.overlaps(net)
                 {
                     prefixes.insert(net)?;
                 }
             }
-            (!prefixes.is_empty()).then_some(prefixes)
+            Some(prefixes)
         };
         let scope = LanScope {
-            local: owned(local)?,
-            peer: owned(remote)?,
+            local: owned(local, local_cap.lan)?,
+            peer: owned(remote, remote_cap.lan)?,
         };
-        let both_v2 = [local, remote].iter().all(|session| {
-            session
-                .peer_discovery
-                .as_ref()
-                .is_some_and(|caps| caps.lan_v2)
-        });
-        (scope.fits_v2() && (both_v2 || !scope.requires_v2())).then_some(scope)
+        if scope.local.is_empty() && scope.peer.is_empty() {
+            return None;
+        }
+        let supported = if scope.is_host_lan() {
+            local_cap.host_lan_with(remote_cap)
+        } else {
+            !scope.requires_v2() || (local_cap.lan_v2 && remote_cap.lan_v2)
+        };
+        (supported && scope.fits_v2()).then_some(scope)
     }
 
     fn allows_physical_address(self, map: &SessionMap, observed: IpAddr) -> bool {
@@ -1052,12 +1066,13 @@ impl SessionMap {
             // Only a new LAN-capable pair uses the profile's pacing budget.
             let lan_v2 = policy.lan_pool.is_some()
                 && addresses.local.is_ipv4()
-                && [&initiator, &invited].iter().all(|session| {
-                    session
-                        .peer_discovery
-                        .as_ref()
-                        .is_some_and(|caps| caps.lan_v2)
-                });
+                && initiator
+                    .peer_discovery
+                    .as_ref()
+                    .zip(invited.peer_discovery.as_ref())
+                    .is_some_and(|(first, second)| {
+                        (first.lan_v2 && second.lan_v2) || first.host_lan_with(second)
+                    });
             if let Err(reason) =
                 self.peer_exchanges
                     .admit_proposal([actor_id, invited.session_id], lan_v2, now)
@@ -3245,6 +3260,74 @@ mod tests {
             .peer
             .iter()
             .all(|net| net != "172.22.18.0/24".parse::<Ipv4Net>().unwrap()));
+    }
+
+    #[test]
+    fn host_lan_scope_requires_both_capabilities_and_a_live_owned_route() {
+        use crate::server::ClientRoute;
+        for (client_capable, gateway_capable, has_route) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let mut map = empty_map();
+            let endpoint = |id, last, lan, host_lan| {
+                let mut session = session(id, IpAddr::from([10, 76, 0, last]));
+                Arc::get_mut(&mut session).unwrap().peer_discovery = Some(Discovery {
+                    lan,
+                    lan_v2: lan,
+                    host_lan,
+                    ..Discovery::default()
+                });
+                session
+            };
+            let host = endpoint(1, 2, false, client_capable);
+            let gateway = endpoint(2, 3, true, gateway_capable);
+            map.insert(host.clone());
+            map.insert(gateway.clone());
+            let subnet = "192.168.10.0/24";
+            if has_route {
+                map.client_routes
+                    .push(ClientRoute::parse(subnet, gateway.client_ip, gateway.clone()).unwrap());
+            }
+            let users = UsersDb {
+                users: vec![
+                    UserEntry {
+                        username: host.username.clone(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                    UserEntry {
+                        username: gateway.username.clone(),
+                        enabled: true,
+                        client_subnets: vec![subnet.into()],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+            let policy = Policy {
+                cipher: PeerCipher::Auto,
+                lan_pool: Some("10.76.0.0/24".parse().unwrap()),
+                profile: "test",
+                reserved: &[],
+                users: &users,
+            };
+            let outbound = policy.scope(&map, &host, &gateway);
+            let inbound = policy.scope(&map, &gateway, &host);
+            let granted = client_capable && gateway_capable && has_route;
+            assert_eq!(outbound.is_some(), granted);
+            assert_eq!(inbound.is_some(), granted);
+            if let (Some(outbound), Some(inbound)) = (outbound, inbound) {
+                assert!(outbound.local.is_empty() && inbound.peer.is_empty());
+                assert_eq!(
+                    outbound.peer.iter().collect::<Vec<_>>(),
+                    [subnet.parse::<Ipv4Net>().unwrap()]
+                );
+                assert_eq!(outbound.peer, inbound.local);
+            }
+        }
     }
 
     #[test]
