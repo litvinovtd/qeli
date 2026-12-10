@@ -87,6 +87,7 @@ table ip peer_nat {{
         # Routed marks used by OpenWrt policies must not match Qeli's socket mark.
         # Leave the low byte available, and scope the conflicting default to WAN1.
         ip = ("ip", "-n", self.names["a"], "-4")
+        run(*ip, "link", "set", "wan", "up")
         run(*ip, "route", "add", "table", "206", "default", "dev", "wan")
         for bit in range(8, 32):
             mask = f"{1 << bit:#x}"
