@@ -20,7 +20,7 @@ Use this feature between trusted devices, including local network gateways, to r
 
 Windows packages expose both profile switches when their DLL includes Direct Peer. In full-tunnel Wintun mode, the application registers a firewall callback before connecting. It scopes Windows Firewall permits to the Qeli executable, the physical interface and the endpoints of exclusive Qeli sockets. The WinDivert drop gate permits the corresponding tuples. If the callback is missing or denies a permit, the pair uses server forwarding. Profiles using the per-application filter with a kill switch also use server forwarding.
 
-Clients must connect to the **same active TUN profile** with the pinned server key (`key`) and `bind_static = true`. Both dynamic and static VPN addresses work. Dual-stack clients can establish separate IPv4 and IPv6 pairs. For a direct path, update the server and both clients to builds with a compatible protocol version. If the endpoints cannot negotiate a compatible direct protocol, traffic uses the main tunnel through the server. With a compatible direct protocol, peers can exchange traffic even when one version lacks telemetry. The panel shows the path for each direction that supplies reports.
+Clients must connect to the **same active TUN profile** with the pinned server key (`key`) and `bind_static = true`. Both dynamic and static VPN addresses work. Dual-stack clients can establish separate IPv4 and IPv6 pairs. For a direct path, update the server and both clients to builds that support Direct Peer without ALPN. If any participant uses the previous protocol, traffic uses the main tunnel through the server. With a compatible direct protocol, peers can exchange traffic even when one version lacks telemetry. The panel shows the path for each direction that supplies reports.
 
 ## Enable the feature
 
@@ -303,6 +303,8 @@ The preference applies in the sending direction, so a gateway using `auto` and a
 If the preferred path's queue is full, an individual packet can use the next eligible path. Use the byte counters to verify where packets actually went.
 
 ### Encryption and trust
+
+Direct TCP and UDP omit the ALPN extension. Peers confirm the protocol version and cipher policy inside TLS. Direct UDP and endpoint-observation probes keep their fixed headers.
 
 Both direct transports use mutual TLS 1.3 authentication. Each gateway checks the other gateway's public key against the SHA-256 fingerprint in its grant and verifies an ECDSA P-256 signature with SHA-256. Both gateways also confirm the grant identifier. Each endpoint validates the assigned VPN addresses and authorized LAN prefixes when sending and receiving packets.
 

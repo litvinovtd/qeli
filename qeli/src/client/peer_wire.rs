@@ -16,6 +16,9 @@ use tokio_rustls::TlsStream;
 
 pub(super) type Identity = Arc<rustls::sign::CertifiedKey>;
 pub(super) const MAX_BODY: usize = crate::protocol::packet::MAX_TUNNEL_MTU;
+// The server requires PEER_DISCOVERY_V2 on both sessions before granting this wire format.
+const CONFIRMATION_VERSION: u8 = 4;
+const CONFIRMATION_LEN: usize = 3 + std::mem::size_of::<ExchangeId>();
 const HANDSHAKE_BUDGET: Duration = Duration::from_secs(5);
 
 pub(super) fn identity(key: &rcgen::KeyPair) -> Result<Identity> {
@@ -32,10 +35,10 @@ pub(super) struct Credentials {
 }
 
 impl Credentials {
-    fn confirmation(&self, initiator: bool) -> [u8; 17] {
-        let mut frame = [0; 17];
-        frame[0] = u8::from(initiator);
-        frame[1..].copy_from_slice(&self.id);
+    fn confirmation(&self, initiator: bool) -> [u8; CONFIRMATION_LEN] {
+        let mut frame = [0; CONFIRMATION_LEN];
+        frame[..3].copy_from_slice(&[CONFIRMATION_VERSION, u8::from(initiator), self.cipher as u8]);
+        frame[3..].copy_from_slice(&self.id);
         frame
     }
 }
@@ -51,7 +54,7 @@ pub(super) async fn authenticate_tcp(
         // CertificateVerify. A completed outbound connect alone does not establish that.
         stream.write_all(&auth.confirmation(auth.initiator)).await?;
         stream.flush().await?;
-        let mut remote = [0; 17];
+        let mut remote = [0; CONFIRMATION_LEN];
         stream.read_exact(&mut remote).await?;
         ensure!(
             remote == auth.confirmation(!auth.initiator),

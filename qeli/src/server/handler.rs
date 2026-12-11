@@ -1508,7 +1508,7 @@ where
                     capabilities,
                 ),
                 #[cfg(feature = "experimental-peer-control")]
-                peer_authorization: crate::protocol::capabilities::peer_authorization_negotiated(
+                peer_authorization: crate::protocol::capabilities::peer_discovery_negotiated(
                     profile.carrier_capabilities(false),
                     capabilities,
                 ),

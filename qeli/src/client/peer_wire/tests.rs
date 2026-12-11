@@ -107,6 +107,7 @@ async fn explicit_cipher_authenticates_direct_tcp_and_udp() {
         let (left, right) = tcp_pair().await;
         let (first, second) = tokio::join!(tls::stream(left, &a), tls::stream(right, &b));
         for stream in [first.unwrap(), second.unwrap()] {
+            assert_eq!(stream.get_ref().1.alpn_protocol(), None);
             assert_eq!(
                 stream
                     .get_ref()
@@ -138,6 +139,11 @@ async fn explicit_cipher_does_not_downgrade_to_auto_or_other_algorithms() {
         b.cipher = other;
         let (left, right) = tcp_pair().await;
         let (first, second) = tokio::join!(authenticate_tcp(left, &a), authenticate_tcp(right, &b));
+        assert!(first.is_err() && second.is_err());
+
+        let (left, right) = (udp_socket().await, udp_socket().await);
+        connect_pair(&left, &right).await;
+        let (first, second) = tokio::join!(authenticate_udp(left, &a), authenticate_udp(right, &b));
         assert!(first.is_err() && second.is_err());
     }
 }

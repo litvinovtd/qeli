@@ -45,6 +45,8 @@ pub mod server_capability {
     pub const PEER_LAN_V1: u64 = 1 << 18;
     pub const PEER_LAN_V2: u64 = 1 << 26;
     pub const PEER_LAN_HOST_V1: u64 = 1 << 27;
+    /// Direct transport without ALPN, with the wire version confirmed inside TLS.
+    pub const PEER_DISCOVERY_V2: u64 = 1 << 28;
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 19;
     pub const TCP_ACK_RECOVERY_V1: u64 = 1 << 20;
     pub const TCP_ACK_RECOVERY_V2: u64 = 1 << 21;
@@ -80,6 +82,8 @@ pub mod client_capability {
     pub const PEER_LAN_V1: u64 = 1 << 17;
     pub const PEER_LAN_V2: u64 = 1 << 23;
     pub const PEER_LAN_HOST_V1: u64 = 1 << 24;
+    /// Direct transport without ALPN, with the wire version confirmed inside TLS.
+    pub const PEER_DISCOVERY_V2: u64 = 1 << 25;
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 18;
     pub const PEER_TELEMETRY_V1: u64 = 1 << 19;
     pub const PEER_REVOKE_ACK_V1: u64 = 1 << 20;
@@ -143,14 +147,15 @@ impl ServerCapabilities {
 
     pub const fn with_peer_authorization(mut self, profile_allows: bool) -> Self {
         const FEATURES: u64 = server_capability::PEER_AUTHORIZATION_V1
-            | server_capability::PEER_DISCOVERY_V1
+            | server_capability::PEER_DISCOVERY_V2
             | server_capability::PEER_CONTINUITY_V1
             | server_capability::PEER_LIFECYCLE_V1
             | server_capability::PEER_TELEMETRY_V1
             | server_capability::PEER_REVOKE_ACK_V1
             | server_capability::PEER_CIPHER_V1
             | server_capability::PEER_DETAILS_V1;
-        self.bits &= !FEATURES;
+        // V1 uses ALPN on the direct sockets. Keep its assigned bit reserved.
+        self.bits &= !(FEATURES | server_capability::PEER_DISCOVERY_V1);
         if cfg!(feature = "experimental-peer-control")
             && profile_allows
             && self.contains(server_capability::CONTROL_V2)
@@ -174,10 +179,10 @@ pub fn peer_discovery_negotiated(
     server: ServerCapabilities,
     client: Option<ClientCapabilities>,
 ) -> bool {
-    let required = client_capability::PEER_DISCOVERY_V1 | client_capability::PEER_CONTINUITY_V1;
+    let required = client_capability::PEER_DISCOVERY_V2 | client_capability::PEER_CONTINUITY_V1;
     peer_authorization_negotiated(server, client)
         && server
-            .contains(server_capability::PEER_DISCOVERY_V1 | server_capability::PEER_CONTINUITY_V1)
+            .contains(server_capability::PEER_DISCOVERY_V2 | server_capability::PEER_CONTINUITY_V1)
         && client.is_some_and(|c| c.core_bits & required == required)
 }
 
@@ -441,14 +446,14 @@ pub fn negotiate_client_capabilities(
             && platform_bits & crate::transport_core::platform_capability::SOCKET_PROTECT != 0))
         && config.routing.peer_direct
         && server
-            .contains(server_capability::PEER_DISCOVERY_V1 | server_capability::PEER_CONTINUITY_V1)
+            .contains(server_capability::PEER_DISCOVERY_V2 | server_capability::PEER_CONTINUITY_V1)
         && config.tun.device_type.eq_ignore_ascii_case("tun")
         && config.auth.server_public_key.is_some()
         && config.auth.bind_static_to_session
         && server.contains(server_capability::CONTROL_V2 | server_capability::PEER_AUTHORIZATION_V1)
     {
         core_bits |= client_capability::PEER_AUTHORIZATION_V1
-            | client_capability::PEER_DISCOVERY_V1
+            | client_capability::PEER_DISCOVERY_V2
             | client_capability::PEER_CONTINUITY_V1;
         if server.contains(server_capability::PEER_LIFECYCLE_V1) {
             core_bits |= client_capability::PEER_LIFECYCLE_V1;
@@ -470,7 +475,7 @@ pub fn negotiate_client_capabilities(
         }
     }
     #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
-    if core_bits & client_capability::PEER_DISCOVERY_V1 != 0
+    if core_bits & client_capability::PEER_DISCOVERY_V2 != 0
         && server.contains(server_capability::PEER_LAN_V1)
         && config.routing.forward
         && !config.routing.gateway_nat
@@ -873,6 +878,44 @@ mod tests {
     }
 
     #[test]
+    fn peer_discovery_requires_v2_on_both_sessions() {
+        let server = ServerCapabilities {
+            bits: server_capability::CONTROL_V2
+                | server_capability::PEER_AUTHORIZATION_V1
+                | server_capability::PEER_CONTINUITY_V1
+                | server_capability::PEER_DISCOVERY_V2,
+        };
+        let client = ClientCapabilities {
+            core_bits: client_capability::CONTROL_V2
+                | client_capability::PEER_AUTHORIZATION_V1
+                | client_capability::PEER_CONTINUITY_V1
+                | client_capability::PEER_DISCOVERY_V2,
+            platform_bits: 0,
+            ipv6_policy: ClientIpv6Policy::Auto,
+            udp_payload_size: None,
+        };
+        let legacy_server = ServerCapabilities {
+            bits: (server.bits & !server_capability::PEER_DISCOVERY_V2)
+                | server_capability::PEER_DISCOVERY_V1,
+        };
+        let legacy_client = ClientCapabilities {
+            core_bits: (client.core_bits & !client_capability::PEER_DISCOVERY_V2)
+                | client_capability::PEER_DISCOVERY_V1,
+            ..client
+        };
+        assert!(peer_discovery_negotiated(server, Some(client)));
+        assert!(!peer_discovery_negotiated(server, Some(legacy_client)));
+        assert!(!peer_discovery_negotiated(legacy_server, Some(client)));
+        assert!(!peer_discovery_negotiated(
+            legacy_server,
+            Some(legacy_client)
+        ));
+        assert!(!legacy_server
+            .with_peer_authorization(true)
+            .contains(server_capability::PEER_DISCOVERY_V1));
+    }
+
+    #[test]
     #[cfg(feature = "experimental-peer-client")]
     fn peer_consent_needs_the_local_lease_policy_and_pinned_server_session() {
         let doc = crate::config::format::IniDoc::parse("[qeli]\nserver=10.77.0.1:443\n").unwrap();
@@ -881,7 +924,7 @@ mod tests {
             bits: server_capability::AUTH_EXT_V1
                 | server_capability::CONTROL_V2
                 | server_capability::PEER_AUTHORIZATION_V1
-                | server_capability::PEER_DISCOVERY_V1
+                | server_capability::PEER_DISCOVERY_V2
                 | server_capability::PEER_CONTINUITY_V1,
         };
         let negotiated = |cfg: &crate::config::client::ClientConfig, server| {
@@ -896,7 +939,8 @@ mod tests {
         cfg.auth.server_public_key = Some("12".repeat(32));
         assert_eq!(negotiated(&cfg, server), cfg!(target_os = "linux"));
         let old_server = ServerCapabilities {
-            bits: server.bits & !server_capability::PEER_CONTINUITY_V1,
+            bits: (server.bits & !server_capability::PEER_DISCOVERY_V2)
+                | server_capability::PEER_DISCOVERY_V1,
         };
         assert!(!negotiated(&cfg, old_server));
         // Platform bits, even all of them, cannot opt an unsupported OS into peer exchange.

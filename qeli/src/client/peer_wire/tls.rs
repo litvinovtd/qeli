@@ -19,25 +19,6 @@ use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
-const TCP_ALPN: &[u8] = b"qeli-peer-tcp/2";
-const UDP_ALPN: &[u8] = b"qeli-peer-udp/2";
-
-fn tcp_alpn(cipher: PeerCipher) -> &'static [u8] {
-    if cipher == PeerCipher::Auto {
-        TCP_ALPN
-    } else {
-        b"qeli-peer-tcp/3"
-    }
-}
-
-pub(super) fn udp_alpn(cipher: PeerCipher) -> &'static [u8] {
-    if cipher == PeerCipher::Auto {
-        UDP_ALPN
-    } else {
-        b"qeli-peer-udp/3"
-    }
-}
-
 fn provider(cipher: PeerCipher) -> Arc<rustls::crypto::CryptoProvider> {
     use rustls::CipherSuite;
     let suite = match cipher {
@@ -152,7 +133,7 @@ impl ClientCertVerifier for PinVerifier {
     signature_verification!();
 }
 
-fn client(auth: &Credentials, alpn: &[u8]) -> Result<Arc<ClientConfig>> {
+fn client(auth: &Credentials) -> Result<Arc<ClientConfig>> {
     let mut config = ClientConfig::builder_with_provider(provider(auth.cipher))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
@@ -162,11 +143,10 @@ fn client(auth: &Credentials, alpn: &[u8]) -> Result<Arc<ClientConfig>> {
         )));
     config.resumption = Resumption::disabled();
     config.enable_sni = false;
-    config.alpn_protocols = vec![alpn.to_vec()];
     Ok(Arc::new(config))
 }
 
-fn server(auth: &Credentials, alpn: &[u8]) -> Result<Arc<ServerConfig>> {
+fn server(auth: &Credentials) -> Result<Arc<ServerConfig>> {
     let mut config = ServerConfig::builder_with_provider(provider(auth.cipher))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(Arc::new(PinVerifier(auth.peer)))
@@ -175,38 +155,27 @@ fn server(auth: &Credentials, alpn: &[u8]) -> Result<Arc<ServerConfig>> {
         )));
     config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
-    config.alpn_protocols = vec![alpn.to_vec()];
     Ok(Arc::new(config))
 }
 
 pub(super) async fn stream(socket: TcpStream, auth: &Credentials) -> Result<TlsStream<TcpStream>> {
-    let alpn = tcp_alpn(auth.cipher);
-    let stream: TlsStream<TcpStream> = if auth.initiator {
-        TlsConnector::from(client(auth, alpn)?)
+    Ok(if auth.initiator {
+        TlsConnector::from(client(auth)?)
             .connect(ServerName::try_from("peer.invalid")?, socket)
             .await?
             .into()
     } else {
-        TlsAcceptor::from(server(auth, alpn)?)
+        TlsAcceptor::from(server(auth)?)
             .accept(socket)
             .await?
             .into()
-    };
-    ensure!(
-        stream.get_ref().1.alpn_protocol() == Some(alpn),
-        "peer TCP ALPN mismatch"
-    );
-    Ok(stream)
+    })
 }
 
 pub(super) fn datagram_session(auth: &Credentials) -> Result<rustls::Connection> {
     Ok(if auth.initiator {
-        rustls::ClientConnection::new(
-            client(auth, udp_alpn(auth.cipher))?,
-            ServerName::try_from("peer.invalid")?,
-        )?
-        .into()
+        rustls::ClientConnection::new(client(auth)?, ServerName::try_from("peer.invalid")?)?.into()
     } else {
-        rustls::ServerConnection::new(server(auth, udp_alpn(auth.cipher))?)?.into()
+        rustls::ServerConnection::new(server(auth)?)?.into()
     })
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-/// Encryption policy for the direct channel. Auto keeps compatibility with the
-/// original direct-peer protocol.
+/// Encryption policy for the direct channel. Auto negotiates the TLS cipher
+/// and uses ChaCha20-Poly1305 for direct UDP data.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]

@@ -1,7 +1,7 @@
 //! Only the small mutual-TLS handshake is retransmitted here. After the handshake,
 //! ordinary datagrams use fresh directional exporter keys, PacketCodec replay windows
 //! and the same authenticated fragment envelopes as the client/server UDP carrier.
-use super::{tls, Credentials, Receiver, Sender, HANDSHAKE_BUDGET};
+use super::{tls, Credentials, Receiver, Sender, CONFIRMATION_LEN, HANDSHAKE_BUDGET};
 use crate::crypto::derive_data_frag_key;
 use crate::protocol::{data_frag, PacketCodec};
 use anyhow::{bail, ensure, Result};
@@ -224,10 +224,6 @@ impl Handshake {
             ensure!(!state.peer_has_closed(), "peer closed UDP TLS handshake");
         }
         if !self.conn.is_handshaking() {
-            ensure!(
-                self.conn.alpn_protocol() == Some(tls::udp_alpn(auth.cipher)),
-                "peer UDP ALPN mismatch"
-            );
             if !self.sent_confirmation {
                 self.conn
                     .writer()
@@ -235,13 +231,13 @@ impl Handshake {
                 self.sent_confirmation = true;
             }
             loop {
-                let mut plaintext = [0; 18];
+                let mut plaintext = [0; CONFIRMATION_LEN + 1];
                 match self.conn.reader().read(&mut plaintext) {
                     Ok(0) => bail!("peer closed UDP TLS confirmation"),
                     Ok(n) => {
                         self.remote_confirmation.extend_from_slice(&plaintext[..n]);
                         ensure!(
-                            self.remote_confirmation.len() <= 17,
+                            self.remote_confirmation.len() <= CONFIRMATION_LEN,
                             "oversized UDP TLS confirmation"
                         );
                     }
@@ -252,7 +248,7 @@ impl Handshake {
         }
         ensure!(self.expected < MAX_TURNS, "too many UDP TLS flights");
         self.outgoing = take_flight(&mut self.conn, tx_auth, self.attempt, self.expected + 1)?;
-        if self.remote_confirmation.len() == 17 {
+        if self.remote_confirmation.len() == CONFIRMATION_LEN {
             ensure!(
                 self.sent_confirmation
                     && self.remote_confirmation == auth.confirmation(!auth.initiator),
@@ -400,7 +396,7 @@ pub(super) async fn authenticate(
             Err(error) => return Err(error),
         }
         transmit(&socket, &handshake.outgoing).await?;
-        if handshake.remote_confirmation.len() == 17 {
+        if handshake.remote_confirmation.len() == CONFIRMATION_LEN {
             return handshakes
                 .swap_remove(index)
                 .complete(socket, auth, rx_auth);
