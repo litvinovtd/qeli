@@ -1,7 +1,7 @@
 # Qeli — connection diagnostics and error reference
 
-> **Documentation status:** current development tree **0.8.5**; planned full-IPv6 release **0.8.5**;
-> package version covered by this guide **0.8.5**.
+> **Documentation status:** current development tree **0.8.6**; planned full-IPv6 release **0.8.6**;
+> package version covered by this guide **0.8.6**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -12,6 +12,7 @@ means, and how to fix it. All strings are verbatim as they appear in the log.
 
 > For the dedicated inner/outer IPv6, `off/manual/route/nat66`, NDP proxy, PMTU, DNS and leak checklist, see the
 > [IPv6 guide](IPV6.md).
+> For direct peer connections in 0.8.6, see [how to check consent and the path](DIRECT-PEER.md#check-the-path-and-disable-the-feature).
 
 > Error strings in the code are **in English** (that's how they print). Each one
 > below has an explanation and a fix. If a line from your log isn't here, search by
@@ -2281,7 +2282,7 @@ fds and remaining entries. Do not raise limits instead of identifying the cause.
 
 ### 6.65. Panel: iptables availability could not be verified
 
-`Could not verify iptables availability` appears in Status/Transport health when the
+`Could not verify iptables availability` appears on the Status page or in the status API when the
 PATH probe fails: timeout, execution permissions, nonzero exit or excessive output.
 Check the installed tool and service-account access, then retry diagnostics. This is
 a warning; confirmed absence of iptables receives a separate critical diagnostic.

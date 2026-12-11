@@ -1,0 +1,429 @@
+<div class="api-access" x-data="apiAccessPage" @change.window="languageChanged()" x-cloak>
+  <div class="api-page-toolbar">
+    <div class="segmented" role="group" aria-label="API">
+      <button type="button" :aria-pressed="view === 'tokens'" @click="showTokens()">API tokens</button>
+      <button type="button" :aria-pressed="view === 'methods'" @click="showMethods()">Methods</button>
+    </div>
+    <div class="api-base">
+      <span>Base URL</span>
+      <code class="api-path" x-text="baseUrl()" data-i18n-skip></code>
+      <button type="button" class="btn btn-ghost btn-sm" @click="copyBaseUrl()">Copy URL</button>
+    </div>
+  </div>
+
+  <section class="card api-token-card" x-show="view === 'tokens'" aria-labelledby="api-token-title">
+    <header class="api-card-head">
+      <div>
+        <h2 id="api-token-title">API tokens</h2>
+        <p>Use a separate token for each integration. Monitoring tokens can check VPN readiness and read metrics. VPN operators can manage VPN accounts and sessions.</p>
+      </div>
+      <button type="button" class="btn btn-primary" @click="openCreate()" :disabled="busy || !loaded || !!secret"
+              x-show="!creating">Create token</button>
+    </header>
+
+    <form class="api-token-form" x-show="creating" @submit.prevent="mutate('POST', name.trim())">
+      <label class="api-token-field">
+        <span>Token name</span>
+        <input x-ref="tokenName" class="inp" x-model="name" maxlength="64" placeholder="automation" autocomplete="off" required>
+      </label>
+      <label class="api-token-field api-token-field-compact">
+        <span>Access</span>
+        <select class="inp" x-model="scope">
+          <option value="monitoring">Monitoring only</option>
+          <option value="vpn_operator">VPN operator</option>
+          <option value="admin">Administrator</option>
+        </select>
+      </label>
+      <div class="api-token-field api-token-expiry-field">
+        <label for="api-token-expiry-mode">Token lifetime</label>
+        <div class="api-token-expiry-controls">
+          <select id="api-token-expiry-mode" class="inp" x-model="expiryMode">
+            <option value="date">Until a date</option>
+            <option value="unlimited">No expiry</option>
+          </select>
+          <input class="inp" type="date" x-model="expiryDate" :min="todayDate()"
+                 x-show="expiryMode === 'date'" :disabled="expiryMode !== 'date'" :required="expiryMode === 'date'"
+                 aria-label="Expiration date" aria-describedby="api-token-expiry-note">
+        </div>
+      </div>
+      <div class="api-actions">
+        <button type="submit" class="btn btn-primary" :disabled="!canIssue">Issue token</button>
+        <button type="button" class="btn btn-ghost" :disabled="busy" @click="cancelCreate()">Cancel</button>
+      </div>
+      <p class="api-token-expiry-note" id="api-token-expiry-note" x-show="expiryMode === 'date'">The token expires at the end of the selected day in your local time.</p>
+    </form>
+
+    <div class="api-secret" x-show="secret" aria-live="polite">
+      <div class="api-secret-main">
+        <p>Copy this token now. Its value is shown only once.</p>
+        <code x-text="secret" data-i18n-skip></code>
+      </div>
+      <div class="api-actions">
+        <button type="button" class="btn btn-primary btn-sm" @click="copyToken()">Copy token</button>
+        <button type="button" class="btn btn-ghost btn-sm" @click="clearSecret()">Done</button>
+      </div>
+    </div>
+
+    <div class="api-notice" role="alert" x-show="tokenError">
+      <span x-text="t(tokenError)" data-i18n-skip></span>
+      <button type="button" class="btn btn-ghost btn-sm" @click="loadTokens()" :disabled="busy">Reload</button>
+    </div>
+    <p class="api-empty" role="status" x-show="!loaded && busy">Loading tokens…</p>
+    <p class="api-empty" x-show="loaded && !tokens.length">No API tokens issued.</p>
+    <div x-show="tokens.length" class="api-token-list">
+      <div class="api-token-row api-token-labels" aria-hidden="true">
+        <span>Token name</span><span>Issued at</span><span>Actions</span>
+      </div>
+      <ul role="list">
+        <template x-for="entry in tokens" :key="entry.name">
+          <li class="api-token-row">
+            <div class="min-w-0">
+              <span class="api-token-name" x-text="entry.name" data-i18n-skip></span>
+              <p class="text-xs text-slate-400" x-text="apiScope(entry)"></p>
+            </div>
+            <div class="min-w-0 text-xs">
+              <time :datetime="issuedTime(entry.issued_at)" x-text="issuedDate(entry.issued_at)" data-i18n-skip></time>
+              <p class="text-slate-400" x-text="tokenExpiry(entry)"></p>
+              <p class="text-slate-400" x-text="tokenActivity(entry)"></p>
+            </div>
+            <div class="api-actions">
+              <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || !!secret"
+                      @click="mutate('PUT', entry.name)" x-show="!tokenExpired(entry)" aria-label="Rotate token">Reissue</button>
+              <button type="button" class="btn btn-ghost btn-sm api-danger" :disabled="busy || !!secret"
+                      @click="mutate('DELETE', entry.name)" aria-label="Revoke token">Revoke</button>
+            </div>
+          </li>
+        </template>
+      </ul>
+    </div>
+  </section>
+
+  <section class="api-browser" :class="browserClass()" x-show="view === 'methods'" aria-label="API methods">
+    <div class="card api-catalog">
+      <header class="api-card-head">
+        <h2>API methods</h2>
+        <span class="api-count" x-text="methodCount()" aria-live="polite" data-i18n-skip></span>
+      </header>
+      <div class="api-search">
+        <input x-ref="methodSearch" class="inp inp-compact" type="search" x-model="filter" placeholder="Search API methods" aria-label="Search API methods">
+        <select class="inp inp-compact" x-model="verb" aria-label="Filter by HTTP method">
+          <option value="">All methods</option>
+          <option value="GET">GET</option><option value="POST">POST</option>
+          <option value="PUT">PUT</option><option value="DELETE">DELETE</option>
+        </select>
+      </div>
+      <div role="alert" class="api-notice" x-show="methodsError">
+        <span x-text="t(methodsError)" data-i18n-skip></span>
+        <button type="button" class="btn btn-ghost btn-sm" @click="showMethods()">Reload</button>
+      </div>
+      <p class="api-empty" role="status" x-show="loadingMethods">Loading methods…</p>
+      <p class="api-empty" x-show="methods.length && !filteredMethods.length">No matching API methods.</p>
+      <ul role="list" class="api-method-list" x-show="filteredMethods.length">
+        <template x-for="entry in filteredMethods" :key="methodKey(entry)">
+          <li>
+            <button type="button" class="api-method-button" :aria-current="isSelected(entry) ? 'true' : null"
+                    @click="selectMethod(entry)">
+              <span class="api-verb" :data-method="entry.method" x-text="entry.method" data-i18n-skip></span>
+              <code class="api-path" x-text="relativePath(entry)" data-i18n-skip></code>
+            </button>
+          </li>
+        </template>
+      </ul>
+    </div>
+
+    <div class="card api-detail" x-show="activeMethod">
+      <button type="button" class="btn btn-ghost btn-sm api-back" @click="backToMethods()">Back to methods</button>
+      <div class="api-endpoint">
+        <span class="api-verb" :data-method="activeVerb()" x-text="activeVerb()" data-i18n-skip></span>
+        <h2 x-ref="endpointTitle" tabindex="-1"><code class="api-path" x-text="endpointPath()" data-i18n-skip></code></h2>
+        <button type="button" class="btn btn-ghost btn-sm" @click="copyEndpoint()">Copy endpoint</button>
+      </div>
+      <p class="api-summary" x-text="methodDescription(activeMethod)" data-i18n-skip></p>
+      <div class="api-command">
+        <header class="api-command-head">
+          <div>
+            <h3>Example request</h3>
+            <span data-i18n-skip="">Bash · curl · jq</span>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" @click="copyRequest()">Copy request</button>
+        </header>
+        <pre tabindex="0" aria-label="Bash command" data-i18n-skip><code x-text="curlExample(activeMethod)"></code></pre>
+      </div>
+      <p class="api-request-hint" x-show="usesBodyFile(activeMethod)">Save the JSON body as request.json before running this request.</p>
+      <p class="api-request-hint" x-show="isConfigExample(activeMethod)">This example changes the selected profile's MTU and requests a worker restart.</p>
+      <div class="api-setup">
+        <p>Set QELI_API_TOKEN in the same shell before running the request.</p>
+        <button type="button" class="btn btn-ghost btn-sm" @click="copyTokenSetup()">Copy token setup</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+const qeliCurlExamples = {
+  'POST /api/v1/users': t => String.raw`USERNAME=alice
+read -rsp "$(printf '%s %s: ' ${apiShellQuote(t('VPN password for'))} "$USERNAME")" VPN_PASSWORD
+printf '\n'
+user=$(printf '%s' "$VPN_PASSWORD" | jq -Rs --arg username "$USERNAME" '{username:$username, password:.}')
+qeli_api -X POST -H 'Content-Type: application/json' \
+  --data-binary @<(printf '%s' "$user") "$QELI_API_URL/users" | qeli_ok`,
+  'PUT /api/v1/config': t => String.raw`PROFILE=main
+MTU=1360
+
+# ${t('Read the configuration and its revision together.')}
+snapshot=$(qeli_api "$QELI_API_URL/config" | qeli_ok)
+
+# ${t('Change only the selected profile and preserve the original revision.')}
+payload=$(jq -e --arg profile "$PROFILE" --argjson mtu "$MTU" \
+  --arg missing_revision ${apiShellQuote(t('Missing configuration revision'))} \
+  --arg missing_profile ${apiShellQuote(t('Expected one profile named'))} '
+  if (.revision | type) != "string" or .revision == "" then
+    error($missing_revision)
+  elif ([.config.profiles[] | select(.name == $profile)] | length) != 1 then
+    error($missing_profile + " " + $profile)
+  else
+    {expected_revision: .revision, config: (.config |
+      (.profiles[] | select(.name == $profile) | .tun.mtu) = $mtu)}
+  end' <<< "$snapshot")
+
+# ${t('Stop on a stale revision or other save failure.')}
+saved=$(qeli_api -X PUT -H 'Content-Type: application/json' \
+  --data-binary @<(printf '%s' "$payload") "$QELI_API_URL/config" | qeli_ok)
+printf '%s\n' "$saved" | jq '{revision, message}'
+
+if jq -e '.needs_full_restart == true' <<< "$saved" > /dev/null; then
+  printf '%s\n' ${apiShellQuote(t('Review the saved settings and use the panel to restart Qeli.'))} >&2
+  exit 1
+fi
+qeli_api -X POST "$QELI_API_URL/server/restart" | qeli_ok`,
+};
+
+const qeliRequestBodies = {
+  'POST /api/v1/clients/{username}/kick': { profile: 'main' },
+  'POST /api/v1/clients/{username}/bandwidth': { mbps: 25, profile: 'main' },
+  'PUT /api/v1/users/{username}': { max_sessions: 3 },
+  'POST /api/v1/users/{username}/bandwidth': { limit_mbps: 25, burst_mbps: 40 },
+  'PUT /api/v1/groups/{name}': { bandwidth_limit_mbps: 25, max_sessions: 3 },
+};
+
+const qeliNoBodyActions = new Set([
+  '/api/v1/server/restart', '/api/v1/server/full-restart',
+  '/api/v1/users/{username}/enable', '/api/v1/users/{username}/disable',
+]);
+
+function apiShellQuote(value) { return "'" + value.replaceAll("'", "'\"'\"'") + "'"; }
+
+document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () => ({
+  view: 'tokens', language: qeliLang(), name: '', scope: 'monitoring', expiryMode: 'date', expiryDate: '', secret: '', tokens: [], methods: [],
+  filter: '', verb: '', selectedKey: 'GET /api/v1/status', mobileDetail: false,
+  tokenError: '', methodsError: '', busy: false, loaded: false, loadingMethods: false, creating: false,
+  init() { this.loadTokens(); },
+  languageChanged() { this.language = qeliLang(); },
+  t(label) { return this.language === 'en' ? label : qeliT(label); },
+  apiScope(entry) {
+    const labels = { monitoring: 'Monitoring only', vpn_operator: 'VPN operator', admin: 'Administrator' };
+    return this.t(labels[entry.scope] || 'Administrator');
+  },
+  tokenExpired(entry) { return !!entry.expires_at && entry.expires_at <= Date.now() / 1000; },
+  tokenExpiry(entry) {
+    if (this.tokenExpired(entry)) return this.t('Expired');
+    return entry.expires_at ? qeliTf('Expires: {}', this.issuedDate(entry.expires_at)) : this.t('No expiry');
+  },
+  tokenActivity(entry) {
+    return entry.last_used_at ? qeliTf('Last used: {}', this.issuedDate(entry.last_used_at)) : this.t('No recorded use');
+  },
+  issuedTime(seconds) { return new Date(seconds * 1000).toISOString(); },
+  issuedDate(seconds) { return new Date(seconds * 1000).toLocaleString(this.language); },
+  baseUrl() { return new URL('api/v1', document.baseURI).href; },
+  relativePath(entry) { return entry.path.slice('/api/v1'.length); },
+  methodKey(entry) { return entry.method + ' ' + entry.path; },
+  methodDescription(entry) { return entry ? (this.language === 'ru' ? entry.ru : entry.en) : ''; },
+  get filteredMethods() {
+    const query = this.filter.trim().toLowerCase();
+    return this.methods.filter(entry => (!this.verb || entry.method === this.verb) &&
+      (this.methodKey(entry) + ' ' + entry.en + ' ' + entry.ru).toLowerCase().includes(query));
+  },
+  get activeMethod() {
+    const entries = this.filteredMethods;
+    return entries.find(entry => this.methodKey(entry) === this.selectedKey) || entries[0] || null;
+  },
+  activeVerb() { return this.activeMethod?.method || ''; },
+  endpointPath() {
+    return this.activeMethod ? new URL(document.baseURI).pathname + this.activeMethod.path.slice(1) : '';
+  },
+  methodCount() {
+    return this.filter || this.verb ? this.filteredMethods.length + ' / ' + this.methods.length : this.methods.length;
+  },
+  isSelected(entry) { return this.activeMethod && this.methodKey(entry) === this.methodKey(this.activeMethod); },
+  browserClass() { return this.mobileDetail ? 'api-browser-detail' : ''; },
+  selectMethod(entry) {
+    this.selectedKey = this.methodKey(entry);
+    this.mobileDetail = true;
+    if (window.matchMedia('(max-width: 999px)').matches) {
+      this.$nextTick(() => this.$refs.endpointTitle.focus());
+    }
+  },
+  backToMethods() {
+    this.mobileDetail = false;
+    this.$nextTick(() => this.$refs.methodSearch.focus());
+  },
+  isConfigExample(entry) { return entry && this.methodKey(entry) === 'PUT /api/v1/config'; },
+  usesBodyFile(entry) {
+    if (!entry || !['POST', 'PUT'].includes(entry.method) || qeliNoBodyActions.has(entry.path)) return false;
+    const key = this.methodKey(entry);
+    return !Object.hasOwn(qeliCurlExamples, key) && !Object.hasOwn(qeliRequestBodies, key);
+  },
+  responseFilter() {
+    return apiShellQuote([
+      'if type != "object" then .',
+      'elif .ok == false then error(.error // ' + JSON.stringify(this.t('Qeli rejected the request')) + ')',
+      'else . end',
+    ].join('\n'));
+  },
+  genericExample(entry) {
+    const setup = [];
+    const suffix = this.relativePath(entry).replace(/\{(\w+)\}/g, (_, field) => {
+      const variable = 'QELI_' + field.toUpperCase();
+      setup.push('# ' + this.t('Set {} first.').replace('{}', variable));
+      setup.push(field + '_path=$(jq -rn --arg value "${' + variable + ':?}" \'$value | @uri\')');
+      return '${' + field + '_path}';
+    });
+    const verb = entry.method === 'GET' ? '' : ' -X ' + entry.method;
+    const body = qeliRequestBodies[this.methodKey(entry)];
+    const payload = body ? apiShellQuote(JSON.stringify(body)) : (this.usesBodyFile(entry) ? '@request.json' : '');
+    const url = setup.length ? apiShellQuote(this.baseUrl()) + '"' + suffix + '"' : apiShellQuote(this.baseUrl() + suffix);
+    return [
+      ...setup, ...(setup.length ? [''] : []),
+      'printf \'Authorization: Bearer %s\\n\' "${QELI_API_TOKEN:?}" |',
+      '  curl -fsS --header @-' + verb + ' \\',
+      ...(payload ? ["    -H 'Content-Type: application/json' --data-binary " + payload + ' \\'] : []),
+      '    ' + url + ' |',
+      '  jq -e ' + this.responseFilter(),
+    ].join('\n');
+  },
+  curlExample(entry) {
+    if (!entry) return '';
+    const example = qeliCurlExamples[this.methodKey(entry)];
+    const command = example ? [
+      'QELI_API_URL=' + apiShellQuote(this.baseUrl()),
+      ': "${QELI_API_TOKEN:?}"',
+      '',
+      'qeli_api() {',
+      '  printf "Authorization: Bearer %s\\n" "$QELI_API_TOKEN" |',
+      '    curl -fsS --header @- "$@"',
+      '}',
+      'qeli_ok() {',
+      '  jq -e ' + this.responseFilter(),
+      '}',
+      '',
+      example(label => this.t(label)),
+    ].join('\n') : this.genericExample(entry);
+    return [
+      '(',
+      '  set -euo pipefail',
+      '',
+      command.split('\n').map(line => line ? '  ' + line : '').join('\n'),
+      ')',
+    ].join('\n');
+  },
+  async copyValue(value, label) {
+    const copied = () => this.notify(qeliT(label), 'success');
+    try {
+      await navigator.clipboard.writeText(value);
+      copied();
+    } catch { this.fallbackCopy(value, copied); }
+  },
+  copyBaseUrl() { return this.copyValue(this.baseUrl(), 'URL copied'); },
+  copyEndpoint() {
+    if (this.activeMethod) {
+      return this.copyValue(this.baseUrl() + this.relativePath(this.activeMethod), 'Endpoint copied');
+    }
+  },
+  copyRequest() { return this.copyValue(this.curlExample(this.activeMethod), 'Request copied'); },
+  copyTokenSetup() {
+    const prompt = apiShellQuote(this.t('Qeli API token: '));
+    return this.copyValue("read -rsp " + prompt + " QELI_API_TOKEN\nprintf '\\n'", 'Token setup copied');
+  },
+  showTokens() { this.view = 'tokens'; },
+  localDate(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  },
+  todayDate() { return this.localDate(new Date()); },
+  get expiresAt() {
+    if (this.expiryMode === 'unlimited') return null;
+    const date = new Date(this.expiryDate + 'T12:00:00');
+    if (this.localDate(date) !== this.expiryDate) return NaN;
+    date.setDate(date.getDate() + 1);
+    date.setHours(0, 0, 0, 0);
+    return date.getTime() / 1000;
+  },
+  get canIssue() {
+    const expiresAt = this.expiresAt;
+    return !this.busy && this.loaded && !this.secret && !!this.name.trim() &&
+      (expiresAt === null || expiresAt > Date.now() / 1000);
+  },
+  openCreate() {
+    const date = new Date();
+    date.setDate(date.getDate() + 90);
+    this.expiryMode = 'date';
+    this.expiryDate = this.localDate(date);
+    this.creating = true;
+    this.$nextTick(() => this.$refs.tokenName.focus());
+  },
+  cancelCreate() { this.creating = false; this.name = ''; },
+  clearSecret() { this.secret = ''; },
+  async refreshTokens() {
+    const result = await apiFetch('api/tokens');
+    this.loaded = result.ok && Array.isArray(result.tokens);
+    if (this.loaded) this.tokens = result.tokens;
+    this.tokenError = this.loaded ? '' : (result.error || 'Invalid API token response');
+  },
+  async loadTokens() {
+    if (this.busy) return;
+    this.busy = true;
+    try { await this.refreshTokens(); } finally { this.busy = false; }
+  },
+  async showMethods() {
+    this.view = 'methods';
+    this.mobileDetail = false;
+    if (this.methods.length || this.loadingMethods) return;
+    this.loadingMethods = true;
+    this.methodsError = '';
+    try {
+      const result = await apiFetch('api/tokens/methods');
+      if (result.ok && Array.isArray(result.methods)) {
+        this.methods = result.methods;
+      } else {
+        this.methodsError = result.error || 'Invalid API method response';
+      }
+    } finally { this.loadingMethods = false; }
+  },
+  async mutate(method, name) {
+    if (!name || this.busy || this.secret || !this.loaded || (method === 'POST' && !this.canIssue)) return;
+    this.busy = true;
+    try {
+      const label = method === 'DELETE' ? 'Revoke token' : 'Rotate token';
+      if (method !== 'POST' && !await qeliConfirm(label,
+          () => qeliTf('The current token for "{}" will stop working immediately.', name),
+          {danger: true, label})) return;
+      const result = await apiFetch('api/tokens', {
+        method, headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(method === 'POST' ? {name, scope:this.scope, expires_at:this.expiresAt} : {name}),
+      });
+      if (!result.ok || (method !== 'DELETE' && typeof result.token !== 'string')) {
+        this.tokenError = result.error || 'Invalid API token response';
+        return;
+      }
+      this.secret = result.token || '';
+      if (method === 'POST') this.cancelCreate();
+      await this.refreshTokens();
+    } finally { this.busy = false; }
+  },
+  async copyToken() {
+    try {
+      await navigator.clipboard.writeText(this.secret);
+      this.notify(qeliT('Token copied'), 'success');
+    } catch { this.notify(qeliT('Select the token and copy it manually.'), 'error'); }
+  },
+})));
+</script>

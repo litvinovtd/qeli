@@ -4,7 +4,270 @@
 (Linux/OpenWrt, Android, iOS, Windows и macOS). Бинарные артефакты публикуются во
 вкладке **GitHub Releases** (в git не коммитятся — см. `.gitignore`).
 
-## [0.8.5] — не выпущен
+## [0.8.6] — не выпущен
+
+- **Совместимость Direct Peer.** Для прямого TCP/UDP сервер и оба клиента должны
+  поддерживать обновлённый протокол. Расширение ALPN убрано: версия и политика
+  шифрования подтверждаются внутри TLS. С предыдущим протоколом трафик идёт через
+  сервер, а не пытается установить несовместимый прямой канал.
+- **Смена WAN на Linux.** После переключения заново используется UDP-наблюдатель
+  на активном пути. Метки прямых сокетов не должны выбирать чужую таблицу маршрутов.
+- **VPN-клиент и подсеть за шлюзом.** Direct Peer связывает выданный IPv4-адрес обычного клиента с разрешённой подсетью за Linux-шлюзом. При появлении доступной подсети действующая VPN-пара согласует новое разрешение. Старые клиенты обращаются к подсети через сервер.
+- `peer_direct_idle = true` на обоих клиентах сохраняет проверенную прямую
+  связь между VPN-адресами в простое. Оба переключателя Direct Peer доступны
+  в Android, iOS, macOS, Windows, форме исходящих подключений панели и LuCI
+  при поддержке установленным ядром. По умолчанию оба выключены.
+  В Android и iOS свойства соединения показывают недавний прямой трафик по UDP/TCP.
+- **HTTP API.** Добавлен версионированный API интеграций `/api/v1`.
+  Именованные токены администратора, оператора VPN и мониторинга можно выпустить,
+  перевыпустить и отозвать. Панель позволяет указать дату окончания и показывает
+  последнее использование. Сервер отклоняет просроченный токен. Новые токены с
+  ограниченными правами или сроком защищены от принятия старым обработчиком при
+  откате. Бессрочные токены администратора продолжают работать.
+- **Готовность и конкурентные изменения.** `GET /api/v1/ready` проверяет
+  готовность всех включённых VPN-профилей. Списки пользователей и сессий
+  поддерживают необязательную пагинацию. Условное изменение и удаление
+  пользователя защищают от записи по устаревшей ревизии. Запросы без этих
+  дополнительных параметров сохраняют прежний формат и поведение v1.
+  Действия над живыми сессиями учитывают выбранный профиль.
+- **Панель.** Экран «Состояние» показывает разбивку серверных потерь UDP и TUN,
+  TCP-метрики по сокетам выбранной сессии и активные подключения.
+  В таблице профилей показано число прямых пар по свежим отчётам. В деталях пары
+  видны внешние IP и порты, а для каждого направления — время первого свежего
+  отчёта о прямом пути.
+  Список пар поддерживает поиск, фильтрацию и пагинацию.
+  Мастер маршрутов подсетей показывает план до сохранения и проверяет ревизию
+  перед применением. Добавлены журнал действий администратора, фильтры пользователей
+  по группе, профилю, квоте и сроку, компактные меню действий, единые диалоги
+  диагностики, шрифты и локализация интерфейса на русском и английском.
+- **Уведомления.** Telegram и webhook настраиваются отдельно. Можно проверить
+  доставку до включения канала. Отдельная таблица истории показывает время,
+  получателя, событие и результат автоматических и тестовых отправок.
+  Добавлены события недоступности и восстановления обработчика VPN
+  (`worker_unavailable`, `worker_recovered`). По умолчанию они выключены.
+
+- Сервер устанавливает `client_subnet` пакетами. Списки могут содержать больше
+  16 подсетей в пределах 16 КиБ на учётную запись. Direct Peer передаёт расширенные
+  списки по `PEER_LAN_V2`. Со старыми шлюзами сохраняются `PEER_LAN_V1` и
+  пересылка через сервер для списков, которые в него не помещаются.
+  Бюджет LAN V2 составляет 4 КиБ и до 792 IPv4-префиксов на пару. При массовом
+  подключении сервер распределяет новые согласования во времени.
+  Linux-клиент повторно считывает неполный снимок `nft` при очистке
+  временных правил и удаляет правила по сохранённой записи о владении.
+- При повторной передаче LAN V2 сохраняется идентичность частей разрешения.
+  Для fallback зарезервировано место в очереди основного TCP. При превышении
+  размера прямой UDP-датаграммы Qeli отправляет пакет через сервер. При уборке
+  маршрутов сервер сохраняет записи, принадлежащие другим приложениям.
+
+- Прямые каналы подтверждают доступность короткими пробами. При потере большого
+  пакета меньшие пакеты той же группы могут продолжить прямую передачу. При отзыве
+  разрешения неотправленные пакеты возвращаются в ограниченную очередь сервера,
+  пока действует основная VPN-сессия. При отключении пира сервер повторяет отзыв
+  оставшемуся участнику. Строгий режим резервирует сокет только выбранного транспорта.
+- После простоя обновлённые пиры реже опрашивают готовые каналы. Панель
+  различает конфликт шифров, показывает шифры TCP/UDP и отслеживает отзыв
+  разрешений при изменении политики профиля или учётной записи. Администратор
+  может приостановить пару и запретить прямой обмен для отдельной учётной
+  записи через `peer_direct_disabled`. Доступны причины отказов по парам.
+  TCP-профиль использует отдельный UDP-наблюдатель для прямого пути и
+  освобождает его при выключении режима через reload.
+
+- Для прямого TCP и UDP можно выбрать AES-128-GCM, AES-256-GCM или
+  ChaCha20-Poly1305 в панели либо INI. При несовместимости алгоритмов
+  трафик идёт через сервер.
+
+- Настройка клиента `peer_direct_transport` выбирает порядок прямых транспортов
+  или оставляет только один из них. Доступны `auto`, `prefer_tcp`, `udp_only`
+  и `tcp_only`. Если совместимого прямого пути нет, трафик идёт через сервер.
+- Основной UDP-туннель обслуживает готовые продления разрешений для подсетей
+  группами. При восстановлении прямого UDP новая и задержанная попытки
+  согласования обрабатываются отдельно до взаимной аутентификации.
+
+- После проверки прямого UDP- или TCP-пути шлюзы продлевают
+  LAN-разрешение даже без прикладного трафика. При временном отказе прямого пути
+  работают резервные маршруты, а шлюзы автоматически восстанавливают прямую
+  передачу. Отзыв и истечение разрешения прекращают прямой обмен.
+- При восстановлении прямого UDP отвечающий шлюз может принять новую попытку
+  инициатора до истечения текущего тайм-аута и заново пройти взаимную
+  аутентификацию.
+
+- Linux: основной TCP-канал профиля с прямой связью и TCP resume восстанавливается
+  через проверяемую замену сокета, если повторные отправки не продвигают подтверждения.
+  Новый сокет проходит двусторонний обмен. Сервер освобождает старый сокет после
+  подтверждения клиентом получения ответа на переключение. TUN и сессия сохраняются.
+
+- Экспериментальный режим `routing.peer_direct_lan` позволяет Linux-шлюзам передавать трафик
+  между частными IPv4-подсетями напрямую с сохранением адресов хостов. Сервер выдаёт
+  разрешения по действующим `client_subnet`, перепроверяет их при продлении и отзывает
+  при изменении политики. Сохраняется резервный путь через сервер.
+- Совместимые клиенты подтверждают выдачу прямого разрешения. Сервер освобождает
+  незавершённое согласование через восемь секунд. При длительной недоступности
+  UDP и TCP клиент может освободить слот обычной пары или пары с ещё
+  не проверенным LAN-путём.
+
+- Клиенты Linux и Android включают прямую связь одним параметром `peer_direct = true`.
+  Сервер подбирает соседей по выданным VPN-адресам. Клиенты резервируют порты
+  автоматически по мере появления трафика. Число активных пар зависит от ресурсов
+  устройств и достижимости соседей. Для каждой пары
+  Qeli выбирает проверенный UDP, затем TCP. Если прямой канал недоступен,
+  обмен продолжается через сервер с теми же VPN-адресами и TUN.
+  Клиенты подтверждают готовность обеих сторон и проверяют доставку полезного
+  трафика по размерам пакетов. При отказе Qeli пытается вернуть неотправленные
+  пакеты на серверный канал. Активная прямая передача поддерживает серверную
+  сессию короткими аутентифицированными сообщениями. По умолчанию профиль
+  использует серверную пересылку.
+  Ядро также доступно в нативных сборках macOS/iOS и в поддерживаемых
+  сборках OpenWrt/Keenetic. При kill switch Qeli в macOS, а также в
+  MIPS применяется серверная пересылка. Рецепт Windows DLL для GUI и CLI
+  включает Direct Peer и проверяет наличие обработчика правил kill switch.
+  [Настройка и матрица платформ](docs/ru/manuals/DIRECT-PEER.md).
+- Android показывает смену прямого пути UDP, TCP или серверной пересылки в
+  журнале. Отчёт сохраняет счётчики, включая последний снимок при завершении
+  сессии, без адресов и ключей пары. В CI добавлен сетевой тест переключения
+  путей под Linux kill switch с сохранением TUN и открытого TCP-соединения.
+
+- Docker: параллельные запросы на сборку версий сохраняются в общей
+  очереди публикации. До первого stable `latest` указывает на новейшую
+  опубликованную prerelease. Затем он следует за новейшей stable. При
+  продвижении проверяются digest OCI, платформы, исходный коммит и подпись.
+  Допуск публикации может использовать уже завершённый CI точного SHA во
+  время повтора с тега и ждёт до двух часов при отсутствии такого результата.
+
+- Windows GUI: легенда графика трафика и текущая шкала скорости теперь
+  отображаются в одной строке.
+- Windows GUI — [#69](https://github.com/litvinovtd/qeli/issues/69): обновлённые экземпляры
+  в одном сеансе пользователя используют один значок в трее. Через него можно открыть окно,
+  подключить или отключить выбранный экземпляр. После выхода владельца значок подхватывает
+  другой экземпляр без перезапуска оставшихся туннелей. Если реестр недоступен
+  или заполнен, скрытое окно снова становится доступно с панели задач.
+- Windows — [#69](https://github.com/litvinovtd/qeli/issues/69), спасибо
+  **@Singijeon**: журнал настройки общего доступа и обнаружения на адаптере
+  Qeli больше не содержит служебный прогресс PowerShell в формате CLIXML.
+  Этапы настройки и сообщения об ошибках сохранены.
+- macOS GUI: график загрузки и отдачи за 120 секунд, отдельные поля и
+  кнопки копирования адресов IPv4/IPv6. Работает и при подключении через launchd.
+- Windows GUI, CLI и служба: UDP-реконнект после Winsock 10051/10065 может
+  начать следующую попытку раньше, когда восстанавливается маршрут до сервера.
+  Kill Switch остаётся включённым. При 10022 журнал показывает фазу UDP,
+  операцию сокета и наблюдаемый маршрут. Спасибо Роману за логи.
+
+- Windows GUI, CLI и служба: после потери пути автопереподключение к внешнему
+  серверу ждёт пригодного IP-адреса и маршрута. Временный IPv4 `169.254.x.x`
+  больше не считается восстановлением сети. Политика Kill Switch не изменена.
+
+- Android: сеть с одним лишь IPv4 `169.254.x.x` больше не запускает
+  автопереподключение или обновление пути после пробуждения. Пригодный IPv6
+  по-прежнему позволяет использовать сеть без рабочего IPv4.
+- macOS: роуминг больше не выбирает IPv4 `169.254.x.x` как адрес для
+  нового физического пути.
+
+- При смене сети общий UDP-транспорт снова запускает обычный реконнект,
+  если перенос сессии не согласован с сервером или новый путь не заработал,
+  а со старого больше не поступают подтверждённые данные. На Android попытка
+  использует одну физическую сеть для DNS, сокетов и TUN; смена Wi-Fi на LTE
+  прерывает незавершённую попытку, не дожидаясь ответа DNS на старом пути.
+  Политика Kill Switch не изменена.
+  Подтверждение смены пути синхронизировано с событиями Android ConnectivityManager.
+  Сквозная проверка TUN использует реальную физическую сеть эмулятора.
+- Android проверяет размеры зашифрованного хранилища профилей перед декодированием,
+  а явно слишком большой открытый текст отсекает до выделения копии и вызова
+  Keystore. Граничные случаи проверяются на уменьшенном тестовом лимите.
+
+- **Роутеры и сборки.** Рецепт OpenWrt закреплён на проверенном SDK-архиве
+  кандидата. Для поддерживаемых архитектур сборка требует Direct Peer в манифесте.
+  LuCI и UCI передают настройки прямого транспорта, а MIPS сохраняет серверную
+  пересылку. Синхронизирован публичный заголовок C ABI для iOS и исправлена сборка
+  обёрток ошибок сокетов в минимальных профилях Rust.
+- **Зависимости.** Обновлены в том числе `clap`, `anyhow`, `env_logger`, `h2`,
+  `http`, `ipnet`, `qrcode`, `rand`, `rustls` 0.23.47, Serde 1.0.230, `sha2`
+  и Gradle 9.9.3. Serde обновлён в основном и fuzz lockfile после отзыва 1.0.229.
+  Обновлены лицензионные пакеты и воспроизводимые нативные библиотеки Windows,
+  macOS и Android для зафиксированных срезов исходников.
+- **Проверки выпуска.** Допуск сравнивает версии в руководствах и проверяет
+  структуру комплекта. Добавлен отдельный сценарий восстановления образа
+  опубликованной 0.8.5 с закреплённого коммита.
+  Сохранены [20 автоматизированных результатов IPv4/IPv6 в Linux](release/certification/0.8.6.json)
+  и [результаты Direct Peer в лаборатории](release/lab-results/direct-peer-0.8.6.json).
+  Эти отчёты относятся к указанным в них сборкам. Физические сценарии в матрице
+  сертификации отмечены как ожидающие проверки.
+- **Документация.** Обновлены загрузка ресурсов, поиск и мобильная навигация RU/EN.
+  Добавлены руководство Direct Peer и двуязычный OpenAPI-справочник.
+  CI сверяет маршруты с кодом и проверяет схемы и примеры запросов и ответов.
+  [Русский справочник](docs/ru/manuals/API.md) · [English reference](docs/eng/manuals/API.md).
+
+
+### English changelog
+
+- **Direct Peer compatibility.** The server and both clients must support the
+  updated protocol for direct TCP/UDP. ALPN is omitted; peers confirm the version
+  and cipher policy inside TLS. A previous-version participant uses server
+  forwarding instead of attempting an incompatible direct connection.
+- **Linux WAN handover.** Endpoint observation resumes on the active path, and
+  direct socket marks avoid unrelated policy routes.
+- Enable `peer_direct_idle = true` on both clients to keep a verified direct
+  VPN pair authorized while idle. Both Direct Peer switches are available
+  in Android, iOS, macOS, Windows, the panel's outbound profile form and LuCI
+  when supported by the installed core. Both are off by default.
+  Android and iOS connection properties show recent direct UDP/TCP traffic.
+- **Integration API.** The versioned `/api/v1` supports named administrator, VPN
+  operator and monitoring tokens with optional expiry. The server rejects expired
+  tokens and preserves scope and expiry on rotation. Newly issued scoped or
+  expiring tokens cannot be accepted by older verifiers on rollback. Permanent
+  administrator tokens remain compatible. The panel shows last use and provides
+  a searchable catalog with copyable requests.
+- **Readiness and conditional updates.** `GET /api/v1/ready` checks all enabled
+  VPN profiles. Optional pagination covers users and sessions. Conditional user
+  edits and deletions reject stale revisions. Existing v1 requests retain their
+  behavior and response shape. Live client commands honor the selected profile.
+- **Panel.** Status shows UDP and TUN drop breakdowns, per-session TCP socket
+  metrics and active sessions. It counts direct pairs from fresh reports and shows
+  external endpoints and the start time of each reported direct path. The pair list
+  supports search, filtering and pagination. Subnet routes can be previewed
+  and applied with a revision check. The panel adds an administrative action log,
+  filters for group, profile, quota and expiry, compact action menus, consistent
+  diagnostics dialogs, fonts, and updated English and Russian labels.
+- **Notifications.** Telegram and webhook settings and test delivery are
+  separate. A delivery history table shows the time, recipient, event and outcome
+  of automatic and test sends. The panel can notify when the VPN worker becomes
+  unavailable or recovers (`worker_unavailable` and
+  `worker_recovered`, both off by default).
+
+- **Direct Peer.** Compatible clients on one profile can opt in with `peer_direct = true`. The server matches their assigned VPN addresses, verifies both participants' consent, and authorizes paths on demand. In `auto`, verified UDP comes first, then verified TCP, then server forwarding. `prefer_tcp`, `udp_only`, and `tcp_only` are also available. TCP and UDP can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. If the peers cannot agree on a cipher or verify a path, they use server forwarding.
+- **VPN client to a gateway subnet.** Direct Peer connects a regular client's assigned IPv4 address to an authorized subnet behind a Linux gateway. An existing VPN pair renegotiates when the subnet becomes eligible. Older clients reach it through the server.
+- **Subnets behind gateways.** The server batches `client_subnet` installation with a 16 KiB account budget. Direct grants carry longer IPv4 prefix lists in `PEER_LAN_V2` with a separate 4 KiB budget, up to 792 prefixes across the pair. Old gateways use V1 for short lists and relay when a full compatible grant is unavailable. The server paces initial invitations, retries incomplete V2 grants without changing their identity, and preserves unrelated host routes during cleanup.
+- **Recovery.** Verified LAN grants renew while idle. Probes check both reachability and delivery at packet sizes used by the session. Qeli recovers the direct path after an outage, retries grant revocation, and lets unsent packets fall back to the server. Oversized direct UDP packets fall back to the server path, with queue capacity reserved for the main TCP tunnel. On Linux, recovery of a stalled main TCP connection verifies the replacement socket before switching.
+- **Availability and controls.** Stock Linux amd64/arm64 and Android, macOS/iOS native recipes, and supported OpenWrt/Keenetic builds include the shared direct core. macOS with the Qeli kill switch and MIPS use server forwarding. The Windows GUI and CLI native recipe enables Direct Peer and verifies the kill-switch callback export. Android reports path changes and final counters. The panel shows directional traffic, ciphers, recent refusals, and pending revocations. Operators can pause pairs or require server forwarding for an account with `peer_direct_disabled`. TCP profiles release the UDP observation socket after a reload disables direct connections.
+- **Windows.** An available route and usable IP address trigger faster reconnect after Winsock 10051/10065. Winsock 10022 diagnostics include the UDP phase, socket operation, and observed route. Adapter sharing omits CLIXML progress. The chart legend fits on one line. Windows GUI instances in the same user session share a tray icon, with commands for each instance and handoff if the owner exits. A follower can recover its window if shared tray registration is unavailable.
+- **Mobile and macOS.** Android keeps DNS, sockets, and TUN bound to the same physical carrier for a connection attempt. A newer carrier selection takes precedence over stale path commands. Android and macOS exclude link-local IPv4 from carrier readiness. The common UDP transport reconnects when negotiated path migration is unavailable or fails and the old path stops receiving. macOS adds a 120-second traffic graph and copyable IPv4/IPv6 tunnel addresses.
+- **Android profile storage.** Oversized encrypted profile envelopes are
+  rejected before decoding. Clearly oversized plaintext is rejected before
+  allocating a copy or opening a Keystore operation. Tests exercise the
+  boundaries with a reduced limit.
+- **Routers and builds.** The OpenWrt recipe pins a verified candidate source
+  archive. Supported architectures require the Direct Peer feature in the
+  manifest. UCI and LuCI pass direct transport settings, while MIPS uses server
+  forwarding. The public iOS C ABI header matches the core, and minimal Rust
+  builds retain socket error context.
+- **Dependencies.** Updated `clap`, `anyhow`, `env_logger`, `h2`, `http`,
+  `ipnet`, `qrcode`, `rand`, `rustls` 0.23.47, Serde 1.0.230, `sha2` and
+  Gradle 9.9.3. Both production and fuzz lockfiles move off the yanked Serde 1.0.229. Refreshed license bundles and reproducible Windows, macOS and
+  Android native libraries for recorded source snapshots.
+- **Release tooling.** Docker retains queued version builds. Before the first
+  stable release, `latest` follows the newest published prerelease. It then
+  follows the newest stable release. Promotion verifies the OCI digest,
+  platforms, source and signature. Publication checks guide versions and package
+  layout and can reuse completed CI for the exact commit or wait up to two
+  hours. An explicit recovery path covers the immutable 0.8.5 Docker image.
+- **Verification and documentation.** The repository records
+  [20 automated Linux IPv4/IPv6 cases](release/certification/0.8.6.json)
+  and [the Direct Peer lab results](release/lab-results/direct-peer-0.8.6.json)
+  for specific builds. The certification matrix lists physical cases as pending.
+  The static site updates asset loading, search and mobile navigation. The
+  bilingual OpenAPI reference is checked against the router, and CI validates
+  schemas and request and response examples.
+  [English reference](docs/eng/manuals/API.md) · [Русский справочник](docs/ru/manuals/API.md).
+
+## [0.8.5] — 2026-11-26
 
 - Windows и macOS: для автономных сборок закреплён .NET 10.0.15 с
   исправлениями безопасности (SDK 10.0.404). Зависимости службы Windows и

@@ -1,5 +1,6 @@
 using Qeli.Shared.Model;
 using Qeli.Shared.Vpn;
+using QeliMac.Model;
 
 namespace QeliMac.Service;
 
@@ -13,7 +14,7 @@ internal readonly record struct ServiceObservation(VpnStatus Status, string? Ext
         try { DesktopServiceStatus.Validate(snapshot); }
         catch { return new(VpnStatus.Error, "Daemon status is invalid", null); }
         // A terminal cleanup failure remains visible even after the daemon stops writing.
-        if (!DesktopServiceStatus.Fresh(snapshot, now, TimeSpan.FromSeconds(5)))
+        if (!DesktopServiceStatus.Fresh(snapshot, now, TunnelStats.ServiceMaximumAge))
             return snapshot.Status switch
             {
                 nameof(VpnStatus.Error) => new(VpnStatus.Error, snapshot.Extra, null),

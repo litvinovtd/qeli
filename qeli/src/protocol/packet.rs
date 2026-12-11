@@ -1,4 +1,9 @@
-use crate::crypto::Cipher;
+#[cfg(feature = "experimental-peer-client")]
+use crate::config::peer_cipher::PeerCipher;
+#[cfg(feature = "experimental-peer-client")]
+use crate::crypto::cipher::PeerRecordCipher as RecordCipher;
+#[cfg(not(feature = "experimental-peer-client"))]
+use crate::crypto::Cipher as RecordCipher;
 use rand::prelude::*;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
@@ -49,7 +54,7 @@ pub enum Framing {
 }
 
 pub struct PacketCodec {
-    cipher: Cipher,
+    cipher: RecordCipher,
     counter: u64,
     /// 4-byte random seed mixed into every nonce. Unique per session/key.
     /// Prevents nonce reuse across reconnects that might accidentally reuse the same counter.
@@ -333,6 +338,15 @@ impl PacketCodec {
     }
 
     pub fn new(key: [u8; 32]) -> Self {
+        Self::with_cipher(&key, RecordCipher::new(&key))
+    }
+
+    #[cfg(feature = "experimental-peer-client")]
+    pub(crate) fn new_peer(key: &[u8; 32], cipher: PeerCipher) -> Self {
+        Self::with_cipher(key, RecordCipher::for_peer(key, cipher))
+    }
+
+    fn with_cipher(key: &[u8; 32], cipher: RecordCipher) -> Self {
         let mut nonce_seed = [0u8; 4];
         rand::rng().fill_bytes(&mut nonce_seed);
         let nonce_prp_key: [u8; 32] = {
@@ -342,7 +356,7 @@ impl PacketCodec {
             h.finalize().into()
         };
         PacketCodec {
-            cipher: Cipher::new(&key),
+            cipher,
             counter: 0,
             nonce_seed,
             nonce_prp_key,
@@ -716,6 +730,7 @@ pub enum PacketError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::Cipher;
 
     /// Decode a lowercase-hex string from a conformance fixture.
     fn unhex(s: &str) -> Vec<u8> {
@@ -1564,5 +1579,31 @@ mod tests {
             read_raw_record(&mut ChunkedReader::new(raw, 3)).await,
             Err(PacketError::PacketTooLarge)
         ));
+    }
+}
+
+#[cfg(all(test, feature = "experimental-peer-client"))]
+#[test]
+fn peer_record_ciphers_authenticate_and_reject_other_algorithms() {
+    let key = [42; 32];
+    let ciphers = [
+        PeerCipher::Aes128Gcm,
+        PeerCipher::Aes256Gcm,
+        PeerCipher::ChaCha20Poly1305,
+    ];
+    for cipher in ciphers {
+        let mut tx = PacketCodec::new_peer(&key, cipher);
+        let mut rx = PacketCodec::new_peer(&key, cipher);
+        let packet = tx.encrypt_packet(b"peer data", &[]).unwrap();
+        let mut altered = packet.clone();
+        *altered.last_mut().unwrap() ^= 1;
+        assert!(rx.decrypt_packet(&altered).is_err());
+        assert_eq!(rx.decrypt_packet(&packet).unwrap(), b"peer data");
+        assert!(rx.decrypt_packet(&packet).is_err());
+        for other in ciphers.into_iter().filter(|other| *other != cipher) {
+            assert!(PacketCodec::new_peer(&key, other)
+                .decrypt_packet(&packet)
+                .is_err());
+        }
     }
 }

@@ -13,7 +13,44 @@ struct CarrierDiagnosticsSnapshot: Codable, Equatable, Sendable {
     let elapsedMS: Int64
     let omittedCarriers: Int64
     let carriers: [Carrier]
+    private let peerTraffic: [PeerTraffic]?
 
+    private struct PeerTraffic: Codable, Equatable, Sendable {
+        let id: Int64
+        let udpTx: Int64
+        let udpRx: Int64
+        let tcpTx: Int64
+        let tcpRx: Int64
+
+        enum CodingKeys: String, CodingKey {
+            case id = "peer_id"
+            case udpTx = "udp_tx_bytes"
+            case udpRx = "udp_rx_bytes"
+            case tcpTx = "tcp_tx_bytes"
+            case tcpRx = "tcp_rx_bytes"
+        }
+
+        static let empty = PeerTraffic(id: 0, udpTx: 0, udpRx: 0, tcpTx: 0, tcpRx: 0)
+    }
+
+    func directPeerActivity(since previous: Self?) -> DirectPeerActivity? {
+        guard runtimeAvailable, !finished, let peerTraffic else { return nil }
+        if peerTraffic.isEmpty { return .idle }
+        guard let previous, previous.runID == runID, previous.elapsedMS < elapsedMS,
+              let previousPeers = previous.peerTraffic else { return nil }
+        let baseline = Dictionary(uniqueKeysWithValues: previousPeers.map { ($0.id, $0) })
+        var udp = false
+        var tcp = false
+        for row in peerTraffic {
+            let before = baseline[row.id] ?? .empty
+            udp = udp || row.udpTx > before.udpTx || row.udpRx > before.udpRx
+            tcp = tcp || row.tcpTx > before.tcpTx || row.tcpRx > before.tcpRx
+        }
+        if udp && tcp { return .udpAndTCP }
+        if udp { return .udp }
+        if tcp { return .tcp }
+        return .idle
+    }
     struct Carrier: Codable, Equatable, Sendable {
         enum Activity: String, Codable, Sendable { case idle, active, degraded, closed }
         static let counterNames = [
@@ -113,6 +150,17 @@ struct CarrierDiagnosticsSnapshot: Codable, Equatable, Sendable {
         elapsedMS = try values.nonnegative("elapsed_ms")
         omittedCarriers = try values.nonnegative("omitted_carriers")
         carriers = try values.decode([Carrier].self, forKey: Key("carriers"))
+        if let rows = try? values.decode([PeerTraffic].self, forKey: Key("peer_direct_peers")),
+           rows.count <= 64,
+           !values.contains(Key("peer_direct_peer_count"))
+               || (try? values.nonnegative("peer_direct_peer_count")) == Int64(rows.count),
+           rows.allSatisfy({ $0.id > 0 && min($0.udpTx, $0.udpRx, $0.tcpTx, $0.tcpRx) >= 0 }),
+           Set(rows.map(\.id)).count == rows.count {
+            peerTraffic = rows
+        } else {
+            // A partial or invalid peer sample cannot establish inactivity.
+            peerTraffic = nil
+        }
         guard carriers.count <= Self.maximumCarriers,
               Set(carriers.map { $0.counter("carrier_id") }).count == carriers.count else {
             throw DiagnosticJournalError.invalidArchive
@@ -130,6 +178,7 @@ struct CarrierDiagnosticsSnapshot: Codable, Equatable, Sendable {
         try values.encode(elapsedMS, forKey: Key("elapsed_ms"))
         try values.encode(omittedCarriers, forKey: Key("omitted_carriers"))
         try values.encode(carriers, forKey: Key("carriers"))
+        try values.encodeIfPresent(peerTraffic, forKey: Key("peer_direct_peers"))
     }
 
     private static func strictInteger(_ raw: Any?) -> Int64? {

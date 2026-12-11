@@ -55,6 +55,7 @@ internal static unsafe class NativeTransportCore
     internal const ulong PlatformPathSocketBinding = 1UL << 13;
     internal const ulong PlatformPathRefresh = 1UL << 14;
     internal const ulong PlatformManagementEvents = 1UL << 15;
+    internal const ulong PlatformSocketErrorDetails = 1UL << 16;
     internal const ulong PlatformRoamingPath = PlatformPathTransactions | PlatformPathSocketBinding;
     internal const ulong PlatformIpv6SystemPlan =
         PlatformIpv6Tun | PlatformIpv6Routes | PlatformIpv6Dns;
@@ -69,6 +70,21 @@ internal static unsafe class NativeTransportCore
     internal const ulong CorePathTransactions = 1UL << 13;
     internal const ulong CorePathRefreshEvents = 1UL << 14;
     internal const ulong CoreManagementEvents = 1UL << 15;
+    private const ulong CoreWindowsPeerFirewall = 1UL << 17;
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int WindowsPeerFirewallCallback(byte* request, nuint length);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int qeli_client_set_windows_peer_policy(
+        ulong handle, WindowsPeerFirewallCallback callback);
+
+    internal static void SetWindowsPeerFirewall(ulong handle, WindowsPeerFirewallCallback callback)
+    {
+        if ((qeli_client_core_capabilities() & CoreWindowsPeerFirewall) == 0) return;
+        Check(qeli_client_set_windows_peer_policy(handle, callback),
+            "qeli_client_set_windows_peer_policy");
+    }
 
     internal const int MaxPacketBytes = 65_535;
     internal const int MaxBatchPackets = 64;
@@ -111,6 +127,42 @@ internal static unsafe class NativeTransportCore
 
     internal sealed record NativeEvent(uint Kind, uint State, uint PayloadFormat,
         ulong Sequence, ulong PlanGeneration, int ErrorCode, string Payload);
+
+    internal sealed record SocketFailure(int OsError, string Phase, string Operation,
+        System.Net.IPEndPoint? Local, System.Net.IPEndPoint? Remote)
+    {
+        internal bool RouteUnavailable => OsError is 10051 or 10065 && Remote is not null;
+    }
+
+    internal static (string Message, SocketFailure? Socket) DecodeFailure(NativeEvent nativeEvent)
+    {
+        string message = string.IsNullOrWhiteSpace(nativeEvent.Payload)
+            ? $"native transport error {nativeEvent.ErrorCode}" : nativeEvent.Payload;
+        if (nativeEvent.PayloadFormat != PayloadJson) return (message, null);
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(nativeEvent.Payload);
+            var root = document.RootElement;
+            message = root.GetProperty("message").GetString() ?? message;
+            var socket = root.GetProperty("socket");
+            int code = socket.GetProperty("os_error").GetInt32();
+            string? phase = socket.GetProperty("phase").GetString();
+            string? operation = socket.GetProperty("operation").GetString();
+            if (phase is not { Length: > 0 and <= 40 } || operation is not { Length: > 0 and <= 16 })
+                return (message, null);
+            return (message, new(code, phase, operation, Endpoint("local"), Endpoint("remote")));
+
+            System.Net.IPEndPoint? Endpoint(string name) =>
+                socket.GetProperty(name).GetString() is { } text &&
+                System.Net.IPEndPoint.TryParse(text, out var endpoint) ? endpoint : null;
+        }
+        catch (Exception error) when (error is System.Text.Json.JsonException or
+            InvalidOperationException or FormatException or KeyNotFoundException)
+        {
+            return (message, null);
+        }
+    }
     internal sealed record NativeStats(uint State, ulong TxPackets, ulong TxBytes,
         ulong RxPackets, ulong RxBytes, ulong Reconnects, ulong UptimeMs,
         ulong UdpKernelDrops, ulong UdpInternalDrops, ulong UdpBufferGrows,
@@ -288,7 +340,7 @@ internal static unsafe class NativeTransportCore
         && (qeli_client_core_capabilities() & CorePathRefreshEvents) != 0;
 
     internal static ulong New(string config, bool tunFdOwnership, bool wintunOwnership,
-        ulong ipv6Capabilities = 0, ulong roamingCapabilities = 0)
+        ulong ipv6Capabilities = 0, ulong roamingCapabilities = 0, bool socketErrorDetails = false)
     {
         if (tunFdOwnership && wintunOwnership)
             throw new InvalidOperationException("a platform cannot advertise two native TUN owners");
@@ -320,7 +372,7 @@ internal static unsafe class NativeTransportCore
                     : wintunOwnership ? PlatformTunWintun
                     : PlatformTunPacketBatch;
                 ulong capabilities = DesktopBaseCapabilities | tunCapability | ipv6Capabilities
-                    | roamingCapabilities;
+                    | roamingCapabilities | (socketErrorDetails ? PlatformSocketErrorDetails : 0);
                 int rc = qeli_client_new(pointer, (nuint)bytes.Length, capabilities, 128, out ulong handle);
                 Check(rc, "qeli_client_new");
                 if (handle == 0) throw new InvalidOperationException("native core returned a zero handle");

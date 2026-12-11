@@ -6,7 +6,7 @@
     <div class="card p-3 mb-4 flex items-start gap-2.5"
          style="background:rgba(255,176,32,.08);border-color:rgba(255,176,32,.35)">
       <svg class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--amber,#ffb020)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
-      <span class="text-xs leading-snug" style="color:var(--txt)" x-text="w"></span>
+      <span class="text-xs leading-snug" style="color:var(--txt)" x-text="qeliT(w)" data-i18n-skip></span>
     </div>
   </template>
 
@@ -112,7 +112,7 @@
           <span><span class="inline-block w-2 h-2 rounded-sm align-middle" style="background:var(--blue-2)"></span> ↓ <span class="text-white font-mono" x-text="sys.down_mbps || 0"></span></span>
           <span><span class="inline-block w-2 h-2 rounded-sm align-middle" style="background:var(--green-2,#10b981)"></span> ↑ <span class="text-white font-mono" x-text="sys.up_mbps || 0"></span></span>
           <span style="color:var(--txt-dim)">Mbps</span>
-          <button class="btn btn-ghost btn-sm py-0.5 px-2" @click="showLoad = !showLoad" :class="showLoad ? 'text-amber-400' : ''" title="Overlay host CPU % (dashed) and client count (dotted)">load</button>
+          <button class="btn btn-ghost btn-sm py-0.5 px-2" @click="showLoad = !showLoad" :class="showLoad ? 'text-amber-400' : ''" :aria-pressed="showLoad" title="Overlay host CPU % (dashed) and client count (dotted)">Load overlay</button>
         </div>
       </div>
       <svg viewBox="0 0 334 104" preserveAspectRatio="none" class="w-full" style="height:118px">
@@ -124,8 +124,8 @@
         <path x-show="showLoad" :d="chart.clients" fill="none" stroke="var(--txt-mut)" stroke-width="1.5" stroke-dasharray="1 2" vector-effect="non-scaling-stroke" opacity="0.7"/>
       </svg>
       <div class="flex justify-between text-xs mt-1" style="color:var(--txt-dim)">
-        <span x-text="'peak ' + chart.max + ' Mbps'"></span>
-        <span x-text="points.length ? ('−' + points.length + 's … now') : 'collecting…'"></span>
+        <span x-text="qeliTf('peak {} Mbps', chart.max)"></span>
+        <span x-text="points.length ? qeliTf('−{}s … now', points.length) : 'collecting…'"></span>
       </div>
     </div>
   </div>
@@ -214,19 +214,19 @@
         <h2 class="text-sm font-semibold text-white">Connected Clients</h2>
         <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <input class="inp text-xs py-1.5 px-2 h-8" style="width:12rem" type="search"
-               placeholder="Search clients…" x-model="search"
+      <div class="panel-toolbar">
+        <input class="inp inp-compact sessions-search" type="search"
+               placeholder="Search clients…" aria-label="Search clients…" x-model="search"
                @input.debounce.200ms="[page = 1, refreshView()]">
         <select class="inp inp-compact inp-fit flex-shrink-0"
-                x-model="filterProfile" @change="[page = 1, refreshView()]">
+                aria-label="Filter by profile" x-model="filterProfile" @change="[page = 1, refreshView()]">
           <option value="">All profiles</option>
           <template x-for="p in profiles" :key="p.name">
             <option data-i18n-skip :value="p.name" x-text="p.name"></option>
           </template>
         </select>
         <select class="inp inp-compact inp-fit flex-shrink-0"
-                x-model="sortMode" @change="[page = 1, refreshView()]">
+                aria-label="Sort by" x-model="sortMode" @change="[page = 1, refreshView()]">
           <option value="uptime_desc">Longest online</option>
           <option value="username_asc">Username A–Z</option>
           <option value="profile_asc">Profile A–Z</option>
@@ -234,7 +234,7 @@
           <option value="drops_desc">Most drops</option>
         </select>
         <select class="inp inp-compact inp-fit flex-shrink-0"
-                x-model.number="pageSize" @change="page = 1">
+                aria-label="Rows per page" x-model.number="pageSize" @change="page = 1">
           <option value="25">25 rows</option>
           <option value="50">50 rows</option>
           <option value="100">100 rows</option>
@@ -252,52 +252,56 @@
     </div>
 
     <div class="overflow-x-auto" x-show="filtered.length > 0">
-    <table class="w-full" style="min-width:1120px">
-      <thead>
-        <tr>
-          <th class="tbl-th">Profile</th>
-          <th class="tbl-th">Username</th>
-          <th class="tbl-th">IP Address</th>
-          <th class="tbl-th">Peer</th>
-          <th class="tbl-th" title="Self-reported by the client, not verified by the server">Client</th>
-          <th class="tbl-th">Uptime</th>
-          <th class="tbl-th text-right">↑ Sent</th>
-          <th class="tbl-th text-right">↓ Recv</th>
-          <th class="tbl-th text-right" title="Packets dropped by writer backpressure / rate-limit">Drop</th>
-          <th class="tbl-th text-right">Bandwidth</th>
-          <th class="tbl-th text-right">Actions</th>
+    <table role="table" aria-label="Connected Clients" class="w-full responsive-table responsive-sessions">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader" class="tbl-th">Profile</th>
+          <th scope="col" role="columnheader" class="tbl-th">Username</th>
+          <th scope="col" role="columnheader" class="tbl-th">IP Address</th>
+          <th scope="col" role="columnheader" class="tbl-th">Peer</th>
+          <th scope="col" role="columnheader" class="tbl-th" title="Self-reported by the client, not verified by the server">Client</th>
+          <th scope="col" role="columnheader" class="tbl-th">Uptime</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">↑ Sent</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">↓ Recv</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right" title="Packets dropped by writer backpressure / rate-limit">Drop</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Bandwidth</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup">
         <template x-for="c in pageClients" :key="clientKey(c)">
-          <tr>
-            <td class="tbl-td">
+          <tr role="row">
+            <td class="tbl-td" role="cell" data-label="Profile">
               <span class="badge" :class="c.profile.includes('udp') ? 'badge-udp' : 'badge-tcp'" x-text="c.profile"></span>
-              <span x-show="(c.streams || 1) > 1" class="text-xs text-slate-500 ml-1" :title="c.streams + ' bonded streams'" x-text="'×' + c.streams"></span>
+              <span x-show="(c.streams || 1) > 1" class="text-xs text-slate-500 ml-1" :title="qeliTf('{} bonded streams', c.streams)" x-text="'×' + c.streams"></span>
             </td>
-            <td class="tbl-td font-medium text-white" x-text="c.username"></td>
-            <td class="tbl-td font-mono text-slate-300 text-xs" x-text="c.ip"></td>
-            <td class="tbl-td font-mono text-slate-400 text-xs" x-text="c.peer || '—'"></td>
-            <td class="tbl-td text-xs" :title="c.client_version ? 'Self-reported by the client, not verified' : 'This client does not report its version'">
+            <td class="tbl-td record-title record-wide font-medium text-white" role="cell" data-label="Username">
+              <button type="button" class="btn btn-ghost btn-sm" x-show="hasTcpDetails(c)" @click="openTcpDetails(c)"
+                      :aria-label="qeliTf('TCP diagnostics for {}', c.username)" x-text="c.username" data-i18n-skip></button>
+              <span x-show="!hasTcpDetails(c)" x-text="c.username" data-i18n-skip></span>
+            </td>
+            <td class="tbl-td font-mono text-slate-300 text-xs" x-text="c.ip" role="cell" data-label="IP Address"></td>
+            <td class="tbl-td font-mono text-slate-400 text-xs" x-text="c.peer || '—'" role="cell" data-label="Peer"></td>
+            <td class="tbl-td text-xs" :title="qeliT(c.client_version ? 'Self-reported by the client, not verified' : 'This client does not report its version')" role="cell" data-label="Client">
               <span x-show="c.client_version" class="text-slate-300" x-text="c.client_version"></span>
               <span x-show="c.client_version && c.client_platform" class="text-slate-500 ml-1" x-text="c.client_platform"></span>
               <span x-show="!c.client_version" class="text-slate-600">—</span>
             </td>
-            <td class="tbl-td text-slate-300" x-text="dur(c.connected_secs)"></td>
-            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_sent)"></td>
-            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_recv)"></td>
-            <td class="tbl-td text-right text-xs" :class="(c.dropped||0) > 0 ? 'text-amber-400' : 'text-slate-600'" x-text="c.dropped || 0"></td>
-            <td class="tbl-td text-right">
+            <td class="tbl-td text-slate-300" x-text="dur(c.connected_secs)" role="cell" data-label="Uptime"></td>
+            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_sent)" role="cell" data-label="↑ Sent"></td>
+            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_recv)" role="cell" data-label="↓ Recv"></td>
+            <td class="tbl-td text-right text-xs" :class="(c.dropped||0) > 0 ? 'text-amber-400' : 'text-slate-600'" x-text="c.dropped || 0" role="cell" data-label="Drop"></td>
+            <td class="tbl-td text-right" role="cell" data-label="Bandwidth">
               <span x-show="c.bandwidth_limit_mbps === 0" class="text-slate-500 text-xs">∞</span>
               <span x-show="c.bandwidth_limit_mbps > 0" class="text-slate-300" x-text="c.bandwidth_limit_mbps + ' Mbps'"></span>
             </td>
-            <td class="tbl-td text-right">
+            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
               <div class="flex items-center justify-end gap-1.5">
-                <button class="btn btn-warn btn-sm" @click="openBw(c)" title="Set bandwidth">
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                <button class="btn btn-warn btn-sm" @click="openBw(c)" title="Set bandwidth" aria-label="Set bandwidth">
+                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span class="record-action-text" aria-hidden="true">Set bandwidth</span>
                 </button>
-                <button class="btn btn-danger btn-sm" @click="kick(c)" title="Kick">
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                <button class="btn btn-danger btn-sm" @click="kick(c)" title="Kick" aria-label="Kick">
+                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg><span class="record-action-text" aria-hidden="true">Kick</span>
                 </button>
               </div>
             </td>
@@ -317,6 +321,38 @@
       </div>
     </div>
   </div>
+
+  <dialog x-ref="tcpDetails" class="transport-details-dialog" aria-labelledby="tcp-details-title" @cancel.prevent="closeTcpDetails()" @click.self="closeTcpDetails()">
+    <header class="transport-details-header">
+      <div>
+        <h2 id="tcp-details-title">TCP session diagnostics</h2>
+        <p x-text="tcpLabel" data-i18n-skip></p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" @click="closeTcpDetails()" autofocus>Close</button>
+    </header>
+    <div class="transport-details-body transport-detail-stack">
+      <div class="panel-toolbar">
+        <button type="button" class="btn btn-ghost btn-sm" @click="loadTcpDetails()" :disabled="tcpLoading">Refresh</button>
+        <span class="text-xs text-slate-400" role="status" x-show="tcpLoading">Loading…</span>
+      </div>
+      <p class="transport-detail-note" x-show="tcpError" role="alert" x-text="qeliT(tcpError)"></p>
+      <p class="transport-detail-note" x-show="!tcpError && !tcpLoading && !tcpSlots.length">Waiting for the first TCP socket samples.</p>
+      <p class="transport-detail-note" x-show="tcpOutcome" x-text="tcpOutcomeLabel()"></p>
+      <template x-for="slot in tcpSlots" :key="slot.slot">
+        <section class="transport-detail-section">
+          <h3 x-text="qeliTf('Socket {}', slot.slot + 1)"></h3>
+          <dl class="diag-grid">
+            <dt>Round-trip time</dt><dd x-text="tcpMilliseconds(slot.rtt_us)" data-i18n-skip></dd>
+            <dt>Minimum RTT</dt><dd x-text="tcpMilliseconds(slot.min_rtt_us)" data-i18n-skip></dd>
+            <dt>TCP acknowledged bitrate</dt><dd x-text="tcpBitrate(slot.acked_bytes_per_second)" data-i18n-skip></dd>
+            <dt>Waiting to send</dt><dd x-text="fmt(slot.pending_bytes)" data-i18n-skip></dd>
+            <dt>Retransmissions in sample</dt><dd x-text="slot.retransmissions"></dd>
+            <dt>Sample age</dt><dd x-text="dur(tcpAge(slot.age_ms))"></dd>
+          </dl>
+        </section>
+      </template>
+    </div>
+  </dialog>
 
   <!-- Bandwidth modal -->
   <div x-cloak x-show="bwModal.show" class="modal-bg" @click.self="bwModal.show = false">
@@ -357,6 +393,7 @@ function dashboard() {
     sortMode: 'uptime_desc',
     page: 1,
     pageSize: 50,
+    tcpTarget: null, tcpSlots: [], tcpOutcome: null, tcpError: '', tcpLoading: false, tcpRequest: 0,
     bwModal: { show: false, username: '', profile: '', mbps: 0, saving: false },
     sys: {},
     points: [],
@@ -405,6 +442,55 @@ function dashboard() {
     // component data. Keep the shared formatter behind a component method so
     // x-text="dur(...)" does not silently render an empty cell.
     dur(value) { return window.dur ? window.dur(Number(value) || 0) : '0s'; },
+    hasTcpDetails(client) {
+      return Boolean(client.session_id) && this.profiles.some(profile =>
+        profile.name === client.profile && profile.bind?.transport === 'tcp');
+    },
+    get tcpLabel() {
+      return this.tcpTarget ? this.tcpTarget.username + ' · ' + this.tcpTarget.profile : '';
+    },
+    openTcpDetails(client) {
+      this.tcpTarget = {session:client.session_id, username:client.username, profile:client.profile};
+      this.tcpSlots = []; this.tcpOutcome = null; this.tcpError = '';
+      this.$refs.tcpDetails.showModal();
+      return this.loadTcpDetails();
+    },
+    closeTcpDetails() {
+      this.tcpRequest++;
+      this.tcpLoading = false;
+      this.tcpTarget = null;
+      if (this.$refs.tcpDetails.open) this.$refs.tcpDetails.close();
+    },
+    async loadTcpDetails() {
+      if (!this.tcpTarget || this.tcpLoading || this.destroyed) return;
+      const request = ++this.tcpRequest;
+      const {session, profile} = this.tcpTarget;
+      this.tcpLoading = true;
+      try {
+        const reply = await apiFetch('api/transport/tcp?' + new URLSearchParams({profile,session}));
+        if (request !== this.tcpRequest || this.destroyed) return;
+        if (!reply.ok || !Array.isArray(reply.diagnostics?.slots)) throw new Error(reply.error || 'TCP session diagnostics unavailable');
+        this.tcpSlots = reply.diagnostics.slots;
+        this.tcpOutcome = reply.diagnostics.outcome;
+        this.tcpError = '';
+      } catch (error) {
+        if (request !== this.tcpRequest || this.destroyed) return;
+        this.tcpSlots = [];
+        this.tcpOutcome = null;
+        this.tcpError = error.message;
+      } finally {
+        if (request === this.tcpRequest && !this.destroyed) this.tcpLoading = false;
+      }
+    },
+    tcpOutcomeLabel() {
+      const outcome = this.tcpOutcome;
+      if (!outcome) return '';
+      return qeliTf(outcome.committed ? 'Socket {} replaced · {} ago' : 'Socket {} kept after candidate check · {} ago',
+        outcome.slot + 1, dur(outcome.age_secs));
+    },
+    tcpAge(ms) { return Math.floor(ms / 1000); },
+    tcpMilliseconds(us) { return us ? qeliTf('{} ms', (us/1000).toLocaleString(window.qeliLang?.(), {maximumFractionDigits:2})) : '—'; },
+    tcpBitrate(bytes) { return qeliTf('{} Mbps', (bytes * 8 / 1000000).toLocaleString(window.qeliLang?.(), {maximumFractionDigits:2})); },
     qeliT(value) { return window.qeliT ? window.qeliT(value) : value; },
     get roamingProfiles() {
       return this.profiles.filter(profile => profile.enabled !== false && profile.roaming && profile.roaming.enabled);
@@ -548,7 +634,7 @@ function dashboard() {
       const f = ev.target.files[0];
       if (!f) return;
       if (!await qeliConfirm('Restore /etc/qeli',
-            qeliTf('Restore /etc/qeli from "{}"?', f.name) + '\n\n'
+            () => qeliTf('Restore /etc/qeli from "{}"?', f.name) + '\n\n'
               + qeliT('This OVERWRITES the current config, users and identity keys. A pre-restore snapshot is saved on the server first. A restart is needed to apply.'),
             { danger: true, label: 'Restore' })) {
         ev.target.value = ''; return;
@@ -604,7 +690,7 @@ function dashboard() {
     get upStr() {
       if (!this.hasMetric(this.sys.uptime_secs)) return '—';
       const s = Number(this.sys.uptime_secs), d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
-      return d ? `${d}d ${h}h` : `${h}h ${Math.floor((s % 3600) / 60)}m`;
+      return d ? qeliTf('{}d {}h', d, h) : qeliTf('{}h {}m', h, Math.floor((s % 3600) / 60));
     },
     // Build the SVG path strings for the throughput chart from the 1 s ring buffer.
     get chart() {
@@ -647,7 +733,7 @@ function dashboard() {
 
     async kick(c) {
       if (!await qeliConfirm('Kick client',
-                             qeliTf('Kick "{}" from "{}"?', c.username, c.profile),
+                             () => qeliTf('Kick "{}" from "{}"?', c.username, c.profile),
                              { danger: true, label: 'Kick' })) return;
       const r = await apiFetch(`api/clients/${encodeURIComponent(c.username)}/kick`, {
         method: 'POST',

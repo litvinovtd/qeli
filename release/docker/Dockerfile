@@ -27,13 +27,15 @@ WORKDIR /src/qeli
 # deliberately avoided).
 COPY qeli/Cargo.toml qeli/Cargo.lock ./
 COPY qeli/src ./src
+# The server embeds this stylesheet from outside src/ at compile time.
+COPY qeli/web-assets/fonts.css ./web-assets/fonts.css
 # include_bytes! embeds the reviewed legal resources while compiling the CLI.
 # Runtime-stage COPY alone is too late: these are required build inputs too.
 COPY qeli/third-party-notices/rust ./third-party-notices/rust
 # The `qeli` binary carries BOTH roles (default features = server + client). The
 # `qeli-client` MIPS/router-only binary is intentionally not built here.
-# `--features jemalloc`: this is a server image, so it uses the same allocator as
-# the release Linux binary / .deb — jemalloc caps the worker RSS (~60 MB vs glibc
+# The image includes peer support for both roles, with profile opt-in. Like
+# the release Linux binary and .deb, it uses jemalloc — jemalloc caps the worker RSS (~60 MB vs glibc
 # ~180 MB under handshake churn). tikv-jemalloc-sys needs a C compiler, already
 # present in the rust image. Linux-glibc only (never the Win/musl builds).
 # Cache the cargo registry/git + the target dir across builds so a source change
@@ -43,14 +45,15 @@ COPY qeli/third-party-notices/rust ./third-party-notices/rust
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/qeli/target \
-    cargo build --locked --release --features jemalloc --bin qeli \
+    cargo build --locked --release --features jemalloc,experimental-peer-control,experimental-peer-client --bin qeli \
  && cp target/release/qeli /qeli \
  && strip /qeli
 
 # ---- runtime stage ----------------------------------------------------------
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
 # qeli shells out to `ip` (iproute2 — always, for the TUN + routes) and to
-# `iptables` (server NAT mode only); ca-certificates is for any outbound TLS
+# `iptables` (NAT and kill switch) and `nft` (direct peers with strict reverse-path
+# filtering). ca-certificates is for any outbound TLS
 # (REALITY cert borrowing). The rest is a bundled diagnostic toolkit so you can
 # troubleshoot from inside the container (especially on a router where you can't
 # just apt-install each time): ping/traceroute/mtr for reachability, tcpdump for
@@ -62,7 +65,7 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.
 COPY release/docker/debian.sources /etc/apt/sources.list.d/qeli-snapshot.sources
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      iproute2 iptables ca-certificates \
+      iproute2 iptables nftables ca-certificates \
       iputils-ping traceroute mtr-tiny tcpdump curl \
       dnsutils net-tools procps nano less \
  && rm -rf /var/lib/apt/lists/*

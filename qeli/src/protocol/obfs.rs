@@ -1907,6 +1907,10 @@ pub trait SplitStream {
     fn write_progress(&self) -> Option<crate::protocol::stream_io::WriteProgress> {
         None
     }
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    fn take_ack_socket(&mut self, _enabled: bool) -> Option<std::os::fd::OwnedFd> {
+        None
+    }
     fn split_io(self) -> (Self::R, Self::W);
 }
 
@@ -1934,6 +1938,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + SplitStream + 'static> SplitStre
 impl SplitStream for TcpStream {
     type R = OwnedReadHalf;
     type W = OwnedWriteHalf;
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    fn take_ack_socket(&mut self, _enabled: bool) -> Option<std::os::fd::OwnedFd> {
+        use std::os::fd::AsFd;
+        _enabled
+            .then(|| self.as_fd().try_clone_to_owned().ok())
+            .flatten()
+    }
     fn split_io(self) -> (OwnedReadHalf, OwnedWriteHalf) {
         self.into_split()
     }
@@ -1942,6 +1953,13 @@ impl SplitStream for TcpStream {
 impl SplitStream for ObfsStream<TcpStream> {
     type R = ObfsReadHalf;
     type W = ObfsWriteHalf;
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    fn take_ack_socket(&mut self, _enabled: bool) -> Option<std::os::fd::OwnedFd> {
+        use std::os::fd::AsFd;
+        _enabled
+            .then(|| self.inner.as_fd().try_clone_to_owned().ok())
+            .flatten()
+    }
     fn split_io(self) -> (ObfsReadHalf, ObfsWriteHalf) {
         self.into_split()
     }

@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>0.8.5</Version><PlatformTarget>x64</PlatformTarget>
+    <Version>0.8.6</Version><PlatformTarget>x64</PlatformTarget>
     <QeliNativeCorePath Condition="'$(QeliNativeCorePath)' == ''">$(MSBuildThisFileDirectory)../QeliWin/native/qeli.dll</QeliNativeCorePath>
   </PropertyGroup>
   <ItemGroup>
@@ -37,6 +37,7 @@
     <Compile Include="../QeliWin/Vpn/WinDivertRuntime.cs" Link="Vpn/WinDivertRuntime.cs" />
     <Compile Include="../QeliWin/Vpn/WindowsAdapterModeGate.cs" Link="Vpn/WindowsAdapterModeGate.cs" />
     <Compile Include="../QeliWin/Vpn/WindowsAdapterPolicy.cs" Link="Vpn/WindowsAdapterPolicy.cs" />
+    <Compile Include="../QeliWin/Vpn/WindowsPeerScope.cs" Link="Vpn/WindowsPeerScope.cs" />
     <Compile Include="../QeliWin/Vpn/WindowsRoamingSocket.cs" Link="Vpn/WindowsRoamingSocket.cs" />
     <Compile Include="../QeliWin/Vpn/Wintun.cs" Link="Vpn/Wintun.cs" />
     <Compile Include="../QeliWin/Service/ServiceHost.cs" Link="Service/ServiceHost.cs" />

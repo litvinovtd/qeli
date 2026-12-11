@@ -9,11 +9,16 @@ mod network_lease;
 #[cfg(target_os = "linux")]
 mod tcp_slot;
 pub(crate) use crate::profile_tasks::{ProfileServices, ProfileTasks};
+mod client_subnet_routes;
 pub mod handler;
 pub mod metrics;
 pub mod nat;
 pub mod ndp_proxy;
 pub mod notify;
+#[cfg(feature = "experimental-peer-control")]
+mod peer_control;
+#[cfg(feature = "experimental-peer-control")]
+mod peer_observation;
 pub mod pool;
 pub mod preflight;
 pub mod reality;
@@ -123,6 +128,19 @@ impl std::ops::Deref for ServerTunPacket {
     }
 }
 
+struct ServerForwardPacket {
+    packet: ServerTunPacket,
+    /// Once the paired relay is chosen, keep this packet bound to both session owners
+    /// across the bounded queue. VPN addresses can be reassigned before dequeue.
+    relay: Option<ClientRelayHandoff>,
+}
+
+#[derive(Clone, Copy)]
+struct ClientRelayHandoff {
+    source_session_id: u64,
+    destination: ClientRelayDestination,
+}
+
 #[derive(Clone)]
 pub(crate) struct TunIngress {
     pub(crate) sender: mpsc::Sender<ServerTunPacket>,
@@ -131,7 +149,7 @@ pub(crate) struct TunIngress {
     /// installed as the Linux host's default route: doing so would recursively capture the
     /// server's own WAN/control traffic.  Authenticated inner packets can instead enter the
     /// regular lookup/MTU/encryption pipeline here without touching the host routing table.
-    pub(crate) forwarder: mpsc::Sender<ServerTunPacket>,
+    forwarder: mpsc::Sender<ServerForwardPacket>,
     pub(crate) pool: BufferPool,
 }
 
@@ -152,7 +170,7 @@ impl TunIngress {
         let Ok(meta) = crate::protocol::ip::parse_ip_packet(&packet) else {
             return Ok(());
         };
-        let use_direct_path = {
+        let relay_destination = {
             let sessions = profile.sessions.read().await;
             // SrcGuard describes configured permissions, not live route ownership. A
             // conflicting iroute can be skipped during admission, and a broader prefix
@@ -163,16 +181,44 @@ impl TunIngress {
             {
                 return Ok(());
             }
-            profile.config.routing.client_to_client
-                && sessions.direct_client_destination(
+            if profile.config.routing.client_to_client {
+                let destination = sessions.client_relay_destination(
                     source_session_id,
+                    meta.source,
                     exit_access,
                     meta.destination,
                     &profile.tun_addresses,
-                )
+                );
+                #[cfg(feature = "experimental-peer-control")]
+                if destination.is_some()
+                    && profile
+                        .peer_direct_enabled
+                        .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    peer_control::hint(
+                        profile,
+                        &sessions,
+                        source_session_id,
+                        meta.source,
+                        meta.destination,
+                    );
+                }
+                destination
+            } else {
+                None
+            }
         };
-        if use_direct_path {
-            self.forwarder.send(packet).await
+        if let Some(destination) = relay_destination {
+            self.forwarder
+                .send(ServerForwardPacket {
+                    packet,
+                    relay: Some(ClientRelayHandoff {
+                        source_session_id,
+                        destination,
+                    }),
+                })
+                .await
+                .map_err(|error| mpsc::error::SendError(error.0.packet))
         } else {
             self.sender.send(packet).await
         }
@@ -304,6 +350,8 @@ impl ReplayGuard {
 }
 
 pub struct SessionMap {
+    #[cfg(feature = "experimental-peer-control")]
+    peer_exchanges: peer_control::Exchanges,
     /// Tunnel IP → session. With multipath a session aggregates several bonded
     /// connections (streams) behind this one IP.
     /// Primary tunnel address -> session. A dual-stack session is present exactly once
@@ -319,6 +367,22 @@ pub struct SessionMap {
     /// Registered at auth from the user's `client_subnets`, removed when the session
     /// ends. Consulted ONLY after a `by_ip` miss (#13).
     pub client_routes: Vec<ClientRoute>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientRelayDestination {
+    /// Two exact VPN leases, each held by a current session in this profile.
+    LeasePeer { session_id: u64 },
+    /// A client subnet or an authorized exit route participates in forwarding.
+    RoutedPeer { session_id: u64 },
+}
+
+impl ClientRelayDestination {
+    fn session_id(self) -> u64 {
+        match self {
+            Self::LeasePeer { session_id } | Self::RoutedPeer { session_id } => session_id,
+        }
+    }
 }
 
 /// One inbound route to a client's session (see [`SessionMap::client_routes`]).
@@ -453,6 +517,8 @@ impl SessionMap {
                 self.by_address.remove(&address);
             }
         }
+        #[cfg(feature = "experimental-peer-control")]
+        peer_control::retire(self, session.session_id);
         Some(session)
     }
 
@@ -489,29 +555,61 @@ impl SessionMap {
             .map(|route| &route.session)
     }
 
-    /// Local TUN services must keep precedence over delegated/exit iroutes. In
-    /// particular /0 is an internal next hop, not ownership of the server gateway.
-    fn direct_client_destination(
+    /// Classify a packet whose source has already passed `source_owned_by`.
+    /// The relay distinguishes exact leases from routed subnets and exit traffic.
+    fn client_relay_destination(
         &self,
         source_session_id: u64,
+        source: std::net::IpAddr,
         exit_access: ExitAccess,
         destination: std::net::IpAddr,
         server_addresses: &[std::net::IpAddr],
-    ) -> bool {
+    ) -> Option<ClientRelayDestination> {
         if server_addresses.contains(&destination) {
-            return false;
+            return None;
         }
-        self.get_by_address(destination)
-            .map(|session| (session, false))
-            .or_else(|| {
-                self.route_match(destination)
-                    .map(|route| (&route.session, route.prefix == 0))
-            })
-            .is_some_and(|(owner, is_default)| {
-                owner.session_id != source_session_id
-                    && !owner.is_revoked()
-                    && (!is_default || exit_access.allows(destination))
-            })
+        if let Some(owner) = self.get_by_address(destination) {
+            if owner.session_id == source_session_id || !self.is_current_owner(owner) {
+                return None;
+            }
+            return Some(match self.get_by_address(source) {
+                Some(sender) if sender.session_id == source_session_id => {
+                    ClientRelayDestination::LeasePeer {
+                        session_id: owner.session_id,
+                    }
+                }
+                _ => ClientRelayDestination::RoutedPeer {
+                    session_id: owner.session_id,
+                },
+            });
+        }
+        let route = self.route_match(destination)?;
+        (route.session.session_id != source_session_id
+            && self.is_current_owner(&route.session)
+            && (route.prefix != 0 || exit_access.allows(destination)))
+        .then_some(ClientRelayDestination::RoutedPeer {
+            session_id: route.session.session_id,
+        })
+    }
+
+    fn is_current_owner(&self, owner: &SessionShared) -> bool {
+        !owner.is_revoked()
+            && !owner.closing.load(std::sync::atomic::Ordering::Acquire)
+            && self
+                .by_ip
+                .get(&owner.client_ip)
+                .is_some_and(|current| current.session_id == owner.session_id)
+    }
+
+    fn relay_handoff_is_current(
+        &self,
+        relay: ClientRelayHandoff,
+        source: std::net::IpAddr,
+        receiver: &SessionShared,
+    ) -> bool {
+        relay.destination.session_id() == receiver.session_id
+            && self.is_current_owner(receiver)
+            && self.source_owned_by(relay.source_session_id, source)
     }
 
     /// Authoritative source ownership after the configured SrcGuard has passed.
@@ -520,19 +618,9 @@ impl SessionMap {
     /// A refused/unregistered iroute does not grant source ownership, and a removed,
     /// superseded or closing session cannot inject a paced/queued tail through an old Arc.
     fn source_owned_by(&self, session_id: u64, source: std::net::IpAddr) -> bool {
-        use std::sync::atomic::Ordering;
-
         self.get_by_address(source)
             .or_else(|| self.route_lookup(source))
-            .is_some_and(|owner| {
-                owner.session_id == session_id
-                    && !owner.is_revoked()
-                    && !owner.closing.load(Ordering::Acquire)
-                    && self
-                        .by_ip
-                        .get(&owner.client_ip)
-                        .is_some_and(|current| current.session_id == session_id)
-            })
+            .is_some_and(|owner| owner.session_id == session_id && self.is_current_owner(owner))
     }
 
     /// Whether an active session owns an IPv6 address for upstream NDP proxying.
@@ -599,19 +687,23 @@ impl SessionMap {
 
 #[cfg(test)]
 mod client_route_tests {
-    use super::{ClientRoute, SessionMap};
+    use super::{ClientRelayDestination, ClientRelayHandoff, ClientRoute, ExitAccess, SessionMap};
     use crate::server::handler::{DirectionalRateBuckets, SessionShared, JOIN_TOKEN_LEN};
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
     use std::sync::{Arc, Mutex};
 
-    fn session(id: u64, address: std::net::IpAddr) -> Arc<SessionShared> {
+    pub(super) fn session(id: u64, address: std::net::IpAddr) -> Arc<SessionShared> {
         let (client_ipv4, client_ipv6) = match address {
             std::net::IpAddr::V4(address) => (Some(address), None),
             std::net::IpAddr::V6(address) => (None, Some(address)),
         };
         Arc::new(SessionShared {
             ndp_ready: std::sync::atomic::AtomicBool::new(true),
+            #[cfg(feature = "experimental-peer-control")]
+            peer_authorization: false,
+            #[cfg(feature = "experimental-peer-control")]
+            peer_discovery: None,
             session_id: id,
             username: format!("test-{id}"),
             device_key: format!("device-{id}"),
@@ -654,8 +746,10 @@ mod client_route_tests {
         })
     }
 
-    fn empty_map() -> SessionMap {
+    pub(super) fn empty_map() -> SessionMap {
         SessionMap {
+            #[cfg(feature = "experimental-peer-control")]
+            peer_exchanges: Default::default(),
             by_ip: HashMap::new(),
             by_address: HashMap::new(),
             by_token: HashMap::new(),
@@ -779,6 +873,128 @@ mod client_route_tests {
     }
 
     #[test]
+    fn client_relay_classifies_exact_leases_and_other_routes_in_both_families() {
+        use std::sync::atomic::Ordering;
+
+        for (first, second, lan, lan_host, initiating_lan, initiating_host) in [
+            (
+                "10.76.0.2",
+                "10.76.0.3",
+                "10.76.0.0/24",
+                "10.76.0.8",
+                "192.0.2.0/24",
+                "192.0.2.7",
+            ),
+            (
+                "fd76::2",
+                "fd76::3",
+                "fd76::/64",
+                "fd76::8",
+                "fd77::/64",
+                "fd77::7",
+            ),
+        ] {
+            let first = session(1, first.parse().unwrap());
+            let second = session(2, second.parse().unwrap());
+            let mut map = empty_map();
+            map.insert(first.clone());
+            map.insert(second.clone());
+            map.client_routes
+                .push(ClientRoute::parse(lan, second.client_ip, second.clone()).unwrap());
+            map.client_routes
+                .push(ClientRoute::parse(initiating_lan, first.client_ip, first.clone()).unwrap());
+
+            let classify = |map: &SessionMap, source, destination| {
+                assert!(map.source_owned_by(first.session_id, source));
+                map.client_relay_destination(
+                    first.session_id,
+                    source,
+                    ExitAccess::default(),
+                    destination,
+                    &[],
+                )
+            };
+
+            assert_eq!(
+                classify(&map, first.client_ip, second.client_ip),
+                Some(ClientRelayDestination::LeasePeer { session_id: 2 })
+            );
+            assert_eq!(
+                classify(&map, first.client_ip, lan_host.parse().unwrap()),
+                Some(ClientRelayDestination::RoutedPeer { session_id: 2 })
+            );
+            assert_eq!(
+                classify(&map, initiating_host.parse().unwrap(), second.client_ip),
+                Some(ClientRelayDestination::RoutedPeer { session_id: 2 })
+            );
+            assert_eq!(classify(&map, first.client_ip, first.client_ip), None);
+
+            second.closing.store(true, Ordering::Release);
+            assert_eq!(classify(&map, first.client_ip, second.client_ip), None);
+            second.closing.store(false, Ordering::Release);
+            second.revoked.store(true, Ordering::Release);
+            assert_eq!(classify(&map, first.client_ip, second.client_ip), None);
+            // An orphaned route cannot select the evicted session's queue.
+            map.remove(second.client_ip);
+            assert_eq!(
+                classify(&map, first.client_ip, lan_host.parse().unwrap()),
+                None
+            );
+
+            map.insert(session(3, second.client_ip));
+            assert_eq!(
+                classify(&map, first.client_ip, second.client_ip),
+                Some(ClientRelayDestination::LeasePeer { session_id: 3 })
+            );
+            assert_eq!(
+                classify(&map, first.client_ip, lan_host.parse().unwrap()),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn queued_relay_keeps_both_session_owners_across_reassignment() {
+        use std::sync::atomic::Ordering;
+
+        let first = session(1, "10.76.0.2".parse().unwrap());
+        let second = session(2, "10.76.0.3".parse().unwrap());
+        let mut map = empty_map();
+        map.insert(first.clone());
+        map.insert(second.clone());
+        let destination = map
+            .client_relay_destination(
+                first.session_id,
+                first.client_ip,
+                ExitAccess::default(),
+                second.client_ip,
+                &[],
+            )
+            .unwrap();
+        let queued = ClientRelayHandoff {
+            source_session_id: first.session_id,
+            destination,
+        };
+
+        assert!(map.relay_handoff_is_current(queued, first.client_ip, &second));
+        second.closing.store(true, Ordering::Release);
+        assert!(!map.relay_handoff_is_current(queued, first.client_ip, &second));
+        second.closing.store(false, Ordering::Release);
+        first.revoked.store(true, Ordering::Release);
+        assert!(!map.relay_handoff_is_current(queued, first.client_ip, &second));
+        first.revoked.store(false, Ordering::Release);
+
+        let replacement = session(3, second.client_ip);
+        map.insert(replacement.clone());
+        assert!(!map.relay_handoff_is_current(queued, first.client_ip, &second));
+        assert!(!map.relay_handoff_is_current(queued, first.client_ip, &replacement));
+
+        map.insert(second.clone());
+        map.insert(session(4, first.client_ip));
+        assert!(!map.relay_handoff_is_current(queued, first.client_ip, &second));
+    }
+
+    #[test]
     fn exit_default_never_captures_local_tun_endpoints() {
         for (lease, gateway, default, external) in [
             ("10.76.0.6", "10.76.0.1", "0.0.0.0/0", "198.18.99.9"),
@@ -786,24 +1002,44 @@ mod client_route_tests {
         ] {
             let exit = session(1, lease.parse().unwrap());
             let local = [gateway.parse().unwrap()];
+            let other = session(2, external.parse().unwrap());
             let mut map = empty_map();
             map.insert(exit.clone());
+            map.insert(other.clone());
             map.client_routes
                 .push(ClientRoute::parse(default, exit.client_ip, exit.clone()).unwrap());
-            let granted = super::ExitAccess {
+            let granted = ExitAccess {
                 ipv4: true,
                 ipv6: true,
             };
-            assert!(!map.direct_client_destination(2, granted, local[0], &local));
-            assert!(map.direct_client_destination(2, granted, external.parse().unwrap(), &local));
-            assert!(!map.direct_client_destination(
-                2,
-                super::ExitAccess::default(),
-                external.parse().unwrap(),
-                &local
-            ));
-            assert!(
-                !map.direct_client_destination(1, granted, external.parse().unwrap(), &local),
+            let remote = if exit.client_ip.is_ipv4() {
+                "198.18.99.10"
+            } else {
+                "fd76:99::10"
+            }
+            .parse()
+            .unwrap();
+            assert_eq!(
+                map.client_relay_destination(2, other.client_ip, granted, local[0], &local),
+                None
+            );
+            assert_eq!(
+                map.client_relay_destination(2, other.client_ip, granted, remote, &local),
+                Some(ClientRelayDestination::RoutedPeer { session_id: 1 })
+            );
+            assert_eq!(
+                map.client_relay_destination(
+                    2,
+                    other.client_ip,
+                    ExitAccess::default(),
+                    remote,
+                    &local
+                ),
+                None
+            );
+            assert_eq!(
+                map.client_relay_destination(1, exit.client_ip, granted, remote, &local),
+                None,
                 "an exit's own egress must not bounce to itself"
             );
         }
@@ -870,6 +1106,8 @@ mod client_route_tests {
 
 /// Per-profile runtime state (pool, sessions, rate limiter).
 pub struct ProfileRuntime {
+    // Published only after every configured listener has bound.
+    ready: std::sync::atomic::AtomicBool,
     pub name: String,
     pub config: ProfileConfig,
     /// Captured after exclusive creation, never inferred from a proposed config.
@@ -881,6 +1119,18 @@ pub struct ProfileRuntime {
     pub(crate) tasks: ProfileTasks,
     pub pool: Arc<Mutex<pool::IpPool>>,
     pub sessions: Arc<RwLock<SessionMap>>,
+    #[cfg(feature = "experimental-peer-control")]
+    peer_users: Arc<RwLock<UsersDb>>,
+    #[cfg(feature = "experimental-peer-control")]
+    peer_direct_enabled: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(feature = "experimental-peer-control")]
+    peer_lan_enabled: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "experimental-peer-control")]
+    peer_lan_pool: Option<ipnet::Ipv4Net>,
+    #[cfg(feature = "experimental-peer-control")]
+    peer_direct_cipher: crate::config::peer_cipher::PeerCipher,
+    #[cfg(feature = "experimental-peer-control")]
+    peer_observer: peer_observation::Registry,
     /// Profile-wide exact ownership of TCP sessions retained during roaming grace.
     #[cfg(feature = "experimental-roaming")]
     pub(crate) tcp_orphans:
@@ -917,6 +1167,43 @@ pub struct ProfileRuntime {
     /// `None` falls back to a dummy cert.
     pub reality_borrow:
         Option<Arc<std::sync::RwLock<crate::protocol::realtls::server::BorrowState>>>,
+}
+
+impl ProfileRuntime {
+    fn carrier_capabilities(&self, udp: bool) -> crate::protocol::capabilities::ServerCapabilities {
+        use crate::protocol::capabilities::{
+            server_capabilities_for_profile, udp_server_capabilities_for_profile,
+        };
+
+        let roaming = self.config.roaming.enabled;
+        let caps = if udp {
+            udp_server_capabilities_for_profile(roaming)
+        } else {
+            server_capabilities_for_profile(roaming)
+        };
+        #[cfg(feature = "experimental-peer-control")]
+        let enabled = self
+            .peer_direct_enabled
+            .load(std::sync::atomic::Ordering::Acquire);
+        #[cfg(not(feature = "experimental-peer-control"))]
+        let enabled = false;
+        let caps = caps.with_peer_authorization(enabled);
+        #[cfg(feature = "experimental-peer-control")]
+        if enabled
+            && self
+                .peer_lan_enabled
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return crate::protocol::capabilities::ServerCapabilities {
+                bits: caps.bits
+                    | crate::protocol::capabilities::server_capability::PEER_LAN_V1
+                    | crate::protocol::capabilities::server_capability::PEER_LAN_V2
+                    | crate::protocol::capabilities::server_capability::PEER_LAN_HOST_V1,
+                ..caps
+            };
+        }
+        caps
+    }
 }
 
 /// Failed-auth tracker.
@@ -1246,12 +1533,18 @@ pub use crate::server_supervisor::WorkerCmd;
 /// socket; `worker_tx = Some` to drive the worker child).
 pub struct ServerState {
     pub config: ServerConfig,
+    /// Keep a SIGHUP revocation across subsequent worker-local profile generations.
+    #[cfg(feature = "experimental-peer-control")]
+    peer_direct_policy: HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(feature = "experimental-peer-control")]
+    peer_pauses: HashMap<String, peer_control::PairPauses>,
     /// Last validated auth configuration accepted by SIGHUP. Control mutations hold
     /// a read lease until their users-file transaction and live snapshot are complete.
     pub live_auth_config: Arc<RwLock<crate::config::server::AuthConfig>>,
     /// Authorization derived from the descriptor supplying the immutable startup config.
     config_command_trust: crate::config_source::CommandTrust,
     pub users_db: Arc<RwLock<UsersDb>>,
+    last_users_reload_failed: std::sync::atomic::AtomicBool,
     /// Valid representative Argon2 hashes for unknown-user verification. Rebuilt only when
     /// the users database changes, so hostile unknown logins cannot scan and parse every PHC
     /// entry while holding the live users read-lock.
@@ -1361,6 +1654,10 @@ pub(crate) fn test_api_state(
     config_path: &std::path::Path,
 ) -> Arc<ServerState> {
     Arc::new(ServerState {
+        #[cfg(feature = "experimental-peer-control")]
+        peer_direct_policy: peer_control::profile_policy(&config),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_pauses: peer_control::profile_pauses(&config),
         live_auth_config: Arc::new(RwLock::new(config.auth.clone())),
         live_web: Arc::new(RwLock::new(config.web.clone())),
         udp_buffer_budget: server_udp_buffer_budget(&config).unwrap(),
@@ -1369,6 +1666,7 @@ pub(crate) fn test_api_state(
             "test config has no authorized source",
         ),
         users_db: Arc::new(RwLock::new(UsersDb::default())),
+        last_users_reload_failed: Default::default(),
         dummy_password_hashes: Arc::new(RwLock::new(Vec::new())),
         config_path: Mutex::new(Some(config_path.to_string_lossy().into_owned())),
         config_write_lock: Arc::new(Mutex::new(())),
@@ -1964,6 +2262,19 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
         }
         if !seen.insert(&p.name) {
             anyhow::bail!("duplicate profile name: '{}'", p.name);
+        }
+        if p.routing.peer_direct_lan
+            && (!p.routing.peer_direct || p.tun.ip_mode == crate::config::server::IpMode::Ipv6)
+        {
+            anyhow::bail!("profile '{}': routing.peer_direct_lan requires routing.peer_direct and an IPv4 or dual TUN profile", p.name);
+        }
+        if p.routing.peer_direct {
+            if !p.routing.client_to_client || p.tun.device_type != "tun" {
+                anyhow::bail!("profile '{}': routing.peer_direct requires routing.client_to_client = true and tun.device_type = tun", p.name);
+            }
+            if !cfg!(feature = "experimental-peer-control") {
+                anyhow::bail!("profile '{}': routing.peer_direct requires a binary built with experimental-peer-control", p.name);
+            }
         }
         if p.roaming.enabled && !cfg!(feature = "experimental-roaming") {
             anyhow::bail!(
@@ -3931,10 +4242,15 @@ async fn run_worker_inner(
     let mut control_socket = control::bind_control_server()?;
     let live_web = Arc::new(RwLock::new(config.web.clone()));
     let state = Arc::new(ServerState {
+        #[cfg(feature = "experimental-peer-control")]
+        peer_direct_policy: peer_control::profile_policy(&config),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_pauses: peer_control::profile_pauses(&config),
         live_auth_config: Arc::new(RwLock::new(config.auth.clone())),
         config,
         config_command_trust,
         users_db,
+        last_users_reload_failed: Default::default(),
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
         config_write_lock: Arc::new(Mutex::new(())),
@@ -4507,14 +4823,12 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                         // Keep the kernel route transition inside admission as well. A
                         // detached delete could otherwise execute after a reconnect installed
                         // the same CIDR and tear down the new session's iroute.
-                        for cidr in &iroutes {
-                            let _ = crate::server::handler::program_client_subnet_route(
-                                false,
-                                cidr,
-                                &profile.config.tun.name,
-                            )
-                            .await;
-                        }
+                        let _ = crate::server::handler::program_client_subnet_routes(
+                            false,
+                            &iroutes,
+                            &profile.config.tun.name,
+                        )
+                        .await;
                         profile.pool.lock().await.release(&s.device_key);
                         log::info!(
                             "usage: disconnected '{}' on profile '{}' — over quota / expired",
@@ -4588,10 +4902,15 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     let live_web = Arc::new(RwLock::new(config.web.clone()));
     let udp_buffer_budget = server_udp_buffer_budget(&config)?;
     let state = Arc::new(ServerState {
+        #[cfg(feature = "experimental-peer-control")]
+        peer_direct_policy: peer_control::profile_policy(&config),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_pauses: peer_control::profile_pauses(&config),
         live_auth_config: Arc::new(RwLock::new(config.auth.clone())),
         config,
         config_command_trust,
         users_db,
+        last_users_reload_failed: Default::default(),
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
         config_write_lock: Arc::new(Mutex::new(())),
@@ -4884,13 +5203,20 @@ fn changed_live_profile_settings(
 /// the brute-force thresholds. Changes to profiles (bind/tun/transport) require
 /// a full restart and are reported, not silently ignored.
 async fn reload_on_sighup(state: &Arc<ServerState>) {
+    let applied = reload_on_sighup_inner(state).await;
+    state
+        .last_users_reload_failed
+        .store(!applied, std::sync::atomic::Ordering::Release);
+}
+
+async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
     let cfg_path = {
         let guard = state.config_path.lock().await;
         match guard.clone() {
             Some(p) => p,
             None => {
                 log::warn!("SIGHUP: no config path recorded, cannot reload");
-                return;
+                return false;
             }
         }
     };
@@ -4913,7 +5239,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
                 findings.len(),
                 findings.join("\n  ")
             );
-            return;
+            return false;
         }
         Err(e) => {
             log::error!(
@@ -4921,7 +5247,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
                 cfg_path,
                 e
             );
-            return;
+            return false;
         }
     };
 
@@ -4930,7 +5256,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
     // must not apply a new brute-force policy when either half is invalid.
     if let Err(error) = validate_profiles(&new_config) {
         log::error!("SIGHUP: invalid server configuration: {error} — keeping current auth state");
-        return;
+        return false;
     }
     if new_config.auth.users_file != state.config.auth.users_file {
         log::error!(
@@ -4938,11 +5264,11 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
             state.config.auth.users_file,
             new_config.auth.users_file
         );
-        return;
+        return false;
     }
     if let Err(error) = ensure_users_file_trust(&new_config, &new_trust) {
         log::error!("SIGHUP: {error} — keeping current auth state");
-        return;
+        return false;
     }
     let db = match load_users_db_for_runtime(&new_config) {
         Ok(db) => db,
@@ -4952,7 +5278,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
                 new_config.auth.users_file,
                 crate::config::users::users_error_message(&error)
             );
-            return;
+            return false;
         }
     };
 
@@ -4987,7 +5313,13 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
                 log::warn!("SIGHUP: worker command receiver unavailable");
             }
         }
-        return;
+        return true;
+    }
+    #[cfg(feature = "experimental-peer-control")]
+    {
+        // The worker retains the startup listeners, tunnel and routing configuration.
+        // Withdraw direct grants even if this profile generation is currently restarting.
+        peer_control::reload_policy(state, &new_config).await;
     }
     let revoked = control::apply_user_policy_to_sessions(state).await;
     if revoked > 0 {
@@ -5061,6 +5393,7 @@ async fn reload_on_sighup(state: &Arc<ServerState>) {
             );
         }
     }
+    true
 }
 
 /// Validate one `listen` entry (#12): a bare `addr:port`. ALL listeners of a profile share
@@ -5328,6 +5661,11 @@ impl ProfileScope {
             .as_mut()
             .expect("profile scope owns resources");
         let failures = resources.teardown.failures.clone();
+        if let Some(profile) = &resources.teardown.registered_profile {
+            profile
+                .ready
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
         let result = resources.services.shutdown(&resources.teardown.tasks).await;
         failures.record("profile tasks/services", result);
         resources.teardown.unregister().await;
@@ -5346,6 +5684,11 @@ impl ProfileScope {
 impl Drop for ProfileScope {
     fn drop(&mut self) {
         if let Some(mut resources) = self.resources.take() {
+            if let Some(profile) = &resources.teardown.registered_profile {
+                profile
+                    .ready
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
             resources
                 .services
                 .request_shutdown(&resources.teardown.tasks);
@@ -6138,7 +6481,7 @@ async fn run_profile_generation(
     // Filled one-for-one with `in_txs` below. Listeners use the matching sender to bypass
     // the Linux routing table for session-to-session traffic (notably exit-node defaults)
     // while retaining the exact same downlink MTU, fragmentation and encryption path.
-    let mut direct_out_txs: Vec<mpsc::Sender<ServerTunPacket>> =
+    let mut direct_out_txs: Vec<mpsc::Sender<ServerForwardPacket>> =
         Vec::with_capacity(reader_fds.len());
 
     let tun_ipv6 = if pcfg.tun.ip_mode != crate::config::server::IpMode::Ipv4 {
@@ -6316,6 +6659,7 @@ async fn run_profile_generation(
     };
 
     let profile = Arc::new(ProfileRuntime {
+        ready: Default::default(),
         name: name.clone(),
         config: pcfg.clone(),
         preflight_tun: ifindex.map(|index| preflight::LiveTun {
@@ -6327,11 +6671,32 @@ async fn run_profile_generation(
         tasks: tasks.clone(),
         pool: Arc::new(Mutex::new(pool)),
         sessions: Arc::new(RwLock::new(SessionMap {
+            #[cfg(feature = "experimental-peer-control")]
+            peer_exchanges: peer_control::Exchanges::new(
+                pcfg.routing.peer_direct_lan,
+                state.peer_pauses.get(&name).cloned().unwrap_or_default(),
+            ),
             by_ip: HashMap::new(),
             by_address: HashMap::new(),
             by_token: HashMap::new(),
             client_routes: Vec::new(),
         })),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_users: state.users_db.clone(),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_direct_enabled: state
+            .peer_direct_policy
+            .get(&name)
+            .cloned()
+            .unwrap_or_default(),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_lan_enabled: std::sync::atomic::AtomicBool::new(pcfg.routing.peer_direct_lan),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_lan_pool: pcfg.pool.cidr.parse().ok(),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_direct_cipher: pcfg.routing.peer_direct_cipher,
+        #[cfg(feature = "experimental-peer-control")]
+        peer_observer: Default::default(),
         #[cfg(feature = "experimental-roaming")]
         tcp_orphans: Arc::new(std::sync::Mutex::new(
             crate::transport_core::tcp_roaming::OrphanLimiter::new(
@@ -6368,6 +6733,11 @@ async fn run_profile_generation(
         .await
         .insert(name.clone(), profile.clone());
     teardown.registered_profile = Some(profile.clone());
+
+    #[cfg(feature = "experimental-peer-control")]
+    if pcfg.routing.peer_direct {
+        service_set.spawn(peer_control::sweep_provisional(profile.clone()));
+    }
 
     if let Some(proxy) = ndp_proxy {
         let ndp_profile = profile.clone();
@@ -6434,7 +6804,7 @@ async fn run_profile_generation(
         .enumerate()
     {
         // Outbound: TUN[qi] -> forwarder -> client writer.
-        let (out_tx, mut out_rx) = mpsc::channel::<ServerTunPacket>(4096);
+        let (out_tx, mut out_rx) = mpsc::channel::<ServerForwardPacket>(4096);
         direct_out_txs.push(out_tx.clone());
         {
             let name_r = name.clone();
@@ -6626,7 +6996,13 @@ async fn run_profile_generation(
                         }
                         tun_metrics.reader_depth(out_tx.max_capacity() - out_tx.capacity());
                         let dispatch_started = Instant::now();
-                        let dispatch = tun_dispatch::send(&out_tx, ServerTunPacket::Pooled(packet));
+                        let dispatch = tun_dispatch::send(
+                            &out_tx,
+                            ServerForwardPacket {
+                                packet: ServerTunPacket::Pooled(packet),
+                                relay: None,
+                            },
+                        );
                         tun_metrics.dispatch_wait.record(dispatch_started.elapsed());
                         if dispatch.is_err() {
                             if !stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -6672,7 +7048,7 @@ async fn run_profile_generation(
                 .and_then(|address| address.parse::<std::net::Ipv6Addr>().ok());
             tokio::spawn(async move {
                 // Per-stream writers own recordization and encryption after this handoff.
-                while let Some(packet) = out_rx.recv().await {
+                while let Some(ServerForwardPacket { packet, relay }) = out_rx.recv().await {
                     let meta = match crate::protocol::ip::parse_ip_packet(&packet) {
                         Ok(meta) => meta,
                         Err(_) => continue,
@@ -6686,6 +7062,11 @@ async fn run_profile_generation(
                         .get_by_address(dest_ip)
                         .or_else(|| sessions.route_lookup(dest_ip))
                     {
+                        if relay.is_some_and(|handoff| {
+                            !sessions.relay_handoff_is_current(handoff, meta.source, session)
+                        }) {
+                            continue;
+                        }
                         // Client isolation: unless routing.client_to_client is enabled,
                         // drop packets whose SOURCE is ALSO a client tunnel IP (client
                         // A → client B). Internet return traffic (external source) is
@@ -7291,6 +7672,17 @@ async fn run_profile_generation(
             .into_iter()
             .map(Some)
             .collect::<Vec<_>>();
+    #[cfg(feature = "experimental-peer-control")]
+    profile
+        .peer_observer
+        .start(
+            &profile,
+            &state.config,
+            &listeners,
+            primary_transport,
+            &tasks,
+        )
+        .await;
     let listener_count = listeners.len();
     let (listener_ready_tx, mut listener_ready_rx) =
         mpsc::channel::<Result<(), String>>(listener_count.max(1));
@@ -7608,6 +8000,9 @@ async fn run_profile_generation(
             None => anyhow::bail!("profile '{name}': listener ended before reporting readiness"),
         }
     }
+    profile
+        .ready
+        .store(true, std::sync::atomic::Ordering::Release);
     let _ = startup_ready.send(());
     // Await the listeners CONCURRENTLY.
     //
@@ -8566,6 +8961,35 @@ pool.cidr = 10.{net}.0.0/24
             validate_profiles(&cfg("tun", 1400, "16777216")).is_err(),
             "the buffer is allocated per queue, so an absurd value multiplies"
         );
+    }
+
+    #[test]
+    fn peer_direct_requires_supported_tun_profile_with_client_routing() {
+        let mut config = crate::config::parse_server_config(
+            "[profile:p]\nbind.address = 127.0.0.1\nbind.port = 4443\ntun.name = vpn0\n",
+        )
+        .unwrap();
+        validate_profiles(&config).unwrap();
+        config.profiles[0].routing.peer_direct = true;
+        assert!(validate_profiles(&config)
+            .unwrap_err()
+            .to_string()
+            .contains("routing.client_to_client = true"));
+        config.profiles[0].routing.client_to_client = true;
+        config.profiles[0].tun.device_type = "tap".into();
+        assert!(validate_profiles(&config)
+            .unwrap_err()
+            .to_string()
+            .contains("tun.device_type = tun"));
+        config.profiles[0].tun.device_type = "tun".into();
+        if cfg!(feature = "experimental-peer-control") {
+            validate_profiles(&config).unwrap();
+        } else {
+            assert!(validate_profiles(&config)
+                .unwrap_err()
+                .to_string()
+                .contains("experimental-peer-control"));
+        }
     }
 
     #[test]

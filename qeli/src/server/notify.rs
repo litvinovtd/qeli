@@ -101,6 +101,32 @@ enum Delivery {
     },
 }
 impl Delivery {
+    fn history_destination(&self) -> (&'static str, Option<String>) {
+        match self {
+            Self::Telegram { chat, .. } => {
+                let public_name = chat.strip_prefix('@').is_some_and(|name| {
+                    !name.is_empty()
+                        && name.len() <= 32
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                });
+                let recipient = (chat.parse::<i64>().is_ok() || public_name).then(|| chat.clone());
+                ("telegram", recipient)
+            }
+            Self::Webhook { url, .. } => {
+                let recipient = parse_url(url)
+                    .ok()
+                    .filter(|(_, host, _, _)| {
+                        host.len() <= 253
+                            && host.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':')
+                            })
+                    })
+                    .map(|(https, host, port, _)| host_header(&host, port, https));
+                ("webhook", recipient)
+            }
+        }
+    }
+
     async fn send(self) -> Result<u16, String> {
         match self {
             Self::Telegram { token, chat, text } => send_telegram(&token, &chat, &text).await,
@@ -186,6 +212,8 @@ pub enum Event {
     Restore,
     ClientConnect,
     ClientDisconnect,
+    WorkerUnavailable,
+    WorkerRecovered,
 }
 
 impl Event {
@@ -198,6 +226,8 @@ impl Event {
             Event::Restore => "restore",
             Event::ClientConnect => "client_connect",
             Event::ClientDisconnect => "client_disconnect",
+            Event::WorkerUnavailable => "worker_unavailable",
+            Event::WorkerRecovered => "worker_recovered",
         }
     }
     fn title(self) -> &'static str {
@@ -209,6 +239,8 @@ impl Event {
             Event::Restore => "\u{267B} Config restored from backup",
             Event::ClientConnect => "\u{1F517} Client connected",
             Event::ClientDisconnect => "\u{2702} Client disconnected",
+            Event::WorkerUnavailable => "VPN worker unavailable",
+            Event::WorkerRecovered => "VPN worker recovered",
         }
     }
     fn enabled_in(self, c: &ChannelEvents) -> bool {
@@ -220,6 +252,8 @@ impl Event {
             Event::Restore => c.on_restore,
             Event::ClientConnect => c.on_client_connect,
             Event::ClientDisconnect => c.on_client_disconnect,
+            Event::WorkerUnavailable => c.on_worker_unavailable,
+            Event::WorkerRecovered => c.on_worker_recovered,
         }
     }
 }
@@ -386,6 +420,71 @@ fn server_prefix(name: &str) -> String {
     }
 }
 
+#[derive(serde::Serialize)]
+struct DeliveryResult {
+    at: i64,
+    event: &'static str,
+    recipient: Option<String>,
+    result: &'static str,
+    http_status: Option<u16>,
+}
+
+#[derive(Default, serde::Serialize)]
+struct ChannelHistory {
+    last_success: Option<i64>,
+    discarded: u64,
+    recent: std::collections::VecDeque<DeliveryResult>,
+}
+
+static DELIVERY_HISTORY: std::sync::LazyLock<std::sync::Mutex<[ChannelHistory; 2]>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn record_delivery(
+    channel: &str,
+    event: &'static str,
+    recipient: Option<String>,
+    result: &'static str,
+    http_status: Option<u16>,
+) {
+    let mut history = crate::util::lock_or_recover(&DELIVERY_HISTORY, "notify::history");
+    let channel = &mut history[usize::from(channel == "webhook")];
+    let at = now_unix();
+    if result == "delivered" {
+        channel.last_success = Some(at);
+    } else if result == "discarded" {
+        channel.discarded = channel.discarded.saturating_add(1);
+    }
+    if channel.recent.len() == 20 {
+        channel.recent.pop_back();
+    }
+    channel.recent.push_front(DeliveryResult {
+        at,
+        event,
+        recipient,
+        result,
+        http_status,
+    });
+}
+
+pub(crate) fn delivery_history() -> serde_json::Value {
+    let channels = crate::util::lock_or_recover(&DELIVERY_HISTORY, "notify::snapshot");
+    serde_json::json!({"telegram": &channels[0], "webhook": &channels[1]})
+}
+
+fn record_send_result(
+    channel: &str,
+    event: &'static str,
+    recipient: Option<String>,
+    outcome: &Result<u16, String>,
+) {
+    let (result, http_status) = match outcome {
+        Ok(code) if (200..300).contains(code) => ("delivered", Some(*code)),
+        Ok(code) => ("http_error", Some(*code)),
+        Err(_) => ("network_error", None),
+    };
+    record_delivery(channel, event, recipient, result, http_status);
+}
+
 /// Nonblocking admission to the process-owned queue. Disabled events spawn no tasks.
 pub fn fire(event: Event, detail: &str) {
     let Some(queue) = delivery_queue() else {
@@ -394,19 +493,24 @@ pub fn fire(event: Event, detail: &str) {
     for delivery in event_deliveries(&load_cached(), event, detail) {
         match delivery {
             Ok(delivery) => {
-                let channel = match &delivery {
-                    Delivery::Telegram { .. } => "telegram",
-                    Delivery::Webhook { .. } => "webhook",
-                };
-                let _ = queue.try_spawn(async move {
-                    match delivery.send().await {
-                        Ok(code) if !(200..300).contains(&code) => {
-                            log::warn!("notify {channel}: delivery rejected with HTTP {code}")
+                let (channel, recipient) = delivery.history_destination();
+                let queued_recipient = recipient.clone();
+                if queue
+                    .try_spawn(async move {
+                        let outcome = delivery.send().await;
+                        record_send_result(channel, event.id(), queued_recipient, &outcome);
+                        match outcome {
+                            Ok(code) if !(200..300).contains(&code) => {
+                                log::warn!("notify {channel}: delivery rejected with HTTP {code}");
+                            }
+                            Err(error) => log::warn!("notify {channel}: delivery failed: {error}"),
+                            _ => {}
                         }
-                        Err(error) => log::warn!("notify {channel}: delivery failed: {error}"),
-                        _ => {}
-                    }
-                });
+                    })
+                    .is_err()
+                {
+                    record_delivery(channel, event.id(), recipient, "discarded", None);
+                }
             }
             Err(error) => log::warn!("notify: invalid delivery: {error}"),
         }
@@ -441,7 +545,15 @@ async fn test_delivery(delivery: Result<Delivery, String>) -> serde_json::Value 
     let result = async {
         let delivery = delivery?;
         let queue = delivery_queue().ok_or("notification service is unavailable")?;
-        queue.request(delivery.send(), SEND_TIMEOUT).await
+        let (channel, recipient) = delivery.history_destination();
+        let outcome = queue.request(delivery.send(), SEND_TIMEOUT).await;
+        match outcome.as_ref().map_err(String::as_str) {
+            Err("notification queue is full" | "notification service is stopping") => {
+                record_delivery(channel, "test", recipient, "discarded", None);
+            }
+            _ => record_send_result(channel, "test", recipient, &outcome),
+        }
+        outcome
     }
     .await;
     match result {
@@ -976,6 +1088,34 @@ mod tests {
     }
 
     #[test]
+    fn history_recipient_excludes_tokens_paths_and_queries() {
+        let mut cfg = NotifyConfig {
+            telegram_token: "123:secret".into(),
+            telegram_chat_id: "-1001234567890".into(),
+            webhook_url: "https://hooks.example:8443/path-secret?token=query-secret".into(),
+            ..NotifyConfig::default()
+        };
+        let telegram = telegram_delivery(&cfg, "private text".into()).unwrap();
+        assert_eq!(
+            telegram.history_destination(),
+            ("telegram", Some("-1001234567890".into()))
+        );
+        let webhook = webhook_delivery(&cfg, "{}".into()).unwrap();
+        cfg.webhook_url = "https://new-hooks.example/another-path".into();
+        assert_eq!(
+            webhook.history_destination(),
+            ("webhook", Some("hooks.example:8443".into()))
+        );
+        cfg.telegram_chat_id = "123:invalid-chat".into();
+        assert_eq!(
+            telegram_delivery(&cfg, String::new())
+                .unwrap()
+                .history_destination(),
+            ("telegram", None)
+        );
+    }
+
+    #[test]
     fn oversized_destination_fields_are_rejected_without_truncating_secrets() {
         let mut cfg = NotifyConfig {
             telegram_token: "x".repeat(513),
@@ -1006,6 +1146,12 @@ mod tests {
         let result = test_webhook(&cfg).await;
         assert_eq!(result["ok"], false);
         assert_eq!(result["error"], "notification queue is full");
+        let history = delivery_history();
+        let entry = &history["webhook"]["recent"][0];
+        assert_eq!(entry["event"], "test");
+        assert_eq!(entry["recipient"], "127.0.0.1:9");
+        assert_eq!(entry["result"], "discarded");
+        assert!(entry["http_status"].is_null());
         runtime.queue.abort();
         runtime.shutdown().await;
         assert_eq!(

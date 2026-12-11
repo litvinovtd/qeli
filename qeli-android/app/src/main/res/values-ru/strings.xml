@@ -240,6 +240,12 @@
     <string name="detail_ipv6">IPv6</string>
     <string name="detail_dual_stack">IPv4 + IPv6</string>
     <string name="detail_carrier">Внешний канал</string>
+    <string name="detail_direct_peer">Прямая связь</string>
+    <string name="detail_direct_peer_idle">Включена · нет прямого трафика</string>
+    <string name="detail_direct_peer_udp">Включена · трафик по UDP</string>
+    <string name="detail_direct_peer_tcp">Включена · трафик по TCP</string>
+    <string name="detail_direct_peer_both">Включена · трафик по UDP и TCP</string>
+    <string name="detail_direct_peer_unknown">Включена · нет данных о пути</string>
     <string name="detail_recordizer">Рекордайзер пакетов</string>
     <string name="detail_roaming">Роуминг сессии</string>
     <string name="detail_legacy_packet_record">Устаревший пакет на запись</string>
@@ -283,4 +289,6 @@
     <string name="report_failed">Не удалось сохранить отчёт. Повторите попытку.</string>
     <string name="report_expired">Отчёт устарел или был очищен. Выполните экспорт снова.</string>
     <string name="report_clear_failed">Не удалось удалить диагностические данные. Повторите очистку.</string>
+    <string name="enable_direct_peer">Разрешить прямую связь</string>
+    <string name="keep_direct_peer_idle">Поддерживать прямую связь в простое</string>
 </resources>

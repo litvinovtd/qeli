@@ -1,3 +1,5 @@
+#[cfg(feature = "experimental-peer-client")]
+use super::peer_cipher::PeerCipher;
 use super::*;
 use serde::Deserialize;
 
@@ -257,6 +259,44 @@ impl std::str::FromStr for ClientRoamingPolicy {
     }
 }
 
+#[cfg(feature = "experimental-peer-client")]
+#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerDirectTransport {
+    #[default]
+    Auto,
+    PreferTcp,
+    UdpOnly,
+    TcpOnly,
+}
+
+#[cfg(feature = "experimental-peer-client")]
+impl PeerDirectTransport {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::PreferTcp => "prefer_tcp",
+            Self::UdpOnly => "udp_only",
+            Self::TcpOnly => "tcp_only",
+        }
+    }
+}
+
+#[cfg(feature = "experimental-peer-client")]
+impl std::str::FromStr for PeerDirectTransport {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim() {
+            "auto" => Ok(Self::Auto),
+            "prefer_tcp" => Ok(Self::PreferTcp),
+            "udp_only" => Ok(Self::UdpOnly),
+            "tcp_only" => Ok(Self::TcpOnly),
+            _ => Err("peer_direct_transport must be auto, prefer_tcp, udp_only or tcp_only"),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct ClientRoutingConfig {
     /// Inner IPv6 acceptance policy (`auto|required|off`).
@@ -272,6 +312,20 @@ pub struct ClientRoutingConfig {
     /// Accept server-pushed routes. Does not disable local routing or tunnel DNS.
     #[serde(default = "default_true")]
     pub pull_routes: bool,
+    /// Permit server-coordinated direct carriers for this connection.
+    #[cfg(feature = "experimental-peer-client")]
+    #[serde(default)]
+    pub peer_direct: bool,
+    /// Keep a verified direct VPN pair authorized while idle.
+    #[cfg(feature = "experimental-peer-client")]
+    #[serde(default)]
+    pub peer_direct_idle: bool,
+    #[cfg(feature = "experimental-peer-client")]
+    #[serde(default)]
+    pub peer_direct_transport: PeerDirectTransport,
+    #[cfg(feature = "experimental-peer-client")]
+    #[serde(default)]
+    pub peer_direct_cipher: PeerCipher,
     #[serde(default)]
     pub include: Vec<String>,
     #[serde(default)]
@@ -835,6 +889,28 @@ impl ClientConfig {
         //     systemd-resolved; постоянная подмена resolv.conf больше не допускается.
         cfg.routing.add_default_gateway = q.bool_or("gateway", cfg.routing.add_default_gateway);
         cfg.routing.pull_routes = q.bool_or("pull_routes", cfg.routing.pull_routes);
+        #[cfg(feature = "experimental-peer-client")]
+        if let Some(value) = q.get("peer_direct") {
+            cfg.routing.peer_direct = value
+                .parse::<bool>()
+                .map_err(|_| anyhow::anyhow!("peer_direct must be true or false"))?;
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if let Some(value) = q.get("peer_direct_idle") {
+            cfg.routing.peer_direct_idle = value
+                .parse::<bool>()
+                .map_err(|_| anyhow::anyhow!("peer_direct_idle must be true or false"))?;
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if let Some(value) = q.get("peer_direct_transport") {
+            cfg.routing.peer_direct_transport = value.parse().map_err(anyhow::Error::msg)?;
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if let Some(value) = q.get("peer_direct_cipher") {
+            cfg.routing.peer_direct_cipher = value
+                .parse()
+                .map_err(|error| anyhow::anyhow!("peer_direct_cipher: {error}"))?;
+        }
         if let Some(d) = q.get("dns").filter(|s| !s.is_empty()) {
             cfg.dns.mode = d.to_string();
         }
@@ -1755,6 +1831,28 @@ impl ClientConfig {
         if !self.routing.pull_routes {
             q.set("pull_routes", "false");
         }
+        #[cfg(feature = "experimental-peer-client")]
+        if self.routing.peer_direct {
+            q.set("peer_direct", "true");
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if self.routing.peer_direct_idle {
+            q.set("peer_direct_idle", "true");
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if self.routing.peer_direct_transport != PeerDirectTransport::Auto {
+            q.set(
+                "peer_direct_transport",
+                self.routing.peer_direct_transport.as_str(),
+            );
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if self.routing.peer_direct_cipher != PeerCipher::Auto {
+            q.set(
+                "peer_direct_cipher",
+                self.routing.peer_direct_cipher.as_str(),
+            );
+        }
         if self.routing.gateway_nat {
             q.set("gateway_nat", "true");
         }
@@ -2162,6 +2260,78 @@ sni    = www.cloudflare.com
             "unexpected error: {error}"
         );
     }
+    #[test]
+    #[cfg(feature = "experimental-peer-client")]
+    fn peer_direct_stays_local_to_the_profile() {
+        let parse = |value: &str| {
+            ClientConfig::from_ini(
+                &IniDoc::parse(&format!("[qeli]\nserver = vpn.example:443\n{value}")).unwrap(),
+            )
+        };
+        assert!(!parse("").unwrap().routing.peer_direct);
+        assert!(!parse("peer_direct=false").unwrap().routing.peer_direct);
+        let auto = parse("peer_direct=true").unwrap();
+        assert!(auto.routing.peer_direct);
+        assert!(
+            ClientConfig::from_ini(&IniDoc::parse(&auto.to_ini_string()).unwrap())
+                .unwrap()
+                .routing
+                .peer_direct
+        );
+        assert!(
+            !ClientConfig::from_link(&auto.to_link(None))
+                .routing
+                .peer_direct
+        );
+        assert!(parse("peer_direct=auto").is_err());
+        assert!(!auto.routing.peer_direct_idle);
+        assert!(
+            !parse("peer_direct_idle=false")
+                .unwrap()
+                .routing
+                .peer_direct_idle
+        );
+        assert!(parse("peer_direct_idle=auto").is_err());
+        let idle = parse("peer_direct=true\npeer_direct_idle=true").unwrap();
+        assert!(idle.routing.peer_direct_idle);
+        assert!(
+            ClientConfig::from_ini(&IniDoc::parse(&idle.to_ini_string()).unwrap())
+                .unwrap()
+                .routing
+                .peer_direct_idle
+        );
+        assert!(
+            !ClientConfig::from_link(&idle.to_link(None))
+                .routing
+                .peer_direct_idle
+        );
+        assert_eq!(
+            auto.routing.peer_direct_transport,
+            PeerDirectTransport::Auto
+        );
+        for policy in [
+            PeerDirectTransport::PreferTcp,
+            PeerDirectTransport::UdpOnly,
+            PeerDirectTransport::TcpOnly,
+        ] {
+            let config = parse(&format!(
+                "peer_direct=true\npeer_direct_transport={}",
+                policy.as_str()
+            ))
+            .unwrap();
+            let roundtrip =
+                ClientConfig::from_ini(&IniDoc::parse(&config.to_ini_string()).unwrap()).unwrap();
+            assert_eq!(roundtrip.routing.peer_direct_transport, policy);
+            assert_eq!(
+                ClientConfig::from_link(&config.to_link(None))
+                    .routing
+                    .peer_direct_transport,
+                PeerDirectTransport::Auto
+            );
+        }
+        assert!(parse("peer_direct_transport=udp").is_err());
+    }
+
     #[test]
     fn pull_routes_policy_round_trips_and_rejects_invalid_boolean() {
         let base = "[qeli]\nserver = vpn.example:443\n";

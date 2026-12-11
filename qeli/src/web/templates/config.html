@@ -1,4 +1,4 @@
-<div x-data="configPage">
+<div class="config-page" x-data="configPage">
 
   <!-- Toolbar -->
   <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-3 mb-5">
@@ -66,11 +66,11 @@
           <button type="button" class="config-profile-tab"
             :class="activeTab === i ? 'active' : ''"
             :aria-pressed="activeTab === i"
-            :title="p.name || ('Profile ' + (i+1))"
+            :title="p.name || qeliTf('Profile {}', i+1)"
             @click="activeTab = i">
             <span class="transport-kind" :class="p.bind.transport === 'udp' ? 'transport-kind-udp' : 'transport-kind-tcp'"
               x-text="p.bind.transport === 'udp' ? 'UDP' : 'TCP'"></span>
-            <span class="config-profile-tab-name" x-text="p.name || ('Profile ' + (i+1))"></span>
+            <span class="config-profile-tab-name" x-text="p.name || qeliTf('Profile {}', i+1)" data-i18n-skip></span>
             <span x-show="p.enabled === false" class="badge badge-off" style="font-size:.6rem">off</span>
           </button>
         </template>
@@ -89,14 +89,14 @@
         <div class="space-y-4">
           <div class="grid grid-cols-2 gap-4">
             <div>
-              <label class="field-label">Users file</label>
+              <label for="config-auth-users-file" class="field-label">Users file</label>
               <p class="field-desc">Path to the users file (INI, used if no inline users)</p>
-              <input class="inp" type="text" x-model="cfg.auth.users_file" @input="markDirty()" placeholder="/etc/qeli/users.conf">
+              <input id="config-auth-users-file" class="inp" type="text" x-model="cfg.auth.users_file" @input="markDirty()" placeholder="/etc/qeli/users.conf">
             </div>
             <div>
-              <label class="field-label">Password hash algorithm</label>
+              <label for="config-auth-password-hash" class="field-label">Password hash algorithm</label>
               <p class="field-desc">Algorithm used for password verification</p>
-              <select class="inp" x-model="cfg.auth.password_hash" @change="markDirty()">
+              <select id="config-auth-password-hash" class="inp" x-model="cfg.auth.password_hash" @change="markDirty()">
                 <option value="argon2id">argon2id (recommended)</option>
               </select>
             </div>
@@ -104,26 +104,26 @@
 
           <!-- Require pinned server key -->
           <div class="field-toggle pt-3 border-t border-[#21314e]">
-            <div class="toggle-wrap" @click="[cfg.auth.require_client_key_proof = !cfg.auth.require_client_key_proof, markDirty()]">
+            <div :aria-checked="(cfg.auth.require_client_key_proof) ? 'true' : 'false'" aria-labelledby="config-auth-require-client-key-proof-label" class="toggle-wrap" @click="[cfg.auth.require_client_key_proof = !cfg.auth.require_client_key_proof, markDirty()]">
               <div class="toggle" :class="cfg.auth.require_client_key_proof ? 'bg-blue-600' : 'bg-slate-700'">
                 <div class="toggle-dot" :class="cfg.auth.require_client_key_proof ? 'translate-x-4' : 'translate-x-0.5'"></div>
               </div>
             </div>
             <div>
-              <div class="text-sm font-medium text-white">Require pinned server key</div>
+              <div id="config-auth-require-client-key-proof-label" class="text-sm font-medium text-white">Require pinned server key</div>
               <div class="text-xs text-slate-500">Reject clients that have not pinned this server's public key; also hides the key from scanners. Use <span class="font-mono">qeli show-identity</span> (or the Dashboard) to get the key for clients.</div>
             </div>
           </div>
 
           <!-- Bind static key to session (H-1) -->
           <div class="field-toggle">
-            <div class="toggle-wrap" @click="[cfg.auth.bind_static_to_session = !cfg.auth.bind_static_to_session, markDirty()]">
+            <div :aria-checked="(cfg.auth.bind_static_to_session) ? 'true' : 'false'" aria-labelledby="config-auth-bind-static-to-session-label" class="toggle-wrap" @click="[cfg.auth.bind_static_to_session = !cfg.auth.bind_static_to_session, markDirty()]">
               <div class="toggle" :class="cfg.auth.bind_static_to_session ? 'bg-blue-600' : 'bg-slate-700'">
                 <div class="toggle-dot" :class="cfg.auth.bind_static_to_session ? 'translate-x-4' : 'translate-x-0.5'"></div>
               </div>
             </div>
             <div>
-              <div class="text-sm font-medium text-white">Bind identity to session keys <span class="badge badge-on ml-1.5">H-1 · default on</span></div>
+              <div id="config-auth-bind-static-to-session-label" class="text-sm font-medium text-white">Bind identity to session keys <span class="badge badge-on ml-1.5">H-1 · default on</span></div>
               <div class="text-xs text-slate-500"><strong class="text-amber-400">Wire-breaking.</strong> Folds the static-ephemeral DH into the session KDF (Noise-IK), so a failed ephemeral RNG alone can't expose the tunnel. ON (default since 0.7.1) admits only H-1 clients that pin the key. Turn <strong>off</strong> only to interoperate with a legacy 0.7.0 / TOFU fleet until all clients are upgraded.</div>
             </div>
           </div>
@@ -132,31 +132,31 @@
             <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Brute-force protection — VPN authentication</div>
             <p class="field-desc mb-3">Locks out source IPs after repeated failed VPN logins. Independent of the web-panel login policy (set in the Web UI card below).</p>
             <div class="field-toggle mb-3">
-              <div class="toggle-wrap" @click="[cfg.auth.brute_force.enabled = !cfg.auth.brute_force.enabled, markDirty()]">
+              <div :aria-checked="(cfg.auth.brute_force.enabled) ? 'true' : 'false'" aria-labelledby="config-auth-brute-force-enabled-label" class="toggle-wrap" @click="[cfg.auth.brute_force.enabled = !cfg.auth.brute_force.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.auth.brute_force.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.auth.brute_force.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Enable VPN-auth lockout</div>
+                <div id="config-auth-brute-force-enabled-label" class="text-sm font-medium text-white">Enable VPN-auth lockout</div>
                 <div class="text-xs text-slate-500">Off = no rate-limiting on VPN authentication (e.g. behind an external limiter).</div>
               </div>
             </div>
             <div class="grid grid-cols-3 gap-4" :class="!cfg.auth.brute_force.enabled ? 'opacity-40 pointer-events-none' : ''">
               <div>
-                <label class="field-label">Max attempts</label>
+                <label for="config-auth-brute-force-max-attempts" class="field-label">Max attempts</label>
                 <p class="field-desc">Failed logins before lockout</p>
-                <input class="inp" type="number" min="1" x-model.number="cfg.auth.brute_force.max_attempts" @input="markDirty()">
+                <input id="config-auth-brute-force-max-attempts" class="inp" type="number" min="1" x-model.number="cfg.auth.brute_force.max_attempts" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Window (seconds)</label>
+                <label for="config-auth-brute-force-window-secs" class="field-label">Window (seconds)</label>
                 <p class="field-desc">Time window for counting failures</p>
-                <input class="inp" type="number" min="60" x-model.number="cfg.auth.brute_force.window_secs" @input="markDirty()">
+                <input id="config-auth-brute-force-window-secs" class="inp" type="number" min="60" x-model.number="cfg.auth.brute_force.window_secs" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Lockout duration (seconds)</label>
+                <label for="config-auth-brute-force-lockout-secs" class="field-label">Lockout duration (seconds)</label>
                 <p class="field-desc">How long to block after exceeding limit</p>
-                <input class="inp" type="number" min="60" x-model.number="cfg.auth.brute_force.lockout_secs" @input="markDirty()">
+                <input id="config-auth-brute-force-lockout-secs" class="inp" type="number" min="60" x-model.number="cfg.auth.brute_force.lockout_secs" @input="markDirty()">
               </div>
             </div>
           </div>
@@ -171,67 +171,67 @@
         </h3>
         <div class="space-y-4">
           <div class="flex items-center gap-3">
-            <div class="toggle-wrap" @click="[cfg.web.enabled = !cfg.web.enabled, markDirty()]">
+            <div :aria-checked="(cfg.web.enabled) ? 'true' : 'false'" aria-labelledby="config-web-enabled-label" class="toggle-wrap" @click="[cfg.web.enabled = !cfg.web.enabled, markDirty()]">
               <div class="toggle" :class="cfg.web.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                 <div class="toggle-dot" :class="cfg.web.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
               </div>
             </div>
             <div>
-              <div class="text-sm font-medium text-white">Enable Web UI</div>
+              <div id="config-web-enabled-label" class="text-sm font-medium text-white">Enable Web UI</div>
               <div class="text-xs text-slate-500">HTTP management interface</div>
             </div>
           </div>
           <div x-show="cfg.web.enabled" class="grid grid-cols-3 gap-4 pt-2">
             <div>
-              <label class="field-label">Bind address</label>
+              <label for="config-web-bind" class="field-label">Bind address</label>
               <p class="field-desc">Interface to listen on (0.0.0.0 = all)</p>
-              <input class="inp" type="text" required x-model="cfg.web.bind" @input="markDirty()">
+              <input id="config-web-bind" class="inp" type="text" required x-model="cfg.web.bind" @input="markDirty()">
             </div>
             <div>
-              <label class="field-label">Port</label>
+              <label for="config-web-port" class="field-label">Port</label>
               <p class="field-desc">HTTP port for Web UI</p>
-              <input class="inp" type="number" min="1" max="65535" x-model.number="cfg.web.port" @input="markDirty()">
+              <input id="config-web-port" class="inp" type="number" min="1" max="65535" x-model.number="cfg.web.port" @input="markDirty()">
             </div>
             <div>
-              <label class="field-label">Admin username</label>
+              <label for="config-web-username" class="field-label">Admin username</label>
               <p class="field-desc">Username for Basic Auth</p>
-              <input class="inp" type="text" x-model="cfg.web.username" @input="markDirty()">
+              <input id="config-web-username" class="inp" type="text" x-model="cfg.web.username" @input="markDirty()">
             </div>
             <div class="col-span-3">
-              <label class="field-label">Admin password hash</label>
+              <label for="config-web-password-hash" class="field-label">Admin password hash</label>
               <p class="field-desc">argon2id hash — <strong>leave empty to keep the current password</strong>. Use “Set password” to change it; typing a plaintext or a truncated hash here locks you out of the panel (it is applied verbatim and invalidates every session). To disable authentication entirely, clear this field in the config file on the host — the panel then only starts on a loopback bind.</p>
-              <input class="inp font-mono text-xs" type="text" x-model="cfg.web.password_hash" @input="markDirty()" placeholder="$argon2id$… (empty = keep current password)">
+              <input id="config-web-password-hash" class="inp font-mono text-xs" type="text" x-model="cfg.web.password_hash" @input="markDirty()" placeholder="$argon2id$… (empty = keep current password)">
             </div>
             <div class="col-span-3 field-toggle pt-1">
-              <div class="toggle-wrap" @click="[cfg.web.secure_cookie = !cfg.web.secure_cookie, markDirty()]">
+              <div :aria-checked="(cfg.web.secure_cookie) ? 'true' : 'false'" aria-labelledby="config-web-secure-cookie-label" class="toggle-wrap" @click="[cfg.web.secure_cookie = !cfg.web.secure_cookie, markDirty()]">
                 <div class="toggle" :class="cfg.web.secure_cookie ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.web.secure_cookie ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Secure session cookie</div>
+                <div id="config-web-secure-cookie-label" class="text-sm font-medium text-white">Secure session cookie</div>
                 <div class="text-xs text-slate-500">Add the <span class="font-mono">Secure</span> attribute — auto-on when Native HTTPS is enabled; enable manually only behind a TLS reverse proxy. Leave OFF for plain-HTTP localhost / SSH-tunnel access, or a Secure cookie locks you out.</div>
               </div>
             </div>
 
             <div class="col-span-3 field-toggle pt-1">
-              <div class="toggle-wrap" @click="[cfg.web.persist_session_key = !cfg.web.persist_session_key, markDirty()]">
+              <div :aria-checked="(cfg.web.persist_session_key) ? 'true' : 'false'" aria-labelledby="config-web-persist-session-key-label" class="toggle-wrap" @click="[cfg.web.persist_session_key = !cfg.web.persist_session_key, markDirty()]">
                 <div class="toggle" :class="cfg.web.persist_session_key ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.web.persist_session_key ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Persist session key across restarts</div>
+                <div id="config-web-persist-session-key-label" class="text-sm font-medium text-white">Persist session key across restarts</div>
                 <div class="text-xs text-slate-500">ON (default): sessions survive a restart. Turn OFF for stricter security — the session-signing key is regenerated on every start, so every open session is invalidated when the server restarts (you will have to log in again).</div>
               </div>
             </div>
 
             <!-- Admin password helper -->
             <div class="col-span-3">
-              <label class="field-label">Set admin password</label>
+              <label for="config-adminpw" class="field-label">Set admin password</label>
               <p class="field-desc">Enter a plaintext password to hash (argon2id) into the field above. <strong class="text-amber-400">Required</strong> for a non-loopback bind — without it the panel refuses to start.</p>
-              <div class="flex gap-2">
-                <input class="inp flex-1" type="password" x-model="adminPw" placeholder="new admin password" autocomplete="new-password">
+              <div class="config-inline-fields flex gap-2">
+                <input id="config-adminpw" class="inp flex-1" type="password" x-model="adminPw" placeholder="new admin password" autocomplete="new-password">
                 <button class="btn btn-primary flex-shrink-0" @click="hashAdminPw()" :disabled="action || adminPwHashing || !adminPw">
                   <div x-show="adminPwHashing" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
                   Hash &amp; set
@@ -243,27 +243,27 @@
 
             <!-- Native TLS -->
             <div class="col-span-3 field-toggle pt-1">
-              <div class="toggle-wrap" @click="[cfg.web.tls = !cfg.web.tls, markDirty()]">
+              <div :aria-checked="(cfg.web.tls) ? 'true' : 'false'" aria-labelledby="config-web-tls-label" class="toggle-wrap" @click="[cfg.web.tls = !cfg.web.tls, markDirty()]">
                 <div class="toggle" :class="cfg.web.tls ? 'bg-emerald-500' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.web.tls ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Native HTTPS (TLS) <span class="badge badge-on ml-1.5">for public bind</span></div>
+                <div id="config-web-tls-label" class="text-sm font-medium text-white">Native HTTPS (TLS) <span class="badge badge-on ml-1.5">for public bind</span></div>
                 <div class="text-xs text-slate-500">Serve the panel over HTTPS directly (rustls) so it can be exposed on a public IP without a reverse proxy. Empty cert/key = auto self-signed (browser warns once; traffic encrypted). Auto-enables the Secure cookie.</div>
               </div>
             </div>
             <template x-if="cfg.web.tls">
               <div class="col-span-3 grid grid-cols-2 gap-4">
                 <div>
-                  <label class="field-label">TLS certificate (PEM)</label>
+                  <label for="config-web-tls-cert" class="field-label">TLS certificate (PEM)</label>
                   <p class="field-desc">Path to cert chain. Empty = auto self-signed at /etc/qeli/web-tls-cert.pem</p>
-                  <input class="inp font-mono text-xs" type="text" x-model="cfg.web.tls_cert" @input="markDirty()" placeholder="(empty = self-signed)">
+                  <input id="config-web-tls-cert" class="inp font-mono text-xs" type="text" x-model="cfg.web.tls_cert" @input="markDirty()" placeholder="(empty = self-signed)">
                 </div>
                 <div>
-                  <label class="field-label">TLS private key (PEM)</label>
+                  <label for="config-web-tls-key" class="field-label">TLS private key (PEM)</label>
                   <p class="field-desc">Path to private key. Empty = auto self-signed</p>
-                  <input class="inp font-mono text-xs" type="text" x-model="cfg.web.tls_key" @input="markDirty()" placeholder="(empty = self-signed)">
+                  <input id="config-web-tls-key" class="inp font-mono text-xs" type="text" x-model="cfg.web.tls_key" @input="markDirty()" placeholder="(empty = self-signed)">
                 </div>
               </div>
             </template>
@@ -275,9 +275,9 @@
               <div class="space-y-2 mt-1.5">
                 <template x-for="(ip, i) in (cfg.web.allowed_ips || [])" :key="i">
                   <div class="flex gap-2">
-                    <input class="inp font-mono flex-1" type="text" :value="ip" placeholder="203.0.113.4 or 10.0.0.0/8"
+                    <input aria-label="Allowed IP or CIDR" class="inp font-mono flex-1" type="text" :value="ip" placeholder="203.0.113.4 or 10.0.0.0/8"
                       @input="[cfg.web.allowed_ips[i] = $event.target.value, markDirty()]">
-                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.web.allowed_ips.splice(i,1), markDirty()]">×</button>
+                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.web.allowed_ips.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm" @click="[(cfg.web.allowed_ips = cfg.web.allowed_ips || []).push(''), markDirty()]">+ Add IP / CIDR</button>
@@ -286,9 +286,9 @@
 
             <!-- Default public host for share links -->
             <div class="col-span-3">
-              <label class="field-label">Public host for share links</label>
+              <label for="config-web-public-host" class="field-label">Public host for share links</label>
               <p class="field-desc">The server's reachable address (host or host:port). Pre-fills the Share/QR dialog so you don't retype it each time — it's still editable there. Also accepted as a CSRF origin.</p>
-              <input class="inp font-mono" type="text" x-model="cfg.web.public_host" @input="markDirty()" placeholder="vpn.example.com">
+              <input id="config-web-public-host" class="inp font-mono" type="text" x-model="cfg.web.public_host" @input="markDirty()" placeholder="vpn.example.com">
             </div>
 
             <!-- CSRF allowed origins (reverse proxy / domain) -->
@@ -298,9 +298,9 @@
               <div class="space-y-2 mt-1.5">
                 <template x-for="(o, i) in (cfg.web.allowed_origins || [])" :key="i">
                   <div class="flex gap-2">
-                    <input class="inp font-mono flex-1" type="text" :value="o" placeholder="panel.example.com or panel.example.com:8443"
+                    <input aria-label="Allowed browser origin" class="inp font-mono flex-1" type="text" :value="o" placeholder="panel.example.com or panel.example.com:8443"
                       @input="[cfg.web.allowed_origins[i] = $event.target.value, markDirty()]">
-                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.web.allowed_origins.splice(i,1), markDirty()]">×</button>
+                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.web.allowed_origins.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm" @click="[(cfg.web.allowed_origins = cfg.web.allowed_origins || []).push(''), markDirty()]">+ Add origin</button>
@@ -309,13 +309,13 @@
 
             <!-- CSRF same-origin protection (default ON) -->
             <div class="col-span-3 field-toggle pt-1">
-              <div class="toggle-wrap" @click="[cfg.web.csrf = !(cfg.web.csrf !== false), markDirty()]">
+              <div :aria-checked="((cfg.web.csrf !== false)) ? 'true' : 'false'" aria-labelledby="config-web-csrf-label" class="toggle-wrap" @click="[cfg.web.csrf = !(cfg.web.csrf !== false), markDirty()]">
                 <div class="toggle" :class="(cfg.web.csrf !== false) ? 'bg-emerald-500' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="(cfg.web.csrf !== false) ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">CSRF same-origin protection <span class="badge badge-on ml-1.5">recommended</span></div>
+                <div id="config-web-csrf-label" class="text-sm font-medium text-white">CSRF same-origin protection <span class="badge badge-on ml-1.5">recommended</span></div>
                 <div class="text-xs text-slate-500">Reject mutating requests whose browser origin isn't the bind, loopback, public host, or an allowed origin above. <strong class="text-amber-400">Leave ON.</strong> Turn OFF only for a trusted private setup where an upstream strips the Origin header — otherwise any website could drive the panel.</div>
               </div>
             </div>
@@ -323,14 +323,14 @@
             <!-- Session lifetime + reverse-proxy base path -->
             <div class="col-span-3 grid grid-cols-2 gap-4">
               <div>
-                <label class="field-label">Session lifetime (seconds)</label>
+                <label for="config-web-session-ttl-secs" class="field-label">Session lifetime (seconds)</label>
                 <p class="field-desc">How long an admin login stays valid before re-auth. Valid range: 60 seconds to 30 days. Default 86400 (1 day).</p>
-                <input class="inp" type="number" min="60" max="2592000" x-model.number="cfg.web.session_ttl_secs" @input="markDirty()" placeholder="86400">
+                <input id="config-web-session-ttl-secs" class="inp" type="number" min="60" max="2592000" x-model.number="cfg.web.session_ttl_secs" @input="markDirty()" placeholder="86400">
               </div>
               <div>
-                <label class="field-label">Reverse-proxy base path</label>
+                <label for="config-web-base-path" class="field-label">Reverse-proxy base path</label>
                 <p class="field-desc">Mount the panel under a sub-path (e.g. <span class="font-mono">/qeli</span>) when it sits behind a path-routing proxy. Empty = served at the root.</p>
-                <input class="inp font-mono" type="text" x-model="cfg.web.base_path" @input="markDirty()" placeholder="/qeli">
+                <input id="config-web-base-path" class="inp font-mono" type="text" x-model="cfg.web.base_path" @input="markDirty()" placeholder="/qeli">
               </div>
             </div>
 
@@ -341,9 +341,9 @@
               <div class="space-y-2 mt-1.5">
                 <template x-for="(p, i) in (cfg.web.trusted_proxies || [])" :key="i">
                   <div class="flex gap-2">
-                    <input class="inp font-mono flex-1" type="text" :value="p" placeholder="10.0.0.0/8 or 203.0.113.4"
+                    <input aria-label="Trusted proxy address" class="inp font-mono flex-1" type="text" :value="p" placeholder="10.0.0.0/8 or 203.0.113.4"
                       @input="[cfg.web.trusted_proxies[i] = $event.target.value, markDirty()]">
-                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.web.trusted_proxies.splice(i,1), markDirty()]">×</button>
+                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.web.trusted_proxies.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm" @click="[(cfg.web.trusted_proxies = cfg.web.trusted_proxies || []).push(''), markDirty()]">+ Add proxy</button>
@@ -352,13 +352,13 @@
 
             <!-- Update check -->
             <div class="col-span-3 field-toggle pt-1">
-              <div class="toggle-wrap" @click="[cfg.web.update_check = !cfg.web.update_check, markDirty()]">
+              <div :aria-checked="(cfg.web.update_check) ? 'true' : 'false'" aria-labelledby="config-web-update-check-label" class="toggle-wrap" @click="[cfg.web.update_check = !cfg.web.update_check, markDirty()]">
                 <div class="toggle" :class="cfg.web.update_check ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.web.update_check ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Check for updates</div>
+                <div id="config-web-update-check-label" class="text-sm font-medium text-white">Check for updates</div>
                 <div class="text-xs text-slate-500">Let the panel query GitHub Releases for a newer qeli version and show a notice. Off by default; notify-only (never auto-installs).</div>
               </div>
             </div>
@@ -368,31 +368,31 @@
               <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Brute-force protection — panel login</div>
               <p class="field-desc mb-3">Locks out source IPs after repeated failed admin logins to this panel. Separate from the VPN-auth policy (Authentication card).</p>
               <div class="field-toggle mb-3">
-                <div class="toggle-wrap" @click="[cfg.web.brute_force.enabled = !cfg.web.brute_force.enabled, markDirty()]">
+                <div :aria-checked="(cfg.web.brute_force.enabled) ? 'true' : 'false'" aria-labelledby="config-web-brute-force-enabled-label" class="toggle-wrap" @click="[cfg.web.brute_force.enabled = !cfg.web.brute_force.enabled, markDirty()]">
                   <div class="toggle" :class="cfg.web.brute_force.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                     <div class="toggle-dot" :class="cfg.web.brute_force.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                   </div>
                 </div>
                 <div>
-                  <div class="text-sm font-medium text-white">Enable panel-login lockout</div>
+                  <div id="config-web-brute-force-enabled-label" class="text-sm font-medium text-white">Enable panel-login lockout</div>
                   <div class="text-xs text-slate-500">Off = no rate-limiting on panel logins (only safe on a trusted / loopback bind).</div>
                 </div>
               </div>
               <div class="grid grid-cols-3 gap-4" :class="!cfg.web.brute_force.enabled ? 'opacity-40 pointer-events-none' : ''">
                 <div>
-                  <label class="field-label">Max attempts</label>
+                  <label for="config-web-brute-force-max-attempts" class="field-label">Max attempts</label>
                   <p class="field-desc">Failed logins before lockout</p>
-                  <input class="inp" type="number" min="1" x-model.number="cfg.web.brute_force.max_attempts" @input="markDirty()">
+                  <input id="config-web-brute-force-max-attempts" class="inp" type="number" min="1" x-model.number="cfg.web.brute_force.max_attempts" @input="markDirty()">
                 </div>
                 <div>
-                  <label class="field-label">Window (seconds)</label>
+                  <label for="config-web-brute-force-window-secs" class="field-label">Window (seconds)</label>
                   <p class="field-desc">Time window for counting failures</p>
-                  <input class="inp" type="number" min="60" x-model.number="cfg.web.brute_force.window_secs" @input="markDirty()">
+                  <input id="config-web-brute-force-window-secs" class="inp" type="number" min="60" x-model.number="cfg.web.brute_force.window_secs" @input="markDirty()">
                 </div>
                 <div>
-                  <label class="field-label">Lockout duration (seconds)</label>
+                  <label for="config-web-brute-force-lockout-secs" class="field-label">Lockout duration (seconds)</label>
                   <p class="field-desc">How long to block after exceeding limit</p>
-                  <input class="inp" type="number" min="60" x-model.number="cfg.web.brute_force.lockout_secs" @input="markDirty()">
+                  <input id="config-web-brute-force-lockout-secs" class="inp" type="number" min="60" x-model.number="cfg.web.brute_force.lockout_secs" @input="markDirty()">
                 </div>
               </div>
             </div>
@@ -408,9 +408,9 @@
         </h3>
         <div class="grid grid-cols-3 gap-4">
           <div>
-            <label class="field-label">Log level</label>
+            <label for="config-logging-level" class="field-label">Log level</label>
             <p class="field-desc">Minimum severity level to record</p>
-            <select class="inp" x-model="cfg.logging.level" @change="markDirty()">
+            <select id="config-logging-level" class="inp" x-model="cfg.logging.level" @change="markDirty()">
               <option value="error">error — only errors</option>
               <option value="warn">warn — errors and warnings</option>
               <option value="info">info — standard (recommended)</option>
@@ -419,9 +419,9 @@
             </select>
           </div>
           <div>
-            <label class="field-label">Log timestamp</label>
+            <label for="config-logging-time-format" class="field-label">Log timestamp</label>
             <p class="field-desc">Shape of the timestamp in front of each line</p>
-            <select class="inp" x-model="cfg.logging.time_format" @change="markDirty()">
+            <select id="config-logging-time-format" class="inp" x-model="cfg.logging.time_format" @change="markDirty()">
               <option value="datetime">datetime — 2026-07-18 18:10:03.259 (local)</option>
               <option value="rfc3339">rfc3339 — 2026-07-18T18:10:03.259Z (UTC)</option>
               <option value="time">time — 18:10:03.259 (no date)</option>
@@ -430,17 +430,17 @@
             </select>
           </div>
           <div>
-            <label class="field-label">Log format</label>
+            <label for="config-logging-format" class="field-label">Log format</label>
             <p class="field-desc">Line format for server logs: readable text or one JSON object per line</p>
-            <select class="inp" x-model="cfg.logging.format" @change="markDirty()">
+            <select id="config-logging-format" class="inp" x-model="cfg.logging.format" @change="markDirty()">
               <option value="plain">plain (human-readable)</option>
               <option value="json">json (structured)</option>
             </select>
           </div>
           <div>
-            <label class="field-label">Log file path</label>
+            <label for="config-logging-file" class="field-label">Log file path</label>
             <p class="field-desc">Leave empty to use stderr / journald. Files rotate at 10 MiB with 3 archives.</p>
-            <input class="inp" type="text" x-model="cfg.logging.file" @input="markDirty()" placeholder="/var/log/qeli/server.log">
+            <input id="config-logging-file" class="inp" type="text" x-model="cfg.logging.file" @input="markDirty()" placeholder="/var/log/qeli/server.log">
           </div>
         </div>
       </div>
@@ -476,7 +476,7 @@
                 <div class="identity-card-field">
                   <div class="identity-card-label">Public key</div>
                   <div class="identity-card-value-row">
-                    <input class="inp font-mono text-xs identity-card-key" readonly :value="id.public_key || id.error || ''" @focus="$event.target.select()">
+                    <input aria-label="Public key" class="inp font-mono text-xs identity-card-key" readonly :value="id.public_key || id.error || ''" @focus="$event.target.select()">
                     <button class="btn btn-ghost btn-sm flex-shrink-0" @click="copyText(id.public_key)" x-show="id.public_key">Copy key</button>
                   </div>
                 </div>
@@ -495,15 +495,18 @@
 
         <!-- Profile header -->
         <div class="card p-4 flex items-center justify-between flex-wrap gap-3">
-          <div class="flex items-center gap-3">
-            <input class="inp text-base font-bold w-48" type="text" x-model="cfg.profiles[activeTab].name" @input="markDirty()" placeholder="profile name">
+          <div class="flex min-w-0 flex-wrap items-center gap-3">
+            <input aria-label="Profile name" class="inp text-base font-bold w-48" type="text" x-model="cfg.profiles[activeTab].name" @input="markDirty()" placeholder="profile name">
             <span class="badge" :class="cfg.profiles[activeTab].bind.transport === 'udp' ? 'badge-udp' : 'badge-tcp'"
               x-text="(cfg.profiles[activeTab].bind.transport || 'tcp').toUpperCase()"></span>
             <!-- enabled toggle -->
-            <label class="flex items-center gap-2 cursor-pointer" @click="[cfg.profiles[activeTab].enabled = !(cfg.profiles[activeTab].enabled !== false), markDirty()]">
-              <div class="toggle" :class="cfg.profiles[activeTab].enabled !== false ? 'bg-emerald-500' : 'bg-slate-700'">
-                <div class="toggle-dot" :class="cfg.profiles[activeTab].enabled !== false ? 'translate-x-4' : 'translate-x-0.5'"></div>
-              </div>
+            <label class="config-profile-enabled flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" class="sr-only" aria-label="Profile enabled"
+                     :checked="cfg.profiles[activeTab].enabled !== false"
+                     @change="[cfg.profiles[activeTab].enabled = $event.target.checked, markDirty()]">
+              <span class="toggle" aria-hidden="true" :class="cfg.profiles[activeTab].enabled !== false ? 'bg-emerald-500' : 'bg-slate-700'">
+                <span class="toggle-dot" :class="cfg.profiles[activeTab].enabled !== false ? 'translate-x-4' : 'translate-x-0.5'"></span>
+              </span>
               <span class="text-xs" :class="cfg.profiles[activeTab].enabled !== false ? 'text-emerald-400' : 'text-slate-500'"
                 x-text="cfg.profiles[activeTab].enabled !== false ? 'Enabled' : 'Disabled'"></span>
             </label>
@@ -522,7 +525,7 @@
 
         <!-- In-page jump nav — pinned to the top of the scroll area (stays put
              while the sections scroll under it; opaque so content can't show through). -->
-        <div class="sticky top-0 z-30 -mx-6 px-6 py-2.5 flex gap-1 flex-wrap items-center"
+        <div class="sticky top-0 z-30 -mx-4 px-4 md:-mx-6 md:px-6 py-2.5 flex gap-1 flex-wrap items-center"
           style="background:var(--bg);border-bottom:1px solid var(--line)">
           <template x-for="j in jumps" :key="j.id">
             <!-- Explicit scrollIntoView, not native `href="#id"`: the page scrolls inside
@@ -537,28 +540,28 @@
           <div class="section-hdr">Transport, Bind &amp; Identity</div>
           <div class="grid grid-cols-3 gap-4">
             <div>
-              <label class="field-label">Protocol</label>
+              <label for="config-profile-bind-transport" class="field-label">Protocol</label>
               <p class="field-desc">TCP — reliable, easier to route. UDP — lower latency, better for mobile.</p>
-              <select class="inp" x-model="cfg.profiles[activeTab].bind.transport" @change="onTransportChange(activeTab)">
+              <select id="config-profile-bind-transport" class="inp" x-model="cfg.profiles[activeTab].bind.transport" @change="onTransportChange(activeTab)">
                 <option value="tcp">TCP</option>
                 <option value="udp">UDP</option>
               </select>
             </div>
             <div>
-              <label class="field-label">Listen address</label>
+              <label for="config-profile-bind-address" class="field-label">Listen address</label>
               <p class="field-desc">0.0.0.0 listens on all interfaces</p>
-              <input class="inp" type="text" x-model="cfg.profiles[activeTab].bind.address" @input="markDirty()" placeholder="0.0.0.0">
+              <input id="config-profile-bind-address" class="inp" type="text" x-model="cfg.profiles[activeTab].bind.address" @input="markDirty()" placeholder="0.0.0.0">
             </div>
             <div>
-              <label class="field-label">Port</label>
+              <label for="config-profile-bind-port" class="field-label">Port</label>
               <p class="field-desc">Port 443 blends with HTTPS traffic</p>
-              <input class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].bind.port" @input="markDirty()">
+              <input id="config-profile-bind-port" class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].bind.port" @input="markDirty()">
             </div>
           </div>
           <div>
-            <label class="field-label">Identity key path</label>
+            <label for="config-profile-identity-key" class="field-label">Identity key path</label>
             <p class="field-desc">Per-profile server identity (private key). Empty = default /etc/qeli/identity/&lt;name&gt;.key</p>
-            <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].identity_key" @input="markDirty()" placeholder="/etc/qeli/identity/tcp.key">
+            <input id="config-profile-identity-key" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].identity_key" @input="markDirty()" placeholder="/etc/qeli/identity/tcp.key">
           </div>
           <!-- Extra listeners (#12): same profile reachable on more ports/addresses -->
           <div>
@@ -567,9 +570,9 @@
             <div class="space-y-2 mt-1.5">
               <template x-for="(l, i) in (cfg.profiles[activeTab].bind.listen || [])" :key="i">
                 <div class="flex gap-2">
-                  <input class="inp font-mono flex-1" type="text" :value="l" placeholder="0.0.0.0:8443"
+                  <input aria-label="Extra listener" class="inp font-mono flex-1" type="text" :value="l" placeholder="0.0.0.0:8443"
                     @input="[cfg.profiles[activeTab].bind.listen[i] = $event.target.value, markDirty()]">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].bind.listen.splice(i,1), markDirty()]">×</button>
+                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].bind.listen.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].bind.listen = cfg.profiles[activeTab].bind.listen || []).push(''), markDirty()]">+ Add listener</button>
@@ -597,19 +600,19 @@
           </div>
           <div class="grid grid-cols-3 gap-4">
             <div>
-              <label class="field-label">Resume grace period</label>
+              <label for="config-profile-roaming-grace-secs" class="field-label">Resume grace period</label>
               <p class="field-desc">Seconds to retain an interrupted authenticated session. Range: 1–3600.</p>
-              <input class="inp" type="number" min="1" max="3600" x-model.number="cfg.profiles[activeTab].roaming.grace_secs" @input="markDirty()">
+              <input id="config-profile-roaming-grace-secs" class="inp" type="number" min="1" max="3600" x-model.number="cfg.profiles[activeTab].roaming.grace_secs" @input="markDirty()">
             </div>
             <div>
-              <label class="field-label">Maximum orphaned sessions</label>
+              <label for="config-profile-roaming-max-orphaned" class="field-label">Maximum orphaned sessions</label>
               <p class="field-desc">Profile-wide cap for sessions waiting to resume. Range: 1–65536.</p>
-              <input class="inp" type="number" min="1" max="65536" x-model.number="cfg.profiles[activeTab].roaming.max_orphaned" @input="markDirty()">
+              <input id="config-profile-roaming-max-orphaned" class="inp" type="number" min="1" max="65536" x-model.number="cfg.profiles[activeTab].roaming.max_orphaned" @input="markDirty()">
             </div>
             <div>
-              <label class="field-label">Orphan buffer limit (MiB)</label>
+              <label for="config-orphan-buffer-limit-mib" class="field-label">Orphan buffer limit (MiB)</label>
               <p class="field-desc">Profile-wide memory cap while sessions wait to resume. Range: 4–1024 MiB.</p>
-              <input class="inp" type="number" min="4" max="1024"
+              <input id="config-orphan-buffer-limit-mib" class="inp" type="number" min="4" max="1024"
                 :value="roamingMaxMiB(cfg.profiles[activeTab])"
                 @input="setRoamingMaxMiB(cfg.profiles[activeTab], $event.target.value)">
             </div>
@@ -621,51 +624,51 @@
           <div class="section-hdr">TUN/TAP Interface</div>
           <div class="grid grid-cols-3 gap-4">
             <div>
-              <label class="field-label">Inner IP mode</label>
+              <label for="config-profile-tun-ip-mode" class="field-label">Inner IP mode</label>
               <p class="field-desc">Address families carried inside the tunnel; independent of the outer listener address.</p>
-              <select class="inp" x-model="cfg.profiles[activeTab].tun.ip_mode" @change="onIpModeChange(activeTab)">
+              <select id="config-profile-tun-ip-mode" class="inp" x-model="cfg.profiles[activeTab].tun.ip_mode" @change="[onIpModeChange(activeTab), onPeerRoutingChange(activeTab)]">
                 <option value="ipv4">IPv4 only</option>
                 <option value="dual">IPv4 + IPv6</option>
                 <option value="ipv6">IPv6 only</option>
               </select>
             </div>
             <div>
-              <label class="field-label">Device type</label>
+              <label for="config-profile-tun-device-type" class="field-label">Device type</label>
               <p class="field-desc">TUN — IP-level (L3, the usual choice). TAP — local Ethernet framing for IPv4/IPv6 and ARP/NDP. The qeli wire remains L3; TAP is not a transparent Ethernet bridge and does not carry VLAN/STP/LLDP or arbitrary EtherTypes.</p>
-              <select class="inp" x-model="cfg.profiles[activeTab].tun.device_type" @change="markDirty()">
+              <select id="config-profile-tun-device-type" class="inp" x-model="cfg.profiles[activeTab].tun.device_type" @change="onPeerRoutingChange(activeTab)">
                 <option value="tun">TUN (IP)</option>
                 <option value="tap">TAP (IP over Ethernet)</option>
               </select>
             </div>
             <div>
-              <label class="field-label">Interface name</label>
+              <label for="config-profile-tun-name" class="field-label">Interface name</label>
               <p class="field-desc">Name of the OS network interface</p>
-              <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].tun.name" @input="markDirty()" placeholder="vpn0">
+              <input id="config-profile-tun-name" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].tun.name" @input="markDirty()" placeholder="vpn0">
             </div>
             <div>
-              <label class="field-label">MTU</label>
+              <label for="config-profile-tun-mtu" class="field-label">MTU</label>
               <p class="field-desc">Max packet size. 1400–1480 avoids fragmentation with encapsulation overhead.</p>
-              <input class="inp" type="number" min="576" max="16602" x-model.number="cfg.profiles[activeTab].tun.mtu" @input="markDirty()">
+              <input id="config-profile-tun-mtu" class="inp" type="number" min="576" max="16602" x-model.number="cfg.profiles[activeTab].tun.mtu" @input="markDirty()">
             </div>
             <div x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
-              <label class="field-label">IPv4 gateway (server address)</label>
+              <label for="config-profile-tun-address" class="field-label">IPv4 gateway (server address)</label>
               <p class="field-desc">IPv4 address of this server inside the VPN</p>
-              <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].tun.address" @input="markDirty()" placeholder="10.8.0.1">
+              <input id="config-profile-tun-address" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].tun.address" @input="markDirty()" placeholder="10.8.0.1">
             </div>
             <div x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'">
-              <label class="field-label">IPv6 gateway (server address)</label>
+              <label for="config-profile-tun-ipv6-address" class="field-label">IPv6 gateway (server address)</label>
               <p class="field-desc">IPv6 address of this server inside the VPN allocation prefix</p>
-              <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].tun.ipv6_address" @input="markDirty()" placeholder="fd71:e1:1234:1::1">
+              <input id="config-profile-tun-ipv6-address" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].tun.ipv6_address" @input="markDirty()" placeholder="fd71:e1:1234:1::1">
             </div>
             <div>
-              <label class="field-label">TX queue length</label>
+              <label for="config-profile-tun-tx-queue-len" class="field-label">TX queue length</label>
               <p class="field-desc">Kernel transmit queue size. Higher = more buffering.</p>
-              <input class="inp" type="number" min="100" x-model.number="cfg.profiles[activeTab].tun.tx_queue_len" @input="markDirty()">
+              <input id="config-profile-tun-tx-queue-len" class="inp" type="number" min="100" x-model.number="cfg.profiles[activeTab].tun.tx_queue_len" @input="markDirty()">
             </div>
             <div>
-              <label class="field-label">TUN queues (multi-queue)</label>
+              <label for="config-profile-tun-queues" class="field-label">TUN queues (multi-queue)</label>
               <p class="field-desc">IFF_MULTI_QUEUE: 0 = auto (CPU count), 1 = single queue, up to 256 explicitly.</p>
-              <input class="inp" type="number" min="0" max="256" x-model.number="cfg.profiles[activeTab].tun.queues" @input="markDirty()">
+              <input id="config-profile-tun-queues" class="inp" type="number" min="0" max="256" x-model.number="cfg.profiles[activeTab].tun.queues" @input="markDirty()">
             </div>
           </div>
         </div>
@@ -675,14 +678,14 @@
           <div class="section-hdr">IP Address Pool</div>
           <div class="grid grid-cols-3 gap-4">
             <div x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
-              <label class="field-label">IPv4 VPN subnet (CIDR)</label>
+              <label for="config-profile-pool-cidr" class="field-label">IPv4 VPN subnet (CIDR)</label>
               <p class="field-desc">Single source for the server and client prefix, address pool, and DHCP. Must contain the gateway IP; /16 means 255.255.0.0.</p>
-              <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].pool.cidr" @input="markDirty()" placeholder="10.8.0.0/24">
+              <input id="config-profile-pool-cidr" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].pool.cidr" @input="markDirty()" placeholder="10.8.0.0/24">
             </div>
             <div x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'">
-              <label class="field-label">IPv6 allocation prefix (CIDR)</label>
+              <label for="config-profile-pool-ipv6-cidr" class="field-label">IPv6 allocation prefix (CIDR)</label>
               <p class="field-desc">Unique per profile; /64 is recommended. Must contain the IPv6 gateway.</p>
-              <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].pool.ipv6.cidr" @input="markDirty()" placeholder="fd71:e1:1234:1::/64">
+              <input id="config-profile-pool-ipv6-cidr" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].pool.ipv6.cidr" @input="markDirty()" placeholder="fd71:e1:1234:1::/64">
             </div>
           </div>
 
@@ -692,9 +695,9 @@
             <div class="space-y-2 mt-1.5">
               <template x-for="(ip, i) in (cfg.profiles[activeTab].pool.ipv6.exclude || [])" :key="i">
                 <div class="flex gap-2">
-                  <input class="inp font-mono flex-1" type="text" :value="ip"
+                  <input aria-label="Excluded IPv6 address" class="inp font-mono flex-1" type="text" :value="ip"
                     @input="[cfg.profiles[activeTab].pool.ipv6.exclude[i] = $event.target.value, markDirty()]">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].pool.ipv6.exclude.splice(i,1), markDirty()]">×</button>
+                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].pool.ipv6.exclude.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].pool.ipv6.exclude = cfg.profiles[activeTab].pool.ipv6.exclude || []).push(''), markDirty()]">
@@ -710,9 +713,9 @@
             <div class="space-y-2 mt-1.5">
               <template x-for="(ip, i) in (cfg.profiles[activeTab].pool.exclude || [])" :key="i">
                 <div class="flex gap-2">
-                  <input class="inp font-mono flex-1" type="text" :value="ip"
+                  <input aria-label="Excluded IP" class="inp font-mono flex-1" type="text" :value="ip"
                     @input="[cfg.profiles[activeTab].pool.exclude[i] = $event.target.value, markDirty()]">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].pool.exclude.splice(i,1), markDirty()]">×</button>
+                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].pool.exclude.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].pool.exclude = cfg.profiles[activeTab].pool.exclude || []).push(''), markDirty()]">
@@ -727,13 +730,13 @@
             <p class="field-desc">Always assign a specific IP to a specific username</p>
             <div class="space-y-2 mt-1.5">
               <template x-for="([user, ip], i) in entries(cfg.profiles[activeTab].pool.static_reservations)" :key="i">
-                <div class="flex gap-2">
-                  <input class="inp font-mono w-36 flex-shrink-0" type="text" placeholder="username"
+                <div class="config-reservation">
+                  <input aria-label="Reservation username" class="inp font-mono config-reservation-user" type="text" placeholder="username"
                     :value="user" @change="updateReservation(activeTab, user, $event.target.value, ip)">
                   <span class="text-slate-600 self-center">→</span>
-                  <input class="inp font-mono flex-1" type="text" placeholder="10.8.0.X"
+                  <input aria-label="Reserved IPv4 address" class="inp font-mono flex-1" type="text" placeholder="10.8.0.X"
                     :value="ip" @change="updateReservation(activeTab, user, user, $event.target.value)">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="deleteReservation(activeTab, user)">×</button>
+                  <button class="btn btn-danger btn-sm px-2.5" @click="deleteReservation(activeTab, user)" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="addReservation(activeTab)">+ Add reservation</button>
@@ -745,13 +748,13 @@
             <p class="field-desc">Always assign a specific IPv6 address to a username</p>
             <div class="space-y-2 mt-1.5">
               <template x-for="([user, ip], i) in entries(cfg.profiles[activeTab].pool.ipv6.static_reservations)" :key="i">
-                <div class="flex gap-2">
-                  <input class="inp font-mono w-36 flex-shrink-0" type="text" placeholder="username"
+                <div class="config-reservation">
+                  <input aria-label="Reservation username" class="inp font-mono config-reservation-user" type="text" placeholder="username"
                     :value="user" @change="updateIpv6Reservation(activeTab, user, $event.target.value, ip)">
                   <span class="text-slate-600 self-center">→</span>
-                  <input class="inp font-mono flex-1" type="text" placeholder="fd71:e1:1234:1::2"
+                  <input aria-label="Reserved IPv6 address" class="inp font-mono flex-1" type="text" placeholder="fd71:e1:1234:1::2"
                     :value="ip" @change="updateIpv6Reservation(activeTab, user, user, $event.target.value)">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="deleteIpv6Reservation(activeTab, user)">×</button>
+                  <button class="btn btn-danger btn-sm px-2.5" @click="deleteIpv6Reservation(activeTab, user)" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="addIpv6Reservation(activeTab)">+ Add IPv6 reservation</button>
@@ -764,30 +767,69 @@
           <div class="section-hdr">Routing</div>
           <div class="space-y-3">
             <div class="field-toggle">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.client_to_client = !cfg.profiles[activeTab].routing.client_to_client, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].routing.client_to_client) ? 'true' : 'false'" aria-labelledby="config-profile-routing-client-to-client-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.client_to_client = !cfg.profiles[activeTab].routing.client_to_client, onPeerRoutingChange(activeTab)]">
                 <div class="toggle" :class="cfg.profiles[activeTab].routing.client_to_client ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].routing.client_to_client ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Client-to-client routing</div>
+                <div id="config-profile-routing-client-to-client-label" class="text-sm font-medium text-white">Client-to-client routing</div>
                 <div class="text-xs text-slate-500">Allow connected clients to communicate with each other</div>
               </div>
+            </div>
+            <div class="field-toggle" x-show="{{peerDirectSupported}} && cfg.profiles[activeTab].routing.client_to_client && cfg.profiles[activeTab].tun.device_type === 'tun'">
+              <button type="button" id="config-peer-direct-switch" class="toggle-wrap"
+                :aria-checked="cfg.profiles[activeTab].routing.peer_direct ? 'true' : 'false'"
+                aria-labelledby="config-peer-direct-label" aria-describedby="config-peer-direct-help"
+                @click="[cfg.profiles[activeTab].routing.peer_direct = !cfg.profiles[activeTab].routing.peer_direct, onPeerRoutingChange(activeTab)]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].routing.peer_direct ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.peer_direct ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
+              <label for="config-peer-direct-switch" class="cursor-pointer">
+                <span id="config-peer-direct-label" class="block text-sm font-medium text-white">Allow direct connections between consenting peers</span>
+                <span id="config-peer-direct-help" class="block text-xs text-slate-500">Both clients must opt in. Direct traffic is encrypted but uses its own format without server tunnel masking. The server does not count direct bytes.</span>
+              </label>
+            </div>
+            <label class="field-toggle" x-show="{{peerDirectSupported}} && cfg.profiles[activeTab].routing.peer_direct">
+              <span class="flex-1">
+                <span class="block text-sm font-medium text-white">Direct connection encryption</span>
+                <span class="block text-xs text-slate-500">The selected cipher applies to direct TCP and UDP after a profile restart. Incompatible peers use the server.</span>
+              </span>
+              <select class="inp inp-compact inp-fit flex-shrink-0"
+                      x-model="cfg.profiles[activeTab].routing.peer_direct_cipher" @change="markDirty()">
+                <option value="auto">Auto</option>
+                <option value="aes_128_gcm">AES-128-GCM</option>
+                <option value="aes_256_gcm">AES-256-GCM</option>
+                <option value="chacha20_poly1305">ChaCha20-Poly1305</option>
+              </select>
+            </label>
+            <div class="field-toggle"
+                 x-show="cfg.profiles[activeTab].routing.peer_direct && cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
+              <button type="button" id="config-peer-direct-lan-switch" class="toggle-wrap"
+                :aria-checked="cfg.profiles[activeTab].routing.peer_direct_lan ? 'true' : 'false'"
+                aria-labelledby="config-peer-direct-lan-label"
+                @click="[cfg.profiles[activeTab].routing.peer_direct_lan = !cfg.profiles[activeTab].routing.peer_direct_lan, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].routing.peer_direct_lan ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.peer_direct_lan ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
+              <label id="config-peer-direct-lan-label" for="config-peer-direct-lan-switch" class="cursor-pointer text-sm font-medium text-white">Allow direct access to IPv4 subnets behind gateways</label>
             </div>
             <div class="field-toggle" x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'">
               <div class="flex-1">
                 <div class="text-sm font-medium text-white">IPv6 forwarding / NAT66</div>
                 <div class="text-xs text-slate-500">off blocks IPv6 transit; manual leaves the IPv6 firewall and forwarding to you; route preserves client addresses; nat66 masquerades them</div>
               </div>
-              <select class="inp inp-compact inp-fit flex-shrink-0"
+              <select aria-label="IPv6 forwarding / NAT66" class="inp inp-compact inp-fit flex-shrink-0"
                 x-model="cfg.profiles[activeTab].routing.ipv6.mode"
-                @change="onIpv6RoutingModeChange(activeTab)"">
+                @change="onIpv6RoutingModeChange(activeTab)">
                 <option value="off">off</option>
                 <option value="manual">manual</option>
                 <option value="route">route</option>
                 <option value="nat66">nat66</option>
               </select>
-              <input x-show="cfg.profiles[activeTab].routing.ipv6.mode !== 'off'"
+              <input aria-label="IPv6 forwarding interface" x-show="cfg.profiles[activeTab].routing.ipv6.mode !== 'off'"
                 class="inp font-mono text-xs h-8 flex-shrink-0" style="width:8rem" type="text"
                 x-model="cfg.profiles[activeTab].routing.ipv6.interface" @input="markDirty()" placeholder="auto / ens18">
             </div>
@@ -799,13 +841,13 @@
                 <div class="text-sm font-medium text-white">Upstream IPv6 NDP proxy</div>
                 <div class="text-xs text-slate-500">Answer only for active client IPv6 addresses and client_subnet prefixes; needed when the provider treats the delegated prefix as on-link</div>
               </div>
-              <select class="inp inp-compact inp-fit flex-shrink-0"
+              <select aria-label="Upstream IPv6 NDP proxy" class="inp inp-compact inp-fit flex-shrink-0"
                 x-model="cfg.profiles[activeTab].routing.ipv6.ndp_proxy" @change="markDirty()">
                 <option value="off">off</option>
                 <option value="auto">auto</option>
                 <option value="required">required</option>
               </select>
-              <input x-show="cfg.profiles[activeTab].routing.ipv6.ndp_proxy !== 'off'"
+              <input aria-label="NDP proxy interface" x-show="cfg.profiles[activeTab].routing.ipv6.ndp_proxy !== 'off'"
                 class="inp font-mono text-xs h-8 flex-shrink-0" style="width:8rem" type="text"
                 x-model="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_interface" @input="markDirty()" placeholder="auto / ens18">
             </div>
@@ -826,36 +868,56 @@
                   <p id="ndp-refresh-error" class="text-xs text-red-400" role="alert" x-show="!ndpRefreshValid(activeTab)">Enter 0 or a whole number from 10 to 86400.</p>
                 </div>
               </div>
-              <div class="flex flex-wrap gap-4 text-sm">
-                <label><input type="checkbox" x-model="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router" @change="markDirty()"> Router flag</label>
-                <label><input type="checkbox" x-model="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override" @change="markDirty()"> Override flag (unsolicited announcements only)</label>
+              <div class="space-y-3">
+                <div class="field-toggle">
+                  <button type="button" id="config-ndp-router-switch" class="toggle-wrap"
+                    :aria-checked="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router ? 'true' : 'false'"
+                    aria-labelledby="config-ndp-router-label"
+                    @click="[cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router = !cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router, markDirty()]">
+                    <span class="toggle block" :class="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router ? 'bg-blue-600' : 'bg-slate-700'">
+                      <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_router ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                    </span>
+                  </button>
+                  <label id="config-ndp-router-label" for="config-ndp-router-switch" class="cursor-pointer text-sm font-medium text-white">Router flag</label>
+                </div>
+                <div class="field-toggle">
+                  <button type="button" id="config-ndp-override-switch" class="toggle-wrap"
+                    :aria-checked="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override ? 'true' : 'false'"
+                    aria-labelledby="config-ndp-override-label"
+                    @click="[cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override = !cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override, markDirty()]">
+                    <span class="toggle block" :class="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override ? 'bg-blue-600' : 'bg-slate-700'">
+                      <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.ipv6.ndp_proxy_override ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                    </span>
+                  </button>
+                  <label id="config-ndp-override-label" for="config-ndp-override-switch" class="cursor-pointer text-sm font-medium text-white">Override flag (unsolicited announcements only)</label>
+                </div>
               </div>
               <p class="field-desc">Expert settings: leave both flags off unless required by your upstream. Override may replace an existing neighbor entry; solicited proxy replies and DAD replies never set it.</p>
             </div>
             <div class="field-toggle">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.forward_private = !cfg.profiles[activeTab].routing.forward_private, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].routing.forward_private) ? 'true' : 'false'" aria-labelledby="config-profile-routing-forward-private-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.forward_private = !cfg.profiles[activeTab].routing.forward_private, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].routing.forward_private ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].routing.forward_private ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Server IPv4 transit without NAT</div>
+                <div id="config-profile-routing-forward-private-label" class="text-sm font-medium text-white">Server IPv4 transit without NAT</div>
                 <div class="text-xs text-slate-500">Enable IPv4 forwarding between the tunnel and other networks, preserving source addresses. This does not add routes on clients.</div>
               </div>
             </div>
             <div class="field-toggle" x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.nat = cfg.profiles[activeTab].routing.nat || {}, cfg.profiles[activeTab].routing.nat.enabled = !cfg.profiles[activeTab].routing.nat.enabled, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].routing.nat.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-routing-nat-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.nat = cfg.profiles[activeTab].routing.nat || {}, cfg.profiles[activeTab].routing.nat.enabled = !cfg.profiles[activeTab].routing.nat.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].routing.nat.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].routing.nat.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div class="flex-1">
-                <div class="text-sm font-medium text-white">NAT masquerade</div>
+                <div id="config-profile-routing-nat-label" class="text-sm font-medium text-white">NAT masquerade</div>
                 <div class="text-xs text-slate-500">MASQUERADE client traffic through the server's internet interface</div>
               </div>
               <div x-show="cfg.profiles[activeTab].routing.nat.enabled" class="flex items-center gap-2">
                 <span class="text-xs text-slate-500">Interface:</span>
-                <input class="inp font-mono text-xs h-8 flex-shrink-0" style="width:7rem" type="text"
+                <input aria-label="NAT interface" class="inp font-mono text-xs h-8 flex-shrink-0" style="width:7rem" type="text"
                   x-model="cfg.profiles[activeTab].routing.nat.interface" @input="markDirty()" placeholder="ens18">
               </div>
             </div>
@@ -868,19 +930,19 @@
             <div class="space-y-2 mt-1.5">
               <template x-for="(r, i) in (cfg.profiles[activeTab].routing.advertised_routes || [])" :key="i">
                 <div class="flex flex-wrap gap-2 items-center">
-                  <input class="inp font-mono flex-1 min-w-[12rem]" type="text" placeholder="network, e.g. 10.20.0.0/16"
+                  <input aria-label="Route network" class="inp font-mono flex-1 min-w-[12rem]" type="text" placeholder="network, e.g. 10.20.0.0/16"
                     title="The network to advertise, in CIDR form. Required."
                     :value="r.cidr" @input="[cfg.profiles[activeTab].routing.advertised_routes[i].cidr = $event.target.value, markDirty()]">
-                  <input class="inp font-mono w-64" type="text" placeholder="gateway, e.g. 10.0.0.1"
+                  <input aria-label="Route gateway" class="inp font-mono w-64" type="text" placeholder="gateway, e.g. 10.0.0.1"
                     title="Next-hop IP address (NOT a subnet). Optional — defaults to the profile tun address."
                     :value="r.gateway" @input="[cfg.profiles[activeTab].routing.advertised_routes[i].gateway = ($event.target.value || null), markDirty()]">
-                  <input class="inp w-32" type="number" min="0" placeholder="metric"
+                  <input aria-label="Route metric" class="inp w-32" type="number" min="0" placeholder="metric"
                     title="Route metric (lower = higher priority). Optional — defaults to 100."
                     :value="r.metric" @input="[cfg.profiles[activeTab].routing.advertised_routes[i].metric = ($event.target.value===''?null:toInteger($event.target.value)), markDirty()]">
-                  <input class="inp flex-1 min-w-[10rem]" type="text" placeholder="description (optional)"
+                  <input aria-label="Route description" class="inp flex-1 min-w-[10rem]" type="text" placeholder="description (optional)"
                     title="Free-text note for this route. Saved to the config; has no effect on routing."
                     :value="r.description" @input="[cfg.profiles[activeTab].routing.advertised_routes[i].description = ($event.target.value || null), markDirty()]">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].routing.advertised_routes.splice(i,1), markDirty()]">×</button>
+                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].routing.advertised_routes.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                 </div>
               </template>
               <!-- Spell out what an omitted gateway/metric actually becomes, with the profile's
@@ -905,13 +967,13 @@
         <div id="sec-dns" class="card p-5 space-y-4 cfg-anchor">
           <div class="section-hdr">DNS Proxy</div>
           <div class="field-toggle mb-2">
-            <div class="toggle-wrap" @click="[cfg.profiles[activeTab].dns.enabled = !cfg.profiles[activeTab].dns.enabled, markDirty()]">
+            <div :aria-checked="(cfg.profiles[activeTab].dns.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-dns-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].dns.enabled = !cfg.profiles[activeTab].dns.enabled, markDirty()]">
               <div class="toggle" :class="cfg.profiles[activeTab].dns.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                 <div class="toggle-dot" :class="cfg.profiles[activeTab].dns.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
               </div>
             </div>
             <div>
-              <div class="text-sm font-medium text-white">Enable DNS proxy</div>
+              <div id="config-profile-dns-enabled-label" class="text-sm font-medium text-white">Enable DNS proxy</div>
               <div class="text-xs text-slate-500">Forward client DNS queries through the server, prevents DNS leaks</div>
             </div>
           </div>
@@ -924,9 +986,9 @@
             <div class="space-y-2 mt-1.5">
               <template x-for="(srv, i) in (cfg.profiles[activeTab].dns.push_servers || [])" :key="i">
                 <div class="flex gap-2">
-                  <input class="inp font-mono flex-1" type="text" :value="srv" placeholder="1.1.1.1"
+                  <input aria-label="DNS server pushed to clients" class="inp font-mono flex-1" type="text" :value="srv" placeholder="1.1.1.1"
                     @input="[cfg.profiles[activeTab].dns.push_servers[i] = $event.target.value, markDirty()]">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].dns.push_servers.splice(i,1), markDirty()]">×</button>
+                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].dns.push_servers.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].dns.push_servers = cfg.profiles[activeTab].dns.push_servers || []).push(''), markDirty()]">
@@ -937,37 +999,37 @@
           <div x-show="cfg.profiles[activeTab].dns.enabled" class="space-y-4">
             <div class="grid grid-cols-3 gap-4">
               <div>
-                <label class="field-label">IPv4 listen address</label>
+                <label for="config-profile-dns-listen" class="field-label">IPv4 listen address</label>
                 <p class="field-desc">Should match the IPv4 VPN gateway</p>
-                <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].dns.listen" @input="markDirty()">
+                <input id="config-profile-dns-listen" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].dns.listen" @input="markDirty()">
               </div>
               <div x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'">
-                <label class="field-label">IPv6 listen address</label>
+                <label for="config-profile-dns-listen-ipv6" class="field-label">IPv6 listen address</label>
                 <p class="field-desc">Should match the IPv6 VPN gateway</p>
-                <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].dns.listen_ipv6" @input="markDirty()" placeholder="fd71:e1:1234:1::1">
+                <input id="config-profile-dns-listen-ipv6" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].dns.listen_ipv6" @input="markDirty()" placeholder="fd71:e1:1234:1::1">
               </div>
               <div>
-                <label class="field-label">Listen port</label>
+                <label for="config-profile-dns-port" class="field-label">Listen port</label>
                 <p class="field-desc">Standard DNS port is 53</p>
-                <input class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].dns.port" @input="markDirty()">
+                <input id="config-profile-dns-port" class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].dns.port" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Upstream protocol</label>
+                <label for="config-profile-dns-upstream-protocol" class="field-label">Upstream protocol</label>
                 <p class="field-desc">Protocol for upstream DNS queries</p>
-                <select class="inp" x-model="cfg.profiles[activeTab].dns.upstream_protocol" @change="markDirty()">
+                <select id="config-profile-dns-upstream-protocol" class="inp" x-model="cfg.profiles[activeTab].dns.upstream_protocol" @change="markDirty()">
                   <option value="udp">UDP (faster)</option>
                   <option value="tcp">TCP (reliable)</option>
                 </select>
               </div>
               <div>
-                <label class="field-label">Cache size</label>
+                <label for="config-profile-dns-cache-size" class="field-label">Cache size</label>
                 <p class="field-desc">0 disables caching; up to 10000 entries and 16 MiB of cached packets per profile</p>
-                <input class="inp" type="number" min="0" max="10000" x-model.number="cfg.profiles[activeTab].dns.cache_size" @input="markDirty()">
+                <input id="config-profile-dns-cache-size" class="inp" type="number" min="0" max="10000" x-model.number="cfg.profiles[activeTab].dns.cache_size" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Timeout (seconds)</label>
+                <label for="config-profile-dns-timeout-secs" class="field-label">Timeout (seconds)</label>
                 <p class="field-desc">Upstream query timeout</p>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].dns.timeout_secs" @input="markDirty()">
+                <input id="config-profile-dns-timeout-secs" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].dns.timeout_secs" @input="markDirty()">
               </div>
             </div>
             <!-- Upstream servers -->
@@ -977,9 +1039,9 @@
               <div class="space-y-2 mt-1.5">
                 <template x-for="(srv, i) in (cfg.profiles[activeTab].dns.upstream || [])" :key="i">
                   <div class="flex gap-2">
-                    <input class="inp font-mono flex-1" type="text" :value="srv"
+                    <input aria-label="Upstream DNS server" class="inp font-mono flex-1" type="text" :value="srv"
                       @input="[cfg.profiles[activeTab].dns.upstream[i] = $event.target.value, markDirty()]">
-                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].dns.upstream.splice(i,1), markDirty()]">×</button>
+                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].dns.upstream.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].dns.upstream = cfg.profiles[activeTab].dns.upstream || []).push('1.1.1.1'), markDirty()]">
@@ -994,9 +1056,9 @@
               <div class="space-y-2 mt-1.5">
                 <template x-for="(d, i) in (cfg.profiles[activeTab].dns.blocklist || [])" :key="i">
                   <div class="flex gap-2">
-                    <input class="inp font-mono flex-1" type="text" :value="d" placeholder="ads.example.com"
+                    <input aria-label="Blocked domain" class="inp font-mono flex-1" type="text" :value="d" placeholder="ads.example.com"
                       @input="[cfg.profiles[activeTab].dns.blocklist[i] = $event.target.value, markDirty()]">
-                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].dns.blocklist.splice(i,1), markDirty()]">×</button>
+                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].dns.blocklist.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].dns.blocklist = cfg.profiles[activeTab].dns.blocklist || []).push(''), markDirty()]">
@@ -1015,41 +1077,41 @@
             <span>qeli sessions receive their authenticated addresses from the built-in <strong class="text-white">IP pool</strong> (the <span class="font-mono">Pool</span> section above — <span class="font-mono">VPN subnet (CIDR)</span> / static reservations), <strong>not</strong> from DHCP. Enable this DHCPv4 server only for other devices on a local server-side TAP segment. It does not turn qeli into a transparent Ethernet bridge between sessions. Leave it off for normal TUN and qeli-client TAP profiles.</span>
           </div>
           <div class="field-toggle mb-2">
-            <div class="toggle-wrap" @click="[cfg.profiles[activeTab].dhcp.enabled = !cfg.profiles[activeTab].dhcp.enabled, markDirty()]">
+            <div :aria-checked="(cfg.profiles[activeTab].dhcp.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-dhcp-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].dhcp.enabled = !cfg.profiles[activeTab].dhcp.enabled, markDirty()]">
               <div class="toggle" :class="cfg.profiles[activeTab].dhcp.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                 <div class="toggle-dot" :class="cfg.profiles[activeTab].dhcp.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
               </div>
             </div>
             <div>
-              <div class="text-sm font-medium text-white">Enable DHCP server</div>
+              <div id="config-profile-dhcp-enabled-label" class="text-sm font-medium text-white">Enable DHCP server</div>
               <div class="text-xs text-slate-500">Automatically assign IPs via DHCP (mainly useful for TAP mode)</div>
             </div>
           </div>
           <div x-show="cfg.profiles[activeTab].dhcp.enabled" class="grid grid-cols-3 gap-4">
             <div>
-              <label class="field-label">DHCP listen address</label>
+              <label for="config-profile-dhcp-listen" class="field-label">DHCP listen address</label>
               <p class="field-desc">Leave empty for this profile interface on UDP/67</p>
-              <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].dhcp.listen" @input="markDirty()">
+              <input id="config-profile-dhcp-listen" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].dhcp.listen" @input="markDirty()">
             </div>
             <div>
-              <label class="field-label">Pool start IP</label>
+              <label for="config-profile-dhcp-pool-start" class="field-label">Pool start IP</label>
               <p class="field-desc">First IP to hand out via DHCP</p>
-              <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].dhcp.pool_start" @input="markDirty()">
+              <input id="config-profile-dhcp-pool-start" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].dhcp.pool_start" @input="markDirty()">
             </div>
             <div>
-              <label class="field-label">Pool end IP</label>
+              <label for="config-profile-dhcp-pool-end" class="field-label">Pool end IP</label>
               <p class="field-desc">Last IP to hand out via DHCP</p>
-              <input class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].dhcp.pool_end" @input="markDirty()">
+              <input id="config-profile-dhcp-pool-end" class="inp font-mono" type="text" x-model="cfg.profiles[activeTab].dhcp.pool_end" @input="markDirty()">
             </div>
             <div>
-              <label class="field-label">Lease time (seconds)</label>
+              <label for="config-profile-dhcp-lease-time-secs" class="field-label">Lease time (seconds)</label>
               <p class="field-desc">How long a DHCP lease is valid</p>
-              <input class="inp" type="number" min="60" x-model.number="cfg.profiles[activeTab].dhcp.lease_time_secs" @input="markDirty()">
+              <input id="config-profile-dhcp-lease-time-secs" class="inp" type="number" min="60" x-model.number="cfg.profiles[activeTab].dhcp.lease_time_secs" @input="markDirty()">
             </div>
             <div>
-              <label class="field-label">Domain name</label>
+              <label for="config-profile-dhcp-domain-name" class="field-label">Domain name</label>
               <p class="field-desc">Pushed to clients as search domain</p>
-              <input class="inp" type="text" x-model="cfg.profiles[activeTab].dhcp.domain_name" @input="markDirty()" placeholder="vpn.local">
+              <input id="config-profile-dhcp-domain-name" class="inp" type="text" x-model="cfg.profiles[activeTab].dhcp.domain_name" @input="markDirty()" placeholder="vpn.local">
             </div>
           </div>
         </div>
@@ -1063,9 +1125,9 @@
             <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Wire Mode</div>
             <div class="grid grid-cols-3 gap-4">
               <div>
-                <label class="field-label">Mode</label>
+                <label for="config-profile-obfuscation-mode" class="field-label">Mode</label>
                 <p class="field-desc">reality-tls = genuine browser-shaped TLS/HTTP/2; fake-tls = TLS-shaped compatibility framing; obfs = structure-free stream. Must match the client.</p>
-                <select class="inp" x-model="cfg.profiles[activeTab].obfuscation.mode" @change="onWireModeChange(activeTab)">
+                <select id="config-profile-obfuscation-mode" class="inp" x-model="cfg.profiles[activeTab].obfuscation.mode" @change="onWireModeChange(activeTab)">
                   <option value="reality-tls" :disabled="action || cfg.profiles[activeTab].bind.transport === 'udp'">reality-tls (genuine TLS/HTTP/2)</option>
                   <option value="fake-tls">fake-tls (mimic TLS)</option>
                   <option value="obfs">obfs (random stream)</option>
@@ -1073,27 +1135,27 @@
                 </select>
               </div>
               <div>
-                <label class="field-label">Cipher (AEAD)</label>
+                <label for="config-profile-obfuscation-cipher" class="field-label">Cipher (AEAD)</label>
                 <p class="field-desc">Data-plane authenticated cipher</p>
-                <select class="inp" x-model="cfg.profiles[activeTab].obfuscation.cipher" @change="markDirty()">
+                <select id="config-profile-obfuscation-cipher" class="inp" x-model="cfg.profiles[activeTab].obfuscation.cipher" @change="markDirty()">
                   <option value="chacha20-poly1305">chacha20-poly1305 (recommended)</option>
                   <option value="aes-256-gcm">aes-256-gcm (AES-NI)</option>
                 </select>
               </div>
               <div x-show="cfg.profiles[activeTab].obfuscation.mode === 'obfs'">
-                <label class="field-label">obfs fronting</label>
+                <label for="config-profile-obfuscation-fronting" class="field-label">obfs fronting</label>
                 <p class="field-desc">websocket wraps the nonce exchange in an HTTP Upgrade (beats "fully-encrypted" DPI). Must match the client.</p>
-                <select class="inp" x-model="cfg.profiles[activeTab].obfuscation.fronting" @change="markDirty()">
+                <select id="config-profile-obfuscation-fronting" class="inp" x-model="cfg.profiles[activeTab].obfuscation.fronting" @change="markDirty()">
                   <option value="websocket">websocket (recommended)</option>
                   <option value="none">none (raw nonce)</option>
                 </select>
               </div>
             </div>
             <div x-show="cfg.profiles[activeTab].obfuscation.mode === 'obfs'" class="mt-4">
-              <label class="field-label">obfs pre-shared key</label>
+              <label for="config-profile-obfuscation-obfs-key" class="field-label">obfs pre-shared key</label>
               <p class="field-desc">Required for obfs mode — must match the client exactly</p>
-              <div class="flex gap-2">
-                <input class="inp font-mono flex-1" type="text" x-model="cfg.profiles[activeTab].obfuscation.obfs_key" @input="markDirty()" placeholder="shared-secret">
+              <div class="config-inline-fields flex gap-2">
+                <input id="config-profile-obfuscation-obfs-key" class="inp font-mono flex-1" type="text" x-model="cfg.profiles[activeTab].obfuscation.obfs_key" @input="markDirty()" placeholder="shared-secret">
                 <button class="btn btn-ghost btn-sm flex-shrink-0" @click="[cfg.profiles[activeTab].obfuscation.obfs_key = randomHex(32), markDirty()]">Generate</button>
               </div>
             </div>
@@ -1101,31 +1163,31 @@
             <!-- AmneziaWG junk: TCP obfs, or any UDP wire mode -->
             <div x-show="cfg.profiles[activeTab].obfuscation.mode === 'obfs' || cfg.profiles[activeTab].bind.transport === 'udp'" class="mt-4 pt-3 border-t border-[#21314e]">
               <div class="field-toggle">
-                <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.awg.enabled = !cfg.profiles[activeTab].obfuscation.awg.enabled, markDirty()]">
+                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.awg.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-awg-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.awg.enabled = !cfg.profiles[activeTab].obfuscation.awg.enabled, markDirty()]">
                   <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.awg.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                     <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.awg.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                   </div>
                 </div>
                 <div>
-                  <div class="text-sm font-medium text-white">AmneziaWG junk</div>
+                  <div id="config-profile-obfuscation-awg-enabled-label" class="text-sm font-medium text-white">AmneziaWG junk</div>
                   <div class="text-xs text-slate-500">Prepend <span class="font-mono">jc</span> junk packets of random length (<span class="font-mono">jmin</span>…<span class="font-mono">jmax</span> bytes) before the handshake, mimicking AmneziaWG. TCP obfs requires the same <strong>jc</strong> on both ends; on UDP jc is sender-only and does not need to match.</div>
                 </div>
               </div>
               <div x-show="cfg.profiles[activeTab].obfuscation.awg.enabled" class="grid grid-cols-3 gap-4 mt-3">
                 <div>
-                  <label class="field-label">jc (junk packet count)</label>
+                  <label for="config-profile-obfuscation-awg-jc" class="field-label">jc (junk packet count)</label>
                   <p class="field-desc">Number of junk packets (0 = off, max 128). Both ends must use the same value.</p>
-                  <input class="inp" type="number" min="0" max="128" x-model.number="cfg.profiles[activeTab].obfuscation.awg.jc" @input="markDirty()">
+                  <input id="config-profile-obfuscation-awg-jc" class="inp" type="number" min="0" max="128" x-model.number="cfg.profiles[activeTab].obfuscation.awg.jc" @input="markDirty()">
                 </div>
                 <div>
-                  <label class="field-label">jmin (min bytes)</label>
+                  <label for="config-profile-obfuscation-awg-jmin" class="field-label">jmin (min bytes)</label>
                   <p class="field-desc">Smallest junk packet size</p>
-                  <input class="inp" type="number" min="0" max="1400" x-model.number="cfg.profiles[activeTab].obfuscation.awg.jmin" @input="markDirty()">
+                  <input id="config-profile-obfuscation-awg-jmin" class="inp" type="number" min="0" max="1400" x-model.number="cfg.profiles[activeTab].obfuscation.awg.jmin" @input="markDirty()">
                 </div>
                 <div>
-                  <label class="field-label">jmax (max bytes)</label>
+                  <label for="config-profile-obfuscation-awg-jmax" class="field-label">jmax (max bytes)</label>
                   <p class="field-desc">Largest junk packet size (jmin ≤ jmax ≤ 1400)</p>
-                  <input class="inp" type="number" min="0" max="1400" x-model.number="cfg.profiles[activeTab].obfuscation.awg.jmax" @input="markDirty()">
+                  <input id="config-profile-obfuscation-awg-jmax" class="inp" type="number" min="0" max="1400" x-model.number="cfg.profiles[activeTab].obfuscation.awg.jmax" @input="markDirty()">
                 </div>
               </div>
             </div>
@@ -1136,9 +1198,9 @@
             <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">TLS Masking</div>
             <div class="grid grid-cols-2 gap-4">
               <div>
-                <label class="field-label">SNI (Server Name)</label>
+                <label for="config-profile-obfuscation-tls-server-name" class="field-label">SNI (Server Name)</label>
                 <p class="field-desc">SNI in generated fake-TLS share links. REALITY links use the proxy target automatically.</p>
-                <input class="inp" type="text" x-model="cfg.profiles[activeTab].obfuscation.tls.server_name" @input="markDirty()" placeholder="www.cloudflare.com">
+                <input id="config-profile-obfuscation-tls-server-name" class="inp" type="text" x-model="cfg.profiles[activeTab].obfuscation.tls.server_name" @input="markDirty()" placeholder="www.cloudflare.com">
               </div>
             </div>
             <!-- SNI pool -->
@@ -1149,57 +1211,57 @@
             <!-- REALITY — TCP-only TLS-shaped outer transport; hidden on UDP profiles (#11) -->
             <div class="mt-4 p-3.5 rounded-lg" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') === 'tcp' && ['fake-tls', 'reality-tls'].includes(cfg.profiles[activeTab].obfuscation.mode)" style="background:linear-gradient(180deg,rgba(0,230,118,.05),transparent),var(--bg-2);border:1px solid rgba(0,230,118,.22)">
               <div class="field-toggle mb-2">
-                <div class="toggle-wrap" @click="toggleReality(activeTab)">
+                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled) ? 'true' : 'false'" aria-labelledby="config-reality-flagship-label" class="toggle-wrap" @click="toggleReality(activeTab)">
                   <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled ? 'bg-emerald-500' : 'bg-slate-700'">
                     <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                   </div>
                 </div>
                 <div>
-                  <div class="text-sm font-medium text-white">REALITY <span class="badge badge-on ml-1.5">flagship</span></div>
+                  <div id="config-reality-flagship-label" class="text-sm font-medium text-white">REALITY <span class="badge badge-on ml-1.5">flagship</span></div>
                   <div class="text-xs text-slate-500">Browser-shaped TLS 1.3 on the wire. "Foreign"/prober traffic is transparently proxied to a real HTTPS site; qeli clients are authenticated by short_id, the inner identity proof and the pinned server key.</div>
                 </div>
               </div>
               <div x-show="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled" class="space-y-3 mt-3">
                 <div class="grid grid-cols-3 gap-3">
                   <div class="col-span-2">
-                    <label class="field-label">Camouflage target (real site)</label>
+                    <label for="config-profile-obfuscation-tls-reality-proxy-target" class="field-label">Camouflage target (real site)</label>
                     <p class="field-desc">Where non-client / prober TLS is proxied — a real HTTPS site whose cert the prober sees</p>
-                    <input class="inp" type="text" x-model="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.target" @input="markDirty()" placeholder="www.microsoft.com">
+                    <input id="config-profile-obfuscation-tls-reality-proxy-target" class="inp" type="text" x-model="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.target" @input="markDirty()" placeholder="www.microsoft.com">
                   </div>
                   <div>
-                    <label class="field-label">Target port</label>
+                    <label for="config-profile-obfuscation-tls-reality-proxy-target-port" class="field-label">Target port</label>
                     <p class="field-desc">usually 443</p>
-                    <input class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.target_port" @input="markDirty()">
+                    <input id="config-profile-obfuscation-tls-reality-proxy-target-port" class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.target_port" @input="markDirty()">
                   </div>
                   <div>
-                    <label class="field-label">Peek timeout (ms)</label>
+                    <label for="config-profile-obfuscation-tls-reality-proxy-peek-timeout-ms" class="field-label">Peek timeout (ms)</label>
                     <p class="field-desc">How long to read the ClientHello before classifying client vs probe (high-latency safe). Default 1500.</p>
-                    <input class="inp" type="number" min="300" x-model.number="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.peek_timeout_ms" @input="markDirty()">
+                    <input id="config-profile-obfuscation-tls-reality-proxy-peek-timeout-ms" class="inp" type="number" min="300" x-model.number="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.peek_timeout_ms" @input="markDirty()">
                   </div>
                 </div>
 
                 <!-- real_tls: genuine TLS termination -->
                 <div class="field-toggle pt-1">
-                  <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls = !cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls, markDirty()]">
+                  <div :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-tls-reality-proxy-real-tls-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls = !cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls, markDirty()]">
                     <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls ? 'bg-emerald-500' : 'bg-slate-700'">
                       <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls ? 'translate-x-4' : 'translate-x-0.5'"></div>
                     </div>
                   </div>
                   <div>
-                    <div class="text-sm font-medium text-white">TLS 1.3 outer transport <span class="text-emerald-400 text-xs">(full REALITY)</span></div>
+                    <div id="config-profile-obfuscation-tls-reality-proxy-real-tls-label" class="text-sm font-medium text-white">TLS 1.3 outer transport <span class="text-emerald-400 text-xs">(full REALITY)</span></div>
                     <div class="text-xs text-slate-500">Run the qeli tunnel inside a TLS 1.3-compatible encrypted session. The borrowed public certificate is camouflage, not a PKI trust anchor: server authentication comes from qeli identity proof plus the pinned server key. Off = fake-TLS directly on the socket. <strong class="text-amber-400">Requires static session binding and at least one short_id.</strong></div>
                   </div>
                 </div>
 
                 <!-- handrolled TLS stack -->
                 <div class="field-toggle" x-show="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls">
-                  <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled = !cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled, markDirty()]">
+                  <div :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-tls-reality-proxy-handrolled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled = !cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled, markDirty()]">
                     <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled ? 'bg-emerald-500' : 'bg-slate-700'">
                       <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                     </div>
                   </div>
                   <div>
-                    <div class="text-sm font-medium text-white">Hand-rolled TLS stack <span class="badge badge-on ml-1.5">recommended</span></div>
+                    <div id="config-profile-obfuscation-tls-reality-proxy-handrolled-label" class="text-sm font-medium text-white">Hand-rolled TLS stack <span class="badge badge-on ml-1.5">recommended</span></div>
                     <div class="text-xs text-slate-500">Borrow the target's real certificate chain and mirror its ServerHello JA3S (Xray-REALITY parity). OFF falls back to rustls (self-signed cert + rustls JA3S — weaker camouflage).</div>
                   </div>
                 </div>
@@ -1211,12 +1273,12 @@
                   <div class="space-y-2 mt-1.5">
                     <template x-for="(sid, i) in (cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids || [])" :key="i">
                       <div class="flex gap-2">
-                        <input class="inp font-mono flex-1" type="text" :value="sid" placeholder="0123456789abcdef"
+                        <input aria-label="Accepted short_id" class="inp font-mono flex-1" type="text" :value="sid" placeholder="0123456789abcdef"
                           @input="updateRealityShortId(i, $event.target.value)">
-                        <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.splice(i,1), markDirty()]">×</button>
+                        <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                       </div>
                     </template>
-                    <div class="flex gap-2">
+                    <div class="flex flex-wrap gap-2">
                       <button class="btn btn-ghost btn-sm" @click="[ensureReality(activeTab), cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.push(''), markDirty()]">+ Add short_id</button>
                       <button class="btn btn-ghost btn-sm" @click="[ensureReality(activeTab), cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.push(randomHex(16)), markDirty()]">
                         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
@@ -1232,38 +1294,38 @@
           <!-- Padding -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.padding.enabled = !cfg.profiles[activeTab].obfuscation.padding.enabled, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.padding.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-padding-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.padding.enabled = !cfg.profiles[activeTab].obfuscation.padding.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.padding.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.padding.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Random padding</div>
+                <div id="config-profile-obfuscation-padding-enabled-label" class="text-sm font-medium text-white">Random padding</div>
                 <div class="text-xs text-slate-500">Add random bytes to each packet to disguise payload size patterns</div>
               </div>
             </div>
             <div x-show="cfg.profiles[activeTab].obfuscation.padding.enabled" class="grid grid-cols-2 gap-4">
               <div>
-                <label class="field-label">Min padding (bytes)</label>
-                <input class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.padding.min_bytes" @input="markDirty()">
+                <label for="config-profile-obfuscation-padding-min-bytes" class="field-label">Min padding (bytes)</label>
+                <input id="config-profile-obfuscation-padding-min-bytes" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.padding.min_bytes" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Max padding (bytes)</label>
-                <input class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.padding.max_bytes" @input="markDirty()">
+                <label for="config-profile-obfuscation-padding-max-bytes" class="field-label">Max padding (bytes)</label>
+                <input id="config-profile-obfuscation-padding-max-bytes" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.padding.max_bytes" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Probability</label>
+                <label for="config-profile-obfuscation-padding-probability" class="field-label">Probability</label>
                 <p class="field-desc">Fraction of packets that get padding (0.0–1.0)</p>
-                <input class="inp" type="number" min="0" max="1" step="0.05" x-model.number="cfg.profiles[activeTab].obfuscation.padding.probability" @input="markDirty()">
+                <input id="config-profile-obfuscation-padding-probability" class="inp" type="number" min="0" max="1" step="0.05" x-model.number="cfg.profiles[activeTab].obfuscation.padding.probability" @input="markDirty()">
               </div>
               <div class="flex items-start gap-3 pt-1">
-                <div class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.padding.randomize = !cfg.profiles[activeTab].obfuscation.padding.randomize, markDirty()]">
+                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.padding.randomize) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-padding-randomize-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.padding.randomize = !cfg.profiles[activeTab].obfuscation.padding.randomize, markDirty()]">
                   <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.padding.randomize ? 'bg-blue-600' : 'bg-slate-700'">
                     <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.padding.randomize ? 'translate-x-4' : 'translate-x-0.5'"></div>
                   </div>
                 </div>
                 <div>
-                  <div class="text-sm font-medium text-white">Randomize length</div>
+                  <div id="config-profile-obfuscation-padding-randomize-label" class="text-sm font-medium text-white">Randomize length</div>
                   <div class="text-xs text-slate-500">Random length in [min,max]; off = fixed min</div>
                 </div>
               </div>
@@ -1273,31 +1335,31 @@
           <!-- Heartbeat -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.heartbeat.enabled = !cfg.profiles[activeTab].obfuscation.heartbeat.enabled, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.heartbeat.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-heartbeat-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.heartbeat.enabled = !cfg.profiles[activeTab].obfuscation.heartbeat.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.heartbeat.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.heartbeat.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Heartbeat / keep-alive</div>
+                <div id="config-profile-obfuscation-heartbeat-enabled-label" class="text-sm font-medium text-white">Heartbeat / keep-alive</div>
                 <div class="text-xs text-slate-500">Send dummy packets in non-Reality modes. Reality/H2 forces qeli heartbeat off; other modes re-roll interval ± jitter after each activity/send.</div>
               </div>
             </div>
             <div x-show="cfg.profiles[activeTab].obfuscation.heartbeat.enabled" class="grid grid-cols-3 gap-4">
               <div>
-                <label class="field-label">Interval (ms)</label>
+                <label for="config-profile-obfuscation-heartbeat-interval-ms" class="field-label">Interval (ms)</label>
                 <p class="field-desc">How often to send heartbeats</p>
-                <input class="inp" type="number" min="50" x-model.number="cfg.profiles[activeTab].obfuscation.heartbeat.interval_ms" @input="markDirty()">
+                <input id="config-profile-obfuscation-heartbeat-interval-ms" class="inp" type="number" min="50" x-model.number="cfg.profiles[activeTab].obfuscation.heartbeat.interval_ms" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Jitter (ms)</label>
+                <label for="config-profile-obfuscation-heartbeat-jitter-ms" class="field-label">Jitter (ms)</label>
                 <p class="field-desc">Random delay ±jitter to prevent timing fingerprints</p>
-                <input class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.heartbeat.jitter_ms" @input="markDirty()">
+                <input id="config-profile-obfuscation-heartbeat-jitter-ms" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.heartbeat.jitter_ms" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Payload size (bytes)</label>
+                <label for="config-profile-obfuscation-heartbeat-data-size-bytes" class="field-label">Payload size (bytes)</label>
                 <p class="field-desc">Size of dummy data in heartbeat packets</p>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.heartbeat.data_size_bytes" @input="markDirty()">
+                <input id="config-profile-obfuscation-heartbeat-data-size-bytes" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.heartbeat.data_size_bytes" @input="markDirty()">
               </div>
             </div>
           </div>
@@ -1305,28 +1367,28 @@
           <!-- Fragmentation -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.fragmentation.enabled = !cfg.profiles[activeTab].obfuscation.fragmentation.enabled, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.fragmentation.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-fragmentation-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.fragmentation.enabled = !cfg.profiles[activeTab].obfuscation.fragmentation.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.fragmentation.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.fragmentation.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">TLS record fragmentation</div>
+                <div id="config-profile-obfuscation-fragmentation-enabled-label" class="text-sm font-medium text-white">TLS record fragmentation</div>
                 <div class="text-xs text-slate-500">Split handshake records into multiple TCP segments — defeats DPI that looks for full records</div>
               </div>
             </div>
             <div x-show="cfg.profiles[activeTab].obfuscation.fragmentation.enabled" class="grid grid-cols-3 gap-4">
               <div>
-                <label class="field-label">Min chunk (bytes)</label>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.fragmentation.min_chunk_size" @input="markDirty()">
+                <label for="config-profile-obfuscation-fragmentation-min-chunk-size" class="field-label">Min chunk (bytes)</label>
+                <input id="config-profile-obfuscation-fragmentation-min-chunk-size" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.fragmentation.min_chunk_size" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Max chunk (bytes)</label>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.fragmentation.max_chunk_size" @input="markDirty()">
+                <label for="config-profile-obfuscation-fragmentation-max-chunk-size" class="field-label">Max chunk (bytes)</label>
+                <input id="config-profile-obfuscation-fragmentation-max-chunk-size" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.fragmentation.max_chunk_size" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Max fragments</label>
-                <input class="inp" type="number" min="2" x-model.number="cfg.profiles[activeTab].obfuscation.fragmentation.max_fragments_per_packet" @input="markDirty()">
+                <label for="config-profile-obfuscation-fragmentation-max-fragments-per-packet" class="field-label">Max fragments</label>
+                <input id="config-profile-obfuscation-fragmentation-max-fragments-per-packet" class="inp" type="number" min="2" x-model.number="cfg.profiles[activeTab].obfuscation.fragmentation.max_fragments_per_packet" @input="markDirty()">
               </div>
             </div>
           </div>
@@ -1344,13 +1406,13 @@
           <!-- Traffic normalization -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled = !cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-normalization-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled = !cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Traffic normalization</div>
+                <div id="config-profile-obfuscation-traffic-normalization-enabled-label" class="text-sm font-medium text-white">Traffic normalization</div>
                 <div class="text-xs text-slate-500">Pad packets up to fixed "round" sizes so payload lengths leak no information</div>
               </div>
             </div>
@@ -1367,9 +1429,9 @@
                 <div class="space-y-2 mt-1.5">
                   <template x-for="(sz, i) in (cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes || [])" :key="i">
                     <div class="flex gap-2">
-                      <input class="inp w-40" type="number" min="1" :value="sz"
+                      <input aria-label="Round size (bytes)" class="inp w-40" type="number" min="1" :value="sz"
                         @input="[cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes[i] = toInteger($event.target.value)||0, markDirty()]">
-                      <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes.splice(i,1), markDirty()]">×</button>
+                      <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                     </div>
                   </template>
                   <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes = cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes || []).push(1500), markDirty()]">+ Add round size</button>
@@ -1381,166 +1443,172 @@
           <!-- Traffic shaping (idle cover traffic) -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled = !cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-shaping-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled = !cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Traffic shaping (idle cover)</div>
+                <div id="config-profile-obfuscation-traffic-shaping-enabled-label" class="text-sm font-medium text-white">Traffic shaping (idle cover)</div>
                 <div class="text-xs text-slate-500">Fill idle gaps with cover traffic at non-periodic (exponential) intervals; replaces the heartbeat beacon. Real packets are not delayed.</div>
               </div>
             </div>
             <div x-show="cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled" class="grid grid-cols-2 gap-4">
               <div>
-                <label class="field-label">Idle gap mean (ms)</label>
+                <label for="config-profile-obfuscation-traffic-shaping-idle-gap-mean-ms" class="field-label">Idle gap mean (ms)</label>
                 <p class="field-desc">Mean of the exponential inter-cover gap</p>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.idle_gap_mean_ms" @input="markDirty()">
+                <input id="config-profile-obfuscation-traffic-shaping-idle-gap-mean-ms" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.idle_gap_mean_ms" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Cover budget (bytes/sec)</label>
+                <label for="config-profile-obfuscation-traffic-shaping-budget-bytes-per-sec" class="field-label">Cover budget (bytes/sec)</label>
                 <p class="field-desc">Maximum positive cover-traffic budget while shaping is enabled</p>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.budget_bytes_per_sec" @input="markDirty()">
+                <input id="config-profile-obfuscation-traffic-shaping-budget-bytes-per-sec" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.budget_bytes_per_sec" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Idle gap min (ms)</label>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.idle_gap_min_ms" @input="markDirty()">
+                <label for="config-profile-obfuscation-traffic-shaping-idle-gap-min-ms" class="field-label">Idle gap min (ms)</label>
+                <input id="config-profile-obfuscation-traffic-shaping-idle-gap-min-ms" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.idle_gap_min_ms" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Idle gap max (ms)</label>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.idle_gap_max_ms" @input="markDirty()">
+                <label for="config-profile-obfuscation-traffic-shaping-idle-gap-max-ms" class="field-label">Idle gap max (ms)</label>
+                <input id="config-profile-obfuscation-traffic-shaping-idle-gap-max-ms" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.idle_gap_max_ms" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Cover size min (bytes)</label>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.min_size" @input="markDirty()">
+                <label for="config-profile-obfuscation-traffic-shaping-min-size" class="field-label">Cover size min (bytes)</label>
+                <input id="config-profile-obfuscation-traffic-shaping-min-size" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.min_size" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Cover size max (bytes)</label>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.max_size" @input="markDirty()">
+                <label for="config-profile-obfuscation-traffic-shaping-max-size" class="field-label">Cover size max (bytes)</label>
+                <input id="config-profile-obfuscation-traffic-shaping-max-size" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.max_size" @input="markDirty()">
               </div>
               <div class="col-span-2 flex items-start gap-3 pt-2 border-t border-[#21314e]">
-                <div class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth = !cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth, markDirty()]">
+                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-shaping-stealth-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth = !cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth, markDirty()]">
                   <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth ? 'bg-blue-600' : 'bg-slate-700'">
                     <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth ? 'translate-x-4' : 'translate-x-0.5'"></div>
                   </div>
                 </div>
                 <div>
-                  <div class="text-sm font-medium text-white">Stealth — trade speed for DPI cover</div>
+                  <div id="config-profile-obfuscation-traffic-shaping-stealth-label" class="text-sm font-medium text-white">Stealth — trade speed for DPI cover</div>
                   <div class="text-xs text-slate-500">Rate-caps the data plane and runs cover under load, breaking the bulk-download size + timing tell. Sacrifices throughput.</div>
                 </div>
               </div>
               <div x-show="cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth">
-                <label class="field-label">Stealth rate cap (Mbps)</label>
+                <label for="config-profile-obfuscation-traffic-shaping-stealth-rate-mbps" class="field-label">Stealth rate cap (Mbps)</label>
                 <p class="field-desc">Lower = less like a bulk download (and slower)</p>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth_rate_mbps" @input="markDirty()">
+                <input id="config-profile-obfuscation-traffic-shaping-stealth-rate-mbps" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth_rate_mbps" @input="markDirty()">
               </div>
             </div>
           </div>
 
           <!-- PACKET_MUX recordizer -->
-          <div class="pt-3 border-t border-[#21314e]">
-            <div class="flex items-start justify-between gap-4 mb-3">
+          <section class="config-tuning-panel" aria-labelledby="recordizer-title">
+            <header>
+              <h3 id="recordizer-title" class="config-tuning-title">PACKET_MUX recordizer</h3>
+              <p class="config-tuning-help">Transport-independent packet/record boundary masking. The server pushes these values after authentication.</p>
+            </header>
+            <div class="grid config-tuning-fields">
               <div>
-                <div class="text-sm font-medium text-white">PACKET_MUX recordizer</div>
-                <div class="text-xs text-slate-500">Transport-independent packet/record boundary masking. The server pushes these values after authentication.</div>
+                <label for="recordizer-policy" class="field-label">Recordizer policy</label>
+                <select id="recordizer-policy" class="inp" aria-describedby="recordizer-policy-help" x-model="cfg.profiles[activeTab].obfuscation.recordizer.policy" @change="markDirty()">
+                  <option value="off">Off</option>
+                  <option value="prefer">Use if supported</option>
+                  <option value="required">Required</option>
+                </select>
               </div>
-              <select class="inp inp-fit flex-shrink-0" x-model="cfg.profiles[activeTab].obfuscation.recordizer.policy" @change="markDirty()">
-                <option value="off">Off</option>
-                <option value="prefer">Prefer</option>
-                <option value="required">Required</option>
-              </select>
-            </div>
-            <div x-show="cfg.profiles[activeTab].obfuscation.recordizer.policy !== 'off'" class="space-y-4">
               <div>
                 <label class="field-label" for="recordizer-batch-mode">Batch mode</label>
-                <select id="recordizer-batch-mode" class="inp inp-fit" x-model="cfg.profiles[activeTab].obfuscation.recordizer.batch.mode" @change="markDirty()" aria-describedby="recordizer-batch-mode-help">
-                  <option value="timed">Timed accumulation</option>
-                  <option value="opportunistic">Low latency ready batches</option>
+                <select id="recordizer-batch-mode" class="inp" x-model="cfg.profiles[activeTab].obfuscation.recordizer.batch.mode" :disabled="cfg.profiles[activeTab].obfuscation.recordizer.policy === 'off'" @change="markDirty()" aria-describedby="recordizer-batch-mode-help">
+                  <option value="timed">On a timer</option>
+                  <option value="opportunistic">Without waiting</option>
                 </select>
-                <p id="recordizer-batch-mode-help" class="field-desc">Low latency sends ready batches without waiting for new packets. Delay values are retained for Timed. Update both cores and reconnect; throughput and traffic timing may change.</p>
               </div>
-              <div class="grid grid-cols-4 gap-4">
+            </div>
+            <div x-show="cfg.profiles[activeTab].obfuscation.recordizer.policy !== 'off'" class="space-y-4">
+              <p id="recordizer-batch-mode-help" class="config-tuning-help">Without waiting sends ready batches immediately. Delay settings are kept for the timer mode.</p>
+              <div class="grid config-tuning-fields">
                 <div>
-                  <label class="field-label">Batch delay min (ms)</label>
-                  <input class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.batch.delay_min_ms" :disabled="cfg.profiles[activeTab].obfuscation.recordizer.batch.mode === 'opportunistic'" @input="markDirty()">
+                  <label for="config-profile-obfuscation-recordizer-batch-delay-min-ms" class="field-label">Batch delay min (ms)</label>
+                  <input id="config-profile-obfuscation-recordizer-batch-delay-min-ms" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.batch.delay_min_ms" :disabled="cfg.profiles[activeTab].obfuscation.recordizer.batch.mode === 'opportunistic'" @input="markDirty()">
                 </div>
                 <div>
-                  <label class="field-label">Batch delay max (ms)</label>
-                  <input class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.batch.delay_max_ms" :disabled="cfg.profiles[activeTab].obfuscation.recordizer.batch.mode === 'opportunistic'" @input="markDirty()">
+                  <label for="config-profile-obfuscation-recordizer-batch-delay-max-ms" class="field-label">Batch delay max (ms)</label>
+                  <input id="config-profile-obfuscation-recordizer-batch-delay-max-ms" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.batch.delay_max_ms" :disabled="cfg.profiles[activeTab].obfuscation.recordizer.batch.mode === 'opportunistic'" @input="markDirty()">
                 </div>
                 <div>
-                  <label class="field-label">Max packets per batch</label>
-                  <input class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.batch.max_packets" @input="markDirty()">
+                  <label for="config-profile-obfuscation-recordizer-batch-max-packets" class="field-label">Max packets per batch</label>
+                  <input id="config-profile-obfuscation-recordizer-batch-max-packets" class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.batch.max_packets" @input="markDirty()">
                 </div>
                 <div>
-                  <label class="field-label">Queue ceiling (bytes)</label>
-                  <input class="inp" type="number" min="64" max="4194304" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.batch.max_queue_bytes" @input="markDirty()">
-                </div>
-              </div>
-              <div class="grid grid-cols-4 gap-4 pt-3 border-t border-[#21314e]">
-                <div>
-                  <label class="field-label">Max payload bytes</label>
-                  <p class="field-desc">0 = automatic carrier/path-safe budget</p>
-                  <input class="inp" type="number" min="0" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.max_payload_bytes" @input="markDirty()">
-                </div>
-                <div>
-                  <label class="field-label">Small target min ratio</label>
-                  <input class="inp" type="number" min="0.001" max="1" step="0.001" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.small_min_ratio" @input="markDirty()">
-                </div>
-                <div>
-                  <label class="field-label">Small target max ratio</label>
-                  <input class="inp" type="number" min="0.001" max="1" step="0.001" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.small_max_ratio" @input="markDirty()">
-                </div>
-                <div>
-                  <label class="field-label">Full target probability</label>
-                  <input class="inp" type="number" min="0" max="1" step="0.01" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability" @input="markDirty()">
+                  <label for="config-profile-obfuscation-recordizer-batch-max-queue-bytes" class="field-label">Queue ceiling (bytes)</label>
+                  <input id="config-profile-obfuscation-recordizer-batch-max-queue-bytes" class="inp" type="number" min="64" max="4194304" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.batch.max_queue_bytes" @input="markDirty()">
                 </div>
               </div>
-              <div class="pt-3 border-t border-[#21314e] space-y-3">
+              <div class="config-tuning-group">
+                <h4 class="config-tuning-heading">Encrypted record size</h4>
+                <div class="grid config-tuning-fields">
+                  <div>
+                    <label for="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="field-label">Max payload bytes</label>
+                    <p class="field-desc">0 = automatic carrier/path-safe budget</p>
+                    <input id="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="inp" type="number" min="0" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.max_payload_bytes" @input="markDirty()">
+                  </div>
+                  <div>
+                    <label for="config-profile-obfuscation-recordizer-record-small-min-ratio" class="field-label">Small target min ratio</label>
+                    <input id="config-profile-obfuscation-recordizer-record-small-min-ratio" class="inp" type="number" min="0.001" max="1" step="0.001" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.small_min_ratio" @input="markDirty()">
+                  </div>
+                  <div>
+                    <label for="config-profile-obfuscation-recordizer-record-small-max-ratio" class="field-label">Small target max ratio</label>
+                    <input id="config-profile-obfuscation-recordizer-record-small-max-ratio" class="inp" type="number" min="0.001" max="1" step="0.001" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.small_max_ratio" @input="markDirty()">
+                  </div>
+                  <div>
+                    <label for="config-profile-obfuscation-recordizer-record-full-probability" class="field-label">Full target probability</label>
+                    <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp" type="number" min="0" max="1" step="0.01" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability" @input="markDirty()">
+                  </div>
+                </div>
+              </div>
+              <div class="config-tuning-group space-y-3">
                 <div class="field-toggle">
-                  <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled = !cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled, markDirty()]">
+                  <div :aria-checked="(cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-recordizer-fragment-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled = !cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled, markDirty()]">
                     <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                       <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                     </div>
                   </div>
                   <div>
-                    <div class="text-sm font-medium text-white">Inner packet fragmentation</div>
+                    <div id="config-profile-obfuscation-recordizer-fragment-enabled-label" class="text-sm font-medium text-white">Inner packet fragmentation</div>
                     <div class="text-xs text-slate-500">Allow one IP packet to cross encrypted-record boundaries. This is different from carrier/handshake fragmentation.</div>
                   </div>
                 </div>
-                <div class="grid grid-cols-4 gap-4">
+                <div class="grid config-tuning-fields">
                   <div>
-                    <label class="field-label">Reassembly timeout (ms)</label>
-                    <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.fragment.reassembly_timeout_ms" @input="markDirty()">
+                    <label for="config-profile-obfuscation-recordizer-fragment-reassembly-timeout-ms" class="field-label">Reassembly timeout (ms)</label>
+                    <input id="config-profile-obfuscation-recordizer-fragment-reassembly-timeout-ms" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.fragment.reassembly_timeout_ms" @input="markDirty()">
                   </div>
                   <div>
-                    <label class="field-label">Max inflight packets</label>
-                    <input class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.fragment.max_inflight_packets" @input="markDirty()">
+                    <label for="config-profile-obfuscation-recordizer-fragment-max-inflight-packets" class="field-label">Max inflight packets</label>
+                    <input id="config-profile-obfuscation-recordizer-fragment-max-inflight-packets" class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.fragment.max_inflight_packets" @input="markDirty()">
                   </div>
                   <div>
-                    <label class="field-label">Reassembly ceiling (bytes)</label>
-                    <input class="inp" type="number" min="64" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.fragment.max_reassembly_bytes" @input="markDirty()">
+                    <label for="config-profile-obfuscation-recordizer-fragment-max-reassembly-bytes" class="field-label">Reassembly ceiling (bytes)</label>
+                    <input id="config-profile-obfuscation-recordizer-fragment-max-reassembly-bytes" class="inp" type="number" min="64" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.fragment.max_reassembly_bytes" @input="markDirty()">
                   </div>
                   <div>
-                    <label class="field-label">Max fragments per packet</label>
-                    <input class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.fragment.max_fragments_per_packet" @input="markDirty()">
+                    <label for="config-profile-obfuscation-recordizer-fragment-max-fragments-per-packet" class="field-label">Max fragments per packet</label>
+                    <input id="config-profile-obfuscation-recordizer-fragment-max-fragments-per-packet" class="inp" type="number" min="1" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.fragment.max_fragments_per_packet" @input="markDirty()">
                   </div>
                 </div>
               </div>
-              <p class="text-xs text-amber-400/80">Use Prefer during migration. Required rejects clients whose core does not advertise PACKET_MUX_V1. Session reconnect is required after a change.</p>
+              <p class="transport-row-alert" id="recordizer-policy-help">Choose “Use if supported” for mixed client versions. “Required” accepts clients with PACKET_MUX_V1. Reconnect after applying changes.</p>
             </div>
-          </div>
+          </section>
 
           <!-- Anti-fingerprinting -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled = !cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-anti-fingerprinting-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled = !cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">
+                <div id="config-profile-obfuscation-anti-fingerprinting-enabled-label" class="text-sm font-medium text-white">
                   Anti-fingerprinting
                 </div>
                 <div class="text-xs text-slate-500">Enables the implemented handshake-timing controls. Cipher-suite rotation is not implemented.</div>
@@ -1548,13 +1616,13 @@
             </div>
             <div x-show="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled" class="grid grid-cols-2 gap-4">
               <div class="flex items-start gap-3 pt-1">
-                <div class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake = !cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake, markDirty()]">
+                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-anti-fingerprinting-add-jitter-to-handshake-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake = !cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake, markDirty()]">
                   <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake ? 'bg-blue-600' : 'bg-slate-700'">
                     <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake ? 'translate-x-4' : 'translate-x-0.5'"></div>
                   </div>
                 </div>
                 <div>
-                  <div class="text-sm font-medium text-white">Add handshake jitter</div>
+                  <div id="config-profile-obfuscation-anti-fingerprinting-add-jitter-to-handshake-label" class="text-sm font-medium text-white">Add handshake jitter</div>
                   <div class="text-xs text-slate-500">Randomize server handshake response timing — applied at runtime</div>
                 </div>
               </div>
@@ -1564,13 +1632,13 @@
           <!-- QUIC (UDP-only masking — hidden on TCP profiles, #11) -->
           <div class="pt-3 border-t border-[#21314e]" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') === 'udp'">
             <div class="field-toggle">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.quic.enabled = !cfg.profiles[activeTab].obfuscation.quic.enabled, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.quic.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-quic-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.quic.enabled = !cfg.profiles[activeTab].obfuscation.quic.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.quic.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.quic.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">QUIC masking <span class="badge badge-udp ml-1.5">UDP only</span></div>
+                <div id="config-profile-obfuscation-quic-enabled-label" class="text-sm font-medium text-white">QUIC masking <span class="badge badge-udp ml-1.5">UDP only</span></div>
                 <div class="text-xs text-slate-500">Wrap UDP packets in shallow QUIC-shaped compatibility headers; this is not genuine QUIC or HTTP/3</div>
               </div>
             </div>
@@ -1579,116 +1647,113 @@
           </div>
 
           <!-- Multipath (stream bonding) — TCP-only, hidden on UDP profiles (#11) -->
-          <div class="pt-3 border-t border-[#21314e]" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') !== 'udp'">
+          <section class="config-tuning-panel" aria-labelledby="config-profile-obfuscation-multipath-label" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') !== 'udp'">
             <div class="field-toggle">
-              <div class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.multipath = cfg.profiles[activeTab].obfuscation.multipath || {}, cfg.profiles[activeTab].obfuscation.multipath.enabled = !cfg.profiles[activeTab].obfuscation.multipath.enabled, markDirty()]">
+              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-multipath-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.multipath = cfg.profiles[activeTab].obfuscation.multipath || {}, cfg.profiles[activeTab].obfuscation.multipath.enabled = !cfg.profiles[activeTab].obfuscation.multipath.enabled, markDirty()]">
                 <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.multipath.enabled ? 'bg-blue-600' : 'bg-slate-700'">
                   <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.multipath.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <div class="text-sm font-medium text-white">Stream bonding (multipath) <span class="badge badge-tcp ml-1.5">TCP</span></div>
-                <div class="text-xs text-slate-500">Aggregate several parallel connections into ONE tunnel session to beat the single-stream TCP-over-TCP throughput ceiling. Leave off on UDP profiles.</div>
+                <div id="config-profile-obfuscation-multipath-label" class="text-sm font-medium text-white">Stream bonding (multipath) <span class="badge badge-tcp ml-1.5">TCP</span></div>
+                <p class="config-tuning-help">Uses several parallel TCP connections in one tunnel session.</p>
               </div>
             </div>
-            <div x-show="cfg.profiles[activeTab].obfuscation.multipath.enabled" class="grid grid-cols-2 gap-4 mt-3">
+            <div x-show="cfg.profiles[activeTab].obfuscation.multipath.enabled" class="config-multipath-controls">
               <div>
-                <label class="field-label">Max streams</label>
-                <p class="field-desc">Server-enforced ceiling on parallel streams per session</p>
-                <input class="inp" type="number" min="1" max="16" x-model.number="cfg.profiles[activeTab].obfuscation.multipath.max_streams" @input="markDirty()">
+                <label for="config-profile-obfuscation-multipath-max-streams" class="field-label">Max streams</label>
+                <input id="config-profile-obfuscation-multipath-max-streams" class="inp" type="number" min="1" max="16" x-model.number="cfg.profiles[activeTab].obfuscation.multipath.max_streams" @input="markDirty()">
               </div>
-              <div class="flex items-start gap-3 pt-1">
-                <div class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.multipath.adaptive = !cfg.profiles[activeTab].obfuscation.multipath.adaptive, markDirty()]">
-                  <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'bg-blue-600' : 'bg-slate-700'">
-                    <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'translate-x-4' : 'translate-x-0.5'"></div>
+              <div>
+                <div id="config-profile-obfuscation-multipath-adaptive-label" class="field-label">Adaptive ramp</div>
+                <div class="field-toggle config-multipath-ramp">
+                  <div :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.adaptive) ? 'true' : 'false'"
+                       aria-labelledby="config-profile-obfuscation-multipath-adaptive-label" aria-describedby="config-multipath-ramp-help"
+                       class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.multipath.adaptive = !cfg.profiles[activeTab].obfuscation.multipath.adaptive, markDirty()]">
+                    <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'bg-blue-600' : 'bg-slate-700'">
+                      <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'translate-x-4' : 'translate-x-0.5'"></div>
+                    </div>
                   </div>
-                </div>
-                <div>
-                  <div class="text-sm font-medium text-white">Adaptive ramp</div>
-                  <div class="text-xs text-slate-500">Client auto-ramps 1→max by measured throughput (max becomes a ceiling). Off = open exactly max.</div>
+                  <p id="config-multipath-ramp-help" class="config-tuning-help">Starts with one stream and scales up to the limit. When off, opens the configured number immediately.</p>
                 </div>
               </div>
             </div>
-          </div>
+          </section>
         </div>
 
         <!-- ── PERFORMANCE ── -->
-        <div id="sec-performance" class="card p-5 space-y-5 cfg-anchor">
+        <div id="sec-performance" class="card grid gap-4 p-5 cfg-anchor config-performance-card">
           <div class="section-hdr">Performance</div>
 
-          <div>
-            <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Connection Limits</div>
-            <div class="grid grid-cols-3 gap-4">
+          <section class="config-tuning-panel" aria-labelledby="config-connection-limits-title">
+            <h3 id="config-connection-limits-title" class="config-tuning-title">Connection Limits</h3>
+            <div class="grid config-tuning-fields">
               <div>
-                <label class="field-label">Max simultaneous clients</label>
+                <label for="config-profile-performance-connection-max-clients" class="field-label">Max simultaneous clients</label>
                 <p class="field-desc">Maximum number of connected clients per profile</p>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].performance.connection.max_clients" @input="markDirty()">
+                <input id="config-profile-performance-connection-max-clients" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].performance.connection.max_clients" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Handshake timeout (s)</label>
+                <label for="config-profile-performance-connection-handshake-timeout-secs" class="field-label">Handshake timeout (s)</label>
                 <p class="field-desc">Max time for key exchange + authentication</p>
-                <input class="inp" type="number" min="5" x-model.number="cfg.profiles[activeTab].performance.connection.handshake_timeout_secs" @input="markDirty()">
+                <input id="config-profile-performance-connection-handshake-timeout-secs" class="inp" type="number" min="5" x-model.number="cfg.profiles[activeTab].performance.connection.handshake_timeout_secs" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">Idle timeout (s)</label>
+                <label for="config-profile-performance-connection-idle-timeout-secs" class="field-label">Idle timeout (s)</label>
                 <p class="field-desc">Disconnect clients with no traffic for this long. 0 = never.</p>
-                <input class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].performance.connection.idle_timeout_secs" @input="markDirty()">
+                <input id="config-profile-performance-connection-idle-timeout-secs" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].performance.connection.idle_timeout_secs" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">New-session burst (max)</label>
+                <label for="config-profile-performance-connection-new-session-rate-max" class="field-label">New-session burst (max)</label>
                 <p class="field-desc">Max fresh sessions per source IP per window (connection-flood guard)</p>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].performance.connection.new_session_rate_max" @input="markDirty()">
+                <input id="config-profile-performance-connection-new-session-rate-max" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].performance.connection.new_session_rate_max" @input="markDirty()">
               </div>
               <div>
-                <label class="field-label">New-session window (s)</label>
+                <label for="config-profile-performance-connection-new-session-rate-window-secs" class="field-label">New-session window (s)</label>
                 <p class="field-desc">Window for the new-session burst limit</p>
-                <input class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].performance.connection.new_session_rate_window_secs" @input="markDirty()">
+                <input id="config-profile-performance-connection-new-session-rate-window-secs" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].performance.connection.new_session_rate_window_secs" @input="markDirty()">
               </div>
             </div>
-          </div>
+          </section>
 
-          <div class="pt-3 border-t border-[#21314e]">
-            <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">TCP Settings</div>
-            <div class="grid grid-cols-3 gap-4">
-              <div class="flex items-start gap-3">
-                <div class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].performance.tcp.nodelay = !cfg.profiles[activeTab].performance.tcp.nodelay, markDirty()]">
-                  <div class="toggle" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'bg-blue-600' : 'bg-slate-700'">
-                    <div class="toggle-dot" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                  </div>
-                </div>
-                <div>
-                  <div class="text-sm font-medium text-white">TCP_NODELAY</div>
-                  <div class="text-xs text-slate-500">Disable Nagle's algorithm — lower latency, less throughput</div>
+          <section class="config-tuning-panel" aria-labelledby="config-tcp-settings-title">
+            <h3 id="config-tcp-settings-title" class="config-tuning-title">TCP Settings</h3>
+            <div class="field-toggle">
+              <div :aria-checked="(cfg.profiles[activeTab].performance.tcp.nodelay) ? 'true' : 'false'" aria-labelledby="config-profile-performance-tcp-nodelay-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].performance.tcp.nodelay = !cfg.profiles[activeTab].performance.tcp.nodelay, markDirty()]">
+                <div class="toggle" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'bg-blue-600' : 'bg-slate-700'">
+                  <div class="toggle-dot" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'translate-x-4' : 'translate-x-0.5'"></div>
                 </div>
               </div>
               <div>
-                <label class="field-label">Keepalive interval (s)</label>
-                <p class="field-desc">TCP keepalive probe interval</p>
-                <input class="inp" type="number" min="10" x-model.number="cfg.profiles[activeTab].performance.tcp.keepalive_secs" @input="markDirty()">
-              </div>
-              <div>
-                <label class="field-label">Send buffer (bytes)</label>
-                <p class="field-desc">0 = OS autotuning; non-zero = fixed send buffer</p>
-                <input class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].performance.tcp.send_buffer_size" @input="markDirty()">
-              </div>
-              <div>
-                <label class="field-label">Recv buffer (bytes)</label>
-                <p class="field-desc">0 = OS autotuning; non-zero = fixed receive buffer</p>
-                <input class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].performance.tcp.recv_buffer_size" @input="markDirty()">
+                <div id="config-profile-performance-tcp-nodelay-label" class="text-sm font-medium text-white">TCP_NODELAY</div>
+                <div class="text-xs text-slate-500">Disable Nagle's algorithm — lower latency, less throughput</div>
               </div>
             </div>
-          </div>
+            <div class="grid config-tuning-fields">
+              <div>
+                <label for="config-profile-performance-tcp-keepalive-secs" class="field-label">Keepalive interval (s)</label>
+                <input id="config-profile-performance-tcp-keepalive-secs" class="inp" type="number" min="10" x-model.number="cfg.profiles[activeTab].performance.tcp.keepalive_secs" @input="markDirty()">
+              </div>
+              <div>
+                <label for="config-profile-performance-tcp-send-buffer-size" class="field-label">Send buffer (bytes)</label>
+                <input id="config-profile-performance-tcp-send-buffer-size" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].performance.tcp.send_buffer_size" aria-describedby="config-tcp-buffer-help" @input="markDirty()">
+              </div>
+              <div>
+                <label for="config-profile-performance-tcp-recv-buffer-size" class="field-label">Recv buffer (bytes)</label>
+                <input id="config-profile-performance-tcp-recv-buffer-size" class="inp" type="number" min="0" x-model.number="cfg.profiles[activeTab].performance.tcp.recv_buffer_size" aria-describedby="config-tcp-buffer-help" @input="markDirty()">
+              </div>
+            </div>
+            <p id="config-tcp-buffer-help" class="config-tuning-help">For TCP buffers, 0 enables OS autotuning. Other values set a fixed buffer size.</p>
+          </section>
 
-          <div class="pt-3 border-t border-[#21314e]">
-            <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">TUN Buffer</div>
-            <div class="grid grid-cols-2 gap-4">
-              <div>
-                <label class="field-label">Read buffer size (bytes)</label>
-                <p class="field-desc">Buffer for reading from the TUN interface</p>
-                <input class="inp" type="number" min="1500" x-model.number="cfg.profiles[activeTab].performance.tun.read_buffer_size" @input="markDirty()">
-              </div>
+          <section class="config-tuning-panel" aria-labelledby="config-tun-buffer-title">
+            <h3 id="config-tun-buffer-title" class="config-tuning-title">TUN Buffer</h3>
+            <div>
+              <label for="config-profile-performance-tun-read-buffer-size" class="field-label">Read buffer size (bytes)</label>
+              <p class="field-desc">Buffer for reading from the TUN interface</p>
+              <input id="config-profile-performance-tun-read-buffer-size" class="inp" type="number" min="1500" x-model.number="cfg.profiles[activeTab].performance.tun.read_buffer_size" @input="markDirty()">
             </div>
-          </div>
+          </section>
         </div>
 
       </div>
@@ -1699,14 +1764,14 @@
   <!-- ═══ RAW INI VIEW ═══ -->
   <div x-show="view === 'raw'" x-cloak class="card overflow-hidden">
     <div class="flex items-center justify-between px-5 py-3 border-b border-[#21314e]">
-      <span class="text-xs font-medium text-slate-400 font-mono">on-disk INI — verbatim, comments preserved</span>
+      <span id="config-ini-label" class="text-xs font-medium text-slate-400 font-mono">on-disk INI — verbatim, comments preserved</span>
       <span class="text-xs text-slate-600 font-mono" x-text="rawPath"></span>
     </div>
     <div class="px-4 py-2 text-xs text-blue-200" style="background:#0c1f33;border-bottom:1px solid #1e3a5f">
       Saved to the file <strong>verbatim</strong> — keeps your hand-written comments. Validated by parsing before write. Restart the server to apply.
     </div>
     <div x-show="rawError" class="px-4 py-2 bg-red-900/30 border-b border-red-700 text-xs text-red-300 font-mono" x-text="rawError"></div>
-    <textarea
+    <textarea aria-labelledby="config-ini-label"
       class="code-editor"
       :disabled="action || !loaded || loading"
       x-model="rawText"
@@ -1891,13 +1956,13 @@ function configPage() {
           this.normalizeProfiles(next);
           this.cfg = next; this._original = JSON.stringify(next);
           if (def?.ok === true && def.profile && typeof def.profile === 'object' && !Array.isArray(def.profile)) this.defaultProfile = JSON.parse(JSON.stringify(def.profile));
-          else this.defaultsError = qeliT('New profile defaults were not loaded. Reload before adding a profile.');
+          else this.defaultsError = 'New profile defaults were not loaded. Reload before adding a profile.';
         }
         this.view = kind; this.revision = d.revision; this.needsFullRestart = !!d.needs_full_restart;
         this.loaded = true; this.dirty = false; success = true;
       } catch (e) {
         if (!this.destroyed && sequence === this.readSequence) {
-          this.loaded = false; this.loadError = qeliT('Failed to load config: ') + qeliT(e.message);
+          this.loaded = false; this.loadError = 'Failed to load config: ' + e.message;
           if (kind === 'raw') this.rawError = this.loadError;
           this.$dispatch('notify', {msg:this.loadError,type:'error'});
         }
@@ -1919,7 +1984,7 @@ function configPage() {
         this.identity = d.profiles.map(p => ({name:p.name,bind:p.bind || '',public_key:p.public_key || '',error:p.error || ''}));
         this.identityLoaded = true; this.identityError = ''; return true;
       } catch (e) {
-        if (!this.destroyed && sequence === this.identitySequence) this.identityError = qeliT(e.message);
+        if (!this.destroyed && sequence === this.identitySequence) this.identityError = e.message;
         return false;
       } finally { if (sequence === this.identitySequence) this.identityLoading = false; }
     },
@@ -1928,7 +1993,7 @@ function configPage() {
       if (this.identityLoading || this.identityError || !this.identity.some(p => p.name === name) || !this.beginAction('identity')) return false;
       const owner = this.identity.find(p => p.name === name);
       try {
-        if (!await qeliConfirm('Rotate identity key', qeliTf('Rotate the identity key for "{}"?', name) + '\n\n'
+        if (!await qeliConfirm('Rotate identity key', () => qeliTf('Rotate the identity key for "{}"?', name) + '\n\n'
               + qeliT('Every client of this profile must update its pinned server key, and a restart is needed for it to take effect.'),
               {danger:true,label:'Rotate'})) return false;
         if (this.destroyed || !this.identity.includes(owner)) return false;
@@ -1959,7 +2024,7 @@ function configPage() {
       try {
         const r = await apiFetch('api/hash-password', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
         if (this.destroyed || this.cfg !== owner) return false;
-        if (this.adminPw !== password) { this.adminPwStatus = 'err'; this.adminPwError = qeliT('Password changed while hashing. Run Hash again.'); return false; }
+        if (this.adminPw !== password) { this.adminPwStatus = 'err'; this.adminPwError = 'Password changed while hashing. Run Hash again.'; return false; }
         if (!r || r.ok !== true || typeof r.hash !== 'string' || !r.hash) throw new Error(r?.error || 'Hash failed');
         this.cfg.web.password_hash = r.hash; this.adminPw = ''; this.adminPwStatus = 'ok'; this.markDirty(); return true;
       } catch (e) {
@@ -1984,6 +2049,12 @@ function configPage() {
     suspendedNdp(pi) {
       const draft = this.networkDrafts.get(this.cfg.profiles?.[pi]);
       return !!(draft?.ndp || (draft?.ipv6 && draft.ipv6.ndp_proxy !== 'off'));
+    },
+    onPeerRoutingChange(pi) {
+      const profile = this.cfg.profiles[pi];
+      if (!profile.routing.client_to_client || profile.tun.device_type !== 'tun') profile.routing.peer_direct = false;
+      if (!profile.routing.peer_direct || profile.tun.ip_mode === 'ipv6') profile.routing.peer_direct_lan = false;
+      this.markDirty();
     },
     onIpv6RoutingModeChange(pi) {
       const p = this.cfg.profiles?.[pi];
@@ -2107,7 +2178,7 @@ function configPage() {
       const skel = {
         bind: {}, tun: {}, pool: { ipv6: {} }, dns: {}, dhcp: {},
         roaming: { enabled: false, grace_secs: 30, max_orphaned: 256, max_orphan_bytes: 67108864 },
-        routing: { nat: {}, ipv6: { ndp_proxy: 'off', ndp_proxy_interface: '', ndp_proxy_source: '', ndp_proxy_router: false, ndp_proxy_override: false, ndp_proxy_announce_interval_secs: 0 } },
+        routing: { peer_direct_cipher: 'auto', nat: {}, ipv6: { ndp_proxy: 'off', ndp_proxy_interface: '', ndp_proxy_source: '', ndp_proxy_router: false, ndp_proxy_override: false, ndp_proxy_announce_interval_secs: 0 } },
         performance: { tcp: {}, tun: {}, connection: {} },
         obfuscation: {
           tls: { reality_proxy: {} },
@@ -2148,13 +2219,15 @@ function configPage() {
       try {
         if (typeof revision !== 'string' || !revision.trim()) throw new Error('Settings revision unavailable. Reload before saving.');
         if (!changes.length) { this.dirty = false; return true; }
-        const shown = changes.slice(0,12).map(value => '• ' + (kind === 'raw' ? qeliTf('line {}',value) : value)).join('\n');
-        const more = changes.length > 12 ? '\n' + qeliTf('… and {} more',changes.length-12) : '';
+        const review = () => {
+          const shown = changes.slice(0,12).map(value => '• ' + (kind === 'raw' ? qeliTf('line {}',value) : value)).join('\n');
+          const more = changes.length > 12 ? '\n' + qeliTf('… and {} more',changes.length-12) : '';
+          return qeliTf(kind === 'raw'
+            ? '{} line(s) differ:\n\n{}{}\n\nA private rollback snapshot will be created before the write.'
+            : '{} setting(s) will change:\n\n{}{}\n\nA private rollback snapshot will be created before the write.',changes.length,shown,more);
+        };
         if (!await qeliConfirm(kind === 'raw' ? 'Review raw configuration changes' : 'Review configuration changes',
-            qeliTf(kind === 'raw'
-              ? '{} line(s) differ:\n\n{}{}\n\nA private rollback snapshot will be created before the write.'
-              : '{} setting(s) will change:\n\n{}{}\n\nA private rollback snapshot will be created before the write.',changes.length,shown,more),
-            {label:kind === 'raw' ? 'Save raw config' : 'Save changes'})) return false;
+            review, {label:kind === 'raw' ? 'Save raw config' : 'Save changes'})) return false;
         if (this.destroyed || this.view !== kind || this.revision !== revision || this.cfg !== owner) return false;
         this.saving = true; this.rawError = '';
         const body = kind === 'raw' ? {raw:submitted,expected_revision:revision} : {config:JSON.parse(submitted),expected_revision:revision};
@@ -2162,7 +2235,7 @@ function configPage() {
         if (this.destroyed || this.view !== kind || this.revision !== revision || this.cfg !== owner) return false;
         if (!r || r.ok !== true) throw new Error(r?.error || 'Save failed');
         if (typeof r.revision !== 'string' || !r.revision.trim()) {
-          this.loaded = false; this.loadError = qeliT('Settings revision unavailable. Reload before saving.');
+          this.loaded = false; this.loadError = 'Settings revision unavailable. Reload before saving.';
           throw new Error('Settings revision unavailable. Reload before saving.');
         }
         if (kind === 'raw') { this.rawOriginal = submitted; this.dirty = this.rawText !== submitted; }
@@ -2224,7 +2297,7 @@ function configPage() {
         if (!Array.isArray(r.entries) || r.entries.some(e => !e || typeof e.id !== 'string' || typeof e.revision !== 'string')) throw new Error('Invalid configuration response');
         this.history = r.entries; this.historyLoaded = true; this.historyError = ''; return true;
       } catch (e) {
-        if (!this.destroyed && sequence === this.historySequence) this.historyError = qeliT(e.message);
+        if (!this.destroyed && sequence === this.historySequence) this.historyError = e.message;
         return false;
       } finally { if (sequence === this.historySequence) this.historyLoading = false; }
     },
@@ -2242,7 +2315,7 @@ function configPage() {
       try {
         if (typeof revision !== 'string' || !revision.trim()) throw new Error('Settings revision unavailable. Reload before saving.');
         if (!await qeliConfirm('Restore configuration snapshot',
-            qeliTf('Restore the snapshot from {}?\n\nThe current config will be snapshotted first. A restart is required to apply the restored version.',this.historyTime(entry.created)),
+            () => qeliTf('Restore the snapshot from {}?\n\nThe current config will be snapshotted first. A restart is required to apply the restored version.',this.historyTime(entry.created)),
             {danger:true,label:'Restore snapshot'})) return false;
         if (this.destroyed || this.editorStamp() !== stamp || sequence !== this.historySequence || entry.id !== id) return false;
         this.historyRestoring = id;
@@ -2250,7 +2323,7 @@ function configPage() {
         if (this.destroyed) return false;
         if (!r || r.ok !== true) throw new Error(r?.error || 'Restore failed');
         if (this.editorStamp() !== stamp || typeof r.revision !== 'string' || !r.revision.trim()) {
-          this.loaded = false; this.loadError = qeliT('Settings changed while loading. Retry to reload.'); return false;
+          this.loaded = false; this.loadError = 'Settings changed while loading. Retry to reload.'; return false;
         }
         this.historyOpen = false; this.revision = r.revision;
         this.$dispatch('notify', {msg:r.message || 'Snapshot restored',type:'warn'});
@@ -2425,7 +2498,7 @@ function configPage() {
       if (!profile || !this.beginAction('remove')) return false;
       const snapshot = JSON.stringify(profile);
       try {
-        if (!await qeliConfirm(qeliT('Remove profile'),qeliTf('Remove profile "{}"?',profile.name || i),{danger:true,label:qeliT('Remove')})) return false;
+        if (!await qeliConfirm('Remove profile', () => qeliTf('Remove profile "{}"?',profile.name || i),{danger:true,label:'Remove'})) return false;
         if (this.destroyed || this.cfg !== cfg || JSON.stringify(profile) !== snapshot) return false;
         const index = cfg.profiles.indexOf(profile); if (index < 0) return false;
         cfg.profiles.splice(index,1); this.activeTab = cfg.profiles.length ? 0 : '__global'; this.markDirty(); return true;

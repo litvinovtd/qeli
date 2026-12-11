@@ -1,5 +1,7 @@
 pub mod api;
+mod api_access;
 pub mod assets;
+mod audit;
 pub mod auth;
 mod lifetime;
 pub mod pages;
@@ -16,6 +18,33 @@ use axum::{
 };
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+
+fn token_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
+    Router::new()
+        .route(
+            "/tokens",
+            axum::routing::get(api_access::list)
+                .post(api_access::issue)
+                .put(api_access::rotate)
+                .delete(api_access::revoke),
+        )
+        .route("/tokens/methods", axum::routing::get(api::v1::methods))
+        .layer(axum::extract::DefaultBodyLimit::max(4096))
+        .route_layer(middleware::from_fn_with_state(
+            state,
+            api_access::require_panel_admin,
+        ))
+}
+
+fn integration_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
+    api::v1::routes()
+        .route_layer(middleware::from_fn(audit::record))
+        .layer(axum::extract::DefaultBodyLimit::max(api::MAX_BODY_BYTES))
+        .route_layer(middleware::from_fn_with_state(
+            state,
+            api_access::require_bearer,
+        ))
+}
 
 /// Normalize a base-path prefix to canonical form: "" (root) or "/qeli" (leading
 /// slash, no trailing slash).
@@ -696,10 +725,14 @@ pub async fn start(
         );
     }
 
-    let api_router = api::routes().route_layer(middleware::from_fn_with_state(
-        state.clone(),
-        csrf_same_origin,
-    ));
+    let api_router = api::routes()
+        .merge(token_routes(state.clone()))
+        .route_layer(middleware::from_fn(audit::record))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            csrf_same_origin,
+        ))
+        .nest("/v1", integration_routes(state.clone()));
 
     let routes = Router::new()
         .route("/", axum::routing::get(pages::dashboard::dashboard))
@@ -719,6 +752,7 @@ pub async fn start(
             axum::routing::get(pages::transport::transport_page),
         )
         .route("/logs", axum::routing::get(pages::logs::logs_page))
+        .route("/api-access", axum::routing::get(pages::api_access::page))
         .route("/blocked", axum::routing::get(pages::blocked::blocked_page))
         .route(
             "/notifications",
@@ -767,6 +801,9 @@ pub async fn start(
             state.clone(),
             security_headers,
         ))
+        .layer(axum::Extension(api_access::TokenStore(
+            crate::api_tokens::store_path(),
+        )))
         .with_state(state);
 
     // `into_make_service_with_connect_info` exposes the peer SocketAddr to

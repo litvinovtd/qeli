@@ -1,13 +1,40 @@
 <div x-data="logsPage">
+  <div class="panel-toolbar mb-4">
+    <div class="segmented" role="group" aria-label="Log contents">
+      <button type="button" :aria-pressed="logView === 'logs'" @click="logView = 'logs'">Server log</button>
+      <button type="button" :aria-pressed="logView === 'operations'" @click="showOperations()">Administrative actions</button>
+    </div>
+  </div>
+  <section class="card" x-show="logView === 'operations'" aria-labelledby="operations-title">
+    <header class="panel-toolbar px-4 py-3 border-b border-[#21314e]">
+      <h2 id="operations-title" class="font-semibold">Administrative actions</h2>
+      <input type="search" class="inp inp-compact" x-model="operationFilter"
+             placeholder="Search actions…" aria-label="Search actions…">
+      <button type="button" class="btn btn-ghost btn-sm" @click="loadOperations()" :disabled="operationsLoading">Refresh</button>
+    </header>
+    <p class="px-4 py-3 text-xs text-slate-400" role="status" x-show="operationsLoading">Loading…</p>
+    <p class="px-4 py-3 text-xs text-red-400" role="alert" x-show="operationsError" x-text="qeliT(operationsError)"></p>
+    <p class="px-4 py-3 text-xs text-slate-400" x-show="!operationsLoading && !operationsError && !filteredOperations.length">No matching actions</p>
+    <ul class="divide-y border-[#21314e]" role="list">
+      <template x-for="(entry, index) in filteredOperations" :key="index">
+        <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-xs">
+          <time class="text-slate-400" x-text="operationTime(entry)" data-i18n-skip></time>
+          <strong x-text="operationLabel(entry)"></strong>
+          <span class="font-mono break-all" x-text="entry.target" data-i18n-skip></span>
+          <span class="text-slate-400" x-text="operationActor(entry)" data-i18n-skip></span>
+          <span class="badge" :class="entry.accepted === true ? 'badge-on' : 'badge-off'" x-text="operationResult(entry)"></span>
+        </li>
+      </template>
+    </ul>
+  </section>
 
+  <div x-show="logView === 'logs'">
   <!-- Toolbar -->
-  <div class="flex flex-wrap items-center gap-3 mb-4">
-    <div class="logs-inputs flex items-center gap-2 flex-1 min-w-0">
-      <div class="logs-search relative flex-1 min-w-0 max-w-xs">
-        <input class="inp h-8 text-xs w-full" style="padding-left:2rem" type="text" x-model="search" @input="applyFilter()" placeholder="Search logs…">
-        <svg class="absolute left-2.5 top-2 w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M21 21l-4.35-4.35M17 11A6 6 0 115 11a6 6 0 0112 0z"/></svg>
-      </div>
-      <select class="inp inp-compact inp-fit flex-shrink-0" x-model.number="maxLines" @change="load()">
+  <div class="panel-toolbar mb-4">
+    <div class="panel-filter-fields logs-inputs flex items-center gap-2 flex-1 min-w-0">
+      <input class="inp logs-search flex-1 max-w-xs" type="search" x-model="search"
+             @input="applyFilter()" placeholder="Search logs…" aria-label="Search logs…">
+      <select class="inp inp-fit" aria-label="Line limit" x-model.number="maxLines" @change="load()">
         <option value="100">100 lines</option>
         <option value="200">200 lines</option>
         <option value="500">500 lines</option>
@@ -78,11 +105,13 @@
   </div>
 
 </div>
+</div>
 
 <script>
 function logsPage() {
   return {
     lines: [],
+    logView: 'logs', operations: [], operationFilter: '', operationsLoading: false, operationsError: '',
     filtered: [],
     logPath: '',
     loading: false,
@@ -98,6 +127,38 @@ function logsPage() {
     levelOrder: ['ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE'],
     maxLines: 200,
 
+    showOperations() {
+      this.logView = 'operations';
+      return this.loadOperations();
+    },
+    get filteredOperations() {
+      const filter = this.operationFilter.trim().toLowerCase();
+      return this.operations.filter(entry => !filter || [entry.target, entry.actor, entry.action, this.operationLabel(entry)]
+        .some(value => String(value || '').toLowerCase().includes(filter)));
+    },
+    operationLabel(entry) {
+      return qeliT(entry.action === 'Office route update' ? 'Subnet route update' : entry.action);
+    },
+    operationTime(entry) { return new Date(entry.at * 1000).toLocaleString(window.qeliLang?.()); },
+    operationActor(entry) { return entry.actor ? qeliTf('API token {}', entry.actor) : qeliT('Panel administrator'); },
+    operationResult(entry) {
+      return qeliT(entry.accepted === true ? 'Accepted' : entry.accepted === false ? 'Failed' : 'Response received') + ' · ' + entry.status;
+    },
+    async loadOperations() {
+      if (this.operationsLoading || this.destroyed) return;
+      this.operationsLoading = true;
+      try {
+        const reply = await apiFetch('api/logs/operations');
+        if (this.destroyed) return;
+        if (!reply.ok || !Array.isArray(reply.entries)) throw new Error(reply.error || 'Operation journal unavailable');
+        this.operations = reply.entries;
+        this.operationsError = '';
+      } catch (error) {
+        if (!this.destroyed) this.operationsError = error.message;
+      } finally {
+        if (!this.destroyed) this.operationsLoading = false;
+      }
+    },
     init() { this.load().then(() => this.scrollBottom()); },
 
     get allLevelsSelected() {

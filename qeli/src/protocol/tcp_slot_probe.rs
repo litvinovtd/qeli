@@ -3,11 +3,11 @@
 use crate::protocol::control_v2;
 #[cfg(all(feature = "server", target_os = "linux"))]
 use crate::protocol::control_v2::Frame;
-#[cfg(feature = "client")]
+#[cfg(any(feature = "client", all(feature = "server", target_os = "linux")))]
 use crate::protocol::stream_io::WriteAllFlush;
-#[cfg(feature = "client")]
+#[cfg(any(feature = "client", all(feature = "server", target_os = "linux")))]
 use crate::protocol::{read_record, Framing, PacketCodec};
-#[cfg(feature = "client")]
+#[cfg(any(feature = "client", all(feature = "server", target_os = "linux")))]
 use tokio::io::{AsyncRead, AsyncWrite};
 
 const REQUEST_TYPE: u8 = 0x28;
@@ -138,5 +138,160 @@ mod budget_tests {
             .unwrap();
         };
         tokio::join!(server_side, client_side);
+    }
+}
+
+// The client-side detector verifies actual bidirectional record delivery on a
+// fresh authenticated carrier. This tiny pre-commit exchange is independent of
+// the server's throughput comparison for degraded downlink slots.
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "server", feature = "experimental-peer-client")
+))]
+pub(crate) const RECOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "server", feature = "experimental-peer-client")
+))]
+const RECOVERY_MAGIC: &[u8] = b"QELI-TCP-ACK-RECOVERY-2";
+
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "server", feature = "experimental-peer-client")
+))]
+pub(crate) const RECOVERY_ACK_RECEIVED: &[u8] = b"QELI-TCP-ACK-RECOVERY-ACK-RECEIVED";
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "server", feature = "experimental-peer-client")
+))]
+const RECOVERY_CHALLENGE: usize = 768;
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn recovery_payload(record: &[u8]) -> Option<(&[u8], bool)> {
+    [
+        (RECOVERY_MAGIC, true),
+        (b"QELI-TCP-ACK-RECOVERY".as_slice(), false),
+    ]
+    .into_iter()
+    .find_map(|(magic, receipt)| {
+        let payload = record.strip_prefix(magic)?;
+        (payload.len() == RECOVERY_CHALLENGE).then_some((payload, receipt))
+    })
+}
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) async fn await_recovery_receipt<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    reader: &mut R,
+    writer: &mut W,
+    tx: &std::sync::Mutex<PacketCodec>,
+    rx: &mut PacketCodec,
+    framing: Framing,
+) -> anyhow::Result<()> {
+    let ack = crate::util::lock_or_recover(tx, "tcp::prepare_recovery_ack")
+        .encrypt_packet(crate::protocol::roaming::TCP_RESUME_COMMIT_ACK, &[])?;
+    tokio::time::timeout(RECOVERY_BUDGET, async {
+        writer.write_all_flush(&ack).await?;
+        let receipt = rx.decrypt_packet(&read_record(reader, framing).await?)?;
+        anyhow::ensure!(
+            receipt == RECOVERY_ACK_RECEIVED,
+            "invalid TCP recovery receipt"
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("TCP recovery commit receipt timed out"))?
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+pub(crate) async fn confirm_recovery<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    framing: Framing,
+    tx: &mut PacketCodec,
+    rx: &mut PacketCodec,
+) -> anyhow::Result<()> {
+    use rand::RngExt;
+    let mut challenge = RECOVERY_MAGIC.to_vec();
+    challenge.extend_from_slice(&rand::rng().random::<[u8; RECOVERY_CHALLENGE]>());
+    tokio::time::timeout(RECOVERY_BUDGET, async {
+        stream
+            .write_all_flush(&tx.encrypt_packet(&challenge, &[])?)
+            .await?;
+        let reply = rx.decrypt_packet(&read_record(stream, framing).await?)?;
+        anyhow::ensure!(
+            reply == challenge[RECOVERY_MAGIC.len()..],
+            "TCP recovery challenge mismatch"
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("TCP recovery data confirmation timed out"))?
+}
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "experimental-peer-client",
+    feature = "server"
+))]
+mod recovery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tcp_ack_recovery_rejects_an_authenticated_wrong_echo() {
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let client_side = async {
+            let mut tx = PacketCodec::new([1; 32]);
+            let mut rx = PacketCodec::new([2; 32]);
+            let error = confirm_recovery(&mut client, Framing::Tls, &mut tx, &mut rx)
+                .await
+                .expect_err("candidate echo must match");
+            assert!(error.to_string().contains("challenge mismatch"));
+        };
+        let server_side = async {
+            let mut rx = PacketCodec::new([1; 32]);
+            let mut tx = PacketCodec::new([2; 32]);
+            let request = rx
+                .decrypt_packet(&read_record(&mut server, Framing::Tls).await.unwrap())
+                .unwrap();
+            let (payload, receipt_required) = recovery_payload(&request).unwrap();
+            assert!(receipt_required);
+            let mut payload = payload.to_vec();
+            payload[0] ^= 1;
+            server
+                .write_all_flush(&tx.encrypt_packet(&payload, &[]).unwrap())
+                .await
+                .unwrap();
+        };
+        tokio::join!(client_side, server_side);
+    }
+
+    #[tokio::test]
+    async fn tcp_ack_recovery_requires_receipt_before_server_commit() {
+        for delivered in [false, true] {
+            let (mut client, server) = tokio::io::duplex(8192);
+            let (mut reader, mut writer) = tokio::io::split(server);
+            let client_side = async move {
+                let record = read_record(&mut client, Framing::Tls).await.unwrap();
+                if delivered {
+                    let mut rx = PacketCodec::new([2; 32]);
+                    let ack = rx.decrypt_packet(&record).unwrap();
+                    assert_eq!(ack, crate::protocol::roaming::TCP_RESUME_COMMIT_ACK);
+                    let mut tx = PacketCodec::new([1; 32]);
+                    client
+                        .write_all_flush(&tx.encrypt_packet(RECOVERY_ACK_RECEIVED, &[]).unwrap())
+                        .await
+                        .unwrap();
+                }
+                // In the failure case the path discarded the flushed ACK and sent no receipt.
+                drop(client);
+            };
+            let server_side = async {
+                let tx = std::sync::Mutex::new(PacketCodec::new([2; 32]));
+                let mut rx = PacketCodec::new([1; 32]);
+                await_recovery_receipt(&mut reader, &mut writer, &tx, &mut rx, Framing::Tls).await
+            };
+            let (_, result) = tokio::join!(client_side, server_side);
+            assert_eq!(result.is_ok(), delivered);
+        }
     }
 }

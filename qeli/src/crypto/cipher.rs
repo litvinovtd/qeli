@@ -93,6 +93,75 @@ impl Cipher {
     }
 }
 
+#[cfg(feature = "experimental-peer-client")]
+pub(crate) enum PeerRecordCipher {
+    ChaCha(Cipher),
+    Aes128(Box<aes_gcm::Aes128Gcm>),
+    Aes256(Box<aes_gcm::Aes256Gcm>),
+}
+
+#[cfg(feature = "experimental-peer-client")]
+impl PeerRecordCipher {
+    pub(crate) fn new(key: &[u8; KEY_SIZE]) -> Self {
+        Self::ChaCha(Cipher::new(key))
+    }
+
+    pub(crate) fn for_peer(
+        key: &[u8; KEY_SIZE],
+        cipher: crate::config::peer_cipher::PeerCipher,
+    ) -> Self {
+        use crate::config::peer_cipher::PeerCipher;
+        use aes_gcm::aead::KeyInit;
+
+        match cipher {
+            PeerCipher::Auto | PeerCipher::ChaCha20Poly1305 => Self::new(key),
+            PeerCipher::Aes128Gcm => Self::Aes128(Box::new(
+                aes_gcm::Aes128Gcm::new_from_slice(&key[..16]).expect("128-bit key"),
+            )),
+            PeerCipher::Aes256Gcm => Self::Aes256(Box::new(aes_gcm::Aes256Gcm::new(key.into()))),
+        }
+    }
+
+    pub(crate) fn encrypt_in_place_detached(
+        &self,
+        nonce: &[u8; NONCE_SIZE],
+        buffer: &mut [u8],
+    ) -> Result<[u8; TAG_SIZE], CryptoError> {
+        use aes_gcm::aead::AeadInPlace;
+
+        let nonce_gcm = aes_gcm::Nonce::from(*nonce);
+        let tag = match self {
+            Self::ChaCha(cipher) => return cipher.encrypt_in_place_detached(nonce, buffer),
+            Self::Aes128(cipher) => cipher.encrypt_in_place_detached(&nonce_gcm, b"", buffer),
+            Self::Aes256(cipher) => cipher.encrypt_in_place_detached(&nonce_gcm, b"", buffer),
+        }
+        .map_err(|_| CryptoError::EncryptFailed)?;
+        Ok(tag.into())
+    }
+
+    pub(crate) fn decrypt_in_place_detached(
+        &self,
+        nonce: &[u8; NONCE_SIZE],
+        buffer: &mut [u8],
+        tag: &[u8; TAG_SIZE],
+    ) -> Result<(), CryptoError> {
+        use aes_gcm::aead::AeadInPlace;
+
+        let nonce_gcm = aes_gcm::Nonce::from(*nonce);
+        let tag_gcm = aes_gcm::Tag::from(*tag);
+        match self {
+            Self::ChaCha(cipher) => return cipher.decrypt_in_place_detached(nonce, buffer, tag),
+            Self::Aes128(cipher) => {
+                cipher.decrypt_in_place_detached(&nonce_gcm, b"", buffer, &tag_gcm)
+            }
+            Self::Aes256(cipher) => {
+                cipher.decrypt_in_place_detached(&nonce_gcm, b"", buffer, &tag_gcm)
+            }
+        }
+        .map_err(|_| CryptoError::DecryptFailed)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CryptoError {
     #[error("encryption failed")]

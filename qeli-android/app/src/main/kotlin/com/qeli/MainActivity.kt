@@ -35,6 +35,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.tabs.TabLayout
 import com.qeli.databinding.ActivityMainBinding
 import com.qeli.databinding.ItemProfileBinding
+import androidx.core.widget.doAfterTextChanged
 import com.qeli.databinding.DialogConfigEditorBinding
 import com.qeli.model.ProtectionScope
 import com.qeli.model.ProtectionSummary
@@ -78,6 +79,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private var isConnected = false
+    private var refreshDirectPeerDetails: (() -> Unit)? = null
     // True while a connect/reconnect attempt is in flight (STATUS_CONNECTING) but not
     // yet established. The connect ring is a toggle: tapping it during this phase must
     // CANCEL the attempt, otherwise a server that keeps closing the connection leaves
@@ -361,6 +363,7 @@ ipv6 = auto
                     }
                     updateUi(status, error)
                 }
+                refreshDirectPeerDetails?.invoke()
             }
         }
     }
@@ -1303,12 +1306,51 @@ ipv6 = auto
         val initialRoaming = runCatching { VpnConfig.parse(initialConfigText).roaming }.getOrDefault("auto")
         dlgBinding.spinnerRoaming.setSelection(roamingPolicies.indexOf(initialRoaming).coerceAtLeast(0))
 
+        val peerDirectSupported = ConfigCore.supportsField("peer_direct")
+        dlgBinding.peerDirectOptions.visibility = if (peerDirectSupported) View.VISIBLE else View.GONE
+        dlgBinding.peerDirectIdle.visibility =
+            if (ConfigCore.supportsField("peer_direct_idle")) View.VISIBLE else View.GONE
+        var syncingPeerOptions = false
+        val syncPeerOptions = Runnable {
+            val values = runCatching {
+                ConfigCore.readProfileValues(dlgBinding.editJson.text.toString())
+            }.getOrNull()
+            syncingPeerOptions = true
+            dlgBinding.peerDirect.isChecked = values?.optBoolean("peer_direct") == true
+            dlgBinding.peerDirectIdle.isChecked = values?.optBoolean("peer_direct_idle") == true
+            dlgBinding.peerDirect.isEnabled = values != null
+            dlgBinding.peerDirectIdle.isEnabled = values != null && dlgBinding.peerDirect.isChecked
+            syncingPeerOptions = false
+        }
+        if (peerDirectSupported) {
+            fun updatePeerOption(key: String, enabled: Boolean) {
+                if (syncingPeerOptions) return
+                try {
+                    val current = dlgBinding.editJson.text.toString()
+                    val updated = ConfigCore.patchProfileFlag(current, key, enabled)
+                    if (updated != current) dlgBinding.editJson.setText(updated)
+                } catch (e: Exception) {
+                    Toast.makeText(this, getString(R.string.invalid_config, e.message ?: ""), Toast.LENGTH_LONG).show()
+                }
+                dlgBinding.editJson.removeCallbacks(syncPeerOptions)
+                syncPeerOptions.run()
+            }
+            dlgBinding.peerDirect.setOnCheckedChangeListener { _, checked -> updatePeerOption("peer_direct", checked) }
+            dlgBinding.peerDirectIdle.setOnCheckedChangeListener { _, checked -> updatePeerOption("peer_direct_idle", checked) }
+            dlgBinding.editJson.doAfterTextChanged {
+                dlgBinding.editJson.removeCallbacks(syncPeerOptions)
+                dlgBinding.editJson.postDelayed(syncPeerOptions, 180)
+            }
+            syncPeerOptions.run()
+        }
+
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(getString(if (index < 0) R.string.new_profile_title else R.string.edit_profile_title))
             .setView(dlgBinding.root)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.save, null)   // override below to validate
             .create()
+        dialog.setOnDismissListener { dlgBinding.editJson.removeCallbacks(syncPeerOptions) }
         dialog.show()
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val cfgText = dlgBinding.editJson.text.toString()
@@ -1500,6 +1542,9 @@ ipv6 = auto
             )
         }
         if (live) {
+            if (properties.peerDirectEnabled) {
+                rows += R.string.detail_direct_peer to directPeerActivityText()
+            }
             val pushed = VpnServiceImpl.livePushed
             pushed.familyMode?.let { family ->
                 rows += R.string.detail_ip_family to getString(when (family) {
@@ -1606,6 +1651,7 @@ ipv6 = auto
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
         }
+        var directPeerValue: android.widget.TextView? = null
         for ((labelRes, value) in rows) {
             box.addView(android.widget.LinearLayout(this).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
@@ -1620,6 +1666,11 @@ ipv6 = auto
                     text = value
                     setTextColor(getColor(R.color.text_primary))
                     textSize = 13f
+                    if (labelRes == R.string.detail_direct_peer) {
+                        directPeerValue = this
+                        gravity = android.view.Gravity.END
+                        layoutParams = android.widget.LinearLayout.LayoutParams(0, -2, 2f)
+                    }
                 })
             })
         }
@@ -1650,12 +1701,31 @@ ipv6 = auto
         })
         box.addView(actions)
 
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.connection_properties)
             .setView(android.widget.ScrollView(this).apply { addView(box) })
             .setPositiveButton(R.string.close, null)
             .show()
+        directPeerValue?.let { view ->
+            refreshDirectPeerDetails = {
+                if (VpnServiceImpl.liveConnectionProperties !== properties) {
+                    dialog.dismiss()
+                } else {
+                    val text = directPeerActivityText()
+                    if (view.text != text) view.text = text
+                }
+            }
+            dialog.setOnDismissListener { refreshDirectPeerDetails = null }
+        }
     }
+
+    private fun directPeerActivityText(): String = getString(when (VpnServiceImpl.liveDirectPeerActivity) {
+        DirectPeerActivity.NONE -> R.string.detail_direct_peer_idle
+        DirectPeerActivity.UDP -> R.string.detail_direct_peer_udp
+        DirectPeerActivity.TCP -> R.string.detail_direct_peer_tcp
+        DirectPeerActivity.UDP_AND_TCP -> R.string.detail_direct_peer_both
+        null -> R.string.detail_direct_peer_unknown
+    })
 
     private fun protectionWarningText(warning: ProtectionWarning, excludedRouteCount: Int): String =
         when (warning) {

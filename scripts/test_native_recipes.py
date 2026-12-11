@@ -37,7 +37,7 @@ class NativeRecipeTests(unittest.TestCase):
         self.assertIn("deb: deb-portable", makefile)
         self.assertNotIn("cargo build --locked --release", makefile)
         self.assertIn(
-            "cargo zigbuild --locked --release --features jemalloc --bin $(PACKAGE_NAME)",
+            "cargo zigbuild --locked --release --features jemalloc,experimental-peer-control,experimental-peer-client --bin $(PACKAGE_NAME)",
             makefile,
         )
 
@@ -98,6 +98,9 @@ class NativeRecipeTests(unittest.TestCase):
             self.assertNotIn("/opt/qeli-src", command)
             self.assertNotIn("/root/qeli-src", command)
             self.assertIn("/var/tmp/qeli-native-repro/", command)
+        self.assertIn("--features transport-core-ffi,experimental-peer-client --lib", builds[-1])
+        self.assertIn("--features transport-core-ffi,experimental-peer-client --lib", builds[1])
+        self.assertIn("--features transport-core-ffi,experimental-peer-client --lib", builds[0])
         self.assertNotEqual(desktop.REMOTE_SOURCE, android.REMOTE_SOURCE)
 
     def test_independent_artifacts_still_have_distinct_storage(self):
@@ -278,14 +281,13 @@ class NativeRecipeTests(unittest.TestCase):
             start = source.index(start_marker)
             release = source.index(release_marker, start)
             admission = source.index("profile.admission.lock().await", start, release)
-            iroute = source.index("program_client_subnet_route(", admission, release)
+            iroute = source.index("program_client_subnet_routes(", admission, release)
             self.assertLess(admission, release, relative)
             self.assertLess(iroute, release, relative)
 
-        handler = (root / "qeli/src/server/handler.rs").read_text(encoding="utf-8")
-        route_programmer = handler.split(
-            "pub(crate) async fn program_client_subnet_route", 1
-        )[1].split("fn client_subnet_is_default", 1)[0]
+        route_programmer = (root / "qeli/src/server/client_subnet_routes.rs").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("tokio::time::timeout", route_programmer)
         self.assertIn("kill_on_drop(true)", route_programmer)
 
@@ -306,7 +308,7 @@ class NativeRecipeTests(unittest.TestCase):
         start = source.index("for (device_key, client_ip, session_id) in to_release")
         release = source.index("profile.pool.lock().await.release(&device_key)", start)
         admission = source.index("profile.admission.lock().await", start, release)
-        iroute = source.index("program_client_subnet_route(", release)
+        iroute = source.index("program_client_subnet_routes(", release)
         guard_drop = source.index("drop(admission_guard)", iroute)
         self.assertLess(admission, release)
         self.assertLess(iroute, guard_drop)
@@ -459,27 +461,26 @@ class NativeRecipeTests(unittest.TestCase):
     def test_client_subnet_admission_is_non_destructive_and_fail_closed(self):
         root = Path(__file__).parent.parent
         handler = (root / "qeli/src/server/handler.rs").read_text(encoding="utf-8")
-        programmer = handler.split("async fn program_client_subnet_route_inner", 1)[1].split(
-            "fn client_subnet_is_default", 1
-        )[0]
-        self.assertIn("query_client_subnet_routes(cidr).await?", programmer)
-        self.assertIn('let action = if add { "add" } else { "del" };', programmer)
-        self.assertNotIn('if add { "replace" }', programmer)
+        programmer = (root / "qeli/src/server/client_subnet_routes.rs").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('if add { "add" } else { "del" }', programmer)
+        self.assertIn('["-batch", "-"]', programmer)
         self.assertIn("refusing to replace or adopt unowned host route", programmer)
-        self.assertIn("adopting existing qeli-owned route", programmer)
-        self.assertIn("CLIENT_SUBNET_ROUTE_METRIC", handler)
-        self.assertIn('"metric",', handler)
-        self.assertIn("route_lines_are_owned_by_qeli", programmer)
-        self.assertIn("rollback also failed", programmer)
+        self.assertIn("host route ownership changed", programmer)
+        self.assertIn("const METRIC: u32 = 42760;", programmer)
+        self.assertIn("rollback(family, &pending", programmer)
+        self.assertIn('rollback("-4", &added_v4', programmer)
         self.assertIn("cannot install client_subnet", handler)
+        self.assertIn("program_client_subnet_routes(true, &programmed_client_routes", handler)
 
         udp = (root / "qeli/src/server/udp_handler.rs").read_text(encoding="utf-8")
         self.assertIn("UDP: refusing client", udp)
-        self.assertIn("installed_iroutes.iter().rev()", udp)
+        self.assertIn("program_client_subnet_routes(true, &programmed_iroutes", udp)
 
         users = (root / "qeli/src/config/users.rs").read_text(encoding="utf-8")
-        self.assertIn("MAX_CLIENT_SUBNETS_PER_USER", users)
-        self.assertIn("client_subnet has {} entries; maximum is {}", users)
+        self.assertIn("CLIENT_SUBNET_BUDGET_BYTES", users)
+        self.assertIn("client_subnet list uses {} bytes; maximum is {}", users)
 
     def test_openwrt_renders_ipv6_and_dns_as_unambiguous_flat_ini_keys(self):
         root = Path(__file__).parent.parent
@@ -637,6 +638,10 @@ class NativeRecipeTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertEqual(desktop.EXPECTED_CLIENT_EXPORTS, "23")
+        self.assertEqual(desktop.EXPECTED_WINDOWS_CLIENT_EXPORTS, "24")
+        desktop_source = (Path(__file__).parent / "build_native_libs_p4.py").read_text(encoding="utf-8")
+        self.assertIn("qeli_client_set_windows_peer_policy$", desktop_source)
+        self.assertIn('peer_policy.strip() != "1"', desktop_source)
         self.assertIn('EXPECTED_CLIENT_EXPORTS = "23"', source)
         self.assertIn('EXPECTED_JNI_EXPORTS = "22"', source)
         jni_source = (Path(__file__).resolve().parents[1] / "qeli/src/transport_core/jni.rs").read_text(encoding="utf-8")
@@ -707,10 +712,12 @@ class NativeRecipeTests(unittest.TestCase):
                     return "0" if label.startswith(self.missing) else "1"
                 if label == "Windows Software Device callback export":
                     return "1"
+                if label == "Windows Direct Peer firewall callback export":
+                    return "0" if self.missing == "Windows Direct Peer" else "1"
                 if label.endswith("Reality exports"):
                     return "6"
                 if label.endswith("client exports"):
-                    return "23"
+                    return "24" if label.startswith("Windows") else "23"
                 if label.endswith("JNI exports"):
                     return "22"
                 if label.endswith("configuration editor export") or label.endswith("configuration JNI export"):
@@ -729,6 +736,8 @@ class NativeRecipeTests(unittest.TestCase):
             with self.subTest(platform=missing):
                 with self.assertRaisesRegex(RuntimeError, "ABI 1.17 carrier diagnostics API"):
                     android.verify_exports(ExportClient(missing))
+        with self.assertRaisesRegex(RuntimeError, "Direct Peer firewall callback"):
+            desktop.verify_exports(ExportClient("Windows Direct Peer"))
 
     def test_windows_export_guard_rejects_missing_swdevice_bridge(self):
         class ExportClient:

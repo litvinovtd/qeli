@@ -131,6 +131,8 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_roaming_resource_release_gate.py'
           python3 -m unittest discover -s scripts -p 'test_fuzz_targets.py'
           python3 -m unittest discover -s scripts -p 'test_docker_publish_ref.py'
+          python3 -m unittest discover -s scripts -p 'test_docker_recover_085.py'
+          python3 -B -m unittest discover -s scripts -p 'test_docker_latest.py'
           python3 -m unittest discover -s scripts -p 'test_rebuild_apk.py'
           python3 -m unittest discover -s scripts -p 'test_android_apk_input.py'
           python3 -m unittest discover -s scripts -p 'test_release_preflight.py'
@@ -200,8 +202,62 @@ jobs:
             exit 1
           fi
           grep -F "release qeli server builds require --features jemalloc" "$log"
-      - name: Build release server with jemalloc
-        run: cargo build --locked --bin qeli --release --features jemalloc
+      - name: Build release server and direct peer client with distribution features
+        run: cargo build --locked --bin qeli --release --features jemalloc,experimental-peer-control,experimental-peer-client
+      - name: Concurrent auto-discovered peers with kill switch
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iproute2 iptables nftables
+          sudo python3 -B ../scripts/p2p_profile_auto_netns.py "$PWD/target/release/qeli"
+          sudo python3 -B ../scripts/p2p_profile_auto_nat.py "$PWD/target/release/qeli"
+          sudo python3 -B ../scripts/p2p_profile_auto_failover.py "$PWD/target/release/qeli"
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" udp
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp overlap
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp nat
+          sudo python3 -B ../scripts/p2p_profile_slot_capacity.py "$PWD/target/release/qeli"
+      - name: Restore Direct Peer UDP after Linux WAN handover
+        timeout-minutes: 5
+        run: sudo python3 -B ../scripts/p2p_profile_wan_handover.py "$PWD/target/release/qeli"
+      - name: Route 24 subnets per gateway over PEER_LAN_V2 with kill switch
+        timeout-minutes: 7
+        run: sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" udp v2
+      - name: Verify VPN client to gateway subnet with kill switch
+        timeout-minutes: 8
+        run: |
+          sudo python3 -B ../scripts/p2p_profile_host_lan.py "$PWD/target/release/qeli" tcp
+          sudo python3 -B ../scripts/p2p_profile_host_lan.py "$PWD/target/release/qeli" udp
+      - name: Verify direct peer management and telemetry through the panel
+        timeout-minutes: 10
+        run: sudo python3 -B ../scripts/p2p_peer_panel_netns.py "$PWD/target/release/qeli"
+      - name: Route subnets across five and six gateways
+        timeout-minutes: 7
+        run: |
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five-nat
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp six-dual
+      - name: Renew subnet grants while idle until disconnect or server revocation
+        timeout-minutes: 7
+        run: |
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" tcp five-idle
+          sudo python3 -B ../scripts/p2p_profile_lan_netns.py "$PWD/target/release/qeli" udp five-idle
+      - name: Renew ordinary Direct Peer sessions during idle traffic
+        timeout-minutes: 7
+        run: sudo python3 -B ../scripts/p2p_profile_vpn_idle.py "$PWD/target/release/qeli"
+      - name: Recover direct TCP and UDP between gateways and check transport policies
+        timeout-minutes: 8
+        run: |
+          sudo python3 -B ../scripts/p2p_profile_lan_recovery.py "$PWD/target/release/qeli" tcp
+          sudo python3 -B ../scripts/p2p_profile_lan_recovery.py "$PWD/target/release/qeli" udp
+          sudo python3 -B ../scripts/p2p_profile_lan_recovery.py "$PWD/target/release/qeli" udp policies
+      - name: Replace a stalled relay TCP socket after validating its candidate
+        timeout-minutes: 7
+        run: |
+          sudo python3 -B ../scripts/p2p_tcp_ack_recovery_netns.py "$PWD/target/release/qeli" fake-tls good
+          sudo python3 -B ../scripts/p2p_tcp_ack_recovery_netns.py "$PWD/target/release/qeli" reality-tls good
+          sudo python3 -B ../scripts/p2p_tcp_ack_recovery_netns.py "$PWD/target/release/qeli" fake-tls blocked
+          sudo python3 -B ../scripts/p2p_tcp_ack_recovery_netns.py "$PWD/target/release/qeli" reality-tls blocked
       - name: Server library without client feature
         env:
           RUSTFLAGS: -D warnings
@@ -224,6 +280,10 @@ jobs:
       # rejects panic=abort because it would make every catch_unwind boundary ineffective.
       - name: Configuration document and policy service tests
         run: cargo test --locked --features transport-core-ffi --test config_editor
+      - name: Experimental direct peer transport and profile tests
+        run: |
+          cargo test --locked --features experimental-peer-control,experimental-peer-client --lib peer_
+          cargo test --locked --features experimental-peer-control,experimental-peer-client --test config_editor
       - name: Generated native configuration adapters are current
         run: python3 ../scripts/gen_config_bindings.py --check
       - name: Transport-core C ABI tests
@@ -453,6 +513,19 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_check_docs.py'
           python3 -B -m unittest discover -s scripts -p 'test_prepare_site_docs_release.py'
           python3 scripts/check_docs.py
+      - name: Build API reference and verify registered routes
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qeli-api-python"
+          "$RUNNER_TEMP/qeli-api-python/bin/python" -m pip install --disable-pip-version-check --no-cache-dir -r docs/api/requirements.txt
+          "$RUNNER_TEMP/qeli-api-python/bin/python" -B scripts/test_api_docs.py
+          "$RUNNER_TEMP/qeli-api-python/bin/python" -B scripts/build_api_docs.py --out "$RUNNER_TEMP/qeli-api-docs"
+      - name: Upload offline API reference
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: qeli-api-reference
+          path: ${{ runner.temp }}/qeli-api-docs
+          if-no-files-found: error
       - name: Server INI example and default contracts
         run: python3 -B -m unittest discover -s scripts -p 'test_server_config*.py'
       - name: Release publication admission contracts
@@ -542,7 +615,7 @@ jobs:
           workspaces: qeli
       - name: Build current host configuration and transport core
         working-directory: .
-        run: python scripts/build_client_core.py --github-env
+        run: python scripts/build_client_core.py --android-host-config --github-env
       - name: Install pinned native Android build dependencies
         working-directory: .
         shell: bash
@@ -777,6 +850,11 @@ jobs:
       - name: Self-test QeliMac platform adapters
         working-directory: qeli-mac
         run: dotnet exec QeliMac/bin/Release/net10.0/QeliMac.dll selftest
+      - name: Test QeliMac dashboard and log layout headlessly
+        working-directory: qeli-mac
+        run: |
+          dotnet build QeliMac/QeliMac.csproj -c Release -p:QeliBuildTools=true --artifacts-path "$RUNNER_TEMP/qeli-mac-ui"
+          dotnet exec "$RUNNER_TEMP/qeli-mac-ui/bin/QeliMac/release/QeliMac.dll" ui-memory-selftest
       - name: Render macOS build assets without privileged recovery
         working-directory: qeli-mac
         shell: bash
@@ -1033,7 +1111,7 @@ jobs:
               --target ${{ matrix.target }}
           else
             RUSTFLAGS='' cargo +${{ matrix.toolchain }} zigbuild --locked --jobs 1 \
-              --release --bin qeli-client --no-default-features --features client-bin \
+              --release --bin qeli-client --no-default-features --features client-bin,experimental-peer-client \
               --target ${{ matrix.target }}
           fi
       - name: Verify static target ELF

@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--android", action="store_true")
+    p.add_argument("--android-host-config", action="store_true",
+                   help="build the host ConfigCore with the Android INI schema")
     p.add_argument("--abis", nargs="+", choices=["arm64-v8a", "x86_64"], default=["arm64-v8a", "x86_64"])
     p.add_argument("--debug", action="store_true")
     p.add_argument("--offline", action="store_true")
@@ -39,7 +41,11 @@ def main() -> None:
             p.error(f"Install Android NDK {DEFAULT_ANDROID_NDK} and cargo-ndk {DEFAULT_CARGO_NDK_VERSION}; set ANDROID_NDK_HOME")
         command += ["ndk", "--platform", "28", "-o", str(stage)]
         for abi in a.abis: command += ["-t", abi]
-    command += ["build", "--manifest-path", str(ROOT / "qeli/Cargo.toml"), "--locked", "--no-default-features", "--features", "transport-core-ffi", "--lib"]
+    features = "transport-core-ffi"
+    if a.android or a.android_host_config or platform.system() in ("Darwin", "Windows"):
+        features += ",experimental-peer-client"
+    command += ["build", "--manifest-path", str(ROOT / "qeli/Cargo.toml"), "--locked",
+                "--no-default-features", "--features", features, "--lib"]
     if not a.debug: command += ["--release"]
     if a.offline: command += ["--offline"]
     # cargo-ndk reads project metadata before forwarding --manifest-path to cargo.

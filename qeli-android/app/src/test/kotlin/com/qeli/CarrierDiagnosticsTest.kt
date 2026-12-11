@@ -2,6 +2,7 @@ package com.qeli
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -76,6 +77,100 @@ class CarrierDiagnosticsTest {
         val result = sampler.sample(terminal.toString())
         assertTrue(JSONObject(result.snapshot!!).getBoolean("finished"))
         assertTrue(result.lines.single().contains("local_Bps=unavailable"))
+    }
+
+    private fun peer(path: String, reason: String, udpBytes: Long = 100): JSONObject = JSONObject()
+        .put("path", path).put("reason", reason)
+        .put("vpn_address", "10.77.0.3").put("wan_address", "secret.example")
+        .put("udp_tx_bytes", udpBytes).put("udp_rx_bytes", 60)
+        .put("tcp_tx_bytes", 40).put("tcp_rx_bytes", 20).put("relay_admitted_bytes", 10)
+
+    @Test
+    fun `direct peer samples log transitions and export numeric totals without addresses`() {
+        val sampler = CarrierDiagnosticsSampler()
+        fun sample(elapsed: Long, path: String, reason: String) = sampler.sample(
+            snapshot(elapsed, 1000).put("peer_direct", peer(path, reason)).toString(),
+            includeCarrierLines = false,
+        )
+        val udp = sample(1000, "udp", "udp_verified")
+        assertTrue(udp.lines.single().contains("path=udp"))
+        assertFalse(udp.snapshot!!.contains("10.77.0.3"))
+        assertFalse(udp.snapshot!!.contains("secret.example"))
+        assertTrue(sample(2000, "udp", "udp_verified").lines.isEmpty())
+        assertTrue(sample(3000, "tcp", "udp_unavailable_tcp_verified").lines.single().contains("path=tcp"))
+        assertTrue(sample(4000, "server", "no_verified_direct_path").lines.single().contains("path=server"))
+        val terminal = snapshot(5000, 1000).put("finished", true).put("runtime_available", false)
+            .put("peer_direct", peer("shutdown", "session_closed", udpBytes = 125))
+        val finished = sampler.sample(terminal.toString())
+        assertTrue(finished.lines.first().contains("path=shutdown"))
+        assertTrue(finished.lines.first().contains("udp_tx_bytes=125"))
+        assertTrue(JSONObject(finished.snapshot!!).getJSONObject("peer_direct").getLong("udp_tx_bytes") == 125L)
+    }
+
+    @Test
+    fun `automatic peer reports track each connection and omit both addresses`() {
+        val sampler = CarrierDiagnosticsSampler()
+        fun sample(elapsed: Long, first: JSONObject, swapped: Boolean = false): CarrierDiagnosticsSample {
+            val one = first.put("peer_id", 1)
+            val two = peer("udp", "udp_verified").put("peer_id", 2)
+            val peers = if (swapped) JSONArray().put(two).put(one) else JSONArray().put(one).put(two)
+            return sampler.sample(snapshot(elapsed, 1000).put("peer_direct_peers", peers).toString(),
+                includeCarrierLines = false)
+        }
+        val both = sample(1000, peer("udp", "udp_verified"))
+        assertTrue(both.lines.size == 2)
+        assertFalse(both.snapshot!!.contains("10.77.0.3"))
+        assertFalse(both.snapshot!!.contains("secret.example"))
+        assertTrue(sample(2000, peer("udp", "udp_verified"), swapped = true).lines.isEmpty())
+        val fallback = sample(3000, peer("tcp", "udp_unavailable_tcp_verified"), swapped = true)
+        assertTrue(fallback.lines.single().contains("path=tcp"))
+        assertTrue(fallback.lines.single().contains("peer_id=1"))
+    }
+
+    @Test
+    fun `many peers retain their path rows and the total count`() {
+        val peers = JSONArray()
+        repeat(64) { peers.put(peer("udp", "udp_verified").put("peer_id", it + 1)) }
+        val clean = JSONObject(CarrierDiagnostics.sanitize(snapshot(1000, 1000)
+            .put("peer_direct_peers", peers).put("peer_direct_peer_count", 70).toString())!!)
+        assertTrue(clean.getJSONArray("peer_direct_peers").length() == 64)
+        assertTrue(clean.getLong("peer_direct_peer_count") == 70L)
+        assertFalse(clean.toString().contains("10.77.0.3"))
+    }
+
+    @Test
+    fun `direct peer activity reflects recent payload and resets when samples change generation`() {
+        val sampler = CarrierDiagnosticsSampler()
+        fun sample(elapsed: Long, udp: Long, tcp: Long, run: Long = 1, total: Long = 1) =
+            sampler.sample(snapshot(elapsed, 1000, run = run)
+                .put("peer_direct_peers", JSONArray().put(
+                    peer("server", "no_verified_direct_path", udpBytes = udp)
+                        .put("peer_id", 1).put("tcp_rx_bytes", tcp)
+                )).put("peer_direct_peer_count", total).toString(), includeCarrierLines = false)
+                .directPeerActivity
+
+        assertNull(sample(1000, 0, 0))
+        assertEquals(DirectPeerActivity.UDP, sample(2000, 100, 0))
+        assertEquals(DirectPeerActivity.TCP, sample(3000, 100, 50))
+        assertEquals(DirectPeerActivity.UDP_AND_TCP, sample(4000, 120, 80))
+        assertEquals(DirectPeerActivity.NONE, sample(5000, 120, 80))
+        assertNull(sample(6000, 120, 80, total = 2))
+        assertNull(sample(1000, 120, 80, run = 2))
+        assertNull(sampler.sample(null).directPeerActivity)
+    }
+
+    @Test
+    fun `a malformed peer record does not discard the carrier snapshot`() {
+        for (invalid in listOf(
+            peer("udp", "no_live_grant"),
+            peer("udp", "udp_verified", udpBytes = -1),
+            peer("udp", "udp_verified").put("tcp_tx_bytes", "private"),
+        )) {
+            val clean = JSONObject(CarrierDiagnostics.sanitize(snapshot(1000, 1000)
+                .put("peer_direct", invalid).toString())!!)
+            assertFalse(clean.has("peer_direct"))
+            assertTrue(clean.getJSONArray("carriers").length() == 1)
+        }
     }
 
     @Test

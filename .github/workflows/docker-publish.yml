@@ -1,8 +1,9 @@
 name: docker-publish
 
 # Build the multi-arch qeli image (both roles, all deps) and publish it to GHCR
-# on release tags. Only the highest stable Git version may update `latest`.
-# Manual runs (workflow_dispatch) build from the selected branch/tag.
+# on release tags. The highest published prerelease owns `latest` only until
+# the first stable release; afterwards only the highest published stable can.
+# Release events and the opt-in manual promotion never rebuild an image.
 #
 # Result: users never rebuild — `docker pull ghcr.io/litvinovtd/qeli:latest`.
 # The Dockerfile itself is version-agnostic (it builds whatever source is checked
@@ -11,7 +12,22 @@ name: docker-publish
 on:
   push:
     tags: ['v*']            # v0.7.3, v0.8.0, …
+  release:
+    types: [published, released]
   workflow_dispatch:        # manual run to (re)publish the current ref
+    inputs:
+      verify_only:
+        description: 'Build and smoke all three platforms on their runners, without a registry push'
+        type: boolean
+        default: false
+      recover_085:
+        description: 'Recover the immutable v0.8.5 Beta from dev; never promote latest'
+        type: boolean
+        default: false
+      latest_only:
+        description: 'Promote an already published and verified version; never build'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,34 +36,113 @@ permissions:
   id-token: write           # OIDC token for the signed build attestation (R-02)
   attestations: write       # record the attestation against this repo (R-02)
 
-# Serialize publication across refs; per-ref groups would still race on latest.
-# GitHub may replace a pending run; an executing publication is never cancelled.
-concurrency:
-  group: docker-publish
-  cancel-in-progress: false
-
 jobs:
-  publish:
-    runs-on: ubuntu-latest
+  verify:
+    name: Verify Docker image (${{ matrix.platform }})
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_only }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            machine: x86_64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            machine: aarch64
+          - platform: linux/arm/v7
+            runner: ubuntu-latest
+            machine: armv7l
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        if: matrix.platform == 'linux/arm/v7'
+        with:
+          platforms: arm
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build and load the real Qeli image locally
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: release/docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          tags: qeli:verification
+          push: false
+          load: true
+          provenance: false
+          sbom: false
+      - name: Smoke-test the locally loaded image
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          MACHINE: ${{ matrix.machine }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("qeli/Cargo.toml").read_text())["package"]["version"])')
+          smoke=(docker run --pull=never --rm --platform "$PLATFORM")
+          test "$("${smoke[@]}" --entrypoint uname qeli:verification -m)" = "$MACHINE"
+          test "$("${smoke[@]}" --entrypoint /usr/local/bin/qeli qeli:verification --version)" = "qeli $version"
+          "${smoke[@]}" --entrypoint /usr/local/bin/qeli qeli:verification licenses --file rust/Qeli-AGPL-3.0.txt > "$RUNNER_TEMP/qeli-docker-license.txt"
+          cmp qeli/third-party-notices/rust/Qeli-AGPL-3.0.txt "$RUNNER_TEMP/qeli-docker-license.txt"
+          "${smoke[@]}" --entrypoint /bin/sh qeli:verification -ec 'test -x /usr/local/bin/entrypoint.sh; command -v ip; command -v iptables; command -v nft; test -s /usr/share/qeli/server.conf.example; test -s /usr/share/qeli/client.conf.example'
+          printf 'Verified qeli %s on %s (%s), image %s\n' "$version" "$PLATFORM" "$MACHINE" "$(docker image inspect qeli:verification --format '{{.Id}}')"
+
+  publish:
+    if: ${{ github.event_name != 'release' && !inputs.latest_only && !inputs.verify_only }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: docker-publish
+      queue: max # Keep pending version builds instead of replacing them.
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.recover_085 && github.sha || github.ref }}
           fetch-depth: 0
+
+      - name: Admit immutable v0.8.5 Beta recovery and corrected documentation
+        id: recovery
+        if: inputs.recover_085
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/docker_recover_085.py
+
+      - name: Check out and certify only the original release source
+        if: inputs.recover_085
+        env:
+          RELEASE_SOURCE: ${{ steps.recovery.outputs.source }}
+        run: |
+          git checkout --detach "$RELEASE_SOURCE"
+          python3 -B scripts/release_tag.py --tag v0.8.5 --require-certification
 
       - name: Validate publication ref
         id: ref
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/docker_publish_ref.py --require-published-stable
+          RECOVER_085: ${{ inputs.recover_085 || false }}
+        shell: bash
+        run: |
+          if [ "$RECOVER_085" = 'true' ]; then
+            printf 'release_tag=false\nlatest_release=false\n' >> "$GITHUB_OUTPUT"
+          else
+            python3 -B scripts/docker_publish_ref.py --require-published-stable
+          fi
 
       - name: Admit release tag, runtime certification and exact-commit CI
-        if: steps.ref.outputs.release_tag == 'true'
+        if: ${{ !inputs.recover_085 && steps.ref.outputs.release_tag == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         # A tag starts CI and publication together. Wait for that exact CI;
         # failed/missing/mismatched CI still refuses before login or image push.
-        run: python3 scripts/release_tag.py --tag "$GITHUB_REF_NAME" --require-ci --wait-ci 1800 --require-certification
+        run: python3 scripts/release_tag.py --tag "$GITHUB_REF_NAME" --require-ci --wait-ci 7200 --require-certification
 
       - name: Validate native legal resources before Docker publication
         run: python3 scripts/native_licenses.py
@@ -64,28 +159,34 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Keep version/SHA tags; latest requires the highest stable Git version.
+      # Push only version/SHA tags before the smoke tests and attestation.
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: latest=false
+          labels: ${{ inputs.recover_085 && format('org.opencontainers.image.revision={0}', steps.recovery.outputs.source) || '' }}
           tags: |
+            type=raw,value=${{ steps.recovery.outputs.version || 'unused' }},enable=${{ inputs.recover_085 || false }}
             type=semver,pattern={{version}},enable=${{ steps.ref.outputs.release_tag }}
-            type=sha,format=long
-            # Old stable versions, branches and RCs cannot overwrite latest.
-            # Numeric comparison is independent of workflow queue ordering.
-            type=raw,value=latest,enable=${{ steps.ref.outputs.latest_release }}
+            type=sha,format=long,enable=${{ !inputs.recover_085 }}
 
       # Publish immutable/version tags first; latest stays unchanged until checks pass.
       - name: Exclude latest from the initial image push
         id: version_tags
         env:
           METADATA_TAGS: ${{ steps.meta.outputs.tags }}
+          RECOVERY_SOURCE: ${{ steps.recovery.outputs.source }}
+          IMAGE: ghcr.io/${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          tags=$(printf '%s\n' "$METADATA_TAGS" | grep -v ':latest$')
+          if [ -n "$RECOVERY_SOURCE" ]; then
+            # Do not expose the version tag until runtime smoke and attestation pass.
+            tags="$IMAGE:sha-$RECOVERY_SOURCE"
+          else
+            tags=$(printf '%s\n' "$METADATA_TAGS" | grep -v ':latest$')
+          fi
           test -n "$tags"
           {
             echo 'tags<<QELI_IMAGE_TAGS'
@@ -96,7 +197,8 @@ jobs:
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: .                              # repo root (the build context)
+          # The remote Git context records the immutable release SHA in recovery provenance.
+          context: ${{ inputs.recover_085 && format('https://github.com/{0}.git#{1}', github.repository, steps.recovery.outputs.source) || '.' }}
           file: release/docker/Dockerfile
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: true
@@ -157,14 +259,56 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
-      - name: Promote verified latest
-        if: steps.ref.outputs.latest_release == 'true'
+      - name: Publish the verified v0.8.5 Beta version only
+        if: inputs.recover_085
         env:
           IMAGE: ghcr.io/${{ github.repository }}
           DIGEST: ${{ steps.build.outputs.digest }}
+          VERSION: ${{ steps.recovery.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
-          actual=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          test "$VERSION" = '0.8.5'
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          actual=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}' | tr -d '"')
           test "$actual" = "$DIGEST"
+
+  latest:
+    name: Promote verified latest without a build
+    needs: publish
+    if: >-
+      ${{ !cancelled() && github.repository == 'litvinovtd/qeli' && !inputs.recover_085 && !inputs.verify_only &&
+          ((needs.publish.result == 'skipped' && (github.event_name == 'release' || inputs.latest_only)) ||
+           (needs.publish.result == 'success' && github.ref_type == 'tag')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    # Promotions reconcile the current release inventory, so replacing a
+    # pending check cannot cause a lost update or cancel a queued build.
+    concurrency:
+      group: docker-latest
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify eligibility, OCI index and signature, then move only latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          MODE: ${{ inputs.latest_only && 'manual' || github.event_name == 'release' && 'release' || 'build' }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: python3 -B scripts/docker_latest.py --tag "$REQUESTED_TAG" --mode "$MODE" --digest "$DIGEST"

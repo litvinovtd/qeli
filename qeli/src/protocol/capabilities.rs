@@ -39,6 +39,21 @@ pub mod server_capability {
     pub const TCP_SLOT_PROBE_V1: u64 = 1 << 12;
     pub const UDP_MANUAL_PAYLOAD_V1: u64 = 1 << 13;
     pub const UDP_MANUAL_PAYLOAD_AUTH_V1: u64 = 1 << 14;
+    pub const PEER_AUTHORIZATION_V1: u64 = 1 << 15;
+    pub const PEER_DISCOVERY_V1: u64 = 1 << 16;
+    pub const PEER_CONTINUITY_V1: u64 = 1 << 17;
+    pub const PEER_LAN_V1: u64 = 1 << 18;
+    pub const PEER_LAN_V2: u64 = 1 << 26;
+    pub const PEER_LAN_HOST_V1: u64 = 1 << 27;
+    /// Direct transport without ALPN, with the wire version confirmed inside TLS.
+    pub const PEER_DISCOVERY_V2: u64 = 1 << 28;
+    pub const PEER_LIFECYCLE_V1: u64 = 1 << 19;
+    pub const TCP_ACK_RECOVERY_V1: u64 = 1 << 20;
+    pub const TCP_ACK_RECOVERY_V2: u64 = 1 << 21;
+    pub const PEER_TELEMETRY_V1: u64 = 1 << 22;
+    pub const PEER_REVOKE_ACK_V1: u64 = 1 << 23;
+    pub const PEER_DETAILS_V1: u64 = 1 << 25;
+    pub const PEER_CIPHER_V1: u64 = 1 << 24;
     pub const ROAMING_RESERVED: u64 =
         UDP_ROAM_V1 | TCP_RESUME_V1 | TCP_HANDOVER_V1 | TCP_RESUME_V2 | TCP_HANDOVER_V2;
 }
@@ -61,6 +76,19 @@ pub mod client_capability {
     pub const TCP_SLOT_PROBE_V1: u64 = 1 << 11;
     pub const UDP_MANUAL_PAYLOAD_V1: u64 = 1 << 12;
     pub const UDP_MANUAL_PAYLOAD_AUTH_V1: u64 = 1 << 13;
+    pub const PEER_AUTHORIZATION_V1: u64 = 1 << 14;
+    pub const PEER_DISCOVERY_V1: u64 = 1 << 15;
+    pub const PEER_CONTINUITY_V1: u64 = 1 << 16;
+    pub const PEER_LAN_V1: u64 = 1 << 17;
+    pub const PEER_LAN_V2: u64 = 1 << 23;
+    pub const PEER_LAN_HOST_V1: u64 = 1 << 24;
+    /// Direct transport without ALPN, with the wire version confirmed inside TLS.
+    pub const PEER_DISCOVERY_V2: u64 = 1 << 25;
+    pub const PEER_LIFECYCLE_V1: u64 = 1 << 18;
+    pub const PEER_TELEMETRY_V1: u64 = 1 << 19;
+    pub const PEER_REVOKE_ACK_V1: u64 = 1 << 20;
+    pub const PEER_DETAILS_V1: u64 = 1 << 22;
+    pub const PEER_CIPHER_V1: u64 = 1 << 21;
     pub const ROAMING_RESERVED: u64 =
         UDP_ROAM_V1 | TCP_RESUME_V1 | TCP_HANDOVER_V1 | TCP_RESUME_V2 | TCP_HANDOVER_V2;
 }
@@ -91,10 +119,71 @@ pub fn manual_udp_payload_negotiated(
     })
 }
 
+#[cfg(test)]
+#[test]
+fn peer_capabilities_preserve_existing_tcp_recovery_bits() {
+    use server_capability::*;
+    let tcp = TCP_ACK_RECOVERY_V1 | TCP_ACK_RECOVERY_V2;
+    let peer = PEER_TELEMETRY_V1 | PEER_REVOKE_ACK_V1;
+    assert_eq!(peer.count_ones(), 2);
+    assert_eq!(peer & tcp, 0);
+    let capabilities = ServerCapabilities {
+        bits: CONTROL_V2 | tcp | peer,
+    };
+    assert_eq!(
+        capabilities.with_peer_authorization(false).bits,
+        CONTROL_V2 | tcp
+    );
+    assert_eq!(
+        capabilities.with_peer_authorization(true).contains(peer),
+        cfg!(feature = "experimental-peer-control")
+    );
+}
+
 impl ServerCapabilities {
     pub const fn contains(self, required: u64) -> bool {
         self.bits & required == required
     }
+
+    pub const fn with_peer_authorization(mut self, profile_allows: bool) -> Self {
+        const FEATURES: u64 = server_capability::PEER_AUTHORIZATION_V1
+            | server_capability::PEER_DISCOVERY_V2
+            | server_capability::PEER_CONTINUITY_V1
+            | server_capability::PEER_LIFECYCLE_V1
+            | server_capability::PEER_TELEMETRY_V1
+            | server_capability::PEER_REVOKE_ACK_V1
+            | server_capability::PEER_CIPHER_V1
+            | server_capability::PEER_DETAILS_V1;
+        // V1 uses ALPN on the direct sockets. Keep its assigned bit reserved.
+        self.bits &= !(FEATURES | server_capability::PEER_DISCOVERY_V1);
+        if cfg!(feature = "experimental-peer-control")
+            && profile_allows
+            && self.contains(server_capability::CONTROL_V2)
+        {
+            self.bits |= FEATURES;
+        }
+        self
+    }
+}
+
+pub fn peer_authorization_negotiated(
+    server: ServerCapabilities,
+    client: Option<ClientCapabilities>,
+) -> bool {
+    let client_required = client_capability::CONTROL_V2 | client_capability::PEER_AUTHORIZATION_V1;
+    server.contains(server_capability::CONTROL_V2 | server_capability::PEER_AUTHORIZATION_V1)
+        && client.is_some_and(|client| client.core_bits & client_required == client_required)
+}
+
+pub fn peer_discovery_negotiated(
+    server: ServerCapabilities,
+    client: Option<ClientCapabilities>,
+) -> bool {
+    let required = client_capability::PEER_DISCOVERY_V2 | client_capability::PEER_CONTINUITY_V1;
+    peer_authorization_negotiated(server, client)
+        && server
+            .contains(server_capability::PEER_DISCOVERY_V2 | server_capability::PEER_CONTINUITY_V1)
+        && client.is_some_and(|c| c.core_bits & required == required)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +223,13 @@ pub const fn implemented_server_capabilities() -> ServerCapabilities {
         | server_capability::TCP_HANDOVER_V2;
     #[cfg(all(feature = "experimental-roaming", target_os = "linux"))]
     let bits = bits | server_capability::TCP_SLOT_PROBE_V1;
+    #[cfg(all(
+        feature = "experimental-roaming",
+        feature = "server",
+        target_os = "linux"
+    ))]
+    let bits =
+        bits | server_capability::TCP_ACK_RECOVERY_V1 | server_capability::TCP_ACK_RECOVERY_V2;
     ServerCapabilities { bits }
 }
 
@@ -141,8 +237,10 @@ pub const fn implemented_server_capabilities() -> ServerCapabilities {
 pub const fn server_capabilities_for_profile(roaming_enabled: bool) -> ServerCapabilities {
     let mut capabilities = implemented_server_capabilities();
     if !roaming_enabled {
-        capabilities.bits &=
-            !(server_capability::ROAMING_RESERVED | server_capability::TCP_SLOT_PROBE_V1);
+        capabilities.bits &= !(server_capability::ROAMING_RESERVED
+            | server_capability::TCP_SLOT_PROBE_V1
+            | server_capability::TCP_ACK_RECOVERY_V1
+            | server_capability::TCP_ACK_RECOVERY_V2);
     }
     capabilities
 }
@@ -157,7 +255,10 @@ pub const fn implemented_udp_server_capabilities() -> ServerCapabilities {
     #[cfg(feature = "experimental-roaming")]
     {
         ServerCapabilities {
-            bits: (capabilities.bits & !server_capability::TCP_SLOT_PROBE_V1)
+            bits: (capabilities.bits
+                & !(server_capability::TCP_SLOT_PROBE_V1
+                    | server_capability::TCP_ACK_RECOVERY_V1
+                    | server_capability::TCP_ACK_RECOVERY_V2))
                 | server_capability::UDP_ROAM_V1,
         }
     }
@@ -171,8 +272,10 @@ pub const fn implemented_udp_server_capabilities() -> ServerCapabilities {
 pub const fn udp_server_capabilities_for_profile(roaming_enabled: bool) -> ServerCapabilities {
     let mut capabilities = implemented_udp_server_capabilities();
     if !roaming_enabled {
-        capabilities.bits &=
-            !(server_capability::ROAMING_RESERVED | server_capability::TCP_SLOT_PROBE_V1);
+        capabilities.bits &= !(server_capability::ROAMING_RESERVED
+            | server_capability::TCP_SLOT_PROBE_V1
+            | server_capability::TCP_ACK_RECOVERY_V1
+            | server_capability::TCP_ACK_RECOVERY_V2);
     }
     capabilities
 }
@@ -325,6 +428,64 @@ pub fn negotiate_client_capabilities(
 
     let roaming_path = crate::transport_core::platform_capability::ROAMING_PATH;
     let mut core_bits = implemented_client_core_capabilities();
+    #[cfg(all(
+        any(target_os = "windows", target_os = "macos", target_os = "ios"),
+        feature = "experimental-peer-client"
+    ))]
+    let native_underlay =
+        platform_bits & crate::transport_core::platform_capability::NATIVE_PEER_UNDERLAY_READY != 0;
+    #[cfg(all(
+        not(any(target_os = "windows", target_os = "macos", target_os = "ios")),
+        feature = "experimental-peer-client"
+    ))]
+    let native_underlay = false;
+    #[cfg(feature = "experimental-peer-client")]
+    if (cfg!(target_os = "linux")
+        || native_underlay
+        || (cfg!(all(target_os = "android", feature = "transport-core-ffi"))
+            && platform_bits & crate::transport_core::platform_capability::SOCKET_PROTECT != 0))
+        && config.routing.peer_direct
+        && server
+            .contains(server_capability::PEER_DISCOVERY_V2 | server_capability::PEER_CONTINUITY_V1)
+        && config.tun.device_type.eq_ignore_ascii_case("tun")
+        && config.auth.server_public_key.is_some()
+        && config.auth.bind_static_to_session
+        && server.contains(server_capability::CONTROL_V2 | server_capability::PEER_AUTHORIZATION_V1)
+    {
+        core_bits |= client_capability::PEER_AUTHORIZATION_V1
+            | client_capability::PEER_DISCOVERY_V2
+            | client_capability::PEER_CONTINUITY_V1;
+        if server.contains(server_capability::PEER_LIFECYCLE_V1) {
+            core_bits |= client_capability::PEER_LIFECYCLE_V1;
+        }
+        if server.contains(server_capability::PEER_TELEMETRY_V1) {
+            core_bits |= client_capability::PEER_TELEMETRY_V1;
+        }
+        if server.contains(server_capability::PEER_REVOKE_ACK_V1) {
+            core_bits |= client_capability::PEER_REVOKE_ACK_V1;
+        }
+        if server.contains(server_capability::PEER_CIPHER_V1) {
+            core_bits |= client_capability::PEER_CIPHER_V1;
+        }
+        if server.contains(server_capability::PEER_DETAILS_V1) {
+            core_bits |= client_capability::PEER_DETAILS_V1;
+        }
+        if server.contains(server_capability::PEER_LAN_V2 | server_capability::PEER_LAN_HOST_V1) {
+            core_bits |= client_capability::PEER_LAN_HOST_V1;
+        }
+    }
+    #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+    if core_bits & client_capability::PEER_DISCOVERY_V2 != 0
+        && server.contains(server_capability::PEER_LAN_V1)
+        && config.routing.forward
+        && !config.routing.gateway_nat
+        && !config.routing.exit_node
+    {
+        core_bits |= client_capability::PEER_LAN_V1;
+        if server.contains(server_capability::PEER_LAN_V2) {
+            core_bits |= client_capability::PEER_LAN_V2;
+        }
+    }
     let explicit_mtu_blocks_ipv6 = config.tun.mtu > 0 && config.tun.mtu < 1280;
     if explicit_mtu_blocks_ipv6 {
         if config.routing.ipv6 == ClientIpv6Policy::Required {
@@ -675,6 +836,140 @@ pub fn split_client_capabilities(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_authorization_requires_experimental_server_profile_and_client_opt_in() {
+        let client = ClientCapabilities {
+            core_bits: client_capability::CONTROL_V2 | client_capability::PEER_AUTHORIZATION_V1,
+            ..ClientCapabilities::default()
+        };
+        for stock in [
+            implemented_server_capabilities(),
+            implemented_udp_server_capabilities(),
+        ] {
+            assert!(!peer_authorization_negotiated(stock, Some(client)));
+            assert!(!peer_authorization_negotiated(
+                stock.with_peer_authorization(false),
+                Some(client)
+            ));
+            assert!(!peer_authorization_negotiated(
+                stock
+                    .with_peer_authorization(true)
+                    .with_peer_authorization(false),
+                Some(client)
+            ));
+            assert!(!peer_authorization_negotiated(
+                stock.with_peer_authorization(true),
+                None
+            ));
+            let supported = cfg!(all(
+                feature = "experimental-peer-control",
+                feature = "experimental-roaming"
+            ));
+            assert_eq!(
+                peer_authorization_negotiated(stock.with_peer_authorization(true), Some(client)),
+                supported
+            );
+        }
+        assert_eq!(
+            implemented_client_core_capabilities() & client_capability::PEER_AUTHORIZATION_V1,
+            0
+        );
+    }
+
+    #[test]
+    fn peer_discovery_requires_v2_on_both_sessions() {
+        let server = ServerCapabilities {
+            bits: server_capability::CONTROL_V2
+                | server_capability::PEER_AUTHORIZATION_V1
+                | server_capability::PEER_CONTINUITY_V1
+                | server_capability::PEER_DISCOVERY_V2,
+        };
+        let client = ClientCapabilities {
+            core_bits: client_capability::CONTROL_V2
+                | client_capability::PEER_AUTHORIZATION_V1
+                | client_capability::PEER_CONTINUITY_V1
+                | client_capability::PEER_DISCOVERY_V2,
+            platform_bits: 0,
+            ipv6_policy: ClientIpv6Policy::Auto,
+            udp_payload_size: None,
+        };
+        let legacy_server = ServerCapabilities {
+            bits: (server.bits & !server_capability::PEER_DISCOVERY_V2)
+                | server_capability::PEER_DISCOVERY_V1,
+        };
+        let legacy_client = ClientCapabilities {
+            core_bits: (client.core_bits & !client_capability::PEER_DISCOVERY_V2)
+                | client_capability::PEER_DISCOVERY_V1,
+            ..client
+        };
+        assert!(peer_discovery_negotiated(server, Some(client)));
+        assert!(!peer_discovery_negotiated(server, Some(legacy_client)));
+        assert!(!peer_discovery_negotiated(legacy_server, Some(client)));
+        assert!(!peer_discovery_negotiated(
+            legacy_server,
+            Some(legacy_client)
+        ));
+        assert!(!legacy_server
+            .with_peer_authorization(true)
+            .contains(server_capability::PEER_DISCOVERY_V1));
+    }
+
+    #[test]
+    #[cfg(feature = "experimental-peer-client")]
+    fn peer_consent_needs_the_local_lease_policy_and_pinned_server_session() {
+        let doc = crate::config::format::IniDoc::parse("[qeli]\nserver=10.77.0.1:443\n").unwrap();
+        let mut cfg = crate::config::client::ClientConfig::from_ini(&doc).unwrap();
+        let server = ServerCapabilities {
+            bits: server_capability::AUTH_EXT_V1
+                | server_capability::CONTROL_V2
+                | server_capability::PEER_AUTHORIZATION_V1
+                | server_capability::PEER_DISCOVERY_V2
+                | server_capability::PEER_CONTINUITY_V1,
+        };
+        let negotiated = |cfg: &crate::config::client::ClientConfig, server| {
+            peer_authorization_negotiated(
+                server,
+                negotiate_client_capabilities(cfg, Some(server), 0).unwrap(),
+            )
+        };
+        assert!(!negotiated(&cfg, server));
+        cfg.routing.peer_direct = true;
+        assert!(!negotiated(&cfg, server));
+        cfg.auth.server_public_key = Some("12".repeat(32));
+        assert_eq!(negotiated(&cfg, server), cfg!(target_os = "linux"));
+        let old_server = ServerCapabilities {
+            bits: (server.bits & !server_capability::PEER_DISCOVERY_V2)
+                | server_capability::PEER_DISCOVERY_V1,
+        };
+        assert!(!negotiated(&cfg, old_server));
+        // Platform bits, even all of them, cannot opt an unsupported OS into peer exchange.
+        assert_eq!(
+            peer_authorization_negotiated(
+                server,
+                negotiate_client_capabilities(&cfg, Some(server), u64::MAX).unwrap()
+            ),
+            cfg!(any(
+                target_os = "linux",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios",
+                all(target_os = "android", feature = "transport-core-ffi")
+            ))
+        );
+        #[cfg(target_os = "windows")]
+        {
+            cfg.routing.kill_switch = true;
+            assert!(!negotiated(&cfg, server));
+            cfg.routing.kill_switch = false;
+        }
+        assert!(!negotiated(&cfg, implemented_server_capabilities()));
+        cfg.auth.bind_static_to_session = false;
+        assert!(!negotiated(&cfg, server));
+        cfg.auth.bind_static_to_session = true;
+        cfg.tun.device_type = "tap".into();
+        assert!(!negotiated(&cfg, server));
+    }
 
     #[test]
     fn server_trailer_preserves_both_legacy_proof_shapes() {

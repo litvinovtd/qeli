@@ -33,6 +33,9 @@ public static class KillSwitch
     private static string? _strictTunAlias;
     private static string[] _strictServers = Array.Empty<string>();
     private static string[] _strictDns = Array.Empty<string>();
+    private static Dictionary<ulong, WindowsPeerScope> _strictPeers = new();
+    private static bool _peerPolicyFaulted;
+    private const int MaxPeerSockets = 128;
 
     private static string StatePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -319,7 +322,8 @@ public static class KillSwitch
     }
 
     private static void ReplaceStrictGate(
-        string tunAlias, IEnumerable<string> servers, IEnumerable<string> dnsServers)
+        string tunAlias, IEnumerable<string> servers, IEnumerable<string> dnsServers,
+        Dictionary<ulong, WindowsPeerScope>? peers = null)
     {
         var nextServers = servers.ToArray();
         var nextDns = dnsServers.ToArray();
@@ -328,14 +332,71 @@ public static class KillSwitch
             // Open the complete immutable filter before publishing it or closing the current
             // handle. A failed Open leaves the old gate and its metadata untouched. While both
             // filters coexist they can briefly block a carrier, but cannot create a leak.
+            var nextPeers = peers ?? _strictPeers;
             StrictGates.Replace(
-                () => WinDivertKillSwitchGate.Open(tunAlias, nextServers, nextDns),
+                () => WinDivertKillSwitchGate.Open(tunAlias, nextServers, nextDns, nextPeers.Values),
                 () =>
                 {
                     _strictTunAlias = tunAlias;
                     _strictServers = nextServers;
                     _strictDns = nextDns;
+                    _strictPeers = nextPeers;
                 });
+        }
+    }
+
+    internal static int ApplyPeerPermit(ulong id, bool add, WindowsPeerScope scope)
+    {
+        using var operation = AcquireOperation();
+        string? tunnelAlias;
+        string[] servers, resolvers;
+        Dictionary<ulong, WindowsPeerScope> next;
+        lock (StrictGateLock)
+        {
+            tunnelAlias = _strictTunAlias;
+            if (tunnelAlias == null)
+                return add ? 1 : 0;
+            if (add && (_peerPolicyFaulted || _strictPeers.ContainsKey(id)
+                || _strictPeers.Count >= MaxPeerSockets))
+                return 1;
+            servers = _strictServers;
+            resolvers = _strictDns;
+            next = new(_strictPeers);
+        }
+
+        try
+        {
+            if (add)
+            {
+                string? program = Environment.ProcessPath;
+                if (program == null || Path.GetFileName(program).Equals("dotnet.exe",
+                    StringComparison.OrdinalIgnoreCase))
+                    return 1;
+                string alias = scope.ResolveInterface(tunnelAlias);
+                // The old gate still blocks the new ports while the Windows
+                // Firewall records the narrower, application-scoped rules.
+                next.Add(id, scope);
+                // WinDivert has a filter complexity budget. A full table is a
+                // clean refusal; leave the active rules and other peers alone.
+                if (!WinDivertKillSwitchGate.CanInstallPeerFilter(tunnelAlias, servers, resolvers, next.Values))
+                    return 1;
+                Ps(scope.AddRules(id, Group, program, alias), critical: true);
+                ReplaceStrictGate(tunnelAlias, servers, resolvers, next);
+            }
+            else
+            {
+                // Install the stricter kernel gate before releasing the port.
+                // Replacing also drains any retained gate after a failed close.
+                next.Remove(id);
+                ReplaceStrictGate(tunnelAlias, servers, resolvers, next);
+                Ps(WindowsPeerScope.RemoveRules(id, Group), critical: true);
+            }
+            return 0;
+        }
+        catch
+        {
+            lock (StrictGateLock) _peerPolicyFaulted = true;
+            throw;
         }
     }
 
@@ -347,6 +408,8 @@ public static class KillSwitch
             _strictTunAlias = null;
             _strictServers = Array.Empty<string>();
             _strictDns = Array.Empty<string>();
+            _strictPeers = new();
+            _peerPolicyFaulted = false;
         }
     }
 

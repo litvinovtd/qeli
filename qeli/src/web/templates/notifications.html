@@ -1,145 +1,183 @@
-<div x-data="notificationsPage" class="max-w-2xl">
-
-  <!-- Intro -->
-  <div class="card p-5 mb-5" style="background:linear-gradient(180deg,rgba(74,158,255,.05),transparent),var(--bg-card)">
-    <div class="flex items-center gap-2.5 mb-2">
-      <svg class="w-5 h-5" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 01-3.46 0"/></svg>
-      <h2 class="text-base font-semibold text-white">Notifications</h2>
+<div class="notify-page" x-data="notificationsPage" @change.window="languageChanged()" x-cloak>
+  <p class="card notify-notice" x-show="loading && !loaded" role="status">Loading notification settings…</p>
+  <div class="card notify-notice notify-notice-error" x-show="loadFailed" role="alert">
+    <div>
+      <strong>Could not load current notification settings</strong>
+      <p x-text="translate(loadError)" data-i18n-skip></p>
     </div>
-    <p class="text-sm leading-relaxed" style="color:var(--txt-mut)">Get alerted on key server events via Telegram and a generic webhook. The two channels are fully independent — each has its own switch, credentials, event selection and test. Outbound TLS certificates are verified; sends are best-effort and never block the data plane.</p>
+    <button type="button" class="btn btn-ghost btn-sm" @click="init()" :disabled="loading || busy || testingTg || testingWh">Reload</button>
   </div>
 
-  <div x-show="loadFailed" role="alert" class="card p-4 mb-5" style="color:var(--red)">
-    <p x-text="loadError"></p>
-    <button class="btn btn-ghost btn-sm mt-2" @click="init()" :disabled="loading || busy || testingTg || testingWh">Reload</button>
-  </div>
-  <fieldset :disabled="!loaded || loading || loadFailed" style="min-width:0;border:0;padding:0;margin:0">
-  <!-- Server identity — prefixed to every notification (Telegram + webhook) -->
-  <div class="card p-5 mb-5">
-    <label class="field-label">Server name</label>
-    <p class="field-desc">Prefixed to every notification so several servers reporting to one Telegram chat / webhook are distinguishable (e.g. "[prod-eu] …"). Empty = omit.</p>
-    <input class="inp" type="text" x-model="cfg.server_name" placeholder="e.g. prod-eu">
-  </div>
+  <div class="notify-grid" x-show="loaded">
+    <nav class="card notify-channels" aria-labelledby="notify-channels-title">
+      <h2 id="notify-channels-title">Delivery channels</h2>
+      <div class="notify-channel-list">
+        <button type="button" class="notify-channel-link" :aria-pressed="activeChannel === 'telegram'" @click="selectChannel('telegram')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+            <path d="M21 3 3 10.1l6.5 2.4L17 7l-6 7.4V20l3.3-3.5 4 2.9L21 3Z" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="notify-channel-info">
+            <span class="notify-channel-name">Telegram</span>
+            <span class="badge" :class="channelBadge('telegram')" x-text="channelState('telegram')" data-i18n-skip></span>
+          </span>
+        </button>
+        <button type="button" class="notify-channel-link" :aria-pressed="activeChannel === 'webhook'" @click="selectChannel('webhook')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+            <path d="m10 13 4-4m-5 7-2 2a4 4 0 0 1-5-5l4-4a4 4 0 0 1 5 0m4-1 2-2a4 4 0 0 1 5 5l-4 4a4 4 0 0 1-5 0" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="notify-channel-info">
+            <span class="notify-channel-name">Webhook</span>
+            <span class="badge" :class="channelBadge('webhook')" x-text="channelState('webhook')" data-i18n-skip></span>
+          </span>
+        </button>
+      </div>
+    </nav>
 
-  <!-- ── Telegram channel ── -->
-  <div class="card p-5 mb-5">
-    <div class="flex items-center justify-between pb-4 mb-4" style="border-bottom:1px solid var(--line)">
-      <div class="flex items-center gap-2.5">
-        <svg class="w-5 h-5" style="color:#2aabee" fill="currentColor" viewBox="0 0 24 24"><path d="M11.94 2.5a9.5 9.5 0 100 19 9.5 9.5 0 000-19zm4.39 6.54-1.47 6.93c-.11.49-.4.61-.81.38l-2.24-1.65-1.08 1.04c-.12.12-.22.22-.45.22l.16-2.28 4.15-3.75c.18-.16-.04-.25-.28-.09L9.84 13.3l-2.21-.69c-.48-.15-.49-.48.1-.71l8.63-3.33c.4-.15.75.09.62.71z"/></svg>
-        <div>
-          <div class="text-sm font-medium text-white">Telegram</div>
-          <div class="text-xs text-slate-500">Send messages through a Telegram bot.</div>
-        </div>
-      </div>
-      <div class="toggle-wrap" aria-label="Telegram notifications" @click="toggle('telegram_enabled')" :aria-disabled="!canEdit()" :aria-checked="cfg.telegram_enabled">
-        <div class="toggle toggle-lg" :class="cfg.telegram_enabled ? 'bg-blue-600' : 'bg-slate-700'">
-          <div class="toggle-dot" :class="cfg.telegram_enabled ? 'translate-x-5' : 'translate-x-0.5'"></div>
-        </div>
-      </div>
-    </div>
+    <section class="card notify-editor" aria-labelledby="notify-channel-title">
+      <header class="notify-editor-head">
+        <h2 id="notify-channel-title" x-text="channelTitle()" data-i18n-skip></h2>
+        <button type="button" class="notify-switch" role="switch" aria-label="Automatic notifications"
+                :aria-checked="channelEnabled(activeChannel)" :disabled="!canEdit()" @click="toggleChannel()">
+          <span>Automatic notifications</span>
+          <span class="notify-switch-track" aria-hidden="true"></span>
+        </button>
+      </header>
 
-    <fieldset :disabled="!cfg.telegram_enabled" style="min-width:0;border:0;padding:0;margin:0" :style="cfg.telegram_enabled ? '' : 'opacity:.5'">
-      <div class="field">
-        <label class="field-label">Bot token</label>
-        <p class="field-desc">Create a bot with @BotFather and paste its token. Write-only — leave blank to keep the current one.</p>
-        <input class="inp font-mono" type="password" autocomplete="off" x-model="cfg.telegram_token" placeholder="123456:ABC-DEF…">
-        <p x-show="tokenSet" class="text-xs mt-1" style="color:var(--txt-dim)">Current token: <span class="font-mono" x-text="tokenHint"></span></p>
-      </div>
-      <div class="field">
-        <label class="field-label">Chat ID</label>
-        <p class="field-desc">Destination chat — your user id, a group, or a channel (e.g. 123456789 or -1001234567890). Message @userinfobot to get yours.</p>
-        <input class="inp font-mono" type="text" x-model="cfg.telegram_chat_id" placeholder="123456789">
-      </div>
-
-      <div class="section-hdr mt-4">Notify on</div>
-      <div class="space-y-2.5">
-        <template x-for="ev in eventDefs" :key="'tg-' + ev.key">
-          <div class="flex items-center justify-between">
-            <div>
-              <div class="text-sm text-white" x-text="ev.label"></div>
-              <div class="text-xs text-slate-500" x-text="ev.desc"></div>
-            </div>
-            <div class="toggle-wrap" :aria-label="ev.label" @click="toggleEvent('telegram', ev.key)" :aria-disabled="!canEdit() || !cfg.telegram_enabled" :aria-checked="cfg.telegram_events[ev.key]">
-              <div class="toggle toggle-lg" :class="cfg.telegram_events[ev.key] ? 'bg-blue-600' : 'bg-slate-700'">
-                <div class="toggle-dot" :class="cfg.telegram_events[ev.key] ? 'translate-x-5' : 'translate-x-0.5'"></div>
-              </div>
+      <fieldset class="notify-fields" :disabled="!canEdit()" aria-labelledby="notify-destination-title">
+        <h3 id="notify-destination-title">Destination</h3>
+        <div class="notify-telegram-fields" x-show="activeChannel === 'telegram'">
+          <div class="notify-field">
+            <label for="notify-telegram-token">Bot token</label>
+            <input class="inp notify-tech" type="password" id="notify-telegram-token"
+                   aria-describedby="notify-token-help" autocomplete="new-password" spellcheck="false"
+                   x-model="cfg.telegram_token" placeholder="123456:ABC-DEF…">
+            <p id="notify-token-help">
+              <span x-show="!tokenSet">Get a bot token from @BotFather.</span>
+              <span x-show="tokenSet">Leave blank to keep the saved token.</span>
+            </p>
+            <div class="notify-token-status" x-show="tokenSet">
+              <span class="badge badge-green">Token saved</span>
+              <code class="notify-tech" x-text="tokenHint" data-i18n-skip></code>
             </div>
           </div>
-        </template>
-      </div>
-
-      <div class="flex items-center gap-3 mt-4">
-        <button class="btn btn-ghost btn-sm" @click="testChan('telegram')" :disabled="!canEdit() || busy || testingTg">
-          <div x-show="testingTg" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
-          Send test
-        </button>
-        <span x-show="resultFor('telegram')" class="text-xs" :style="resultOk('telegram') ? 'color:var(--green-2)' : 'color:var(--red)'" x-text="chanText(resultFor('telegram'))"></span>
-      </div>
-    </fieldset>
-  </div>
-
-  <!-- ── Webhook channel ── -->
-  <div class="card p-5 mb-5">
-    <div class="flex items-center justify-between pb-4 mb-4" style="border-bottom:1px solid var(--line)">
-      <div class="flex items-center gap-2.5">
-        <svg class="w-5 h-5" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 007.07 0l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.07 0l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
-        <div>
-          <div class="text-sm font-medium text-white">Generic webhook</div>
-          <div class="text-xs text-slate-500">POST a JSON payload to any HTTP(S) endpoint.</div>
-        </div>
-      </div>
-      <div class="toggle-wrap" aria-label="Webhook notifications" @click="toggle('webhook_enabled')" :aria-disabled="!canEdit()" :aria-checked="cfg.webhook_enabled">
-        <div class="toggle toggle-lg" :class="cfg.webhook_enabled ? 'bg-blue-600' : 'bg-slate-700'">
-          <div class="toggle-dot" :class="cfg.webhook_enabled ? 'translate-x-5' : 'translate-x-0.5'"></div>
-        </div>
-      </div>
-    </div>
-
-    <fieldset :disabled="!cfg.webhook_enabled" style="min-width:0;border:0;padding:0;margin:0" :style="cfg.webhook_enabled ? '' : 'opacity:.5'">
-      <div class="field">
-        <label class="field-label">Webhook URL</label>
-        <p class="field-desc">An HTTP(S) endpoint that receives a JSON POST: { event, detail, text, ts }. HTTPS recommended.</p>
-        <input class="inp font-mono" type="text" x-model="cfg.webhook_url" placeholder="https://hooks.example.com/qeli">
-      </div>
-
-      <div class="section-hdr mt-4">Notify on</div>
-      <div class="space-y-2.5">
-        <template x-for="ev in eventDefs" :key="'wh-' + ev.key">
-          <div class="flex items-center justify-between">
-            <div>
-              <div class="text-sm text-white" x-text="ev.label"></div>
-              <div class="text-xs text-slate-500" x-text="ev.desc"></div>
-            </div>
-            <div class="toggle-wrap" :aria-label="ev.label" @click="toggleEvent('webhook', ev.key)" :aria-disabled="!canEdit() || !cfg.webhook_enabled" :aria-checked="cfg.webhook_events[ev.key]">
-              <div class="toggle toggle-lg" :class="cfg.webhook_events[ev.key] ? 'bg-blue-600' : 'bg-slate-700'">
-                <div class="toggle-dot" :class="cfg.webhook_events[ev.key] ? 'translate-x-5' : 'translate-x-0.5'"></div>
-              </div>
-            </div>
+          <div class="notify-field">
+            <label for="notify-telegram-chat-id">Chat ID</label>
+            <input class="inp notify-tech" type="text" id="notify-telegram-chat-id"
+                   aria-describedby="notify-chat-help" spellcheck="false" x-model="cfg.telegram_chat_id" placeholder="123456789">
+            <p id="notify-chat-help">ID of the user, group or channel that receives messages.</p>
           </div>
-        </template>
-      </div>
+        </div>
+        <div class="notify-field" x-show="activeChannel === 'webhook'">
+          <label for="notify-webhook-url">Webhook URL</label>
+          <input class="inp notify-tech" type="url" id="notify-webhook-url" autocomplete="off"
+                 aria-describedby="notify-webhook-help" spellcheck="false"
+                 x-model="cfg.webhook_url" placeholder="https://hooks.example.com/qeli">
+          <p id="notify-webhook-help">Receives events as JSON over HTTP POST. Use HTTPS for encrypted delivery.</p>
+        </div>
+        <div class="notify-test">
+          <div class="notify-test-action">
+            <button type="button" class="btn btn-ghost" @click="testChan(activeChannel)" :disabled="!canTest(activeChannel)"
+                    :aria-busy="testing(activeChannel)">
+              <span x-show="!testing(activeChannel)">Send test</span>
+              <span x-show="testing(activeChannel)">Sending test…</span>
+            </button>
+            <span class="notify-help" x-show="!destinationReady(activeChannel)">Fill in the destination to send a test.</span>
+            <span class="notify-help" x-show="destinationReady(activeChannel)">Uses the values entered here.</span>
+          </div>
+          <div class="notify-test-result" role="status" aria-atomic="true" x-show="resultFor(activeChannel)"
+               :data-kind="resultOk(activeChannel) ? 'success' : 'error'">
+            <strong x-text="testResultTitle(activeChannel)" data-i18n-skip></strong>
+            <span x-text="testResultDetail(activeChannel)" data-i18n-skip></span>
+          </div>
+        </div>
+      </fieldset>
 
-      <div class="flex items-center gap-3 mt-4">
-        <button class="btn btn-ghost btn-sm" @click="testChan('webhook')" :disabled="!canEdit() || busy || testingWh">
-          <div x-show="testingWh" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
-          Send test
-        </button>
-        <span x-show="resultFor('webhook')" class="text-xs" :style="resultOk('webhook') ? 'color:var(--green-2)' : 'color:var(--red)'" x-text="chanText(resultFor('webhook'))"></span>
+      <fieldset class="notify-events" :disabled="!canEdit()" aria-labelledby="notify-events-title">
+        <div class="notify-events-head">
+          <h3 id="notify-events-title">Notify on</h3>
+          <span class="notify-event-count" x-text="eventCount()" data-i18n-skip></span>
+        </div>
+        <p class="notify-event-warning" x-show="channelEnabled(activeChannel) && !hasEvents(activeChannel)">Select at least one event for automatic delivery.</p>
+        <div class="notify-event-list">
+          <template x-for="ev in eventDefs" :key="ev.key">
+            <label class="notify-event">
+              <input type="checkbox" :checked="eventEnabled(ev.key)" @change="toggleEvent(activeChannel, ev.key)"
+                     :aria-label="translate(ev.label)" :aria-describedby="eventDescriptionId(ev.key)">
+              <span class="notify-event-info">
+                <strong x-text="translate(ev.label)" data-i18n-skip></strong>
+                <span :id="eventDescriptionId(ev.key)" x-text="translate(ev.desc)" data-i18n-skip></span>
+              </span>
+            </label>
+          </template>
+        </div>
+      </fieldset>
+    </section>
+
+    <section class="card notify-shared" aria-labelledby="notify-shared-title">
+      <h2 id="notify-shared-title">Shared settings</h2>
+      <div class="notify-field">
+        <label for="notify-server-name">Server name</label>
+        <input class="inp" type="text" id="notify-server-name" aria-describedby="notify-server-name-help"
+               x-model="cfg.server_name" placeholder="e.g. prod-eu" :disabled="!canEdit()">
+        <p id="notify-server-name-help">Shown in messages from both channels. Optional.</p>
       </div>
-    </fieldset>
+    </section>
   </div>
 
-  </fieldset>
-
-  <!-- Save -->
-  <div class="flex justify-end mb-8">
-    <span x-show="loadFailed" class="text-xs mr-3 self-center" style="color:var(--red)">Reload this page before saving.</span>
-    <button class="btn btn-primary" @click="save()" :disabled="!canEdit() || busy || testingTg || testingWh">
-      <div x-show="busy" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
-      Save changes
+  <div class="notify-save card" x-show="loaded" :data-affixed="dirty || busy">
+    <p role="status" x-text="saveStatus()" data-i18n-skip></p>
+    <button type="button" class="btn btn-primary" @click="save()" :disabled="!canSave()" :aria-busy="busy">
+      <span x-show="!busy">Save changes</span><span x-show="busy">Saving…</span>
     </button>
+    <p class="notify-token-warning" x-show="discardingToken()">Saving with Telegram disabled removes the bot token.</p>
+    <p class="notify-save-error" role="alert" x-show="saveError && !loadFailed" x-text="translate(saveError)" data-i18n-skip></p>
   </div>
 
+  <section class="card notify-history" aria-labelledby="delivery-status-title" x-init="loadDeliveryHistory()">
+    <header class="notify-history-head">
+      <h2 id="delivery-status-title">Delivery history</h2>
+      <div class="panel-toolbar">
+        <select class="inp inp-fit" x-model="deliveryChannel" aria-label="Delivery channel">
+          <option value="all">All channels</option>
+          <option value="telegram">Telegram</option>
+          <option value="webhook">Webhook</option>
+        </select>
+        <button type="button" class="btn btn-ghost btn-sm" @click="loadDeliveryHistory()" :disabled="deliveryLoading">Refresh</button>
+      </div>
+    </header>
+    <div class="notify-history-info">
+      <p x-show="deliveryLoading" role="status">Loading…</p>
+      <p class="text-red-400" x-show="deliveryError" role="alert" x-text="translate(deliveryError)" data-i18n-skip></p>
+      <p x-show="workerHistoryUnavailable">Worker delivery history is unavailable.</p>
+      <dl class="notify-history-totals" x-show="deliveryHistory">
+        <div><dt>Last successful delivery</dt><dd x-text="latestDelivery()" data-i18n-skip></dd></div>
+        <div><dt>Discarded deliveries</dt><dd x-text="discardedDeliveries()" data-i18n-skip></dd></div>
+      </dl>
+      <p x-show="deliveryHistory && !deliveryLoading && !deliveryRows.length">No deliveries recorded for this selection.</p>
+    </div>
+    <table class="notify-history-table responsive-table" role="table" aria-labelledby="delivery-status-title" x-show="deliveryRows.length">
+      <thead>
+        <tr><th scope="col" class="tbl-th">Date and time</th><th scope="col" class="tbl-th">Channel</th>
+            <th scope="col" class="tbl-th">Recipient</th><th scope="col" class="tbl-th">Event</th>
+            <th scope="col" class="tbl-th">Result</th></tr>
+      </thead>
+      <tbody role="rowgroup">
+        <template x-for="(entry, index) in deliveryRows" :key="index">
+          <tr role="row">
+            <td role="cell" class="tbl-td" data-label="Date and time"><time :datetime="deliveryDateTime(entry.at)" x-text="deliveryTime(entry.at)" data-i18n-skip></time></td>
+            <td role="cell" class="tbl-td" data-label="Channel" x-text="channelTitle(entry.channel)" data-i18n-skip></td>
+            <td role="cell" class="tbl-td record-wide" data-label="Recipient">
+              <code class="notify-tech" x-text="entry.recipient || '—'" data-i18n-skip></code>
+            </td>
+            <td role="cell" class="tbl-td" data-label="Event" x-text="deliveryEvent(entry.event)" data-i18n-skip></td>
+            <td role="cell" class="tbl-td" data-label="Result">
+              <span class="badge" :class="deliveryBadge(entry.result)" x-text="deliveryResult(entry)" data-i18n-skip></span>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+  </section>
 </div>
 
 <script>
@@ -148,10 +186,14 @@ function notificationsPage() {
     cfg: {
       server_name: '',
       telegram_enabled: false, telegram_token: '', telegram_chat_id: '',
-      telegram_events: { on_server_start: true, on_quota_breach: true, on_login_lockout: true, on_auth_lockout: true, on_restore: true, on_client_connect: false, on_client_disconnect: false },
+      telegram_events: { on_server_start: true, on_quota_breach: true, on_login_lockout: true, on_auth_lockout: true, on_restore: true, on_client_connect: false, on_client_disconnect: false, on_worker_unavailable: false, on_worker_recovered: false },
       webhook_enabled: false, webhook_url: '',
-      webhook_events: { on_server_start: true, on_quota_breach: true, on_login_lockout: true, on_auth_lockout: true, on_restore: true, on_client_connect: false, on_client_disconnect: false },
+      webhook_events: { on_server_start: true, on_quota_breach: true, on_login_lockout: true, on_auth_lockout: true, on_restore: true, on_client_connect: false, on_client_disconnect: false, on_worker_unavailable: false, on_worker_recovered: false },
     },
+    activeChannel: 'telegram',
+    language: typeof qeliLang === 'function' ? qeliLang() : 'en',
+    savedSettings: null,
+    saveError: '',
     revision: '',
     tokenSet: false,
     tokenHint: '',
@@ -163,37 +205,154 @@ function notificationsPage() {
     testInputTg: '',
     testInputWh: '',
     busy: false,
+    deliveryHistory: null, deliveryLoading: false, deliveryError: '', deliveryChannel: 'all',
     testingTg: false,
     testingWh: false,
     resultTg: null,
     resultWh: null,
     eventDefs: [
-      { key: 'on_server_start',  label: 'Server start / restart', desc: 'The control plane came up (e.g. after a restart).' },
+      { key: 'on_server_start',  label: 'Server start / restart', desc: 'Qeli started or restarted.' },
       { key: 'on_quota_breach',  label: 'Quota breach',           desc: 'A user hit their data cap or their subscription expired.' },
       { key: 'on_login_lockout', label: 'Panel login lockout',    desc: 'An IP was locked out after too many failed panel logins.' },
       { key: 'on_auth_lockout',  label: 'VPN auth IP lockout',    desc: 'An IP was locked out after repeated wrong VPN login/password.' },
-      { key: 'on_restore',       label: 'Config restored',        desc: 'The /etc/qeli config was restored from a backup.' },
-      { key: 'on_client_connect',    label: 'Client connected',    desc: 'A client established a new tunnel session. Can be frequent — off by default.' },
-      { key: 'on_client_disconnect', label: 'Client disconnected', desc: 'A client tunnel session ended (TCP clean close). Off by default.' },
+      { key: 'on_restore',       label: 'Config restored',        desc: 'Settings were restored from a backup.' },
+      { key: 'on_client_connect',    label: 'Client connected',    desc: 'A client established a new VPN session. This event can be frequent.' },
+      { key: 'on_client_disconnect', label: 'Client disconnected', desc: 'A client VPN session ended.' },
+      { key: 'on_worker_unavailable', label: 'VPN worker unavailable', desc: 'The VPN worker has not responded for at least 30 seconds.' },
+      { key: 'on_worker_recovered', label: 'VPN worker recovered', desc: 'The VPN worker responds again after an outage.' },
     ],
 
     destroy() { this.destroyed = true; },
     canEdit() { return this.loaded && !this.loading && !this.loadFailed && !this.destroyed; },
+    languageChanged() {
+      if (typeof qeliLang === 'function') this.language = qeliLang();
+    },
+    translate(text) { return !text || this.language === 'en' ? (text || '') : qeliT(text); },
+    selectChannel(channel) { this.activeChannel = channel; },
+    get workerHistoryUnavailable() { return this.deliveryHistory !== null && !this.deliveryHistory.worker; },
+    get channelHistories() {
+      const channels = this.deliveryChannel === 'all' ? ['telegram', 'webhook'] : [this.deliveryChannel];
+      return [this.deliveryHistory?.supervisor, this.deliveryHistory?.worker].flatMap(source =>
+        channels.filter(channel => source?.[channel]).map(channel => ({ channel, history: source[channel] })));
+    },
+    get deliveryRows() {
+      return this.channelHistories.flatMap(({ channel, history }) =>
+        (Array.isArray(history.recent) ? history.recent : []).map(entry => ({ ...entry, channel })))
+        .sort((a, b) => b.at - a.at);
+    },
+    deliveryTime(at) {
+      return this.deliveryDateTime(at) ? new Date(at * 1000).toLocaleString(this.language) : '—';
+    },
+    deliveryDateTime(at) {
+      return Number.isSafeInteger(at) && at > 0 && at <= 8640000000000 ? new Date(at * 1000).toISOString() : null;
+    },
+    latestDelivery() {
+      return this.deliveryTime(Math.max(0, ...this.channelHistories.map(({ history }) => history.last_success || 0)));
+    },
+    discardedDeliveries() {
+      return this.channelHistories.reduce((count, { history }) => count + (history.discarded || 0), 0);
+    },
+    deliveryEvent(event) {
+      if (event === 'test') return this.translate('Test notification');
+      return this.translate(this.eventDefs.find(item => item.key === 'on_' + event)?.label || 'Notification');
+    },
+    deliveryResult(entry) {
+      const labels = { delivered:'Delivered', discarded:'Discarded', http_error:'Rejected by destination', network_error:'Delivery failed' };
+      return this.translate(labels[entry.result] || 'Unknown') + (entry.http_status ? ' · HTTP ' + entry.http_status : '');
+    },
+    deliveryBadge(result) {
+      return result === 'delivered' ? 'badge-on' : result === 'discarded' ? 'badge-off' : 'badge-red';
+    },
+    async loadDeliveryHistory() {
+      if (this.deliveryLoading || this.destroyed) return;
+      this.deliveryLoading = true;
+      try {
+        const reply = await apiFetch('api/notify/deliveries', { cache: 'no-store' });
+        if (this.destroyed) return;
+        if (!reply?.ok || !reply.supervisor) throw new Error(reply?.error || 'Delivery history unavailable');
+        this.deliveryHistory = reply;
+        this.deliveryError = '';
+      } catch (error) {
+        if (!this.destroyed) this.deliveryError = error.message;
+      } finally {
+        if (!this.destroyed) this.deliveryLoading = false;
+      }
+    },
+    channelTitle(channel = this.activeChannel) { return channel === 'telegram' ? 'Telegram' : 'Webhook'; },
+    channelEnabled(channel) { return this.cfg[channel + '_enabled']; },
+    channelPending(channel) {
+      return this.savedSettings !== null && this.channelEnabled(channel) !== this.savedSettings[channel + '_enabled'];
+    },
+    channelState(channel) {
+      const enabled = this.channelEnabled(channel);
+      if (this.channelPending(channel)) return this.translate(enabled ? 'Will be enabled' : 'Will be disabled');
+      if (enabled && !this.hasEvents(channel)) return this.translate('No events selected');
+      return this.translate(enabled ? 'Enabled' : 'Disabled');
+    },
+    channelBadge(channel) {
+      if (this.channelPending(channel)) return 'badge-blue';
+      if (!this.channelEnabled(channel)) return 'badge-gray';
+      return this.hasEvents(channel) ? 'badge-green' : 'notify-event-warning';
+    },
     toggle(field) { if (this.canEdit()) this.cfg[field] = !this.cfg[field]; },
+    toggleChannel() { this.toggle(this.activeChannel + '_enabled'); },
     toggleEvent(channel, key) {
-      if (this.canEdit() && this.cfg[channel + '_enabled']) this.cfg[channel + '_events'][key] = !this.cfg[channel + '_events'][key];
+      if (this.canEdit()) this.cfg[channel + '_events'][key] = !this.cfg[channel + '_events'][key];
     },
-    testInput(channel) {
+    eventEnabled(key) { return this.cfg[this.activeChannel + '_events'][key]; },
+    eventDescriptionId(key) { return 'notify-description-' + key; },
+    hasEvents(channel) { return this.eventDefs.some(event => this.cfg[channel + '_events'][event.key]); },
+    eventCount() {
+      return this.eventDefs.filter(event => this.eventEnabled(event.key)).length + ' / ' + this.eventDefs.length;
+    },
+    snapshot(config) {
+      return {
+        server_name: config.server_name.trim(),
+        telegram_enabled: config.telegram_enabled, telegram_chat_id: config.telegram_chat_id.trim(),
+        telegram_events: { ...config.telegram_events },
+        webhook_enabled: config.webhook_enabled, webhook_url: config.webhook_url.trim(),
+        webhook_events: { ...config.webhook_events },
+      };
+    },
+    get dirty() {
+      return this.savedSettings !== null && (this.cfg.telegram_token.trim() !== '' ||
+        JSON.stringify(this.snapshot(this.cfg)) !== JSON.stringify(this.savedSettings));
+    },
+    discardingToken() { return !this.cfg.telegram_enabled && (this.tokenSet || this.cfg.telegram_token.trim() !== ''); },
+    canSave() { return this.canEdit() && this.dirty && !this.busy && !this.testingTg && !this.testingWh; },
+    saveStatus() {
+      if (this.loadFailed) return this.translate('Reload settings before saving.');
+      return this.translate(this.dirty ? 'Unsaved changes' : 'No unsaved changes');
+    },
+    testing(channel) { return channel === 'telegram' ? this.testingTg : this.testingWh; },
+    destinationReady(channel) {
       const c = this.cfg;
-      return JSON.stringify(channel === 'telegram'
-        ? [c.server_name, c.telegram_token, c.telegram_chat_id]
-        : [c.server_name, c.webhook_url]);
+      if (channel === 'telegram') return Boolean(c.telegram_chat_id.trim() && (this.tokenSet || c.telegram_token.trim()));
+      return channel === 'webhook' && c.webhook_url.trim() !== '';
     },
+    canTest(channel) {
+      return this.canEdit() && !this.busy && !this.testing(channel) && this.destinationReady(channel);
+    },
+    testData(channel) {
+      const c = this.cfg;
+      return channel === 'telegram'
+        ? { channel, server_name: c.server_name, telegram_token: c.telegram_token, telegram_chat_id: c.telegram_chat_id }
+        : { channel, server_name: c.server_name, webhook_url: c.webhook_url };
+    },
+    testInput(channel) { return JSON.stringify(this.testData(channel)); },
     resultFor(channel) {
       const suffix = channel === 'telegram' ? 'Tg' : 'Wh';
       return this['testInput' + suffix] === this.testInput(channel) ? this['result' + suffix] : null;
     },
     resultOk(channel) { return this.resultFor(channel)?.ok === true; },
+    testResultTitle(channel) {
+      return this.translate(this.resultOk(channel) ? 'Test notification sent' : 'Test delivery failed');
+    },
+    testResultDetail(channel) {
+      const result = this.resultFor(channel);
+      if (result?.error) return this.translate(result.error);
+      return Number.isInteger(result?.status) ? 'HTTP ' + result.status : '';
+    },
 
     async init() {
       if (this.destroyed || this.loading || this.busy || this.testingTg || this.testingWh) return;
@@ -214,8 +373,11 @@ function notificationsPage() {
           telegram_events: Object.assign({}, this.cfg.telegram_events, c.telegram_events || {}),
           webhook_events: Object.assign({}, this.cfg.webhook_events, c.webhook_events || {}),
         });
+        if (!this.loaded && !next.telegram_enabled && next.webhook_enabled) this.activeChannel = 'webhook';
         this.cfg = next; // Keep a newer, unsaved write-only token across retry.
+        this.savedSettings = this.snapshot(next);
         this.revision = d.revision;
+        this.saveError = '';
         this.tokenSet = c.telegram_token_set === true;
         this.tokenHint = c.telegram_token_hint || '';
         this.resultTg = null; this.resultWh = null;
@@ -232,6 +394,8 @@ function notificationsPage() {
       if (!this.canEdit() || this.busy || this.testingTg || this.testingWh) return;
       if (typeof this.revision !== 'string' || !this.revision.trim()) { this.loadFailed = true; this.loadError = 'Settings revision unavailable. Reload before saving.'; return; }
       this.busy = true;
+      this.saveError = '';
+      const submittedSettings = this.snapshot(this.cfg);
       const submitted = JSON.stringify(Object.assign({}, this.cfg, { expected_revision: this.revision }));
       const submittedToken = this.cfg.telegram_token;
       try {
@@ -246,53 +410,51 @@ function notificationsPage() {
             throw new Error(this.loadError);
           }
           const saved = d.config;
-          this.revision = d.revision || this.revision;
+          this.revision = d.revision;
+          this.savedSettings = this.snapshot({ ...submittedSettings, ...saved });
           this.$dispatch('notify', { msg: 'Notification settings saved', type: 'success' });
           this.tokenSet = !!saved.telegram_token_set;
           this.tokenHint = saved.telegram_token_hint || '';
           if (this.cfg.telegram_token === submittedToken) this.cfg.telegram_token = '';
         } else {
           if (d?.kind === 'config_conflict') { this.loadFailed = true; this.loadError = d.error || 'Save failed'; }
-          this.$dispatch('notify', { msg: d?.error || 'Save failed', type: 'error' });
+          this.saveError = d?.error || 'Save failed';
+          this.$dispatch('notify', { msg: this.saveError, type: 'error' });
         }
       } catch (e) {
-        if (!this.destroyed) this.$dispatch('notify', { msg: qeliT('Save failed: ') + qeliT(e.message), type: 'error' });
+        if (!this.destroyed) {
+          this.saveError = e.message || 'Save failed';
+          this.$dispatch('notify', { msg: qeliT('Save failed: ') + qeliT(this.saveError), type: 'error' });
+        }
       } finally {
         this.busy = false;
       }
     },
 
     async testChan(channel) {
-      if (!this.canEdit() || this.busy || !['telegram', 'webhook'].includes(channel)) return;
+      if (!this.canTest(channel)) return;
       const suffix = channel === 'telegram' ? 'Tg' : 'Wh', flag = 'testing' + suffix;
-      if (this[flag]) return;
       this[flag] = true; this['result' + suffix] = null;
       const input = this.testInput(channel);
-      const body = JSON.stringify(Object.assign({ channel }, this.cfg));
       try {
         const d = await apiFetch('api/notify/test', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: input,
         });
         if (this.destroyed) return;
         const result = d?.ok === true && d.result && typeof d.result.ok === 'boolean'
           ? d.result : { ok: false, error: d?.error || 'Test failed' };
         this['result' + suffix] = result; this['testInput' + suffix] = input;
-        if (input === this.testInput(channel)) this.$dispatch('notify', {
-          msg: result.ok ? 'Test sent successfully' : ('Test FAILED — ' + this.chanText(result)),
+        if (d?.ok === true && this.deliveryHistory) this.loadDeliveryHistory();
+        if (channel !== this.activeChannel && input === this.testInput(channel)) this.$dispatch('notify', {
+          msg: result.ok ? 'Test notification sent' : 'Test delivery failed',
           type: result.ok ? 'success' : 'error',
         });
       } catch (e) {
         if (!this.destroyed) {
           this['result' + suffix] = { ok: false, error: e.message }; this['testInput' + suffix] = input;
-          if (input === this.testInput(channel)) this.$dispatch('notify', { msg: qeliT('Test failed: ') + e.message, type: 'error' });
+          if (channel !== this.activeChannel && input === this.testInput(channel)) this.$dispatch('notify', { msg: qeliT('Test failed: ') + e.message, type: 'error' });
         }
       } finally { this[flag] = false; }
-    },
-
-    chanText(r) {
-      if (!r) return '';
-      if (r.ok) return 'OK (HTTP ' + (r.status != null ? r.status : '') + ')';
-      return 'Failed: ' + (r.error || ('HTTP ' + (r.status != null ? r.status : '?')));
     },
   };
 }

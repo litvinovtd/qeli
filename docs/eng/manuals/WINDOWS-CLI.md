@@ -4,8 +4,8 @@
 
 The Windows x64 console client uses the root launcher `qeli-cli.cmd` for CMD, `.bat`/`.cmd` files,
 Windows PowerShell 5.1 and PowerShell 7. It shares the Windows runtime, Rust core,
-Wintun/WinDivert and INI parser with the GUI. This guide covers 0.8.4;
-check GitHub Releases for publication status and available packages.
+Wintun/WinDivert and INI parser with the GUI. This guide covers the 0.8.6 candidate.
+Packages become available after publication on [GitHub Releases](https://github.com/litvinovtd/qeli/releases).
 
 ## Running and configuration
 
@@ -38,8 +38,8 @@ moving an installed service. Keep writable profiles and logs outside the install
 ```cmd
 qeli-cli.cmd --help
 qeli-cli.cmd version --json
-qeli-cli.cmd config validate --config "C:\VPN\office.ini"
-qeli-cli.cmd run --config "C:\VPN\office.ini"
+qeli-cli.cmd config validate --config "C:\VPN\client.ini"
+qeli-cli.cmd run --config "C:\VPN\client.ini"
 ```
 
 `run` stays in the current process until Ctrl+C/Ctrl+Break. There is no implicit
@@ -58,7 +58,7 @@ Trust/device identity can differ between the user process and the SYSTEM service
 their stores are not copied automatically.
 
 ```cmd
-qeli-cli.cmd config validate --config - --json < "C:\VPN\office.ini"
+qeli-cli.cmd config validate --config - --json < "C:\VPN\client.ini"
 ```
 
 For a text pipeline into stdin in PowerShell 5.1, first set
@@ -81,6 +81,8 @@ contains the native Software Device callback. Do not mix a new client with an ol
 DLL. `Software Device callback bridge is missing` means the complete bundle must
 be updated (rebuild the native core when building from source). Device creation
 still requires administrator rights; disabling UAC is not necessary.
+
+For Direct Peer, set `peer_direct = true` in the `[qeli]` section of the file passed to `--config`. For idle renewal, set `peer_direct_idle = true` on both clients. Use a DLL with Direct Peer and a server that supports it. With the kill switch, direct paths are available in full-tunnel Wintun mode. When per-app filtering and the kill switch are active together, traffic uses server forwarding. Reconnect after editing the INI.
 
 ## Commands
 
@@ -108,7 +110,7 @@ still requires administrator rights; disabling UAC is not necessary.
 
 ```cmd
 qeli-cli.cmd service install
-qeli-cli.cmd connect --config "C:\VPN\office.ini" --timeout 60
+qeli-cli.cmd connect --config "C:\VPN\client.ini" --timeout 60
 qeli-cli.cmd status --json
 qeli-cli.cmd wait --state connected --timeout 60
 qeli-cli.cmd logs --follow
@@ -144,7 +146,7 @@ CMD/batch:
 
 ```bat
 @echo off
-call qeli-cli.cmd connect --config "C:\VPN\office.ini" --timeout 60 --json
+call qeli-cli.cmd connect --config "C:\VPN\client.ini" --timeout 60 --json
 if errorlevel 1 exit /b %errorlevel%
 call qeli-cli.cmd status --json
 rem Perform the required work through the VPN.
@@ -155,7 +157,7 @@ exit /b %errorlevel%
 PowerShell:
 
 ```powershell
-& .\qeli-cli.cmd connect --config 'C:\VPN\office.ini' --timeout 60 --json
+& .\qeli-cli.cmd connect --config 'C:\VPN\client.ini' --timeout 60 --json
 if ($LASTEXITCODE -ne 0) { throw 'VPN connection failed' }
 $status = & .\qeli-cli.cmd status --json | ConvertFrom-Json
 $status.data.state

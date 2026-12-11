@@ -194,7 +194,8 @@ class RouterBuildTests(unittest.TestCase):
                 self.assertIn('--jobs 1',command)
                 self.assertIn('CARGO_TARGET_DIR=',command)
                 self.assertIn('CARGO_INCREMENTAL=0',command)
-                self.assertIn('--no-default-features --features client-bin', command)
+                features = 'client-bin' if arch.startswith('mips') else 'client-bin,experimental-peer-client'
+                self.assertIn(f'--no-default-features --features {features} --target', command)
                 self.assertIn('--bin qeli-client', command)
 
 if __name__ == '__main__': unittest.main()

@@ -235,11 +235,13 @@ final class ParityHardeningTests: XCTestCase {
     }
 
     func testLiveConnectionPropertiesRoundTripWithoutCredentials() throws {
-        let config = try VPNConfig(parsing: minimalINI(
+        var config = try VPNConfig(parsing: minimalINI(
             "key = " + String(repeating: "aa", count: 32)
                 + "\nallow_ipv6_leak = true\nmtu = 1312\nreconnect = false"
         ))
+        config.carriedKeys["peer_direct"] = "true"
         let live = LiveConnectionProperties(config: config, globalAllowLAN: true)
+        XCTAssertEqual(live.peerDirectEnabled, true)
         XCTAssertEqual(live.serverAddress, config.serverAddress)
         XCTAssertEqual(live.displayEndpoint, "\(config.serverAddress):\(config.port)")
         XCTAssertEqual(live.configuredMTU, 1312)
@@ -249,12 +251,22 @@ final class ParityHardeningTests: XCTestCase {
 
         var snapshot = TunnelSnapshot()
         snapshot.liveConnectionProperties = live
+        snapshot.directPeerActivity = .udp
         let encoded = try JSONEncoder().encode(snapshot)
         let text = String(decoding: encoded, as: UTF8.self)
         XCTAssertFalse(text.contains("password"))
         XCTAssertFalse(text.contains("sessionToken"))
         let decoded = try JSONDecoder().decode(TunnelSnapshot.self, from: encoded)
         XCTAssertEqual(decoded.liveConnectionProperties, live)
+        XCTAssertEqual(decoded.directPeerActivity, .udp)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var legacyProperties = try XCTUnwrap(legacy["liveConnectionProperties"] as? [String: Any])
+        legacyProperties.removeValue(forKey: "peerDirectEnabled")
+        legacy["liveConnectionProperties"] = legacyProperties
+        legacy.removeValue(forKey: "directPeerActivity")
+        let older = try JSONDecoder().decode(TunnelSnapshot.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(older.liveConnectionProperties?.peerDirectEnabled)
+        XCTAssertNil(older.directPeerActivity)
         XCTAssertEqual(ProtectionSummary(live: live).warnings,
                        ProtectionSummary(config: config, globalAllowLAN: true).warnings)
 

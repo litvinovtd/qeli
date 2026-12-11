@@ -1,5 +1,5 @@
 # qeli — Threat Model
-<!-- normative-sync: threat-identity-v4 -->
+<!-- normative-sync: threat-direct-peer-v5 -->
 
 This document states **what qeli defends against, what it deliberately does
 not, and the current assurance status.** It is written so a user can decide
@@ -54,17 +54,26 @@ some are explicit engineering trade-offs.
    kill-switch: Linux **iptables** (Rust core, `qeli/src/client/killswitch.rs`),
    Windows **WFP** (`New-NetFirewallRule` + default-block outbound,
    `qeli-win/QeliWin/Vpn/KillSwitch.cs`), macOS **pf** (`qeli-mac/QeliMac/Vpn/KillSwitch.cs`).
-   All allow only the tun device, the server IP(s), DNS, and DHCP, and stay
-   engaged across a crash (the host stays locked — no leak — until qeli runs
-   again). The residual DNS-metadata trade-off (point 2) applies to all of them.
+   By default they allow the tun device, server IP addresses, DNS and DHCP. The
+   kill switch stays engaged after a client crash. With experimental direct connections
+   enabled, the Linux client also allows marked Qeli sockets to reach the authorized
+   peer address on the physical interface. This permission is scoped to the direct
+   protocol and port. With `gateway_nat = true` it applies only to local output.
+   Forwarded LAN traffic passes through the usual kill switch.
+   The residual DNS-metadata trade-off (point 2) applies to all of them.
    On **Android**, use the OS-level *Always-on VPN + Block connections without VPN*.
 
 4. **Endpoint compromise.** Malware, a hostile OS, a compromised client device,
    or a coerced/backdoored server are out of scope. qeli protects bytes on the
    wire, not a compromised endpoint.
 
-5. **Server-operator trust.** Your server sees your decrypted traffic's
-   destination (it is the exit). Run your own.
+5. **Server-operator trust.** The server sees the destination address of traffic
+   it forwards. With a [direct connection](../manuals/DIRECT-PEER.md), the
+   clients learn each other's external addresses and exchange packets directly.
+   The server sees the pair's control messages. Each client trusts the server to
+   confirm which key belongs to the other participant. Use a server you trust.
+Direct sockets have their own encryption and framing. Camouflage settings for
+the primary server connection do not apply to them.
 
 6. **The `plain` wire mode is not anti-DPI.** It is a bare encrypted tunnel
    (high-entropy from byte 0) intended for already-trusted networks or
@@ -77,7 +86,7 @@ some are explicit engineering trade-offs.
    observer or from your server.
 
 8. **Optional update check — OFF by default, disclosed here so it is never
-   "covert".** qeli ships **no telemetry**. Its only built-in request to the qeli project
+   "covert".** Qeli sends no analytics to the developer. Direct peers may report path diagnostics and counters to their own VPN server. Its only built-in request to the qeli project
    or a developer-controlled service is the *opt-in* "check for updates" feature (Settings on the clients,
    `[web] update_check` on the panel, or `qeli version --check`). When you enable it,
    the client makes a **single unauthenticated GET** of public GitHub release metadata

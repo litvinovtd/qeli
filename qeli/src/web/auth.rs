@@ -141,6 +141,10 @@ fn cookie_authed(headers: &HeaderMap, web_cfg: &WebConfig) -> bool {
     }
 }
 
+pub(super) fn is_panel_admin(headers: &HeaderMap, web_cfg: &WebConfig) -> bool {
+    !web_cfg.password_hash.is_empty() && cookie_authed(headers, web_cfg)
+}
+
 fn verify_session_token(token: &str, web_cfg: &WebConfig) -> bool {
     let (payload, sig) = match token.split_once('.') {
         Some(parts) => parts,
@@ -438,6 +442,26 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// `auth::check_auth(&headers, ...)?` boilerplate (docs/*/archive/plans/REFACTOR-PLAN.md R9).
 pub struct AuthGuard;
 
+pub(super) struct MetricsGuard;
+
+impl FromRequestParts<Arc<ServerState>> for MetricsGuard {
+    type Rejection = AuthError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<ServerState>,
+    ) -> Result<Self, Self::Rejection> {
+        if parts
+            .extensions
+            .get::<super::api_access::BearerMonitor>()
+            .is_none()
+        {
+            AuthGuard::from_request_parts(parts, state).await?;
+        }
+        Ok(Self)
+    }
+}
+
 // axum 0.8: `FromRequestParts` uses a native `async fn` (no `#[async_trait]`).
 impl FromRequestParts<Arc<ServerState>> for AuthGuard {
     type Rejection = AuthError;
@@ -446,6 +470,17 @@ impl FromRequestParts<Arc<ServerState>> for AuthGuard {
         parts: &mut Parts,
         state: &Arc<ServerState>,
     ) -> Result<Self, Self::Rejection> {
+        if parts
+            .extensions
+            .get::<super::api_access::BearerAdmin>()
+            .is_some()
+            || parts
+                .extensions
+                .get::<super::api_access::BearerOperator>()
+                .is_some()
+        {
+            return Ok(AuthGuard);
+        }
         // Live web settings (hot-reloadable: a panel password/allowlist change
         // applies without a full restart). Cloned so no read guard is held across
         // the Argon2 await below.

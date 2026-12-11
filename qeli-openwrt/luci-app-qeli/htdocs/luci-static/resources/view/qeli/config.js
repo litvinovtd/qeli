@@ -18,6 +18,7 @@ var callQeliServiceAction = rpc.declare({
 var callQeliServiceStatus = rpc.declare({
 	object: 'luci.qeli',
 	method: 'service_status',
+	params: [ 'peer_capabilities' ],
 	expect: { '': {} }
 });
 
@@ -115,8 +116,8 @@ function statusText(running, enabled) {
 	return enabled ? _('○ stopped (autostart ON — starts again on boot)') : _('○ stopped');
 }
 
-function getTunnelStatus() {
-    return callQeliServiceStatus().catch(function () { return {}; });
+function getTunnelStatus(peerCapabilities) {
+    return callQeliServiceStatus(peerCapabilities === true).catch(function () { return {}; });
 }
 
 function tunnelText(status) {
@@ -142,18 +143,38 @@ function tunnelColor(status) {
     return '#b71c1c';
 }
 
+function renderClientStatus() {
+	return E('div', {}, [
+		E('p', {}, [
+			E('strong', { class: 'qeli-tunnel-status' }),
+			E('span', { class: 'qeli-tunnel-device' }),
+		]),
+		E('p', { class: 'qeli-process-status' }),
+	]);
+}
+
+function updateClientStatus(element, status) {
+	var tunnel = element.querySelector('.qeli-tunnel-status');
+	var device = element.querySelector('.qeli-tunnel-device');
+	tunnel.textContent = tunnelText(status);
+	tunnel.style.color = tunnelColor(status);
+	device.textContent = status.tunnel && status.tunnel.available === true && status.tunnel.device
+		? ' · ' + status.tunnel.device : '';
+	element.querySelector('.qeli-process-status').textContent = statusText(
+		typeof status.running === 'boolean' ? status.running : null,
+		typeof status.enabled === 'boolean' ? status.enabled : null);
+}
+
 return view.extend({
 	load: function () {
 		return Promise.all([
-			getTunnelStatus(),
+			getTunnelStatus(true),
 			L.resolveDefault(callQeliSecretStatus(), { pass: false, obfs_key: false })
 		]);
 	},
 
 	render: function (data) {
 		var status = data[0] || {};
-		var running = typeof status.running === 'boolean' ? status.running : null;
-		var enabled = typeof status.enabled === 'boolean' ? status.enabled : null;
 		var secretStatus = data[1] || { pass: false, obfs_key: false };
 		var m, s, o;
 
@@ -167,14 +188,22 @@ return view.extend({
 		s = m.section(form.TypedSection, '_status');
 		s.anonymous = true;
 		s.render = function () {
+			var primary = renderClientStatus();
+			var reserve = renderClientStatus();
+			var primaryTitle = E('h4', _('Primary tunnel'));
+			var reserveSection = E('div', { class: 'qeli-reserve' }, [
+				E('h4', _('FIN (backup)')), reserve,
+			]);
+			reserveSection.hidden = primaryTitle.hidden = true;
+			function update(status) {
+				// On an RPC failure retain the visible tunnel rows and clear their state.
+				if (status.tunnel) reserveSection.hidden = primaryTitle.hidden = !status.reserve;
+				updateClientStatus(primary, status);
+				updateClientStatus(reserve, status.reserve || {});
+			}
 			var view = E('div', { class: 'cbi-section' }, [
 				E('h3', _('Status')),
-				E('p', {}, [
-					E('span', { style: 'font-weight:bold' },
-						E('span', { class: 'qeli-tunnel-status', style: 'color:' + tunnelColor(status) },
-							tunnelText(status))),
-				]),
-				E('p', { class: 'qeli-process-status' }, statusText(running, enabled)),
+				primaryTitle, primary,
 				E('div', { class: 'cbi-section-actions' }, [
 					// Connect must set the UCI flag too: `start_service` returns immediately
 					// when `qeli.main.enabled` is 0, so enable+start alone did nothing at all
@@ -194,22 +223,12 @@ return view.extend({
 					' ',
 					E('button', { class: 'btn',
 						click: ui.createHandlerFn(this, function () { return controlService('restart'); }) }, _('Restart')),
-				])
+				]),
+				reserveSection,
 			]);
-			// live status refresh
+			update(status);
 			poll.add(function () {
-				// One RPC keeps process state separate from the validated tunnel report.
-				return getTunnelStatus().then(function (status) {
-					var dot = view.querySelector('.qeli-tunnel-status');
-					var process = view.querySelector('.qeli-process-status');
-					if (dot) {
-						dot.textContent = tunnelText(status);
-						dot.style.color = tunnelColor(status);
-					}
-					if (process) process.textContent = statusText(
-						typeof status.running === 'boolean' ? status.running : null,
-						typeof status.enabled === 'boolean' ? status.enabled : null);
-				});
+				return getTunnelStatus().then(update);
 			}, 5);
 			return view;
 		};
@@ -374,6 +393,20 @@ return view.extend({
 
 		o = s.option(form.Flag, 'allow_ipv4_leak', _('Allow IPv4 WAN bypass'),
 			_('Unsafe escape hatch used only when the negotiated tunnel has no IPv4. Off blocks native IPv4 in full-tunnel mode; on lets it bypass through WAN.'));
+
+		var peerCapabilities = status.peer_capabilities || {};
+		if (peerCapabilities.direct === true) {
+			o = s.option(form.Flag, 'peer_direct', _('Allow direct peer connections'));
+			o.default = '0';
+
+			if (peerCapabilities.idle === true) {
+				o = s.option(form.Flag, 'peer_direct_idle', _('Keep direct connections while idle'),
+					_('Enable idle renewal on both clients.'));
+				o.depends('peer_direct', '1');
+				o.default = '0';
+				o.retain = true;
+			}
+		}
 
 		o = s.option(form.ListValue, 'log_level', _('Log level'));
 		o.value('error'); o.value('warn'); o.value('info'); o.value('debug');

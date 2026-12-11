@@ -37,7 +37,7 @@ def compiled_fixture():
 
 
 # ---- the fixture -----------------------------------------------------------
-# Shared profile keys (parsed for BOTH transports). Values are all non-default.
+# Shared profile keys for both transports. Exercise direct routing on TUN and relay on TAP.
 SHARED_PROFILE = """\
 enabled = false
 roaming.enabled = true
@@ -55,7 +55,7 @@ tun.ip_mode = dual
 tun.ipv6_address = fd42:{n}::1
 tun.mtu = 1380
 tun.tx_queue_len = 2000
-tun.device_type = tap
+tun.device_type = {device_type}
 tun.queues = 2
 pool.cidr = 10.{n}.0.0/16
 pool.ipv6.cidr = fd42:{n}::/64
@@ -64,6 +64,9 @@ pool.exclude = 10.{n}.0.2
 pool.reservation.alice = 10.{n}.0.50
 pool.ipv6.reservation.alice = fd42:{n}::50
 routing.client_to_client = true
+routing.peer_direct = {peer_direct}
+routing.peer_direct_lan = {peer_direct}
+routing.peer_direct_cipher = {peer_cipher}
 routing.forward_private = false
 routing.nat.enabled = true
 routing.nat.interface = eth7
@@ -229,6 +232,7 @@ metadata.note = roundtrip annotation
 static_ip = 10.5.0.77
 static_ipv6 = fd42:5::77
 enabled = false
+peer_direct_disabled = true
 allowed_networks = 10.0.0.0/8,172.16.0.0/12
 group = staff
 max_sessions = 3
@@ -250,10 +254,12 @@ allowed_networks = 10.0.0.0/8
 
 def build():
     tcp = "[profile:tcpx]\n" + SHARED_PROFILE.format(
-        tag="t", port=8501, tp="tcp", n=5, recordizer_policy="prefer"
+        tag="t", port=8501, tp="tcp", n=5, recordizer_policy="prefer",
+        device_type="tun", peer_direct="true", peer_cipher="aes_256_gcm",
     ) + TCP_ONLY
     udp = "[profile:udpx]\n" + SHARED_PROFILE.format(
-        tag="u", port=8502, tp="udp", n=6, recordizer_policy="required"
+        tag="u", port=8502, tp="udp", n=6, recordizer_policy="required",
+        device_type="tap", peer_direct="false", peer_cipher="auto",
     ) + UDP_ONLY
     return OTHER_SECTIONS + "\n" + tcp + "\n" + udp
 
@@ -280,7 +286,7 @@ def main():
         return
     out = ROOT / "test/fixtures/roundtrip_fixture_server.ini"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(fixture, encoding="utf-8")
+    out.write_text(fixture, encoding="utf-8", newline="\n")
     print(f"fixture written -> {out}")
 
 

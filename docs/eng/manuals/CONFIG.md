@@ -3,8 +3,8 @@
 Practical [C → A → B server chain](../scenarios/CHAINED-SERVERS.md): client_subnet on B,
 separate A roles, policy routing and permanent iptables bypass protection.
 
-> **Documentation status:** current development tree **0.8.5**; planned full-IPv6 release **0.8.5**;
-> package version covered by this guide **0.8.5**.
+> **Documentation status:** current development tree **0.8.6**; planned full-IPv6 release **0.8.6**;
+> package version covered by this guide **0.8.6**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -357,8 +357,8 @@ applied and connection fails. `net_gateway` inside a comment has no effect.
 Blank lines and full-line or inline `#`/`;` comments are ignored:
 
 ```text
-# Office networks
-10.20.0.0/16      # office LAN
+# Subnets behind a gateway
+10.20.0.0/16      # private subnet
 192.0.2.0/24      ; test segment
 route 172.16.0.0 255.255.0.0 vpn_gateway
 route-ipv6 2001:db8:42::/48
@@ -706,7 +706,7 @@ refine the outer datagram budget per path. Nothing in client configs/links needs
 links come with `mtu=0`/without it = auto). An explicit `mtu` on the client is needed only
 to override the inner MTU — it does not disable probing by itself.
 
-#### Manual outer UDP limit without probing (0.8.5)
+#### Manual outer UDP limit without probing
 
 `udp_payload_size = 0` is the unchanged automatic default. To select an outer size manually
 and disable active probes in both directions:
@@ -1798,6 +1798,7 @@ The file is flat-INI, written atomically by `add-client` and the web panel. Full
 | `data_limit_gb` | `0` | lifetime data cap in GB (`0` = unlimited), counted on **download only** (server→client, `used_down`); upload is tracked separately (`used_up`) but does NOT count against the cap. Enforced at auth and by the usage sweep (over-quota live sessions are disconnected). Consumption is tracked in the `usage.json` sidecar |
 | `expire_at` | — | account expiry as a Unix timestamp (seconds); absent = never expires. Past it the user is rejected at auth and disconnected by the sweep |
 | `metadata.<key>` | — | free-form string annotations (repeatable, one per `<key>`); stored as-is, not interpreted by the server |
+| `peer_direct_disabled` | `false` | Keeps an account on server forwarding while preserving its VPN access. A user reload withdraws any live direct grants. |
 | `created_at` | — | creation time as Unix seconds UTC; panel/API and `add-client` record it once at creation. Read-only in Users API edits. Missing on legacy/manual entries means unknown, not file modification time. Backups/restores and inline INI retain it. The new key requires a version that supports it |
 
 Traffic counters are collected and persisted every ten seconds. Completed TCP/UDP
@@ -1860,7 +1861,8 @@ Clients: **CLI** — Rust `qeli client` / `qeli-client` (Linux, routers, headles
 **Win** — Windows desktop (C#); **mac** — macOS desktop (C#); **And** — Android (Kotlin);
 **iOS** — iPhone (Swift).
 Legend: **✓** read and applied, **—** recognized and preserved when a GUI saves the profile
-but not applied on this platform, **✓\*** with a caveat (footnote).
+but not applied on this platform, **✓\*** with a caveat. The `peer_direct*`
+keys require a build with `experimental-peer-client`.
 
 > The **iOS** column states what is **implemented in code**, not what was verified on a
 > device — that client has never been run on hardware (see
@@ -1927,6 +1929,10 @@ failed roam.
 | `udp_payload_size` | `0` | ✓ | ✓ | ✓ | ✓ | ✓ | `0` automatic; `548..65507` manual outer UDP payload, no active probes in either direction; not the inner MTU |
 | `gateway` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | full tunnel; common CLI/GUI default `true`; `gateway=false` explicitly selects split tunnel |
 | `pull_routes` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | Accept server-pushed routes; false preserves local routes, gateway and protected tunnel DNS routes; carried in qeli:// |
+| `peer_direct` | `false` | ✓* | ✓* | ✓* | ✓* | ✓* | Allow automatic direct paths within the profile. Consent stays in the local INI. |
+| `peer_direct_idle` | `false` | ✓* | ✓* | ✓* | ✓* | ✓* | Keep a verified VPN pair authorized while idle. Enable on both clients. |
+| `peer_direct_transport` | `auto` | ✓* | ✓* | ✓* | ✓* | ✓* | Direct transport policy. Accepts `auto`, `prefer_tcp`, `udp_only`, and `tcp_only`. |
+| `peer_direct_cipher` | `auto` | ✓* | ✓* | ✓* | ✓* | ✓* | Cipher policy for direct TCP/UDP on this client. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
 | `windows_disable_sharing` | `false` | — | ✓ | — | — | — | Disable Microsoft sharing and LLDP/LLTD discovery bindings only on the owned Wintun, with GUID/LUID and readback checks; not used by WinDivert |
 | `windows_persistent_adapter` | `false` | — | ✓ | — | — | — | Profile opt-in for experimental permanent Wintun, honored only in app-wide Per profile mode. App default Off; global mode does not edit the flag. Explicit removal, session IP/DNS/route rollback; not `persist_tun`/WinDivert. Other clients preserve it inactive. Reboot qualification pending; see below |
 | `route_local` | `false` | ✓ | ✓ | ✓ | ✓ | ✓ | pull IPv4 RFC1918 into the tunnel; does not alter IPv6 policy |
@@ -2053,6 +2059,28 @@ key is still preserved when a profile moves to another platform. iOS does not ap
 leading comment line (`# Name`). A `qeli://` link carries the label correctly either way.
 `mtu_probe` is parsed and stored and, as everywhere
 else, only takes effect on UDP; an explicit `mtu` does not disable probing.
+
+<a id="direct-peer"></a>
+
+The server option `routing.peer_direct_lan` enables direct forwarding between private IPv4 subnets behind Linux gateways and between a regular client's VPN address and a routed subnet. [Setup and limitations](DIRECT-PEER.md#a-vpn-client-and-a-subnet-behind-one-gateway).
+
+### Direct connections within one profile
+
+`routing.peer_direct` defaults to false. Enabling it requires a TUN profile,
+`routing.client_to_client = true` and a worker restart. On both clients, enable
+**Allow direct peer connections** in the profile editor or set `peer_direct = true`
+in the `[qeli]` section. Use a pinned `key` with `bind_static = true`. The server finds peers by their assigned VPN addresses.
+Clients reserve ports on demand. Concurrent direct paths depend on gateway resources and peer reachability.
+
+Supported client builds are listed in the [direct peer guide](DIRECT-PEER.md#availability).
+The Docker server recipe includes support too. Traffic goes through the server when either
+account has a destination ACL, bandwidth limit, quota or expiration setting.
+Qeli prefers verified UDP, followed by TCP. If both are unavailable, it uses the
+existing server session.
+
+To renew a verified VPN pair while idle, enable **Keep direct connections while idle**
+or set `peer_direct_idle = true` on both clients. Save the profiles and reconnect.
+Both options are off by default. [Direct peer setup and diagnostics](DIRECT-PEER.md).
 
 <a id="client-tun-tx-queue"></a>
 
@@ -2994,8 +3022,9 @@ even with an exit /0; clients cannot use those reserved addresses as sources.
 Authentication also fails rather than
 replacing or adopting a pre-existing exact host route that lacks Qeli's TUN+metric (`42760`) ownership
 marker. A marked route left by an earlier Qeli process is recovered safely; any unmarked route
-must be removed or reconciled explicitly before connecting. At most 16 `client_subnet` entries
-are accepted per user, bounding kernel-route work during authentication.
+must be removed or reconciled explicitly before connecting. The `client_subnet` list has a 16 KiB per-account input budget, counting one separator
+byte per entry. The server batches host route updates by address family, verifies
+ownership before and after installation, and rolls back tentative routes on failure.
 
 ### 2. `routing.forward` (client) — forward a LAN behind the client WITHOUT NAT
 
@@ -3274,8 +3303,8 @@ Top-level schema:
 {
   "hook_api": 1,
   "event": "post_up",
-  "profile": "office",
-  "config_path": "/etc/qeli/clients/office.conf",
+  "profile": "main",
+  "config_path": "/etc/qeli/clients/main.conf",
   "process_id": 1234,
   "interface": { "name": "vpn0", "index": "17", "device_type": "tun", "reused": false },
   "server": { "configured_host": "vpn.example.com", "port": 443, "endpoint": "vpn.example.com:443", "protocol": "tcp", "wire_mode": "reality-tls", "fronting": "none" },
@@ -3332,9 +3361,9 @@ Install and validate it:
 
 ```sh
 sudo install -o root -g root -m 0700 client-route.sh /etc/qeli/hooks/client-route.sh
-sudo chown root:root /etc/qeli/clients/office.conf
-sudo chmod 0600 /etc/qeli/clients/office.conf
-sudo qeli check-config --client /etc/qeli/clients/office.conf
+sudo chown root:root /etc/qeli/clients/main.conf
+sudo chmod 0600 /etc/qeli/clients/main.conf
+sudo qeli check-config --client /etc/qeli/clients/main.conf
 ```
 
 A temporary diagnostic hook can inspect the contract without changing networking:
@@ -3862,7 +3891,7 @@ server-pushed: [Linux client queue](#client-tun-tx-queue).
 | `perf.tcp.nodelay` | `true` | `TCP_NODELAY` (disable Nagle) |
 | `perf.tcp.keepalive_secs` | `60` | TCP keepalive |
 | `perf.tcp.send_buffer_size` / `recv_buffer_size` | `0` | `SO_SNDBUF`/`SO_RCVBUF`; explicit `0` preserves OS autotuning |
-| `perf.udp.recv_buffer_size` | auto: `4194304` → 8/16 MiB | With the key absent, each UDP worker starts at 4 MiB and bounded auto-grow requests 8/16 MiB only after local overflow or measured rate/stall pressure; it never shrinks. An explicit value disables auto, `0` leaves the OS alone, maximum 64 MiB per socket. Granted bytes and counters are logged/exposed; OS limits remain best-effort |
+| `perf.udp.recv_buffer_size` | auto: `4194304` → 8/16 MiB | With the key absent, each UDP worker starts at 4 MiB and bounded auto-grow requests 8/16 MiB on local overflow, 75% receive queue occupancy on Linux/Android when observable, or measured rate/stall pressure; it never shrinks. An explicit value disables auto, `0` leaves the OS alone, maximum 64 MiB per socket. Granted bytes and counters are logged/exposed; OS limits remain best-effort |
 | `perf.udp.send_buffer_size` | `0` | `SO_SNDBUF` on the UDP listener. `0` = leave alone; maximum 64 MiB per socket. A full send buffer applies backpressure rather than losing data, so there is no send-buffer auto-grow |
 | `perf.tun.read_buffer_size` | `65535` | TUN read-buffer size, **per queue**. Must be at least `tun.mtu` (plus 14 bytes of Ethernet header for TAP) and at most 1 MiB; out-of-range values are **rejected at load**. `0` is not "auto" — it makes the read return EOF immediately and stops the data plane |
 | `perf.connection.max_clients` | `128` | total sessions per profile (all users; see "Connection limits") |
@@ -3964,6 +3993,9 @@ Server-side routing for the profile (client-side routing keys are in the "Client
 |---|---|---|
 | `enabled` | `true` | whether this profile is active. `true` = bound and served; `false` = kept in the config but **skipped at startup** (turn an interface off without deleting it). Omitting the key keeps the profile enabled. At least one profile must remain enabled; `check-config`, server startup and panel saves reject an INI with every profile disabled |
 | `routing.client_to_client` | `false` | allow client↔client traffic within the tunnel subnet. **Enforced** server-side: when `false` (the default) a packet whose source IP is one client and whose destination is another client is dropped — clients are isolated. Internet traffic (external source) is unaffected |
+| `routing.peer_direct` | `false` | Enables the experimental direct peer feature on supported builds for TUN profiles that allow `routing.client_to_client`. [Configuration and diagnostics](#direct-peer) |
+| `routing.peer_direct_lan` | `false` | Allows direct forwarding between private IPv4 subnets behind Linux gateways and between a VPN client and one of those subnets. Requires `routing.peer_direct` and an IPv4 or dual-stack TUN. |
+| `routing.peer_direct_cipher` | `auto` | Cipher policy for direct TCP/UDP in this profile. Applied after a worker restart. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
 | `routing.forward_private` | `true` | with NAT44 disabled, enable source-preserving IPv4 transit through the server; with `routing.nat.enabled = true`, this key adds no separate LAN permits; inactive in IPv6-only mode |
 | `routing.nat.enabled` | `false` | IPv4 NAT44/MASQUERADE for client Internet traffic; rejected in IPv6-only mode. TUN traffic to destinations outside RFC1918 through any interface other than the selected WAN is dropped even with `FORWARD ACCEPT`; RFC1918 destinations (`10/8`, `172.16/12`, `192.168/16`) retain the administrator firewall policy and can leave another interface without NAT. For LANs using other address ranges, use source-preserving routing without NAT or the selected WAN |
 | `routing.nat.interface` | `eth0` | IPv4 NAT WAN; empty and the historical `eth0` default mean auto. Auto requires a readable, unambiguous default-route listing: ECMP, equal-best metrics, command failure and no usable listing are refused without a `route get` fallback. A different explicit name must exist in the worker network namespace; its routing is administrator-managed. WAN is selected for the profile generation; changing the default route does not automatically move NAT44 — see [operations](OPERATIONS.md). |

@@ -23,6 +23,7 @@ public static class CliRunner
         return verb.ToLowerInvariant() switch
         {
             "selftest" => SelfTest(),
+            "selftest-tray" => TraySelfTest(),
             "selftest-storage" => StorageSelfTest(),
             "persistent-adapter" => PersistentWintunCommands.Run(rest),
             "windivert-smoke" => WinDivertSmoke(),
@@ -38,11 +39,22 @@ public static class CliRunner
 
     private static int Usage()
     {
-        Console.WriteLine("Usage: QeliWin.exe [selftest | selftest-storage | windivert-smoke | handshake <link|ini|file> | connect <link|ini|file> [seconds]]");
+        Console.WriteLine("Usage: QeliWin.exe [selftest | selftest-tray | selftest-storage | windivert-smoke | handshake <link|ini|file> | connect <link|ini|file> [seconds]]");
         return 2;
     }
 
     // ── platform self-test ──────────────────────────────────────────────────────
+    private static int TraySelfTest()
+    {
+        int failures = 0;
+        TrayGroupSelfTest.Run((name, ok) =>
+        {
+            Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] {name}");
+            if (!ok) failures++;
+        });
+        return failures == 0 ? 0 : 1;
+    }
+
     private static int StorageSelfTest()
     {
         int failed = 0;
@@ -85,12 +97,22 @@ public static class CliRunner
         RunGroup("persistent Wintun lifecycle", () => PersistentWintunSelfTest.Run(Check));
         RunGroup("adapter mode selection", () => WindowsAdapterPolicySelfTest.Run(Check));
         RunGroup("desktop issue 69", () => DesktopIssue69SelfTest.Run(Check));
+        RunGroup("shared tray", () => TrayGroupSelfTest.Run(Check));
         RunGroup("owned IPv6 point-to-point policy", () => TunnelIpv6PolicySelfTest.Run(Check));
         RunGroup("WinDivert unit", () => WinDivertSelfTest.RunUnit(Check));
         RunGroup("roaming socket", () => WindowsRoamingSocket.RunSelfTest(Check));
         RunGroup("DNS lifecycle", () => NetworkConfigurator.RunDnsLifecycleSelfTest(Check));
         RunGroup("route lifecycle", () => NetworkConfigurator.RunRouteLifecycleSelfTest(Check));
         RunGroup("native roaming capability", () => VpnTunnel.RunRoamingCapabilitySelfTest(Check));
+        RunGroup("Direct Peer profile editor", () =>
+        {
+            if (System.Windows.Application.Current == null)
+            {
+                var app = new App();
+                app.InitializeComponent();
+            }
+            ConfigEditorWindow.RunPeerSettingsSelfTest(Check);
+        });
         RunGroup("Wintun probe", () =>
         {
             bool wintunLoaded;

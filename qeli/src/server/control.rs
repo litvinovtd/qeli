@@ -98,6 +98,23 @@ struct Request {
     /// the users-file lock; explicit null expiry means remove the expiry.
     #[serde(default)]
     limit_patch: Option<serde_json::Value>,
+    #[cfg(feature = "experimental-peer-control")]
+    #[serde(default)]
+    peer_user: String,
+    #[cfg(feature = "experimental-peer-control")]
+    #[serde(default)]
+    peer_pause_secs: Option<u32>,
+    #[cfg(feature = "experimental-peer-control")]
+    #[serde(default)]
+    peer_offset: usize,
+    #[cfg(feature = "experimental-peer-control")]
+    #[serde(default)]
+    peer_search: String,
+    #[cfg(feature = "experimental-peer-control")]
+    #[serde(default)]
+    peer_path: String,
+    #[serde(default)]
+    diagnostic_session: u64,
     /// IP address argument (for unblock).
     #[serde(default)]
     ip: String,
@@ -168,6 +185,7 @@ pub struct ClientInfo {
     /// Client's public source address (ip:port).
     pub peer: String,
     pub connected_secs: u64,
+    pub session_id: String,
     pub bytes_sent: u64,
     pub bytes_recv: u64,
     /// Outbound packets dropped by writer-channel backpressure (rate-limit / slow
@@ -305,14 +323,12 @@ async fn kick_matching_sessions_on_profile(
     // Tear down the kicked sessions' inbound iroutes now the sessions lock is gone, but
     // before admission is released. A detached delete can otherwise run after a reconnect
     // has installed the same CIDR and remove the new session's route.
-    for cidr in &iroutes {
-        let _ = crate::server::handler::program_client_subnet_route(
-            false,
-            cidr,
-            &profile.config.tun.name,
-        )
-        .await;
-    }
+    let _ = crate::server::handler::program_client_subnet_routes(
+        false,
+        &iroutes,
+        &profile.config.tun.name,
+    )
+    .await;
     #[cfg(feature = "experimental-roaming")]
     for session in &kicked {
         let event =
@@ -397,8 +413,18 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
             })
             .await;
         }
+        #[cfg(feature = "experimental-peer-control")]
+        super::peer_control::reconcile(&profile).await;
     }
     count
+}
+
+#[cfg(feature = "experimental-peer-control")]
+async fn reconcile_peer_policies(state: &ServerState) {
+    let profiles: Vec<_> = state.profiles.read().await.values().cloned().collect();
+    for profile in profiles {
+        super::peer_control::reconcile(&profile).await;
+    }
 }
 
 /// Snapshot worker-lifetime roaming outcomes without exposing session locators, CIDs or proofs.
@@ -496,11 +522,16 @@ async fn roaming_status(state: &Arc<ServerState>) -> serde_json::Value {
 async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
     // Audit-log every administrative (state-changing) control command. list-clients
     // is read-only and may be polled, so it is excluded to avoid log spam.
-    if req.cmd != "list-clients"
+    if req.cmd != "ready"
+        && req.cmd != "list-clients"
         && req.cmd != "list-blocked"
         && req.cmd != "roaming-stats"
         && req.cmd != "queue-stats"
+        && req.cmd != "peer-stats"
+        && req.cmd != "peer-user-policy"
         && req.cmd != "tun-stats"
+        && req.cmd != "tcp-diagnostics"
+        && req.cmd != "notify-delivery-stats"
         && req.cmd != "preflight-tun-owners"
     {
         log::info!(
@@ -513,6 +544,27 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
         );
     }
     match req.cmd.as_str() {
+        "ready" => {
+            let live = state.profiles.read().await;
+            let mut configured = state
+                .config
+                .profiles
+                .iter()
+                .filter(|profile| profile.enabled)
+                .peekable();
+            let ready = configured.peek().is_some()
+                && configured.all(|profile| {
+                    live.get(&profile.name).is_some_and(|runtime| {
+                        runtime.ready.load(std::sync::atomic::Ordering::Acquire)
+                    })
+                });
+            Response {
+                ok: true,
+                error: None,
+                clients: None,
+                message: Some(if ready { "ready" } else { "profiles_not_ready" }.to_owned()),
+            }
+        }
         "preflight-tun-owners" => {
             let profiles = state.profiles.read().await;
             let tuns: Vec<_> = profiles
@@ -542,6 +594,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                             .map(|address| address.to_string())
                             .collect(),
                         peer: s.peer.to_string(),
+                        session_id: s.session_id.to_string(),
                         connected_secs: s.connected_at.elapsed().as_secs(),
                         bytes_sent: s.bytes_sent.load(std::sync::atomic::Ordering::Relaxed),
                         bytes_recv: s.bytes_recv.load(std::sync::atomic::Ordering::Relaxed),
@@ -563,6 +616,40 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             }
         }
 
+        "notify-delivery-stats" => Response {
+            ok: true,
+            error: None,
+            clients: None,
+            message: Some(super::notify::delivery_history().to_string()),
+        },
+        "tcp-diagnostics" => {
+            #[cfg(target_os = "linux")]
+            let diagnostics = {
+                let profiles = state.profiles.read().await;
+                let profile = profiles.get(&req.profile).cloned();
+                drop(profiles);
+                if let Some(profile) = profile {
+                    let sessions = profile.sessions.read().await;
+                    sessions
+                        .by_ip
+                        .values()
+                        .find(|session| session.session_id == req.diagnostic_session)
+                        .map(|session| session.tcp_diagnostics())
+                } else {
+                    None
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let diagnostics: Option<serde_json::Value> = None;
+            Response {
+                ok: diagnostics.is_some(),
+                error: diagnostics
+                    .is_none()
+                    .then(|| "TCP session diagnostics unavailable".to_string()),
+                clients: None,
+                message: diagnostics.map(|value| value.to_string()),
+            }
+        }
         "tun-stats" => {
             let profiles = state.profiles.read().await;
             let counters: std::collections::BTreeMap<_, _> = profiles
@@ -594,6 +681,36 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 let snapshot = profile.udp_buffer_counters.path.snapshot();
                 (name.clone(), serde_json::json!({"fragmented_records":snapshot.fragmented_records,"fragments_created":snapshot.fragments_created}))
             }).collect();
+            let tun_pipeline: std::collections::BTreeMap<_, _> = profiles
+                .iter()
+                .map(|(name, profile)| (name.clone(), profile.tun_metrics.snapshot()))
+                .collect();
+            let losses: std::collections::BTreeMap<_, _> = profiles
+                .iter()
+                .map(|(name, profile)| {
+                    let counters = profile.udp_buffer_counters.snapshot();
+                    (
+                        name.clone(),
+                        serde_json::json!({
+                            "kernel": counters.kernel_drops,
+                            "pool": counters.pool_exhausted_drops,
+                            "queue": counters.queue_full_drops,
+                            "oversize": counters.oversize_drops,
+                            "unsupported": counters.unsupported_drops,
+                            "tun_write": counters.tun_write_drops,
+                        }),
+                    )
+                })
+                .collect();
+            #[cfg(feature = "experimental-peer-control")]
+            let direct_pairs = profiles
+                .iter()
+                .filter_map(|(name, profile)| {
+                    super::peer_control::direct_pair_count(profile).map(|count| (name, count))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
+            #[cfg(not(feature = "experimental-peer-control"))]
+            let direct_pairs = serde_json::Value::Null;
             let queues: std::collections::BTreeMap<_, _> = profiles
                 .iter()
                 .map(|(name, profile)| {
@@ -608,12 +725,80 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 error: None,
                 clients: None,
                 message: Some(
-                    serde_json::json!({"profiles": queues, "scope": "udp_batch_handoff", "data_fragmentation": fragmentation, "udp_socket_buffers": buffers})
+                    serde_json::json!({"profiles": queues, "scope": "udp_batch_handoff", "data_fragmentation": fragmentation, "udp_socket_buffers": buffers,
+                        "losses": losses, "tun_pipeline": tun_pipeline, "direct_pairs": direct_pairs, "worker_pid": std::process::id()})
                         .to_string(),
                 ),
             }
         }
 
+        "peer-user-policy" => {
+            let users = state.users_db.read().await;
+            Response {
+                ok: true,
+                error: None,
+                clients: None,
+                message: Some(
+                    serde_json::json!({
+                        "effective_disabled": users.find_user(&req.username)
+                            .map(|user| user.peer_direct_disabled),
+                        "last_reload_failed": state.last_users_reload_failed.load(
+                            std::sync::atomic::Ordering::Acquire),
+                    })
+                    .to_string(),
+                ),
+            }
+        }
+        #[cfg(feature = "experimental-peer-control")]
+        "peer-stats" | "peer-pause" => {
+            // Hold the registry lease through mutation so a successful pause
+            // cannot target a generation that was already replaced.
+            let profiles = state.profiles.read().await;
+            let result = if let Some(profile) = profiles.get(&req.profile) {
+                if req.cmd == "peer-stats" {
+                    Ok(Some(
+                        super::peer_control::panel_snapshot(
+                            profile,
+                            req.peer_offset,
+                            &req.peer_search,
+                            &req.peer_path,
+                        )
+                        .await
+                        .to_string(),
+                    ))
+                } else if let Some(seconds) = req.peer_pause_secs.filter(|_| {
+                    [&req.username, &req.peer_user]
+                        .iter()
+                        .all(|name| !name.is_empty() && name.len() <= 64)
+                }) {
+                    super::peer_control::pause_pair(profile, &req.username, &req.peer_user, seconds)
+                        .await.map(|()| {
+                            log::info!("CONTROL direct pair policy profile='{}' user='{}' peer='{}' pause_secs={seconds}",
+                                crate::util::log_sanitize(&req.profile),
+                                crate::util::log_identity(&req.username), crate::util::log_identity(&req.peer_user));
+                            None
+                        })
+                } else {
+                    Err("Pair accounts and pause duration are required")
+                }
+            } else {
+                Err("Profile worker is unavailable")
+            };
+            match result {
+                Ok(message) => Response {
+                    ok: true,
+                    error: None,
+                    clients: None,
+                    message,
+                },
+                Err(error) => Response {
+                    ok: false,
+                    error: Some(error.into()),
+                    clients: None,
+                    message: None,
+                },
+            }
+        }
         "roaming-stats" => Response {
             ok: true,
             error: None,
@@ -808,6 +993,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     }
                 }
             };
+            #[cfg(feature = "experimental-peer-control")]
+            reconcile_peer_policies(state).await;
             if !found {
                 return Response {
                     ok: false,
@@ -992,6 +1179,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     }
                 }
             };
+            #[cfg(feature = "experimental-peer-control")]
+            reconcile_peer_policies(state).await;
 
             if !found {
                 return Response {

@@ -10,7 +10,8 @@ function component(file, factory, overrides = {}) {
   if (file === 'client.html') {
     const schema = fs.readFileSync(path.join(templates, '../../config/editor/schema.rs'), 'utf8');
     const gatewayDefault = schema.match(/field!\("gateway",\s*"bool",\s*"(true|false)"/)[1];
-    html = html.replace('{{client_gateway_default}}', gatewayDefault);
+    html = html.replace('{{client_gateway_default}}', gatewayDefault)
+      .replace('{{client_peer_direct_supported}}', String(overrides.peerDirectSupported ?? true));
   }
   const events = [];
   const context = {
@@ -35,7 +36,151 @@ function component(file, factory, overrides = {}) {
   return { model, context, events, html };
 }
 async function check(name, fn) { await fn(); passed++; console.log('PASS ' + name); }
+function userMutationFixture() {
+  let finish;
+  const writes = [];
+  const apiFetch = (url, opts) => {
+    if (url === 'api/users/A/peer-policy' && (opts?.method ?? 'GET') === 'GET') {
+      return Promise.resolve({ok:true,saved_disabled:false,effective_disabled:false});
+    }
+    assert(['POST','PUT'].includes(opts?.method), 'unexpected request: ' + url);
+    writes.push({url,method:opts.method});
+    return new Promise(resolve=>{finish=resolve;});
+  };
+  return {apiFetch,writes,finish:response=>finish(response)};
+}
 async function main() {
+  await check('transport status distinguishes loading, stale and unavailable snapshots', async () => {
+    let response = {ok:true, worker_ok:true, generated_at_ms:1796745600000, profiles:[
+      {name:'idle',status:'ready',alerts:[],direct_pairs:0},
+      {name:'paused',status:'disabled',alerts:[{severity:'warning',message:'old'}]},
+      {name:'busy',status:'active',direct_pairs:2,alerts:[{severity:'warning',message:'drop'}],
+        endpoint:{address:'2001:db8::11',port:443,transport:'udp'}},
+    ], summary:{sessions:2,dropped:42}};
+    const {model} = component('transport.html','transportHealthPage',{apiFetch:async()=>response});
+    assert(!model.loaded);
+    assert.equal(model.snapshotTime(),'');
+    assert.equal(model.metric(0),'—');
+    await model.refresh();
+    assert(model.loaded && model.workerOk);
+    assert.equal(model.snapshotTime(),new Date(response.generated_at_ms).toISOString());
+    const lastUpdate = model.snapshotTime();
+    assert.equal(model.statusLabel('ready'),'No active sessions');
+    assert.equal(model.visibleProfiles[0].name,'busy');
+    assert.equal(model.metric(model.profiles.find(p=>p.name==='busy').direct_pairs),'2');
+    assert.equal(model.metric(model.profiles.find(p=>p.name==='idle').direct_pairs),'0');
+    assert.equal(model.metric(model.profiles.find(p=>p.name==='paused').direct_pairs),'—');
+    assert.equal(model.endpoint(model.visibleProfiles[0]),'[2001:db8::11]:443');
+    model.statusFilter='attention';
+    assert.equal(model.visibleProfiles.length,1);
+    response={ok:true,profiles:{}};
+    await model.refresh();
+    assert(model.error);
+    assert.equal(model.loadErrorLabel(),'Showing the last successful snapshot');
+    assert.equal(model.snapshotTime(),lastUpdate);
+    assert.equal(model.visibleProfiles[0].name,'busy');
+    response={ok:true,worker_ok:false,profiles:[],summary:{sessions:0,dropped:0}};
+    await model.refresh();
+    assert(model.loaded && !model.workerOk && !model.error);
+    assert.equal(model.metric(0),'—');
+    assert.equal(model.queueWait({delivered_packets:0,wait_p95_upper_us:0}),'—');
+    assert.equal(model.queueWait({delivered_packets:2,wait_p95_upper_us:2500}),'≤ 2.5 ms');
+  });
+  await check('direct-peer refusals identify the pair and translate LAN pacing', () => {
+    const {model, html} = component('transport.html', 'transportHealthPage', {
+      qeliT: key => ({
+        'Waiting for LAN invitation slot': 'Ожидание очереди согласования LAN',
+        sec: 'с',
+      }[key] || key),
+    });
+    const entry = {
+      endpoints: [{user: 'office-a', vpn_address: '10.77.0.2'}, {user: 'office-b', vpn_address: '10.77.0.3'}],
+      reason: 'lan_proposal_pacing',
+      age_secs: 3,
+    };
+    assert.match(html, /peerRejectionPair\(entry\)/);
+    assert.equal(model.peerRejectionPair(entry),
+      'office-a (10.77.0.2) ↔ office-b (10.77.0.3) · Ожидание очереди согласования LAN · 3 с');
+  });
+  await check('direct peers show per-direction time only for fresh direct reports', () => {
+    const {model, html} = component('transport.html', 'transportHealthPage');
+    assert(html.includes('<span>Direct path since</span>'));
+    const report = {path:'udp', stale:false, direct_since_unix_secs:1736179500};
+    const iso = new Date(report.direct_since_unix_secs * 1000).toISOString();
+    assert.equal(model.peerDirectSince({report}).toISOString(), iso);
+    assert.equal(model.peerDirectSince({report:{...report, path:'tcp'}}).toISOString(), iso);
+    assert.equal(model.peerDirectSince({report:{...report, path:'server'}}), null);
+    assert.equal(model.peerDirectSince({report:{...report, stale:true}}), null);
+    assert.equal(model.peerDirectSince({report:{path:'udp'}}), null);
+    assert.equal(model.peerDirectSince({report:{...report, direct_since_unix_secs:1e15}}), null);
+    assert.equal(model.peerDirectSince({report:null}), null);
+  });
+  await check('50 direct peer pairs use three pages and filtering returns to the first', async () => {
+    let calls = 0;
+    const pairs = Array.from({length:50}, (_, index) => ({id:index}));
+    const {model, html} = component('transport.html', 'transportHealthPage', {
+      URLSearchParams,
+      apiFetch: async url => {
+        calls++;
+        const query = new URLSearchParams(url.split('?')[1]);
+        const offset = Number(query.get('offset'));
+        const matching = query.get('path') === 'udp' ? pairs.slice(0, 2) : pairs;
+        return {ok:true, status:{offset, page_size:24, total:matching.length,
+          pairs:matching.slice(offset, offset + 24), paused:[]}};
+      },
+    });
+    model.selectedName = 'udp-quic';
+    model.workerOk = true;
+    const pager = html.indexOf('aria-label="Direct peer pages"');
+    assert(pager >= 0 && pager < html.indexOf('pair in peers.pairs'));
+    await model.refreshPeers();
+    assert.equal(model.peerPageRange(), '1–24 / 50');
+    await model.peerPage(1);
+    assert.equal(model.peerPageRange(), '25–48 / 50');
+    await model.peerPage(1);
+    assert.equal(model.peerPageRange(), '49–50 / 50');
+    assert.deepEqual(model.peers.pairs.map(pair => pair.id), [48, 49]);
+    await model.peerPage(1);
+    assert.equal(calls, 3);
+    model.peerPath = 'udp';
+    await model.filterPeers();
+    assert.equal(model.peerPageRange(), '1–2 / 2');
+  });
+  await check('direct cipher editing sends every supported value and preserves it when routing is disabled', async () => {
+    const submitted = [];
+    const {model, html} = component('config.html', 'configPage', {
+      apiFetch: async (url, options) => {
+        assert.equal(url, 'api/config');
+        assert.equal(options.method, 'PUT');
+        submitted.push(JSON.parse(options.body));
+        return {ok:true, revision:'saved'};
+      },
+    });
+    const control = html.match(/<select[^>]+x-model="cfg\.profiles\[activeTab\]\.routing\.peer_direct_cipher"[\s\S]*?<\/select>/);
+    assert(control);
+    const values = [...control[0].matchAll(/<option value="([^"]+)"/g)].map(entry => entry[1]);
+    assert.deepEqual(values, ['auto', 'aes_128_gcm', 'aes_256_gcm', 'chacha20_poly1305']);
+    const profile = {
+      routing: {client_to_client:true, peer_direct:true, peer_direct_cipher:'auto'},
+      tun: {device_type:'tun'},
+    };
+    model.cfg = {profiles:[profile]};
+    model._original = JSON.stringify(model.cfg);
+    model.loaded = true;
+    model.view = 'form';
+    model.revision = 'initial';
+    for (const cipher of [...values.slice(1), 'auto']) {
+      profile.routing.peer_direct_cipher = cipher;
+      model.markDirty();
+      assert(await model.save(), cipher);
+      assert.equal(submitted.at(-1).config.profiles[0].routing.peer_direct_cipher, cipher);
+    }
+    profile.routing.peer_direct_cipher = 'aes_256_gcm';
+    profile.routing.client_to_client = false;
+    model.onPeerRoutingChange(0);
+    assert.equal(profile.routing.peer_direct, false);
+    assert.equal(profile.routing.peer_direct_cipher, 'aes_256_gcm');
+  });
   await check('configuration navigation shares one wrapping row without changing config or dirty state', async () => {
     const {model,html}=component('config.html','configPage');
     const navigation=html.split('<!-- ── GLOBAL TAB ── -->')[0];
@@ -307,15 +452,28 @@ async function main() {
     assert.equal(model.effectiveBandwidth({group:'limited', bandwidth:{limit_mbps:1,burst_mbps:50}}),1);
     assert.equal(model.effectiveBandwidth({bandwidth:{limit_mbps:0,burst_mbps:50}}),0);
     assert.equal(model.effectiveBandwidth({group:'removed'}),0);
-    assert(html.includes(':value="form.bandwidth_burst" disabled'));
-    assert(!html.includes('x-model.number="form.bandwidth_burst"'));
+    assert(!html.includes('Legacy burst (not enforced)'));
+    assert(!html.includes('form.bandwidth_burst'));
   });
-  await check('editing a user preserves stored legacy burst in the API request', async () => {
-    let sent;
-    const {model} = component('users.html','usersPage', {apiFetch: async (url,options) => {sent=JSON.parse(options.body);return {ok:true};}});
+  await check('create and edit submit only the enforced bandwidth limit', async () => {
+    const sent = [];
+    const {model} = component('users.html','usersPage', {
+      apiFetch: async (url, options) => {
+        sent.push({method: options.method, bandwidth: JSON.parse(options.body).bandwidth});
+        return {ok:true};
+      },
+    });
+    model.load = async () => {};
+    model.openCreate();
+    Object.assign(model.form, {username:'new-user', plainPassword:'fixture', bandwidth_limit:3});
+    await model.create();
     model.openEdit({username:'legacy',bandwidth:{limit_mbps:0,burst_mbps:99}});
-    model.form.bandwidth_limit=2;model.load=async () => {};
-    await model.save();assert.deepEqual(sent.bandwidth,{limit_mbps:2,burst_mbps:99});
+    model.form.bandwidth_limit = 2;
+    await model.save();
+    assert.deepEqual(sent, [
+      {method:'POST', bandwidth:{limit_mbps:3}},
+      {method:'PUT', bandwidth:{limit_mbps:2}},
+    ]);
   });
   await check('configuration exposes Form and INI only', async () => {
     const { model, html } = component('config.html', 'configPage');
@@ -453,8 +611,29 @@ async function main() {
   });
   await check('repeated route lists and non-form sections reach the common serializer', async () => {
     let sent; const { model } = component('client.html', 'clientPage', {apiFetch:async(u,o)=>{sent=JSON.parse(o.body);return {ok:true,raw:'fixture response'};}}); const f = model.blankForm();
-    model.parseIni('[qeli]\nserver=x:443\ninclude=10.0.0.0/8\ninclude=192.168.0.0/16\nkill_switch=true\n[logging]\nlevel=debug\n', f);
-    model.form = f; await model.formToIni(); assert.equal(sent.include,'10.0.0.0/8, 192.168.0.0/16'); assert(sent._extraQeli.includes('kill_switch=true')); assert(sent._extraSections.includes('[logging]')); assert(sent._extraSections.includes('level=debug'));
+    model.parseIni('[qeli]\nserver=x:443\ninclude=10.0.0.0/8\ninclude=192.168.0.0/16\nkill_switch=true\npeer_direct=true\npeer_direct_idle=true\n[logging]\nlevel=debug\n', f);
+    model.form = f; await model.formToIni(); assert.equal(sent.include,'10.0.0.0/8, 192.168.0.0/16'); assert(sent._extraQeli.includes('kill_switch=true'));
+    assert.equal(sent.peer_direct, true);
+    assert.equal(sent.peer_direct_idle, true);
+    assert(!sent._extraQeli.some(line => line.startsWith('peer_direct')));
+    assert(sent._extraSections.includes('[logging]')); assert(sent._extraSections.includes('level=debug'));
+  });
+  await check('Direct Peer fields preserve a dormant idle preference and are carried on older builds', async () => {
+    const raw = '[qeli]\nserver=x:443\npeer_direct=off\npeer_direct_idle=yes\n';
+    const { model } = component('client.html', 'clientPage');
+    assert.equal(model.blankForm().peer_direct_idle, false);
+    const form = model.blankForm();
+    model.parseIni(raw, form);
+    assert.equal(form.peer_direct, false);
+    assert.equal(form.peer_direct_idle, true);
+    assert.throws(() => model.parseIni(raw.replace('idle=yes', 'idle='), form), /Invalid INI boolean/);
+
+    const { model: older } = component('client.html', 'clientPage', { peerDirectSupported: false });
+    const existing = older.blankForm();
+    older.parseIni(raw, existing);
+    assert.equal(older.peerDirectSupported, false);
+    assert.equal(existing.peer_direct_idle, false);
+    assert.deepEqual(Array.from(existing._extraQeli), ['peer_direct=off', 'peer_direct_idle=yes']);
   });
   await check('changing quota preserves exact expiry; editing or clearing date remains supported', async () => {
     let sent; const { model } = component('users.html', 'usersPage', { apiFetch: async (u, opts) => { sent = JSON.parse(opts.body); return { ok: true }; } });
@@ -555,7 +734,7 @@ async function main() {
 
   for (const [file, factory, method, success, dataKey] of [
     ['logs.html', 'logsPage', 'load', { ok: true, lines: ['INFO fresh'], path: '/fresh' }, 'lines'],
-    ['transport.html', 'transportHealthPage', 'refresh', { ok: true, profiles: [{ name: 'fresh' }], worker_ok: true }, 'profiles'],
+    ['transport.html', 'transportHealthPage', 'refresh', { ok: true, profiles: [{ name: 'fresh', alerts: [] }], worker_ok: true }, 'profiles'],
     ['blocked.html', 'blockedPage', 'load', { ok: true, blocked: { vpn: [{ ip: 'fresh', unblock_in_secs: 8 }], panel: [] } }, 'blocked'],
   ]) {
     await check(factory + ' ignores obsolete responses and bounds background polls', async () => {
@@ -680,12 +859,12 @@ async function main() {
     finish({ok:true,raw:'[qeli]\nserver = fixture\n',revision:'r1'});await edit;assert.equal(model.form.name,'B');
   });
   for(const method of ['create','save','saveGroup','saveLimit','doReset']) for(const ok of [true,false]) await check('users '+method+' '+(ok?'success':'failure')+' preserves a newly opened modal',async()=>{
-    let finish,writes=0;const {model}=component('users.html','usersPage',{apiFetch:()=>{writes++;return new Promise(r=>finish=r);}});
+    const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});
     model.load=async()=>{};model.loadGroups=async()=>{};model.loadUsage=async()=>{};
     if(method==='saveGroup')model.openGroup();else if(method==='saveLimit'||method==='doReset'){model.openUsage('A',{data_limit_gb:0,expire_at:null},method==='doReset'?'reset':'limit');model.usageForm.data_limit_gb=1;}else if(method==='save')model.openEdit({username:'A'});else model.openCreate();
     model.form.username='A';model.form.plainPassword='fixture';model.groupForm.name='A';
-    const save=model[method]();await model[method]();assert.equal(writes,1);
-    model.openCreate();model.form.username='B';const next=model.form;finish({ok,error:'old failure',message:'saved A'});await save;
+    const save=model[method]();await model[method]();assert.equal(request.writes.length,1);
+    model.openCreate();model.form.username='B';const next=model.form;request.finish({ok,error:'old failure',message:'saved A'});await save;
     assert.equal(model.modal,'create');assert.equal(model.form,next);assert.equal(model.modalError,'');assert.equal(model.modalSaving,false);
   });
   await check('late generated sharing credentials never enter another user modal',async()=>{
@@ -715,9 +894,9 @@ async function main() {
     }
   });
   for(const method of ['create','save','saveGroup','saveLimit'])await check('users '+method+' keeps edits made during a successful save',async()=>{
-    let finish;const {model}=component('users.html','usersPage',{apiFetch:()=>new Promise(r=>finish=r)});model.load=async()=>{};model.loadUsage=async()=>{};model.loadGroups=async()=>{};
+    const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});model.load=async()=>{};model.loadUsage=async()=>{};model.loadGroups=async()=>{};
     let owner;if(method==='saveGroup'){model.openGroup();model.groupForm.name='A';owner=model.groupForm;}else if(method==='saveLimit'){model.openUsage('A',{data_limit_gb:0,expire_at:null},'limit');model.usageForm.data_limit_gb=1;owner=model.usageForm;}else{if(method==='save')model.openEdit({username:'A'});else model.openCreate();model.form.username='A';model.form.plainPassword='fixture';owner=model.form;}
-    const pending=model[method]();owner.later_edit='retained';finish({ok:true});await pending;assert(model.modal);assert.equal(owner.later_edit,'retained');assert(!model.modalSaving);
+    const pending=model[method]();owner.later_edit='retained';assert.equal(request.writes.length,1);request.finish({ok:true});await pending;assert(model.modal);assert.equal(owner.later_edit,'retained');assert(!model.modalSaving);
   });
   await check('users usage errors are visible and an obsolete failure cannot clear newer addresses',async()=>{
     const pending=[];const {model,context}=component('users.html','usersPage',{apiFetch:url=>new Promise(resolve=>pending.push({url,resolve}))});
@@ -748,11 +927,11 @@ async function main() {
     let read,confirm,writes=0,restarts=0,sent,prompt;
     const {model}=component('quickstart.html','quickstartPage',{
       apiFetch:(url,opts)=>url.startsWith('api/config/quickstart/') && !opts?.method ? Promise.resolve(builtReply('plain')) : opts?.method ? (writes++,sent=JSON.parse(opts.body),Promise.resolve(builtReply('plain'))) : new Promise(r=>read=r),
-      qeliConfirm:(title,text)=>{prompt=text;return new Promise(r=>confirm=r);},restartServer:async()=>{restarts++;return true;},
+      qeliConfirm:(title,message)=>{prompt=message;return new Promise(r=>confirm=r);},restartServer:async()=>{restarts++;return true;},
     });
     model.ipMode='ipv4';const pending=model.quickStart(model.modes.find(m=>m.id==='plain'));
     model.ipMode='dual';await model.quickStart(model.modes[0]);read(quickReply());
-    for(let n=0;n<100&&!confirm;n++)await Promise.resolve();assert(confirm,'confirmation not reached');assert.match(prompt,/ipv4$/);model.ipMode='ipv6';confirm(true);await pending;
+    for(let n=0;n<100&&!confirm;n++)await Promise.resolve();assert(confirm,'confirmation not reached');assert.match(prompt(),/ipv4$/);model.ipMode='ipv6';assert.match(prompt(),/ipv4$/);confirm(true);await pending;
     assert.equal(sent.ip_mode,'ipv4');assert.equal(sent.expected_revision,'r1');assert.equal(writes,1);assert.equal(restarts,1);assert.equal(model.qs.busy,null);
     assert.equal(model.qs.done.ok,true);
   });
@@ -815,6 +994,37 @@ async function main() {
     for(const reply of [{ok:false,kind:'config_conflict',error:'stale fixture'},{ok:true,config:{telegram_token_set:true}}]){
       const {model,context}=component('notifications.html','notificationsPage',{apiFetch:async()=>notifyReply('r1')});await model.init();model.cfg.telegram_token='draft';let writes=0;context.apiFetch=async()=>{writes++;return reply;};await model.save();await model.save();assert.equal(writes,1);assert(model.loadFailed);assert.equal(model.cfg.telegram_token,'draft');assert.equal(model.revision,'r1');
     }
+  });
+  await check('notification channel drafts stay separate and tests use only the selected destination', async () => {
+    const calls = [];
+    const {model,context} = component('notifications.html','notificationsPage',{apiFetch:async()=>notifyReply('r1')});
+    await model.init();
+    assert(!model.dirty);
+    model.toggleChannel();
+    assert(model.dirty);
+    assert.equal(model.channelState('telegram'),'Will be disabled');
+    assert(model.discardingToken());
+    model.selectChannel('webhook');
+    model.toggleEvent('webhook','on_server_start');
+    assert(!model.eventEnabled('on_server_start'));
+    assert(model.cfg.telegram_events.on_server_start);
+    model.cfg.telegram_token = 'draft-telegram';
+    context.apiFetch = async (url, opts) => {
+      calls.push({url, body:JSON.parse(opts.body)});
+      return {ok:true,result:{ok:true,status:204}};
+    };
+    await model.testChan('webhook');
+    assert.deepEqual(calls[0].body,{channel:'webhook',server_name:'fixture',webhook_url:'https://fixture.invalid'});
+    await model.testChan('telegram');
+    assert.deepEqual(calls[1].body,{channel:'telegram',server_name:'fixture',telegram_token:'draft-telegram',telegram_chat_id:'123'});
+    assert(model.resultOk('telegram') && model.resultOk('webhook'));
+    const pending = model.snapshot(model.cfg);
+    context.apiFetch = async () => ({ok:true,revision:'r2',config:{...pending,telegram_token_set:false}});
+    await model.save();
+    assert(!model.dirty);
+    assert(!model.discardingToken());
+    assert.equal(model.cfg.telegram_token,'');
+    assert.equal(model.channelState('telegram'),'Disabled');
   });
   await check('notification tests remain independent, reject duplicates and hide results for edited credentials',async()=>{
     const {model,context,events}=component('notifications.html','notificationsPage',{apiFetch:async()=>notifyReply('r1')});await model.init();events.length=0;
@@ -969,6 +1179,48 @@ async function main() {
     model.onConfirmRequest({title:'fixture',message:'fixture',resolve:v=>answer=v});assert.equal(active,cancel);let prevented=0;model.confirmTab({shiftKey:true,preventDefault(){prevented++;}});assert.equal(active,close);model.confirmTab({shiftKey:true,preventDefault(){}});assert.equal(active,apply);model.confirmTab({shiftKey:false,preventDefault(){}});assert.equal(active,close);assert.equal(prevented,1);
     origin.focus();model.confirmFocusIn({target:origin});assert.equal(active,cancel);model.confirmResolve(false);assert.equal(answer,false);frames.splice(0).forEach(f=>f());assert.equal(active,origin);
     const answers=[];model.onConfirmRequest({resolve:v=>answers.push(['old',v])});model.onConfirmRequest({resolve:v=>answers.push(['new',v])});model.confirmResolve(true);frames.splice(0).forEach(f=>f());assert.deepEqual(answers,[['old',false],['new',true]]);assert.equal(active,origin);
+  });
+
+  await check('API catalog filters methods and produces commands for the selected endpoint', async () => {
+    let factory;
+    const methods = [
+      {method:'GET',path:'/api/v1/status',en:'Status',ru:'Состояние'},
+      {method:'PUT',path:'/api/v1/config',en:'Save configuration',ru:'Сохранить настройки'},
+      {method:'GET',path:'/api/v1/users/{username}',en:'Read VPN user',ru:'Пользователь VPN'},
+      {method:'POST',path:'/api/v1/clients/{username}/bandwidth',en:'Set bandwidth',ru:'Лимит скорости'},
+    ];
+    let copied;
+    const {model,html} = component('api_access.html','apiAccessPage',{
+      URL, qeliLang:()=> 'ru', qeliT:value=>value, apiAccessPage:()=>factory(),
+      Alpine:{data:(name,fn)=>{assert.equal(name,'apiAccessPage');factory=fn;}},
+      document:{baseURI:'https://qeli.example/qeli/',addEventListener:(name,fn)=>{if(name==='alpine:init')fn();}},
+      window:{matchMedia:()=>({matches:false})},
+      navigator:{clipboard:{writeText:async value=>{copied=value;}}},
+      apiFetch:async url=>{assert.equal(url,'api/tokens/methods');return {ok:true,methods};},
+    });
+    model.notify=()=>{};
+    await model.showMethods();
+    assert.equal(model.activeMethod.path,'/api/v1/status');
+    assert.match(model.endpointPath(), /^\/qeli\/api\/v1\/status$/);
+    assert(!html.includes('<details'));
+    model.verb='PUT';
+    assert.equal(model.activeMethod.path,'/api/v1/config');
+    await model.copyRequest();
+    assert.match(copied,/expected_revision/);
+    assert.match(copied,/server\/restart/);
+    model.verb='';
+    model.filter='пользователь vpn';
+    assert.equal(model.filteredMethods.length,1);
+    const command=model.curlExample(model.activeMethod);
+    assert.match(command,/jq -rn --arg value "\$\{QELI_USERNAME:\?\}"/);
+    assert.match(command,/https:\/\/qeli\.example\/qeli\/api\/v1/);
+    assert.doesNotMatch(command,/request\.json/);
+    assert.match(model.curlExample(methods[3]),/--data-binary '\{"mbps":25,"profile":"main"\}'/);
+    assert.match(model.curlExample({method:'PUT',path:'/api/v1/config/raw'}),/--data-binary @request\.json/);
+    assert.match(model.curlExample({method:'GET',path:'/api/v1/metrics'}),/if type != "object" then \./);
+    model.filter='unmatched method';
+    assert.equal(model.activeMethod,null);
+    assert.equal(model.curlExample(model.activeMethod),'');
   });
 
   console.log(`Panel editor regressions: ${passed} passed`);

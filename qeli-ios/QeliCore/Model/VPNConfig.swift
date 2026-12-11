@@ -126,6 +126,8 @@ struct VPNConfig: Codable, Equatable, Sendable {
     /// does not delete them. Written back by ``toINI()`` after the modelled keys.
     var carriedKeys: [String: String] = [:]
 
+    var peerDirectEnabled: Bool { carriedKeys["peer_direct"] == "true" }
+
     // [logging] passthrough. Not used by the app (its own log setting lives in
     // AppSettings); carried so a desktop/router client.conf opened and re-saved here keeps
     // its logging section instead of silently losing it — the Rust client parses AND

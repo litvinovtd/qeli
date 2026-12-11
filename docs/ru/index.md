@@ -1,5 +1,7 @@
 # Документация qeli — карта
 
+[Версия 0.8.6 Beta и список изменений](../../release/RELEASE_NOTES_0.8.6.md).
+
 > Предварительные лабораторные замеры производительности 0.8.2 сняты с публикации. Полные исходные данные и прежние отчёты сохранены локально для внутреннего аудита. Они не являются публичным бенчмарком релиза или основанием для сравнения скорости версий.
 
 Документация организована **по типам документов**. Русское и английское деревья имеют
@@ -29,8 +31,10 @@
 |---|---|
 | [GETTING-STARTED.md](manuals/GETTING-STARTED.md) | Установка и первый запуск, пошагово с нуля |
 | [CONFIG.md](manuals/CONFIG.md) | Полный справочник flat-INI конфигурации сервера и клиентов |
+| [DIRECT-PEER.md](manuals/DIRECT-PEER.md) | Прямая связь клиентов одного профиля, настройка и проверка |
 | [OPERATIONS.md](manuals/OPERATIONS.md) | Совместимость, обновление, откат, резервное копирование и firewall |
 | [PANEL.md](manuals/PANEL.md) | Установка и использование веб-панели |
+| [API.md](manuals/API.md) | HTTP API Qeli, методы, права доступа и примеры. Интерактивный справочник: [Русский](https://litvinovtd.github.io/qeli/api/ru/) · [English](https://litvinovtd.github.io/qeli/api/) |
 | [IPV6.md](manuals/IPV6.md) | IPv4/IPv6/dual-stack, `off/manual/route/nat66`, NDP proxy и диагностика |
 | [OBFUSCATION.md](manuals/OBFUSCATION.md) | Recordizer, совместимость слоёв маскировки и профили тюнинга |
 | [TROUBLESHOOTING.md](manuals/TROUBLESHOOTING.md) | Диагностика подключения и справочник ошибок |
@@ -69,6 +73,7 @@
 | [CLIENT-CONFIG-MATRIX.md](reference/CLIENT-CONFIG-MATRIX.md) | Актуальный контракт клиентских ключей по платформам и история миграции |
 | [THREAT-MODEL.md](reference/THREAT-MODEL.md) | Модель угроз, границы доверия и уровень проверенности |
 | [TRANSPORT-CORE.md](reference/TRANSPORT-CORE.md) | Общее транспортное Rust-ядро, source/ABI-контракт и release gates |
+| [DIRECT-PEER.md](manuals/DIRECT-PEER.md) | Как согласуется прямое соединение, как выбирается UDP или TCP и когда трафик возвращается на серверный путь |
 | [REALITY-INNER-PQ.md](reference/REALITY-INNER-PQ.md) | Compact REALITY и INNER_PQ_V1: реализация и ограничения проверки |
 | [IOS-ANDROID-PARITY.md](reference/IOS-ANDROID-PARITY.md) | Функциональное соответствие Android/iOS и границы Apple runtime |
 | [KEENETIC-PORT.md](reference/KEENETIC-PORT.md) | Архитектура порта Keenetic и обоснование dual-arch сборки |
@@ -104,6 +109,7 @@
 | Документ | О чём |
 |---|---|
 | [AUDIT.md](reports/AUDIT.md) | Актуальная модель безопасности и статус аудита |
+| [0.8.6: TCP P1/P4 по 12 профилям, 10 декабря 2026](reports/RELEASE-086-TCP12-2026-12-10.md) | 96 TCP-окон IPv4/IPv6 в обоих направлениях, сравнение с 0.8.5 и ограничения замера |
 | [0.8.5: скорость 12 профилей, 25 ноября 2026](reports/RELEASE-085-SPEED12-2026-11-25.md) | 96 TCP-окон, 48 подтверждённых UDP-ступеней и отдельный A/B UDP-QUIC IPv6 download; границы стенда |
 | [Android: исключения приложений, проверка #161](reports/ANDROID-APP-EXCLUSION-ISSUE-161-2026-11-25.md) | Пассивная видимость TUN, проверка HTTPS/сокетов и действие системной блокировки на Android 14 |
 | [0.8.4: скорость всех 12 профилей, 1 ноября 2026](reports/RELEASE-084-SPEED12-2026-11-01.md) | Ранний кандидат amd64 SHA2a527ccd, required/opportunistic: TCP P4 и UDP600 IPv4/IPv6 up/down, n=1; raw, потери, retransmits и восстановление ВМ |

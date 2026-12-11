@@ -3,7 +3,7 @@
 
 The .10 lab receives the exact clean local qeli source, then builds each artifact twice in
 independent target directories. Nothing is pulled unless A and B are byte-identical and the
-complete 6 Reality + 23 whole-client export surface is present. The final pull writes both
+required Reality, whole-client and Windows peer firewall exports are present. The final pull writes both
 the canonical and client-consumed copies and records evidence for provenance.py.
 """
 
@@ -54,6 +54,7 @@ WIN_TARGET = "x86_64-pc-windows-gnu"
 MAC_TARGET = "universal2-apple-darwin"
 EXPECTED_REALITY_EXPORTS = "6"
 EXPECTED_CLIENT_EXPORTS = "23"
+EXPECTED_WINDOWS_CLIENT_EXPORTS = "24"
 
 ARTIFACTS = {
     "native-libs/windows-x64/qeli.dll": {
@@ -199,7 +200,7 @@ def build_pass(
     win_command = (
         f"{common}export RUSTFLAGS={shlex.quote(win_flags)}; "
         f"cd {shlex.quote(REMOTE_SOURCE)} && cargo +{toolchain} build --locked --release --jobs 1 "
-        f"--no-default-features --features transport-core-ffi --lib --target {WIN_TARGET} 2>&1"
+        f"--no-default-features --features transport-core-ffi,experimental-peer-client --lib --target {WIN_TARGET} 2>&1"
     )
     print(f"=== pass {pass_name}: Windows {WIN_TARGET} ===")
     started = time.time()
@@ -219,7 +220,7 @@ def build_pass(
     mac_command = (
         f"{common}export RUSTFLAGS={shlex.quote(mac_flags)}; "
         f"cd {shlex.quote(REMOTE_SOURCE)} && cargo +{toolchain} zigbuild --locked --release --jobs 1 "
-        f"--no-default-features --features transport-core-ffi --lib --target {MAC_TARGET} 2>&1"
+        f"--no-default-features --features transport-core-ffi,experimental-peer-client --lib --target {MAC_TARGET} 2>&1"
     )
     print(f"=== pass {pass_name}: macOS {MAC_TARGET} ===")
     started = time.time()
@@ -269,13 +270,19 @@ def verify_exports(client: LabConnection) -> None:
     )
     if swdevice.strip() != "1":
         raise RuntimeError("Windows artifact lacks the native Software Device callback bridge")
+    peer_policy = client.checked(
+        f"x86_64-w64-mingw32-objdump -p {shlex.quote(win)} 2>/dev/null | grep -c 'qeli_client_set_windows_peer_policy$' || true",
+        "Windows Direct Peer firewall callback export",
+    )
+    if peer_policy.strip() != "1":
+        raise RuntimeError("Windows artifact lacks the Direct Peer firewall callback")
     print(
         f"[win] qeli.dll={win_size} bytes, qeli_realtls exports={reality}, "
         f"qeli_client exports={core}"
     )
     if (
         reality.strip() != EXPECTED_REALITY_EXPORTS
-        or core.strip() != EXPECTED_CLIENT_EXPORTS
+        or core.strip() != EXPECTED_WINDOWS_CLIENT_EXPORTS
     ):
         raise RuntimeError("Windows artifact has an incomplete native export surface")
 

@@ -11,18 +11,110 @@ fn ok(request: Value) -> Value {
 }
 const BASE: &str = "[qeli]\nserver = vpn.example.com:443\nuser = alice\npass = secret\n";
 #[test]
-fn native_schema_has_all_86_profile_fields() {
+fn native_schema_exposes_exactly_the_enabled_profile_fields() {
     let r = ok(json!({"op":"schema"}));
+    let keys: Vec<_> = r["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["key"].as_str().unwrap())
+        .collect();
+    let enabled = cfg!(feature = "experimental-peer-client");
     assert_eq!(
-        r["fields"]
+        keys.iter()
+            .filter(|key| key.starts_with("logging."))
+            .count(),
+        3
+    );
+    assert_eq!(keys.len(), if enabled { 93 } else { 89 });
+    for key in [
+        "peer_direct",
+        "peer_direct_idle",
+        "peer_direct_transport",
+        "peer_direct_cipher",
+    ] {
+        assert_eq!(keys.contains(&key), enabled);
+    }
+}
+
+#[test]
+fn peer_direct_roundtrips_through_native_editor_and_stays_local() {
+    let source = format!(
+        "{BASE}key = {}\npeer_direct = true\npeer_direct_idle = true\n",
+        "ab".repeat(32)
+    );
+    let imported = ok(json!({"op":"import","source":source}));
+    let exported = ok(json!({"op":"export","source":imported["source"],
+        "values":{"peer_direct":true,"user":"bob"}}));
+    let text = exported["text"].as_str().unwrap();
+    assert!(text.lines().any(|line| line == "user = bob"));
+    assert!(text.lines().any(|line| line == "peer_direct = true"));
+    assert!(text.lines().any(|line| line == "peer_direct_idle = true"));
+    if cfg!(feature = "experimental-peer-client") {
+        assert!(imported["diagnostics"].as_array().unwrap().is_empty());
+        assert_eq!(imported["values"]["peer_direct"], true);
+        assert_eq!(imported["values"]["peer_direct_idle"], true);
+        ok(json!({"op":"runtime","source":text}));
+        let edited = ok(json!({"op":"export","source":text,"patch":{"peer_direct":false}}));
+        let reopened = ok(json!({"op":"import","source":edited["text"]}));
+        assert_eq!(reopened["values"]["peer_direct"], false);
+        assert_eq!(reopened["values"]["peer_direct_idle"], true);
+        assert_eq!(reopened["values"]["user"], "bob");
+        let uri = ok(json!({"op":"uri","source":text}));
+        let shared = ok(json!({"op":"import","source":uri["text"]}));
+        assert_eq!(shared["values"]["peer_direct"], false);
+        assert_eq!(shared["values"]["peer_direct_idle"], false);
+        for key in ["peer_direct", "peer_direct_idle"] {
+            assert_eq!(
+                call(json!({"op":"runtime","source":text,"patch":{(key):"auto"}}))["ok"],
+                false
+            );
+        }
+    } else {
+        let unknown: Vec<_> = imported["diagnostics"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|v| !v["key"].as_str().unwrap().starts_with("logging."))
-            .count(),
-        86
-    );
+            .filter(|v| v["code"] == "unknown")
+            .map(|v| v["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(unknown, ["peer_direct", "peer_direct_idle"]);
+        assert_eq!(call(json!({"op":"runtime","source":text}))["ok"], false);
+    }
 }
+#[test]
+fn peer_cipher_roundtrips_and_invalid_values_fail_runtime() {
+    let enabled = cfg!(feature = "experimental-peer-client");
+    for cipher in [
+        "auto",
+        "aes_128_gcm",
+        "aes_256_gcm",
+        "chacha20_poly1305",
+        "none",
+    ] {
+        let source = format!(
+            "{BASE}key = {}\npeer_direct = true\npeer_direct_cipher = {cipher}\n",
+            "ab".repeat(32)
+        );
+        let imported = ok(json!({"op":"import","source":source}));
+        assert_eq!(imported["raw"]["peer_direct_cipher"][0], cipher);
+        let text = ok(json!({"op":"export","source":imported["source"]}));
+        let source = text["text"].as_str().unwrap();
+        assert!(source
+            .lines()
+            .any(|line| line == format!("peer_direct_cipher = {cipher}")));
+        assert_eq!(
+            call(json!({"op":"runtime","source":source}))["ok"],
+            enabled && cipher != "none"
+        );
+        if enabled && cipher != "none" {
+            let uri = ok(json!({"op":"uri","source":source}));
+            let shared = ok(json!({"op":"import","source":uri["text"]}));
+            assert_eq!(shared["values"]["peer_direct_cipher"], "auto");
+        }
+    }
+}
+
 #[test]
 fn draft_roundtrip_preserves_absence_and_explicit_empty() {
     let source = format!("{BASE}dns_servers =\nrecv_buffer_size = 0\npost_up =\n");
@@ -784,7 +876,6 @@ fn share_requires_a_portable_inline_password() {
 fn every_schema_field_survives_runtime_projection() {
     let schema = ok(json!({"op":"schema"}));
     let fields = schema["fields"].as_array().unwrap();
-    assert_eq!(fields.len(), 89);
     for field in fields {
         let key = field["key"].as_str().unwrap();
         let kind = field["kind"].as_str().unwrap();
@@ -801,6 +892,9 @@ fn every_schema_field_survives_runtime_projection() {
             "reality_sid" => "0123456789abcdef".to_string(),
             "mtu" => "1400".to_string(),
             "udp_payload_size" => "1472".to_string(),
+            "peer_direct" | "peer_direct_idle" => "true".to_string(),
+            "peer_direct_transport" => "prefer_tcp".to_string(),
+            "peer_direct_cipher" => "aes_256_gcm".to_string(),
             "dns" => "system".to_string(),
             "dns_servers" => "1.1.1.1".to_string(),
             "apps_mode" => "include".to_string(),

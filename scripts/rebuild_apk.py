@@ -166,7 +166,7 @@ def build(c, sf, release=False, snapshot=None, signing_properties=None, offline=
         host_core = crate+"/target/debug/libqeli_core.so"
         command = (f"export PATH=/root/.cargo/bin:$PATH CARGO_TARGET_DIR={shlex.quote(crate+'/target')}; cd {shlex.quote(crate)} && "
                    f"timeout --signal=TERM --kill-after=30s 1200s cargo +{rust_toolchain()} build "
-                   "--locked --offline --jobs 1 --no-default-features --features transport-core-ffi --lib")
+                   "--locked --offline --jobs 1 --no-default-features --features transport-core-ffi,experimental-peer-client --lib")
         output, rc = sh(c, command)
         print("\n".join(output.splitlines()[-35:]))
         if rc:

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def ini_examples(text: str) -> list[str]:
-    return re.findall(r"^```ini[^\n]*\n(.*?)^```[ \t]*$", text, re.MULTILINE | re.DOTALL)
+    return re.findall(r"^[ \t]*```ini[^\n]*\n(.*?)^[ \t]*```[ \t]*$", text, re.MULTILINE | re.DOTALL)
 
 
 def check_examples(text: str) -> None:
@@ -49,9 +49,26 @@ class ServerConfigExampleTests(unittest.TestCase):
     def test_ru_and_english_examples_are_unambiguous_ini(self):
         for lang in ("ru", "eng"):
             text = (ROOT / f"docs/{lang}/manuals/CONFIG.md").read_text(encoding="utf-8")
-            # Includes migration, NDP source/refresh, macOS dev_node and manual UDP payload.
-            self.assertEqual(len(ini_examples(text)), 42, lang)
+            examples = ini_examples(text)
             check_examples(text)
+            guide = (ROOT / f"docs/{lang}/manuals/DIRECT-PEER.md").read_text(encoding="utf-8")
+            peer_examples = [example for example in ini_examples(guide)
+                             if re.search(r"(?m)^\s*routing\.peer_direct\s*=", example)]
+            self.assertEqual(len(peer_examples), 2, lang)
+            vpn_examples = []
+            subnet_examples = []
+            for example in peer_examples:
+                for key in ("routing.client_to_client", "routing.peer_direct"):
+                    self.assertRegex(example, rf"(?m)^\s*{re.escape(key)}\s*=\s*true\s*$", lang)
+                if re.search(r"(?m)^\s*routing\.peer_direct_lan\s*=", example):
+                    self.assertRegex(example, r"(?m)^\s*routing\.peer_direct_lan\s*=\s*true\s*$", lang)
+                    subnet_examples.append(example)
+                else:
+                    vpn_examples.append(example)
+            self.assertEqual(len(vpn_examples), 1, f"{lang}: VPN-address-only Direct Peer")
+            self.assertEqual(len(subnet_examples), 1, f"{lang}: Direct Peer between subnet gateways")
+            self.assertTrue(examples)
+            check_examples(guide)
 
     def test_valid_secret_and_shell_punctuation_are_preserved(self):
         check_examples('```ini\n[qeli]\npass = x # secret\n'

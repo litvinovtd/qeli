@@ -1,4 +1,4 @@
-<div x-data="clientPage">
+<div x-data="clientPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)">
   <div x-show="loadError" role="alert" class="card p-3 mb-4 text-xs text-red-400" x-text="loadError"></div>
   <button class="btn btn-ghost btn-sm mb-3" x-show="loadError" @click="load()" :disabled="loading">Reload</button>
 
@@ -27,21 +27,21 @@
       <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 007.07 0l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.07 0l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
       No client profiles yet — Import a qeli:// link or Add one manually.
     </div>
-    <table class="w-full client-profile-table" x-show="profiles.length > 0">
-      <thead>
-        <tr>
-          <th class="tbl-th">Profile</th>
-          <th class="tbl-th">Server</th>
-          <th class="tbl-th">Mode</th>
-          <th class="tbl-th">Status</th>
-          <th class="tbl-th">Traffic and network</th>
-          <th class="tbl-th text-right">Actions</th>
+    <table role="table" aria-label="Client connections" class="w-full responsive-table client-profile-table" x-show="profiles.length > 0">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader" class="tbl-th">Profile</th>
+          <th scope="col" role="columnheader" class="tbl-th">Server</th>
+          <th scope="col" role="columnheader" class="tbl-th">Mode</th>
+          <th scope="col" role="columnheader" class="tbl-th">Status</th>
+          <th scope="col" role="columnheader" class="tbl-th">Traffic and network</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup">
         <template x-for="p in profiles" :key="p.name">
-          <tr>
-            <td class="tbl-td" :data-label="qeliT('Profile')">
+          <tr role="row">
+            <td class="tbl-td record-title record-wide" role="cell" data-label="Profile">
               <div class="font-semibold text-white whitespace-nowrap" x-text="p.name"></div>
               <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
                 <span class="text-[10px] text-slate-500 font-mono" x-text="p.dev"></span>
@@ -49,12 +49,12 @@
                 <span x-show="p.gateway" class="badge text-[10px]" style="background:rgba(255,176,32,.14);color:var(--amber)">⚠ full-tunnel</span>
               </div>
             </td>
-            <td class="tbl-td font-mono text-slate-300 text-xs" :data-label="qeliT('Server')" x-text="p.server"></td>
-            <td class="tbl-td text-xs" :data-label="qeliT('Mode')">
+            <td class="tbl-td record-wide font-mono text-slate-300 text-xs" x-text="p.server" role="cell" data-label="Server"></td>
+            <td class="tbl-td text-xs" role="cell" data-label="Mode">
               <span class="badge" :class="p.proto==='udp' ? 'badge-udp' : 'badge-tcp'" x-text="p.proto"></span>
               <span class="badge badge-off whitespace-nowrap" x-text="p.mode || '—'"></span>
             </td>
-            <td class="tbl-td" :data-label="qeliT('Status')">
+            <td class="tbl-td" role="cell" data-label="Status">
               <span class="badge"
                 :class="displayState(p)==='up' ? 'badge-on' : (displayState(p)==='down' ? 'badge-off' : '')"
                 :style="displayState(p)==='error' ? 'background:rgba(239,68,68,.16);color:#f87171' : (displayState(p)!=='up' && displayState(p)!=='down' ? 'color:var(--amber)' : '')"
@@ -69,28 +69,38 @@
                 :title="(p.diagnostics && p.diagnostics.last_error) || lastLine(p.log_tail)"
                 x-text="(p.diagnostics && p.diagnostics.last_error) || lastLine(p.log_tail)"></div>
             </td>
-            <td class="tbl-td text-xs text-slate-300" :data-label="qeliT('Traffic and network')">
+            <td class="tbl-td record-wide text-xs text-slate-300" role="cell" data-label="Traffic and network">
               <div x-text="trafficLabel(p)"></div>
               <div class="mt-1" x-text="networkLabel(p)"></div>
               <div class="text-slate-400 mt-1" x-show="p.diagnostics" x-text="reconnectLabel(p)"></div>
             </td>
-            <td class="tbl-td text-right" :data-label="qeliT('Actions')">
-              <div class="flex items-center justify-end gap-1.5">
-                <button x-show="!p.connected" class="btn btn-success btn-sm" @click="connect(p.name)">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-5.197-3.03A1 1 0 008 9.03v5.94a1 1 0 001.555.832l5.197-3.03a1 1 0 000-1.664z"/></svg>
-                  Connect
+            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
+              <div class="row-action-buttons flex items-center justify-end gap-1.5">
+                <button type="button" class="btn btn-ghost btn-sm" @click="openDiagnostics(p)"
+                        aria-haspopup="dialog" title="Diagnostics and log" aria-label="Details">
+                  <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="record-action-text" aria-hidden="true">Details</span>
                 </button>
-                <button x-show="p.connected" class="btn btn-warn btn-sm" @click="disconnect(p.name)">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" stroke-width="2"/></svg>
-                  Disconnect
+                <button type="button" class="btn btn-ghost btn-sm" @click="openEdit(p.name)" title="Edit" aria-label="Edit">
+                  <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
-                <button class="btn btn-ghost btn-sm" @click="openDiagnostics(p)" title="Diagnostics and log">Details</button>
-                <button class="btn btn-ghost btn-sm" @click="openEdit(p.name)" title="Edit">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                <button type="button" class="btn btn-ghost btn-sm row-menu-trigger"
+                        :id="'toggle-' + clientActionId(p.name)" :popovertarget="clientActionId(p.name)"
+                        title="Actions" aria-label="Actions" aria-haspopup="menu" aria-expanded="false"
+                        @click.prevent="toggleRowMenu($event)" @keydown.down.prevent="openRowMenu($event)">
+                  <svg aria-hidden="true" class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
+                    <circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>
+                  </svg>
                 </button>
-                <button class="btn btn-danger btn-sm" @click="del(p)" title="Delete">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                </button>
+              </div>
+              <div :id="clientActionId(p.name)" class="row-action-menu" popover="auto" role="menu"
+                   :aria-labelledby="'toggle-' + clientActionId(p.name)"
+                   @toggle="updateRowMenuState($event)" @keydown="handleRowMenuKeys($event)">
+                <button type="button" role="menuitem" tabindex="-1"
+                        :class="p.connected ? 'row-menu-warn' : 'row-menu-enable'"
+                        @click="runClientMenuAction(p, 'connection', $event)"
+                        x-text="p.connected ? qeliT('Disconnect') : qeliT('Connect')"></button>
+                <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger"
+                        @click="runClientMenuAction(p, 'delete', $event)">Delete</button>
               </div>
             </td>
           </tr>
@@ -100,92 +110,124 @@
   </div>
 
   <!-- Structured transport diagnostics; populated by the Rust client, never parsed from logs. -->
-  <div x-cloak x-show="diagOpen" class="modal-bg" @click.self="closeDiagnostics()" @keydown.escape.window="closeDiagnostics()">
-    <div class="modal" @click.stop style="max-width:720px" role="dialog" aria-modal="true" aria-labelledby="client-diag-title">
-      <div class="flex items-center justify-between px-6 pt-5 pb-4" style="border-bottom:1px solid var(--line)">
+  <dialog class="transport-details-dialog client-details-dialog" x-ref="diagnosticDialog" aria-labelledby="client-diag-title"
+          @cancel.prevent="closeDiagnostics()" @click.self="closeDiagnostics()">
+    <div class="transport-details-inner">
+      <header class="transport-details-header">
         <div class="min-w-0">
-          <h3 id="client-diag-title" class="text-base font-semibold text-white">Transport diagnostics</h3>
-          <p class="text-xs font-mono truncate mt-1" style="color:var(--txt-dim)" x-text="diagProfile ? diagProfile.name : ''"></p>
+          <h2 id="client-diag-title" class="text-base font-semibold">Transport diagnostics</h2>
+          <div class="transport-profile-address">
+            <span class="badge" x-show="diagProfile && diagProfile.proto" :class="diagProfile && diagProfile.proto === 'udp' ? 'badge-udp' : 'badge-tcp'"
+                  x-text="diagProfile && diagProfile.proto ? diagProfile.proto.toUpperCase() : ''" data-i18n-skip></span>
+            <code x-text="diagProfile ? diagProfile.name : ''" data-i18n-skip></code>
+          </div>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm" @click="closeDiagnostics()" aria-label="Close">Close</button>
+        <button type="button" class="btn btn-ghost btn-sm" @click="closeDiagnostics()" autofocus>Close</button>
+      </header>
+      <div class="transport-detail-nav">
+        <div class="segmented" role="group" aria-label="Profile details">
+          <button type="button" :aria-pressed="diagView === 'overview'" @click="showDiagnosticView('overview')">Overview</button>
+          <button type="button" :aria-pressed="diagView === 'network'" @click="showDiagnosticView('network')">Network</button>
+          <button type="button" :aria-pressed="diagView === 'log'" @click="showDiagnosticView('log')">Logs</button>
+        </div>
       </div>
-      <div class="p-6 max-h-[75vh] overflow-y-auto space-y-5" x-show="diagProfile">
-        <div class="card p-4 text-sm" role="status">
-          <div class="font-semibold" x-text="diagProfile ? statusLabel(diagProfile) : ''"></div>
-          <div class="text-xs mt-2 text-slate-400" x-text="diagProfile ? phaseLabel(diagProfile) : ''"></div>
-          <div class="text-xs mt-2 text-slate-400" x-text="diagProfile ? snapshotLabel(diagProfile) : ''"></div>
-          <div class="text-xs mt-2 text-amber-400" x-show="!diagProfile || !diagProfile.connected">Last session snapshot. It does not describe an active tunnel.</div>
-          <div class="text-xs mt-2 text-slate-400" x-show="!diagProfile || !diagProfile.diagnostics">Structured diagnostics unavailable. The log may contain the reason.</div>
-        </div>
-        <div class="client-summary">
-          <div class="card p-3"><div class="text-[10px]" style="color:var(--txt-dim)">Last reported state</div><div class="text-sm font-semibold text-white mt-1" x-text="diagValue('state')"></div></div>
-          <div class="card p-3"><div class="text-xs text-slate-400">Reconnects</div><div class="text-sm font-semibold mt-1" x-text="diagValue('reconnects', '—')"></div></div>
-          <div class="card p-3"><div class="text-xs text-slate-400">Sent</div><div class="text-sm font-semibold mt-1" x-text="diagBytes('stats.tx_bytes')"></div></div>
-          <div class="card p-3"><div class="text-xs text-slate-400">Received</div><div class="text-sm font-semibold mt-1" x-text="diagBytes('stats.rx_bytes')"></div></div>
-        </div>
-        <div x-show="diagValue('last_error', '')" class="rounded-lg p-3 text-xs" style="background:rgba(255,93,108,.10);color:var(--red)" x-text="diagValue('last_error', '')"></div>
-        <section>
-          <div class="text-[10px] uppercase tracking-wide mb-2" style="color:var(--txt-dim)">Negotiated network plan</div>
-          <dl class="diag-grid">
-            <dt>Carrier address</dt><dd x-text="diagValue('plan.carrier_address', '—')"></dd>
-            <dt>Address family</dt><dd x-text="diagValue('plan.family_mode', '—')"></dd>
-            <dt>Primary tunnel address</dt><dd x-text="diagValue('plan.tunnel_address', '—') + '/' + diagValue('plan.prefix_len', '—')"></dd>
-            <dt>Gateway</dt><dd x-text="diagValue('plan.tunnel_gateway', '—')"></dd>
-            <dt>MTU</dt><dd x-text="diagValue('plan.mtu', '—')"></dd>
-            <dt>Full tunnel</dt><dd x-text="diagBoolean('plan.full_tunnel')"></dd>
-            <dt>Kill switch</dt><dd x-text="diagBoolean('plan.kill_switch')"></dd>
-            <dt>Allow native IPv4 outside tunnel</dt><dd x-text="diagBoolean('plan.allow_ipv4_leak')"></dd>
-            <dt>Allow native IPv6 outside tunnel</dt><dd x-text="diagBoolean('plan.allow_ipv6_leak')"></dd>
-            <dt>Multipath</dt><dd x-text="diagValue('plan.max_streams', '—')"></dd>
-            <dt>UDP kernel drops</dt><dd x-text="diagValue('stats.udp_kernel_drops', '—')"></dd>
-            <dt>UDP internal drops</dt><dd x-text="diagValue('stats.udp_internal_drops', '—')"></dd>
-            <dt>UDP receive buffer</dt><dd x-text="diagBytes('stats.udp_recv_buffer_bytes')"></dd>
-          </dl>
-        <section x-show="diagList('plan.addresses').length">
-          <div class="text-[10px] uppercase tracking-wide mb-2" style="color:var(--txt-dim)">Tunnel addresses</div>
-          <div class="flex flex-wrap gap-1.5"><template x-for="address in diagList('plan.addresses')"><span class="badge font-mono" x-text="address.family.toUpperCase() + ' ' + address.address + '/' + address.prefix_len + (address.gateway ? ' via ' + address.gateway : '')"></span></template></div>
-        </section>
-        </section>
-        <section x-show="diagList('plan.dns_servers').length">
-          <div class="text-[10px] uppercase tracking-wide mb-2" style="color:var(--txt-dim)">DNS servers</div>
-          <div class="flex flex-wrap gap-1.5"><template x-for="dns in diagList('plan.dns_servers')"><span class="badge font-mono" x-text="dns.address + ':' + dns.port"></span></template></div>
-        </section>
-        <section x-show="diagList('plan.routes').length">
-          <div class="text-[10px] uppercase tracking-wide mb-2" style="color:var(--txt-dim)">Effective routes</div>
-          <div class="flex flex-wrap gap-1.5"><template x-for="route in diagList('plan.routes')"><span class="badge font-mono" x-text="route.cidr"></span></template></div>
-        </section>
-        <section x-show="diagList('plan.connection_log').length">
-          <div class="text-[10px] uppercase tracking-wide mb-2" style="color:var(--txt-dim)">Connection decisions</div>
-          <div class="rounded-lg p-3 text-[11px] font-mono space-y-1" style="background:var(--bg-2);color:var(--txt-mut)">
-            <template x-for="line in diagList('plan.connection_log')"><div x-text="line"></div></template>
-          </div>
-        </section>
-        <section>
-          <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
-            <h4 class="text-sm font-semibold">Recent client log</h4>
-            <div class="flex flex-wrap gap-2">
-              <button class="btn btn-ghost btn-sm" @click="copyClientLog()" :disabled="logLoading || logCopying || !!logError || !logText">Copy shown log</button>
-              <button class="btn btn-ghost btn-sm" @click="downloadFullLog()" :disabled="logDownloading" x-text="logDownloading ? qeliT('Downloading log…') : qeliT('Download full log')"></button>
-              <button class="btn btn-ghost btn-sm" @click="loadClientLog()" :disabled="logLoading">Refresh log</button>
+
+      <div class="transport-details-body" x-ref="diagnosticBody" x-show="diagProfile" tabindex="0">
+        <div class="transport-detail-stack" x-show="diagView === 'overview'">
+          <section class="transport-detail-section">
+            <div class="panel-toolbar">
+              <h3>Status</h3>
+              <span class="badge" :class="diagnosticStatusClass()" x-text="diagProfile ? statusLabel(diagProfile) : ''" data-i18n-skip></span>
             </div>
+            <dl class="diag-grid">
+              <dt>Connection stage</dt><dd x-text="diagProfile ? phaseLabel(diagProfile) : ''" data-i18n-skip></dd>
+              <dt>Last reported state</dt><dd x-text="diagValue('state')" data-i18n-skip></dd>
+            </dl>
+            <p class="transport-detail-note" x-text="diagProfile ? snapshotLabel(diagProfile) : ''" data-i18n-skip></p>
+            <p class="transport-row-alert" x-show="diagProfile && !diagProfile.connected">Last session snapshot. It does not describe an active tunnel.</p>
+            <p class="transport-detail-note" x-show="diagProfile && !diagProfile.diagnostics">Structured diagnostics unavailable. The log may contain the reason.</p>
+            <p class="transport-row-alert" data-severity="critical" x-show="diagValue('last_error', '')" x-text="qeliT(diagValue('last_error', ''))" data-i18n-skip></p>
+          </section>
+          <section class="transport-detail-section">
+            <h3>Session traffic</h3>
+            <dl class="diag-grid">
+              <dt>Reconnects</dt><dd x-text="diagValue('reconnects')"></dd>
+              <dt>Sent</dt><dd x-text="diagBytes('stats.tx_bytes')"></dd>
+              <dt>Received</dt><dd x-text="diagBytes('stats.rx_bytes')"></dd>
+              <dt>UDP kernel drops</dt><dd x-text="diagValue('stats.udp_kernel_drops')"></dd>
+              <dt>UDP internal drops</dt><dd x-text="diagValue('stats.udp_internal_drops')"></dd>
+              <dt>UDP receive buffer</dt><dd x-text="diagBytes('stats.udp_recv_buffer_bytes')"></dd>
+            </dl>
+          </section>
+        </div>
+
+        <div class="transport-detail-stack" x-show="diagView === 'network'">
+          <section class="transport-detail-section">
+            <h3>Negotiated network plan</h3>
+            <p class="transport-detail-note" x-show="!diagValue('plan', null)">Network plan unavailable</p>
+            <dl class="diag-grid" x-show="diagValue('plan', null)">
+              <dt>Carrier address</dt><dd x-text="diagValue('plan.carrier_address')"></dd>
+              <dt>Address family</dt><dd x-text="diagValue('plan.family_mode')"></dd>
+              <dt>Primary tunnel address</dt><dd x-text="diagnosticTunnelAddress()"></dd>
+              <dt>Gateway</dt><dd x-text="diagValue('plan.tunnel_gateway')"></dd>
+              <dt>MTU</dt><dd x-text="diagValue('plan.mtu')"></dd>
+              <dt>Full tunnel</dt><dd x-text="diagBoolean('plan.full_tunnel')"></dd>
+              <dt>Kill switch</dt><dd x-text="diagBoolean('plan.kill_switch')"></dd>
+              <dt>Allow native IPv4 outside tunnel</dt><dd x-text="diagBoolean('plan.allow_ipv4_leak')"></dd>
+              <dt>Allow native IPv6 outside tunnel</dt><dd x-text="diagBoolean('plan.allow_ipv6_leak')"></dd>
+              <dt>Multipath</dt><dd x-text="diagValue('plan.max_streams')"></dd>
+            </dl>
+          </section>
+          <section class="transport-detail-section" x-show="diagList('plan.addresses').length">
+            <h3>Tunnel addresses</h3>
+            <div class="flex flex-wrap gap-1.5">
+              <template x-for="address in diagList('plan.addresses')"><span class="badge font-mono" x-text="address.family.toUpperCase() + ' ' + address.address + '/' + address.prefix_len + (address.gateway ? ' via ' + address.gateway : '')" data-i18n-skip></span></template>
+            </div>
+          </section>
+          <section class="transport-detail-section" x-show="diagList('plan.dns_servers').length || diagList('plan.routes').length">
+            <div class="grid gap-2 min-w-0" x-show="diagList('plan.dns_servers').length">
+              <h3>DNS servers</h3>
+              <div class="flex flex-wrap gap-1.5"><template x-for="dns in diagList('plan.dns_servers')"><span class="badge font-mono" x-text="dns.address + ':' + dns.port" data-i18n-skip></span></template></div>
+            </div>
+            <div class="grid gap-2 min-w-0" x-show="diagList('plan.routes').length">
+              <h3>Effective routes</h3>
+              <div class="flex flex-wrap gap-1.5"><template x-for="route in diagList('plan.routes')"><span class="badge font-mono" x-text="route.cidr" data-i18n-skip></span></template></div>
+            </div>
+          </section>
+          <section class="transport-detail-section" x-show="diagList('plan.connection_log').length">
+            <h3>Connection decisions</h3>
+            <div class="client-log-text font-mono">
+              <template x-for="line in diagList('plan.connection_log')"><div x-text="line" data-i18n-skip></div></template>
+            </div>
+          </section>
+        </div>
+
+        <section class="transport-detail-section" x-show="diagView === 'log'">
+          <h3>Recent client log</h3>
+          <div class="panel-toolbar client-log-actions">
+            <button type="button" class="btn btn-ghost btn-sm" @click="copyClientLog()" :disabled="logLoading || logCopying || !!logError || !logText">Copy shown log</button>
+            <button type="button" class="btn btn-ghost btn-sm" @click="downloadFullLog()" :disabled="logDownloading" x-text="logDownloading ? qeliT('Downloading log…') : qeliT('Download full log')"></button>
+            <button type="button" class="btn btn-ghost btn-sm" @click="loadClientLog()" :disabled="logLoading">Refresh log</button>
           </div>
-          <p class="text-xs text-slate-400 mb-2">Last 120 lines, at most 64 KiB. Refreshing does not reconnect or change network settings.</p>
-          <p class="text-xs text-slate-400 mb-2">Copy includes only the shown fragment. Download includes the whole current log file, not rotated archives. Review server addresses and usernames before sharing.</p>
-          <p class="text-xs text-red-400" role="alert" x-show="logActionError" x-text="logActionError"></p>
-          <p class="text-xs text-red-400" role="alert" x-show="logError" x-text="logError"></p>
-          <p class="text-xs text-slate-400" x-show="!logLoading && !logError && !logText">Client log unavailable or empty.</p>
-          <pre class="card p-4 text-xs font-mono overflow-auto whitespace-pre-wrap" style="max-height:320px" x-show="logText" x-text="logText"></pre>
+          <p class="transport-detail-note">Up to 120 lines (64 KiB) in the preview. Download saves the entire current log file.</p>
+          <p class="transport-detail-note">Review server addresses and usernames before sharing.</p>
+          <p class="transport-detail-note" role="status" x-show="logLoading">Loading…</p>
+          <p class="transport-detail-note" role="status" x-show="logActionMessage" x-text="logActionMessage" data-i18n-skip></p>
+          <p class="transport-row-alert" data-severity="critical" role="alert" x-show="logActionError" x-text="qeliT(logActionError)" data-i18n-skip></p>
+          <p class="transport-row-alert" data-severity="critical" role="alert" x-show="logError" x-text="qeliT(logError)" data-i18n-skip></p>
+          <p class="transport-detail-note" x-show="!logLoading && !logError && !logText">Client log unavailable or empty.</p>
+          <pre class="client-log-text" x-show="logText" x-text="logText" data-i18n-skip></pre>
         </section>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ── Import qeli:// modal ── -->
   <div x-cloak x-show="importOpen" class="modal-bg" @click.self="importOpen=false">
     <div class="modal" @click.stop style="max-width:560px">
       <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
         <h3 class="text-base font-semibold text-white">Import qeli:// link</h3>
-        <button class="text-slate-500 hover:text-white" @click="importOpen=false">
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="importOpen=false" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -216,7 +258,7 @@
         <h3 class="text-base font-semibold text-white" x-text="form.editing ? 'Edit profile' : 'Add client profile'"></h3>
         <div class="flex items-center gap-2">
           <button class="btn btn-ghost btn-sm" @click="toggleRaw()" :disabled="form.saving || formConverting" x-text="form.rawMode ? '↤ Form view' : 'Raw INI ↦'"></button>
-          <button class="text-slate-500 hover:text-white" @click="closeForm()">
+          <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeForm()" :aria-label="qeliT('Close')">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
           </button>
         </div>
@@ -319,6 +361,10 @@
               <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.autostart"> Auto-connect this profile when the server/panel starts</label>
               <label class="flex items-center gap-2 text-xs text-slate-300" title="Only the broad RFC1918 blanket (10/8, 172.16/12, 192.168/16). Routes the server advertises are applied anyway."><input type="checkbox" x-model="form.route_local"> Route ALL private ranges (RFC1918) through the tunnel — server-pushed routes apply regardless</label>
               <label class="flex items-center gap-2 text-xs"><input type="checkbox" x-model="form.gateway"><span style="color:var(--amber)">Full-tunnel (route ALL traffic) — can cut off this panel / SSH on a server box.</span></label>
+              <div x-show="peerDirectSupported" class="space-y-2.5">
+                <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.peer_direct"> Allow direct peer connections</label>
+                <label class="flex items-center gap-2 text-xs text-slate-300" title="Enable idle renewal on both clients."><input type="checkbox" x-model="form.peer_direct_idle" :disabled="!form.peer_direct"> Keep direct connections while idle</label>
+              </div>
             </div>
 
             <p class="text-[11px] text-slate-500">Need MTU, DNS, kill switch, routes or logging? Switch to Raw INI for advanced settings; form-managed and raw-only keys round-trip together.</p>
@@ -347,6 +393,7 @@
 <script>
 function clientPage() {
   return {
+    ...qeliRowMenu(),
     profiles: [], loading: false, loaded: false, loadError: '', timer: null,
     loadSequence: 0, pendingLoads: 0, destroyed: false, editorSequence: 0, connectTimers: [],
     importSequence: 0, importSaving: false,
@@ -364,19 +411,19 @@ function clientPage() {
       this.connectTimers = [];
     },
     importOpen: false, importLink: '', importName: '', importGateway: false,
-    diagOpen: false, diagProfile: null,
+    diagOpen: false, diagProfile: null, diagView: 'overview',
     logText: '', logError: '', logLoading: false, logSequence: 0,
-    logCopying: false, logDownloading: false, logActionError: '', logActionSequence: 0, downloadController: null,
+    logCopying: false, logDownloading: false, logActionError: '', logActionMessage: '', logActionSequence: 0, downloadController: null,
     resetLogActions() {
       this.logActionSequence++;
       this.downloadController?.abort();this.downloadController=null;
-      this.logCopying=false;this.logDownloading=false;this.logActionError='';
+      this.logCopying=false;this.logDownloading=false;this.logActionError='';this.logActionMessage='';
     },
     logActionCurrent(name, sequence) { return !this.destroyed && this.diagOpen && this.diagProfile?.name === name && this.logActionSequence === sequence; },
     async copyClientLog() {
       if (!this.diagOpen || !this.diagProfile || this.destroyed || this.logLoading || this.logCopying || this.logError || !this.logText) return;
       const text=this.logText, name=this.diagProfile.name, sequence=this.logActionSequence;
-      this.logCopying=true;this.logActionError='';
+      this.logCopying=true;this.logActionError='';this.logActionMessage='';
       try {
         if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
         else {
@@ -385,11 +432,13 @@ function clientPage() {
           const previous=document.activeElement, input=document.createElement('textarea');
           input.value=text;input.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;opacity:0';
           try {
-            document.body.appendChild(input);input.focus();input.select();
+            const dialog = this.$refs?.diagnosticDialog;
+            const container = dialog?.open ? dialog : document.body;
+            container.appendChild(input);input.focus();input.select();
             if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
           } finally { input.remove();previous?.focus?.({preventScroll:true}); }
         }
-        if(this.logActionCurrent(name,sequence))this.notify(this.qeliT('Shown log copied'));
+        if(this.logActionCurrent(name,sequence))this.logActionMessage=this.qeliT('Shown log copied');
       } catch {
         if(this.logActionCurrent(name,sequence))this.logActionError=this.qeliT('Could not copy the log. Select the text and copy it manually.');
       } finally { if(this.logActionCurrent(name,sequence))this.logCopying=false; }
@@ -409,7 +458,7 @@ function clientPage() {
     async downloadFullLog() {
       if(!this.diagOpen || !this.diagProfile || this.destroyed || this.logDownloading)return;
       const name=this.diagProfile.name,sequence=this.logActionSequence,controller=new AbortController();
-      this.downloadController=controller;this.logDownloading=true;this.logActionError='';
+      this.downloadController=controller;this.logDownloading=true;this.logActionError='';this.logActionMessage='';
       try {
         const r=await fetch('api/client/profiles/'+encodeURIComponent(name)+'/log/download',{
           credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,
@@ -426,7 +475,7 @@ function clientPage() {
         const blob=await r.blob();
         if(!this.logActionCurrent(name,sequence))return;
         this.saveLogBlob(blob,name);
-        this.notify(this.qeliT('Full log download started'));
+        this.logActionMessage=this.qeliT('Full log download started');
       } catch(error) {
         if(this.logActionCurrent(name,sequence))this.logActionError=error.message || this.qeliT('Could not download the full log.');
       } finally {
@@ -436,8 +485,9 @@ function clientPage() {
     formOpen: false,
     formConverting: false,
     onClientTransportChange() { if (this.form.proto !== 'udp') this.form.quic = false; },
-    form: { saving:false, editing:false, rawMode:false, raw:'', revision:null, name:'', server:'', proto:'tcp', mode:'fake-tls', user:'', pass:'', dev:'', key:'', sni:'', rsid:'', obfs_key:'', front:'websocket', awg:false, jc:0, jmin:40, jmax:300, quic:false, ipv6:'auto', include:'', exclude:'', lan_subnet_ipv6:'', allow_ipv4_leak:false, allow_ipv6_leak:false, gateway:false, route_local:false, autostart:false },
-    blankForm() { return { saving:false, editing:false, rawMode:false, raw:'', revision:null, name:'', server:'', proto:'tcp', mode:'fake-tls', user:'', pass:'', dev:'', key:'', sni:'', rsid:'', obfs_key:'', front:'websocket', awg:false, jc:0, jmin:40, jmax:300, quic:false, ipv6:'auto', include:'', exclude:'', lan_subnet_ipv6:'', allow_ipv4_leak:false, allow_ipv6_leak:false, gateway:false, route_local:false, autostart:false }; },
+    peerDirectSupported: '{{client_peer_direct_supported}}' === 'true',
+    form: { saving:false, editing:false, rawMode:false, raw:'', revision:null, name:'', server:'', proto:'tcp', mode:'fake-tls', user:'', pass:'', dev:'', key:'', sni:'', rsid:'', obfs_key:'', front:'websocket', awg:false, jc:0, jmin:40, jmax:300, quic:false, ipv6:'auto', include:'', exclude:'', lan_subnet_ipv6:'', allow_ipv4_leak:false, allow_ipv6_leak:false, gateway:false, route_local:false, peer_direct:false, peer_direct_idle:false, autostart:false },
+    blankForm() { return { saving:false, editing:false, rawMode:false, raw:'', revision:null, name:'', server:'', proto:'tcp', mode:'fake-tls', user:'', pass:'', dev:'', key:'', sni:'', rsid:'', obfs_key:'', front:'websocket', awg:false, jc:0, jmin:40, jmax:300, quic:false, ipv6:'auto', include:'', exclude:'', lan_subnet_ipv6:'', allow_ipv4_leak:false, allow_ipv6_leak:false, gateway:false, route_local:false, peer_direct:false, peer_direct_idle:false, autostart:false }; },
 
     async load() { await this.refresh(); },
     async refresh(background = false) {
@@ -497,7 +547,7 @@ function clientPage() {
       const time = this.valueAt(profile,'updated_at_ms',null);
       if (!Number.isFinite(time) || time <= 0) return this.qeliT('No diagnostic timestamp');
       const label = !profile.connected ? 'Last session snapshot' : (this.loadError || this.snapshotStale(profile) ? 'Stale snapshot' : 'Updated');
-      return this.qeliT(label) + ': ' + new Date(time).toLocaleString();
+      return this.qeliT(label) + ': ' + new Date(time).toLocaleString(window.qeliLang?.());
     },
     trafficLabel(profile) {
       const tx = this.valueAt(profile,'stats.tx_bytes',null), rx = this.valueAt(profile,'stats.rx_bytes',null);
@@ -512,8 +562,40 @@ function clientPage() {
       const retry = this.valueAt(profile,'retry_in_secs',null);
       return this.qeliT('Reconnects') + ': ' + this.valueAt(profile,'reconnects') + (retry !== null ? ' · ' + this.qeliT('Retry delay (seconds)') + ': ' + retry : '');
     },
-    openDiagnostics(profile) { this.resetLogActions();this.diagProfile = profile; this.diagOpen = true; this.logText='';this.logError='';return this.loadClientLog(); },
-    closeDiagnostics() { this.resetLogActions();this.diagOpen=false;this.logSequence++;this.logLoading=false; },
+    diagnosticStatusClass() {
+      const state = this.diagProfile ? this.displayState(this.diagProfile) : 'down';
+      return state === 'up' ? 'badge-on' : (state === 'error' ? 'badge-red' : 'badge-off');
+    },
+    diagnosticTunnelAddress() {
+      const address = this.diagValue('plan.tunnel_address', null);
+      const prefix = this.diagValue('plan.prefix_len', null);
+      if (!address) return '—';
+      return prefix === null ? address : `${address}/${prefix}`;
+    },
+    showDiagnosticView(view) {
+      this.diagView = view;
+      const body = this.$refs?.diagnosticBody;
+      if (body) body.scrollTop = 0;
+    },
+    openDiagnostics(profile) {
+      this.resetLogActions();
+      this.diagProfile = profile;
+      this.diagOpen = true;
+      this.logText = '';
+      this.logError = '';
+      const dialog = this.$refs?.diagnosticDialog;
+      if (dialog && !dialog.open) dialog.showModal();
+      this.showDiagnosticView('overview');
+      return this.loadClientLog();
+    },
+    closeDiagnostics() {
+      const dialog = this.$refs?.diagnosticDialog;
+      if (dialog?.open) dialog.close();
+      this.resetLogActions();
+      this.diagOpen = false;
+      this.logSequence++;
+      this.logLoading = false;
+    },
     async loadClientLog() {
       if (!this.diagOpen || !this.diagProfile || this.destroyed) return;
       const name=this.diagProfile.name, sequence=++this.logSequence;
@@ -536,6 +618,12 @@ function clientPage() {
     diagBoolean(path) { const value=this.diagValue(path,null);return typeof value === 'boolean' ? this.qeliT(value ? 'Enabled' : 'Disabled') : '—'; },
     diagBytes(path) { const value=this.diagValue(path,null);return typeof value === 'number' ? this.fmt(value) : '—'; },
 
+    clientActionId(name) { return 'client-actions-' + encodeURIComponent(name); },
+    runClientMenuAction(profile, action, event) {
+      this.closeRowMenu(event.currentTarget.closest('.row-action-menu'));
+      if (action === 'delete') return this.del(profile);
+      return profile.connected ? this.disconnect(profile.name) : this.connect(profile.name);
+    },
     async connect(n) {
       const r = await apiFetch(`api/client/profiles/${encodeURIComponent(n)}/connect`, {method:'POST'});
       this.notify(r.ok ? r.message : r.error, r.ok ? 'success' : 'error');
@@ -555,7 +643,7 @@ function clientPage() {
       const n = profile.name;
       const revision = profile.revision;
       if (!await qeliConfirm('Delete client profile',
-                             qeliTf('Delete client profile "{}"?', n)
+                             () => qeliTf('Delete client profile "{}"?', n)
                                + '\n' + qeliT('It is disconnected first.'),
                              { danger: true, label: 'Delete' })) return;
       if (!revision) { this.notify(qeliT('Profile revision unavailable. Reload before deleting.'), 'error'); await this.refresh(); return; }
@@ -575,7 +663,7 @@ function clientPage() {
         if (this.destroyed) return;
         if (r.ok) {
           if (sequence === this.importSequence) this.importOpen=false;
-          this.notify(`Imported "${r.name}"`); await this.refresh();
+          this.notify(qeliTf('Imported "{}"', r.name)); await this.refresh();
         } else this.notify(r.error, 'error');
       } finally { if (sequence === this.importSequence) this.importSaving=false; }
     },
@@ -598,6 +686,7 @@ function clientPage() {
       next.saving = !!f.saving; next.name = f.name; next.editing = f.editing; next.raw = raw; next.rawMode = f.rawMode; next.revision = f.revision;
       const map = {server:'server',proto:'proto',user:'user',pass:'pass',dev:'dev',key:'key',mode:'mode',sni:'sni',reality_sid:'rsid',obfs_key:'obfs_key',front:'front',include:'include',exclude:'exclude',lan_subnet_ipv6:'lan_subnet_ipv6',ipv6:'ipv6'};
       const flags = new Set(['awg','quic','gateway','route_local','autostart','allow_ipv4_leak','allow_ipv6_leak']);
+      if (this.peerDirectSupported) flags.add('peer_direct').add('peer_direct_idle');
       const numbers = new Set(['jc','jmin','jmax']);
       const lists = new Set(['include','exclude']);
       next._extraQeli = []; next._extraSections = [];
@@ -630,7 +719,7 @@ function clientPage() {
         } else if (flags.has(k)) {
           const lower = v.toLowerCase();
           if (['true','yes','on','1'].includes(lower)) next[k] = true;
-          else if (['false','no','off','0'].includes(lower) || (lower === '' && k !== 'gateway')) next[k] = false;
+          else if (['false','no','off','0'].includes(lower) || (lower === '' && !['gateway','peer_direct','peer_direct_idle'].includes(k))) next[k] = false;
           else throw new Error(qeliT('Invalid INI boolean: ') + k);
         } else if (numbers.has(k)) {
           if (v !== '' && !/^\+?\d+$/.test(v)) throw new Error(qeliT('Invalid INI number: ') + k);

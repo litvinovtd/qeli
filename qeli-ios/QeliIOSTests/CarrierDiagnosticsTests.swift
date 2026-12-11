@@ -50,6 +50,35 @@ final class CarrierDiagnosticsTests: XCTestCase {
         XCTAssertNil(snapshot.carriers.first?.age("last_queue_wait_ms"))
     }
 
+    func testRecentDirectPeerTrafficIgnoresHistoricalTotalsAndIncompleteSamples() throws {
+        func sample(
+            elapsed: Int64, udp: Int64, tcp: Int64, run: Int64 = 1, count: Int64 = 1
+        ) throws -> CarrierDiagnosticsSnapshot {
+            var object = Self.object(runID: run, elapsed: elapsed)
+            object["peer_direct_peer_count"] = count
+            object["peer_direct_peers"] = [[
+                "peer_id": 1, "udp_tx_bytes": udp, "udp_rx_bytes": 0,
+                "tcp_tx_bytes": 0, "tcp_rx_bytes": tcp, "vpn_address": "192.0.2.1",
+            ]]
+            return try XCTUnwrap(CarrierDiagnosticsSnapshot.parse(Self.data(object)))
+        }
+        let start = try sample(elapsed: 1000, udp: 0, tcp: 0)
+        let udp = try sample(elapsed: 2000, udp: 100, tcp: 0)
+        let tcp = try sample(elapsed: 3000, udp: 100, tcp: 50)
+        let both = try sample(elapsed: 4000, udp: 120, tcp: 80)
+        let idle = try sample(elapsed: 5000, udp: 120, tcp: 80)
+        XCTAssertNil(start.directPeerActivity(since: nil))
+        XCTAssertEqual(udp.directPeerActivity(since: start), .udp)
+        XCTAssertEqual(tcp.directPeerActivity(since: udp), .tcp)
+        XCTAssertEqual(both.directPeerActivity(since: tcp), .udpAndTCP)
+        XCTAssertEqual(idle.directPeerActivity(since: both), .idle)
+        XCTAssertNil(try sample(elapsed: 6000, udp: 120, tcp: 80, count: 2).directPeerActivity(since: idle))
+        XCTAssertNil(try sample(elapsed: 1000, udp: 120, tcp: 80, run: 2).directPeerActivity(since: idle))
+        let encoded = try JSONEncoder().encode(both)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("192.0.2.1"))
+        XCTAssertEqual(try JSONDecoder().decode(CarrierDiagnosticsSnapshot.self, from: encoded), both)
+    }
+
     func testRejectsBooleansStringsFractionsNegativesAndOverflowAsCounters() throws {
         let invalidCounters: [Any] = [true, "1", -1, 1.5]
         for invalid in invalidCounters {

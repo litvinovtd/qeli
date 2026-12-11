@@ -189,6 +189,7 @@ data class LiveConnectionProperties(
     val protocol: String,
     val quicEnabled: Boolean,
     val configuredMtu: Int,
+    val peerDirectEnabled: Boolean,
     val reconnectEnabled: Boolean,
     val protection: ProtectionSummary,
 ) {
@@ -204,6 +205,7 @@ data class LiveConnectionProperties(
                 protocol = config.protocol,
                 quicEnabled = config.quicEnabled,
                 configuredMtu = config.mtu,
+                peerDirectEnabled = config.peerDirectEnabled,
                 reconnectEnabled = config.reconnectEnabled,
                 protection = ProtectionSummary.of(config, globalAllowLan),
             )

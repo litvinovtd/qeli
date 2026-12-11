@@ -24,6 +24,10 @@ pub struct ChannelEvents {
     pub on_client_connect: bool,
     #[serde(default)]
     pub on_client_disconnect: bool,
+    #[serde(default)]
+    pub on_worker_unavailable: bool,
+    #[serde(default)]
+    pub on_worker_recovered: bool,
 }
 
 impl Default for ChannelEvents {
@@ -36,6 +40,8 @@ impl Default for ChannelEvents {
             on_restore: true,
             on_client_connect: false,
             on_client_disconnect: false,
+            on_worker_unavailable: false,
+            on_worker_recovered: false,
         }
     }
 }
@@ -81,6 +87,9 @@ impl ChannelEvents {
         self.on_client_connect = section.bool_or("on_client_connect", self.on_client_connect);
         self.on_client_disconnect =
             section.bool_or("on_client_disconnect", self.on_client_disconnect);
+        self.on_worker_unavailable =
+            section.bool_or("on_worker_unavailable", self.on_worker_unavailable);
+        self.on_worker_recovered = section.bool_or("on_worker_recovered", self.on_worker_recovered);
     }
     fn write(&self, section: &mut Section) {
         section.set("on_server_start", self.on_server_start.to_string());
@@ -89,6 +98,11 @@ impl ChannelEvents {
         section.set("on_auth_lockout", self.on_auth_lockout.to_string());
         section.set("on_restore", self.on_restore.to_string());
         section.set("on_client_connect", self.on_client_connect.to_string());
+        section.set(
+            "on_worker_unavailable",
+            self.on_worker_unavailable.to_string(),
+        );
+        section.set("on_worker_recovered", self.on_worker_recovered.to_string());
         section.set(
             "on_client_disconnect",
             self.on_client_disconnect.to_string(),

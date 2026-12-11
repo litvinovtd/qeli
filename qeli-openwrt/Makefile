@@ -5,30 +5,30 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=qeli
-PKG_VERSION:=0.8.5
+PKG_VERSION:=0.8.6
 PKG_RELEASE:=1
 
 # Built from the qeli Rust crate (client-only). Point PKG_SOURCE_URL at the repo,
 # or drop the crate into a local source dir. The realtls FFI core is part of the
-# same crate; client-bin pulls only the client path (no `ring` → builds on mips).
+# same crate. MIPS builds the standalone relay path with client-bin only.
 #
 # PKG_SOURCE_VERSION is a full commit SHA, not `v$(PKG_VERSION)` (Audit 2026-07-27, G5).
 # A tag is mutable — retagging silently changes what this package builds — and the tag
 # for an unreleased version does not exist at all, so the package could not be built
-# from a dev tree. A SHA pins one immutable tree. Re-pin it at the release commit when
-# cutting a version.
+# from a dev tree. A SHA pins one immutable tree. Re-pin it to a commit with the
+# same qeli/ tree as the release candidate when cutting a version.
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/litvinovtd/qeli.git
-PKG_SOURCE_VERSION:=e1706f977e1d27e9dfd7075c702ab9857f0ddbce
+PKG_SOURCE_VERSION:=0d6f3f4d1f7d4ccb6544f4e89848b9dd31df71d8
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
 # Hash the SDK-generated source archive. Git fallback may only warn on a
 # mismatch, so prepare AND compile verify it below before unpack/Cargo.
 # At release-cut pin the immutable source commit, run SDK download, then
 # make package/qeli/check FIXUP=1 and verify the actual Source archive filename.
-# Source archive generated twice and hash-verified with SDK24.10.4 for 0.8.5.
+# Source archive generated twice and hash-verified with SDK24.10.4 for 0.8.6.
 # Publish the pinned commit to PKG_SOURCE_URL before using the public feed.
 # Re-qualify the cut if qeli/ changes; see the OpenWrt README audit section.
-PKG_MIRROR_HASH:=5887652bfdc44b9af298e542d40ec41d48099d6e7b872caca87531943c0040fd
+PKG_MIRROR_HASH:=fac5a317b5ef24b20ee39abdb7d026f4038430f241457428183c692d445bc479
 PKG_MAINTAINER:=Alexandr
 PKG_LICENSE:=AGPL-3.0-only
 PKG_LICENSE_FILES:=LICENSE
@@ -42,7 +42,9 @@ PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 PKG_BUILD_DEPENDS:=rust/host
 PKG_BUILD_PARALLEL:=1
 
-RUST_PKG_FEATURES:=client-bin
+# ring's peer TLS backend supports these architectures. Cargo metadata below
+# requires the feature on these targets before compilation.
+RUST_PKG_PEER_ARCH:=$(filter aarch64 x86_64 arm,$(ARCH))
 CARGO_PKG_CONFIG_DEPENDS:=
 
 include $(INCLUDE_DIR)/package.mk
@@ -71,7 +73,7 @@ define Package/qeli/conffiles
 /etc/qeli/
 endef
 
-# Client-only build: no default features (drops the server, web panel and `ring`).
+# Client-only build with no default features. Enable peer TLS on supported architectures.
 # The client-only bin is `qeli-client` (src/client_main.rs); the default `qeli`
 # bin requires the server+client features and is not built here.
 # Project only this private SDK checkout to rlib, as the router helpers do;
@@ -94,12 +96,16 @@ define Build/Compile
 	grep -Eqx 'crate-type = (\["rlib"\]|\["rlib", "cdylib", "staticlib"\])' Cargo.toml && \
 	sed -i 's/^crate-type = \["rlib", "cdylib", "staticlib"\]/crate-type = ["rlib"]/' Cargo.toml && \
 	grep -qx 'crate-type = \["rlib"\]' Cargo.toml && \
+	features=client-bin && \
+	if [ -n "$(RUST_PKG_PEER_ARCH)" ]; then \
+		features=$$features,experimental-peer-client; \
+	fi && \
 	$(CARGO_PKG_VARS) cargo metadata --locked --format-version 1 \
-		--no-default-features --features client-bin > /dev/null && \
+		--no-default-features --features "$$features" > /dev/null && \
 	$(CARGO_PKG_VARS) \
 	cargo install -v --locked --jobs 1 \
 		--profile release \
-		--no-default-features --features client-bin \
+		--no-default-features --features "$$features" \
 		--bin qeli-client \
 		--root $(PKG_INSTALL_DIR)/usr \
 		--path .

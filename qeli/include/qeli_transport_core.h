@@ -92,7 +92,10 @@ enum qeli_client_platform_capability {
     QELI_PLATFORM_PATH_TRANSACTIONS = UINT64_C(1) << 12,
     QELI_PLATFORM_PATH_SOCKET_BINDING = UINT64_C(1) << 13,
     QELI_PLATFORM_PATH_REFRESH = UINT64_C(1) << 14,
-    QELI_PLATFORM_MANAGEMENT_EVENTS = UINT64_C(1) << 15
+    QELI_PLATFORM_MANAGEMENT_EVENTS = UINT64_C(1) << 15,
+    /* Optional JSON Error payload {message,socket:{os_error,phase,operation,local,remote}}.
+     * Callers must continue to accept the original UTF-8 payload for other errors/cores. */
+    QELI_PLATFORM_SOCKET_ERROR_DETAILS = UINT64_C(1) << 16
 };
 
 enum qeli_client_core_capability {
@@ -112,7 +115,8 @@ enum qeli_client_core_capability {
     QELI_CORE_PATH_TRANSACTIONS = UINT64_C(1) << 13,
     QELI_CORE_PATH_REFRESH_EVENTS = UINT64_C(1) << 14,
     QELI_CORE_MANAGEMENT_EVENTS = UINT64_C(1) << 15,
-    QELI_CORE_CARRIER_DIAGNOSTICS = UINT64_C(1) << 16
+    QELI_CORE_CARRIER_DIAGNOSTICS = UINT64_C(1) << 16,
+    QELI_CORE_WINDOWS_PEER_FIREWALL = UINT64_C(1) << 17
 };
 
 typedef struct qeli_client_event {
@@ -220,6 +224,18 @@ int32_t qeli_client_new(const uint8_t *config,
                         uint32_t event_capacity,
                         uint64_t *out_handle);
 int32_t qeli_client_start(uint64_t handle);
+
+#if defined(_WIN32)
+/* Optional Windows extension. Check QELI_CORE_WINDOWS_PEER_FIREWALL first.
+ * Register before start. The callback is borrowed by the runner until it
+ * finishes, including cleanup. The callback may run on a worker thread.
+ * Return 0 when applied, 1 for a clean denial, or 2 for uncertain cleanup.
+ * Never call back into this core handle or unwind across the ABI.
+ */
+typedef int32_t (*qeli_windows_peer_firewall_fn)(const uint8_t *json, size_t length);
+int32_t qeli_client_set_windows_peer_policy(uint64_t handle,
+                                           qeli_windows_peer_firewall_fn callback);
+#endif
 /*
  * ABI 1.6. Run one complete Rust-owned transport generation. This call blocks and must
  * execute on a platform IO worker while another worker drains and acknowledges events.

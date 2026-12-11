@@ -18,13 +18,10 @@ Keenetic — это Linux. Полноценный `qeli client` уже Linux-onl
 `/dev/net/tun` + `ioctl(TUNSETIFF)`), так что на роутер ставится тот же демон,
 кросс-собранный под CPU роутера.
 
-Единственный жёсткий блокер — **`ring`** (через `rustls`): у него нет MIPS-бэкенда.
-Но `ring`/`rustls`/`rcgen` используются **только на серверной стороне**
-(`protocol/realtls/server.rs`, `server/mod.rs`, `server/reality.rs`) плюс в
-тестах/доках. Клиентский путь, включая `reality-tls`, **рукописный на RustCrypto**
-(`realtls/{client,stream,sansio,keyschedule,record,clienthello}.rs`) — чистый Rust,
-портируется на любую арку. Значит **client-only сборка без `ring` собирается** после
-фич-рефактора (ниже), одинаково под mipsel и aarch64.
+Базовая сборка `client-bin` поддерживает mipsel без `ring`. Её клиент Reality
+использует RustCrypto. Сборка ARM64 дополнительно включает `experimental-peer-client`.
+Для прямого TCP используется `rustls` с `ring`, у которого отсутствует MIPS-бэкенд.
+На MIPS трафик между пирами идёт через сервер. [Настройка прямой связи](../manuals/DIRECT-PEER.md).
 
 ## 2. Целевая матрица
 
@@ -99,7 +96,7 @@ Android/Win/Mac не затронуты).
 cargo build --release --bin qeli-client \
   --no-default-features --features client-bin --target <TARGET>
 ```
-`--no-default-features` гасит `server` → `rustls/ring/axum/...` не компилируются.
+`--no-default-features --features client-bin` исключает сервер и его зависимости. Рецепт ARM64 дополнительно включает зависимости TLS для прямой связи.
 
 ## 4. Тулчейны (на лабе .10) — обе арки через zig ✅
 

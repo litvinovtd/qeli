@@ -1478,6 +1478,7 @@ fn default_awg_jmax() -> u16 {
 }
 
 pub mod editor;
+pub mod peer_cipher;
 pub mod policy;
 
 pub mod route_file;

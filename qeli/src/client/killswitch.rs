@@ -66,6 +66,12 @@ pub(crate) mod ipv6_state;
 // namespace lease for its whole session, before DNS recovery and the first engage.
 // Old binaries and external administrators do not participate in that lease.
 static OPERATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
+#[path = "killswitch/peer_allowance.rs"]
+pub(super) mod peer_allowance;
+#[cfg(target_os = "linux")]
+#[path = "killswitch/peer_output.rs"]
+mod peer_output;
 // Timing fixtures must control who waits for OPERATION; unrelated fixtures are not contenders.
 #[cfg(all(test, target_os = "linux"))]
 static BUDGET_TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -254,11 +260,16 @@ pub(crate) fn valid_ifname(s: &str) -> bool {
 /// Does the dedicated chain still exist? Unlike the hot-path helper, this distinguishes
 /// a genuinely absent chain from an inspection failure.
 fn chain_exists(context: &Context, path: &str, chain: &str) -> anyhow::Result<bool> {
+    Ok(chain_listing(context, path, chain)?.is_some())
+}
+
+fn chain_listing(context: &Context, path: &str, chain: &str) -> anyhow::Result<Option<Vec<u8>>> {
     let output = context
         .ipt(path, &["-S", chain])
         .map_err(|error| anyhow::anyhow!("cannot run {path} -S {chain}: {error}"))?;
-    checked_presence(&output, Query::Chain(chain))
-        .map_err(|error| anyhow::anyhow!("{path} -S {chain}: {error}"))
+    let present = checked_presence(&output, Query::Chain(chain))
+        .map_err(|error| anyhow::anyhow!("{path} -S {chain}: {error}"))?;
+    Ok(present.then_some(output.stdout))
 }
 
 fn teardown_family(context: &Context, path: &str, chain: &str) -> anyhow::Result<()> {
@@ -267,9 +278,17 @@ fn teardown_family(context: &Context, path: &str, chain: &str) -> anyhow::Result
     // only ever hooked in gateway mode, but unhook it unconditionally: a crash between
     // engage and disengage must not leave a dangling reference that blocks cleanup.
     for hook in ["OUTPUT", "FORWARD"] {
-        for _ in 0..8 {
+        for _attempt in 0..8 {
             match context.present_checked(path, &["-C", hook, "-j", chain]) {
                 Ok(true) => {
+                    #[cfg(target_os = "linux")]
+                    if hook == "OUTPUT" && _attempt == 0 {
+                        // Retire local exceptions while the stock barrier is armed.
+                        // The receipt also identifies an interrupted setup.
+                        if let Some(listing) = chain_listing(context, path, chain)? {
+                            peer_output::recover(context, path, chain, &listing)?;
+                        }
+                    }
                     if let Err(error) = context.ipt(path, &["-D", hook, "-j", chain]) {
                         errors.push(format!("cannot remove {hook} jump to {chain}: {error}"));
                         break;
@@ -300,8 +319,10 @@ fn teardown_family(context: &Context, path: &str, chain: &str) -> anyhow::Result
         );
     }
 
-    match chain_exists(context, path, chain) {
-        Ok(true) => {
+    match chain_listing(context, path, chain) {
+        Ok(Some(_listing)) => {
+            #[cfg(target_os = "linux")]
+            peer_output::recover(context, path, chain, &_listing)?;
             let _ = context.ipt(path, &["-F", chain]);
             let _ = context.ipt(path, &["-X", chain]);
             match chain_exists(context, path, chain) {
@@ -310,7 +331,7 @@ fn teardown_family(context: &Context, path: &str, chain: &str) -> anyhow::Result
                 Err(error) => errors.push(error.to_string()),
             }
         }
-        Ok(false) => {}
+        Ok(None) => {}
         Err(error) => errors.push(error.to_string()),
     }
 

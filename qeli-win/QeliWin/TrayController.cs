@@ -28,8 +28,11 @@ public sealed class TrayController : IDisposable
     private readonly Action _onExit;
     private readonly Func<VpnStatus> _getStatus;
     private readonly Func<string?> _getTooltipProfile;
+    private readonly Func<TrayMember[]> _peers;
+    private readonly Action<TrayMember, TrayActionKind> _send;
+    private readonly Func<bool> _localService;
 
-    public TrayController(
+    internal TrayController(
         Func<IReadOnlyList<VpnConfig>> getProfiles,
         Func<VpnConfig?> getActive,
         Action<VpnConfig> onSelectProfile,
@@ -38,7 +41,10 @@ public sealed class TrayController : IDisposable
         Action onSettings,
         Action onExit,
         Func<VpnStatus> getStatus,
-        Func<string?>? getTooltipProfile = null)
+        Func<string?>? getTooltipProfile = null,
+        Func<TrayMember[]>? peers = null,
+        Action<TrayMember, TrayActionKind>? send = null,
+        Func<bool>? localService = null)
     {
         _getProfiles = getProfiles;
         _getActive = getActive;
@@ -49,6 +55,9 @@ public sealed class TrayController : IDisposable
         _onExit = onExit;
         _getStatus = getStatus;
         _getTooltipProfile = getTooltipProfile ?? (() => _getActive()?.DisplayName);
+        _peers = peers ?? (() => []);
+        _send = send ?? ((_, _) => { });
+        _localService = localService ?? (() => false);
 
         BuildIcons();
         _menu = new ContextMenuStrip();
@@ -58,7 +67,7 @@ public sealed class TrayController : IDisposable
         {
             Visible = true,
             Icon = _icons[VpnStatus.Disconnected],
-            Text = Truncate(TooltipFor(VpnStatus.Disconnected, null), 63),
+            Text = TooltipFor(VpnStatus.Disconnected, null),
             ContextMenuStrip = _menu,
         };
         _icon.DoubleClick += (_, _) => _onShowWindow();
@@ -68,14 +77,33 @@ public sealed class TrayController : IDisposable
     /// <summary>Update icon color + tooltip + balloon to reflect the current status.</summary>
     public void Update(VpnStatus status, string? extra)
     {
-        _icon.Icon = _icons[status];
-        _icon.Text = Truncate(TooltipFor(status, extra), 63);
+        var (effective, text) = GroupLabel(status, extra, _peers());
+        var icon = _icons[effective];
+        if (!ReferenceEquals(_icon.Icon, icon)) _icon.Icon = icon;
+        if (_icon.Text != text) _icon.Text = text;
+    }
+
+    private (VpnStatus Status, string Text) GroupLabel(VpnStatus local, string? extra, TrayMember[] peers)
+    {
+        if (peers.Length == 0) return (local, TooltipFor(local, extra));
+        var statuses = new List<VpnStatus> { local };
+        bool serviceCounted = _localService();
+        foreach (var member in peers)
+        {
+            if (member.Service && serviceCounted) continue;
+            statuses.Add(member.Status);
+            serviceCounted |= member.Service;
+        }
+        var status = statuses.Contains(VpnStatus.Error) ? VpnStatus.Error
+            : statuses.Contains(VpnStatus.Connecting) ? VpnStatus.Connecting
+            : statuses.Contains(VpnStatus.Connected) ? VpnStatus.Connected : VpnStatus.Disconnected;
+        int connected = statuses.Count(item => item == VpnStatus.Connected);
+        return (status, Loc.Lang == "ru" ? $"Qeli — подключено {connected}/{statuses.Count}"
+            : $"Qeli — {connected}/{statuses.Count} connected");
     }
 
     public void ShowBalloon(string title, string text) =>
         _icon.ShowBalloonTip(3000, title, text, ToolTipIcon.Info);
-
-    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
 
     private string TooltipFor(VpnStatus s, string? extra) => FormatTooltip(s, extra, _getTooltipProfile());
 
@@ -98,11 +126,14 @@ public sealed class TrayController : IDisposable
 
     private void RebuildMenu()
     {
+        var previousItems = _menu.Items.Cast<ToolStripItem>().ToArray();
         _menu.Items.Clear();
+        foreach (var item in previousItems) item.Dispose();
         var status = _getStatus();
         var active = _getActive();
+        var peers = _peers();
 
-        var header = new ToolStripMenuItem(TooltipFor(status, null)) { Enabled = false };
+        var header = new ToolStripMenuItem(GroupLabel(status, null, peers).Text) { Enabled = false };
         _menu.Items.Add(header);
         _menu.Items.Add(new ToolStripSeparator());
 
@@ -142,6 +173,32 @@ public sealed class TrayController : IDisposable
         }
         _menu.Items.Add(profilesItem);
 
+        if (peers.Length > 0)
+        {
+            var others = new ToolStripMenuItem(Loc.Lang == "ru" ? "Другие экземпляры" : "Other instances");
+            bool serviceShown = _localService();
+            foreach (var peer in peers)
+            {
+                var name = FormatTooltip(peer.Status, null, peer.Label).Replace("&", "&&");
+                var item = new ToolStripMenuItem($"{name} · PID {peer.Pid}");
+                AddPeerAction(item, Loc.T("OpenWindow"), TrayActionKind.Show, peer);
+                // Multiple service windows observe the same Windows service, not separate tunnels.
+                if (!peer.Service || !serviceShown)
+                {
+                    if (peer.CanConnect || peer.CanDisconnect)
+                    {
+                        var action = peer.CanDisconnect ? TrayActionKind.Disconnect : TrayActionKind.Connect;
+                        AddPeerAction(item, Loc.T(peer.CanDisconnect ? "Disconnect" : "Connect"), action, peer);
+                    }
+                    serviceShown |= peer.Service;
+                }
+                AddPeerAction(item, Loc.Lang == "ru" ? "Выйти из экземпляра" : "Exit this instance",
+                    TrayActionKind.Exit, peer);
+                others.DropDownItems.Add(item);
+            }
+            _menu.Items.Add(others);
+        }
+
         _menu.Items.Add(new ToolStripSeparator());
         var show = new ToolStripMenuItem(Loc.T("OpenWindow"));
         show.Click += (_, _) => _onShowWindow();
@@ -151,9 +208,17 @@ public sealed class TrayController : IDisposable
         settings.Click += (_, _) => _onSettings();
         _menu.Items.Add(settings);
 
-        var exit = new ToolStripMenuItem(Loc.T("Exit"));
+        var exit = new ToolStripMenuItem(peers.Length == 0 ? Loc.T("Exit")
+            : Loc.Lang == "ru" ? "Выйти из этого экземпляра" : "Exit this instance");
         exit.Click += (_, _) => _onExit();
         _menu.Items.Add(exit);
+    }
+
+    private void AddPeerAction(ToolStripMenuItem parent, string label, TrayActionKind kind, TrayMember peer)
+    {
+        var item = new ToolStripMenuItem(label);
+        item.Click += (_, _) => _send(peer, kind);
+        parent.DropDownItems.Add(item);
     }
 
     private void BuildIcons()

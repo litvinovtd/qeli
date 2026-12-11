@@ -1,7 +1,10 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
-using Avalonia.Themes.Fluent;
+using Avalonia.Input.Platform;
+using Avalonia.Threading;
+using QeliMac.Model;
+using Qeli.Shared;
 using Qeli.Shared.Model;
 using System.Runtime.CompilerServices;
 
@@ -12,11 +15,11 @@ internal static class GuiMemorySelfTest
 {
     internal static int Run()
     {
-        AppBuilder.Configure<Application>()
+        AppBuilder.Configure<App>()
             .UseSkia()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true })
+            .WithInterFont()
             .SetupWithoutStarting();
-        Application.Current!.Styles.Add(new FluentTheme());
         int count = 0, failed = 0;
         void Check(string name, bool ok)
         {
@@ -76,8 +79,68 @@ internal static class GuiMemorySelfTest
         GC.KeepAlive(baseline);
         GC.KeepAlive(optimized);
 
+        CheckDashboard(Check);
+
         Console.WriteLine($"MAC_GUI_MEMORY_CHECKS={count}; FAILED={failed}");
         return failed == 0 ? 0 : 1;
+    }
+
+    private static void CheckDashboard(Action<string, bool> check)
+    {
+        var stats = new TunnelStats();
+        var window = new MainWindow(stats, layoutOnly: true);
+        var graph = window.FindControl<TrafficChart>("TrafficGraph")!;
+        var legend = window.FindControl<TextBlock>("TrafficLegend")!;
+        var scale = window.FindControl<TextBlock>("TrafficScale")!;
+        var ip4 = window.FindControl<TextBlock>("IpVal")!;
+        var ip6 = window.FindControl<TextBlock>("Ip6Val")!;
+        var copy4 = window.FindControl<Button>("CopyIpv4")!;
+        var copy6 = window.FindControl<Button>("CopyIpv6")!;
+
+        var since = DateTime.Now;
+        var ipv4 = "198.51.100.123";
+        var ipv6 = "2001:db8:ffff:ffff:ffff:ffff:ffff:abcd";
+        var dual = new DesktopTunnelAddresses(ipv4, ipv6);
+        window.RenderStats(stats.ObserveLocal(1000, 0, 0, since, dual));
+        check("address tiles render IPv4 and IPv6 independently",
+            ip4.Text == ipv4 && ip6.Text == ipv6 && copy4.IsEnabled && copy6.IsEnabled);
+        check("address tooltips retain the full values", Equals(ToolTip.GetTip(ip4), ipv4) && Equals(ToolTip.GetTip(ip6), ipv6));
+        check("first frame has no fake chart scale", scale.Text == "—" && graph.Maximum == 0);
+
+        window.RenderStats(stats.ObserveLocal(2000, 1024, 8192, since, new DesktopTunnelAddresses(Ipv6: ipv6)));
+        check("IPv6-only disables IPv4 copy without hiding IPv6", ip4.Text == "—" && !copy4.IsEnabled && copy6.IsEnabled);
+        window.RenderStats(stats.ObserveLocal(3000, 1024L * 1024 * 1024, 8192, since, dual));
+        check("chart scale is derived from the peak of both series", graph.Maximum == 1024L * 1024 * 1024 - 1024);
+        window.Show();
+        foreach (var language in new[] { "en", "ru" })
+        {
+            Loc.SetLanguage(language);
+            window.ApplyTileLabels();
+            foreach (var width in new[] { 860, 1440 })
+            {
+                window.Width = width;
+                Dispatcher.UIThread.RunJobs();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                check($"chart and complete one-line legend fit at {width} px ({language})",
+                    legend.Text == Loc.T("TrafficLegend") && graph.Bounds.Width > 0
+                    && legend.Bounds.Y == scale.Bounds.Y && legend.Bounds.Right <= scale.Bounds.Left
+                    && scale.Bounds.Right <= ((Control)scale.Parent!).Bounds.Width + 0.5);
+            }
+        }
+
+        var clipboard = window.Clipboard!;
+        MainWindow.CopyAddressAsync(clipboard, dual, ipv6: false).GetAwaiter().GetResult();
+        check("copy IPv4 writes only the full IPv4 address", clipboard.TryGetTextAsync().GetAwaiter().GetResult() == ipv4);
+        MainWindow.CopyAddressAsync(clipboard, dual, ipv6: true).GetAwaiter().GetResult();
+        check("copy IPv6 writes only the full IPv6 address", clipboard.TryGetTextAsync().GetAwaiter().GetResult() == ipv6);
+        MainWindow.CopyAddressAsync(clipboard, DesktopTunnelAddresses.Empty, ipv6: true).GetAwaiter().GetResult();
+        check("copying a missing address leaves clipboard unchanged", clipboard.TryGetTextAsync().GetAwaiter().GetResult() == ipv6);
+
+        window.RenderStats(null);
+        check("disconnect clears addresses, tooltips and copy actions but preserves chart",
+            ip4.Text == "—" && ip6.Text == "—" && ToolTip.GetTip(ip4) is null && ToolTip.GetTip(ip6) is null
+            && !copy4.IsEnabled && !copy6.IsEnabled && graph.Maximum > 0);
+        window.Close();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

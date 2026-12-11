@@ -184,7 +184,7 @@
                         <TextBlock Text="{local:Loc New}" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
-                <Button x:Name="ImportBtn" Grid.Column="2" Click="OnImport" HorizontalAlignment="Stretch">
+                <Button x:Name="ImportBtn" Grid.Column="2" Click="OnImport" FontWeight="SemiBold" HorizontalAlignment="Stretch">
                     <StackPanel Orientation="Horizontal">
                         <Viewbox Width="14" Height="14" Margin="0,0,7,0" VerticalAlignment="Center">
                             <Path Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
@@ -349,9 +349,12 @@
                             <Polyline x:Name="TrafficDown" Stroke="#269ACB" StrokeThickness="1.5"/>
                             <Polyline x:Name="TrafficUp" Stroke="#E59A35" StrokeThickness="1.5"/>
                         </Canvas>
-                        <StackPanel Grid.Column="1" Margin="8,0,0,0">
-                            <TextBlock Text="{local:Loc TrafficLegend}" Foreground="{DynamicResource FgDim}" FontSize="10"/>
-                            <TextBlock x:Name="TrafficScale" Text="—" Foreground="{DynamicResource FgDim}" FontSize="10"/>
+                        <StackPanel Grid.Column="1" Margin="4,0,0,0"
+                                    Orientation="Horizontal" VerticalAlignment="Top">
+                            <TextBlock Text="{local:Loc TrafficLegend}" Foreground="{DynamicResource FgDim}"
+                                       FontSize="10" TextWrapping="NoWrap"/>
+                            <TextBlock x:Name="TrafficScale" Text="—" Foreground="{DynamicResource FgDim}"
+                                       FontSize="10" TextWrapping="NoWrap" Margin="4,0,0,0"/>
                         </StackPanel>
                     </Grid>
                     <!-- header: title (left), copy/clear + version + about (right) -->

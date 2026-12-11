@@ -1,9 +1,60 @@
 package com.qeli
 
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.util.concurrent.Future
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** A link-local fallback after a Wi-Fi interruption is not an Internet carrier source. */
+internal fun isUsableCarrierSourceAddress(address: InetAddress): Boolean =
+    (address is Inet4Address || address is Inet6Address) &&
+        !address.isAnyLocalAddress && !address.isLoopbackAddress &&
+        !address.isMulticastAddress && !address.isLinkLocalAddress
+
+/** One native attempt uses the network that answered its DNS until a soft roam commits. */
+internal class AndroidCarrierAttempt<N>(network: N) {
+    @Volatile var network: N = network
+        private set
+    @Volatile var invalidated: Boolean = false
+        private set
+
+    @Synchronized fun invalidate(): Boolean {
+        if (invalidated) return false
+        invalidated = true
+        return true
+    }
+
+    @Synchronized fun commit(network: N): Boolean {
+        if (invalidated) return false
+        this.network = network
+        return true
+    }
+}
+
+/** Abandon the wait, not the worker: Android's blocking DNS may ignore interruption. */
+internal suspend fun <T> awaitCarrierLookup(
+    future: Future<T>, deadline: Long, now: () -> Long, stillCurrent: () -> Boolean,
+): T {
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        check(stillCurrent()) { "Physical network changed during carrier DNS" }
+        if (future.isDone) {
+            val result = future.get()
+            currentCoroutineContext().ensureActive()
+            check(stillCurrent()) { "Physical network changed during carrier DNS" }
+            return result
+        }
+        val remaining = deadline - now()
+        if (remaining <= 0L) throw TimeoutException("carrier DNS deadline expired")
+        delay(minOf(remaining, 100L))
+    }
+}
 
 /** Callback notifications accelerate recovery; they are not the sole source of truth.
  * A capability change can restore the same Network without another onAvailable callback. */

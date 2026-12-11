@@ -429,27 +429,36 @@ public static class ServiceState
     }
 
     public static void WriteStatus(VpnStatus status, string? extra,
-        long bytesUp = 0, long bytesDown = 0, DateTime? since = null, bool stopped = false)
+        long bytesUp = 0, long bytesDown = 0, DateTime? since = null, bool stopped = false,
+        DesktopTunnelAddresses? addresses = null)
     {
-        try { WriteStatusRequired(status, extra, bytesUp, bytesDown, since, stopped); }
+        try { WriteStatusRequired(status, extra, bytesUp, bytesDown, since, stopped, addresses); }
         catch { /* ignore */ }
     }
 
     internal static void WriteStatusRequired(VpnStatus status, string? extra,
-        long bytesUp = 0, long bytesDown = 0, DateTime? since = null, bool stopped = false)
+        long bytesUp = 0, long bytesDown = 0, DateTime? since = null, bool stopped = false,
+        DesktopTunnelAddresses? addresses = null)
     {
         EnsureDir();
-        AtomicWriteChild("service-status.json", JsonSerializer.SerializeToUtf8Bytes(new ServiceStatus
+        AtomicWriteChild("service-status.json", EncodeStatus(
+            status, extra, DateTime.UtcNow, bytesUp, bytesDown, since, stopped, addresses), 0x1A4); // 0644
+    }
+
+    internal static byte[] EncodeStatus(VpnStatus status, string? extra, DateTime now,
+        long bytesUp = 0, long bytesDown = 0, DateTime? since = null, bool stopped = false,
+        DesktopTunnelAddresses? addresses = null)
+        => JsonSerializer.SerializeToUtf8Bytes(new ServiceStatus
         {
             Status = status.ToString(),
             Extra = extra is { Length: > 2048 } ? extra[..2048] : extra,
-            Time = DateTime.Now,
+            Time = now,
             BytesUp = bytesUp,
             BytesDown = bytesDown,
             Since = since,
             Stopped = stopped,
-        }), 0x1A4); // 0644
-    }
+            Addresses = status == VpnStatus.Connected ? addresses ?? DesktopTunnelAddresses.Empty : DesktopTunnelAddresses.Empty,
+        });
 
     public static ServiceStatus? ReadStatus()
     {

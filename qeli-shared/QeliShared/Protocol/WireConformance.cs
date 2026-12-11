@@ -514,6 +514,9 @@ public static class WireConformance
                 string value = key switch { "server" => "vpn.example.com:443", "pass" => "secret",
                     "tun.tx_queue_len" => "500", "udp_payload_size" => "1472", "pull_routes" => "false", "windows_disable_sharing" => "true", "windows_persistent_adapter" => "true",
                     "logging.file" => "/tmp/coverage.log", "logging.time_format" => "rfc3339",
+                    "peer_direct" or "peer_direct_idle" => "true",
+                    "peer_direct_transport" => "prefer_tcp",
+                    "peer_direct_cipher" => "aes_256_gcm",
                     _ => field.GetProperty("default").GetString()! };
                 string localKey = section == "logging" ? key["logging.".Length..] : key;
                 coverageText.AppendLine($"{localKey} = {value}");
@@ -524,8 +527,15 @@ public static class WireConformance
         var coverageRaw = Model.ConfigCore.Call(new { version = 1, op = "import", source = coverageModel.ToIni() }).GetProperty("raw");
         var coverageMissing = coverageFields.Select(f => f.GetProperty("key").GetString()!)
             .Where(key => !coverageRaw.TryGetProperty(key, out _)).ToArray();
-        check("schema: all 89 fields survive clone/edit; missing=" + string.Join(",", coverageMissing),
-            coverageFields.Length == 89 && coverageMissing.Length == 0);
+        bool peerEnabled = coverageFields.Any(f => f.GetProperty("key").GetString() == "peer_direct");
+        check("schema: all enabled fields survive clone/edit; missing=" + string.Join(",", coverageMissing),
+            coverageFields.Length == (peerEnabled ? 93 : 89) && coverageMissing.Length == 0);
+        if (peerEnabled)
+            check("schema: direct peer consent survives model clone",
+                coverageRaw.GetProperty("peer_direct")[0].GetString() == "true" &&
+                coverageRaw.GetProperty("peer_direct_idle")[0].GetString() == "true" &&
+                coverageRaw.GetProperty("peer_direct_transport")[0].GetString() == "prefer_tcp" &&
+                coverageRaw.GetProperty("peer_direct_cipher")[0].GetString() == "aes_256_gcm");
         check("schema: manual UDP payload survives model clone", coverageRaw.GetProperty("udp_payload_size")[0].GetString() == "1472");
         check("schema: non-default route policy and sharing survive clone", coverageRaw.GetProperty("pull_routes")[0].GetString() == "false" && coverageRaw.GetProperty("windows_disable_sharing")[0].GetString() == "true");
         check("schema: persistent Windows adapter survives clone", coverageModel.WindowsPersistentAdapter && coverageRaw.GetProperty("windows_persistent_adapter")[0].GetString()=="true");

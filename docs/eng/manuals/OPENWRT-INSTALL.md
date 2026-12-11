@@ -2,8 +2,8 @@
 
 [Русский](../../ru/manuals/OPENWRT-INSTALL.md) · English
 
-This guide targets **0.8.4** packages. Dated SDK checks and older-version results
-below remain historical evidence, not a hardware qualification of 0.8.4.
+This guide targets the **0.8.6** candidate. The dated SDK checks below apply
+to the recorded builds. Verify the package on your firmware before deploying it.
 
 > **0.8.3 / issue #205:** install the updated binary **and** init script. The service
 > passes the real `/var` target plus `/lib/qeli` as `STATE_DIRECTORY`; on standard
@@ -29,10 +29,10 @@ config and a procd service.
 
 ## Choose route ownership
 
-New matching builds provide a separate **Router integration** section. Check
-`qeli-client router --help`; a version string alone does not establish support.
-This is an experimental `dev` feature, not a claim about published 0.8.4 packages
-or the currently pinned feed.
+Matching 0.8.6 builds provide a **Router integration** section.
+Check the available commands with `qeli-client router --help`. Direct Peer is
+available on supported architectures. MIPS uses server forwarding.
+[Direct Peer requirements](DIRECT-PEER.md#availability).
 
 | Variant | Setting | Route/restriction owner |
 |---|---|---|
@@ -182,6 +182,12 @@ NATs the LAN out the tunnel. `gateway = 0` is split-tunnel (only the tunnel subn
 pushed routes).
 
 ---
+
+### Direct connections
+
+In LuCI, open **Services → qeli VPN**. **Allow direct peer connections** appears when the installed client supports it. **Keep direct connections while idle** appears when the client supports idle renewal and direct connections are enabled. Save the settings and reconnect the client.
+
+On compatible builds set `qeli.main.peer_direct`, `qeli.main.peer_direct_transport`, and optionally `qeli.main.peer_direct_cipher`. `qeli-client --print-peer-support` checks basic direct peer support. For an explicit cipher `qeli-client --print-peer-cipher-support` must print `true`. Keep the binary and the package in sync. If the binary lacks the selected feature, init retains the previous INI and reports the reason. For idle renewal set `qeli.main.peer_direct_idle=1` on both compatible clients. Check support with `qeli-client --print-peer-idle-support`. [Direct peer setup](DIRECT-PEER.md)
 
 ## 4. Run
 

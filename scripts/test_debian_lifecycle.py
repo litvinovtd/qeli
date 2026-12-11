@@ -108,7 +108,8 @@ fi
         # Admit the production dependency expression with explicit inert packages,
         # without --force-depends. These qualify maintainer scripts, not dependencies.
         deps = []
-        for name in ['adduser', 'libc6', 'libgcc-s1', 'iptables', 'iproute2', 'procps', 'libcap2-bin', 'debconf']:
+        for name in ['adduser', 'libc6', 'libgcc-s1', 'iptables', 'iproute2', 'nftables',
+                     'procps', 'libcap2-bin', 'debconf']:
             stage = Path(cls.workspace.name) / ('dep-' + name)
             (stage / 'DEBIAN').mkdir(parents=True)
             (stage / 'DEBIAN/control').write_text(f'Package: {name}\nVersion: 99\nArchitecture: all\nMaintainer: Audit <audit@localhost>\nDescription: inert dependency seam\n')

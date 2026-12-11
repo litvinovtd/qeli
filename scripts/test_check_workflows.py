@@ -111,6 +111,30 @@ class WorkflowGateTests(unittest.TestCase):
             with patch.object(gate.subprocess, "run", side_effect=subprocess.TimeoutExpired("fixture", 120)):
                 self.assertEqual(self.invoke("--actionlint", str(tool)), 1)
 
+    def test_only_reviewed_docker_queue_is_adapted_for_actionlint(self):
+        path = self.directory / "docker-publish.yml"
+        workflow = ("jobs:\n  publish:\n    concurrency:\n      group: docker-publish\n"
+                    "      queue: max # Keep pending builds.\n    steps: []\n")
+        path.write_text(workflow, encoding="utf-8")
+        successful = subprocess.CompletedProcess([], 0)
+        with patch.object(gate.subprocess, "run", return_value=successful) as run:
+            self.assertTrue(gate.lint_workflows(self.root / "actionlint", self.root, gate.workflows(self.root)))
+        ordinary_call, docker_call = run.call_args_list
+        self.assertIn(str((self.directory / "first.yml").resolve()), ordinary_call.args[0])
+        self.assertEqual(docker_call.args[0][-2:], [str(path.resolve()), "-"])
+        self.assertEqual(docker_call.kwargs["input"].decode().splitlines(),
+                         workflow.replace("queue: max # Keep pending builds.", "# Actions queue: max").splitlines())
+        for invalid in (
+            workflow.replace("queue: max", "queue: maxx"),
+            workflow.replace("    steps:", "      cancel-in-progress: true\n    steps:"),
+        ):
+            with self.subTest(invalid=invalid):
+                path.write_text(invalid, encoding="utf-8")
+                with patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run:
+                    self.assertFalse(gate.lint_workflows(self.root / "actionlint", self.root, gate.workflows(self.root)))
+                self.assertIn(str(path.resolve()), run.call_args.args[0])
+                self.assertNotIn("input", run.call_args.kwargs)
+
 
 if __name__ == "__main__":
     unittest.main()

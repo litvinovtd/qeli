@@ -37,10 +37,15 @@ def quoted_keys(text: str) -> set[str]:
     return set(re.findall(r'"([a-z][a-z0-9_.]*)"', without_comments(text)))
 
 
-def rust_runtime_contract() -> set[str]:
+def rust_runtime_contract(*, peer_client: bool = True) -> set[str]:
     client = without_comments(
         between(source("qeli/src/config/client.rs"), "pub fn from_ini", "pub fn to_link")
     )
+    if not peer_client:
+        # These are conditional statements inside from_ini. Keep the default
+        # fixture exhaustive independently of any opt-in build.
+        client = re.sub(r'^        #\[cfg\(feature = "experimental-peer-client"\)\]\n'
+                        r'        if .*?^        \}\n', '', client, flags=re.MULTILINE | re.DOTALL)
     return set(
         re.findall(
             r'q\s*\.(?:get|get_or|parse_or|bool_or)\(\s*"([a-z0-9_.]+)"',
@@ -160,12 +165,17 @@ def documented_client_matrix(relative: str) -> dict[str, tuple[str, ...]]:
 
 class ClientConfigKeyContractTests(unittest.TestCase):
     def test_documented_defaults_cover_the_complete_authoritative_schema(self):
-        import json
-        fields = [json.loads("[" + row + "]") for row in re.findall(
-            r'field!\(([^\n]+)\)', source("qeli/src/config/editor/schema.rs"))
-            if row.startswith('"')]
-        expected = {row[0]: row[2] for row in fields}
-        self.assertEqual(len(expected), 89)
+        import gen_config_bindings
+        declarations = gen_config_bindings.schema_fields()
+        standard = {row[0]: row[2] for gate, row in declarations if gate is None}
+        gated = {row[0]: row[2] for gate, row in declarations if gate == "experimental-peer-client"}
+        self.assertEqual({gate for gate, _ in declarations}, {None, "experimental-peer-client"})
+        self.assertEqual(sum(not key.startswith("logging.") for key in standard), 86)
+        self.assertEqual(len(standard), 89)
+        self.assertEqual(gated, {"peer_direct": "false", "peer_direct_idle": "false",
+                                 "peer_direct_transport": "auto", "peer_direct_cipher": "auto"})
+        expected = standard | gated
+        self.assertEqual(len(expected), len(declarations))
         for lang in ("ru", "eng"):
             self.assertEqual(documented_defaults(source(f"docs/{lang}/manuals/CONFIG.md")),
                              expected, lang)
@@ -206,9 +216,10 @@ class ClientConfigKeyContractTests(unittest.TestCase):
         asserted_keys = set(
             re.findall(r'"([a-z][a-z0-9_.]*)\s*=', token_block)
         )
-        expected = rust_runtime_contract()
+        expected = rust_runtime_contract(peer_client=False)
         self.assertEqual(fixture_keys, expected)
         self.assertEqual(asserted_keys, expected)
+        self.assertEqual(rust_runtime_contract() - expected, {"peer_direct", "peer_direct_idle", "peer_direct_transport", "peer_direct_cipher"})
 
     def test_every_platform_recognizes_the_exact_rust_and_gui_key_union(self):
         expected = rust_contract()
@@ -220,7 +231,7 @@ class ClientConfigKeyContractTests(unittest.TestCase):
         # plus all generated/maintained mirrors must not make the equality checks vacuous.
         # Full IPv6 adds ipv6/leak controls/lan_subnet_ipv6 and the shared REALITY core adds
         # its three transport-owned settings; roaming adds one shared session-policy key.
-        self.assertEqual(len(expected), 86)
+        self.assertEqual(len(expected), 90)
 
     def test_literal_dotted_queue_key_is_carried_without_logging_aliases(self):
         self.assertIn("tun.tx_queue_len", rust_runtime_contract())

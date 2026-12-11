@@ -48,7 +48,16 @@
 "Edit profile" = "Edit profile";
 "Profile name" = "Profile name";
 "Config (INI)" = "Config (INI)";
+"Direct Peer" = "Direct Peer";
+"Enabled · no direct traffic" = "Enabled · no direct traffic";
+"Enabled · UDP traffic" = "Enabled · UDP traffic";
+"Enabled · TCP traffic" = "Enabled · TCP traffic";
+"Enabled · UDP and TCP traffic" = "Enabled · UDP and TCP traffic";
+"Enabled · no path data" = "Enabled · no path data";
 "Session roaming" = "Session roaming";
+"Allow direct peer connections" = "Allow direct peer connections";
+"Keep direct connections while idle" = "Keep direct connections while idle";
+"Enable idle renewal on both clients." = "Enable idle renewal on both clients.";
 "Automatic (when supported)" = "Automatic (when supported)";
 "Required" = "Required";
 "Disabled" = "Disabled";

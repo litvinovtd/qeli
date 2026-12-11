@@ -186,6 +186,9 @@ struct ConnectionView: View {
                     )
                 }
                 if live {
+                    if snapshot.liveConnectionProperties?.peerDirectEnabled == true {
+                        detailRow("Direct Peer", directPeerActivityText(snapshot.directPeerActivity))
+                    }
                     if let facts = snapshot.pushed, let family = facts.familyMode {
                         detailRow("IP family", familyModeText(family))
                     }
@@ -262,6 +265,16 @@ struct ConnectionView: View {
                     Button("Close") { showingProtectionDetails = false }
                 }
             }
+        }
+    }
+
+    private func directPeerActivityText(_ activity: DirectPeerActivity?) -> String {
+        switch activity {
+        case .idle: return model.localized("Enabled · no direct traffic")
+        case .udp: return model.localized("Enabled · UDP traffic")
+        case .tcp: return model.localized("Enabled · TCP traffic")
+        case .udpAndTCP: return model.localized("Enabled · UDP and TCP traffic")
+        case nil: return model.localized("Enabled · no path data")
         }
     }
 

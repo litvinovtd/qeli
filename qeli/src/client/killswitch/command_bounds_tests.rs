@@ -121,6 +121,13 @@ fn teardown_preserves_referenced_chain_when_jump_deletion_does_not_work() {
             move |command| {
                 let args = arguments(command);
                 observed.lock().unwrap().push(args.clone());
+                if args == ["-S", "QELI_KS_qtest"] {
+                    return Action::Reply(Ok(std::process::Output {
+                        status: std::process::ExitStatus::from_raw(0),
+                        stdout: b"-N QELI_KS_qtest\n-A QELI_KS_qtest -j DROP\n".to_vec(),
+                        stderr: vec![],
+                    }));
+                }
                 assert!(
                     matches!(args[0].as_str(), "-C" | "-D"),
                     "no flush/delete of referenced chain: {args:?}"
@@ -183,4 +190,42 @@ fn teardown_preserves_chain_if_hook_inventory_is_unknown_even_when_chain_is_read
         },
     );
     assert_eq!(inspected.load(Ordering::Relaxed), 4);
+}
+
+#[test]
+fn owner_retries_only_explicit_xtables_lock_contention() {
+    use std::process::{ExitStatus, Output};
+
+    for (diagnostic, expected_calls, successful) in [
+        ("Another app is currently holding the xtables lock", 2, true),
+        ("Can't lock /run/xtables.lock: Permission denied", 1, false),
+        ("A different xtables backend operation failed", 1, false),
+    ] {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let recorded = calls.clone();
+        with_commands(
+            move |_| {
+                let attempt = recorded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let (code, stderr) = if attempt == 0 {
+                    (4, diagnostic)
+                } else {
+                    (0, "")
+                };
+                use std::os::unix::process::ExitStatusExt;
+                Action::Reply(Ok(Output {
+                    status: ExitStatus::from_raw(code << 8),
+                    stdout: Vec::new(),
+                    stderr: stderr.as_bytes().to_vec(),
+                }))
+            },
+            || {
+                let result = Context::fixture().ipt("qeli-test-ip6tables", &["-C", "OUTPUT"]);
+                assert_eq!(result.unwrap().status.success(), successful);
+                assert_eq!(
+                    calls.load(std::sync::atomic::Ordering::Relaxed),
+                    expected_calls
+                );
+            },
+        );
+    }
 }

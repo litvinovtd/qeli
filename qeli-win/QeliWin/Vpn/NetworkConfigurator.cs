@@ -192,6 +192,57 @@ public sealed class NetworkConfigurator : IDisposable
             : (path.Gateway, path.InterfaceIndex);
     }
 
+    // Look at the route an ordinary UDP socket would use, not a physical alternative
+    // that would require installing a new route. Never write routes or touch the firewall.
+    internal static string? ObserveDialRoute(IPAddress destination, string? local, ulong ownTun)
+    {
+        IPAddress? source = null;
+        if (!string.IsNullOrWhiteSpace(local) &&
+            (!IPAddress.TryParse(local, out source) || source.AddressFamily != destination.AddressFamily))
+            return null;
+
+        try
+        {
+            uint ownIndex = 0;
+            if (ownTun != 0 && ConvertInterfaceLuidToIndex(ref ownTun, out ownIndex) != 0)
+                return null; // The owned interface is changing; do not mistake it for egress.
+            var selected = source is null ? BestRouteFor(destination) : null;
+            foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                try
+                {
+                    if (adapter.OperationalStatus != OperationalStatus.Up
+                        || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                        continue;
+                    string name = adapter.Name + " " + adapter.Description;
+                    if (name.Contains("qeli", StringComparison.OrdinalIgnoreCase)
+                        || (source is null && (adapter.NetworkInterfaceType == NetworkInterfaceType.Tunnel
+                            || name.Contains("wintun", StringComparison.OrdinalIgnoreCase)
+                            || name.Contains("windivert", StringComparison.OrdinalIgnoreCase)
+                            || name.Contains("utun", StringComparison.OrdinalIgnoreCase))))
+                        continue;
+                    var properties = adapter.GetIPProperties();
+                    int index = destination.AddressFamily == AddressFamily.InterNetwork
+                        ? properties.GetIPv4Properties()?.Index ?? -1
+                        : properties.GetIPv6Properties()?.Index ?? -1;
+                    if (index <= 0 || (uint)index == ownIndex || (source is null && selected?.InterfaceIndex != (uint)index))
+                        continue;
+                    if (source is not null && !properties.UnicastAddresses.Any(a => a.Address.Equals(source)))
+                        continue;
+                    var route = source is null ? selected : BestRouteFor(destination, source, (uint)index);
+                    if (route?.InterfaceIndex != (uint)index || route.Source is not { } address
+                        || !UsableCarrierSource(address, destination, route.Gateway)
+                        || (source is not null && !address.Equals(source)))
+                        continue;
+                    return $"if={index} source={address} gateway={route.Gateway?.ToString() ?? "on-link"}";
+                }
+                catch (NetworkInformationException) { /* Adapter disappeared during the read. */ }
+            }
+        }
+        catch (NetworkInformationException) { /* Network state is temporarily unknown. */ }
+        return null;
+    }
+
     /// <summary>Capture a bounded physical path while the tunnel's old host routes still
     /// exist. Each GetBestRoute2 query is constrained to one live non-Qeli interface, so an
     /// old /32 or /128 pin cannot hide a newly available Ethernet/Wi-Fi path.</summary>
@@ -243,7 +294,8 @@ public sealed class NetworkConfigurator : IDisposable
             if (local.address.AddressFamily != remote.AddressFamily) continue;
             RoutePath? path = BestRouteFor(remote, local.address, local.index);
             if (path == null || path.InterfaceIndex != local.index
-                || path.Source == null || !path.Source.Equals(local.address))
+                || path.Source == null || !path.Source.Equals(local.address)
+                || !UsableCarrierSource(local.address, remote, path.Gateway))
                 continue;
             choices.Add((local.index, local.token, local.address, remote, path.Metric));
         }
@@ -257,7 +309,8 @@ public sealed class NetworkConfigurator : IDisposable
                 "Windows found no live physical interface that can route a carrier address");
 
         List<string> selectedLocals = OrderPathLocalAddresses(
-            locals.Where(item => item.index == selected.index)
+            locals.Where(item => item.index == selected.index
+                    && (!IsIPv4LinkLocal(item.address) || IsIPv4LinkLocal(selected.remote)))
                 .Select(item => item.address).Distinct(),
             selected.source);
         return new NativePathUpdate
@@ -302,6 +355,14 @@ public sealed class NetworkConfigurator : IDisposable
         && !address.Equals(IPAddress.Broadcast) && !IPAddress.IsLoopback(address)
         && !address.IsIPv6Multicast && !address.IsIPv6LinkLocal
         && (address.AddressFamily != AddressFamily.InterNetworkV6 || address.ScopeId == 0);
+
+    internal static bool UsableCarrierSource(IPAddress source, IPAddress destination, IPAddress? nextHop) =>
+        source.AddressFamily == destination.AddressFamily && UsablePhysicalAddress(source)
+        // An APIPA address can reach a link-local peer directly, not an external server via a gateway.
+        && (!IsIPv4LinkLocal(source) || (IsIPv4LinkLocal(destination) && nextHop is null));
+
+    private static bool IsIPv4LinkLocal(IPAddress address) =>
+        address.AddressFamily == AddressFamily.InterNetwork && address.GetAddressBytes() is [169, 254, _, _];
 
     /// <summary>Exact temporary host routes created by one native candidate. The rows stay
     /// outside the session ownership list until COMMIT, so ABORT cannot touch any other route.</summary>

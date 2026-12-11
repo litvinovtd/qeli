@@ -51,6 +51,11 @@ public sealed class VpnTunnel : VpnTunnelBase
     // in place, but keeping this capability enabled is required for the normal system-TUN
     // path when an authenticated NetworkPlan changes under persist_tun.
     protected override bool SupportsPlanReplacementGuard => true;
+    protected override bool UseNativeSocketErrorDetails => true;
+    protected override bool ParkReconnectWithoutCarrierRoute => true;
+
+    protected override string? ObserveCarrierRoute(VpnConfig config, IPAddress destination) =>
+        NetworkConfigurator.ObserveDialRoute(destination, config.LocalAddress, (_tun as WintunAdapter)?.Luid ?? 0);
 
     protected override ulong NativeIpv6Capabilities(VpnConfig config) =>
         NativeIpv6SystemPlanCapabilities | NativeIpv6KillSwitchCapability;
@@ -1023,6 +1028,39 @@ public sealed class VpnTunnel : VpnTunnelBase
     // exactly this prewarmed adapter (same name + GUID), so nothing is created twice.
     protected override bool KillSwitchEngageFailureRetainsOwnership(Exception error) =>
         error is AggregateException;
+    private static unsafe readonly NativeTransportCore.WindowsPeerFirewallCallback PeerFirewall = ApplyNativePeerPermit;
+
+    protected override void ConfigureNativePeerFirewall(ulong handle, VpnConfig config)
+    {
+        if (config.KillSwitch && config.IsFullTunnel && !config.UsesAppFilter)
+            NativeTransportCore.SetWindowsPeerFirewall(handle, PeerFirewall);
+    }
+
+    private static unsafe int ApplyNativePeerPermit(byte* request, nuint length)
+    {
+        if (request == null || length is 0 or > 2048) return 1;
+        (ulong id, bool add, WindowsPeerScope scope) decoded;
+        try
+        {
+            decoded = WindowsPeerScope.Decode(new ReadOnlySpan<byte>(request, checked((int)length)));
+        }
+        catch (Exception)
+        {
+            return 1;
+        }
+        try
+        {
+            return KillSwitch.ApplyPeerPermit(decoded.id, decoded.add, decoded.scope);
+        }
+        catch (Exception error)
+        {
+            // A callback must never unwind into Rust. Rust keeps the exclusive
+            // socket reserved until removal has been confirmed.
+            System.Diagnostics.Trace.TraceError($"Windows peer permit transaction failed: {error.GetType().Name}");
+            return 2;
+        }
+    }
+
     protected override void KillSwitchEngage(VpnConfig config)
     {
         try

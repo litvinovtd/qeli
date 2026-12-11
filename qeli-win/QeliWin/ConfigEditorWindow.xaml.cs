@@ -22,12 +22,18 @@ public partial class ConfigEditorWindow : Window
     private VpnConfig? _base;
     private List<string> _apps = new();
 
-    public ConfigEditorWindow(Window owner, VpnConfig? existing)
+    public ConfigEditorWindow(Window? owner, VpnConfig? existing)
     {
         InitializeComponent();
-        Owner = owner;
-        Icon = owner.Icon;
+        if (owner != null)
+        {
+            Owner = owner;
+            Icon = owner.Icon;
+        }
         _base = existing;
+        PeerOptionsPanel.Visibility = ConfigCore.SupportsField("peer_direct") ? Visibility.Visible : Visibility.Collapsed;
+        PeerDirectIdleBox.Visibility = ConfigCore.SupportsField("peer_direct_idle") ? Visibility.Visible : Visibility.Collapsed;
+        ReadPeerSettings(existing);
         EditorGeometry.Attach(this, "form");
 
         if (existing == null)
@@ -249,6 +255,46 @@ public partial class ConfigEditorWindow : Window
     }
 
     /// <summary>Build a VpnConfig from the current form fields (no validation).</summary>
+    private void ReadPeerSettings(VpnConfig? config)
+    {
+        PeerDirectBox.IsChecked = config?.PeerDirectEnabled ?? false;
+        PeerDirectIdleBox.IsChecked = config?.PeerDirectIdleEnabled ?? false;
+    }
+
+    internal static void RunPeerSettingsSelfTest(Action<string, bool> check)
+    {
+        var editor = new ConfigEditorWindow(null, null);
+        check("Direct Peer: stock core exposes both profile switches",
+            editor.PeerOptionsPanel.Visibility == Visibility.Visible
+            && editor.PeerDirectIdleBox.Visibility == Visibility.Visible);
+        check("Direct Peer: a new profile starts with both switches off",
+            editor.PeerDirectBox.IsChecked == false && editor.PeerDirectIdleBox.IsChecked == false
+            && !editor.PeerDirectIdleBox.IsEnabled);
+
+        editor.AddrBox.Text = "fixture.invalid";
+        editor.UserBox.Text = "alice";
+        editor.PassBox.Password = "fixture";
+        editor.KeyBox.Text = new string('a', 64);
+        editor.KillSwitchBox.IsChecked = true;
+        editor.PeerDirectBox.IsChecked = true;
+        check("Direct Peer: idle renewal becomes editable", editor.PeerDirectIdleBox.IsEnabled);
+        editor.PeerDirectIdleBox.IsChecked = true;
+        var enabled = VpnConfig.FromIni(editor.BuildFromForm().ToIni());
+        check("Direct Peer: both switches and kill switch round-trip together",
+            enabled.PeerDirectEnabled && enabled.PeerDirectIdleEnabled && enabled.KillSwitch);
+
+        var reopened = new ConfigEditorWindow(null, enabled);
+        check("Direct Peer: editing a saved profile restores both switches",
+            reopened.PeerDirectBox.IsChecked == true && reopened.PeerDirectIdleBox.IsChecked == true);
+        reopened.PeerDirectBox.IsChecked = false;
+        var disabled = VpnConfig.FromIni(reopened.BuildFromForm().ToIni());
+        check("Direct Peer: disabling direct connections preserves the idle preference",
+            !reopened.PeerDirectIdleBox.IsEnabled && !disabled.PeerDirectEnabled
+            && disabled.PeerDirectIdleEnabled && disabled.KillSwitch);
+        reopened.Close();
+        editor.Close();
+    }
+
     private VpnConfig BuildFromForm()
     {
         var addr = AddrBox.Text.Trim();
@@ -272,7 +318,8 @@ public partial class ConfigEditorWindow : Window
         // Start from _base (the profile being edited / last manually-parsed config) so
         // every field with no form control survives the Save; override only what the form
         // owns. For a brand-new profile _base is null → defaults apply (issue #69).
-        return (_base ?? new VpnConfig()).WithEditorFields(
+        var basis = _base ?? new VpnConfig();
+        return basis.WithEditorFields(
             name: NameBox.Text.Trim().Length > 0 ? NameBox.Text.Trim() : (addr.Length > 0 ? addr : "profile"),
             serverAddress: addr,
             port: port,
@@ -290,6 +337,10 @@ public partial class ConfigEditorWindow : Window
             addDefaultGateway: routing == "full-tunnel",
             routeLocalNetworks: LocalBox.IsChecked == true,
             pullRoutes: PullRoutesBox.IsChecked == true,
+            peerDirect: PeerOptionsPanel.Visibility == Visibility.Visible && (PeerDirectBox.IsChecked == true) != basis.PeerDirectEnabled
+                ? PeerDirectBox.IsChecked == true : null,
+            peerDirectIdle: PeerDirectIdleBox.Visibility == Visibility.Visible && (PeerDirectIdleBox.IsChecked == true) != basis.PeerDirectIdleEnabled
+                ? PeerDirectIdleBox.IsChecked == true : null,
             windowsDisableSharing: DisableSharingBox.IsChecked == true,
             windowsPersistentAdapter: PersistentAdapterBox.IsChecked == true,
             mtu: mtu,
@@ -338,6 +389,7 @@ public partial class ConfigEditorWindow : Window
         // Carry the parsed config as the new base so its non-form fields (OpenVPN options,
         // AWG, reconnect, shaping, Id) survive the next Save (issue #69).
         _base = parsed;
+        ReadPeerSettings(parsed);
 
         // Reflect the parsed config back into the form. Every form-owned field must be
         // reflected — BuildFromForm reads the form controls, so a field left stale here

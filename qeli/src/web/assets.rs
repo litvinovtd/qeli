@@ -7,6 +7,7 @@ use axum::extract::Path;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
+const FONT_CSS: &str = include_str!("../../web-assets/fonts.css");
 const APP_CSS: &str = include_str!("assets/app.css");
 const ALPINE_JS: &str = include_str!("assets/alpine.js");
 const I18N_JS: &str = include_str!("assets/i18n.js");
@@ -31,6 +32,12 @@ const INTER_500: &[u8] = include_bytes!("assets/fonts/inter-500.woff2");
 const INTER_600: &[u8] = include_bytes!("assets/fonts/inter-600.woff2");
 const INTER_700: &[u8] = include_bytes!("assets/fonts/inter-700.woff2");
 const INTER_800: &[u8] = include_bytes!("assets/fonts/inter-800.woff2");
+const INTER_CYRILLIC_400: &[u8] = include_bytes!("assets/fonts/inter-cyrillic-400.woff2");
+const INTER_CYRILLIC_500: &[u8] = include_bytes!("assets/fonts/inter-cyrillic-500.woff2");
+const INTER_CYRILLIC_600: &[u8] = include_bytes!("assets/fonts/inter-cyrillic-600.woff2");
+const INTER_CYRILLIC_700: &[u8] = include_bytes!("assets/fonts/inter-cyrillic-700.woff2");
+const INTER_CYRILLIC_800: &[u8] = include_bytes!("assets/fonts/inter-cyrillic-800.woff2");
+const INTER_LICENSE: &str = include_str!("assets/fonts/inter-license.txt");
 const JBMONO_400: &[u8] = include_bytes!("assets/fonts/jbmono-400.woff2");
 const JBMONO_600: &[u8] = include_bytes!("assets/fonts/jbmono-600.woff2");
 
@@ -44,6 +51,7 @@ const JBMONO_600: &[u8] = include_bytes!("assets/fonts/jbmono-600.woff2");
 pub async fn asset(Path(path): Path<String>) -> Response {
     let (body, ctype): (&'static [u8], &'static str) = match path.as_str() {
         "app.css" => (APP_CSS.as_bytes(), "text/css; charset=utf-8"),
+        "fonts.css" => (FONT_CSS.as_bytes(), "text/css; charset=utf-8"),
         "alpine.js" => (
             ALPINE_JS.as_bytes(),
             "application/javascript; charset=utf-8",
@@ -54,6 +62,12 @@ pub async fn asset(Path(path): Path<String>) -> Response {
         "inter-600.woff2" => (INTER_600, "font/woff2"),
         "inter-700.woff2" => (INTER_700, "font/woff2"),
         "inter-800.woff2" => (INTER_800, "font/woff2"),
+        "inter-cyrillic-400.woff2" => (INTER_CYRILLIC_400, "font/woff2"),
+        "inter-cyrillic-500.woff2" => (INTER_CYRILLIC_500, "font/woff2"),
+        "inter-cyrillic-600.woff2" => (INTER_CYRILLIC_600, "font/woff2"),
+        "inter-cyrillic-700.woff2" => (INTER_CYRILLIC_700, "font/woff2"),
+        "inter-cyrillic-800.woff2" => (INTER_CYRILLIC_800, "font/woff2"),
+        "inter-license.txt" => (INTER_LICENSE.as_bytes(), "text/plain; charset=utf-8"),
         "jbmono-400.woff2" => (JBMONO_400, "font/woff2"),
         "jbmono-600.woff2" => (JBMONO_600, "font/woff2"),
         _ => return (StatusCode::NOT_FOUND, "asset not found").into_response(),

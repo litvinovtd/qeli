@@ -10,13 +10,14 @@ import time
 import tomllib
 from docker_publish_ref import classify
 from native_repro import DEFAULT_RUST_TOOLCHAIN
-from release_ci_gate import check_release_ci
+from release_ci_gate import PENDING_STATUSES, check_release_ci
 from release_source import source_identity
 from release_certification import CertificationError, load_and_validate
 
 ROOT = Path(__file__).resolve().parent.parent
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-PENDING_CI = re.compile(r"CI still running \((queued|requested|waiting|pending|in_progress)\)")
+MAX_CI_WAIT_SECONDS = 7200
+PENDING_CI = {f"CI still running ({status})" for status in PENDING_STATUSES}
 
 
 def git(root, *args):
@@ -53,7 +54,7 @@ def admit_ci(root, tag, identity, wait_seconds=0):
         if not failures:
             return
         if (not wait_seconds or len(failures) != 1
-                or PENDING_CI.fullmatch(failures[0]) is None):
+                or failures[0] not in PENDING_CI):
             raise ValueError("; ".join(failures))
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -74,13 +75,13 @@ def main(argv=None):
     parser.add_argument("--tag", required=True)
     parser.add_argument("--require-ci", action="store_true", help="Require successful CI on this exact commit")
     parser.add_argument("--wait-ci", type=int, default=0, metavar="SECONDS",
-                        help="Wait up to 3600 seconds for pending exact-commit CI; requires --require-ci")
+                        help=f"Wait up to {MAX_CI_WAIT_SECONDS} seconds for pending exact-commit CI; requires --require-ci")
     parser.add_argument("--require-certification", action="store_true",
                         help="Require current-source runtime certification before publication")
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args(argv)
-    if not 0 <= args.wait_ci <= 3600 or (args.wait_ci and not args.require_ci):
-        parser.error("--wait-ci must be 0..3600 and requires --require-ci when nonzero")
+    if not 0 <= args.wait_ci <= MAX_CI_WAIT_SECONDS or (args.wait_ci and not args.require_ci):
+        parser.error(f"--wait-ci must be 0..{MAX_CI_WAIT_SECONDS} and requires --require-ci when nonzero")
     try:
         identity = admit_tag(args.repo, args.tag)
         if args.require_certification:

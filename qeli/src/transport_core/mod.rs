@@ -31,6 +31,13 @@ use zeroize::Zeroize;
 
 pub(crate) mod server_identity;
 
+#[cfg(all(
+    target_os = "linux",
+    feature = "experimental-roaming",
+    any(feature = "server", feature = "experimental-peer-client")
+))]
+pub(crate) mod linux_tcp_info;
+
 #[cfg(any(feature = "client", feature = "server", feature = "transport-core-ffi"))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod buffer_pool;
@@ -196,6 +203,12 @@ const MAX_HANDSHAKE_NETWORK_BYTES: usize = 256 * 1024;
 
 /// Capabilities implemented by this revision of the shared core ABI.
 pub mod core_capability {
+    #[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+    pub const WINDOWS_PEER_FIREWALL: u64 = 1 << 17;
+    #[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+    const WINDOWS_PEER_FIREWALL_BIT: u64 = WINDOWS_PEER_FIREWALL;
+    #[cfg(all(target_os = "windows", not(feature = "experimental-peer-client")))]
+    const WINDOWS_PEER_FIREWALL_BIT: u64 = 0;
     pub const STRICT_CONFIG: u64 = 1 << 0;
     pub const LIFECYCLE_EVENTS: u64 = 1 << 1;
     pub const NETWORK_PLAN_ACK: u64 = 1 << 2;
@@ -242,7 +255,8 @@ pub mod core_capability {
         | TUN_PACKET_IO
         | UDP_DIAGNOSTIC
         | WINTUN_IO
-        | EXPERIMENTAL;
+        | EXPERIMENTAL
+        | WINDOWS_PEER_FIREWALL_BIT;
     #[cfg(target_os = "macos")]
     pub const ALL: u64 = BASE
         | TUN_FD_OWNERSHIP
@@ -279,6 +293,13 @@ pub mod core_capability {
 
 /// System operations a platform adapter is able to perform.
 pub mod platform_capability {
+    // Runtime-only input to capability negotiation. Never trust a value supplied
+    // by the ABI caller for this bit.
+    #[cfg(all(
+        any(target_os = "windows", target_os = "macos", target_os = "ios"),
+        feature = "experimental-peer-client"
+    ))]
+    pub(crate) const NATIVE_PEER_UNDERLAY_READY: u64 = 1 << 63;
     pub const ROUTES: u64 = 1 << 0;
     pub const DNS: u64 = 1 << 1;
     pub const KILL_SWITCH: u64 = 1 << 2;
@@ -304,6 +325,8 @@ pub mod platform_capability {
     /// The adapter understands ABI 1.15 NOTICE/KICK events and terminal KICK semantics.
     /// This opt-in keeps a newer native core safe when loaded by an older GUI.
     pub const MANAGEMENT_EVENTS: u64 = 1 << 15;
+    /// Receive a JSON Error payload for socket failures; other errors remain UTF-8.
+    pub const SOCKET_ERROR_DETAILS: u64 = 1 << 16;
     pub const ROAMING_PATH: u64 = PATH_TRANSACTIONS | PATH_SOCKET_BINDING;
     pub const SYSTEM_PLAN: u64 = ROUTES | DNS | KILL_SWITCH;
 }
@@ -896,6 +919,46 @@ fn validate_cidr(route: &str) -> Result<(), CoreError> {
 pub struct CoreFault {
     pub code: ErrorCode,
     pub message: String,
+    pub(crate) socket: Option<SocketFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SocketFailure {
+    pub os_error: i32,
+    pub phase: &'static str,
+    pub operation: &'static str,
+    pub local: Option<std::net::SocketAddr>,
+    pub remote: Option<std::net::SocketAddr>,
+}
+
+impl std::fmt::Display for SocketFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.phase, self.operation)
+    }
+}
+
+impl SocketFailure {
+    pub(crate) fn wrap(
+        error: std::io::Error,
+        phase: &'static str,
+        operation: &'static str,
+        local: Option<std::net::SocketAddr>,
+        remote: Option<std::net::SocketAddr>,
+    ) -> anyhow::Error {
+        if !cfg!(windows) {
+            return error.into();
+        }
+        let Some(os_error) = error.raw_os_error() else {
+            return error.into();
+        };
+        anyhow::Error::new(error).context(Self {
+            os_error,
+            phase,
+            operation,
+            local,
+            remote,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -948,12 +1011,37 @@ pub struct CoreStats {
     pub last_roam_latency_ms: u64,
 }
 
+#[cfg(all(
+    feature = "experimental-peer-client",
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    )
+))]
+pub(crate) mod peer_metrics;
+#[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+pub(crate) mod windows_peer_policy;
+
 /// Lock-free counters shared with a running native packet pump.
 ///
 /// The ABI stats path reads these without taking a lock on every packet. A fresh generation
 /// receives a fresh owner, so a cancelled predecessor cannot write into its successor's totals.
 #[derive(Default)]
 pub(crate) struct RuntimeCounters {
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
+    ))]
+    pub(crate) auto_peers: std::sync::Mutex<Option<Vec<Arc<peer_metrics::PeerMetrics>>>>,
     #[cfg(any(feature = "client", test))]
     pub tcp_carriers: tcp_carrier_metrics::Registry,
     pub tx_packets: portable_atomic::AtomicU64,
@@ -965,6 +1053,97 @@ pub(crate) struct RuntimeCounters {
     pub tcp_uplink: client_uplink::UplinkCounters,
     #[cfg(any(feature = "client", test))]
     pub tcp_downlink: client_downlink::DownlinkCounters,
+}
+
+#[cfg(any(feature = "client", test))]
+impl RuntimeCounters {
+    #[cfg(all(
+        feature = "experimental-peer-client",
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
+    ))]
+    pub(crate) fn add_peer_diagnostics(
+        &self,
+        object: &mut serde_json::Map<String, serde_json::Value>,
+        limit: usize,
+    ) {
+        if let Some(peers) =
+            crate::util::lock_or_recover(&self.auto_peers, "peer diagnostics").as_ref()
+        {
+            object.insert(
+                "peer_direct_peers".into(),
+                serde_json::Value::Array(
+                    peers
+                        .iter()
+                        .take(limit)
+                        .map(|peer| peer.snapshot())
+                        .collect(),
+                ),
+            );
+            object.insert("peer_direct_peer_count".into(), peers.len().into());
+        }
+    }
+
+    fn carrier_diagnostics_json(&self, finished: bool) -> Vec<u8> {
+        let bytes = if finished {
+            self.tcp_carriers.finished_json()
+        } else {
+            self.tcp_carriers.diagnostics_json()
+        };
+        #[cfg(all(
+            feature = "experimental-peer-client",
+            any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            )
+        ))]
+        if let Ok(serde_json::Value::Object(mut object)) = serde_json::from_slice(&bytes) {
+            // The FFI response has a 64 KiB budget shared with carrier diagnostics.
+            self.add_peer_diagnostics(&mut object, 64);
+            return serde_json::Value::Object(object).to_string().into_bytes();
+        }
+        bytes
+    }
+}
+
+#[cfg(all(test, feature = "experimental-peer-client", target_os = "linux"))]
+mod peer_diagnostics_tests {
+    use super::*;
+    use portable_atomic::Ordering;
+
+    #[test]
+    fn peer_diagnostics_survive_terminal_snapshot() {
+        let counters = RuntimeCounters::default();
+        let peer = Arc::new(peer_metrics::PeerMetrics::new(
+            "10.77.0.3".parse().unwrap(),
+            1,
+        ));
+        peer.tx[0].store(120, Ordering::Relaxed);
+        peer.previous.store(1, Ordering::Relaxed);
+        *crate::util::lock_or_recover(&counters.auto_peers, "peer diagnostics") =
+            Some(vec![peer.clone()]);
+        let live: serde_json::Value =
+            serde_json::from_slice(&counters.carrier_diagnostics_json(false)).unwrap();
+        assert_eq!(live["peer_direct_peers"][0]["path"], "udp");
+        peer.previous.store(5, Ordering::Relaxed);
+        let finished: serde_json::Value =
+            serde_json::from_slice(&counters.carrier_diagnostics_json(true)).unwrap();
+        assert_eq!(finished["finished"], true);
+        assert_eq!(finished["peer_direct_peers"][0]["path"], "shutdown");
+        assert_eq!(finished["peer_direct_peers"][0]["udp_tx_bytes"], 120);
+        let next: serde_json::Value =
+            serde_json::from_slice(&RuntimeCounters::default().carrier_diagnostics_json(false))
+                .unwrap();
+        assert!(next.get("peer_direct_peers").is_none());
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1036,6 +1215,8 @@ pub struct ClientCore {
     packet_tun_pump: Option<(u64, packet_tun::PacketTunPump)>,
     runtime_cancel: Arc<AtomicBool>,
     runtime_active: bool,
+    #[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+    windows_peer_policy: Option<windows_peer_policy::Callback>,
     runtime_counters: Option<Arc<RuntimeCounters>>,
     /// One frozen bounded postmortem; no packet pools or task owners retained.
     #[cfg(any(feature = "client", test))]
@@ -1117,6 +1298,8 @@ impl ClientCore {
             packet_tun_pump: None,
             runtime_cancel: Arc::new(AtomicBool::new(false)),
             runtime_active: false,
+            #[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+            windows_peer_policy: None,
             runtime_counters: None,
             #[cfg(any(feature = "client", test))]
             last_carrier_diagnostics: None,
@@ -1467,6 +1650,7 @@ impl ClientCore {
                 Some(CoreFault {
                     code: ErrorCode::PlatformRejected,
                     message,
+                    socket: None,
                 }),
             );
             self.push_event(EventKind::StateChanged, None, None, None, None);
@@ -1912,6 +2096,7 @@ impl ClientCore {
                 Some(CoreFault {
                     code: ErrorCode::PlatformRejected,
                     message,
+                    socket: None,
                 }),
             );
             self.push_event(EventKind::StateChanged, None, None, None, None);
@@ -2579,7 +2764,11 @@ impl ClientCore {
             )
         )
     ))]
-    pub(crate) fn publish_runtime_failure(&mut self, message: String) {
+    pub(crate) fn publish_runtime_failure(
+        &mut self,
+        message: String,
+        socket: Option<SocketFailure>,
+    ) {
         let required = 2;
         self.discard_queued_path_events();
         while self.events.len().saturating_add(required) > self.event_capacity {
@@ -2619,6 +2808,9 @@ impl ClientCore {
             Some(CoreFault {
                 code: ErrorCode::PlatformRejected,
                 message,
+                socket: socket.filter(|_| {
+                    self.platform_capabilities & platform_capability::SOCKET_ERROR_DETAILS != 0
+                }),
             }),
         );
         self.push_event(EventKind::StateChanged, None, None, None, None);
@@ -2628,7 +2820,7 @@ impl ClientCore {
         #[cfg(any(feature = "client", test))]
         {
             if let Some(runtime) = &self.runtime_counters {
-                return runtime.tcp_carriers.diagnostics_json();
+                return runtime.carrier_diagnostics_json(false);
             }
             if let Some(finished) = &self.last_carrier_diagnostics {
                 return finished.clone();
@@ -3064,7 +3256,7 @@ mod tests {
         core.push_event(EventKind::StateChanged, None, None, None, None);
         core.push_event(EventKind::StateChanged, None, None, None, None);
 
-        core.publish_runtime_failure("carrier failed".to_string());
+        core.publish_runtime_failure("carrier failed".to_string(), None);
 
         assert_eq!(core.state(), ClientState::Failed);
         let error = core
@@ -3102,7 +3294,7 @@ mod tests {
     fn late_network_plan_ack_cannot_revive_a_failed_runtime() {
         let mut core = started_core(DEFAULT_EVENT_CAPACITY);
         core.publish_network_plan(plan(7)).unwrap();
-        core.publish_runtime_failure("platform ACK timed out".to_string());
+        core.publish_runtime_failure("platform ACK timed out".to_string(), None);
 
         assert_eq!(core.state(), ClientState::Failed);
         assert!(matches!(

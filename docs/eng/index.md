@@ -1,5 +1,7 @@
 # Qeli documentation — map
 
+[0.8.6 Beta and release notes](../../release/RELEASE_NOTES_0.8.6.md).
+
 > Preliminary development performance measurements for 0.8.2 have been withdrawn from publication. Complete original data and reports are retained locally for internal audit. They are not a public release benchmark or a basis for comparing version performance.
 
 The documentation is organized by **document type**. The same directory layout is used for
@@ -29,8 +31,10 @@ Practical installation, configuration and operations guides.
 |---|---|
 | [GETTING-STARTED.md](manuals/GETTING-STARTED.md) | Installation and first run, step by step |
 | [CONFIG.md](manuals/CONFIG.md) | Complete flat-INI server and client configuration reference |
+| [DIRECT-PEER.md](manuals/DIRECT-PEER.md) | Direct connections within one profile, setup and verification |
 | [OPERATIONS.md](manuals/OPERATIONS.md) | Compatibility, upgrades, rollback, backup and firewall operations |
 | [PANEL.md](manuals/PANEL.md) | Web panel installation and use |
+| [API.md](manuals/API.md) | Qeli HTTP API, endpoints, authorization and examples. Interactive reference: [English](https://litvinovtd.github.io/qeli/api/) · [Русский](https://litvinovtd.github.io/qeli/api/ru/) |
 | [IPV6.md](manuals/IPV6.md) | IPv4/IPv6/dual-stack setup, `off/manual/route/nat66`, NDP proxy and diagnostics |
 | [OBFUSCATION.md](manuals/OBFUSCATION.md) | Recordizer setup, masking-layer compatibility and tuning profiles |
 | [TROUBLESHOOTING.md](manuals/TROUBLESHOOTING.md) | Connection diagnostics and error reference |
@@ -69,6 +73,7 @@ Technical contracts and architecture that describe the current implementation.
 | [CLIENT-CONFIG-MATRIX.md](reference/CLIENT-CONFIG-MATRIX.md) | Current client-key contract by platform and migration history |
 | [THREAT-MODEL.md](reference/THREAT-MODEL.md) | Threat model, trust boundaries and assurance status |
 | [TRANSPORT-CORE.md](reference/TRANSPORT-CORE.md) | Shared Rust transport core, source/ABI contract and release gates |
+| [DIRECT-PEER.md](manuals/DIRECT-PEER.md) | How peers negotiate a direct connection, select UDP or TCP, and fall back to the server path |
 | [REALITY-INNER-PQ.md](reference/REALITY-INNER-PQ.md) | Compact REALITY and INNER_PQ_V1: implementation and verification limits |
 | [IOS-ANDROID-PARITY.md](reference/IOS-ANDROID-PARITY.md) | Android/iOS feature parity and Apple runtime boundaries |
 | [KEENETIC-PORT.md](reference/KEENETIC-PORT.md) | Keenetic port architecture and dual-arch build rationale |
@@ -104,6 +109,7 @@ General analysis, the security model and published benchmarks. Detailed release-
 | Document | What it covers |
 |---|---|
 | [AUDIT.md](reports/AUDIT.md) | Current security model and audit status |
+| [0.8.6: TCP P1/P4 across 12 profiles, 10 December 2026](reports/RELEASE-086-TCP12-2026-12-10.md) | 96 TCP windows over IPv4/IPv6 in both directions, comparison with 0.8.5 and measurement limits |
 | [0.8.5: throughput across 12 profiles, 25 November 2026](reports/RELEASE-085-SPEED12-2026-11-25.md) | 96 TCP windows, 48 confirmed UDP cells, and a separate UDP-QUIC IPv6 download A/B; lab limits |
 | [Android: app exclusions, issue #161](reports/ANDROID-APP-EXCLUSION-ISSUE-161-2026-11-25.md) | Passive TUN visibility, HTTPS and socket checks, and Android 14 lockdown behavior |
 | [0.8.4: all 12 profiles, 1 November 2026](reports/RELEASE-084-SPEED12-2026-11-01.md) | Earlier amd64 candidate SHA2a527ccd, required/opportunistic: TCP P4 and UDP600 IPv4/IPv6 up/down, n=1; raw, loss, retransmits and VM restoration |

@@ -87,8 +87,7 @@ public sealed partial class NetworkConfigurator
             catch { continue; }
             foreach (UnicastIPAddressInformation item in properties.UnicastAddresses)
             {
-                IPAddress address = item.Address.IsIPv4MappedToIPv6
-                    ? item.Address.MapToIPv4() : item.Address;
+                IPAddress address = NormalizeRoamingAddress(item.Address);
                 if (!UsableRoamingAddress(address)) continue;
                 int signedIndex;
                 try
@@ -505,6 +504,8 @@ public sealed partial class NetworkConfigurator
         address.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6
         && !address.Equals(IPAddress.Any) && !address.Equals(IPAddress.IPv6Any)
         && !address.Equals(IPAddress.Broadcast) && !IPAddress.IsLoopback(address)
+        && !(address.AddressFamily == AddressFamily.InterNetwork
+            && address.GetAddressBytes() is [169, 254, _, _])
         && !address.IsIPv6Multicast && !address.IsIPv6LinkLocal
         && (address.AddressFamily != AddressFamily.InterNetworkV6 || address.ScopeId == 0);
 
@@ -539,6 +540,14 @@ public sealed partial class NetworkConfigurator
 
     internal static void RunRoamingRouteSelfTest(Action<string, bool> check)
     {
+        check("macOS roaming path: IPv4 self-assignment is not a carrier source",
+            !UsableRoamingAddress(IPAddress.Parse("169.254.232.35"))
+            && !UsableRoamingAddress(NormalizeRoamingAddress(IPAddress.Parse("::ffff:169.254.232.35")))
+            && UsableRoamingAddress(IPAddress.Parse("192.168.1.229")));
+        check("macOS roaming path: non-link-local IPv6 remains a carrier source",
+            !UsableRoamingAddress(IPAddress.Parse("fe80::1"))
+            && UsableRoamingAddress(IPAddress.Parse("2001:db8::8")));
+
         string onLink = ScopedHostRouteArguments(
             "add", IPAddress.Parse("203.0.113.8"), null, "en0");
         string ipv6 = ScopedHostRouteArguments("delete", IPAddress.Parse("2001:db8::8"),

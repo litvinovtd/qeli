@@ -5,6 +5,9 @@ import re
 import subprocess
 
 
+PENDING_STATUSES = {"queued", "requested", "waiting", "pending", "in_progress"}
+
+
 def _query(root, command, timeout):
     result = subprocess.run(command, cwd=root, capture_output=True, text=True,
                             encoding="utf-8", errors="replace", timeout=timeout)
@@ -48,7 +51,7 @@ def check_release_ci(root, branch, emit=print, *, by_commit=False):
         runs = json.loads(_query(root, [
             "gh", "run", "list", "--commit" if by_commit else "--branch",
             head if by_commit else branch, "--workflow", "CI", "--event", "push",
-            "--limit", "1", "--json", "conclusion,status,headSha,databaseId,event",
+            "--limit", "20" if by_commit else "1", "--json", "conclusion,status,headSha,databaseId,event",
         ], 120))
         if not isinstance(runs, list):
             raise RuntimeError("CI response must be a list of workflow runs")
@@ -63,6 +66,16 @@ def check_release_ci(root, branch, emit=print, *, by_commit=False):
         sha = run.get("headSha")
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
             raise RuntimeError("CI run has no valid headSha; release coverage is unknown")
+        # Creating a tag queues a second push workflow for the same immutable
+        # source. A valid completed run already covers it while that duplicate
+        # is pending. A newer completed failure still takes precedence.
+        if by_commit and sha == head and isinstance(run.get("status"), str) and run["status"] in PENDING_STATUSES:
+            for prior in runs[1:]:
+                if (isinstance(prior, dict) and prior.get("event") == "push"
+                        and prior.get("headSha") == head and prior.get("status") == "completed"):
+                    if prior.get("conclusion") == "success":
+                        run = prior
+                    break
         status, conclusion = run.get("status"), run.get("conclusion")
         if not isinstance(status, str) or not status:
             raise RuntimeError("CI run has no valid status")

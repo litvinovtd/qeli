@@ -1,4 +1,4 @@
-<div x-data="usersPage">
+<div x-data="usersPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)">
   <template x-for="entry in dataErrors" :key="entry.source">
     <div role="alert" class="card p-3 mb-3 text-xs text-red-400" x-text="entry.text"></div>
   </template>
@@ -8,12 +8,12 @@
     <div class="flex items-center gap-x-3 gap-y-1 flex-wrap text-xs">
       <span class="font-semibold" style="color:var(--amber,#f59e0b)">Expiring soon</span>
       <template x-for="e in expiringSoon" :key="e.username">
-        <span class="font-mono" style="color:var(--txt-mut)">@<span x-text="e.username"></span> <span :style="'color:' + (e.days <= 0 ? '#ef4444' : 'var(--txt-dim)')" x-text="e.days <= 0 ? '(expired)' : '(' + e.days + 'd)'"></span></span>
+        <span class="font-mono" style="color:var(--txt-mut)">@<span x-text="e.username"></span> <span :style="'color:' + (e.days <= 0 ? '#ef4444' : 'var(--txt-dim)')" x-text="e.days <= 0 ? '(expired)' : qeliTf('({}d)', e.days)"></span></span>
       </template>
     </div>
   </div>
 
-  <div class="flex items-center justify-between mb-6">
+  <div class="panel-toolbar justify-between mb-4">
     <div class="flex items-center gap-2">
       <div x-show="loading" class="w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
       <span class="text-sm text-slate-500"
@@ -25,20 +25,38 @@
     </button>
   </div>
 
-  <div class="flex flex-wrap items-center gap-2 mb-3">
-    <input class="inp text-xs py-1.5 px-2 h-8" style="width:14rem" type="search"
-           placeholder="Search users…" x-model="search"
+  <div class="panel-toolbar mb-3">
+    <input class="inp inp-compact users-search" type="search"
+           placeholder="Search users…" aria-label="Search users…" x-model="search"
            @input.debounce.200ms="[page = 1, refreshUserView()]">
     <select class="inp inp-compact inp-fit"
-            x-model="statusFilter" @change="[page = 1, refreshUserView()]">
+            aria-label="Filter by state" x-model="statusFilter" @change="[page = 1, refreshUserView()]">
       <option value="">All statuses</option>
       <option value="online">Online</option>
       <option value="offline">Offline</option>
       <option value="enabled">Enabled</option>
       <option value="disabled">Disabled</option>
     </select>
+    <select class="inp inp-compact inp-fit" aria-label="Filter by group" x-model="groupFilter" @change="[page = 1, refreshUserView()]">
+      <option value="">All groups</option>
+      <template x-for="group in groups" :key="group.name">
+        <option :value="group.name" x-text="group.name" data-i18n-skip></option>
+      </template>
+    </select>
+    <select class="inp inp-compact inp-fit" aria-label="Filter by profile" x-model="profileFilter" @change="[page = 1, refreshUserView()]">
+      <option value="">All profiles</option>
+      <template x-for="profile in profiles" :key="profile.name">
+        <option :value="profile.name" x-text="profile.name" data-i18n-skip></option>
+      </template>
+    </select>
+    <select class="inp inp-compact inp-fit" aria-label="Filter by quota or expiry" x-model="attentionFilter" @change="[page = 1, refreshUserView()]">
+      <option value="">Any quota or expiry</option>
+      <option value="quota">At least 80% of quota</option>
+      <option value="expiring">Expires within 14 days</option>
+      <option value="expired">Expired</option>
+    </select>
     <select class="inp inp-compact inp-fit"
-            x-model="sortMode" @change="[page = 1, refreshUserView()]">
+            aria-label="Sort by" x-model="sortMode" @change="[page = 1, refreshUserView()]">
       <option value="online_desc">Online first</option>
       <option value="online_asc">Offline first</option>
       <option value="username_asc">Username A–Z</option>
@@ -60,7 +78,7 @@
       <option value="created_asc">Oldest users</option>
     </select>
     <select class="inp inp-compact inp-fit"
-            x-model.number="pageSize" @change="page = 1">
+            aria-label="Rows per page" x-model.number="pageSize" @change="page = 1">
       <option value="25">25 rows</option>
       <option value="50">50 rows</option>
       <option value="100">100 rows</option>
@@ -83,70 +101,92 @@
       <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8z"/></svg>
       <span x-text="users.length ? 'No matching users' : 'No users configured'"></span>
     </div>
-    <div class="overflow-x-auto" x-show="filteredUsers.length > 0">
-    <table class="w-full" style="min-width:1080px">
-      <thead>
-        <tr>
-          <th class="tbl-th" style="width:2rem"><input type="checkbox" :checked="allSel" @change="toggleAll()"></th>
-          <th class="tbl-th" :aria-sort="sortState('username')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('username')"><span>Username</span><span aria-hidden="true" x-text="sortMark('username')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('online')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('online')"><span>Status</span><span aria-hidden="true" x-text="sortMark('online')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('address')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('address')"><span>Tunnel addresses</span><span aria-hidden="true" x-text="sortMark('address')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('bandwidth')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('bandwidth')"><span>Bandwidth</span><span aria-hidden="true" x-text="sortMark('bandwidth')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('usage')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('usage')"><span>Data usage</span><span aria-hidden="true" x-text="sortMark('usage')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('group')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('group')"><span>Group</span><span aria-hidden="true" x-text="sortMark('group')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('profiles')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('profiles')"><span>Profiles</span><span aria-hidden="true" x-text="sortMark('profiles')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('sessions')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('sessions')"><span>Max Sessions</span><span aria-hidden="true" x-text="sortMark('sessions')"></span></button></th>
-          <th class="tbl-th" :aria-sort="sortState('created')"><button type="button" class="btn btn-ghost btn-sm" style="padding:4px 8px;font:inherit" @click="sortBy('created')"><span>Created</span><span aria-hidden="true" x-text="sortMark('created')"></span></button></th>
-          <th class="tbl-th text-right">Actions</th>
+    <div class="users-table-scroll overflow-x-auto" x-show="filteredUsers.length > 0">
+      <label class="record-page-selection">
+        <input type="checkbox" :checked="allSel" @change="toggleAll()">
+        <span>Select users on this page</span>
+      </label>
+    <table role="table" aria-label="Users" class="w-full responsive-table responsive-users">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader" class="tbl-th" style="width:2rem"><input type="checkbox" aria-label="Select users on this page" :checked="allSel" @change="toggleAll()"></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('username')"><button type="button" class="users-sort" @click="sortBy('username')"><span>Username</span><span aria-hidden="true" x-text="sortMark('username')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('online')"><button type="button" class="users-sort" @click="sortBy('online')"><span>Status</span><span aria-hidden="true" x-text="sortMark('online')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('address')"><button type="button" class="users-sort" @click="sortBy('address')"><span>Tunnel addresses</span><span aria-hidden="true" x-text="sortMark('address')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('bandwidth')"><button type="button" class="users-sort" @click="sortBy('bandwidth')"><span>Bandwidth</span><span aria-hidden="true" x-text="sortMark('bandwidth')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('usage')"><button type="button" class="users-sort" @click="sortBy('usage')"><span>Data usage</span><span aria-hidden="true" x-text="sortMark('usage')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('group')"><button type="button" class="users-sort" @click="sortBy('group')"><span>Group</span><span aria-hidden="true" x-text="sortMark('group')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('profiles')"><button type="button" class="users-sort" @click="sortBy('profiles')"><span>Profiles</span><span aria-hidden="true" x-text="sortMark('profiles')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('sessions')"><button type="button" class="users-sort" @click="sortBy('sessions')"><span>Max Sessions</span><span aria-hidden="true" x-text="sortMark('sessions')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('created')"><button type="button" class="users-sort" @click="sortBy('created')"><span>Created</span><span aria-hidden="true" x-text="sortMark('created')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th users-actions text-right">Actions</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup">
         <template x-for="u in pageUsers" :key="u.username">
-          <tr>
-            <td class="tbl-td"><input type="checkbox" :checked="selected.includes(u.username)" @change="toggleSel(u.username)"></td>
-            <td class="tbl-td">
+          <tr role="row">
+            <td class="tbl-td record-selection" role="cell"><input type="checkbox" :aria-label="qeliTf('Select user {}', u.username)" :checked="selected.includes(u.username)" @change="toggleSel(u.username)"></td>
+            <td class="tbl-td record-title" role="cell" data-label="Username">
               <div class="font-semibold text-white" x-text="u.username"></div>
             </td>
-            <td class="tbl-td">
-              <div class="flex flex-col items-start gap-1">
-                <span class="badge" :class="usageFor(u.username).online ? 'badge-on' : 'badge-off'"
-                      x-text="usageFor(u.username).online ? ('● Online' + ((usageFor(u.username).online_sessions || 0) > 1 ? ' ×' + usageFor(u.username).online_sessions : '')) : '○ Offline'"></span>
-                <span class="text-[10px]" :class="u.enabled ? 'text-slate-500' : 'text-red-400'"
-                      x-text="u.enabled ? 'Enabled' : 'Disabled'"></span>
-              </div>
+            <td class="tbl-td" role="cell" data-label="Status">
+              <span class="badge users-status-badge"
+                    :class="!u.enabled ? 'badge-red' : usageFor(u.username).online ? 'badge-on' : 'badge-off'"
+                    :title="usageFor(u.username).online_sessions > 1 ? qeliTf('Active sessions: {}', usageFor(u.username).online_sessions) : null"
+                    x-text="!u.enabled ? 'Account disabled' : usageFor(u.username).online ? 'Online' : 'Offline'"></span>
             </td>
-            <td class="tbl-td font-mono text-slate-300 text-xs">
+            <td class="tbl-td text-slate-300" role="cell" data-label="Tunnel addresses">
               <template x-for="entry in addressRows(u)" :key="entry.address">
                 <div class="flex items-center gap-1.5 mb-1 last:mb-0">
-                  <span x-text="entry.address"></span>
-                  <span x-show="entry.active" class="badge badge-on text-[9px]" x-text="qeliT('Active')"></span>
-                  <span x-show="entry.fixed" class="badge badge-off text-[9px]" x-text="qeliT('Fixed')"></span>
+                  <span class="font-mono" x-text="entry.address"></span>
+                  <span x-show="entry.active" class="badge badge-on users-status-badge" x-text="qeliT('Active')"></span>
+                  <span x-show="entry.fixed" class="badge badge-off users-status-badge" x-text="qeliT('Static')"></span>
                 </div>
               </template>
               <div x-show="addressRows(u).length === 0">—</div>
             </td>
-            <td class="tbl-td text-xs">
+            <td class="tbl-td text-xs" role="cell" data-label="Bandwidth">
               <span class="text-slate-500" x-show="effectiveBandwidth(u) === 0">Unlimited</span>
               <span class="text-slate-300" x-show="effectiveBandwidth(u) > 0">
                 <span x-text="effectiveBandwidth(u)"></span> Mbps
               </span>
             </td>
-            <td class="tbl-td text-xs">
-              <div class="flex items-center gap-1.5">
-                <div class="h-1.5 rounded-full overflow-hidden flex-shrink-0" style="width:64px;background:var(--line)" :title="'Download vs cap'"><div class="h-full rounded-full" :style="'width:' + usagePct(usageFor(u.username)) + '%;background:' + usageColor(usageFor(u.username))"></div></div>
-                <span style="color:var(--txt-mut)" :title="'Download (server→client) — the metered direction'" x-text="'↓ ' + fmt(usageFor(u.username).used_down || 0) + (usageFor(u.username).data_limit_gb ? '/' + usageFor(u.username).data_limit_gb + 'G' : '')"></span>
-                <span style="color:var(--txt-dim)" :title="'Upload (client→server) — not metered'" x-text="'↑ ' + fmt(usageFor(u.username).used_up || 0)"></span>
-                <span style="color:var(--txt-dim)" x-show="usageFor(u.username).sessions" :title="usageFor(u.username).sessions + ' lifetime connections'" x-text="'· ' + usageFor(u.username).sessions + '×'"></span>
-                <span style="color:var(--txt-dim)" x-show="expStr(usageFor(u.username))" x-text="expStr(usageFor(u.username))"></span>
-                <button class="btn btn-ghost btn-sm ml-auto" style="padding:2px 7px" @click="openUsage(u.username, usageFor(u.username), 'limit')" title="Set data cap / expiry">⚙</button>
-                <button class="btn btn-ghost btn-sm" style="padding:2px 7px" @click="openUsage(u.username, usageFor(u.username), 'reset')" title="Reset usage counter">↺</button>
+            <td class="tbl-td record-wide text-xs" role="cell" data-label="Data usage">
+              <div class="users-usage">
+                <dl class="users-usage-metrics">
+                  <div title="Download">
+                    <dt><span class="sr-only">Download</span><span aria-hidden="true">↓</span></dt>
+                    <dd x-text="trafficAmount(usageFor(u.username).used_down || 0)" data-i18n-skip></dd>
+                  </div>
+                  <div title="Upload">
+                    <dt><span class="sr-only">Upload</span><span aria-hidden="true">↑</span></dt>
+                    <dd x-text="trafficAmount(usageFor(u.username).used_up || 0)" data-i18n-skip></dd>
+                  </div>
+                </dl>
+                <div class="users-quota" x-show="usageFor(u.username).data_limit_gb">
+                  <div class="users-quota-summary">
+                    <span title="Download quota">Quota</span>
+                    <span class="users-quota-value">
+                      <span x-text="usageNumber((usageFor(u.username).used_down || 0) / 1000000000) + ' GB'" data-i18n-skip></span>
+                      /
+                      <span x-text="usageNumber(usageFor(u.username).data_limit_gb) + ' GB'" data-i18n-skip></span>
+                    </span>
+                  </div>
+                  <div class="users-quota-track" aria-hidden="true"><div :style="'width:' + usagePct(usageFor(u.username)) + '%;background:' + usageColor(usageFor(u.username))"></div></div>
+                </div>
+                <div class="users-usage-meta" x-show="usageFor(u.username).sessions != null || expStr(usageFor(u.username))">
+                  <span x-show="usageFor(u.username).sessions != null">
+                    <span>Connection count</span> <strong x-text="usageFor(u.username).sessions"></strong>
+                  </span>
+                  <span x-show="expStr(usageFor(u.username))" x-text="expStr(usageFor(u.username))"></span>
+                </div>
               </div>
             </td>
-            <td class="tbl-td">
+            <td class="tbl-td" role="cell" data-label="Group">
               <span class="text-slate-500 text-xs" x-show="!u.group">—</span>
               <span class="badge badge-tcp text-xs" x-show="u.group" x-text="u.group"></span>
             </td>
-            <td class="tbl-td">
+            <td class="tbl-td" role="cell" data-label="Profiles">
               <span class="text-slate-500 text-xs" x-show="!u.profiles || u.profiles.length === 0">all</span>
               <span class="flex flex-wrap gap-1" x-show="u.profiles && u.profiles.length">
                 <template x-for="pn in (u.profiles || [])" :key="pn">
@@ -154,33 +194,35 @@
                 </template>
               </span>
             </td>
-            <td class="tbl-td text-slate-400 text-xs" x-text="u.max_sessions > 0 ? u.max_sessions : 'default'"></td>
-            <td class="tbl-td text-xs whitespace-nowrap" :title="createdTitle(u)" x-text="fmtCreated(u)"></td>
-            <td class="tbl-td text-right">
-              <div class="flex items-center justify-end gap-1.5">
-                <button class="btn btn-ghost btn-sm" @click="openShare(u)" title="Share / QR">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm10 3h3m-3 3h6m0-6v3"/></svg>
+            <td class="tbl-td text-slate-400 text-xs" x-text="u.max_sessions > 0 ? u.max_sessions : 'Default'" role="cell" data-label="Max Sessions"></td>
+            <td class="tbl-td text-slate-400 text-xs whitespace-nowrap" :title="createdTitle(u)" x-text="fmtCreated(u)" role="cell" data-label="Created"></td>
+            <td class="tbl-td record-actions users-actions text-right" role="cell" data-label="Actions">
+              <div class="row-action-buttons flex items-center justify-end gap-1.5">
+                <button class="btn btn-ghost btn-sm" @click="openShare(u)" title="Share / QR" aria-label="Share / QR">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm10 3h3m-3 3h6m0-6v3"/></svg><span class="record-action-text" aria-hidden="true">Share / QR</span>
                 </button>
-                <button class="btn btn-ghost btn-sm" @click="openEdit(u)" title="Edit">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                <button class="btn btn-ghost btn-sm" @click="openEdit(u)" title="Edit" aria-label="Edit">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
-                <template x-if="u.enabled">
-                  <button class="btn btn-warn btn-sm" @click="setEnabled(u, false)" :disabled="saving === u.username" title="Disable">
-                    <div x-show="saving === u.username" class="w-3 h-3 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
-                    <svg x-show="saving !== u.username" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
-                    Disable
-                  </button>
-                </template>
-                <template x-if="!u.enabled">
-                  <button class="btn btn-success btn-sm" @click="setEnabled(u, true)" :disabled="saving === u.username" title="Enable">
-                    <div x-show="saving === u.username" class="w-3 h-3 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
-                    <svg x-show="saving !== u.username" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M5 13l4 4L19 7"/></svg>
-                    Enable
-                  </button>
-                </template>
-                <button class="btn btn-danger btn-sm" @click="del(u)" title="Delete">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                <button type="button" class="btn btn-ghost btn-sm row-menu-trigger"
+                        :id="'toggle-' + userActionId(u.username)" :popovertarget="userActionId(u.username)"
+                        title="Actions" aria-label="Actions" aria-haspopup="menu" aria-expanded="false"
+                        @click.prevent="toggleRowMenu($event)" @keydown.down.prevent="openRowMenu($event)">
+                  <svg aria-hidden="true" class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
+                    <circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>
+                  </svg>
                 </button>
+              </div>
+              <div :id="userActionId(u.username)" class="row-action-menu" popover="auto" role="menu"
+                   :aria-labelledby="'toggle-' + userActionId(u.username)"
+                   @toggle="updateRowMenuState($event)" @keydown="handleRowMenuKeys($event)">
+                <button type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'limit', $event)">Set data cap / expiry</button>
+                <button type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'reset', $event)">Reset usage counter</button>
+                <button type="button" role="menuitem" tabindex="-1" :class="u.enabled ? 'row-menu-warn' : 'row-menu-enable'"
+                        :disabled="saving === u.username" @click="runUserMenuAction(u, 'toggle', $event)"
+                        x-text="u.enabled ? 'Disable' : 'Enable'"></button>
+                <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger"
+                        @click="runUserMenuAction(u, 'delete', $event)">Delete</button>
               </div>
             </td>
           </tr>
@@ -189,19 +231,19 @@
     </table>
     </div>
 
-    <div x-show="filteredUsers.length > 0" class="flex flex-col gap-2 px-5 py-3 border-t border-[#21314e] sm:flex-row sm:items-center sm:justify-between">
+    <div x-show="filteredUsers.length > 0" class="users-pagination flex flex-col gap-2 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
       <span class="text-xs" style="color:var(--txt-dim)"
             x-text="pageRangeLabel"></span>
-      <div class="flex items-center gap-2">
-        <button class="btn btn-ghost btn-sm" @click="setPage(page - 1)" :disabled="safePage <= 1">Previous</button>
-        <span class="text-xs font-mono" style="color:var(--txt-mut)" x-text="pageLabel"></span>
-        <button class="btn btn-ghost btn-sm" @click="setPage(page + 1)" :disabled="safePage >= pageCount">Next</button>
+      <div class="users-pagination-buttons">
+        <button type="button" class="btn btn-ghost btn-sm" @click="setPage(page - 1)" :disabled="safePage <= 1">Previous</button>
+        <span class="text-xs tabular-nums" style="color:var(--txt-mut)" x-text="pageLabel"></span>
+        <button type="button" class="btn btn-ghost btn-sm" @click="setPage(page + 1)" :disabled="safePage >= pageCount">Next</button>
       </div>
     </div>
   </div>
 
   <!-- ── Groups ── -->
-  <div class="flex items-center justify-between mt-8 mb-4">
+  <div class="flex flex-wrap items-center justify-between gap-2 mt-8 mb-4">
     <h2 class="text-sm font-semibold text-white">Group templates <span class="text-slate-500 font-normal">— defaults a user inherits unless it overrides them</span></h2>
     <button class="btn btn-ghost btn-sm" @click="openGroup()">
       <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
@@ -210,30 +252,30 @@
   </div>
   <div class="card">
     <div x-show="groupsLoaded && !readErrors.groups && groups.length === 0" class="py-10 text-center text-slate-600 text-sm">No groups defined</div>
-    <table class="w-full" x-show="groups.length > 0">
-      <thead>
-        <tr>
-          <th class="tbl-th">Group</th>
-          <th class="tbl-th">Bandwidth limit</th>
-          <th class="tbl-th">Max sessions</th>
-          <th class="tbl-th">Allowed networks</th>
-          <th class="tbl-th text-right">Actions</th>
+    <table role="table" aria-label="Group templates" class="w-full responsive-table" x-show="groups.length > 0">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader" class="tbl-th">Group</th>
+          <th scope="col" role="columnheader" class="tbl-th">Bandwidth limit</th>
+          <th scope="col" role="columnheader" class="tbl-th">Max sessions</th>
+          <th scope="col" role="columnheader" class="tbl-th">Allowed networks</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup">
         <template x-for="g in groups" :key="g.name">
-          <tr>
-            <td class="tbl-td font-semibold text-white" x-text="g.name"></td>
-            <td class="tbl-td text-xs text-slate-300" x-text="g.bandwidth_limit_mbps != null ? (g.bandwidth_limit_mbps + ' Mbps') : '—'"></td>
-            <td class="tbl-td text-xs text-slate-300" x-text="g.max_sessions != null ? g.max_sessions : '—'"></td>
-            <td class="tbl-td text-xs font-mono text-slate-400" x-text="(g.allowed_networks && g.allowed_networks.length) ? g.allowed_networks.join(', ') : '—'"></td>
-            <td class="tbl-td text-right">
+          <tr role="row">
+            <td class="tbl-td record-title record-wide font-semibold text-white" x-text="g.name" role="cell" data-label="Group"></td>
+            <td class="tbl-td text-xs text-slate-300" x-text="g.bandwidth_limit_mbps != null ? (g.bandwidth_limit_mbps + ' Mbps') : '—'" role="cell" data-label="Bandwidth limit"></td>
+            <td class="tbl-td text-xs text-slate-300" x-text="g.max_sessions != null ? g.max_sessions : '—'" role="cell" data-label="Max sessions"></td>
+            <td class="tbl-td record-wide text-xs font-mono text-slate-400" x-text="(g.allowed_networks && g.allowed_networks.length) ? g.allowed_networks.join(', ') : '—'" role="cell" data-label="Allowed networks"></td>
+            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
               <div class="flex items-center justify-end gap-1.5">
-                <button class="btn btn-ghost btn-sm" @click="openGroup(g)" title="Edit">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                <button class="btn btn-ghost btn-sm" @click="openGroup(g)" title="Edit" aria-label="Edit">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
-                <button class="btn btn-danger btn-sm" @click="delGroup(g)" title="Delete">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                <button class="btn btn-danger btn-sm" @click="delGroup(g)" title="Delete" aria-label="Delete">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg><span class="record-action-text" aria-hidden="true">Delete</span>
                 </button>
               </div>
             </td>
@@ -246,67 +288,83 @@
 
   <!-- ── Create / Edit Modal (shared body) ── -->
   <div x-cloak x-show="modal === 'create' || modal === 'edit'" class="modal-bg" @click.self="closeModal()">
-    <div class="modal" @click.stop style="max-width:560px">
-      <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
+    <div class="modal users-form-modal" @click.stop>
+      <div class="flex shrink-0 items-center justify-between px-4 sm:px-6 pt-5 pb-4 border-b border-[#21314e]">
         <div>
           <h3 class="text-base font-semibold text-white" x-text="modal === 'create' ? 'New User' : 'Edit User'"></h3>
           <p class="text-xs text-slate-500 mt-0.5" x-show="modal === 'edit'" x-text="'@' + form.username"></p>
+          <p class="text-xs text-slate-400 mt-1" x-show="modal === 'edit'" x-text="lastActivity(form.username)"></p>
         </div>
-        <button class="text-slate-500 hover:text-white" @click="closeModal()">
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="p-6 space-y-4 max-h-[72vh] overflow-y-auto">
+      <div class="users-form-body p-4 sm:p-6 space-y-4">
 
-        <div x-show="modal === 'create'">
-          <label class="block text-xs font-medium text-slate-400 mb-1.5">Username <span class="text-red-400">*</span></label>
-          <input class="inp" type="text" x-model="form.username" placeholder="alice" autocomplete="off">
+        <div class="grid grid-cols-1 gap-3" :class="modal === 'create' ? 'md:grid-cols-2' : ''">
+          <div x-show="modal === 'create'">
+            <label for="user-form-name" class="block text-xs font-medium text-slate-400 mb-1.5">Username <span class="text-red-400">*</span></label>
+            <input id="user-form-name" class="inp" type="text" x-model="form.username" placeholder="alice" autocomplete="off">
+          </div>
+
+          <!-- Password — server hashes (argon2id) and stores an encrypted copy so the
+               config/QR can be re-issued later without re-typing it. -->
+          <div>
+            <label for="user-form-password" class="block text-xs font-medium text-slate-400 mb-1.5">
+              <span x-show="modal === 'create'">Password <span class="text-slate-500">(plaintext)</span> <span class="text-red-400">*</span></span>
+              <span x-show="modal === 'edit'">New Password <span class="text-slate-600">(leave empty to keep current)</span></span>
+            </label>
+            <input id="user-form-password" class="inp" type="password" x-model="form.plainPassword" placeholder="enter password" autocomplete="new-password">
+          </div>
         </div>
 
-        <!-- Password — server hashes (argon2id) and stores an encrypted copy so the
-             config/QR can be re-issued later without re-typing it. -->
         <div>
-          <label class="block text-xs font-medium text-slate-400 mb-1.5">
-            <span x-show="modal === 'create'">Password <span class="text-slate-500">(plaintext)</span> <span class="text-red-400">*</span></span>
-            <span x-show="modal === 'edit'">New Password <span class="text-slate-600">(leave empty to keep current)</span></span>
-          </label>
-          <input class="inp" type="password" x-model="form.plainPassword" placeholder="enter password" autocomplete="new-password">
-        </div>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Bandwidth limit (Mbps)</label>
-            <input class="inp" type="number" min="0" x-model.number="form.bandwidth_limit" placeholder="0 = inherit group or unlimited">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label for="user-form-ipv4" class="block text-xs font-medium text-slate-400 mb-1.5">Static IPv4</label>
+              <input id="user-form-ipv4" class="inp font-mono" type="text" x-model="form.static_ip" placeholder="10.8.0.X" aria-describedby="user-form-address-hint">
+            </div>
+            <div>
+              <label for="user-form-ipv6" class="block text-xs font-medium text-slate-400 mb-1.5">Static IPv6</label>
+              <input id="user-form-ipv6" class="inp font-mono" type="text" x-model="form.static_ipv6" placeholder="fd71:e1:1234:1::2" aria-describedby="user-form-address-hint">
+            </div>
           </div>
-          <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Legacy burst (not enforced)</label>
-            <input class="inp" type="number" min="0" :value="form.bandwidth_burst" disabled>
-          </div>
+          <p id="user-form-address-hint" class="mt-1 text-xs text-slate-500">IP addresses are optional.</p>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Static IP <span class="text-slate-600">(optional)</span></label>
-            <input class="inp font-mono" type="text" x-model="form.static_ip" placeholder="10.8.0.X">
-          </div>
-          <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Static IPv6 <span class="text-slate-600">(optional)</span></label>
-            <input class="inp font-mono" type="text" x-model="form.static_ipv6" placeholder="fd71:e1:1234:1::2">
-          </div>
-          <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Group <span class="text-slate-600">(optional)</span></label>
-            <input class="inp" type="text" x-model="form.group" list="group-names" placeholder="basic / premium …">
+            <label for="user-form-group" class="block text-xs font-medium text-slate-400 mb-1.5">Group</label>
+            <input id="user-form-group" class="inp" type="text" x-model="form.group" list="group-names" placeholder="basic / premium …" aria-describedby="user-form-group-hint">
             <datalist id="group-names">
               <template x-for="g in groups" :key="g.name"><option :value="g.name"></option></template>
             </datalist>
+            <p id="user-form-group-hint" class="mt-1 text-xs text-slate-500">Optional</p>
+          </div>
+          <div>
+            <label for="user-form-bandwidth" class="block text-xs font-medium text-slate-400 mb-1.5">Bandwidth limit (Mbps)</label>
+            <input id="user-form-bandwidth" class="inp" type="number" min="0" x-model.number="form.bandwidth_limit" aria-describedby="user-form-bandwidth-hint">
+            <p id="user-form-bandwidth-hint" class="mt-1 text-xs text-slate-500">0 = inherit group or unlimited</p>
+          </div>
+          <div>
+            <label for="user-form-max-sessions" class="block text-xs font-medium text-slate-400 mb-1.5">Max simultaneous sessions</label>
+            <input id="user-form-max-sessions" class="inp" type="number" min="0" x-model.number="form.max_sessions" aria-describedby="user-form-sessions-hint">
+            <p id="user-form-sessions-hint" class="mt-1 text-xs text-slate-500">0 = from group</p>
           </div>
         </div>
-        <div>
-          <label class="block text-xs font-medium text-slate-400 mb-1.5">Max simultaneous sessions <span class="text-slate-600">(0 = from group)</span></label>
-          <input class="inp" type="number" min="0" x-model.number="form.max_sessions">
-        </div>
 
-        <!-- Allowed profiles (interface restriction) -->
+        <!-- Direct Peer policy and allowed profiles -->
         <div>
+          <div class="mb-3">
+            <label class="flex items-center gap-2 text-xs font-medium text-slate-400">
+              <input type="checkbox" x-model="form.peer_direct_disabled" aria-describedby="user-form-peer-policy-hint">
+              <span>Disable direct peer connections</span>
+            </label>
+            <p id="user-form-peer-policy-hint" class="mt-1 text-xs text-slate-500">When enabled, permitted traffic to other Qeli clients goes through the server.</p>
+          </div>
+          <div class="text-xs text-slate-400 mb-3" x-show="modal === 'edit' && workerPeerPolicy">
+            <span x-text="qeliT('Saved peer policy') + ' · ' + peerPolicyLabel('saved_disabled')"></span>
+            <span x-text="qeliT('Worker peer policy') + ' · ' + peerPolicyLabel('effective_disabled')"></span>
+          </div>
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Allowed profiles <span class="text-slate-600">(interfaces; none checked = all)</span></label>
           <div class="flex flex-wrap gap-2">
             <template x-for="p in profiles" :key="p.name">
@@ -342,12 +400,12 @@
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Per-user routes <span class="text-slate-600">(overrides the profile's pushed routes)</span></label>
           <div class="space-y-2">
             <template x-for="(r, i) in form.routes" :key="i">
-              <div class="flex gap-2 items-center">
-                <input class="inp font-mono flex-1" type="text" :value="r.cidr" placeholder="cidr 192.168.50.0/24"
+              <div class="users-form-route">
+                <input class="inp font-mono users-form-destination" type="text" :value="r.cidr" placeholder="cidr 192.168.50.0/24"
                   @input="form.routes[i].cidr = $event.target.value">
-                <input class="inp font-mono w-36" type="text" :value="r.gateway" placeholder="gateway (opt)"
+                <input class="inp font-mono" type="text" :value="r.gateway" placeholder="gateway (opt)"
                   @input="form.routes[i].gateway = $event.target.value">
-                <input class="inp w-20" type="number" :value="r.metric" placeholder="metric"
+                <input class="inp" type="number" :value="r.metric" placeholder="metric"
                   @input="form.routes[i].metric = ($event.target.value===''?null:toInteger($event.target.value))">
                 <button class="btn btn-danger btn-sm px-2.5" @click="form.routes.splice(i,1)">×</button>
               </div>
@@ -374,7 +432,7 @@
 
         <div x-show="modalError" class="p-3 rounded-lg bg-red-900/30 border border-red-700 text-red-300 text-xs" x-text="modalError"></div>
       </div>
-      <div class="px-6 pb-5 flex gap-2 justify-end border-t border-[#21314e] pt-4">
+      <div class="px-4 sm:px-6 pb-5 flex shrink-0 flex-wrap gap-2 justify-end border-t border-[#21314e] pt-4">
         <button class="btn btn-ghost" @click="closeModal()">Cancel</button>
         <button class="btn btn-primary" @click="modal === 'create' ? create() : save()" :disabled="modalSaving">
           <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
@@ -388,8 +446,8 @@
   <div x-cloak x-show="modal === 'group'" class="modal-bg" @click.self="closeModal()">
     <div class="modal" @click.stop style="max-width:480px">
       <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
-        <h3 class="text-base font-semibold text-white" x-text="groupForm.isNew ? 'New Group' : ('Edit Group · ' + groupForm.name)"></h3>
-        <button class="text-slate-500 hover:text-white" @click="closeModal()">
+        <h3 class="text-base font-semibold text-white" x-text="groupForm.isNew ? 'New Group' : qeliTf('Edit Group · {}', groupForm.name)"></h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -479,7 +537,7 @@
           <h3 class="text-base font-semibold text-white">Share connection (QR)</h3>
           <p class="text-xs text-slate-500 mt-0.5" x-text="'@' + share.user"></p>
         </div>
-        <button class="text-slate-500 hover:text-white" @click="closeModal()">
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -557,6 +615,7 @@
 
 function usersPage() {
   return {
+    ...qeliRowMenu(),
     users: [],
     filteredUsers: [],
     groups: [],   // [{name, bandwidth_limit_mbps, max_sessions, allowed_networks}]
@@ -572,6 +631,9 @@ function usersPage() {
     modal: null,   // 'create' | 'edit' | 'group' | 'share' | null
     modalSaving: false,
     modalError: '',
+    workerPeerPolicy: null,
+    peerPolicySequence: 0,
+    originalPeerDirectDisabled: false,
     form: {},
     groupForm: {},
     share: {},
@@ -580,12 +642,11 @@ function usersPage() {
     usageByUser: {},
     activeAddressesByUser: {},
     search: '',
-    statusFilter: '',
+    statusFilter: '', groupFilter: '', profileFilter: '', attentionFilter: '',
     sortMode: 'online_desc',
     page: 1,
     pageSize: 50,
     usageForm: { username: '', data_limit_gb: 0, expire_days: 0, mode: 'limit' },
-    fmt(value) { return window.fmt ? window.fmt(value) : String(value); },
     qeliT(value) { return window.qeliT ? window.qeliT(value) : value; },
     toInteger(value) { return Number.parseInt(value, 10); },
     // Thin shim over the shared dialog in layout.html, kept so the call sites below read
@@ -635,7 +696,7 @@ function usersPage() {
     },
     fmtCreated(user) {
       const value = this.creationTime(user);
-      return value === null ? this.qeliT('Unknown time') : new Date(value * 1000).toLocaleString();
+      return value === null ? this.qeliT('Unknown time') : new Date(value * 1000).toLocaleString(window.qeliLang?.());
     },
     createdTitle(user) {
       const value = this.creationTime(user);
@@ -643,12 +704,18 @@ function usersPage() {
     },
     refreshUserView() {
       const q = this.search.trim().toLowerCase();
+      const now = Date.now() / 1000;
       const rows = this.users.filter(u => {
         const usage = this.usageFor(u.username);
         if (this.statusFilter === 'online' && !usage.online) return false;
         if (this.statusFilter === 'offline' && usage.online) return false;
         if (this.statusFilter === 'enabled' && !u.enabled) return false;
         if (this.statusFilter === 'disabled' && u.enabled) return false;
+        if (this.groupFilter && u.group !== this.groupFilter) return false;
+        if (this.profileFilter && u.profiles?.length && !u.profiles.includes(this.profileFilter)) return false;
+        if (this.attentionFilter === 'quota' && this.usagePct(usage) < 80) return false;
+        if (this.attentionFilter === 'expiring' && !(usage.expire_at > now && usage.expire_at <= now + 14 * 86400)) return false;
+        if (this.attentionFilter === 'expired' && !(usage.expire_at > 0 && usage.expire_at <= now)) return false;
         if (!q) return true;
         return [u.username, u.static_ip, u.static_ipv6, u.group, ...(u.profiles || []),
                 ...this.addressRows(u).map(row => row.address)]
@@ -707,7 +774,7 @@ function usersPage() {
       if (!names.length) return;
       const verb = kind === 'delete' ? 'Delete' : (kind === 'enable' ? 'Enable' : 'Disable');
       if (!await this.confirmDialog(`${verb} users`,
-            qeliTf('{} {} selected user(s)?', qeliT(verb), names.length)
+            () => qeliTf('{} {} selected user(s)?', qeliT(verb), names.length)
               + (kind === 'delete' ? '\n' + qeliT('This cannot be undone.') : ''),
             { danger: kind === 'delete', label: verb })) return;
       let ok = 0, fail = 0;
@@ -720,7 +787,7 @@ function usersPage() {
         } catch { fail++; }
       }
       this.selected = [];
-      this.$dispatch('notify', { msg: `${verb}: ${ok} ok` + (fail ? `, ${fail} failed` : ''), type: fail ? 'warn' : 'success' });
+      this.$dispatch('notify', { msg: qeliTf('{}: {} completed, {} failed', qeliT(verb), ok, fail), type: fail ? 'warn' : 'success' });
       await this.load();
     },
 
@@ -728,7 +795,7 @@ function usersPage() {
     get dataErrors() {
       const labels = { users: 'Users', groups: 'Groups', profiles: 'Profiles', usage: 'Data usage' };
       return Object.entries(this.readErrors).filter(([, error]) => error)
-        .map(([source, error]) => ({ source, text: this.qeliT(labels[source]) + ': ' + error }));
+        .map(([source, error]) => ({ source, text: this.qeliT(labels[source]) + ': ' + this.qeliT(error) }));
     },
     // Each independent dataset owns its freshness; all errors remain visible.
     async readSection(key, background, request, apply) {
@@ -773,10 +840,26 @@ function usersPage() {
       });
     },
 
+    userActionId(name) { return 'user-actions-' + encodeURIComponent(name); },
+    runUserMenuAction(user, action, event) {
+      this.closeRowMenu(event.currentTarget.closest('.row-action-menu'));
+      if (action === 'toggle') return this.setEnabled(user, !user.enabled);
+      if (action === 'delete') return this.del(user);
+      return this.openUsage(user.username, this.usageFor(user.username), action);
+    },
     usageFor(name) { return this.usageByUser[name] || {}; },
+    trafficAmount(bytes) {
+      const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+      let amount = Number(bytes), unit = 0;
+      while (amount >= 1000 && unit < units.length - 1) { amount /= 1000; unit++; }
+      return this.usageNumber(amount) + ' ' + units[unit];
+    },
+    usageNumber(value) {
+      return Number(value).toLocaleString(window.qeliLang?.(), {maximumFractionDigits:2});
+    },
     usagePct(u) { return u.data_limit_gb ? Math.min(100, ((u.used_down || 0) / (u.data_limit_gb * 1e9)) * 100) : 0; },
     usageColor(u) { const p = this.usagePct(u); return p >= 100 ? '#ef4444' : (p >= 80 ? '#f59e0b' : '#10b981'); },
-    expStr(u) { if (!u.expire_at) return ''; const d = Math.ceil((u.expire_at * 1000 - Date.now()) / 86400000); return d > 0 ? d + 'd' : 'exp'; },
+    expStr(u) { if (!u.expire_at) return ''; const d = Math.ceil((u.expire_at * 1000 - Date.now()) / 86400000); return d > 0 ? qeliTf('{}d', d) : this.qeliT('Expired'); },
     // Users expiring within 14 days (or already expired), soonest first — for the banner.
     get expiringSoon() {
       const now = Date.now();
@@ -790,7 +873,7 @@ function usersPage() {
       const user = this.users.find(user => user.username === name);
       if (mode === 'limit' && user) cur = user;
       if (mode === 'limit' && (!cur || !Object.hasOwn(cur, 'data_limit_gb') || !Object.hasOwn(cur, 'expire_at'))) {
-        this.$dispatch('notify', {msg:this.qeliT('User limits unavailable. Reload before editing.'),type:'error'}); return;
+        this.$dispatch('notify', {msg:'User limits unavailable. Reload before editing.',type:'error'}); return;
       }
       const exp = cur && cur.expire_at ? Math.max(0, Math.ceil((cur.expire_at * 1000 - Date.now()) / 86400000)) : 0;
       const date = cur && cur.expire_at ? this.tsToDateStr(cur.expire_at) : '';
@@ -798,6 +881,11 @@ function usersPage() {
       this.modalError = ''; this.modalSaving = false; this.modal = 'usage';
     },
     // Local yyyy-mm-dd for a unix ts (used to prefill the date picker).
+    lastActivity(username) {
+      const time = this.usageFor(username).last_seen;
+      return qeliTf('Last recorded traffic: {}', time > 0 ?
+        new Date(time * 1000).toLocaleString(window.qeliLang?.()) : this.qeliT('Unknown time'));
+    },
     tsToDateStr(ts) { const d = new Date(ts * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; },
     // Keep the two inputs in sync: typing days fills the date; picking a date fills days.
     syncFromDays() { this.usageForm.expiry_edited = true; this.usageForm.expiry_input = 'days'; const n = Number(this.usageForm.expire_days) || 0; this.usageForm.expire_date = n > 0 ? this.tsToDateStr(Math.floor(Date.now() / 1000) + n * 86400) : ''; },
@@ -1018,9 +1106,9 @@ function usersPage() {
     openCreate() {
       this.form = {
         username: '', plainPassword: '',
-        bandwidth_limit: 0, bandwidth_burst: 0,
+        bandwidth_limit: 0,
         static_ip: '', static_ipv6: '', group: '', max_sessions: 0,
-        profiles: [], allowed_networks: [], routes: [], client_subnets: [],
+        profiles: [], allowed_networks: [], routes: [], client_subnets: [], peer_direct_disabled: false,
       };
       this.modalError = '';
       this.modalSaving = false;
@@ -1032,7 +1120,6 @@ function usersPage() {
         username: u.username,
         plainPassword: '',
         bandwidth_limit: u.bandwidth?.limit_mbps || 0,
-        bandwidth_burst: u.bandwidth?.burst_mbps || 0,
         static_ip: u.static_ip || '',
         static_ipv6: u.static_ipv6 || '',
         group: u.group || '',
@@ -1040,11 +1127,37 @@ function usersPage() {
         profiles: Array.isArray(u.profiles) ? [...u.profiles] : [],
         allowed_networks: Array.isArray(u.allowed_networks) ? [...u.allowed_networks] : [],
         routes: Array.isArray(u.routes) ? u.routes.map(r => ({ cidr: r.cidr, gateway: r.gateway || '', metric: (r.metric != null ? r.metric : null) })) : [],
+        peer_direct_disabled: !!u.peer_direct_disabled,
         client_subnets: Array.isArray(u.client_subnets) ? [...u.client_subnets] : [],
       };
       this.modalError = '';
       this.modalSaving = false;
       this.modal = 'edit';
+      this.originalPeerDirectDisabled = this.form.peer_direct_disabled;
+      this.workerPeerPolicy = null;
+      void this.readPeerPolicy(this.form);
+    },
+
+    peerPolicyLabel(field) {
+      const disabled = this.workerPeerPolicy?.[field];
+      return qeliT(disabled == null ? 'Unknown' : disabled ? 'Server forwarding' : 'Direct forwarding allowed');
+    },
+
+    async readPeerPolicy(owner) {
+      const sequence = ++this.peerPolicySequence;
+      const current = () => sequence === this.peerPolicySequence
+        && !this.destroyed && this.form === owner && this.modal === 'edit';
+      const url = 'api/users/' + encodeURIComponent(owner.username) + '/peer-policy';
+      try {
+        const result = await apiFetch(url);
+        if (current() && result.ok) {
+          this.workerPeerPolicy = result;
+          return result;
+        }
+      } catch {
+        // The saved preference is still visible in the form.
+      }
+      return null;
     },
 
     // Routes/networks payload: drop blank rows so the server stores a clean list.
@@ -1072,11 +1185,12 @@ function usersPage() {
             username: this.form.username.trim(),
             password: this.form.plainPassword,
             enabled: true,
+            peer_direct_disabled: this.form.peer_direct_disabled,
             static_ip: this.form.static_ip.trim() || null,
             static_ipv6: this.form.static_ipv6.trim() || null,
             group: this.form.group.trim() || null,
             max_sessions: this.form.max_sessions || 0,
-            bandwidth: { limit_mbps: this.form.bandwidth_limit || 0, burst_mbps: this.form.bandwidth_burst || 0 },
+            bandwidth: { limit_mbps: this.form.bandwidth_limit || 0 },
             profiles: this.form.profiles,
             allowed_networks: this.cleanNetworks(),
             routes: this.cleanRoutes(),
@@ -1106,11 +1220,12 @@ function usersPage() {
       this.modalSaving = true;
       try {
         const body = {
+          peer_direct_disabled: this.form.peer_direct_disabled,
           static_ip: this.form.static_ip.trim() || null,
           static_ipv6: this.form.static_ipv6.trim() || null,
           group: this.form.group.trim() || null,
           max_sessions: this.form.max_sessions || 0,
-          bandwidth: { limit_mbps: this.form.bandwidth_limit || 0, burst_mbps: this.form.bandwidth_burst || 0 },
+          bandwidth: { limit_mbps: this.form.bandwidth_limit || 0 },
           profiles: this.form.profiles,
           allowed_networks: this.cleanNetworks(),
           routes: this.cleanRoutes(),
@@ -1126,8 +1241,41 @@ function usersPage() {
         });
         if (this.destroyed || this.form !== owner || this.modal !== 'edit') return;
         if (r.ok) {
-          if (JSON.stringify(owner) === draft) this.closeModal();
-          this.$dispatch('notify', { msg: r.message || 'User updated', type: 'success' });
+          this.$dispatch('notify', { msg: qeliT('User settings saved'), type: 'success' });
+          if (body.peer_direct_disabled === this.originalPeerDirectDisabled
+              && this.workerPeerPolicy?.effective_disabled !== !body.peer_direct_disabled) {
+            if (JSON.stringify(owner) === draft) this.closeModal();
+            await this.load();
+            return;
+          }
+          const current = () => !this.destroyed && this.form === owner && this.modal === 'edit';
+          let workerRejected = false;
+          let confirmed = false;
+          for (let attempt = 0; attempt < (r.reload_requested ? 5 : 1) && current(); attempt++) {
+            if (attempt) await new Promise(resolve => setTimeout(resolve, 750));
+            if (!current()) return;
+            const policy = await this.readPeerPolicy(owner);
+            if (!current()) return;
+            if (!policy) continue;
+            if (typeof policy.saved_disabled === 'boolean' && policy.saved_disabled !== body.peer_direct_disabled) {
+              this.modalError = 'Direct peer policy changed in another session';
+              return;
+            }
+            workerRejected = policy.last_reload_failed === true;
+            if (policy.saved_disabled === body.peer_direct_disabled && policy.effective_disabled === body.peer_direct_disabled) {
+              confirmed = true;
+              break;
+            }
+          }
+          if (!current()) return;
+          if (confirmed) {
+            if (JSON.stringify(owner) === draft) this.closeModal();
+            this.$dispatch('notify', { msg: qeliT('Worker direct peer policy confirmed'), type: 'success' });
+          } else {
+            this.modalError = qeliT(!r.reload_requested ? 'Saved, but worker reload could not be queued'
+              : workerRejected ? 'Saved, but the worker rejected its last reload'
+              : 'Saved, waiting for worker confirmation');
+          }
           await this.load();
         } else {
           this.modalError = r.error || 'Failed to save';
@@ -1142,7 +1290,7 @@ function usersPage() {
     async setEnabled(u, enabled) {
       const action = enabled ? 'enable' : 'disable';
       if (!enabled && !await this.confirmDialog('Disable user',
-            qeliTf('Disable "{}"?', u.username) + '\n' + qeliT('Active sessions will be kicked.'),
+            () => qeliTf('Disable "{}"?', u.username) + '\n' + qeliT('Active sessions will be kicked.'),
             { danger: true, label: 'Disable' })) return;
       this.saving = u.username;
       try {
@@ -1162,7 +1310,7 @@ function usersPage() {
 
     async del(u) {
       if (!await this.confirmDialog('Delete user',
-            qeliTf('Delete user "{}"?', u.username) + '\n' + qeliT('This cannot be undone.'),
+            () => qeliTf('Delete user "{}"?', u.username) + '\n' + qeliT('This cannot be undone.'),
             { danger: true, label: 'Delete' })) return;
       try {
         const r = await apiFetch('api/users/' + encodeURIComponent(u.username), { method: 'DELETE' });
@@ -1232,7 +1380,7 @@ function usersPage() {
 
     async delGroup(g) {
       if (!await this.confirmDialog('Delete group',
-            qeliTf('Delete group "{}"?', g.name) + '\n'
+            () => qeliTf('Delete group "{}"?', g.name) + '\n'
               + qeliT('Users referencing it will fall back to their own values.'),
             { danger: true, label: 'Delete' })) return;
       try {

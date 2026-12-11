@@ -1,7 +1,7 @@
 //! Linux TCP_INFO for the accepted socket, independent of its protocol wrapper.
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -85,23 +85,11 @@ fn parse_tcp_info(bytes: &[u8]) -> Option<TcpInfo> {
 }
 
 fn sample(socket: &OwnedFd) -> Option<TcpInfo> {
-    let mut bytes = [0u8; 232];
-    let mut len = bytes.len() as libc::socklen_t;
-    // SAFETY: the owned TCP fd remains open during the call. The kernel may
-    // write up to len bytes to the initialized buffer and updates len in place.
-    let result = unsafe {
-        libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::IPPROTO_TCP,
-            libc::TCP_INFO,
-            bytes.as_mut_ptr().cast(),
-            &mut len,
-        )
-    };
-    if result != 0 {
-        return None;
-    }
-    parse_tcp_info(bytes.get(..len as usize)?)
+    let mut bytes = [0; 232];
+    parse_tcp_info(crate::transport_core::linux_tcp_info::read(
+        socket.as_fd(),
+        &mut bytes,
+    )?)
 }
 
 fn current() -> Option<TcpInfo> {
@@ -123,6 +111,27 @@ pub(super) fn active() -> bool {
 
 pub(super) fn release() {
     let _ = SOCKET.try_with(|socket| socket.borrow_mut().take());
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SlotSample {
+    at: Instant,
+    acked_bytes_per_second: u64,
+    rtt_us: u32,
+    min_rtt_us: u32,
+    pending_bytes: u32,
+    retransmissions: u32,
+}
+
+impl SlotSample {
+    pub(super) fn project(self, slot: u32) -> serde_json::Value {
+        serde_json::json!({
+            "slot": slot, "age_ms": self.at.elapsed().as_millis(),
+            "acked_bytes_per_second": self.acked_bytes_per_second, "rtt_us": self.rtt_us,
+            "min_rtt_us": self.min_rtt_us, "pending_bytes": self.pending_bytes,
+            "retransmissions": self.retransmissions,
+        })
+    }
 }
 
 pub(super) struct DeliveryWindow {
@@ -284,6 +293,7 @@ pub(super) struct Health {
     active: Option<Candidate>,
     failure_epoch: Option<(u32, u64, Instant)>,
     failures: u8,
+    last_outcome: Option<(u32, bool, Instant)>,
 }
 
 impl Health {
@@ -395,6 +405,7 @@ impl Health {
         self.active = None;
         self.pending = None;
         self.last_request = Some(now);
+        self.last_outcome = Some((candidate.request.slot, committed, now));
         if committed {
             self.failures = 0;
             self.failure_epoch = None;
@@ -417,6 +428,12 @@ impl Health {
                 "TCP_SLOT_RETRY_BACKOFF slot={} failures={} backoff_ms={}",
                 candidate.request.slot, self.failures, self.request_delay.as_millis());
         }
+    }
+
+    pub(super) fn outcome(&self) -> Option<serde_json::Value> {
+        self.last_outcome.map(|(slot, committed, at)| {
+            serde_json::json!({"slot": slot, "committed": committed, "age_secs": at.elapsed().as_secs()})
+        })
     }
 
     pub(super) fn severely_degraded(&self, candidate: Candidate) -> bool {
@@ -466,7 +483,7 @@ pub(super) async fn observe(
     carrier: u64,
     peer: std::net::SocketAddr,
     dequeued: &AtomicU64,
-    mut on_window: impl FnMut(DeliveryWindow),
+    mut on_window: impl FnMut(DeliveryWindow, SlotSample),
 ) {
     let Some(mut previous) = current() else {
         std::future::pending::<()>().await;
@@ -497,19 +514,30 @@ pub(super) async fn observe(
             next.min_rtt_us, busy_us,
             delta(previous.rwnd_limited_us, next.rwnd_limited_us), next.snd_wnd_bytes,
         );
-        on_window(DeliveryWindow {
-            carrier,
-            at: now,
-            bps: rate(acked, elapsed),
-            rtt_us: next.rtt_us,
-            notsent_bytes: next.notsent_bytes,
-            delivered_under_load: demand >= 128 * 1024 && acked >= 128 * 1024,
-            busy: busy_us.is_some_and(|busy| u128::from(busy) * 3 >= elapsed.as_micros() * 2)
-                && (demand >= 16 * 1024 || next.notsent_bytes >= 16 * 1024),
-            bad_windows: 0,
-            bad_since: None,
-            severe: false,
-        });
+        let rate = rate(acked, elapsed);
+        on_window(
+            DeliveryWindow {
+                carrier,
+                at: now,
+                bps: rate,
+                rtt_us: next.rtt_us,
+                notsent_bytes: next.notsent_bytes,
+                delivered_under_load: demand >= 128 * 1024 && acked >= 128 * 1024,
+                busy: busy_us.is_some_and(|busy| u128::from(busy) * 3 >= elapsed.as_micros() * 2)
+                    && (demand >= 16 * 1024 || next.notsent_bytes >= 16 * 1024),
+                bad_windows: 0,
+                bad_since: None,
+                severe: false,
+            },
+            SlotSample {
+                at: now,
+                acked_bytes_per_second: rate,
+                rtt_us: next.rtt_us,
+                min_rtt_us: next.min_rtt_us,
+                pending_bytes: next.notsent_bytes,
+                retransmissions: next.total_retrans.wrapping_sub(previous.total_retrans),
+            },
+        );
         previous = next;
         previous_dequeued = payload;
         previous_at = now;

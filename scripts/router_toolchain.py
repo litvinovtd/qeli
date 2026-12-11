@@ -34,6 +34,14 @@ ARCH_TARGETS = {
 }
 TARGETS = {target: arch == "mipsel" for arch, target in ARCH_TARGETS.items()}
 
+
+def router_client_features(target):
+    if target not in TARGETS:
+        raise ValueError("unsupported router build target")
+    # The peer TLS backend supports the ARM and x86 targets. Keep the
+    # existing standalone relay path on little-endian MIPS.
+    return "client-bin" if TARGETS[target] else "client-bin,experimental-peer-client"
+
 def _toolchain_present(inventory, pin):
     return any(line.split() and (line.split()[0] == pin or
                line.split()[0].startswith(pin + "-"))
@@ -136,7 +144,7 @@ def router_build_command(remote_root, target, binary="qeli-client"):
     build_std = "-Z build-std=std,panic_abort " if TARGETS[target] else ""
     return (f"cd {shlex.quote(remote_root)} && {prefix} zigbuild {build_std}"
             "--locked --jobs 1 --release --bin qeli-client "
-            f"--no-default-features --features client-bin --target {target} 2>&1")
+            f"--no-default-features --features {router_client_features(target)} --target {target} 2>&1")
 
 
 if __name__ == "__main__":

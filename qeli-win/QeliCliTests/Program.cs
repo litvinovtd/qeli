@@ -1,3 +1,4 @@
+using System.Net;
 using QeliCli;
 using Qeli.Shared.Model;
 using Qeli.Shared.Vpn;
@@ -11,12 +12,98 @@ internal static class Tests
         try {CommandLine.Parse(args);throw new Exception("Accepted invalid arguments: "+string.Join(' ',args));}
         catch(CliFailure e) {Check(e.ExitCode==2,"usage classification");}
     }
+    private static void RunSocketRecoveryTests()
+    {
+        const string message = "Получен недопустимый аргумент";
+        NativeTransportCore.NativeEvent Error(uint format, string payload) =>
+            new(NativeTransportCore.EventError, NativeTransportCore.StateFailed, format, 1, 0, -10, payload);
+        var legacy = NativeTransportCore.DecodeFailure(Error(NativeTransportCore.PayloadUtf8, message));
+        Check(legacy.Message == message && legacy.Socket is null, "legacy native DLL errors retain their text");
+        var malformed = NativeTransportCore.DecodeFailure(Error(NativeTransportCore.PayloadJson, "{"));
+        Check(malformed.Socket is null, "malformed diagnostics cannot trigger route recovery");
+        foreach (int code in new[] { 10022, 10051, 10065 })
+        {
+            string payload = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                message,
+                socket = new { os_error = code, phase = "udp-server-hello", operation = "recv",
+                    local = "[2001:db8::3]:51000", remote = "[2001:db8::4]:8449" }
+            });
+            var error = NativeTransportCore.DecodeFailure(Error(NativeTransportCore.PayloadJson, payload));
+            Check(error.Message == message && error.Socket is
+                { Phase: "udp-server-hello", Operation: "recv", Local.Port: 51000, Remote.Port: 8449 }
+                && error.Socket.OsError == code, $"native UDP stage, operation and endpoints survive ABI for {code}");
+            Check(error.Socket?.RouteUnavailable == (code != 10022), $"only route errors wake retry ({code})");
+        }
+        var noEndpoint = NativeTransportCore.DecodeFailure(Error(NativeTransportCore.PayloadJson,
+            """{"message":"unreachable","socket":{"os_error":10065,"phase":"udp-carrier","operation":"connect","remote":null,"local":null}}"""));
+        Check(noEndpoint.Socket is { RouteUnavailable: false }, "no early wake without an exact destination");
+
+        const int scheduled = 54_000;
+        var external = IPAddress.Parse("203.0.113.9");
+        var apipa = IPAddress.Parse("169.254.232.35");
+        var lan = IPAddress.Parse("192.168.1.229");
+        var gateway = IPAddress.Parse("192.168.1.1");
+        Check(!QeliWin.Vpn.NetworkConfigurator.UsableCarrierSource(apipa, external, gateway),
+            "APIPA with a stale gateway cannot recover reachability to an external server");
+        Check(!QeliWin.Vpn.NetworkConfigurator.UsableCarrierSource(apipa, external, null),
+            "APIPA cannot reach an external server advertised as on-link either");
+        var linkLocalPeer = IPAddress.Parse("169.254.42.1");
+        Check(QeliWin.Vpn.NetworkConfigurator.UsableCarrierSource(apipa, linkLocalPeer, null)
+            && !QeliWin.Vpn.NetworkConfigurator.UsableCarrierSource(apipa, linkLocalPeer, gateway),
+            "a deliberately link-local server remains usable only on-link");
+        Check(QeliWin.Vpn.NetworkConfigurator.UsableCarrierSource(lan, external, gateway),
+            "a private address with a route through the LAN gateway is usable");
+        Check(QeliWin.Vpn.NetworkConfigurator.UsableCarrierSource(IPAddress.Parse("2001:db8::1"),
+            IPAddress.Parse("2001:db8::2"), IPAddress.Parse("fe80::1")),
+            "a usable IPv6 source may use a link-local IPv6 gateway");
+        (long Elapsed, int Early, bool Cancelled) Simulate(string? initial, Func<long, string?> route, long cancelAt = long.MaxValue)
+        {
+            long now = 0;
+            int early = 0;
+            bool cancelled = VpnTunnelBase.WaitForCarrierRoute(scheduled, initial, () => route(now),
+                () => now, ms => { now += ms; return now >= cancelAt; }, _ => early++);
+            return (now, early, cancelled);
+        }
+        Check(Simulate(null, t => t < 8000 ? null : "Ethernet") == (8000, 1, false),
+            "returned route wakes a long backoff immediately");
+        Check(Simulate(null, _ => "Wi-Fi") == (1500, 1, false), "early wake keeps the dial rate floor");
+        Check(Simulate("Wi-Fi", t => t < 3500 ? "Wi-Fi" : "Ethernet") == (3500, 1, false),
+            "a different usable route wakes the existing attempt");
+        Check(Simulate("Wi-Fi", t => t < 500 || t >= 2500 ? "Wi-Fi" : null) == (2500, 1, false),
+            "same route can wake retry after a real observed outage");
+        Check(Simulate("Wi-Fi", _ => "Wi-Fi") == (scheduled, 0, false),
+            "unreachable host with unchanged route retains exponential backoff");
+        Check(Simulate(null, _ => null) == (scheduled, 0, false),
+            "missing route does not extend the existing bounded delay");
+        Check(Simulate(null, _ => null, 2000) == (2000, 0, true), "manual disconnect cancels route wait");
+
+        (long Elapsed, int Parked, int Restored, bool Cancelled) ParkUntil(
+            long ipAt, long routeAt, long cancelAt = long.MaxValue)
+        {
+            long now = 0;
+            int parked = 0, restored = 0;
+            string? Observe() => QeliWin.Vpn.NetworkConfigurator.UsableCarrierSource(
+                now < ipAt ? apipa : lan, external, gateway) && now >= routeAt ? "Wi-Fi" : null;
+            var cancelled = VpnTunnelBase.WaitForCarrierRoute(scheduled, null, Observe, () => now,
+                ms => { now += ms; return now >= cancelAt; }, _ => restored++, () => parked++);
+            return (now, parked, restored, cancelled);
+        }
+        Check(ParkUntil(8000, 5000) == (8000, 0, 1, false),
+            "a stale route does not wake the retry until the ordinary IPv4 is back");
+        Check(ParkUntil(59_000, 61_500) == (61_500, 1, 1, false),
+            "an offline retry parks past backoff and waits for both usable IP and route");
+        Check(ParkUntil(long.MaxValue, 0, 55_000) == (55_000, 1, 0, true),
+            "manual disconnect cancels an offline retry without a false restoration log");
+    }
+
     public static int Main()
     {
         try {
             PersistentWintunCallbackTests.Run(Check);
             QeliWin.Vpn.AdapterSharingSelfTest.Run((name, ok) => Check(ok, name));
             QeliWin.Vpn.TunnelIpv6PolicySelfTest.Run((name, ok) => Check(ok, name));
+            RunSocketRecoveryTests();
             Check(CommandLine.Parse([]).Command=="help","empty invocation");
             Check(CommandLine.Parse(["--version","--json"]).Json,"global version/json");
             Check(CommandLine.Parse(["run","--config","C:\\РєРёСЂРёР»Р»РёС†Р° Рё РїСЂРѕР±РµР»С‹\\profile.ini"]).Config!.Contains("РєРёСЂРёР»Р»РёС†Р°"),"Unicode literal config path");

@@ -112,19 +112,6 @@ public partial class MainWindow : Window
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += (_, _) =>
             _tunnel.OnNetworkChanged();
 
-        _tray = new TrayController(
-            getProfiles: () => _profiles.ToList(),
-            getActive: () => Selected,
-            onSelectProfile: p => Dispatcher.Invoke(() => SelectProfileFromTray(p)),
-            onToggleConnect: () => Dispatcher.Invoke(ToggleConnection),
-            onShowWindow: () => Dispatcher.Invoke(ShowFromTray),
-            onSettings: () => Dispatcher.Invoke(() => _ = OpenSettings()),
-            onExit: () => Dispatcher.Invoke(ExitApp),
-            getStatus: () => _status,
-            getTooltipProfile: () => _status is VpnStatus.Connected or VpnStatus.Connecting
-                ? (_serviceMode ? _svc?.ProfileName : _activeProfile?.DisplayName)
-                : Selected?.DisplayName);
-
         Toast.Enabled = AppSettings.Current.ToastsEnabled;
 
         Closing += OnWindowClosing;
@@ -173,7 +160,7 @@ public partial class MainWindow : Window
             // handler runs on the UI thread, so a Stop() here would just re-introduce the
             // Dispatcher deadlock it fixed (Stop joins the tunnel task, whose status callback
             // needs this very thread). Only tray cleanup is left. (Audit 2026-07-27, N4)
-            _tray?.Dispose();
+            DisposeTrayGroup();
             return;
         }
         e.Cancel = true;
@@ -203,7 +190,7 @@ public partial class MainWindow : Window
             Task.Run(() => { try { _tunnel.Stop(); } catch { } }).Wait(TimeSpan.FromSeconds(10));
         }
         catch { /* shutting down anyway — nothing useful to report */ }
-        _tray?.Dispose();
+        DisposeTrayGroup();
     }
 
     private void ShowFromTray()
@@ -403,7 +390,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task ToggleService()
+    private async Task ToggleService(bool? connectRequested = null)
     {
         if (_serviceBusy || _settingsOpen || _exiting) return;
         _serviceBusy = true;
@@ -412,7 +399,9 @@ public partial class MainWindow : Window
         {
             await Task.Run(() =>
             {
-                if (ServiceState.DesiredConnected()) ServiceManager.Stop();
+                bool connected = ServiceState.DesiredConnected();
+                if (connectRequested == connected) return;
+                if (connected) ServiceManager.Stop();
                 else ServiceManager.Start();
             });
         }
@@ -453,7 +442,7 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
-        _tray?.Dispose();
+        DisposeTrayGroup();
         Application.Current.Shutdown();
     }
 
@@ -1273,15 +1262,15 @@ public partial class MainWindow : Window
     private void OnConnectToggle(object sender, RoutedEventArgs e) => ToggleConnection();
 
     private bool _toggleBusy;
-    private async void ToggleConnection()
+    private async void ToggleConnection(bool? connectRequested = null)
     {
         if (_serviceBusy || _settingsOpen || _exiting) return;
-        if (_serviceMode) { await ToggleService(); return; }
+        if (_serviceMode) { await ToggleService(connectRequested); return; }
         // Debounce: ignore re-entrant taps while a transition is in flight. This is the
         // fix for the "click once → window froze → clicked again → it disconnected then
         // reconnected" report: the second click used to queue behind the blocked UI
         // thread and fire a fresh connect once Stop() returned.
-        if (_toggleBusy) return;
+        if (_toggleBusy || connectRequested == _tunnel.IsRunning) return;
         _toggleBusy = true;
         ConnectBtn.IsEnabled = false;
         try

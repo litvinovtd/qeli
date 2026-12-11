@@ -10,6 +10,22 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
+pub mod peer;
+#[cfg(any(
+    feature = "experimental-peer-control",
+    all(
+        feature = "experimental-peer-client",
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "ios"
+        )
+    )
+))]
+pub(crate) mod peer_observation;
+
 pub const MAGIC: [u8; 2] = [0xC1, 0x9C];
 pub const VERSION: u8 = 2;
 /// magic(2), version(1), type(1), flags(1), message id(4), part index(2),
@@ -127,6 +143,8 @@ pub enum ControlV2Error {
     Conflict,
     #[error("invalid CONTROL_V2 management payload: {0}")]
     InvalidManagementPayload(String),
+    #[error("invalid CONTROL_V2 peer authorization message")]
+    InvalidPeerAuthorization,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +182,7 @@ fn validate_metadata(frame: &Frame<'_>) -> Result<(), ControlV2Error> {
     {
         return Err(ControlV2Error::InvalidStatusFrame);
     }
-    Ok(())
+    peer::validate_frame(*frame)
 }
 
 impl Frame<'_> {
@@ -391,7 +409,8 @@ struct Assembly {
     message_type: u8,
     flags: u8,
     part_count: u16,
-    parts: Vec<Vec<u8>>,
+    parts: Vec<Option<Vec<u8>>>,
+    received: usize,
     total_len: usize,
     started_at: Instant,
 }
@@ -521,8 +540,10 @@ impl Reassembler {
             }));
         }
 
+        // LAN grants may arrive on UDP. Other control messages retain their ordered framing.
+        let unordered = frame.message_type == peer::LAN_GRANT_V2;
         if !self.inflight.contains_key(&frame.message_id) {
-            if frame.part_index != 0 {
+            if !unordered && frame.part_index != 0 {
                 return Err(ControlV2Error::OutOfOrder);
             }
             if self.inflight.len() >= MAX_INFLIGHT_MESSAGES {
@@ -534,7 +555,8 @@ impl Reassembler {
                     message_type: frame.message_type,
                     flags: frame.flags,
                     part_count: frame.part_count,
-                    parts: Vec::with_capacity(frame.part_count as usize),
+                    parts: vec![None; frame.part_count as usize],
+                    received: 0,
                     total_len: 0,
                     started_at: now,
                 },
@@ -553,15 +575,15 @@ impl Reassembler {
         }
 
         let index = frame.part_index as usize;
-        if index < assembly.parts.len() {
-            return if assembly.parts[index].as_slice() == frame.payload {
+        if let Some(part) = &assembly.parts[index] {
+            return if part.as_slice() == frame.payload {
                 // This repeats a part of an unfinished message, not a full receipt.
                 Ok(ReassemblyOutcome::Pending)
             } else {
                 Err(ControlV2Error::Conflict)
             };
         }
-        if index != assembly.parts.len() {
+        if !unordered && index != assembly.received {
             return Err(ControlV2Error::OutOfOrder);
         }
         let next_total = assembly
@@ -572,9 +594,10 @@ impl Reassembler {
             return Err(ControlV2Error::MessageTooLarge);
         }
         assembly.total_len = next_total;
-        assembly.parts.push(frame.payload.to_vec());
+        assembly.parts[index] = Some(frame.payload.to_vec());
+        assembly.received += 1;
 
-        if assembly.parts.len() != assembly.part_count as usize {
+        if assembly.received != assembly.parts.len() {
             return Ok(ReassemblyOutcome::Pending);
         }
 
@@ -583,12 +606,10 @@ impl Reassembler {
             .remove(&frame.message_id)
             .expect("complete assembly remains registered");
         let mut payload = Vec::with_capacity(assembly.total_len);
-        let parts = assembly
-            .parts
-            .iter()
-            .map(|part| Sha256::digest(part).into())
-            .collect();
+        let mut parts = Vec::with_capacity(assembly.parts.len());
         for part in assembly.parts {
+            let part = part.expect("received every part");
+            parts.push(Sha256::digest(&part).into());
             payload.extend_from_slice(&part);
         }
         self.remember_completed(Completed {

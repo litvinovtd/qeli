@@ -1,7 +1,8 @@
 use crate::config::users::{GroupTemplate, UserEntry, UserRoute, UsersDb};
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -95,6 +96,12 @@ fn validate_static_ipv6(ip: &str) -> Result<(), String> {
 /// Validate fields whose permissive `as_*` fallback could report a successful no-op
 /// or enable a newly created account after a type error. Do this before hashing or locks.
 fn validate_user_body(body: &Value) -> Result<(), String> {
+    if body
+        .get("peer_direct_disabled")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err("peer_direct_disabled must be a boolean".into());
+    }
     super::require_json_object(body)?;
     for key in ["password", "password_hash"] {
         if body.get(key).is_some_and(|value| !value.is_string()) {
@@ -284,7 +291,7 @@ fn routes_from_json(v: &Value) -> Result<Vec<UserRoute>, String> {
 /// Ask the supervisor to SIGHUP the data-plane worker so it hot-reloads the
 /// users file after a panel-side change (the panel owns its own users_db copy;
 /// the worker is a separate process that re-reads the file on signal).
-async fn reload_worker(state: &Arc<ServerState>) -> bool {
+pub(super) async fn reload_worker(state: &Arc<ServerState>) -> bool {
     if let Some(tx) = &state.worker_tx {
         return tx.send(crate::server::WorkerCmd::ReloadUsers).await.is_ok();
     }
@@ -334,14 +341,109 @@ async fn worker_control(cmd: Value) {
     .await;
 }
 
+#[derive(serde::Deserialize)]
+pub struct UserListQuery {
+    page: Option<u32>,
+    per_page: Option<u32>,
+}
+
+fn user_revision(user: &UserEntry) -> String {
+    // Include password updates even though the public JSON deliberately omits
+    // credentials. Canonicalize maps so a fresh parse has the same revision.
+    let mut public = json!(user);
+    public.sort_all_objects();
+    super::config::config_revision(
+        &json!([public, &user.password_hash, &user.password_enc]).to_string(),
+    )
+}
+
+fn valid_user_revision(revision: &str) -> bool {
+    revision.len() == 64
+        && revision
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+#[test]
+fn user_revision_is_stable_and_checks_credential_changes() {
+    let mut entry = UserEntry {
+        username: "alice".into(),
+        password_hash: "old-test-verifier".into(),
+        ..Default::default()
+    };
+    entry.metadata.insert("a".into(), "test".into());
+    entry.metadata.insert("b".into(), "test".into());
+    let revision = user_revision(&entry);
+    let mut reordered = entry.clone();
+    reordered.metadata = [("b".into(), "test".into()), ("a".into(), "test".into())].into();
+    assert_eq!(user_revision(&reordered), revision);
+    assert!(valid_user_revision(&revision));
+    assert!(check_user_revision(Some(&revision), Some(&entry)).is_ok());
+    entry.password_hash = "new-test-verifier".into();
+    let conflict = check_user_revision(Some(&revision), Some(&entry)).unwrap_err();
+    assert_eq!(conflict.current, Some(user_revision(&entry)));
+    assert!(check_user_revision(Some(&revision), None)
+        .unwrap_err()
+        .current
+        .is_none());
+    assert!(check_user_revision(None, Some(&entry)).is_ok());
+}
+
+fn invalid_user_revision() -> Json<Value> {
+    Json(
+        json!({"ok": false, "kind": "invalid_user_revision", "error": "Expected a valid user revision"}),
+    )
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The user changed or was removed. Reload and review before retrying.")]
+struct UserRevisionConflict {
+    current: Option<String>,
+}
+
+impl UserRevisionConflict {
+    fn response(&self) -> Json<Value> {
+        Json(
+            json!({"ok": false, "kind": "user_revision_conflict", "error": self.to_string(),
+            "current_revision": self.current}),
+        )
+    }
+}
+
+fn check_user_revision(
+    expected: Option<&str>,
+    current: Option<&UserEntry>,
+) -> Result<(), UserRevisionConflict> {
+    if let Some(expected) = expected {
+        let current = current.map(user_revision);
+        if current.as_deref() != Some(expected) {
+            return Err(UserRevisionConflict { current });
+        }
+    }
+    Ok(())
+}
+
 pub async fn list_users(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
+    Query(query): Query<UserListQuery>,
 ) -> Result<Json<Value>, AuthError> {
-    let (_, users) = match super::current_config_and_users(&state).await {
+    let pagination = match super::Pagination::optional(query.page, query.per_page) {
+        Ok(pagination) => pagination,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
+    let (_, mut users) = match super::current_config_and_users(&state).await {
         Ok(current) => current,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    if let Some(pagination) = pagination {
+        users.users.sort_by(|a, b| a.username.cmp(&b.username));
+        let (rows, page) = pagination.apply(users.users);
+        return Ok(Json(
+            json!({ "ok": true, "users": rows, "groups": users.groups, "pagination": page }),
+        ));
+    }
     Ok(Json(
         json!({ "ok": true, "users": users.users, "groups": users.groups }),
     ))
@@ -357,12 +459,43 @@ pub async fn get_user(
         Err(error) => return Ok(Json(super::err_json(error))),
     };
     match users.users.iter().find(|u| u.username == username) {
-        Some(user) => Ok(Json(json!({ "ok": true, "user": user }))),
+        Some(user) => Ok(Json(
+            json!({ "ok": true, "user": user, "revision": user_revision(user) }),
+        )),
         None => Ok(Json(super::err_json(format!(
             "user '{}' not found",
             username
         )))),
     }
+}
+
+pub async fn peer_policy(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::AuthGuard,
+    Path(username): Path<String>,
+) -> Json<Value> {
+    let (saved, worker) = tokio::join!(
+        super::current_config_and_users(&state),
+        super::status::control(json!({"cmd": "peer-user-policy", "username": username})),
+    );
+    // A malformed INI can block reading the saved value and cause a rejected reload.
+    // Keep reporting the last accepted worker policy in that case.
+    let saved_disabled = match saved {
+        Ok((_, users)) => match users.find_user(&username) {
+            Some(user) => Some(user.peer_direct_disabled),
+            None => return Json(super::err_json("User not found")),
+        },
+        Err(_) => None,
+    };
+    let worker = worker
+        .filter(|reply| reply["ok"] == true)
+        .and_then(|reply| serde_json::from_str::<Value>(reply["message"].as_str()?).ok());
+    Json(json!({
+        "ok": true,
+        "saved_disabled": saved_disabled,
+        "effective_disabled": worker.as_ref().and_then(|reply| reply["effective_disabled"].as_bool()),
+        "last_reload_failed": worker.as_ref().and_then(|reply| reply["last_reload_failed"].as_bool()),
+    }))
 }
 
 pub async fn create_user(
@@ -506,6 +639,7 @@ pub async fn create_user(
         password_hash,
         password_enc,
         enabled: body["enabled"].as_bool().unwrap_or(true),
+        peer_direct_disabled: body["peer_direct_disabled"].as_bool().unwrap_or(false),
         static_ip,
         static_ipv6,
         bandwidth: crate::config::users::BandwidthLimit {
@@ -621,6 +755,9 @@ fn merge_changed_fields(
     if after.routes != before.routes {
         slot.routes = after.routes.clone();
     }
+    if after.peer_direct_disabled != before.peer_direct_disabled {
+        slot.peer_direct_disabled = after.peer_direct_disabled;
+    }
     if after.client_subnets != before.client_subnets {
         slot.client_subnets = after.client_subnets.clone();
     }
@@ -635,6 +772,11 @@ pub async fn update_user(
     if let Err(error) = validate_user_body(&body) {
         return Ok(Json(super::err_json(error)));
     }
+    let expected_revision = match body.get("expected_revision") {
+        None => None,
+        Some(Value::String(revision)) if valid_user_revision(revision) => Some(revision.as_str()),
+        Some(_) => return Ok(invalid_user_revision()),
+    };
     let static_ip_update = match nullable_trimmed_string(&body, "static_ip") {
         Ok(value) => value,
         Err(error) => return Ok(Json(super::err_json(error))),
@@ -667,6 +809,10 @@ pub async fn update_user(
     };
     let mut users = state.users_db.write().await;
     *users = current_users;
+    let existing = users.users.iter().find(|u| u.username == username);
+    if let Err(conflict) = check_user_revision(expected_revision, existing) {
+        return Ok(conflict.response());
+    }
     // Check the static-IP collision BEFORE taking the mutable borrow below (and before
     // any mutation): two users sharing one static address evict each other forever.
     if let Some(ip) = static_ip_update.as_ref().and_then(|value| value.as_deref()) {
@@ -698,8 +844,6 @@ pub async fn update_user(
     // Build the candidate on the in-memory entry, then merge only changed fields into a
     // freshly locked disk copy below. The in-memory database is replaced only after that
     // atomic update succeeds.
-    let existing = users.users.iter().find(|u| u.username == username);
-
     match existing {
         Some(before) => {
             let mut edited = before.clone();
@@ -774,6 +918,9 @@ pub async fn update_user(
                     Err(e) => return Ok(Json(super::err_json(e))),
                 }
             }
+            if let Some(value) = body["peer_direct_disabled"].as_bool() {
+                edited.peer_direct_disabled = value;
+            }
             if body.get("client_subnets").is_some() {
                 edited.client_subnets = match strings_from_json(&body, "client_subnets") {
                     Ok(value) => value,
@@ -809,6 +956,12 @@ pub async fn update_user(
             // actually changed, leaving every other field at whatever the file now holds.
             let users_file = config.auth.users_file.clone();
             let applied = match UsersDb::update_locked_checked(&users_file, |db| {
+                let current = db
+                    .users
+                    .iter()
+                    .find(|u| u.username == username)
+                    .or_else(|| config.auth.users.iter().find(|u| u.username == username));
+                check_user_revision(expected_revision, current)?;
                 let applied = match db.users.iter_mut().find(|u| u.username == username) {
                     Some(slot) => {
                         merge_changed_fields(before, &edited, slot);
@@ -829,6 +982,9 @@ pub async fn update_user(
                     applied
                 }
                 Err(e) => {
+                    if let Some(conflict) = e.downcast_ref::<UserRevisionConflict>() {
+                        return Ok(conflict.response());
+                    }
                     log::error!("Failed to save users file after update: {}", e);
                     drop(users);
                     return Ok(Json(
@@ -842,12 +998,21 @@ pub async fn update_user(
                     username
                 ))));
             }
+            let revision = users
+                .users
+                .iter()
+                .find(|u| u.username == username)
+                .map(user_revision);
             drop(users);
-            // Reload applies effective bandwidth to live sessions without rewriting
-            // the just-published INI through the CLI's set-bandwidth defaults.
-            reload_worker(&state).await;
+            // Reload applies live policy without rewriting the just-published INI.
+            let reload_queued = reload_worker(&state).await;
+            if let Some(disabled) = body["peer_direct_disabled"].as_bool() {
+                log::info!("Panel direct peer account policy saved: user='{}' disabled={disabled} worker_reload_queued={reload_queued}",
+                    crate::util::log_identity(&username));
+            }
             Ok(Json(
-                json!({"ok": true, "message": format!("user '{}' updated", username)}),
+                json!({"ok": true, "message": format!("user '{}' updated", username),
+                    "revision": revision, "reload_requested": reload_queued}),
             ))
         }
         None => Ok(Json(super::err_json(format!(
@@ -861,7 +1026,13 @@ pub async fn delete_user(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
+    let expected_revision = match headers.get("x-qeli-revision").map(|value| value.to_str()) {
+        None => None,
+        Some(Ok(revision)) if valid_user_revision(revision) => Some(revision),
+        Some(_) => return Ok(invalid_user_revision()),
+    };
     let _config_write_guard = state.config_write_lock.lock().await;
     let config = match super::current_server_config(&state).await {
         Ok(config) => config,
@@ -872,6 +1043,18 @@ pub async fn delete_user(
     // Delete on a freshly re-read copy: this process's snapshot may predate changes the
     // worker made over the control socket, and writing it back verbatim reverted them.
     let outcome = UsersDb::update_locked_checked(&users_file, |db| {
+        let current = db
+            .users
+            .iter()
+            .find(|user| user.username == username)
+            .or_else(|| {
+                config
+                    .auth
+                    .users
+                    .iter()
+                    .find(|user| user.username == username)
+            });
+        check_user_revision(expected_revision, current)?;
         if config
             .auth
             .users
@@ -895,6 +1078,9 @@ pub async fn delete_user(
             removed
         }
         Err(e) => {
+            if let Some(conflict) = e.downcast_ref::<UserRevisionConflict>() {
+                return Ok(conflict.response());
+            }
             log::error!("Failed to save users file after delete: {}", e);
             drop(users);
             return Ok(Json(

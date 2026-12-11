@@ -7,11 +7,88 @@
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
 use crate::transport_core::receive_queue::QueueSnapshot;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::Json;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+#[derive(serde::Deserialize)]
+pub(super) struct PeerQuery {
+    profile: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    search: String,
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PeerPause {
+    profile: String,
+    first: String,
+    second: String,
+    seconds: u32,
+}
+
+pub(super) async fn peers(_guard: auth::AuthGuard, Query(query): Query<PeerQuery>) -> Json<Value> {
+    if query.search.len() > 256
+        || !matches!(
+            query.path.as_str(),
+            "" | "udp" | "tcp" | "server" | "stale" | "unreported"
+        )
+    {
+        return Json(super::err_json("Invalid direct peer filter"));
+    }
+    let response = super::status::control(json!({"cmd":"peer-stats", "profile":query.profile,
+        "peer_offset":query.offset, "peer_search":query.search, "peer_path":query.path}))
+    .await;
+    let Some(response) = response else {
+        return Json(super::err_json("Profile worker is unavailable"));
+    };
+    if response["ok"] != true {
+        return Json(response);
+    }
+    let data = response["message"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    Json(data.map_or_else(
+        || super::err_json("Direct peer status is unavailable"),
+        |status| json!({"ok":true, "status":status}),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct TcpQuery {
+    profile: String,
+    session: u64,
+}
+
+pub(super) async fn tcp_diagnostics(
+    _guard: auth::AuthGuard,
+    Query(query): Query<TcpQuery>,
+) -> Json<Value> {
+    let response = super::status::control(json!({
+        "cmd": "tcp-diagnostics", "profile": query.profile, "diagnostic_session": query.session,
+    }))
+    .await;
+    Json(control_message(response.as_ref()).map_or_else(
+        || super::err_json("TCP session diagnostics unavailable"),
+        |diagnostics| json!({"ok": true, "diagnostics": diagnostics}),
+    ))
+}
+
+pub(super) async fn pause_peer_pair(
+    _guard: auth::AuthGuard,
+    Json(command): Json<PeerPause>,
+) -> Json<Value> {
+    let response = super::status::control(json!({"cmd":"peer-pause", "profile":command.profile,
+        "username":command.first, "peer_user":command.second, "peer_pause_secs":command.seconds}))
+    .await;
+    Json(response.unwrap_or_else(|| super::err_json("Profile worker is unavailable")))
+}
 
 pub async fn health(
     State(state): State<Arc<ServerState>>,
@@ -22,6 +99,7 @@ pub async fn health(
         super::status::control(json!({"cmd": "queue-stats"})),
     );
     let queue_profiles = receive_queue_profiles(queue_live.as_ref());
+    let packet_path = control_message(queue_live.as_ref());
     let worker_ok = live
         .as_ref()
         .and_then(|value| value.get("ok"))
@@ -86,7 +164,7 @@ pub async fn health(
         if dropped > 0 {
             alerts.push(json!({
                 "severity": "warning",
-                "message": format!("{dropped} outbound packet(s) were dropped by server backpressure."),
+                "message": format!("The server dropped {dropped} packet(s) in current sessions."),
             }));
         }
         if profile.routing.nat.enabled {
@@ -130,11 +208,21 @@ pub async fn health(
             "name": profile.name,
             "status": status,
             "sessions": sessions.len(),
+            "direct_pairs": packet_path.as_ref().filter(|_| worker_ok)
+                .and_then(|message| diagnostic::<u64>(message, "direct_pairs", &profile.name)),
             "streams": streams,
             "bytes_sent": sent,
             "bytes_recv": recv,
             "dropped": dropped,
             "udp_receive_queue": queue_profiles.get(&profile.name),
+            "packet_path": packet_path.as_ref().map(|message| json!({
+                "worker_pid": message.get("worker_pid").and_then(Value::as_u64),
+                "drops": diagnostic::<PacketDrops>(message, "losses", &profile.name),
+                "fragmentation": diagnostic::<Fragmentation>(message, "data_fragmentation", &profile.name),
+                "buffers": diagnostic::<Vec<ReceiveBuffer>>(message, "udp_socket_buffers", &profile.name)
+                    .map(|buffers| buffers.into_iter().take(32).collect::<Vec<_>>()),
+                "tun": diagnostic::<TunPressure>(message, "tun_pipeline", &profile.name),
+            })),
             "alerts": alerts,
             "endpoint": {
                 "transport": profile.bind.transport,
@@ -163,6 +251,9 @@ pub async fn health(
                 "ipv6_ndp_proxy": profile.routing.ipv6.ndp_proxy,
                 "ipv6_ndp_proxy_interface": profile.routing.ipv6.ndp_proxy_interface,
                 "client_to_client": profile.routing.client_to_client,
+                "peer_direct": profile.routing.peer_direct,
+                "peer_direct_lan": profile.routing.peer_direct_lan,
+                "peer_direct_cipher": profile.routing.peer_direct_cipher,
                 "advertised_routes": profile.routing.advertised_routes.len(),
             },
             "dns": {
@@ -235,6 +326,52 @@ pub async fn health(
 
 // Deserialize only the metrics schema, then serialize that schema in the panel response.
 // A worker extension must never turn this into an unfiltered configuration projection.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct PacketDrops {
+    kernel: u64,
+    pool: u64,
+    queue: u64,
+    oversize: u64,
+    unsupported: u64,
+    tun_write: u64,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Fragmentation {
+    fragmented_records: u64,
+    fragments_created: u64,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct ReceiveBuffer {
+    requested_receive_bytes: u32,
+    receive_normalized_bytes: Option<usize>,
+    receive_budget_limited: bool,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct TunPressure {
+    pool_budget_bytes: u64,
+    reader_queue_peak: u64,
+    writer_queue_peak: u64,
+}
+
+fn control_message(live: Option<&Value>) -> Option<Value> {
+    let reply = live?;
+    if !reply.get("ok")?.as_bool()? {
+        return None;
+    }
+    serde_json::from_str(reply.get("message")?.as_str()?).ok()
+}
+
+fn diagnostic<T: serde::de::DeserializeOwned>(
+    message: &Value,
+    key: &str,
+    profile: &str,
+) -> Option<T> {
+    serde_json::from_value(message.get(key)?.get(profile)?.clone()).ok()
+}
+
 fn receive_queue_profiles(live: Option<&Value>) -> BTreeMap<String, QueueSnapshot> {
     let parsed = live
         .filter(|value| value.get("ok").and_then(Value::as_bool) == Some(true))

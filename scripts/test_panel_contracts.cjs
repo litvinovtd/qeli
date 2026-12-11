@@ -4,6 +4,86 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('panel notices localize server alerts and retain runtime details', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const assets = path.join(__dirname, '../qeli/src/web/assets');
+    const i18n = fs.readFileSync(path.join(assets, 'i18n.js'),'utf8');
+    const translate = lang => {
+      const context = {
+        window: {}, localStorage: {getItem: () => lang},
+        document: {readyState:'loading', addEventListener() {}},
+      };
+      vm.runInNewContext(i18n, context);
+      return context.window.qeliT;
+    };
+    const en = translate('en');
+    const ru = translate('ru');
+    const cases = [
+      ['Disk 94% full — log / identity writes may start failing.', 'Диск заполнен на 94%. Запись журналов и ключей идентификации может завершаться ошибкой.'],
+      ['Host CPU at 99% — sustained load can throttle throughput.', 'Загрузка CPU — 99%. Длительная нагрузка может снизить пропускную способность.'],
+      ['Host memory at 95% — risk of OOM-kill.', 'Оперативная память занята на 95%. При её нехватке ОС может завершить процессы.'],
+      ['Restart did NOT take effect: fixture unit error', 'Перезапуск не выполнен: fixture unit error'],
+      ['Data-plane worker is not responding — VPN profiles may be down. Check: journalctl -u qeli -e', 'Обработчик трафика не отвечает. Профили VPN могут быть недоступны. Проверьте журнал командой journalctl -u qeli -e'],
+      ['Could not verify iptables availability: fixture detail. Check the host\'s firewall tools and retry diagnostics.', 'Не удалось проверить доступность iptables: fixture detail. Проверьте средства настройки брандмауэра и повторите диагностику.'],
+      ['Network error: Failed to fetch', 'Сетевая ошибка: Не удалось выполнить сетевой запрос'],
+      ["disconnected 'office  east'", 'Профиль «office  east» отключён'],
+      ['The server dropped 42 packet(s) in current sessions.', 'Сервер отбросил пакеты в текущих сессиях (42).'],
+      ['set the bot token and chat id first', 'Сначала укажите токен бота и ID чата'],
+      ['Client log not found', 'Журнал клиента не найден'],
+      ['IP 192.0.2.42 unblocked (panel)', 'IP-адрес 192.0.2.42 разблокирован'],
+    ];
+    for (const [notice, expected] of cases) {
+      assert.equal(en(notice), notice);
+      assert.equal(ru(notice), expected);
+    }
+    assert.equal(ru('unrecognized server detail: fixture'), 'unrecognized server detail: fixture');
+  });
+  await check('delivery history lists both channels and keeps the original recipient across settings edits', async () => {
+    const {model, context, html} = component('notifications.html', 'notificationsPage');
+    assert(html.indexOf('class="card notify-history"') > html.indexOf('class="notify-save card"'));
+    const deliveries = {
+      ok: true,
+      supervisor: {
+        telegram: {
+          last_success: 100, discarded: 0,
+          recent: [{ at: 100, recipient: '-100123', event: 'test', result: 'delivered', http_status: 200 }],
+        },
+        webhook: {
+          last_success: null, discarded: 1,
+          recent: [{ at: 130, recipient: 'hooks.example:8443', event: 'server_start', result: 'discarded' }],
+        },
+      },
+      worker: {
+        telegram: { last_success: null, discarded: 0,
+          recent: [{ at: 110, event: 'worker_unavailable', result: 'network_error' }] },
+      },
+    };
+    context.apiFetch = async (url, options) => {
+      assert.equal(url, 'api/notify/deliveries');
+      assert.equal(options.cache, 'no-store');
+      return deliveries;
+    };
+    await model.loadDeliveryHistory();
+    assert.equal(JSON.stringify(model.deliveryRows.map(row => row.at)), '[130,110,100]');
+    assert.equal(model.deliveryEvent(model.deliveryRows[2].event), 'Test notification');
+    assert.equal(model.deliveryResult(model.deliveryRows[2]), 'Delivered · HTTP 200');
+    assert.equal(model.deliveryDateTime(model.deliveryRows[2].at), '1970-01-01T00:01:40.000Z');
+    assert.equal(model.discardedDeliveries(), 1);
+    model.cfg.telegram_chat_id = '999';
+    model.cfg.webhook_url = 'https://changed.example';
+    model.selectChannel('webhook');
+    assert.equal(model.deliveryRows.length, 3);
+    model.deliveryChannel = 'telegram';
+    assert.equal(model.deliveryRows.length, 2);
+    assert.equal(model.deliveryRows[0].recipient, undefined);
+    assert.equal(model.deliveryRows[1].recipient, '-100123');
+    context.apiFetch = async () => ({ ok: false, error: 'fixture unavailable' });
+    await model.loadDeliveryHistory();
+    assert.equal(model.deliveryError, 'fixture unavailable');
+    assert.equal(model.deliveryRows.length, 2);
+  });
   await check('import is split by default; full tunnel is an explicit independent choice', async () => {
     const bodies = [];
     const {model} = component('client.html','clientPage', {apiFetch:async (u,o)=>{bodies.push(JSON.parse(o.body));return {ok:true};}});
@@ -61,6 +141,25 @@ async function main() {
     p.tun.ip_mode='dual';model.onIpModeChange(0);assert(p.routing.nat.enabled);assert(p.dhcp.enabled);
     assert(!JSON.stringify(model.cfg).includes('networkDraft'));
   });
+  await check('direct peer consent clears only on the edited profile when its prerequisites change', () => {
+    const {model}=component('config.html','configPage');
+    const profile=()=>({tun:{device_type:'tun'},routing:{client_to_client:true,peer_direct:true}});
+    const first=profile(), second=profile();
+    model.cfg={profiles:[first,second]};
+    model.onPeerRoutingChange(0);
+    assert.equal(first.routing.peer_direct,true);
+    first.routing.client_to_client=false;
+    model.onPeerRoutingChange(0);
+    assert.equal(first.routing.peer_direct,false);
+    first.routing.client_to_client=true;
+    model.onPeerRoutingChange(0);
+    assert.equal(first.routing.peer_direct,false);
+    first.routing.peer_direct=true;
+    first.tun.device_type='tap';
+    model.onPeerRoutingChange(0);
+    assert.equal(first.routing.peer_direct,false);
+    assert.equal(second.routing.peer_direct,true);
+  });
   await check('Quick Start accepts a server-approved same-port bind and rejects unavailable preview', async () => {
     let writes=0,previews=0;const {model,context}=component('quickstart.html','quickstartPage',{restartServer:async()=>true,
       apiFetch:async(u,o)=>{
@@ -101,7 +200,21 @@ async function main() {
     assert(!page.includes('client-summary'));
     assert(!html.includes('Outbound connection summary'));
     assert.equal(model.profileCount,undefined);assert.equal(model.attentionCount,undefined);
-    for(const expression of ['statusLabel(p)','trafficLabel(p)','networkLabel(p)','openDiagnostics(p)','connect(p.name)','disconnect(p.name)'])assert(page.includes(expression));
+    for(const expression of ['statusLabel(p)','trafficLabel(p)','networkLabel(p)','openDiagnostics(p)','openEdit(p.name)'])assert(page.includes(expression));
+    assert(page.includes('popover="auto" role="menu"'));
+    const calls = [];
+    const menu = {};
+    model.closeRowMenu = target => { assert.equal(target,menu); calls.push('close'); };
+    model.connect = name => calls.push(['connect',name]);
+    model.disconnect = name => calls.push(['disconnect',name]);
+    model.del = profile => calls.push(['delete',profile.name]);
+    const event = {currentTarget:{closest:selector => selector === '.row-action-menu' ? menu : null}};
+    const profile = {name:'fixture',connected:false};
+    model.runClientMenuAction(profile,'connection',event);
+    profile.connected = true;
+    model.runClientMenuAction(profile,'connection',event);
+    model.runClientMenuAction(profile,'delete',event);
+    assert.deepEqual(calls,['close',['connect','fixture'],'close',['disconnect','fixture'],'close',['delete','fixture']]);
     assert(html.includes('Transport diagnostics'));
     assert(html.includes('diagBytes(\'stats.tx_bytes\')'));
   });
@@ -125,28 +238,51 @@ async function main() {
     assert.equal(model.networkLabel(model.profiles[0]),'Network plan unavailable');
     assert.equal(model.diagBytes('stats.tx_bytes'),'—');
   });
-  await check('outbound table has localized mobile labels and scoped stacked layout', () => {
+  await check('panel tables use the shared mobile cards and localized labels', () => {
+    const fs=require('node:fs');
+    const path=require('node:path');
+    const web=path.join(__dirname,'../qeli/src/web');
+    const tables={dashboard:1,users:2,blocked:2,quickstart:1,client:1};
+    for (const [page,count] of Object.entries(tables)) {
+      const source=fs.readFileSync(path.join(web,'templates',page+'.html'),'utf8');
+      const rendered=[...source.matchAll(/<table\b[^>]*\bclass="[^"]*\bresponsive-table\b[^"]*"[^>]*>/g)];
+      assert.equal(rendered.length,count,page);
+      assert(rendered.every(([table])=>table.includes('role="table"')),page);
+      assert(source.includes('record-actions'),page);
+    }
     const {html}=component('client.html','clientPage');
-    for(const label of ['Profile','Server','Mode','Status','Traffic and network','Actions'])assert(html.includes(':data-label="qeliT(\''+label+'\')"'));
-    const css=require('node:fs').readFileSync(require('node:path').join(__dirname,'../qeli/web-assets/input.css'),'utf8');
-    assert(css.includes('.client-profile-table tbody tr{display:block;'));
-    assert(css.includes('.card>table.client-profile-table{min-width:0}'));
-    assert(css.includes('.client-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))'));
+    for(const label of ['Profile','Server','Mode','Status','Traffic and network','Actions'])assert(html.includes('data-label="'+label+'"'));
+    const css=fs.readFileSync(path.join(__dirname,'../qeli/web-assets/input.css'),'utf8');
+    assert(css.includes('.responsive-table,.responsive-table tbody{ display:block; min-width:0; width:100%; }'));
+    assert(css.includes('.responsive-table tbody tr{'));
+    const i18n=fs.readFileSync(path.join(web,'assets/i18n.js'),'utf8');
+    assert.match(i18n,/const ATTRS = \[[^\]]*'data-label'/);
   });
   await check('client diagnostics follow polls and late log responses cannot cross profiles', async () => {
     let finish;const finishes=[];const {model,context}=component('client.html','clientPage',{apiFetch:()=>new Promise(r=>{finish=r;finishes.push(r);})});
-    const old=model.openDiagnostics({name:'old'}), latest=model.openDiagnostics({name:'new'});
+    const dialog = {open:false, showModal(){this.open=true;}, close(){this.open=false;}};
+    const body = {scrollTop:0};
+    model.$refs = {diagnosticDialog:dialog, diagnosticBody:body};
+    const old=model.openDiagnostics({name:'old'});
+    assert(dialog.open);
+    body.scrollTop = 250;
+    model.showDiagnosticView('log');
+    assert.equal(body.scrollTop,0);
+    const latest=model.openDiagnostics({name:'new'});
+    assert.equal(model.diagView,'overview');
     finishes[1]({ok:true,raw:'new log'});await latest;finishes[0]({ok:true,raw:'old log'});await old;
     assert.equal(model.logText,'new log');assert.equal(model.diagProfile.name,'new');
     context.apiFetch=async()=>({ok:true,profiles:[{name:'new',connected:true,diagnostics:{state:'retrying',reconnects:3}}]});
     await model.refresh();assert.equal(model.diagValue('reconnects'),3);
     context.apiFetch=()=>new Promise(r=>finish=r);const pending=model.loadClientLog();model.closeDiagnostics();finish({ok:true,raw:'obsolete'});await pending;assert.equal(model.logText,'new log');
+    assert(!dialog.open);
     model.diagOpen=true;context.apiFetch=async()=>({ok:true,profiles:[]});await model.refresh();assert(!model.diagOpen);
   });
   await check('copy writes exactly the displayed fragment and handles denied clipboard access', async () => {
     let copied;const {model,context}=component('client.html','clientPage',{navigator:{clipboard:{writeText:async text=>{copied=text;}}}});
     model.diagOpen=true;model.diagProfile={name:'fixture'};model.logText='first\nsecond';
     await model.copyClientLog();assert.equal(copied,'first\nsecond');assert(!model.logCopying);assert.equal(model.logActionError,'');
+    assert.equal(model.logActionMessage,'Shown log copied');
     context.navigator.clipboard.writeText=async()=>{throw Error('denied');};
     await model.copyClientLog();assert.match(model.logActionError,/Could not copy/);assert.equal(model.logText,'first\nsecond');
     copied=null;model.logError='unavailable';await model.copyClientLog();assert.equal(copied,null);

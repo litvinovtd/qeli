@@ -40,6 +40,27 @@
         android:textSize="12sp"
         android:layout_marginBottom="12dp" />
 
+    <LinearLayout
+        android:id="@+id/peerDirectOptions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <CheckBox
+            android:id="@+id/peerDirect"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/enable_direct_peer" />
+
+        <CheckBox
+            android:id="@+id/peerDirectIdle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/keep_direct_peer_idle" />
+    </LinearLayout>
+
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"

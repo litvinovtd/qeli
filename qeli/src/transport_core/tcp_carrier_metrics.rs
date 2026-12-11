@@ -64,18 +64,6 @@ impl Registry {
         self.json(false)
     }
 
-    #[cfg(any(
-        test,
-        all(
-            feature = "transport-core-ffi",
-            any(
-                target_os = "android",
-                target_os = "windows",
-                target_os = "macos",
-                target_os = "ios"
-            )
-        )
-    ))]
     pub(crate) fn finished_json(&self) -> Vec<u8> {
         self.json(true)
     }

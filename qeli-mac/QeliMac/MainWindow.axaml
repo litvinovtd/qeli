@@ -200,7 +200,7 @@
                         <ColumnDefinition Width="1"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="1"/>
-                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="1.65*"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Margin="14,11">
                         <TextBlock x:Name="DownLabel" Classes="tileLabel"/>
@@ -220,9 +220,20 @@
                         <TextBlock x:Name="SessionSubVal" Text="" FontSize="11" Foreground="{DynamicResource FgDim}" Margin="0,3,0,0"/>
                     </StackPanel>
                     <Border Grid.Column="5" Background="{DynamicResource PanelBorder}" Margin="0,11"/>
-                    <StackPanel Grid.Column="6" Margin="14,11">
+                    <StackPanel Grid.Column="6" Margin="10,11">
                         <TextBlock x:Name="IpLabel" Classes="tileLabel"/>
-                        <TextBlock x:Name="IpVal" Text="—" Classes="tileValue" FontSize="15"/>
+                        <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="4" RowSpacing="2">
+                            <TextBlock Grid.Row="0" Text="IPv4" Classes="tileLabel" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Row="0" Grid.Column="1" x:Name="IpVal" Text="—" FontSize="12"
+                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                            <Button Grid.Row="0" Grid.Column="2" x:Name="CopyIpv4" Content="⧉" Click="OnCopyIp"
+                                    Padding="3,0" IsEnabled="False"/>
+                            <TextBlock Grid.Row="1" Text="IPv6" Classes="tileLabel" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Row="1" Grid.Column="1" x:Name="Ip6Val" Text="—" FontSize="12"
+                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                            <Button Grid.Row="1" Grid.Column="2" x:Name="CopyIpv6" Content="⧉" Click="OnCopyIp"
+                                    Padding="3,0" IsEnabled="False"/>
+                        </Grid>
                         <TextBlock x:Name="IpSubVal" Text="" FontSize="11" Foreground="{DynamicResource FgDim}" Margin="0,3,0,0"/>
                     </StackPanel>
                 </Grid>
@@ -232,6 +243,16 @@
             <Border Grid.Row="2" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource PanelBorder}"
                     BorderThickness="1" CornerRadius="12" Margin="0,14,0,0">
                 <DockPanel>
+                    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Height="56" Margin="14,10,14,0">
+                        <l:TrafficChart x:Name="TrafficGraph" ClipToBounds="True"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" Margin="4,0,0,0"
+                                    VerticalAlignment="Top">
+                            <TextBlock x:Name="TrafficLegend" TextWrapping="NoWrap"
+                                       Foreground="{DynamicResource FgDim}" FontSize="10"/>
+                            <TextBlock x:Name="TrafficScale" Text="—" TextWrapping="NoWrap"
+                                       Foreground="{DynamicResource FgDim}" FontSize="10"/>
+                        </StackPanel>
+                    </Grid>
                     <Grid DockPanel.Dock="Top" Height="36" ColumnDefinitions="*,Auto">
                         <TextBlock Grid.Column="0" Text="{l:Loc LogHeader}" FontSize="12" FontWeight="SemiBold"
                                    Foreground="{DynamicResource FgDim}" VerticalAlignment="Center" Margin="14,0,0,0"/>

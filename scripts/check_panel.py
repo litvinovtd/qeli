@@ -88,6 +88,10 @@ class TemplateAudit(HTMLParser):
         self.path = path
         self.source = source
         self.element_stack: list[tuple[str, dict[str, str | None], int]] = []
+        self.control_fields: list[tuple[int, dict[str, str | None], bool]] = []
+        self.label_targets: set[str] = set()
+        self.static_ids: set[str] = set()
+        self.label_names = ("aria-label", "aria-labelledby", ":aria-label", ":aria-labelledby")
 
     @property
     def line(self) -> int:
@@ -107,7 +111,7 @@ class TemplateAudit(HTMLParser):
                 expression = value.strip()
                 if ";" in expression.rstrip(";"):
                     fail(self.path, self.line, "CSP Alpine event handlers must contain one expression")
-            forbidden_csp_syntax = ("Object.entries(", "parseInt(", "randHex(", ".replace(/")
+            forbidden_csp_syntax = ("Object.entries(", "parseInt(", "randHex(", ".replace(/", "?.", "??", "=>")
             if name.startswith(("@", ":", "x-")) and any(
                 token in value for token in forbidden_csp_syntax
             ):
@@ -137,7 +141,19 @@ class TemplateAudit(HTMLParser):
             if tag == "textarea" and not ({"inp", "code-editor"} & classes):
                 fail(self.path, self.line, "textarea must use .inp or .code-editor")
 
-        for attr in ("title", "aria-label"):
+        if self.path.name == "config.html":
+            if identifier := data.get("id"):
+                if identifier in self.static_ids:
+                    fail(self.path, self.line, f"duplicate configuration id: {identifier!r}")
+                self.static_ids.add(identifier)
+            if tag == "label" and (target := data.get("for")):
+                self.label_targets.add(target)
+            native_control = tag in {"input", "select", "textarea"} and input_type != "hidden"
+            if native_control or "toggle-wrap" in classes:
+                wrapped = any(element == "label" for element, _, _ in self.element_stack)
+                self.control_fields.append((self.line, data, wrapped))
+
+        for attr in ("title", "aria-label", "data-label", "alt"):
             value = data.get(attr)
             if value and not attr.startswith(":") and not value.startswith(("qeliT(", "ev.")):
                 if value not in dictionary and not technical_label(value):
@@ -178,6 +194,17 @@ class TemplateAudit(HTMLParser):
         if text not in dictionary and not technical_label(text):
             fail(self.path, start_line, f"visible text has no RU translation: {text!r}")
 
+    def verify_labels(self) -> None:
+        for target in self.label_targets - self.static_ids:
+            fail(self.path, 1, f"configuration label points to a missing id: {target!r}")
+        for line, attrs, wrapped in self.control_fields:
+            if not (wrapped or attrs.get("id") in self.label_targets
+                    or any(attrs.get(name) for name in self.label_names)):
+                fail(self.path, line, "configuration control needs a label")
+            for name in (attrs.get("aria-labelledby") or "").split():
+                if name not in self.static_ids:
+                    fail(self.path, line, f"configuration control points to a missing label: {name!r}")
+
     def handle_endtag(self, tag: str) -> None:
         for index in range(len(self.element_stack) - 1, -1, -1):
             if self.element_stack[index][0] == tag:
@@ -198,6 +225,7 @@ for path in template_paths:
     parser = TemplateAudit(path, source)
     try:
         parser.feed(source)
+        parser.verify_labels()
     except Exception as error:  # fail closed on malformed input/parser surprises
         fail(path, parser.line, f"HTML audit failed: {error}")
 
@@ -260,15 +288,16 @@ if 'x-text="dur(c.connected_secs)"' not in dashboard_source:
 if not re.search(r"\bdur\(value\)\s*\{[^}]*window\.dur", dashboard_source):
     fail(dashboard_path, 1, "dashboard duration formatter must be exposed through Alpine component data")
 
-# Profile diagnostics belong in the fixed drawer. An inline x-show inside each grid card makes
-# every sibling in that CSS-grid row grow to the expanded card's height.
+# A native modal keeps profile details out of the list and owns keyboard focus.
 transport_path = TEMPLATES / "transport.html"
 transport_source = transport_path.read_text(encoding="utf-8")
-if "transport-drawer-backdrop" not in transport_source or "selectedProfile" not in transport_source:
-    fail(transport_path, 1, "transport details must use the out-of-grid drawer")
-if 'x-show="expanded===profile.name"' in transport_source:
-    fail(transport_path, line_at(transport_source, transport_source.index('x-show="expanded===profile.name"')),
-         "transport details must not expand inside a profile grid card")
+if ('<dialog class="transport-details-dialog"' not in transport_source
+        or "@cancel.prevent" not in transport_source
+        or ".showModal()" not in transport_source):
+    fail(transport_path, 1, "transport profile diagnostics must open in the native modal")
+if ('x-show="expanded===profile.name"' in transport_source
+        or "Show details" in transport_source):
+    fail(transport_path, 1, "open transport diagnostics from the profile name")
 
 # The global counter is the number of live inbound sessions returned by /api/status, not the
 # number of configured users or outbound profiles. Keep the label and Alpine field honest.

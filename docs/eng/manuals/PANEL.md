@@ -1,7 +1,7 @@
 # qeli web panel — installation & usage
 
-> **Documentation status:** current development tree **0.8.5**; planned full-IPv6 release **0.8.5**;
-> package version covered by this guide **0.8.5**.
+> **Documentation status:** current development tree **0.8.6**; planned full-IPv6 release **0.8.6**;
+> package version covered by this guide **0.8.6**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -257,32 +257,72 @@ nothing parses `/proc` per request.
   sockets owned by that worker, plus host uptime. Unrelated services in the same network
   namespace are not counted. If the sampler is unreachable the heading shows "· unavailable".
 - **Tunnel throughput** — the aggregate rate across all live sessions (↓ server→client,
-  ↑ client→server) and a 5-minute chart labelled with the peak. The **load** button
+  ↑ client→server) and a 5-minute chart labelled with the peak. The **Load overlay** button
   overlays host CPU % (dashed) and the client count (dotted).
 
 Below them are the *Connected clients / Active profiles / Total sent / Total received*
-tiles, the per-profile cards and the live-client table (10 s refresh).
+tiles, the per-profile cards and the live-client table (10 s refresh). On narrow screens the
+session list shows cards with the connection details and actions.
 
-### Transport Health
-The **Transport health** sidebar page joins the worker's live sessions with a deliberately
-secret-free projection of the configuration currently on disk. Every profile card shows its
-listener, state, sessions, bonded streams, traffic and server backpressure drops. Expanding it
-shows TUN address/pool/MTU/queues, routing/NAT, DNS, masking/heartbeat/shaping/multipath,
-socket/TUN buffers and connection limits. Alerts call out an unavailable worker, missing
-`iptables` for requested NAT, observed drops and liveness combinations that could retain a dead
-peer. The page refreshes every 5 s and pauses background polling in a hidden browser tab.
+### Status
 
-Status and Transport health share asynchronous iptables discovery. If the tool is
+The profile overview includes server-side UDP socket and TUN write drops,
+internal queue/pool drops, fragment counts, granted socket buffers, and TUN queue
+peaks. After two samples from the same worker, the loss rows show deltas over
+the sampled window, up to 60 seconds. The Direct Peer search covers usernames,
+VPN addresses and advertised LAN prefixes. Its path totals count directions
+using fresh reports. From **Dashboard → Connected clients**, select a TCP
+client’s name to inspect Linux socket RTT, acknowledged bitrate, queued bytes,
+retransmissions and the latest candidate outcome. The bitrate is measured on the
+TCP carrier.
+
+**Status** shows worker availability, the last update, active sessions,
+profiles needing attention and packets dropped by the server. Find a profile by
+name, address, port or protocol. Select **Needs attention** to show profiles with
+warnings and enabled profiles whose worker is unavailable. Traffic and drops
+cover the current sessions. **No active sessions** describes the session count.
+The address and port come from the saved configuration. **Direct pairs** counts
+each pair of active client sessions once if at least one direction has a fresh
+report of a direct UDP or TCP path. A dash means the metric is unavailable.
+
+Select a profile name to open its diagnostics. **Overview** shows warnings,
+session counters and the UDP receive queue when telemetry is available. The p95
+estimate is an upper bound for queue wait inside the server. **Configuration**
+shows tunnel, routing, DNS, masking and buffer settings. In **Direct peers**, you
+can inspect effective policy, paths and grants and pause or resume a pair.
+
+The page polls every five seconds and suspends background polling in a hidden
+browser tab. On a read error, the page marks the retained snapshot as stale.
+While the worker is unavailable, live counters show a dash.
+
+The status API and the Status page share asynchronous iptables discovery. If the tool is
 not found in standard system directories, its PATH `--version` probe has 15 seconds
 including waiting for a slot. At most four such async iptables/ip6tables probes run
 at once, including Quick Start IPv6 discovery. These two pages skip the probe when
 no profile requests NAT. `Could not verify iptables availability` reports a failed
-check, such as timeout or denied access; Transport health presents it as a warning.
+check, such as timeout or denied access; the Status page presents it as a warning.
 Confirmed tool absence remains critical. Finding the tool does not verify NAT rules.
 [Responsiveness checks and limitations](../reports/audit-0.8.2/AUDIT-Q05-HEALTH-PROBES.md).
 
 The projection selects safe fields individually: obfs/reality credentials, passwords, identity
 private keys and session keys are never returned by `/api/transport/health`.
+
+**Direct peer configuration.** In **Config → Routing**, the operator can allow direct connections and IPv4 LAN routing on a supported TUN profile. Both endpoints consent in their own profiles. Open a profile on **Status** and select **Direct peers** to compare its configured policy with the worker's active state. The list shows outstanding invitations and grants, VPN addresses, direct LAN prefixes, remaining lifetime and renewals. Under **Recent direct-peer refusals by pair**, the panel shows the accounts, VPN addresses and reason when both leases are still active. A grant authorizes a path. Each endpoint with negotiated telemetry reports its own preferred path, reason, direct bytes sent and bytes directed to the server path, counted before queue admission. The report freshness threshold starts at 30 seconds and grows with the sender's active grant count. Client-reported counters are separate from server traffic totals and quotas. [Direct peer configuration and diagnostics](DIRECT-PEER.md). **Direct connection encryption** sets the profile's TCP/UDP cipher policy. A worker restart applies the new choice. **Status** displays configured and active profile policies. Actual ciphers are shown from fresh reports for each connection. During an account policy change or profile disable, the panel shows revocation pending until acknowledgment or grant expiry. It also shows pending revocation after a session ends when the remaining peer still needs to acknowledge.
+
+**Announced external address** combines the client IP visible to the VPN server
+with the port announced for direct connections. **UDP address seen by server**
+shows the latest UDP source tuple confirmed by the server observer for the grant,
+when available. NAT can use a different mapping towards another peer.
+
+**Direct path since** shows when the worker first received a direct UDP or TCP
+report for that direction in the current reporting interval. Grant renewals and
+switches between direct UDP and TCP preserve the time. A report of server
+forwarding, a gap beyond the freshness window or a new grant starts a new
+interval on the next direct report. The panel displays the time in the browser's
+time zone. Pair results are paged in groups of 24. Use the search, path filter
+and page controls above the list.
+
+**Pause a pair.** Select the profile and both accounts, then enter 1–1,440 minutes. The worker immediately stops issuing and renewing grants for the pair. The panel shows pending revocation until both clients acknowledge or the last grant expires (at most 30 seconds). Clients without acknowledgment support use the expiry bound. The pause survives reconnection and automatic recovery of one profile within the worker. A profile can hold up to 128 simultaneous pauses. Use **Resume pair** to remove the pause. Pauses expire on worker restart. In **Users**, enable **Disable direct peer connections** to persist a ban on direct connections for that account. The INI key is `peer_direct_disabled = true`. Normal VPN access remains available. The panel reports the saved INI value and the worker's effective policy separately, including reload delays and failures. Administrative pair actions are recorded in the server log.
 
 ### Per-client actions (Kick, Set bandwidth)
 Each row of the live-client table carries two operations; both go to the data plane over
@@ -510,6 +550,10 @@ leak verification are documented in the [IPv6 guide](IPV6.md).
 - **Global** — Authentication (incl. `bind_static_to_session` H-1), Web UI (TLS,
   allowlist, public_host, admin password), Logging, **Server identity keys**
   (show each profile's pinned key + **Rotate**).
+- **Direct peer connections:** in Routing, enable **Client-to-client routing**
+  for the TUN profile, then **Allow direct connections between consenting peers**. For a VPN client to reach a subnet behind a gateway, or for traffic between two routed subnets, enable **Allow direct access to IPv4 subnets behind gateways** as well.
+  Use **Apply & Restart**. Each client configures its own consent in its INI.
+  [Direct peer guide](DIRECT-PEER.md).
 - **Administrator-managed IPv6 (0.8.2):** in Config, select a profile with `tun.ip_mode = dual`
   or `ipv6`, then Routing → `IPv6 forwarding / NAT66` → `manual`.
   `Upstream IPv6 NDP proxy` offers `off`, `auto`, `required`; for an on-link prefix,
@@ -668,6 +712,23 @@ The Identity list reads the persisted key. After rotation it shows the new key e
 while the running worker still holds the old one; coordinate client pin updates with
 the explicit worker restart.
 
+### Subnet routes
+
+Open **Status → profile → Direct peers → Subnet routes** to prepare reciprocal
+IPv4 routes for two or more gateways. In **Users**, set each gateway’s
+`client_subnet` values and restrict its account to the selected profile.
+Enable client-to-client routing on that profile. **Preview routes** lists the
+prefixes to add for each gateway and checks conflicts with the tunnel pool
+and other accounts on the profile. Existing per-user routes are preserved. If
+a gateway inherits the profile's advertised routes, the preview retains them
+as explicit routes in the new list. The existing limit of 256 pushed routes per account applies.
+
+**Apply routes** saves the entire reviewed update under one users-file
+lock. If the plan changed after preview, run the preview again. Reconnect the
+gateways to receive the new pushed routes. For direct paths, enable server-side
+direct subnet routing and configure both gateways using the
+[Direct Peer guide](DIRECT-PEER.md#direct-routing-between-ipv4-networks-behind-linux-gateways).
+
 ### Users & groups
 - **Create/edit:** enter the password in **plaintext** — the server hashes it
   (argon2id) and stores a reversibly-encrypted copy (for config re-issue, below).
@@ -681,18 +742,23 @@ the explicit worker restart.
   itself — **the user's own value always wins**, and when neither sets it there is no
   limit. Groups can be created, updated and deleted; the worker re-reads the users file
   after a change.
-- **Data cap & expiry** (the ⚙ button on a user): a lifetime **download** cap (GB, `0` =
+- **Actions (⋯) → Set data cap / expiry**: a lifetime **download** cap (GB, `0` =
   unlimited) and an account **expiry** — set it as *Expire in (days)* or pick a concrete
   **calendar date** (*Or until date*, the two fields stay in sync). On/after the expiry
   the user can no longer connect and any live session is dropped, and a *Quota breach*
-  notification fires. The ↺ button resets the lifetime usage counter.
+  notification fires. **Reset usage counter** is in the same menu.
   - **The data quota counts DOWNLOAD only** (server→client). Upload does not count toward
     that quota, so a user cannot be locked out by sending. This is separate from the
     `bandwidth.limit_mbps` rate cap, which limits both directions. The usage column shows
     the two directions separately —
     `↓` download (the metered one, drawn against the cap) and `↑` upload — and the bar
     tracks download vs the cap.
-- Actions: Enable/Disable (kicks sessions), Delete.
+- **Actions (⋯)** also enables, disables or deletes the account. Disabling ends
+  active sessions.
+
+The user list can be filtered by group, allowed profile, quota usage and
+expiry. A profile filter includes accounts allowed to connect to every profile.
+**Edit User** shows the timestamp of the last traffic recorded by accounting.
 
 #### Sorting and account creation time
 
@@ -715,9 +781,9 @@ tabs do not issue background requests.
 
 ### Usage & quotas
 The **Data usage** column of the users table (`GET /api/usage`) shows the lifetime
-counters: a "download vs cap" bar, `↓` download (the metered direction), `↑` upload, the
-lifetime connection count (`· N×`) and the expiry. The ⚙ (cap & expiry) and ↺ (reset)
-buttons are described under Users above.
+download (↓) and upload (↑) totals on one line. The download quota, connection
+count and expiry appear below. Volumes use decimal units (1 GB = 10⁹ bytes).
+The quota bar appears when a cap is set. Quota, expiry and counter reset are available under **Actions (⋯)**.
 
 - **Where it lives.** A separate sidecar file, **`/etc/qeli/usage.json`** — not the users
   file (which holds password hashes and is rewritten on every CRUD), so accounting never
@@ -772,6 +838,8 @@ connecting *to* this machine.
   start, `route_local` and full-tunnel. The **Raw INI ↦** toggle in the same dialog gives
   the full config, and keys the form doesn't manage survive a round-trip through it.
 
+In **Client → Edit profile → Form**, enable **Allow direct peer connections** for the outbound profile. **Keep direct connections while idle** becomes editable when direct connections are enabled. Both switches are off by default and appear on panel builds with Direct Peer support. Save the profile and reconnect the outbound client. Enable idle renewal on both clients. [Direct peer requirements](DIRECT-PEER.md).
+
 Set the Linux client TUN queue size here through **Raw INI**:
 `tun.tx_queue_len = 1000` under `[qeli]` (default `1000` packets, range `1..32767`,
 no auto mode). There is no dedicated form control; the key is local, absent from
@@ -802,6 +870,9 @@ internal reconnect loop does not reload the file.
 - Structured diagnostics: beside the control socket, `client-<name>.status.json` (`0600`). It
   contains only state/retry, negotiated `NetworkPlan` and TX/RX/UDP counters — never credentials.
 
+The row has shortcuts for diagnostics and editing. Open **…** in **Actions** to
+connect, disconnect, or delete the selected profile.
+
 **Connect / Disconnect.** Connect spawns `qeli client -c <file>` as a child of the
 supervisor (inheriting its privileges, so it can bring up its TUN and routes). Disconnect
 sends SIGTERM — the client restores DNS and routes and exits; if it hasn't left after 5 s
@@ -815,9 +886,8 @@ or exceeds the limit is skipped.
 
 This does not create a separate client systemd service: the manager inside the main
 Qeli starts `/etc/qeli/clients/<name>.conf`. `autostart=true` controls startup;
-`reconnect=true` controls retries in the running client. In **planned 0.8.4**, Linux
-`post_up` will repeat after successful TUN recreation to restore custom routes;
-0.8.3 does not do this. Hooks remain file-only: edit the file on the server, not through
+`reconnect=true` controls retries in the running client. Linux runs `post_up` after
+successful TUN recreation on a full reconnect to restore custom routes. Hooks remain file-only: edit the file on the server, not through
 panel/API saves. Autostart is not a watchdog for an exited process; use Connect to
 start it again. [A → B recipe](../scenarios/CHAINED-SERVERS.md).
 
@@ -847,6 +917,13 @@ opt-in because it needs a running authenticated panel and reviewed baselines.
 > `/etc/qeli`. If you need hooks, edit the profile file on the host.
 
 ### Logs tab
+
+**Administrative actions** lists recent changes made through the panel and
+integration API. It records the action, target when supplied, API token name
+or panel administrator, time, and response result. It keeps up to 200 entries in
+`$STATE_DIRECTORY/panel-actions.json` (default `/var/lib/qeli`).
+Request bodies, credentials and response bodies are omitted.
+
 Shows the **tail of the file** named by `logging.file` (`GET /api/logs`).
 
 - If `logging.file` isn't set, the page says plainly that logs go to stderr/journald and
@@ -866,6 +943,9 @@ Shows the **tail of the file** named by `logging.file` (`GET /api/logs`).
   lines" and per-level counts; lines are colour-coded by level.
 
 ### Blocked IPs
+
+**Active blocks** opens first and shows the VPN and panel lists. Select **Lockout policy**
+to edit either policy.
 A dedicated sidebar tab. Lists source IPs **locked by brute-force protection** (repeated
 wrong passwords), split into **two independent journals**: **VPN authentication** and
 **Panel login**. Each entry shows the address, the failure count, and how long until it
@@ -900,11 +980,25 @@ a trusted / loopback bind). The same policies are also editable in **Config → 
 > upstream and carry no user. Real attempts show as `AUTH FAIL … user=X — wrong password`.
 
 ### Notifications
-Outbound alerts on key server events via **Telegram** and a **generic webhook** — two
-independent channels, each with its own switch, credentials, event toggles and **Send
-test** button. Config lives in `/etc/qeli/notify.ini` (editable from the panel or the
-file); sends are best-effort and never block the data plane, and outbound TLS certs are
-verified. Channels are OFF by default when no saved notification settings exist.
+
+**Delivery history** is a full-width table below the notification settings.
+It shows the date and time in the browser's time zone, channel, recipient,
+event and result for automatic and test deliveries. Filter by channel or see
+both together. The worker and supervisor each hold 20 outcomes per channel in
+memory. Telegram displays the chat ID or public handle. Webhook displays the
+host and any non-default port. Credentials, URL paths and queries are excluded.
+The optional worker availability alerts fire after 30 seconds without a response
+and when the worker responds again.
+
+Open **Notifications** and choose **Telegram** or **Webhook**. Set a destination,
+select the events and turn on **Automatic notifications** for the relevant
+channel. The server name in **Shared settings** applies to both channels.
+**Send test** uses the current fields for the selected channel, including unsaved
+values. You can run a test with automatic notifications off. The result appears
+next to the button. **Save changes** applies the settings of both channels.
+
+Settings live in `/etc/qeli/notify.ini`. Both channels are off by default. Delivery is
+best-effort and does not block the VPN data plane. Outbound TLS certificates are verified.
 
 The file uses the shared INI parser with `[notify]`, `[telegram]`, and `[webhook]`
 sections. Event keys belong to their channel section; unknown keys, duplicates and
@@ -952,8 +1046,9 @@ the page and review the new values before saving again.
   brute-force protection after repeated wrong **VPN** login/password), *Config
   restored*. Quota/VPN-auth alerts have a one-hour per-key cooldown; panel lockouts use ten minutes.
   Opt-in connect/disconnect alerts use ten seconds per user and event type.
-- The Telegram token is **write-only** (masked after saving); **Send test** delivers a
-  probe to one channel using the current (even unsaved) settings.
+- The panel displays a masked Telegram token after saving. Leaving the field
+  blank keeps the token while the channel is enabled. Saving the channel in the
+  disabled state removes the token.
 
 Delivery limits apply separately to worker and supervisor: **128 accepted requests
 including active ones**, **8 active sends**, shared by Telegram, webhook and **Send test**.
@@ -1078,6 +1173,59 @@ restart. These boundaries are checked by the shared
 [runtime scenario](../../../scripts/audit_panel_config_lifecycle.py) and recorded
 in the [D07 register](../plans/AUDIT-DEBT.md).
 
+## Integration API and token scopes
+
+See the [HTTP API reference](API.md) for all methods, limits, and request and response examples.
+
+Open **API → API tokens → Create token** and choose the scope and lifetime.
+
+- **Monitoring only** permits `GET /api/v1/ready`, `GET /api/v1/system` and `GET /api/v1/metrics`.
+- **VPN operator** adds access to VPN accounts, live sessions, quotas and traffic counters, with read access to group templates.
+- **Administrator** permits all versioned methods, including configuration and backups. Existing tokens issued with administrator access keep their permissions.
+
+Select **Until a date** for a token valid through the end of that day in the
+browser's time zone, or select **No expiry**. The form initially selects a date
+90 days ahead. At expiry the server rejects the token. Rotation preserves scope
+and expiry. Successful access updates the last-use timestamp at most once per minute.
+Qeli displays the secret when issuing or rotating the token. Copy it then.
+Use **API → Methods** to search and copy a request.
+
+If you roll back to an older token verifier, newly issued scoped or expiring
+tokens are rejected. A permanent administrator token remains compatible.
+After returning to 0.8.6, the server again checks scope and expiry against the
+saved record.
+
+The local CLI shares the panel's token store. Run it as the Qeli service user
+(`qeli` for the default Debian installation, or the container user in Docker).
+Omitting the name in create, rotate or revoke selects `admin`.
+
+```bash
+sudo -u qeli qeli api-token create automation
+sudo -u qeli qeli api-token list
+sudo -u qeli qeli api-token rotate automation
+sudo -u qeli qeli api-token revoke automation
+```
+
+The store lives in `$STATE_DIRECTORY/api-tokens.json`, defaulting to
+`/var/lib/qeli/api-tokens.json`. Use the same state directory for the service and
+the CLI. Persist `/var/lib/qeli` in Docker to keep tokens across container replacement.
+
+Use the panel URL, including its configured `base_path`, with `/api/v1` appended.
+Authenticate with `Authorization: Bearer <token>` over HTTPS or through the panel's
+loopback SSH tunnel. The panel IP allowlist also applies to the integration API.
+`GET /api/v1/methods` provides the catalog as JSON. The API uses the panel's 16 MiB request-body limit. Client commands accept an
+optional string `profile`. Omitting it targets all profiles for that user. The v1
+bandwidth command requires an explicit `mbps` and saves the cap for the entire account.
+The `profile` filter only narrows immediate application to live sessions. Use `0` to
+clear the per-account cap. For configuration writes, read
+the current `revision` first, submit it as `expected_revision`, and explicitly apply
+the saved settings when ready. Check the HTTP status and the `ok` field when the response includes it. System and metrics return data directly.
+
+```bash
+printf 'Authorization: Bearer %s\n' "$QELI_API_TOKEN" |
+  curl --header @- https://vpn.example.com/qeli/api/v1/status
+```
+
 ## API authentication and attempt limits
 
 <!-- normative-sync: panel-web-auth-v1 -->
@@ -1165,9 +1313,9 @@ not application acknowledgement. Inspect saved INI and live client state before
 retrying. Control commands also read back published users and never promise rollback.
 
 Users displays effective bandwidth: a positive own cap, otherwise the group cap,
-otherwise Unlimited. A zero own cap restores inheritance. Legacy burst is read-only
-in the form and remains stored when editing other fields; it does not raise the
-permitted rate.
+otherwise Unlimited. A zero own cap restores inheritance. The form submits the
+enforced bandwidth limit. Values of the legacy `bandwidth.burst_mbps` setting stay
+in existing INI files for compatibility.
 
 Replacing a device, a fixed-IP holder or an older session at a full cap ends the
 previous connection with `session_superseded`. Management-capable clients stop

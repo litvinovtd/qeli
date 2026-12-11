@@ -1,7 +1,7 @@
 # Qeli — installation & getting started (step by step)
 
-> **Documentation status:** current development tree **0.8.5**; planned full-IPv6 release **0.8.5**;
-> package version covered by this guide **0.8.5**.
+> **Documentation status:** current development tree **0.8.6**; planned full-IPv6 release **0.8.6**;
+> package version covered by this guide **0.8.6**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -178,19 +178,23 @@ For memory limits and socket checks, see [CONFIG — network tuning](CONFIG.md).
 
 #### A.1. Download the package **into `/tmp`**
 
+The download command works once `v0.8.6` is published. To install a candidate,
+copy your existing package into `/tmp`. Use `dpkg --print-architecture` to choose
+`amd64` or `arm64` and use that suffix in the commands below.
+
 Fetch the `.deb` into `/tmp` (or any world-readable directory) — **not** into `/root` or a
 home directory:
 
 ```bash
 cd /tmp
-curl -fLO https://github.com/litvinovtd/qeli/releases/download/v0.8.5/qeli_0.8.5_amd64.deb
-# or copy it from your workstation:  scp qeli_0.8.5_amd64.deb root@server:/tmp/
+curl -fLO https://github.com/litvinovtd/qeli/releases/download/v0.8.6/qeli_0.8.6_amd64.deb
+# or copy it from your workstation:  scp qeli_0.8.6_amd64.deb root@server:/tmp/
 ```
 
 > **Why `/tmp`.** `apt` downloads and unpacks as the unprivileged `_apt` user, which cannot
 > read `/root` or home directories. Installing from `/root` still works, but prints:
 > ```
-> N: Download is performed unsandboxed as root as file '/root/qeli_0.8.5_amd64.deb'
+> N: Download is performed unsandboxed as root as file '/root/qeli_0.8.6_amd64.deb'
 >    couldn't be accessed by user '_apt'. - pkgAcquire::Run (13: Permission denied)
 > ```
 > It is only a warning (apt falls back to running as root), but from `/tmp` it never appears.
@@ -198,14 +202,14 @@ curl -fLO https://github.com/litvinovtd/qeli/releases/download/v0.8.5/qeli_0.8.5
 #### A.2. Install
 
 ```bash
-sudo apt install /tmp/qeli_0.8.5_amd64.deb     # installs and pulls dependencies
+sudo apt install /tmp/qeli_0.8.6_amd64.deb     # installs and pulls dependencies
 ```
 
 Give a **full path** (or `./name.deb`) — without a slash apt looks for a repository package
 of that name instead. If apt is unavailable:
 
 ```bash
-sudo dpkg -i /tmp/qeli_0.8.5_amd64.deb
+sudo dpkg -i /tmp/qeli_0.8.6_amd64.deb
 sudo apt-get -f install -y          # pull the dependencies (iproute2, iptables, libcap2-bin)
 ```
 
@@ -226,7 +230,7 @@ What the package does:
   `qeli set-service-user`. Answer non-interactively (automation / preseed) with:
   ```bash
   echo "qeli qeli/run-as select root" | sudo debconf-set-selections
-  sudo apt install /tmp/qeli_0.8.5_amd64.deb
+  sudo apt install /tmp/qeli_0.8.6_amd64.deb
   ```
   Changeable at any time afterwards — `sudo qeli set-service-user root|qeli` (§10.4),
   where the trade-offs of `root` are spelled out.
@@ -372,7 +376,7 @@ included. Build/run instructions, compose example and caveats:
 
 > 🐳 **[release/docker/README.md](../../../release/docker/README.md)**
 
-For upgrades preserve both volumes: `/etc/qeli` (INI, users and identity) and `/var/lib/qeli` (client state). Before replacement record the running container image ID, retain the previous image and back up data. After recreation check logs, client connection and tunnel traffic; Running alone does not establish VPN readiness. On failure restore the saved image with the same volumes. Current compose provides no automatic rollback/HEALTHCHECK. Manual branch publication uses a SHA tag; `latest` is reserved for stable release tags.
+For upgrades preserve both volumes: `/etc/qeli` (INI, users and identity) and `/var/lib/qeli` (client state). Before replacement record the running container image ID, retain the previous image and back up data. After recreation check logs, client connection and tunnel traffic; Running alone does not establish VPN readiness. On failure restore the saved image with the same volumes. Current compose provides no automatic rollback/HEALTHCHECK. Manual branch publication uses a SHA tag. `latest` follows the newest published stable release, or the newest published prerelease if no stable release exists yet. It moves only after all three platforms pass checks and the image provenance is verified.
 
 With Docker you can skip the rest of this guide's install/systemd steps; profile and
 user management below (CLI or web panel) still apply inside the container.
@@ -682,7 +686,7 @@ internet egresses with the server's IP.
 
 ### 7.3. Pushed routes at the profile level (to all clients of the profile)
 
-To give clients access to a network **behind the server** (e.g. an office
+To give clients access to a subnet **behind the server** (such as
 `192.168.50.0/24`), the server "pushes" a route — the client adds it to its table on
 connect:
 

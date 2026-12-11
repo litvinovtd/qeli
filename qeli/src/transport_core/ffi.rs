@@ -244,6 +244,37 @@ pub unsafe extern "C" fn qeli_client_new(
     })
 }
 
+/// Register the Windows host's process-lifetime peer firewall callback before start.
+///
+/// The callback receives borrowed UTF-8 JSON. Return 0 for an applied operation,
+/// 1 for a clean denial and 2 when cleanup cannot be confirmed.
+///
+/// # Safety
+/// The callback must stay callable while the core runner or its cleanup is active.
+/// It must be thread-safe and must not unwind or call back into this core handle.
+#[cfg(all(target_os = "windows", feature = "experimental-peer-client"))]
+#[no_mangle]
+pub unsafe extern "C" fn qeli_client_set_windows_peer_policy(
+    handle: u64,
+    callback: Option<super::windows_peer_policy::Callback>,
+) -> i32 {
+    ffi_guard(|| {
+        match with_client(handle, |core| {
+            if core.state() != super::ClientState::Created
+                || callback.is_none()
+                || core.windows_peer_policy.is_some()
+            {
+                return ErrorCode::InvalidArgument as i32;
+            }
+            core.windows_peer_policy = callback;
+            OK
+        }) {
+            Ok(result) => result,
+            Err(error) => registry_error_code(error),
+        }
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn qeli_client_start(handle: u64) -> i32 {
     ffi_guard(|| with_core(handle, ClientCore::start))
@@ -949,8 +980,16 @@ fn event_payload(event: &ClientEvent) -> Result<(Vec<u8>, u32), ErrorCode> {
         EventKind::Error => event
             .fault
             .as_ref()
-            .map(|fault| (fault.message.as_bytes().to_vec(), PAYLOAD_UTF8))
-            .ok_or(ErrorCode::Panic),
+            .ok_or(ErrorCode::Panic)
+            .and_then(|fault| match &fault.socket {
+                Some(socket) => serde_json::to_vec(&serde_json::json!({
+                    "message": fault.message,
+                    "socket": socket,
+                }))
+                .map(|payload| (payload, PAYLOAD_JSON))
+                .map_err(|_| ErrorCode::Panic),
+                None => Ok((fault.message.as_bytes().to_vec(), PAYLOAD_UTF8)),
+            }),
         EventKind::SocketProtect => event
             .socket_protect
             .as_ref()
@@ -1132,6 +1171,77 @@ mod tests {
 
     unsafe fn new_handle() -> u64 {
         unsafe { new_handle_with_capabilities(platform_capability::SYSTEM_PLAN) }
+    }
+
+    #[test]
+    fn socket_failure_payload_is_opt_in_and_preserves_winsock_stage() {
+        for opt_in in [false, true] {
+            let handle = unsafe {
+                new_handle_with_capabilities(
+                    platform_capability::SYSTEM_PLAN
+                        | if opt_in {
+                            platform_capability::SOCKET_ERROR_DETAILS
+                        } else {
+                            0
+                        },
+                )
+            };
+            with_client(handle, |core| {
+                core.publish_runtime_failure(
+                    "socket failure (os error 10022)".into(),
+                    Some(crate::transport_core::SocketFailure {
+                        os_error: 10022,
+                        phase: "udp-server-hello",
+                        operation: "recv",
+                        local: Some("192.0.2.2:15555".parse().unwrap()),
+                        remote: Some("192.0.2.1:8449".parse().unwrap()),
+                    }),
+                );
+                let event = loop {
+                    let event = core.poll_event().expect("error event");
+                    if event.kind == EventKind::Error {
+                        break event;
+                    }
+                };
+                let (payload, format) = event_payload(&event).unwrap();
+                if opt_in {
+                    assert_eq!(format, PAYLOAD_JSON);
+                    let details: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                    assert_eq!(details["message"], "socket failure (os error 10022)");
+                    assert_eq!(details["socket"]["os_error"], 10022);
+                    assert_eq!(details["socket"]["phase"], "udp-server-hello");
+                    assert_eq!(details["socket"]["operation"], "recv");
+                    assert_eq!(details["socket"]["remote"], "192.0.2.1:8449");
+                } else {
+                    assert_eq!(format, PAYLOAD_UTF8);
+                    assert_eq!(payload, b"socket failure (os error 10022)");
+                }
+            })
+            .unwrap();
+            assert_eq!(qeli_client_free(handle), OK);
+        }
+    }
+
+    #[cfg(all(windows, feature = "transport-core-ffi"))]
+    #[test]
+    fn socket_failure_preserves_raw_winsock_codes_after_context() {
+        for code in [10022, 10051, 10065] {
+            let error = crate::transport_core::SocketFailure::wrap(
+                std::io::Error::from_raw_os_error(code),
+                "udp-server-hello",
+                "recv",
+                None,
+                Some("192.0.2.1:8449".parse().unwrap()),
+            )
+            .context("carrier attempt failed");
+            let socket = error
+                .downcast_ref::<crate::transport_core::SocketFailure>()
+                .unwrap();
+            assert_eq!(socket.os_error, code);
+            assert_eq!(socket.operation, "recv");
+            assert_eq!(socket.remote.unwrap().port(), 8449);
+            assert!(format!("{error:#}").contains(&code.to_string()));
+        }
     }
 
     #[test]

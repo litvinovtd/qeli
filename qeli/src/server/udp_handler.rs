@@ -1151,6 +1151,10 @@ async fn forward_udp_uplink_packet(
     recv_ctr: &Arc<std::sync::atomic::AtomicU64>,
     client_dropped: &Arc<std::sync::atomic::AtomicU64>,
 ) {
+    #[cfg(feature = "experimental-peer-control")]
+    if super::peer_control::handle_frame(profile, session_id, addr.ip(), &packet).await {
+        return;
+    }
     #[cfg(feature = "experimental-roaming")]
     if crate::protocol::control_v2::is_control_v2(&packet) {
         if let Ok(frame) = crate::protocol::control_v2::decode(&packet) {
@@ -2080,6 +2084,10 @@ pub(crate) async fn run_udp_server(
                 };
                 let n = recv_buf.len();
                 udp_buffer.note_receive(n);
+                #[cfg(feature = "experimental-peer-control")]
+                if super::peer_observation::datagram(&profile, &recv_buf[..n], addr) {
+                    continue;
+                }
                 #[cfg(feature = "experimental-roaming")]
                 {
                     // Legacy and roaming short headers deliberately share their QUIC-shaped
@@ -2465,14 +2473,7 @@ pub(crate) async fn run_udp_server(
                         // Admission must cover the kernel side of the same ownership change.
                         // Spawning this after dropping the guard lets a reconnect install the
                         // same CIDR first and then lose it to this stale `ip route del`.
-                        for cidr in &iroutes {
-                            let _ = crate::server::handler::program_client_subnet_route(
-                                false,
-                                cidr,
-                                &profile.config.tun.name,
-                            )
-                            .await;
-                        }
+                        let _ = crate::server::handler::program_client_subnet_routes(false, &iroutes, &profile.config.tun.name).await;
                         drop(admission_guard);
                     }
                 }
@@ -2646,6 +2647,8 @@ enum UdpRoamingControlError {
 
 #[cfg(feature = "experimental-roaming")]
 enum UdpRoamingControlIngress {
+    #[cfg(feature = "experimental-peer-control")]
+    Peer(crate::protocol::control_v2::peer::Message),
     Path {
         message_id: u32,
         message: crate::protocol::roaming::PathControl,
@@ -2686,6 +2689,15 @@ fn decrypt_udp_roaming_record(
     }
     let frame = crate::protocol::control_v2::decode(record)
         .map_err(|_| UdpRoamingControlError::BadControl)?;
+    #[cfg(feature = "experimental-peer-control")]
+    {
+        use crate::protocol::control_v2::peer::{Direction, Message};
+        if let Some(message) = Message::decode(frame, Direction::ClientToServer)
+            .map_err(|_| UdpRoamingControlError::UnexpectedDirection)?
+        {
+            return Ok(Some(UdpRoamingControlIngress::Peer(message)));
+        }
+    }
     if frame.message_type == crate::protocol::control_v2::TYPE_ACK {
         return Ok(Some(UdpRoamingControlIngress::ManagementAck {
             message_id: frame.message_id,
@@ -2773,6 +2785,7 @@ struct UdpPreparedUplink {
 /// consumed while the session-directory lock is held by the caller.
 #[cfg(feature = "experimental-roaming")]
 fn prepare_udp_roaming_uplink(
+    #[cfg(feature = "experimental-peer-control")] committed: bool,
     client: &mut UdpClient,
     plaintext: PooledBuffer,
     pool: &BufferPool,
@@ -2791,6 +2804,16 @@ fn prepare_udp_roaming_uplink(
             .as_mut()
             .expect("recordizer presence was checked")
             .decode_with(&plaintext, |bytes| {
+                #[cfg(feature = "experimental-peer-control")]
+                if !committed
+                    && crate::protocol::control_v2::is_control_v2(bytes)
+                    && bytes
+                        .get(3)
+                        .copied()
+                        .is_some_and(crate::protocol::control_v2::peer::is_peer_type)
+                {
+                    return;
+                }
                 let Some(mut packet) = pool.try_acquire() else {
                     pool_exhausted_drops = pool_exhausted_drops.saturating_add(1);
                     return;
@@ -3111,7 +3134,11 @@ async fn handle_udp_roaming_ingress(
                     );
                     return;
                 }
+                #[cfg(feature = "experimental-peer-control")]
+                let committed = ingress_path == UdpRoamingIngressPath::Committed;
                 let Some(prepared) = prepare_udp_roaming_uplink(
+                    #[cfg(feature = "experimental-peer-control")]
+                    committed,
                     client,
                     plaintext,
                     &tun_tx.pool,
@@ -3166,6 +3193,19 @@ async fn handle_udp_roaming_ingress(
         }
     };
     let (message_id, message) = match control {
+        #[cfg(feature = "experimental-peer-control")]
+        UdpRoamingControlIngress::Peer(message) => {
+            if ingress_path == UdpRoamingIngressPath::Committed {
+                super::peer_control::handle_message(
+                    profile,
+                    lookup.session_id(),
+                    received_path.peer().ip(),
+                    message,
+                )
+                .await;
+            }
+            return;
+        }
         UdpRoamingControlIngress::ManagementAck { message_id } => {
             if ingress_path != UdpRoamingIngressPath::Committed {
                 return;
@@ -3456,6 +3496,15 @@ async fn handle_udp_roaming_ingress(
                 }
                 decision.is_replay()
             };
+            #[cfg(feature = "experimental-peer-control")]
+            if !replayed && owner_address.ip().to_canonical() != new_peer.ip().to_canonical() {
+                super::peer_control::observed_path_changed(
+                    profile,
+                    lookup.session_id(),
+                    new_peer.ip(),
+                )
+                .await;
+            }
             log::info!(
                 "UDP PATH_COMMIT {} by owner worker {} on profile '{}' to {} at epoch {} (message {}, outer packet {})",
                 if replayed { "replayed" } else { "sent" },
@@ -3900,6 +3949,17 @@ async fn handle_udp_datagram(
                 .then(|| UdpAuthLease::acquire(&client.auth_active))
                 .flatten();
             drop(sessions_guard);
+
+            #[cfg(feature = "experimental-peer-control")]
+            if direct_control {
+                if let Some(session_id) = source_session_id {
+                    if super::peer_control::handle_frame(profile, session_id, addr.ip(), &plaintext)
+                        .await
+                    {
+                        return;
+                    }
+                }
+            }
 
             if recordizer_active {
                 drop(plaintext);
@@ -4490,10 +4550,12 @@ async fn handle_udp_auth(
             }
             pool.release(&dkey);
         }
-        for cidr in &evicted_iroutes {
-            let _ =
-                handler::program_client_subnet_route(false, cidr, &profile.config.tun.name).await;
-        }
+        let _ = handler::program_client_subnet_routes(
+            false,
+            &evicted_iroutes,
+            &profile.config.tun.name,
+        )
+        .await;
         sessions.write().await.remove(&addr);
         drop(admission_guard);
         log::warn!(
@@ -4506,9 +4568,9 @@ async fn handle_udp_auth(
     }
 
     // Delete routes of evicted owners before the replacement can install the same CIDR.
-    for cidr in &evicted_iroutes {
-        let _ = handler::program_client_subnet_route(false, cidr, &profile.config.tun.name).await;
-    }
+    let _ =
+        handler::program_client_subnet_routes(false, &evicted_iroutes, &profile.config.tun.name)
+            .await;
 
     let assigned_result: Result<crate::server::pool::AssignedAddresses, String> = {
         let mut pool = profile.pool.lock().await;
@@ -4569,11 +4631,7 @@ async fn handle_udp_auth(
         };
         let negotiated = data_frag_enabled
             && crate::protocol::capabilities::udp_roaming_negotiated(
-                Some(
-                    crate::protocol::capabilities::udp_server_capabilities_for_profile(
-                        profile.config.roaming.enabled,
-                    ),
-                ),
+                Some(profile.carrier_capabilities(true)),
                 capabilities,
             );
         let client_to_server_cid_secret = client.client_to_server_cid_secret.take();
@@ -4998,6 +5056,16 @@ async fn handle_udp_auth(
     );
     let session = std::sync::Arc::new(crate::server::handler::SessionShared {
         ndp_ready: std::sync::atomic::AtomicBool::new(false),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_discovery: crate::server::peer_control::Discovery::negotiated(
+            profile.carrier_capabilities(true),
+            capabilities,
+        ),
+        #[cfg(feature = "experimental-peer-control")]
+        peer_authorization: crate::protocol::capabilities::peer_discovery_negotiated(
+            profile.carrier_capabilities(true),
+            capabilities,
+        ),
         session_id,
         username,
         device_key: dkey,
@@ -5014,6 +5082,8 @@ async fn handle_udp_auth(
             #[cfg(feature = "experimental-roaming")]
             ready: true,
             stream_id: session_id,
+            #[cfg(target_os = "linux")]
+            tcp_sample: None,
             codec: writer_codec,
             writer: writer_tx,
             #[cfg(feature = "experimental-roaming")]
@@ -5033,11 +5103,7 @@ async fn handle_udp_auth(
         tcp_control_v2: false,
         #[cfg(feature = "experimental-roaming")]
         management_v1: crate::protocol::capabilities::management_v1_negotiated(
-            Some(
-                crate::protocol::capabilities::udp_server_capabilities_for_profile(
-                    profile.config.roaming.enabled,
-                ),
-            ),
+            Some(profile.carrier_capabilities(true)),
             capabilities,
         ),
         #[cfg(feature = "experimental-roaming")]
@@ -5118,9 +5184,9 @@ async fn handle_udp_auth(
         );
         (old, replaced_routes, programmed)
     };
-    for cidr in &replaced_iroutes {
-        let _ = handler::program_client_subnet_route(false, cidr, &profile.config.tun.name).await;
-    }
+    let _ =
+        handler::program_client_subnet_routes(false, &replaced_iroutes, &profile.config.tun.name)
+            .await;
     if let Some(old) = old_to_evict {
         old.kick_all();
         if old.device_key != writer_session.device_key {
@@ -5131,50 +5197,38 @@ async fn handle_udp_auth(
             .await
             .remove_session_owner(old.session_id, old.peer);
     }
-    let mut installed_iroutes: Vec<String> = Vec::new();
-    for cidr in &programmed_iroutes {
-        if let Err(error) =
-            handler::program_client_subnet_route(true, cidr, &profile.config.tun.name).await
-        {
-            let orphan_routes = {
-                let mut session_map = profile.sessions.write().await;
-                if session_map
-                    .by_ip
-                    .get(&client_ip)
-                    .is_some_and(|current| current.session_id == writer_session.session_id)
-                {
-                    session_map.remove(client_ip);
-                    session_map.take_client_routes(client_ip)
-                } else {
-                    Vec::new()
-                }
-            };
-            for installed in installed_iroutes.iter().rev() {
-                let _ = handler::program_client_subnet_route(
-                    false,
-                    installed,
-                    &profile.config.tun.name,
-                )
-                .await;
+    if let Err(error) =
+        handler::program_client_subnet_routes(true, &programmed_iroutes, &profile.config.tun.name)
+            .await
+    {
+        let orphan_routes = {
+            let mut session_map = profile.sessions.write().await;
+            if session_map
+                .by_ip
+                .get(&client_ip)
+                .is_some_and(|current| current.session_id == writer_session.session_id)
+            {
+                session_map.remove(client_ip);
+                session_map.take_client_routes(client_ip)
+            } else {
+                Vec::new()
             }
-            profile
-                .pool
-                .lock()
-                .await
-                .release(&writer_session.device_key);
-            sessions.write().await.remove(&addr);
-            log::warn!(
-                "UDP: refusing client {} on profile '{}' because client_subnet '{}' could not be installed: {} ({} in-memory route(s) rolled back)",
-                addr,
-                profile.name,
-                cidr,
-                error,
-                orphan_routes.len()
-            );
-            drop(admission_guard);
-            return;
-        }
-        installed_iroutes.push(cidr.clone());
+        };
+        profile
+            .pool
+            .lock()
+            .await
+            .release(&writer_session.device_key);
+        sessions.write().await.remove(&addr);
+        log::warn!(
+            "UDP: refusing client {} on profile '{}' because client_subnet routes could not be installed: {} ({} in-memory route(s) rolled back)",
+            addr,
+            profile.name,
+            error,
+            orphan_routes.len()
+        );
+        drop(admission_guard);
+        return;
     }
     // Publish every authenticated-session cell before AuthOK. Once AuthOK is on the wire the
     // client may immediately send its one-shot info and path reports on another worker turn;
@@ -5226,10 +5280,9 @@ async fn handle_udp_auth(
             }
         };
         writer_session.kick_all();
-        for cidr in &orphan_routes {
-            let _ =
-                handler::program_client_subnet_route(false, cidr, &profile.config.tun.name).await;
-        }
+        let _ =
+            handler::program_client_subnet_routes(false, &orphan_routes, &profile.config.tun.name)
+                .await;
         profile
             .pool
             .lock()
@@ -5888,9 +5941,7 @@ async fn handle_new_udp_client(
             &shared.0,
             &transcript_hash,
             hide_identity,
-            crate::protocol::capabilities::udp_server_capabilities_for_profile(
-                profile.config.roaming.enabled,
-            ),
+            profile.carrier_capabilities(true),
         );
         server_tx.encrypt_packet(&auth_msg, &[])?
     };
@@ -6379,6 +6430,40 @@ mod tests {
         assert_eq!(frame.message_id, 32);
         assert_eq!(frame.flags, 0);
         assert!(PathControl::decode(frame.message_type, frame.payload).unwrap() == commit);
+    }
+
+    #[cfg(feature = "experimental-peer-control")]
+    #[test]
+    fn udp_roaming_peer_control_is_dispatched_only_in_client_direction() {
+        use crate::protocol::control_v2::peer::{Addresses, Message};
+        use crate::protocol::PacketCodec;
+
+        let mut sender = PacketCodec::new([0xab; 32]);
+        let mut receiver = PacketCodec::new([0xab; 32]);
+        let request = Message::Propose {
+            listen_port: 45444,
+            cipher: None,
+            request_id: [0x71; 16],
+            addresses: Addresses {
+                local: "10.76.0.2".parse().unwrap(),
+                peer: "10.76.0.3".parse().unwrap(),
+            },
+            local_key: [0x51; 32],
+        };
+        let mut ciphertext = sender
+            .encrypt_packet(&request.encode(1).unwrap(), &[])
+            .unwrap();
+        assert!(
+            matches!(decrypt_udp_roaming_record(&mut receiver, &mut ciphertext),
+            Ok(Some(UdpRoamingControlIngress::Peer(message))) if message == request)
+        );
+
+        let revoke = Message::Revoke { id: [0x61; 16] }.encode(2).unwrap();
+        let mut wrong_direction = sender.encrypt_packet(&revoke, &[]).unwrap();
+        assert_eq!(
+            decrypt_udp_roaming_record(&mut receiver, &mut wrong_direction).err(),
+            Some(UdpRoamingControlError::UnexpectedDirection)
+        );
     }
 
     #[cfg(feature = "experimental-roaming")]

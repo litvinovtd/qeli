@@ -85,6 +85,76 @@ function qeliPoll(read, interval) {
 }
 function qeliStopPoll(poll) { if (poll) poll.stop(); }
 
+function qeliRowMenu() {
+  return {
+    toggleRowMenu(event) {
+      const trigger = event.currentTarget;
+      const menu = trigger.popoverTargetElement;
+      if (menu?.matches(':popover-open')) this.closeRowMenu(menu);
+      else this.openRowMenu(event);
+    },
+    openRowMenu(event) {
+      const trigger = event.currentTarget;
+      const menu = trigger.popoverTargetElement;
+      if (!menu || menu.matches(':popover-open')) return;
+      menu.showPopover();
+      this.positionRowMenu(menu, trigger);
+      menu.querySelector('button')?.focus({preventScroll:true});
+    },
+    positionRowMenu(menu, trigger) {
+      const bounds = trigger.getBoundingClientRect();
+      const viewport = document.documentElement;
+      const panelTop = trigger.closest('main')?.getBoundingClientRect().top || 0;
+      if (bounds.bottom <= panelTop || bounds.top >= viewport.clientHeight) {
+        menu.hidePopover();
+        return;
+      }
+      const margin = 8;
+      const below = bounds.bottom + 5;
+      const top = below + menu.offsetHeight <= viewport.clientHeight - margin
+        ? below : bounds.top - menu.offsetHeight - 5;
+      menu.style.top = Math.max(margin, top) + 'px';
+      menu.style.left = Math.max(margin, Math.min(bounds.right - menu.offsetWidth,
+        viewport.clientWidth - menu.offsetWidth - margin)) + 'px';
+    },
+    closeRowMenu(menu) {
+      if (!menu?.matches(':popover-open')) return;
+      menu.hidePopover();
+      document.getElementById(menu.getAttribute('aria-labelledby'))?.focus({preventScroll:true});
+    },
+    updateRowMenuState(event) {
+      const menu = event.currentTarget;
+      document.getElementById(menu.getAttribute('aria-labelledby'))
+        ?.setAttribute('aria-expanded', String(menu.matches(':popover-open')));
+    },
+    positionOpenRowMenu(event) {
+      const menu = this.$root.querySelector('.row-action-menu:popover-open');
+      if (!menu || (event.target instanceof Node && menu.contains(event.target))) return;
+      const trigger = document.getElementById(menu.getAttribute('aria-labelledby'));
+      if (trigger) this.positionRowMenu(menu, trigger);
+    },
+    handleRowMenuKeys(event) {
+      const menu = event.currentTarget;
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') event.preventDefault();
+        this.closeRowMenu(menu);
+        return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const items = [...menu.querySelectorAll('button:not(:disabled)')];
+      const index = items.indexOf(document.activeElement);
+      const next = {
+        ArrowDown: (index + 1) % items.length,
+        ArrowUp: (index + items.length - 1) % items.length,
+        Home: 0,
+        End: items.length - 1,
+      }[event.key];
+      items[next]?.focus();
+    },
+  };
+}
+
 async function apiFetch(url, opts = {}) {
   let resp;
   const boundedRead = (!opts.method || opts.method.toUpperCase() === 'GET') && !opts.signal;
@@ -124,8 +194,8 @@ async function apiFetch(url, opts = {}) {
      class="fixed inset-0 z-20 md:hidden" style="background:rgba(4,7,14,.6)"></div>
 
 <!-- Sidebar — a fixed off-canvas drawer below md, a normal static column at md+. -->
-<aside class="w-56 flex flex-col flex-shrink-0 fixed inset-y-0 left-0 z-30 transition-transform duration-200 md:static md:translate-x-0 md:z-10"
-       :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
+<aside id="panel-sidebar" class="panel-sidebar w-56 flex flex-col flex-shrink-0 fixed inset-y-0 left-0 z-30 transition-transform duration-200 md:static md:z-10"
+       :class="{ 'panel-sidebar-open': sidebarOpen }"
        style="background:var(--chrome-bg);backdrop-filter:blur(12px);border-right:1px solid var(--line)">
   <!-- Brand band — exactly one topbar tall so its bottom border lines up with
        the content topbar's divider. -->
@@ -143,41 +213,45 @@ async function apiFetch(url, opts = {}) {
   </div>
 
   <nav class="flex-1 p-3 space-y-1 overflow-y-auto">
-    <a href="{{baseroot}}" class="nav-link" :class="{ active: page === 'dashboard' }">
+    <a href="{{baseroot}}" class="nav-link" :class="{ active: page === 'dashboard' }" :aria-current="page === 'dashboard' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5" stroke-width="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.5" stroke-width="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.5" stroke-width="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.5" stroke-width="1.8"/></svg>
       Dashboard
     </a>
-    <a href="transport" class="nav-link" :class="{ active: page === 'transport' }">
+    <a href="transport" class="nav-link" :class="{ active: page === 'transport' }" :aria-current="page === 'transport' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 12h3l2-6 4 12 3-9 2 3h4"/></svg>
-      Transport health
+      Status
     </a>
-    <a href="quickstart" class="nav-link" :class="{ active: page === 'quickstart' }">
+    <a href="quickstart" class="nav-link" :class="{ active: page === 'quickstart' }" :aria-current="page === 'quickstart' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       Quick start
     </a>
-    <a href="users" class="nav-link" :class="{ active: page === 'users' }">
+    <a href="users" class="nav-link" :class="{ active: page === 'users' }" :aria-current="page === 'users' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>
       Users
     </a>
-    <a href="config" class="nav-link" :class="{ active: page === 'config' }">
+    <a href="config" class="nav-link" :class="{ active: page === 'config' }" :aria-current="page === 'config' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M12 15a3 3 0 100-6 3 3 0 000 6z"/><path stroke-width="1.8" d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
       Config
     </a>
-    <a href="client" class="nav-link" :class="{ active: page === 'client' }">
+    <a href="client" class="nav-link" :class="{ active: page === 'client' }" :aria-current="page === 'client' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 007.07 0l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.07 0l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
       Client
     </a>
-    <a href="logs" class="nav-link" :class="{ active: page === 'logs' }">
+    <a href="logs" class="nav-link" :class="{ active: page === 'logs' }" :aria-current="page === 'logs' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01m-.01 4h.01"/></svg>
       Logs
     </a>
-    <a href="blocked" class="nav-link" :class="{ active: page === 'blocked' }">
+    <a href="blocked" class="nav-link" :class="{ active: page === 'blocked' }" :aria-current="page === 'blocked' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v5c0 4.5-3 8.34-7 10-4-1.66-7-5.5-7-10V6l7-3z"/><path stroke-width="1.8" stroke-linecap="round" d="M9.5 12l1.8 1.8 3.2-3.6"/></svg>
       Blocked IPs
     </a>
-    <a href="notifications" class="nav-link" :class="{ active: page === 'notifications' }">
+    <a href="notifications" class="nav-link" :class="{ active: page === 'notifications' }" :aria-current="page === 'notifications' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 01-3.46 0"/></svg>
       Notifications
+    </a>
+    <a href="api-access" class="nav-link" :class="{ active: page === 'api-access' }" :aria-current="page === 'api-access' ? 'page' : null">
+      <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>
+      API
     </a>
   </nav>
 
@@ -211,20 +285,20 @@ async function apiFetch(url, opts = {}) {
 
 <div class="flex-1 flex flex-col overflow-hidden relative z-10">
   <!-- Topbar — same height as the sidebar brand band (their dividers align). -->
-  <header class="flex items-center justify-between px-4 md:px-6 flex-shrink-0 gap-3" style="height:var(--topbar-h);background:var(--chrome-bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)">
+  <header class="panel-topbar flex items-center justify-between px-4 md:px-6 flex-shrink-0 gap-3" style="height:var(--topbar-h);background:var(--chrome-bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)">
     <div class="flex items-center gap-3 min-w-0">
       <!-- Drawer toggle — the only way to reach the nav below md, where the sidebar is off-canvas. -->
-      <button type="button" class="md:hidden flex-shrink-0 p-1 -ml-1 rounded-lg hover:bg-white/5"
+      <button type="button" class="panel-nav-toggle md:hidden flex-shrink-0 p-1 -ml-1 rounded-lg hover:bg-white/5" aria-controls="panel-sidebar"
               style="color:var(--txt-mut)" @click="sidebarOpen = !sidebarOpen"
               :aria-expanded="sidebarOpen ? 'true' : 'false'" aria-label="Toggle navigation">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
       </button>
-      <h1 class="text-base font-semibold text-white truncate" x-text="pageTitle">Dashboard</h1>
+      <h1 class="panel-page-title text-base font-semibold text-white md:truncate" x-text="pageTitle">Dashboard</h1>
       <!-- Server identity stays visible on every authenticated page. It is populated by
            /api/status instead of rendered into the public login page, so the host name is
            not disclosed before authentication. -->
       <span x-cloak x-show="hostname" class="server-host-badge"
-            :title="'Server hostname: ' + hostname" :aria-label="'Server hostname: ' + hostname">
+            :title="qeliTf('Server hostname: {}', hostname)" :aria-label="qeliTf('Server hostname: {}', hostname)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
           <rect x="4" y="4" width="16" height="6" rx="1.5" stroke-width="1.8"/>
           <rect x="4" y="14" width="16" height="6" rx="1.5" stroke-width="1.8"/>
@@ -238,8 +312,8 @@ async function apiFetch(url, opts = {}) {
     <div class="hidden md:flex items-center gap-4 text-xs flex-shrink-0" style="color:var(--txt-dim)">
       <span>Inbound sessions: <strong class="text-white" x-text="activeInboundSessions">0</strong></span>
       <span class="flex items-center gap-1.5">
-        <span class="w-1.5 h-1.5 rounded-full" style="background:#16c8b6"></span>
-        Auto-refresh <strong class="text-white" x-text="pollPaused ? qeliT('Paused') : '10s'">10s</strong>
+        <span class="panel-poll-dot w-1.5 h-1.5 rounded-full" :data-paused="pollPaused" aria-hidden="true"></span>
+        Status refresh <strong class="text-white" x-text="pollPaused ? qeliT('Paused') : qeliTf('{}s', 10)">10s</strong>
       </span>
     </div>
   </header>
@@ -247,25 +321,24 @@ async function apiFetch(url, opts = {}) {
   <!-- Opt-in "update available" strip. The check runs in the OPERATOR'S BROWSER (like the
        marketing site), only when web.update_check = true; notification-only, no server beacon.
        We NEVER install anything — we just show the command the operator runs on the server. -->
-  <div x-cloak x-show="update.show" class="flex-shrink-0"
-       style="background:linear-gradient(110deg,#15324c,#182a44);border-bottom:1px solid var(--line);color:var(--txt)">
-    <div class="flex items-center justify-between gap-3 px-6 py-2.5 text-sm">
-      <div class="flex items-center gap-2 min-w-0">
-        <svg class="w-4 h-4 flex-shrink-0" style="color:#4a9eff" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 20V8m0 0l-4 4m4-4l4 4M5 4h14"/></svg>
+  <div x-cloak x-show="update.show" class="panel-update flex-shrink-0">
+    <div class="panel-update-main flex items-center justify-between gap-3 text-sm">
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
+        <svg class="w-4 h-4 flex-shrink-0" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 20V8m0 0l-4 4m4-4l4 4M5 4h14"/></svg>
         <span>Update available:</span>
         <strong class="text-white" x-text="update.tag"></strong>
-        <a :href="update.url" target="_blank" rel="noopener noreferrer" class="underline whitespace-nowrap" style="color:#4a9eff">View release</a>
+        <a :href="update.url" target="_blank" rel="noopener noreferrer" class="underline whitespace-nowrap" style="color:var(--blue-2)">View release</a>
       </div>
       <button @click="update.show=false" class="opacity-60 hover:opacity-100 flex-shrink-0" title="Dismiss" aria-label="Dismiss">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
       </button>
     </div>
     <!-- Copy-paste update command (the operator runs it on the server; qeli never installs anything). -->
-    <div x-show="update.cmd" class="px-6 pb-2.5 -mt-1">
+    <div x-show="update.cmd" class="panel-update-command">
       <div class="flex items-start gap-2">
         <pre class="flex-1 min-w-0 overflow-x-auto text-xs rounded-lg px-3 py-2"
-             style="background:rgba(0,0,0,.28);border:1px solid var(--line);color:var(--txt);font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre" x-text="update.cmd"></pre>
-        <button @click="copyCmd()" class="flex-shrink-0 text-xs px-2.5 py-2 rounded-lg" style="border:1px solid var(--line);color:var(--txt-dim)" title="Copy command">Copy</button>
+             x-text="update.cmd" data-i18n-skip></pre>
+        <button @click="copyCmd()" class="btn btn-ghost btn-sm flex-shrink-0" title="Copy command">Copy</button>
       </div>
       <div class="text-[11px] mt-1" style="color:var(--txt-dim)">Run on the server to update — qeli never installs anything itself.</div>
     </div>
@@ -274,9 +347,9 @@ async function apiFetch(url, opts = {}) {
   <!-- Page content. Top padding lives on the inner wrapper (not on <main>) so a
        sticky in-page bar can pin flush under the topbar with no gap above it,
        while pages still get their top spacing. -->
-  <main class="flex-1 overflow-auto px-4 md:px-6 pb-6">
+  <main class="panel-main flex-1 overflow-auto px-4 md:px-6 pb-6">
     <div id="page-content" class="pt-6">
-      <div x-cloak x-show="pollPaused" role="status" class="card p-3 mb-4 flex items-center justify-between gap-3">
+      <div x-cloak x-show="pollPaused" role="status" class="card p-3 mb-4 flex flex-wrap items-center justify-between gap-3">
         <span class="text-sm">Automatic refresh paused after repeated read errors. Your displayed data is retained.</span>
         <button type="button" class="btn btn-ghost btn-sm" @click="resumePolling()">Resume auto refresh</button>
       </div>
@@ -288,8 +361,8 @@ async function apiFetch(url, opts = {}) {
 
 <!-- Toast -->
 <div x-cloak x-show="toast.show" x-transition:enter="transition ease-out duration-200" x-transition:enter-start="opacity-0 translate-y-2" x-transition:enter-end="opacity-100 translate-y-0" x-transition:leave="transition ease-in duration-150" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"
-  class="fixed bottom-5 right-5 z-[60] flex items-center gap-3 px-4 py-3 rounded-xl shadow-2xl text-sm font-medium text-white"
-  :style="toast.type === 'error' ? 'background:linear-gradient(110deg,#ff5d6c,#e0384a)' : toast.type === 'warn' ? 'background:linear-gradient(110deg,#ffb020,#e08a00)' : 'background:linear-gradient(110deg,#16c8b6,#00b894)'">
+  class="panel-toast fixed bottom-5 right-5 z-[60] flex items-center gap-3 px-4 py-3 rounded-xl shadow-2xl text-sm font-medium text-white"
+  :data-kind="toast.type">
   <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
     <!-- A <template x-if> here would be parsed in the SVG namespace, where it is NOT
          an HTMLTemplateElement and has no `.content` — Alpine's x-if then throws
@@ -297,7 +370,7 @@ async function apiFetch(url, opts = {}) {
     <path stroke-width="2" stroke-linecap="round"
       :d="toast.type === 'error' ? 'M6 18L18 6M6 6l12 12' : 'M5 13l4 4L19 7'"/>
   </svg>
-  <span x-text="toast.msg"></span>
+  <span x-text="qeliT(toast.msg)" data-i18n-skip></span>
 </div>
 
 <!-- Shared confirm modal. Lives here, at body level, so every page gets the same dialog
@@ -316,8 +389,8 @@ async function apiFetch(url, opts = {}) {
        that literal is a dark-theme navy and is simply wrong under data-theme=light. -->
   <div class="modal" id="qeli-confirm-dialog" @click.stop @keydown.tab="confirmTab($event)" style="max-width:440px" role="dialog" aria-modal="true" aria-labelledby="qeli-confirm-title" tabindex="-1">
     <div class="flex items-start justify-between gap-4 px-6 pt-5 pb-4" style="border-bottom:1px solid var(--line)">
-      <h3 id="qeli-confirm-title" class="text-base font-semibold text-white leading-snug" x-text="confirmModal.title"></h3>
-      <button class="flex-shrink-0 -mr-1 -mt-0.5 text-slate-500 hover:text-white" @click="confirmResolve(false)" aria-label="Close">
+      <h3 id="qeli-confirm-title" class="text-base font-semibold text-white leading-snug" x-text="qeliT(confirmModal.title)"></h3>
+      <button type="button" class="btn btn-ghost btn-sm modal-close" @click="confirmResolve(false)" :aria-label="qeliT('Close')">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
       </button>
     </div>
@@ -325,14 +398,14 @@ async function apiFetch(url, opts = {}) {
          blank line — that produced a gap taller than the one under the heading. Single
          newlines inside a paragraph are still honoured. -->
     <div class="px-6 py-5 space-y-2.5">
-      <template x-for="(para, i) in confirmModal.paragraphs" :key="i">
+      <template x-for="(para, i) in confirmParagraphs" :key="i">
         <p class="text-sm leading-relaxed" style="color:var(--txt-mut);white-space:pre-line" x-text="para"></p>
       </template>
     </div>
     <div class="flex gap-2 justify-end px-6 pt-4 pb-5" style="border-top:1px solid var(--line)">
-      <button id="qeli-confirm-cancel" class="btn btn-ghost" @click="confirmResolve(false)" x-text="confirmModal.cancelLabel"></button>
+      <button id="qeli-confirm-cancel" class="btn btn-ghost" @click="confirmResolve(false)" x-text="qeliT(confirmModal.cancelLabel)"></button>
       <button class="btn" :class="confirmModal.danger ? 'btn-danger' : 'btn-primary'"
-              @click="confirmResolve(true)" x-text="confirmModal.label"></button>
+              @click="confirmResolve(true)" x-text="qeliT(confirmModal.label)"></button>
     </div>
   </div>
 </div>
@@ -343,19 +416,14 @@ async function apiFetch(url, opts = {}) {
 // The resolver travels with the event, so several pages can never race over one slot.
 window.qeliConfirm = function (title, message, opts) {
   opts = opts || {};
-  // Translate here, once, rather than at each call site. The dialog's text is bound with
-  // x-text, so the i18n DOM walker never sees it — this is the same reason qeliT() exists.
-  // Unknown keys fall through unchanged, so an interpolated message ("Delete profile
-  // \"web-1\"?") is simply left as-is instead of breaking.
-  var T = window.qeliT || function (s) { return s; };
   return new Promise(function (resolve) {
     window.dispatchEvent(new CustomEvent('qeli-confirm', {
       detail: {
-        title: T(title),
-        message: T(message),
+        title,
+        message,
         danger: !!opts.danger,
-        label: T(opts.label || 'Confirm'),
-        cancelLabel: T(opts.cancelLabel || 'Cancel'),
+        label: opts.label || 'Confirm',
+        cancelLabel: opts.cancelLabel || 'Cancel',
         resolve: resolve,
       },
     }));
@@ -372,7 +440,7 @@ function app() {
     destroyed: false, statusSequence: 0, statusPending: 0, statusTimer: null,
     activeInboundSessions: 0,
     toast: { show: false, msg: '', type: 'success', _t: null },
-    confirmModal: { show: false, title: '', message: '', paragraphs: [], danger: false, label: 'Confirm', cancelLabel: 'Cancel', _resolve: null },
+    confirmModal: { show: false, title: '', message: '', danger: false, label: 'Confirm', cancelLabel: 'Cancel', _resolve: null },
     sidebarOpen: false,   // drawer state; only meaningful below the md breakpoint
     update: { show: false, tag: '', url: '', cmd: '' },
     installKind: 'other',
@@ -384,7 +452,7 @@ function app() {
     qeliTf(text, ...values) { return window.qeliTf(text, ...values); },
 
     get pageTitle() {
-      return { dashboard: 'Dashboard', transport: 'Transport health', quickstart: 'Quick start', users: 'Users', config: 'Configuration', client: 'Client connections', logs: 'Logs', blocked: 'Blocked IPs', notifications: 'Notifications' }[this.page] || 'Qeli';
+      return { dashboard: 'Dashboard', transport: 'Status', quickstart: 'Quick start', users: 'Users', config: 'Configuration', client: 'Client connections', logs: 'Logs', blocked: 'Blocked IPs', notifications: 'Notifications', 'api-access': 'API' }[this.page] || 'Qeli';
     },
 
     init() {
@@ -414,7 +482,7 @@ function app() {
         this.version = d.version || '—';
         if (typeof d.hostname === 'string' && d.hostname) {
           this.hostname = d.hostname;
-          document.title = `Qeli · ${d.hostname} — ${this.pageTitle}`;
+          document.title = `Qeli · ${d.hostname} — ${this.qeliT(this.pageTitle)}`;
         }
         this.installKind = d.install_kind || 'other';
         if (d.update_check) this.checkUpdate(); // opt-in; browser-side; runs once
@@ -525,6 +593,11 @@ function app() {
       this.toast = { show: true, msg, type, _t: setTimeout(() => this.toast.show = false, ms) };
     },
 
+    get confirmParagraphs() {
+      const message = this.confirmModal.message;
+      const text = typeof message === 'function' ? message() : this.qeliT(message || '');
+      return String(text).split(/\n\s*\n/).map(para => para.trim()).filter(Boolean);
+    },
     // Driven by the global qeliConfirm() above via the `qeli-confirm` window event.
     onConfirmRequest(d) {
       if (this.destroyed) { d.resolve(false); return; }
@@ -533,9 +606,7 @@ function app() {
       if (this.confirmModal._resolve) this.confirmModal._resolve(false);
       if (!wasOpen) this.confirmOrigin = origin;
       const sequence = ++this.confirmSequence;
-      const paragraphs = String(d.message || '').split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
       this.confirmModal = { show:true,title:d.title,message:d.message,
-        paragraphs:paragraphs.length?paragraphs:[String(d.message || '')],
         danger:d.danger,label:d.label,cancelLabel:d.cancelLabel,_resolve:d.resolve };
       const focus = () => { if (!this.destroyed && sequence === this.confirmSequence && this.confirmModal.show) this.focusConfirm(); };
       if (typeof this.$nextTick === 'function') this.$nextTick(focus);
@@ -633,9 +704,9 @@ function fmt(b) {
   return (b/1073741824).toFixed(2) + ' GB';
 }
 function dur(s) {
-  if (s < 60) return s + 's';
-  if (s < 3600) return Math.floor(s/60) + 'm ' + (s%60) + 's';
-  return Math.floor(s/3600) + 'h ' + (Math.floor(s/60)%60) + 'm';
+  if (s < 60) return qeliTf('{}s', s);
+  if (s < 3600) return qeliTf('{}m {}s', Math.floor(s/60), s%60);
+  return qeliTf('{}h {}m', Math.floor(s/3600), Math.floor(s/60)%60);
 }
 function esc(s) {
   const d = document.createElement('div');
@@ -718,7 +789,11 @@ async function fullRestartServer(maxWaitMs = 40000) {
     const t = el.querySelector('.toggle');
     return !!t && t.className.includes('bg-blue-600');
   };
-  const syncChecked = (el) => el.setAttribute('aria-checked', isOn(el) ? 'true' : 'false');
+  const syncChecked = (el) => {
+    if (!el.hasAttribute(':aria-checked') && !el.hasAttribute('x-bind:aria-checked')) {
+      el.setAttribute('aria-checked', isOn(el) ? 'true' : 'false');
+    }
+  };
 
   function upgrade(root) {
     const scope = root instanceof Element ? root : document;

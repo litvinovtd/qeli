@@ -339,6 +339,68 @@ internal static class WinDivertSelfTest
             && killSwitchFilter.Contains("ip.DstAddr == 192.0.2.53", StringComparison.Ordinal)
             && killSwitchFilter.Contains("udp.DstPort == 67", StringComparison.Ordinal));
 
+        var peerScope = new WindowsPeerScope(7, 17, false,
+            IPAddress.Parse("192.0.2.10"), 49800, IPAddress.Parse("198.51.100.20"), 49801);
+        string peerFilter = WinDivertKillSwitchGate.BuildFilter(
+            42, new[] { "203.0.113.7" }, Array.Empty<string>(), new[] { peerScope });
+        check("peer kill-switch: permit is scoped to the interface and both UDP endpoints",
+            peerFilter.Contains("(ifIdx == 7 and ip and ip.SrcAddr == 192.0.2.10"
+                + " and ip.DstAddr == 198.51.100.20 and udp and udp.SrcPort == 49800"
+                + " and udp.DstPort == 49801)", StringComparison.Ordinal));
+        check("peer kill-switch: WinDivert compiles strict and peer filters without the driver",
+            WinDivertNative.WinDivertHelperCompileFilter(killSwitchFilter,
+                WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0, out _, out _)
+            && WinDivertNative.WinDivertHelperCompileFilter(peerFilter,
+                WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0, out _, out _));
+        var tcpPeerScope = peerScope with { Protocol = 6 };
+        string tcpPeerFilter = WinDivertKillSwitchGate.BuildFilter(
+            42, new[] { "203.0.113.7" }, Array.Empty<string>(), new[] { tcpPeerScope });
+        check("peer kill-switch: direct TCP has its own exact tuple and relay stays permitted",
+            tcpPeerFilter.Contains("tcp and tcp.SrcPort == 49800 and tcp.DstPort == 49801", StringComparison.Ordinal)
+            && tcpPeerFilter.Contains("ip.DstAddr == 203.0.113.7", StringComparison.Ordinal)
+            && !killSwitchFilter.Contains("198.51.100.20", StringComparison.Ordinal)
+            && WinDivertNative.WinDivertHelperCompileFilter(tcpPeerFilter,
+                WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0, out _, out _));
+
+        // Evaluate the production drop expressions against local test vectors.
+        // Neither the WinDivert driver nor host routes/firewall rules are changed.
+        static bool Dropped(string expression, byte[] packet, uint index)
+        {
+            var address = new WinDivertNative.WinDivertAddress { IfIdx = index, Outbound = true };
+            bool matches = WinDivertNative.WinDivertHelperEvalFilter(expression, packet,
+                checked((uint)packet.Length), in address);
+            int error = Marshal.GetLastPInvokeError();
+            // A successful match is authoritative; WinDivert can leave a
+            // nonzero last error from a non-matching address-family branch.
+            if (!matches && error != 0)
+                throw new System.ComponentModel.Win32Exception(error, "evaluating kill-switch filter");
+            return matches;
+        }
+
+        byte[] peerUdp = BuildIpv4UdpDatagram(peerScope.Local, peerScope.Remote, 49800, 49801, 4);
+        byte[] peerTcp = BuildIpv4TcpSegment(peerScope.Local, peerScope.Remote, 49800, 49801, 4);
+        byte[] wrongPort = BuildIpv4UdpDatagram(peerScope.Local, peerScope.Remote, 49800, 49802, 4);
+        byte[] wrongEndpoint = BuildIpv4TcpSegment(peerScope.Local, IPAddress.Parse("198.51.100.21"), 49800, 49801, 4);
+        byte[] relayPacket = BuildIpv4TcpSegment(peerScope.Local, IPAddress.Parse("203.0.113.7"), 49800, 4553, 4);
+        check("peer kill-switch packets: scope is exact for UDP and TCP",
+            !Dropped(peerFilter, peerUdp, 7) && !Dropped(tcpPeerFilter, peerTcp, 7)
+            && Dropped(peerFilter, peerTcp, 7) && Dropped(tcpPeerFilter, peerUdp, 7));
+        check("peer kill-switch packets: wrong interface, port and endpoint stay blocked",
+            Dropped(peerFilter, peerUdp, 8) && Dropped(peerFilter, wrongPort, 7)
+            && Dropped(tcpPeerFilter, wrongEndpoint, 7));
+        check("peer kill-switch packets: removing a permit blocks the peer but not the relay or TUN",
+            Dropped(killSwitchFilter, peerUdp, 7) && Dropped(killSwitchFilter, peerTcp, 7)
+            && !Dropped(killSwitchFilter, relayPacket, 7)
+            && !Dropped(peerFilter, relayPacket, 7)
+            && !Dropped(killSwitchFilter, peerUdp, 42));
+
+        string peerRules = peerScope.AddRules(9, "qeli_ks", @"C:\Program Files\Qeli\qeli-cli.exe", "Ethernet");
+        check("peer kill-switch: firewall permits are bound to the executable and exact sockets",
+            peerRules.Contains(@"-Program 'C:\Program Files\Qeli\qeli-cli.exe'", StringComparison.Ordinal)
+            && peerRules.Contains("-InterfaceAlias 'Ethernet'", StringComparison.Ordinal)
+            && peerRules.Contains("-LocalPort 49800", StringComparison.Ordinal)
+            && peerRules.Contains("-RemotePort 49801", StringComparison.Ordinal));
+
         string restoreScript = KillSwitch.BuildRestoreScriptForTest(
             new Dictionary<string, string>
             {
@@ -890,7 +952,7 @@ internal static class WinDivertSelfTest
                 killSwitchFilter, WinDivertNative.WINDIVERT_LAYER_NETWORK, IntPtr.Zero, 0,
                 out _, out _);
             C("elevated: strict kill-switch filter compiles",
-                killSwitchCompiled || Marshal.GetLastWin32Error() == 0);
+                killSwitchCompiled);
 
             var adapter = new WinDivertAdapter(
                 IPAddress.Parse("10.8.0.2"),

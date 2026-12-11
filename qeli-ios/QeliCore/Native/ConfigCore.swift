@@ -41,6 +41,25 @@ enum ConfigCore {
         throw QeliNativeError.unavailable
 #endif
     }
+    private static let schemaKeys = Set(
+        ((try? call(["version": 1, "op": "schema"]))?["fields"] as? [[String: Any]] ?? [])
+            .compactMap { $0["key"] as? String }
+    )
+
+    static func supportsField(_ key: String) -> Bool { schemaKeys.contains(key) }
+
+    static func readProfileValues(_ text: String) throws -> [String: Any] {
+        try call(["version": 1, "op": "import", "source": text])["values"] as? [String: Any] ?? [:]
+    }
+
+    static func patchProfileFlag(_ text: String, key: String, enabled: Bool) throws -> String {
+        let reply = try call(["version": 1, "op": "export", "source": text, "patch": [key: enabled]])
+        guard let updated = reply["text"] as? String else {
+            throw VPNConfigError.invalid("Invalid configuration response.")
+        }
+        return updated
+    }
+
     static func policy(_ operation: String, _ data: [String: Any] = [:]) throws -> [String: Any] {
         try call(["version":1, "op":"policy", "operation":operation, "data":data])
     }

@@ -4,8 +4,8 @@ Separate scenario: [client → A → B chain](../scenarios/CHAINED-SERVERS.md) i
 with a startup section and checks of each server's own Internet access. Repeated INI
 hooks, restarts and reboots passed [17 scenarios](../reports/CHAINED-SERVERS-HOOKS-2026-10-30.md).
 
-> **Documentation status:** current development tree **0.8.5**; planned full-IPv6 release **0.8.5**;
-> package version covered by this guide **0.8.5**.
+> **Documentation status:** current development tree **0.8.6**; planned full-IPv6 release **0.8.6**;
+> package version covered by this guide **0.8.6**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -133,20 +133,15 @@ SHA256SUMS from the same release establish integrity against its metadata, not i
 To verify a downloaded amd64 package before manual installation, use GitHub CLI against this repository. The filename below refers to the version covered by this guide; availability depends on publication. Failed verification means the package has not passed this provenance check.
 
 ```bash
-gh attestation verify qeli_0.8.5_amd64.deb --repo litvinovtd/qeli
+gh attestation verify qeli_0.8.6_amd64.deb --repo litvinovtd/qeli
 ```
 
-The 0.8.4 prerelease preserves its qualified candidate package without a new
-release-build attestation. The command above is therefore expected to refuse
-that package unless a matching attestation is separately published. Its
-`SHA256SUMS` describes the integrity of the downloads. The source-side
-[release certification](../../../release/certification/0.8.4.json) and
-[native build provenance](../../../native-libs/PROVENANCE) record their respective
-qualification scopes; they do not replace a GitHub build attestation.
-Separate `PROVENANCE.json` and `QUALIFICATION.json` downloads are not included in
-the final 0.8.4 asset set.
-An installation requiring `QELI_VERIFY_ATTESTATION=1` must remain blocked when
-the required attestation is unavailable.
+The [0.8.6 certification matrix](../../../release/certification/0.8.6.json)
+records results for a specific build and identifies pending cases.
+[Native build provenance](../../../native-libs/PROVENANCE) records the inputs
+used for the client cores. Verify the downloaded package using its own build
+attestation. Installation with `QELI_VERIFY_ATTESTATION=1` stops if the
+required attestation is missing or fails verification.
 
 For manual package rollback, keep a trusted old .deb and install it with `apt-get install --allow-downgrades`, then restart/check the service and inspect dpkg's installed version. Binary restoration alone is emergency recovery, with the metadata limitation above.
 
@@ -214,11 +209,12 @@ docker compose -f release/docker/docker-compose.yml up -d
 
 To roll back, put the previous image tag back in `docker-compose.yml` and `up -d` again.
 
-For 0.8.4 Beta, select `ghcr.io/litvinovtd/qeli:0.8.4` only after the Docker image
+For 0.8.6 Beta, select `ghcr.io/litvinovtd/qeli:0.8.6` only after the Docker image
 has been published successfully. Publishing the GitHub Release files does not mean
-the multi-arch image build has finished. Automatic `latest` promotion is reserved
-for a published stable release, not a Beta; updating a client does not require a
-manual `latest` promotion. Select the container tag in `image:`; it is not inferred
+the multi-arch image build has finished. Until the first stable release, `latest`
+follows the newest published prerelease. After that it follows only the newest
+published stable release, after the image passes smoke and provenance checks.
+Select the container tag in `image:`; it is not inferred
 from the version of an installed `.deb` or APK.
 See [release/docker/README.md](../../../release/docker/README.md) for details.
 
@@ -262,7 +258,7 @@ From the checkout root prepare the active RU/EN pages and check the result:
 
 ```sh
 python scripts/prepare_site_docs_release.py --version 0.8.4 --write --build
-python scripts/prepare_site_docs_release.py --version 0.8.4
+python scripts/prepare_site_docs_release.py --version 0.8.6
 node scripts/test_site_docs.js
 ```
 
@@ -273,7 +269,7 @@ benchmark data and report/archive files. Mark inline history with a separate
 `release083.*` translations are not rewritten. Prepared pages explicitly say candidate:
 this **does not publish** the site, GitHub Release or Docker image. Updating the latest
 published status is a separate release action after checking actual file and image
-availability. `latest` is not promoted to a Beta.
+availability. Preparing the site does not change the Docker `latest` tag.
 
 ## 4. What to back up
 

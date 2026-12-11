@@ -5,8 +5,8 @@
 Консольный клиент для Windows x64 с корневым запускателем `qeli-cli.cmd`.
 Поддерживаются CMD, `.bat`/`.cmd`,
 Windows PowerShell 5.1 и PowerShell 7. Использует тот же Windows runtime, Rust-ядро,
-Wintun/WinDivert и INI-парсер, что GUI. Руководство описывает 0.8.4;
-статус публикации и готовые пакеты смотрите в GitHub Releases.
+Wintun/WinDivert и INI-парсер, что GUI. Руководство описывает кандидат 0.8.6.
+Готовые пакеты доступны после публикации в [GitHub Releases](https://github.com/litvinovtd/qeli/releases).
 
 ## Запуск и конфигурация
 
@@ -38,8 +38,8 @@ SCM регистрирует настоящий `bin\qeli-cli.exe`, не CMD-ф�
 ```cmd
 qeli-cli.cmd --help
 qeli-cli.cmd version --json
-qeli-cli.cmd config validate --config "C:\VPN\office.ini"
-qeli-cli.cmd run --config "C:\VPN\office.ini"
+qeli-cli.cmd config validate --config "C:\VPN\client.ini"
+qeli-cli.cmd run --config "C:\VPN\client.ini"
 ```
 
 `run` работает в текущем процессе до Ctrl+C/Ctrl+Break. Не имеет неявного лимита
@@ -57,7 +57,7 @@ cleanup нельзя гарантировать, журналы восстано
 процесса и службы SYSTEM могут различаться; они не копируются автоматически.
 
 ```cmd
-qeli-cli.cmd config validate --config - --json < "C:\VPN\office.ini"
+qeli-cli.cmd config validate --config - --json < "C:\VPN\client.ini"
 ```
 
 В PowerShell 5.1 для текстового pipeline в stdin сначала задайте
@@ -79,6 +79,8 @@ GUI-предпочтения не меняют CLI-профиль. `windows_pers
 клиент со старой DLL; ошибка `Software Device callback bridge is missing` означает,
 что комплект нужно обновить целиком (при собственной сборке пересоберите native core).
 Создание устройства по-прежнему требует прав администратора; отключать UAC не нужно.
+
+Для Direct Peer задайте `peer_direct = true` в секции `[qeli]` файла для `--config`. Для продления в простое добавьте `peer_direct_idle = true` на обоих клиентах. Нужны DLL с Direct Peer и поддержка на сервере. С kill switch прямой путь доступен при полном туннеле через Wintun. С фильтрацией по приложениям и включённым kill switch трафик идёт через сервер. После правки INI заново подключите профиль.
 
 ## Команды
 
@@ -106,7 +108,7 @@ GUI-предпочтения не меняют CLI-профиль. `windows_pers
 
 ```cmd
 qeli-cli.cmd service install
-qeli-cli.cmd connect --config "C:\VPN\office.ini" --timeout 60
+qeli-cli.cmd connect --config "C:\VPN\client.ini" --timeout 60
 qeli-cli.cmd status --json
 qeli-cli.cmd wait --state connected --timeout 60
 qeli-cli.cmd logs --follow
@@ -141,7 +143,7 @@ CMD/batch:
 
 ```bat
 @echo off
-call qeli-cli.cmd connect --config "C:\VPN\office.ini" --timeout 60 --json
+call qeli-cli.cmd connect --config "C:\VPN\client.ini" --timeout 60 --json
 if errorlevel 1 exit /b %errorlevel%
 call qeli-cli.cmd status --json
 rem Выполните нужную работу через VPN.
@@ -152,7 +154,7 @@ exit /b %errorlevel%
 PowerShell:
 
 ```powershell
-& .\qeli-cli.cmd connect --config 'C:\VPN\office.ini' --timeout 60 --json
+& .\qeli-cli.cmd connect --config 'C:\VPN\client.ini' --timeout 60 --json
 if ($LASTEXITCODE -ne 0) { throw 'VPN connection failed' }
 $status = & .\qeli-cli.cmd status --json | ConvertFrom-Json
 $status.data.state

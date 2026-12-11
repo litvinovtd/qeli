@@ -311,17 +311,22 @@ Managed crypto/codec/config KAT и benchmark вынесены из production EX
 `dotnet run --project ../qeli-shared/QeliConformance -c Release -- selftest` и
 `... -- packetbench --ci`.
 
-## Состояние сборки и release gate 0.8.4
+## Проверки сборки 0.8.6
 
-Windows-клиент требует ABI 1.16 и использует типизированные path results для
-fail-closed roaming. Текущая `qeli.dll` пересобрана двумя независимыми проходами
-из исходника с digest, записанным в `native-libs/reproducibility/desktop.json`; canonical и EmbeddedResource-копии совпадают,
-`native-libs/provenance.py --check` проходит. После изменения Rust-исходника
-нужна новая A/B-пересборка. Перед публикацией 0.8.4 проверяйте:
+Windows-клиент требует ABI 1.16 и использует типизированные результаты смены пути
+для fail-closed roaming. Рецепт Windows DLL для GUI и CLI включает Direct Peer.
+В редакторе профиля DLL с этой поддержкой открывает два переключателя. С kill
+switch прямой путь допускается для полного туннеля через Wintun с точечными
+разрешениями Windows Firewall и WinDivert. [Условия и настройки](../docs/ru/manuals/DIRECT-PEER.md).
+
+Для штатной DLL нужны два независимых прохода из текущего исходника. Сведения о
+сборке хранятся в `native-libs/reproducibility/desktop.json`. Перед публикацией 0.8.6 проверьте:
 
 - пересобрать core только если изменилось Rust-дерево, но всегда заново собрать оба EXE;
 - пройти `native-libs/provenance.py --check`, hash/ABI/package/signing gates;
-- прогнать elevated Wintun full-tunnel, IPv4/IPv6/dual-stack, DNS, kill-switch, reconnect;
+- на стенде с повышенными правами проверить Wintun full-tunnel, IPv4/IPv6/dual-stack,
+  DNS, kill switch и переподключение. Для Direct Peer проверить UDP → TCP → сервер
+  и блокировку трафика вне разрешённых сокетов;
 - записать результат и SHA-256 проверенного EXE в release certification manifest.
 
 В согласованном объёме текущего аудита Windows VM недоступна: физические сетевые

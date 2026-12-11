@@ -21,7 +21,7 @@ full OpenWrt SDK. The proper from-source build is the package `Makefile` (rust f
   mipsel-unknown-linux-musl    — MT7621 / 7628 (tier-3 → nightly-2026-06-10 -Zbuild-std)
   armv7-unknown-linux-musleabihf — older ARMv7 routers (ipq40xx, mvebu v7)
 
-Client-only (`--no-default-features --features client-bin`) → no `ring`, builds on mips.
+MIPS uses `client-bin` without `ring`. ARM and x86_64 also enable `experimental-peer-client`.
 Creds from QELI_LAB_PASS. Run:  python qeli-openwrt/build/build_openwrt.py [--sync] [arch]
 """
 import argparse

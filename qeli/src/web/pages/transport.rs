@@ -14,7 +14,7 @@ pub async fn transport_page(State(state): State<Arc<ServerState>>, headers: Head
     }
 
     let html = LAYOUT
-        .replace("{{title}}", "Transport health")
+        .replace("{{title}}", "Status")
         .replace("{{assetver}}", &crate::server::web::assets::asset_ver())
         .replace("{{page}}", "transport")
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))

@@ -50,6 +50,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Manage administrator tokens for the Qeli HTTP API.
+    ApiToken {
+        #[command(subcommand)]
+        action: ApiTokenCommand,
+    },
     /// View or export the original license texts embedded in this executable.
     Licenses {
         #[arg(long, conflicts_with_all = ["export", "list"])]
@@ -309,6 +314,50 @@ enum Commands {
     },
 }
 
+#[derive(Subcommand)]
+enum ApiTokenCommand {
+    /// Issue a token and print its secret once.
+    Create {
+        #[arg(default_value = "admin")]
+        name: String,
+    },
+    /// Replace a named token immediately and print its new secret once.
+    Rotate {
+        #[arg(default_value = "admin")]
+        name: String,
+    },
+    /// Revoke a named token immediately.
+    Revoke {
+        #[arg(default_value = "admin")]
+        name: String,
+    },
+    /// List token names and issuance times as JSON.
+    #[command(alias = "status")]
+    List,
+}
+
+fn manage_api_token(action: ApiTokenCommand) -> anyhow::Result<()> {
+    use qeli::api_tokens::{self, Change};
+
+    let path = api_tokens::store_path();
+    let (name, change) = match action {
+        ApiTokenCommand::Create { name } => (name, Change::Issue),
+        ApiTokenCommand::Rotate { name } => (name, Change::Rotate),
+        ApiTokenCommand::Revoke { name } => (name, Change::Revoke),
+        ApiTokenCommand::List => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&api_tokens::list(&path)?)?
+            );
+            return Ok(());
+        }
+    };
+    if let Some(token) = api_tokens::change(&path, &name, change)? {
+        println!("{token}");
+    }
+    Ok(())
+}
+
 /// Read just the `logging` section from a config file so the logger can be set
 /// up before the rest of the config is parsed. Falls back to (info, stderr) on
 /// any error — the real parse later will surface config problems.
@@ -389,6 +438,7 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
     qeli::trace::init();
 
     match cli.command {
+        Commands::ApiToken { action } => manage_api_token(action)?,
         Commands::Licenses { .. } => unreachable!("handled before startup side effects"),
         Commands::Server { config } => {
             log::info!(

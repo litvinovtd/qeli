@@ -6,10 +6,11 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Controls.Shapes;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -66,19 +67,29 @@ public partial class MainWindow : Window
     private DispatcherTimer? _serviceTimer;
     private string _serviceLogText = "";
 
-    // Live stats (sampled once a second while connected): speed tiles + sparkline.
+    // Sample while connected even in the tray; only the visible dashboard is rendered.
     private DispatcherTimer? _statsTimer;
-    private long _prevUp, _prevDown, _prevStatsTick;
+    private readonly TunnelStats _tunnelStats;
+    private TunnelStats.Frame? _lastStats;
     private ServiceStatus? _svc;                      // last daemon snapshot (service mode)
 
     // Connecting spinner (rotating arc on the status dot).
     private DispatcherTimer? _spinTimer;
     private readonly RotateTransform _spinRotate = new();
 
-    public MainWindow()
+    public MainWindow() : this(new(), layoutOnly: false) { }
+
+    internal MainWindow(TunnelStats tunnelStats, bool layoutOnly)
     {
+        _tunnelStats = tunnelStats;
         InitializeComponent();
         _logView = new BufferedLogView(LogBox, _logs, () => VisibleLogKey);
+        ApplyTileLabels();
+        if (layoutOnly)
+        {
+            Closed += (_, _) => _logView.Dispose();
+            return;
+        }
         PropertyChanged += (_, change) =>
         {
             if (change.Property == IsVisibleProperty || change.Property == WindowStateProperty)
@@ -125,7 +136,6 @@ public partial class MainWindow : Window
                 (lastId != null ? _profiles.FirstOrDefault(x => x.Id == lastId) : null) ?? _profiles[0];
         }
         UpdateEmptyHint();
-        ApplyTileLabels();
         CheckReachabilityAll();
         ConfigureProbeTimer(); // start auto-poll (no-op when auto is off)
 
@@ -203,11 +213,8 @@ public partial class MainWindow : Window
         // Read its latest tail once on return, instead of copying it every second.
         if (visible && _serviceMode) TailServiceLog();
         _logView.SetActive(visible);
-        if (visible && _status == VpnStatus.Connected)
-        {
-            if (_statsTimer?.IsEnabled != true) StartStatsTimer();
-        }
-        else _statsTimer?.Stop();
+        if (visible) RenderStats(_serviceMode && TunnelStats.FreshConnectedService(_svc, DateTime.UtcNow) is null
+            ? null : _lastStats);
         if (visible && _status == VpnStatus.Connecting) StartSpinner();
         else _spinTimer?.Stop();
     }
@@ -317,6 +324,12 @@ public partial class MainWindow : Window
         bool nowService = ServiceManager.IsInstalled();
         bool changed = nowService != _serviceMode;
         _serviceMode = nowService;
+        if (changed)
+        {
+            _svc = null;
+            _tunnelStats.History.Clear();
+            ResetTiles();
+        }
         if (nowService)
         {
             ConnectBtn.IsEnabled = true;
@@ -680,6 +693,7 @@ public partial class MainWindow : Window
         ProfilesList.Classes.Set("locked", status is VpnStatus.Connected or VpnStatus.Connecting);
 
         if (status != VpnStatus.Connected) StopStatsTimer();
+        ToolTip.SetTip(DetailText, null);
 
         switch (status)
         {
@@ -696,8 +710,14 @@ public partial class MainWindow : Window
                 StatusDot.Fill = B("StatusConnected");
                 StatusText.Text = Loc.T("StatusConnected");
                 StatusText.Foreground = B("Fg");
+                // The address tiles use typed fields, but keep the existing degraded
+                // warning visible in the status banner rather than mixing it with an IP.
+                const string degradedMarker = " (degraded:";
+                int warning = extra?.IndexOf(degradedMarker, StringComparison.Ordinal) ?? -1;
+                DetailText.Text = warning >= 0 ? extra![(warning + 1)..] : Selected?.Endpoint ?? "";
+                if (warning >= 0) ToolTip.SetTip(DetailText, DetailText.Text);
                 ConnectBtn.Content = Loc.T("Disconnect");
-                if (CanRenderUi && _statsTimer?.IsEnabled != true) StartStatsTimer();
+                if (_statsTimer?.IsEnabled != true) StartStatsTimer();
                 break;
 
             case VpnStatus.Error:
@@ -726,12 +746,21 @@ public partial class MainWindow : Window
         RenderStatus(_status, _lastExtra);
     }
 
-    private void ApplyTileLabels()
+    internal void ApplyTileLabels()
     {
         DownLabel.Text = "↓ " + Loc.T("StatDownload");
         UpLabel.Text = "↑ " + Loc.T("StatUpload");
         SessionLabel.Text = "⏱ " + Loc.T("StatSession");
         IpLabel.Text = Loc.T("StatTunnelIp");
+        TrafficLegend.Text = Loc.T("TrafficLegend");
+        SetCopyLabel(CopyIpv4, Loc.T("CopyIpv4"));
+        SetCopyLabel(CopyIpv6, Loc.T("CopyIpv6"));
+
+        static void SetCopyLabel(Button button, string text)
+        {
+            ToolTip.SetTip(button, text);
+            AutomationProperties.SetName(button, text);
+        }
     }
 
     // ── per-profile log helpers ─────────────────────────────────────────────────────
@@ -776,8 +805,6 @@ public partial class MainWindow : Window
         SearchPlaceholder.IsVisible = string.IsNullOrEmpty(SearchBox.Text);
     }
 
-    // Collapsible log: hidden by default so the chart gets the space; the header bar
-    // (with version/about) stays at the bottom, aligned with New/Import on the left.
     // Log toolbar actions (the log fills the right column and is always open).
     private void OnCopyLog(object? sender, RoutedEventArgs e)
     {
@@ -1208,62 +1235,84 @@ public partial class MainWindow : Window
         catch { return false; }
     }
 
-    // ── live stats: speed tiles, session, IP + throughput sparkline ───────────────
-    private (long up, long down, DateTime? since) StatsSource() => _serviceMode
-        ? (_svc?.BytesUp ?? 0, _svc?.BytesDown ?? 0, _svc?.Since)
-        : (_tunnel.BytesUp, _tunnel.BytesDown, _tunnel.ConnectedSince);
-
+    // ── live stats: speed tiles, session, addresses and throughput graph ─────────
     private void StartStatsTimer()
     {
-        var (up, down, since) = StatsSource();
-        _prevUp = up; _prevDown = down; _prevStatsTick = Environment.TickCount64;
         _statsTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _statsTimer.Tick -= StatsTick;
         _statsTimer.Tick += StatsTick;
         _statsTimer.Start();
-        RenderStats(up, down, since, 0, 0); // Fresh totals; wait for a real rate interval.
+        StatsTick(null, EventArgs.Empty);
     }
 
     private void StopStatsTimer()
     {
         _statsTimer?.Stop();
+        _tunnelStats.History.Pause();
         ResetTiles();
     }
 
     private void ResetTiles()
     {
-        if (DownVal == null) return;
-        DownVal.Text = UpVal.Text = SessionVal.Text = IpVal.Text = "—";
-        TotalDownVal.Text = TotalUpVal.Text = "—";
-        SessionSubVal.Text = IpSubVal.Text = "";
+        _lastStats = null;
+        if (CanRenderUi) RenderStats(null);
+        else RenderAddresses(DesktopTunnelAddresses.Empty);
     }
 
     private void StatsTick(object? sender, EventArgs e)
     {
-        if (!CanRenderUi || _status != VpnStatus.Connected) return; // Reject stale queued ticks too.
-        var (up, down, since) = StatsSource();
-        long now = Environment.TickCount64;
-        double secs = Math.Max(now - _prevStatsTick, 1) / 1000.0;
-        long upRate = (long)Math.Max((up - _prevUp) / secs, 0);
-        long downRate = (long)Math.Max((down - _prevDown) / secs, 0);
-        _prevUp = up; _prevDown = down; _prevStatsTick = now;
-
-        RenderStats(up, down, since, upRate, downRate);
+        if (_exiting || _status != VpnStatus.Connected) return;
+        _lastStats = _serviceMode
+            ? _tunnelStats.ObserveService(_svc, DateTime.UtcNow)
+            : _tunnelStats.ObserveLocal(Environment.TickCount64, _tunnel.BytesUp, _tunnel.BytesDown,
+                _tunnel.ConnectedSince, _tunnel.TunnelAddresses);
+        // For a hidden window keep collecting bounded samples, without layout/drawing.
+        if (CanRenderUi) RenderStats(_lastStats);
     }
 
-    private void RenderStats(long up, long down, DateTime? since, long upRate, long downRate)
+    internal void RenderStats(TunnelStats.Frame? stats)
     {
-        DownVal.Text = FormatRate(downRate);
-        UpVal.Text = FormatRate(upRate);
-        SessionVal.Text = since is DateTime t ? FormatDuration(DateTime.Now - t) : "—";
-        IpVal.Text = string.IsNullOrEmpty(_lastExtra) ? "—" : _lastExtra;
-
-        // Context sub-lines: session totals (since connect), session start, wire mode.
-        TotalDownVal.Text = Loc.F("StatTotal", FormatBytes(down));
-        TotalUpVal.Text = Loc.F("StatTotal", FormatBytes(up));
-        SessionSubVal.Text = since is DateTime s ? Loc.F("StatSince", s.ToString("HH:mm")) : "";
-        IpSubVal.Text = Selected?.WireMode ?? "";
+        DownVal.Text = stats?.Rate is { } rate ? FormatRate((long)rate.Down) : "—";
+        UpVal.Text = stats?.Rate is { } upRate ? FormatRate((long)upRate.Up) : "—";
+        SessionVal.Text = stats?.Since is DateTime t ? FormatDuration(DateTime.Now - t) : "—";
+        TotalDownVal.Text = stats is { } down ? Loc.F("StatTotal", FormatBytes(down.Down)) : "—";
+        TotalUpVal.Text = stats is { } up ? Loc.F("StatTotal", FormatBytes(up.Up)) : "—";
+        SessionSubVal.Text = stats?.Since is DateTime s ? Loc.F("StatSince", s.ToString("HH:mm")) : "";
+        IpSubVal.Text = stats is null ? "" : Selected?.WireMode ?? "";
+        RenderAddresses(stats?.Addresses ?? DesktopTunnelAddresses.Empty);
+        TrafficGraph.Update(_tunnelStats.History.Samples);
+        TrafficScale.Text = TrafficGraph.Maximum == 0 ? "—" : FormatRate((long)TrafficGraph.Maximum);
     }
+
+    private void RenderAddresses(DesktopTunnelAddresses addresses)
+    {
+        Set(IpVal, CopyIpv4, addresses.Ipv4);
+        Set(Ip6Val, CopyIpv6, addresses.Ipv6);
+
+        static void Set(TextBlock label, Button copy, string? address)
+        {
+            label.Text = address ?? "—";
+            ToolTip.SetTip(label, address);
+            copy.IsEnabled = address is not null;
+        }
+    }
+
+    private async void OnCopyIp(object? sender, RoutedEventArgs e)
+    {
+        if (_status != VpnStatus.Connected || _exiting || Clipboard is not { } clipboard) return;
+        var addresses = _serviceMode
+            ? TunnelStats.FreshConnectedService(_svc, DateTime.UtcNow)?.Addresses
+            : _tunnel.TunnelAddresses;
+        if (addresses is null) return;
+        bool ipv6 = ReferenceEquals(sender, CopyIpv6);
+        if (ipv6 ? addresses.Ipv6 != Ip6Val.Text : addresses.Ipv4 != IpVal.Text) return;
+        try { await CopyAddressAsync(clipboard, addresses, ipv6); }
+        catch (Exception error) { OnLog($"Cannot copy IP: {error.Message}"); }
+    }
+
+    internal static Task CopyAddressAsync(IClipboard clipboard, DesktopTunnelAddresses addresses, bool ipv6)
+        => (ipv6 ? addresses.Ipv6 : addresses.Ipv4) is { } address
+            ? clipboard.SetTextAsync(address) : Task.CompletedTask;
 
     private static string FormatRate(long bytesPerSec)
     {

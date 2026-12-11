@@ -91,16 +91,36 @@ pub async fn run_sampler(
 ) {
     let mut tick = tokio::time::interval(SAMPLE_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut reported = None;
+    let mut unavailable_since = None;
     while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
-        sample_once(&metrics, &tun_names).await;
+        if sample_once(&metrics, &tun_names).await {
+            if reported == Some(false) {
+                super::notify::fire(
+                    super::notify::Event::WorkerRecovered,
+                    "The VPN worker responds again.",
+                );
+            }
+            reported = Some(true);
+            unavailable_since = None;
+        } else {
+            let start = unavailable_since.get_or_insert_with(Instant::now);
+            if start.elapsed() >= Duration::from_secs(30) && reported != Some(false) {
+                reported = Some(false);
+                super::notify::fire(
+                    super::notify::Event::WorkerUnavailable,
+                    "The VPN worker did not respond for at least 30 seconds.",
+                );
+            }
+        }
     }
 }
 
-async fn sample_once(m: &MetricsState, tun_names: &[String]) {
-    sample_with_socket(m, tun_names, &crate::server::control::control_socket_path()).await;
+async fn sample_once(m: &MetricsState, tun_names: &[String]) -> bool {
+    sample_with_socket(m, tun_names, &crate::server::control::control_socket_path()).await
 }
 
-async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path: &str) {
+async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path: &str) -> bool {
     let now = Instant::now();
     let cpu_now = cpu_times();
     let mem = mem_info();
@@ -186,8 +206,10 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
         "up_mbps": round1(up_mbps),
         "down_mbps": round1(down_mbps),
         "clients": clients,
+        "worker_responding": aggregate.is_some(),
     });
     *m.latest.lock().await = snap;
+    aggregate.is_some()
 }
 
 //  /proc + syscall readers (all best-effort; None on any parse failure)

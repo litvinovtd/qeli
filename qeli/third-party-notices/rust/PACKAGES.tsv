@@ -9,7 +9,7 @@ anstyle	1.0.14	MIT OR Apache-2.0	940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e
 anstyle-parse	1.0.0	MIT OR Apache-2.0	52ce7f38b242319f7cabaa6813055467063ecdc9d355bbb4ce0c68908cd8130e	https://static.crates.io/crates/anstyle-parse/anstyle-parse-1.0.0.crate
 anstyle-query	1.1.5	MIT OR Apache-2.0	40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc	https://static.crates.io/crates/anstyle-query/anstyle-query-1.1.5.crate
 anstyle-wincon	3.0.11	MIT OR Apache-2.0	291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d	https://static.crates.io/crates/anstyle-wincon/anstyle-wincon-3.0.11.crate
-anyhow	1.0.104	MIT OR Apache-2.0	330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470	https://static.crates.io/crates/anyhow/anyhow-1.0.104.crate
+anyhow	1.0.105	MIT OR Apache-2.0	2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902	https://static.crates.io/crates/anyhow/anyhow-1.0.105.crate
 arc-swap	1.9.2	MIT OR Apache-2.0	c049c0be4daef0b145cb3555416b3b8ef5b7888a38aea1a3a155801fe7b0810b	https://static.crates.io/crates/arc-swap/arc-swap-1.9.2.crate
 argon2	0.6.0	MIT OR Apache-2.0	134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c	https://static.crates.io/crates/argon2/argon2-0.6.0.crate
 asn1-rs	0.7.2	MIT OR Apache-2.0	b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8	https://static.crates.io/crates/asn1-rs/asn1-rs-0.7.2.crate
@@ -24,7 +24,6 @@ axum-server	0.9.2	MIT	3766086d344b8f8d2a9cf6fb211b581de5b160e052d7bc75a92e58cc41
 base64	0.23.1	MIT OR Apache-2.0	ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5	https://static.crates.io/crates/base64/base64-0.23.1.crate
 base64ct	1.8.3	Apache-2.0 OR MIT	2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06	https://static.crates.io/crates/base64ct/base64ct-1.8.3.crate
 bit-vec	0.9.1	Apache-2.0 OR MIT	b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51	https://static.crates.io/crates/bit-vec/bit-vec-0.9.1.crate
-bitflags	1.3.2	MIT/Apache-2.0	bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a	https://static.crates.io/crates/bitflags/bitflags-1.3.2.crate
 blake2	0.11.0	MIT OR Apache-2.0	5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f	https://static.crates.io/crates/blake2/blake2-0.11.0.crate
 block-buffer	0.12.1	MIT OR Apache-2.0	d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa	https://static.crates.io/crates/block-buffer/block-buffer-0.12.1.crate
 bytes	1.12.2	MIT	776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c	https://static.crates.io/crates/bytes/bytes-1.12.2.crate
@@ -35,9 +34,9 @@ chacha20	0.10.2	MIT OR Apache-2.0	65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2
 chacha20poly1305	0.11.0	Apache-2.0 OR MIT	9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb	https://static.crates.io/crates/chacha20poly1305/chacha20poly1305-0.11.0.crate
 cipher	0.4.4	MIT OR Apache-2.0	773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad	https://static.crates.io/crates/cipher/cipher-0.4.4.crate
 cipher	0.5.2	MIT OR Apache-2.0	e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c	https://static.crates.io/crates/cipher/cipher-0.5.2.crate
-clap	4.6.7	MIT OR Apache-2.0	aa8876b300ab35ba921adea3dfd70157a46249b33f95c9084ae5709785478946	https://static.crates.io/crates/clap/clap-4.6.7.crate
-clap_builder	4.6.7	MIT OR Apache-2.0	ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d	https://static.crates.io/crates/clap_builder/clap_builder-4.6.7.crate
-clap_derive	4.6.7	MIT OR Apache-2.0	f9c751b79415d4e559e3d1fcf128e09e720eb673a06d26cf6f392d37d75b66e0	https://static.crates.io/crates/clap_derive/clap_derive-4.6.7.crate
+clap	4.6.10	MIT OR Apache-2.0	50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3	https://static.crates.io/crates/clap/clap-4.6.10.crate
+clap_builder	4.6.10	MIT OR Apache-2.0	a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590	https://static.crates.io/crates/clap_builder/clap_builder-4.6.10.crate
+clap_derive	4.6.9	MIT OR Apache-2.0	b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7	https://static.crates.io/crates/clap_derive/clap_derive-4.6.9.crate
 clap_lex	1.1.0	MIT OR Apache-2.0	c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9	https://static.crates.io/crates/clap_lex/clap_lex-1.1.0.crate
 cmov	0.5.4	Apache-2.0 OR MIT	0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a	https://static.crates.io/crates/cmov/cmov-0.5.4.crate
 colorchoice	1.0.5	MIT OR Apache-2.0	1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570	https://static.crates.io/crates/colorchoice/colorchoice-1.0.5.crate
@@ -49,12 +48,9 @@ crypto-common	0.1.7	MIT OR Apache-2.0	78c8292055d1c1df0cce5d180393dc8cce0abec0a7
 crypto-common	0.2.2	MIT OR Apache-2.0	ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453	https://static.crates.io/crates/crypto-common/crypto-common-0.2.2.crate
 ctr	0.9.2	MIT OR Apache-2.0	0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835	https://static.crates.io/crates/ctr/ctr-0.9.2.crate
 ctutils	0.4.8	Apache-2.0 OR MIT	261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f	https://static.crates.io/crates/ctutils/ctutils-0.4.8.crate
-curve25519-dalek	5.0.0	BSD-3-Clause	b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23	https://static.crates.io/crates/curve25519-dalek/curve25519-dalek-5.0.0.crate
+curve25519-dalek	5.1.0	BSD-3-Clause	94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f	https://static.crates.io/crates/curve25519-dalek/curve25519-dalek-5.1.0.crate
 curve25519-dalek-derive	0.1.1	MIT/Apache-2.0	f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3	https://static.crates.io/crates/curve25519-dalek-derive/curve25519-dalek-derive-0.1.1.crate
 data-encoding	2.11.0	MIT	a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8	https://static.crates.io/crates/data-encoding/data-encoding-2.11.0.crate
-defmt	1.1.1	MIT OR Apache-2.0	e2953bfe4f93bbd20cc71198842756f77d161884c99ebbabc41d80231ded88d1	https://static.crates.io/crates/defmt/defmt-1.1.1.crate
-defmt-macros	1.1.1	MIT OR Apache-2.0	bad9c72e7ca2137e0dc3813245a0d282fd6daad32fd800af018306a9169b5fe8	https://static.crates.io/crates/defmt-macros/defmt-macros-1.1.1.crate
-defmt-parser	1.0.0	MIT OR Apache-2.0	10d60334b3b2e7c9d91ef8150abfb6fa4c1c39ebbcf4a81c2e346aad939fee3e	https://static.crates.io/crates/defmt-parser/defmt-parser-1.0.0.crate
 der	0.8.1	Apache-2.0 OR MIT	a69dedd701da44b0536442edf09c81a64b0ab97a7a4a5e3d1971f00027cbc63d	https://static.crates.io/crates/der/der-0.8.1.crate
 der-parser	10.0.0	MIT OR Apache-2.0	07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6	https://static.crates.io/crates/der-parser/der-parser-10.0.0.crate
 deranged	0.5.8	MIT OR Apache-2.0	7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c	https://static.crates.io/crates/deranged/deranged-0.5.8.crate
@@ -62,7 +58,7 @@ digest	0.11.3	MIT OR Apache-2.0	f1dd6dbb5841937940781866fa1281a1ff7bd3bf82709144
 displaydoc	0.2.6	MIT OR Apache-2.0	1ac70aa55017e108007fbaf5aa0f54b021c98f92ff8af59d42eda9da96e3dd4f	https://static.crates.io/crates/displaydoc/displaydoc-0.2.6.crate
 either	1.16.0	MIT OR Apache-2.0	91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e	https://static.crates.io/crates/either/either-1.16.0.crate
 env_filter	2.0.0	MIT OR Apache-2.0	900d271a03799a1ee8d1ca9b19893b48ca674a9284fefcfb85f05e74ed314217	https://static.crates.io/crates/env_filter/env_filter-2.0.0.crate
-env_logger	0.11.11	MIT OR Apache-2.0	de671bd27a75a797dc9ae289ba1e77276e75e2026408aab65185384e2d5cd3f6	https://static.crates.io/crates/env_logger/env_logger-0.11.11.crate
+env_logger	0.11.12	MIT OR Apache-2.0	82bdfc6e01c305a3ea46ed815b06ac0b379d7c5eac588fa4464048d731c4dcdf	https://static.crates.io/crates/env_logger/env_logger-0.11.12.crate
 equivalent	1.0.2	Apache-2.0 OR MIT	877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f	https://static.crates.io/crates/equivalent/equivalent-1.0.2.crate
 errno	0.3.14	MIT OR Apache-2.0	39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb	https://static.crates.io/crates/errno/errno-0.3.14.crate
 fiat-crypto	0.3.0	MIT OR Apache-2.0 OR BSD-1-Clause	64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24	https://static.crates.io/crates/fiat-crypto/fiat-crypto-0.3.0.crate
@@ -79,12 +75,12 @@ generic-array	0.14.7	MIT	85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499
 getrandom	0.2.17	MIT OR Apache-2.0	ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0	https://static.crates.io/crates/getrandom/getrandom-0.2.17.crate
 getrandom	0.4.3	MIT OR Apache-2.0	300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099	https://static.crates.io/crates/getrandom/getrandom-0.4.3.crate
 ghash	0.5.1	Apache-2.0 OR MIT	f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1	https://static.crates.io/crates/ghash/ghash-0.5.1.crate
-h2	0.4.20	MIT	7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118	https://static.crates.io/crates/h2/h2-0.4.20.crate
+h2	0.4.21	MIT	b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8	https://static.crates.io/crates/h2/h2-0.4.21.crate
 hashbrown	0.17.1	MIT OR Apache-2.0	ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a	https://static.crates.io/crates/hashbrown/hashbrown-0.17.1.crate
 heck	0.5.0	MIT OR Apache-2.0	2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea	https://static.crates.io/crates/heck/heck-0.5.0.crate
 hkdf	0.13.0	MIT OR Apache-2.0	4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018	https://static.crates.io/crates/hkdf/hkdf-0.13.0.crate
 hmac	0.13.0	MIT OR Apache-2.0	6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f	https://static.crates.io/crates/hmac/hmac-0.13.0.crate
-http	1.5.0	MIT OR Apache-2.0	918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0	https://static.crates.io/crates/http/http-1.5.0.crate
+http	1.6.0	MIT OR Apache-2.0	a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05	https://static.crates.io/crates/http/http-1.6.0.crate
 http-body	1.0.1	MIT	1efedce1fb8e6913f23e0c92de8e62cd5b772a67e7b3946df930a62566c93184	https://static.crates.io/crates/http-body/http-body-1.0.1.crate
 http-body-util	0.1.3	MIT	b021d93e26becf5dc7e1b75b1bed1fd93124b374ceb73f43d4d4eafec896a64a	https://static.crates.io/crates/http-body-util/http-body-util-0.1.3.crate
 httparse	1.10.1	MIT OR Apache-2.0	6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87	https://static.crates.io/crates/httparse/httparse-1.10.1.crate
@@ -95,11 +91,12 @@ hyper-util	0.1.20	MIT	96547c2556ec9d12fb1578c4eaf448b04993e7fb79cbaad930a656880a
 indexmap	2.14.0	Apache-2.0 OR MIT	d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9	https://static.crates.io/crates/indexmap/indexmap-2.14.0.crate
 inout	0.1.4	MIT OR Apache-2.0	879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01	https://static.crates.io/crates/inout/inout-0.1.4.crate
 inout	0.2.2	MIT OR Apache-2.0	4250ce6452e92010fdf7268ccc5d14faa80bb12fc741938534c58f16804e03c7	https://static.crates.io/crates/inout/inout-0.2.2.crate
-ipnet	2.12.2	MIT OR Apache-2.0	791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0	https://static.crates.io/crates/ipnet/ipnet-2.12.2.crate
+ipnet	2.12.3	MIT OR Apache-2.0	007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433	https://static.crates.io/crates/ipnet/ipnet-2.12.3.crate
 is_terminal_polyfill	1.70.2	MIT OR Apache-2.0	a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695	https://static.crates.io/crates/is_terminal_polyfill/is_terminal_polyfill-1.70.2.crate
 itoa	1.0.18	MIT OR Apache-2.0	8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682	https://static.crates.io/crates/itoa/itoa-1.0.18.crate
-jiff	0.2.31	Unlicense OR MIT	ccfe6121cbe750cf81efa362d85c0bde7ea298ec43092d3a193baca59cdbd634	https://static.crates.io/crates/jiff/jiff-0.2.31.crate
-jiff-static	0.2.31	Unlicense OR MIT	e165e897f662d428f3cd3828a919dbe067c2d42bb1031eede74ef9d27ecdedd2	https://static.crates.io/crates/jiff-static/jiff-static-0.2.31.crate
+jiff	1.0.3	Unlicense OR MIT	107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f	https://static.crates.io/crates/jiff/jiff-1.0.3.crate
+jiff-core	1.0.2	Unlicense OR MIT	d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f	https://static.crates.io/crates/jiff-core/jiff-core-1.0.2.crate
+jiff-static	1.0.3	Unlicense OR MIT	4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8	https://static.crates.io/crates/jiff-static/jiff-static-1.0.3.crate
 jni	0.21.1	MIT/Apache-2.0	1a87aa2bb7d2af34197c04845522473242e1aa17c12f4935d5856491a7fb8c97	https://static.crates.io/crates/jni/jni-0.21.1.crate
 jni-sys	0.3.1	MIT OR Apache-2.0	41a652e1f9b6e0275df1f15b32661cf0d4b78d4d87ddec5e0c3c20f097433258	https://static.crates.io/crates/jni-sys/jni-sys-0.3.1.crate
 jni-sys	0.4.1	MIT OR Apache-2.0	c6377a88cb3910bee9b0fa88d4f42e1d2da8e79915598f65fb0c7ee14c878af2	https://static.crates.io/crates/jni-sys/jni-sys-0.4.1.crate
@@ -129,18 +126,18 @@ password-hash	0.6.1	MIT OR Apache-2.0	aab41826031698d6ffcd9cff78ef56ef998e39dc7e
 pem	4.0.0	MIT	d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120	https://static.crates.io/crates/pem/pem-4.0.0.crate
 percent-encoding	2.3.2	MIT OR Apache-2.0	9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220	https://static.crates.io/crates/percent-encoding/percent-encoding-2.3.2.crate
 phc	0.6.1	Apache-2.0 OR MIT	44dc769b75f93afdddd8c7fa12d685292ddeff1e66f7f0f3a234cf1818afe892	https://static.crates.io/crates/phc/phc-0.6.1.crate
-pin-project-lite	0.2.17	Apache-2.0 OR MIT	a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd	https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.17.crate
+pin-project-lite	0.2.19	Apache-2.0 OR MIT	f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe	https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.19.crate
 pkcs8	0.11.0	Apache-2.0 OR MIT	451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7	https://static.crates.io/crates/pkcs8/pkcs8-0.11.0.crate
 poly1305	0.9.0	Apache-2.0 OR MIT	a00baa632505d05512f48a963e16051c54fda9a95cc9acea1a4e3c90991c4a2e	https://static.crates.io/crates/poly1305/poly1305-0.9.0.crate
 polyval	0.6.2	Apache-2.0 OR MIT	9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25	https://static.crates.io/crates/polyval/polyval-0.6.2.crate
 portable-atomic	1.15.0	Apache-2.0 OR MIT	05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85	https://static.crates.io/crates/portable-atomic/portable-atomic-1.15.0.crate
 portable-atomic-util	0.2.7	Apache-2.0 OR MIT	c2a106d1259c23fac8e543272398ae0e3c0b8d33c88ed73d0cc71b0f1d902618	https://static.crates.io/crates/portable-atomic-util/portable-atomic-util-0.2.7.crate
 powerfmt	0.2.0	MIT OR Apache-2.0	439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391	https://static.crates.io/crates/powerfmt/powerfmt-0.2.0.crate
-proc-macro2	1.0.106	MIT OR Apache-2.0	8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934	https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.106.crate
-qrcode	0.14.1	MIT OR Apache-2.0	d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec	https://static.crates.io/crates/qrcode/qrcode-0.14.1.crate
-quote	1.0.46	MIT OR Apache-2.0	dfbc457d0c7a0759a614551b11a6409e5951f6c7537be1f1b7682b9ae9230368	https://static.crates.io/crates/quote/quote-1.0.46.crate
+proc-macro2	1.0.107	MIT OR Apache-2.0	985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9	https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate
+qrcode	0.15.0	MIT OR Apache-2.0	ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d	https://static.crates.io/crates/qrcode/qrcode-0.15.0.crate
+quote	1.0.47	MIT OR Apache-2.0	1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001	https://static.crates.io/crates/quote/quote-1.0.47.crate
 r-efi	6.0.0	MIT OR Apache-2.0 OR LGPL-2.1-or-later	f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf	https://static.crates.io/crates/r-efi/r-efi-6.0.0.crate
-rand	0.10.3	MIT OR Apache-2.0	65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af	https://static.crates.io/crates/rand/rand-0.10.3.crate
+rand	0.10.4	MIT OR Apache-2.0	8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11	https://static.crates.io/crates/rand/rand-0.10.4.crate
 rand_core	0.10.1	MIT OR Apache-2.0	63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69	https://static.crates.io/crates/rand_core/rand_core-0.10.1.crate
 rand_core	0.6.4	MIT OR Apache-2.0	ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c	https://static.crates.io/crates/rand_core/rand_core-0.6.4.crate
 rcgen	0.14.10	MIT OR Apache-2.0	8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8	https://static.crates.io/crates/rcgen/rcgen-0.14.10.crate
@@ -150,21 +147,21 @@ regex-syntax	0.8.11	MIT OR Apache-2.0	d6f6ff9a378485b298a5286656da665ba74413d36d
 ring	0.17.14	Apache-2.0 AND ISC	a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7	https://static.crates.io/crates/ring/ring-0.17.14.crate
 rustc_version	0.4.1	MIT OR Apache-2.0	cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92	https://static.crates.io/crates/rustc_version/rustc_version-0.4.1.crate
 rusticata-macros	4.1.0	MIT/Apache-2.0	faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632	https://static.crates.io/crates/rusticata-macros/rusticata-macros-4.1.0.crate
-rustls	0.23.46	Apache-2.0 OR ISC OR MIT	48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf	https://static.crates.io/crates/rustls/rustls-0.23.46.crate
+rustls	0.23.47	Apache-2.0 OR ISC OR MIT	4ac0e747c10d93d873fd4c50b26ef47ad92d1bfb48f6922003bb514070f6e88c	https://static.crates.io/crates/rustls/rustls-0.23.47.crate
 rustls-pki-types	1.15.0	MIT OR Apache-2.0	764899a24af3980067ee14bc143654f297b22eaebfe3c7b6b211920a5a59b046	https://static.crates.io/crates/rustls-pki-types/rustls-pki-types-1.15.0.crate
 rustls-webpki	0.103.16	ISC	4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281	https://static.crates.io/crates/rustls-webpki/rustls-webpki-0.103.16.crate
 rustversion	1.0.22	MIT OR Apache-2.0	b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d	https://static.crates.io/crates/rustversion/rustversion-1.0.22.crate
 ryu	1.0.23	Apache-2.0 OR BSL-1.0	9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f	https://static.crates.io/crates/ryu/ryu-1.0.23.crate
 same-file	1.0.6	Unlicense/MIT	93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502	https://static.crates.io/crates/same-file/same-file-1.0.6.crate
 semver	1.0.28	MIT OR Apache-2.0	8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd	https://static.crates.io/crates/semver/semver-1.0.28.crate
-serde	1.0.229	MIT OR Apache-2.0	4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba	https://static.crates.io/crates/serde/serde-1.0.229.crate
-serde_core	1.0.229	MIT OR Apache-2.0	67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48	https://static.crates.io/crates/serde_core/serde_core-1.0.229.crate
-serde_derive	1.0.229	MIT OR Apache-2.0	e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348	https://static.crates.io/crates/serde_derive/serde_derive-1.0.229.crate
+serde	1.0.230	MIT OR Apache-2.0	8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9	https://static.crates.io/crates/serde/serde-1.0.230.crate
+serde_core	1.0.230	MIT OR Apache-2.0	10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28	https://static.crates.io/crates/serde_core/serde_core-1.0.230.crate
+serde_derive	1.0.230	MIT OR Apache-2.0	b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e	https://static.crates.io/crates/serde_derive/serde_derive-1.0.230.crate
 serde_ignored	0.1.14	MIT OR Apache-2.0	115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798	https://static.crates.io/crates/serde_ignored/serde_ignored-0.1.14.crate
-serde_json	1.0.154	MIT OR Apache-2.0	e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6	https://static.crates.io/crates/serde_json/serde_json-1.0.154.crate
+serde_json	1.0.157	MIT OR Apache-2.0	debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc	https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate
 serde_path_to_error	0.1.20	MIT OR Apache-2.0	10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457	https://static.crates.io/crates/serde_path_to_error/serde_path_to_error-0.1.20.crate
 serde_urlencoded	0.7.1	MIT/Apache-2.0	d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd	https://static.crates.io/crates/serde_urlencoded/serde_urlencoded-0.7.1.crate
-sha2	0.11.1	MIT OR Apache-2.0	47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19	https://static.crates.io/crates/sha2/sha2-0.11.1.crate
+sha2	0.11.3	MIT OR Apache-2.0	820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c	https://static.crates.io/crates/sha2/sha2-0.11.3.crate
 sha3	0.12.0	MIT OR Apache-2.0	bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759	https://static.crates.io/crates/sha3/sha3-0.12.0.crate
 shake	0.1.0	MIT OR Apache-2.0	09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a	https://static.crates.io/crates/shake/shake-0.1.0.crate
 shlex	2.0.1	MIT OR Apache-2.0	f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba	https://static.crates.io/crates/shlex/shlex-2.0.1.crate
@@ -177,7 +174,7 @@ sponge-cursor	0.1.0	MIT OR Apache-2.0	3a0219bd7d979d58245a4f41f695e1ac9f8befdffa
 strsim	0.11.1	MIT	7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f	https://static.crates.io/crates/strsim/strsim-0.11.1.crate
 subtle	2.6.1	BSD-3-Clause	13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292	https://static.crates.io/crates/subtle/subtle-2.6.1.crate
 syn	2.0.118	MIT OR Apache-2.0	1b9ae57f904213ebb649ce6895b8a66c66f0203b9319718f69a5612a065b1422	https://static.crates.io/crates/syn/syn-2.0.118.crate
-syn	3.0.3	MIT OR Apache-2.0	53e9bae58849f64dfa4f5d5ae372c8341f7305f82a3868709269343628b659a3	https://static.crates.io/crates/syn/syn-3.0.3.crate
+syn	3.0.10	MIT OR Apache-2.0	4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79	https://static.crates.io/crates/syn/syn-3.0.10.crate
 sync_wrapper	1.0.2	Apache-2.0	0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263	https://static.crates.io/crates/sync_wrapper/sync_wrapper-1.0.2.crate
 synstructure	0.13.2	MIT	728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2	https://static.crates.io/crates/synstructure/synstructure-0.13.2.crate
 thiserror	1.0.69	MIT OR Apache-2.0	b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52	https://static.crates.io/crates/thiserror/thiserror-1.0.69.crate

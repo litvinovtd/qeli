@@ -883,7 +883,20 @@ SDK и глобальные настройки не изменялись.
 feed. CI точного среза, проверки архитектур и строгая проверка архива обязательны.
 
 
-### Current 0.8.5 release source cut
+### 0.8.6 candidate source pin
+
+The feed recipe pins commit `0d6f3f4d1f7d4ccb6544f4e89848b9dd31df71d8` and the
+SDK 24.10.4 source archive with SHA-256
+`fac5a317b5ef24b20ee39abdb7d026f4038430f241457428183c692d445bc479`.
+Two independent SDK exports produced the same archive. The SDK prepare step
+matched the pinned source tree. This verifies download and prepare, not an IPK
+build, an upgrade, or a physical router.
+
+Два независимых экспорта SDK дали одинаковый архив; результат SDK prepare
+сверен с закреплённым срезом. Это проверка скачивания и подготовки исходников,
+а не сборка IPK, обновление или испытание на физическом роутере.
+
+### Previous release source cut (0.8.5)
 
 Source commit: `e1706f977e1d27e9dfd7075c702ab9857f0ddbce`.
 Two stock OpenWrt SDK 24.10.4 Git exports match at SHA-256

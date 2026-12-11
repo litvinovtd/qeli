@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// Served straight from the supervisor's 1 Hz sampler — no per-request /proc work.
 pub async fn get_system(
     State(state): State<Arc<ServerState>>,
-    _guard: auth::AuthGuard,
+    _guard: auth::MetricsGuard,
 ) -> Result<Json<Value>, AuthError> {
     Ok(Json(state.metrics.latest_json().await))
 }
@@ -19,7 +19,7 @@ pub async fn get_system(
 /// the dashboard renders as the live network-load chart.
 pub async fn get_metrics(
     State(state): State<Arc<ServerState>>,
-    _guard: auth::AuthGuard,
+    _guard: auth::MetricsGuard,
 ) -> Result<Json<Value>, AuthError> {
     Ok(Json(state.metrics.history_json().await))
 }

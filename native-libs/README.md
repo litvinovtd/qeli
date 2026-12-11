@@ -18,7 +18,20 @@
 
 ## Содержимое
 
-Текущая нативная квалификация 0.8.5:
+Нативные библиотеки кандидата 0.8.6
+
+Данные о поставляемых копиях Windows x64, macOS universal2 и Android
+arm64-v8a/x86_64 приведены в [PROVENANCE](PROVENANCE) и файлах
+[воспроизводимости](reproducibility/). Они фиксируют точный исходный коммит
+для записанной сборки. После изменений исходников совместимость и хеши
+нужно снова сверить с кандидатом выпуска.
+
+Предыдущая квалификация 0.8.6 для среза `5f84cb6d7d727ad397f738f30a5822ab4e14ab01`
+(дайджест `4654a125946fe6cfac1385e8bde228316bf123f9859796aec73db330adf25c27`).
+Два независимых прохода дали совпадающие байты для каждой библиотеки. Проверены
+экспорты C ABI/JNI, обе архитектуры universal2 и копии, которые используют клиенты.
+
+Предыдущая нативная квалификация 0.8.5:
 Windows x64, macOS universal2 и Android arm64-v8a/x86_64 из
 `e1706f977e1d27e9dfd7075c702ab9857f0ddbce` (source digest `182aa5fb5092b49c380207e107009b319d9b3a5bc46433ead9213c2832d3f876`).
 В каждой паре независимых A/B-сборок совпали байты, проверены экспорты C ABI/JNI
@@ -141,10 +154,12 @@ evidence на новый digest. Windows managed conformance self-test с это
 | `third-party/windows-x64/windivert/WinDivert.dll` и `WinDivert64.sys` | x86_64 | `qeli-win/QeliWin/windivert/` |
 
 Все четыре first-party библиотеки собираются из одного Rust-крейта `qeli`
-с `--no-default-features --features transport-core-ffi`; серверный/web stack
-в них не входит. Экспортная поверхность содержит 6 Reality C ABI,
-23 `qeli_client_*`, `qeli_config_request` (чистый API редактора INI),
-а Android дополнительно требует 22 `Java_com_qeli_TransportCore_*`.
+с `--no-default-features --features transport-core-ffi,experimental-peer-client`;
+серверный/web stack в них не входит. Экспортная поверхность содержит
+6 Reality C ABI, `qeli_config_request` (чистый API редактора INI) и
+23 `qeli_client_*` на macOS и Android. На Windows — 24 `qeli_client_*`,
+в том числе `qeli_client_set_windows_peer_policy` для точечных правил Direct Peer
+при kill switch. Android дополнительно требует 22 `Java_com_qeli_TransportCore_*`.
 Платформенные приложения хранят интерфейс, системные разрешения и TUN;
 общее ядро выполняет parsing/policy, transport, handshake и data plane.
 Исходный `qeli/src/client` Linux `rp_filter` код компилируется только для Linux

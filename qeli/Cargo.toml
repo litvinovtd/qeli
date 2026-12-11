@@ -1,6 +1,6 @@
 [package]
 name = "qeli"
-version = "0.8.5"
+version = "0.8.6"
 edition = "2021"
 description = "Quick Easy Link IP"
 authors = ["qeli"]
@@ -90,6 +90,10 @@ transport-core-ffi = ["ffi-cdylib", "client", "experimental-roaming", "dep:jni"]
 # standalone-client and FFI build entry points above include it. Handover is authenticated and
 # still requires the platform adapter and peer to negotiate the complete ROAMING_PATH contract.
 experimental-roaming = []
+# Server half of direct peer authorization, included in Linux distribution builds.
+experimental-peer-control = ["server"]
+# Linux/Android clients opt in per profile. The server discovers the active peers.
+experimental-peer-client = ["client", "experimental-roaming", "dep:rcgen", "rcgen/zeroize", "dep:rustls", "dep:tokio-rustls"]
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "signal", "sync", "macros", "process"] }
@@ -156,7 +160,7 @@ axum-server = { version = "0.9", features = ["tls-rustls-no-provider"], optional
 ipnet = "2"
 base64 = "0.23"
 # Pure-Rust QR generation for the web UI share/QR feature (SVG output, no JS/CDN).
-qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
+qrcode = { version = "0.15", default-features = false, features = ["svg"], optional = true }
 
 # Real TLS 1.3 server-side termination for REALITY (M3). `ring` provider only
 # (the lab has no cmake for aws-lc-rs). The client side is hand-rolled (no rustls),
