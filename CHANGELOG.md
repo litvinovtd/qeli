@@ -6,6 +6,12 @@
 
 ## [0.8.6] — не выпущен
 
+- **Совместимость Direct Peer.** Для прямого TCP/UDP сервер и оба клиента должны
+  поддерживать обновлённый протокол. Расширение ALPN убрано: версия и политика
+  шифрования подтверждаются внутри TLS. С предыдущим протоколом трафик идёт через
+  сервер, а не пытается установить несовместимый прямой канал.
+- **Смена WAN на Linux.** После переключения заново используется UDP-наблюдатель
+  на активном пути. Метки прямых сокетов не должны выбирать чужую таблицу маршрутов.
 - **VPN-клиент и подсеть за шлюзом.** Direct Peer связывает выданный IPv4-адрес обычного клиента с разрешённой подсетью за Linux-шлюзом. При появлении доступной подсети действующая VPN-пара согласует новое разрешение. Старые клиенты обращаются к подсети через сервер.
 - `peer_direct_idle = true` на обоих клиентах сохраняет проверенную прямую
   связь между VPN-адресами в простое. Оба переключателя Direct Peer доступны
@@ -192,6 +198,12 @@
 
 ### English changelog
 
+- **Direct Peer compatibility.** The server and both clients must support the
+  updated protocol for direct TCP/UDP. ALPN is omitted; peers confirm the version
+  and cipher policy inside TLS. A previous-version participant uses server
+  forwarding instead of attempting an incompatible direct connection.
+- **Linux WAN handover.** Endpoint observation resumes on the active path, and
+  direct socket marks avoid unrelated policy routes.
 - Enable `peer_direct_idle = true` on both clients to keep a verified direct
   VPN pair authorized while idle. Both Direct Peer switches are available
   in Android, iOS, macOS, Windows, the panel's outbound profile form and LuCI

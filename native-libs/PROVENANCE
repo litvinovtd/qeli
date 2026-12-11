@@ -7,10 +7,10 @@ the GUI clients silently carried an older realtls/FFI core than the repository d
 Nothing in review or CI could have caught that. This file records what the current
 binaries were actually built from, so the question has an answer.
 
-source-digest : 266f8998594f714c81bd09fa7778ee12672f9815610316d98593d33c117f5c26
-base-commit   : a0cb17d7f357af3d84bfed04e704b4e0f2143dda
+source-digest : 3d1adf4237a5020ce2ac1cb6459d2827f1a32f34603f21cf1dd16395f58df7ed
+base-commit   : 0d6f3f4d1f7d4ccb6544f4e89848b9dd31df71d8
 dirty-sources : 0 file(s) modified vs base-commit at build time
-built-on      : lab .10/.11; independent Windows/macOS and Android A/B jobs; execution timestamps are retained in build journals
+built-on      : lab .10 only; independent Windows/macOS and Android A/B jobs; execution timestamps are retained in build journals
 toolchain     : pinned inventories in native-libs/reproducibility/{desktop,android}.json
 panic         : CARGO_PROFILE_RELEASE_PANIC=unwind  (REQUIRED — the catch_unwind guards in
                 protocol/realtls/{ffi,jni}.rs are inert under panic=abort)
@@ -80,5 +80,6 @@ to the source in this tree and must be rebuilt before release.
 
 
 
-recorded-at   : 2026-12-10T23:58:48.415267+00:00 (provenance refresh, not compilation time)
-source-epoch  : desktop=1796944976, android=1796944976 (reproducibility input, not build time)
+
+recorded-at   : 2026-12-11T01:18:28.515501+00:00 (provenance refresh, not compilation time)
+source-epoch  : desktop=1796949028, android=1796949028 (reproducibility input, not build time)

@@ -8,6 +8,7 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 
 ### Прямая связь и подсети за шлюзами
 
+- **При обновлении:** для прямого TCP/UDP обновите сервер и оба клиента. У нового протокола нет расширения ALPN: версия и политика шифрования подтверждаются внутри TLS. Если хотя бы один участник использует прежний протокол, трафик продолжает идти через сервер.
 - Обычный VPN-клиент может обращаться напрямую к частной IPv4-подсети за Linux-шлюзом. Сервер согласует разрешение по выданному VPN-адресу и маршруту учётной записи шлюза. Для старых клиентов пересылка в подсеть идёт через сервер.
 - **Маскировка.** В 0.8.6 прямые соединения Direct Peer по UDP и TCP шифруются и используют собственный формат пакетов. Маскировка, настроенная для туннеля до сервера, на прямом пути не применяется.
 - В режиме `auto` Qeli предпочитает проверенный UDP, затем проверенный TCP. В INI доступны `prefer_tcp`, `udp_only` и `tcp_only`. Для прямого канала можно выбрать AES-128-GCM, AES-256-GCM или ChaCha20-Poly1305. При несовместимых настройках или недоступности выбранного транспорта работает серверная пересылка.
@@ -27,6 +28,7 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 
 ### Восстановление соединения и интерфейс
 
+- После смены WAN Linux-клиент возобновляет наблюдение UDP на активном пути. Метки прямых сокетов выбираются так, чтобы не задействовать чужие правила policy routing.
 - На Linux Qeli проверяет новый сокет перед заменой остановившегося основного TCP при поддержке TCP resume. При смене сети общий UDP-транспорт может восстановить сессию обычным переподключением. Android удерживает одну физическую сеть на попытку подключения и отвергает устаревшие подтверждения переноса пути.
 - Windows ждёт рабочий адрес и маршрут до сервера после потери связи и точнее сообщает ошибки Winsock. Журнал настройки адаптера больше не содержит прогресс PowerShell в CLIXML. Экземпляры Windows GUI в одном сеансе пользователя делят значок трея, из которого можно открыть окно и управлять соединением выбранного экземпляра. При уходе владельца значок переходит оставшемуся экземпляру.
 - В macOS появился график трафика за 120 секунд и отдельное копирование IPv4/IPv6 туннеля. Windows показывает легенду графика одной строкой. Оба клиента аккуратнее обрабатывают временный IPv4 `169.254.x.x` при восстановлении пути.
@@ -68,7 +70,7 @@ kill switch ещё не выполнен.
 
 В [матрице кандидата](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/certification/0.8.6.json) пройдены все 20 автоматизированных Linux-проверок IPv4/IPv6. Ещё 21 физический сценарий остаётся открытым. Непроведённые физические проверки рекомендательны для Beta; выполненная проверка с обнаруженной регрессией блокирует выпуск.
 
-[Предварительные замеры TCP P1/P4 по 12 профилям](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/reports/RELEASE-086-TCP12-2026-12-10.md) выполнены на Linux amd64 `f4447ed9…`, а в релизный комплект входит `5fdcd8cf…`. Медианная дельта **+0,65%** по 96 окнам и **−13,6%** в одном окне `udp-faketls-awg` (IPv6 download P4) относятся только к предварительной сборке. Чтобы судить о производительности релиза, этот сценарий нужно повторить на комплектном бинарнике.
+[Предварительные замеры TCP P1/P4 по 12 профилям](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/reports/RELEASE-086-TCP12-2026-12-10.md) выполнены на Linux amd64 `f4447ed9…`, не на публикуемом бинарнике. Медианная дельта **+0,65%** по 96 окнам и **−13,6%** в одном окне `udp-faketls-awg` (IPv6 download P4) относятся только к предварительной сборке. Чтобы судить о производительности релиза, этот сценарий нужно повторить на комплектном бинарнике; его SHA-256 указан в `SHA256SUMS`.
 
 [Руководство Direct Peer](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/DIRECT-PEER.md) · [Панель](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/ru/manuals/PANEL.md#состояние) · [Отчёт стенда](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Полный changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md)
 
@@ -78,6 +80,7 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and local network gatew
 
 ### Direct paths and subnets behind gateways
 
+- **When upgrading:** update the server and both clients for direct TCP/UDP. The new protocol omits ALPN and confirms the version and cipher policy inside TLS. If any participant uses the previous protocol, traffic still goes through the server.
 - A regular VPN client can connect directly to a private IPv4 subnet behind a Linux gateway. The server authorizes the assigned VPN address and the subnet registered to the gateway account. Older clients reach the subnet through the server.
 - **Traffic masking.** In 0.8.6, Direct Peer encrypts direct UDP and TCP connections and uses its own packet format. The masking configured for the tunnel to the server does not apply to a direct path.
 - In `auto` mode, Qeli prefers verified UDP, followed by verified TCP. The INI also supports `prefer_tcp`, `udp_only`, and `tcp_only`. Direct connections can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. Server forwarding remains available when cipher policies differ or the selected transport is unavailable.
@@ -96,6 +99,7 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and local network gatew
 
 ### Recovery and desktop clients
 
+- After Linux WAN handover, endpoint observation resumes on the active UDP path. Direct socket marks are selected to avoid unrelated policy routes.
 - On Linux, Qeli verifies a new socket before replacing a stalled main TCP connection when TCP resume is supported. The shared UDP transport can reconnect after a physical network change. Android binds a connection attempt to one physical network and rejects stale path commits.
 - Windows waits for a usable address and route to the server after a path loss and reports the failing Winsock stage. Adapter sharing logs omit PowerShell CLIXML progress. Windows GUI instances in the same user session share a tray icon, with controls for opening, connecting, and disconnecting individual instances. Another instance takes over the icon when its owner exits.
 - macOS adds a 120-second traffic graph and copyable IPv4/IPv6 tunnel addresses. The Windows chart legend fits on one line. Both clients handle temporary `169.254.x.x` IPv4 addresses during path recovery.
@@ -136,6 +140,6 @@ The Linux lab used 33 gateways, each behind a separate NAT and routing 24 subnet
 
 All 20 automated Linux IPv4/IPv6 checks passed in the [candidate matrix](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/certification/0.8.6.json). Another 21 physical scenarios remain pending. Pending physical checks are advisory for Beta; a regression found by an executed check blocks release.
 
-[Exploratory TCP P1/P4 measurements across 12 profiles](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/reports/RELEASE-086-TCP12-2026-12-10.md) used Linux amd64 `f4447ed9…`; the release bundle contains `5fdcd8cf…`. The **+0.65%** median across 96 windows and the **−13.6%** result in one `udp-faketls-awg` window (IPv6 download P4) apply only to the exploratory build. Repeat that scenario on the packaged binary before drawing release performance conclusions.
+[Exploratory TCP P1/P4 measurements across 12 profiles](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/reports/RELEASE-086-TCP12-2026-12-10.md) used Linux amd64 `f4447ed9…`, not the packaged binary. The **+0.65%** median across 96 windows and the **−13.6%** result in one `udp-faketls-awg` window (IPv6 download P4) apply only to the exploratory build. Repeat that scenario on the packaged binary before drawing release performance conclusions; the release `SHA256SUMS` lists its SHA-256.
 
 [Direct Peer guide](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/DIRECT-PEER.md) · [Panel](https://github.com/litvinovtd/qeli/blob/v0.8.6/docs/eng/manuals/PANEL.md#status) · [Lab results](https://github.com/litvinovtd/qeli/blob/v0.8.6/release/lab-results/direct-peer-0.8.6.json) · [Full changelog](https://github.com/litvinovtd/qeli/blob/v0.8.6/CHANGELOG.md#english-changelog)
