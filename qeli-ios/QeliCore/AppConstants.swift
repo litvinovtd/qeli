@@ -23,8 +23,8 @@ enum AppConstants {
 
     /// Used only when the bundle has no version (unit tests, a stripped host). Keep in
     /// step with `qeli-ios/project.yml` if you touch it, but prefer fixing the bundle.
-    private static let fallbackVersion = "0.8.6"
-    private static let fallbackBuild = "726"
+    private static let fallbackVersion = "0.8.7"
+    private static let fallbackBuild = "727"
 
     static let defaultAppGroup = "group.ru.qeli.app"
     static let defaultTunnelBundleIdentifier = "ru.qeli.app.PacketTunnel"

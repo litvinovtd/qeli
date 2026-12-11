@@ -1,6 +1,6 @@
 # Qeli documentation — map
 
-[0.8.6 Beta and release notes](../../release/RELEASE_NOTES_0.8.6.md).
+[0.8.7 — in development](../../release/RELEASE_NOTES_0.8.7.md) · [Published 0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6).
 
 > Preliminary development performance measurements for 0.8.2 have been withdrawn from publication. Complete original data and reports are retained locally for internal audit. They are not a public release benchmark or a basis for comparing version performance.
 
