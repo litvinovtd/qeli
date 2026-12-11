@@ -36,19 +36,16 @@ binary is not part of this image.
 ### Easiest — pull the published image (no build)
 
 CI (`.github/workflows/docker-publish.yml`) builds a versioned multi-arch image
-after release-tag admission. `:latest` is promoted only for the highest stable Git
-version with a published, non-prerelease GitHub Release; it does not follow beta releases.
-
-An explicit maintainer recovery can separately promote a verified beta image to
-`:latest`, as requested for 0.8.2 in [issue #200](https://github.com/litvinovtd/qeli/issues/200).
-This does not change the GitHub Release's beta status or the automatic workflow's
-stable-only policy. For 0.8.4 Beta, pin `:0.8.4` only after its multi-arch Docker
-workflow succeeds. A draft or published GitHub Release alone does not confirm that
-the image is available; it does not automatically move `:latest` to a Beta.
+after release-tag admission. Until the first stable GitHub Release is published,
+`:latest` follows the newest published prerelease. After that it follows only the
+newest published stable release. Drafts are excluded. The tag moves only after
+all three image platforms pass smoke checks and the image provenance is verified.
+Publishing the GitHub Release alone does not make the image available. For
+0.8.6 Beta, use `:0.8.6` after its Docker workflow succeeds.
 
 ```sh
-docker pull ghcr.io/litvinovtd/qeli:latest     # automatic stable channel; explicit recovery promotions may include a beta
-docker pull ghcr.io/litvinovtd/qeli:0.8.4      # beta, only after its Docker workflow succeeds
+docker pull ghcr.io/litvinovtd/qeli:latest   # newest verified stable, or prerelease if no stable exists
+docker pull ghcr.io/litvinovtd/qeli:0.8.6    # after its Docker workflow succeeds
 ```
 
 Use that image name anywhere `qeli:latest` appears below. Build locally only to
@@ -590,8 +587,13 @@ image builds, daemon networking, health or recreation.
 ### Publication and recovery policy
 
 `docker-publish` validates release tags before login/build. Manual branch runs
-publish a full `sha-<commit>` tag; stable SemVer release tags also publish `latest`,
-while prereleases never replace it. Cargo builds use `--locked`.
+normally publish a full `sha-<commit>` tag. The separate `latest` job selects the
+newest published stable release, or the newest published prerelease if there is
+no stable release yet, and verifies its OCI index and signature before promotion.
+For a no-push check, dispatch `docker-publish` with `verify_only: true`. It builds
+the actual Dockerfile on each target platform, loads the images into the runner's
+local Docker daemon and runs smoke checks without logging in to GHCR. Cargo builds
+use `--locked`.
 
 Keep `/etc/qeli` and `/var/lib/qeli` volumes across recreation. Record and retain
 the current image ID and back up configuration/state before upgrading. Check logs,

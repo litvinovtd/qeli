@@ -6,6 +6,17 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class DockerBuildInputTests(unittest.TestCase):
+    def test_server_stylesheet_is_copied_before_compilation(self):
+        recipe = (ROOT / "release/docker/Dockerfile").read_text(encoding="utf8")
+        build = recipe.split(" AS build\n", 1)[1].split("# ---- runtime stage", 1)[0]
+        css = "qeli/web-assets/fonts.css"
+        source = (ROOT / "qeli/src/web/assets.rs").read_text(encoding="utf8")
+        self.assertIn('include_str!("../../web-assets/fonts.css")', source)
+        self.assertTrue((ROOT / css).is_file())
+        copy = f"COPY {css} ./web-assets/fonts.css"
+        self.assertIn(copy, build)
+        self.assertLess(build.index(copy), build.index("cargo build --locked"))
+
     def test_embedded_licenses_are_copied_before_compilation(self):
         recipe = (ROOT / "release/docker/Dockerfile").read_text(encoding="utf8")
         build = recipe.split(" AS build\n", 1)[1].split("# ---- runtime stage", 1)[0]
@@ -46,6 +57,23 @@ class DockerBuildInputTests(unittest.TestCase):
         self.assertIn("needs.publish.result == 'success'", promotion)
         self.assertIn("attestations: read", promotion)
         self.assertIn("scripts/docker_latest.py", promotion)
+
+    def test_verify_only_builds_and_smokes_without_publication(self):
+        workflow = (ROOT / ".github/workflows/docker-publish.yml").read_text(encoding="utf8")
+        verify = workflow.split("\n  verify:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.verify_only", verify)
+        self.assertIn("contents: read", verify)
+        self.assertIn("file: release/docker/Dockerfile", verify)
+        for platform in ("linux/amd64", "linux/arm64", "linux/arm/v7"):
+            self.assertIn(f"platform: {platform}", verify)
+        self.assertIn("push: false", verify)
+        self.assertIn("load: true", verify)
+        self.assertIn("docker run --pull=never", verify)
+        self.assertNotIn("docker/login-action", verify)
+        self.assertNotIn("packages: write", verify)
+        for job in ("publish", "latest"):
+            condition = workflow.split(f"\n  {job}:\n", 1)[1].split("\n    runs-on:", 1)[0]
+            self.assertIn("!inputs.verify_only", condition)
 
 
 if __name__ == "__main__":

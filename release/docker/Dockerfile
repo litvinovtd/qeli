@@ -27,6 +27,8 @@ WORKDIR /src/qeli
 # deliberately avoided).
 COPY qeli/Cargo.toml qeli/Cargo.lock ./
 COPY qeli/src ./src
+# The server embeds this stylesheet from outside src/ at compile time.
+COPY qeli/web-assets/fonts.css ./web-assets/fonts.css
 # include_bytes! embeds the reviewed legal resources while compiling the CLI.
 # Runtime-stage COPY alone is too late: these are required build inputs too.
 COPY qeli/third-party-notices/rust ./third-party-notices/rust

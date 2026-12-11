@@ -209,11 +209,12 @@ docker compose -f release/docker/docker-compose.yml up -d
 
 To roll back, put the previous image tag back in `docker-compose.yml` and `up -d` again.
 
-For 0.8.4 Beta, select `ghcr.io/litvinovtd/qeli:0.8.4` only after the Docker image
+For 0.8.6 Beta, select `ghcr.io/litvinovtd/qeli:0.8.6` only after the Docker image
 has been published successfully. Publishing the GitHub Release files does not mean
-the multi-arch image build has finished. Automatic `latest` promotion is reserved
-for a published stable release, not a Beta; updating a client does not require a
-manual `latest` promotion. Select the container tag in `image:`; it is not inferred
+the multi-arch image build has finished. Until the first stable release, `latest`
+follows the newest published prerelease. After that it follows only the newest
+published stable release, after the image passes smoke and provenance checks.
+Select the container tag in `image:`; it is not inferred
 from the version of an installed `.deb` or APK.
 See [release/docker/README.md](../../../release/docker/README.md) for details.
 
@@ -257,7 +258,7 @@ From the checkout root prepare the active RU/EN pages and check the result:
 
 ```sh
 python scripts/prepare_site_docs_release.py --version 0.8.4 --write --build
-python scripts/prepare_site_docs_release.py --version 0.8.4
+python scripts/prepare_site_docs_release.py --version 0.8.6
 node scripts/test_site_docs.js
 ```
 
@@ -268,7 +269,7 @@ benchmark data and report/archive files. Mark inline history with a separate
 `release083.*` translations are not rewritten. Prepared pages explicitly say candidate:
 this **does not publish** the site, GitHub Release or Docker image. Updating the latest
 published status is a separate release action after checking actual file and image
-availability. `latest` is not promoted to a Beta.
+availability. Preparing the site does not change the Docker `latest` tag.
 
 ## 4. What to back up
 
