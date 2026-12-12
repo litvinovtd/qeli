@@ -71,13 +71,15 @@ internal static class ServiceControlSelfTest
 
         int starts = 0, stops = 0, loads = 0;
         var lifecycle = new DaemonLifecycle(() => { loads++; throw new InvalidDataException("profile invalid"); }, _ => { starts++; return true; }, () => stops++, _ => {}, _ => {});
+        Check("fresh daemon with no tunnel can use idle cadence", lifecycle.CanIdle);
         lifecycle.Step(true); lifecycle.Step(true);
         Check("profile read failure remains Error and does not loop starts", lifecycle.Snapshot.status == VpnStatus.Error && loads == 1 && starts == 0);
         lifecycle.Shutdown();
         Check("shutdown after rejected profile confirms idle state without network cleanup",
             lifecycle.Snapshot.status == VpnStatus.Disconnected && stops == 0);
         lifecycle = new(() => first, _ => false, () => stops++, _ => {}, _ => {}); lifecycle.Step(true);
-        Check("Start refusal remains Error", lifecycle.Snapshot.status == VpnStatus.Error && !lifecycle.Started);
+        Check("Start refusal remains Error and partial ownership cannot idle",
+            lifecycle.Snapshot.status == VpnStatus.Error && !lifecycle.Started && !lifecycle.CanIdle);
         stops = 0; lifecycle.Shutdown();
         Check("partial refused Start still cleans on shutdown", stops == 1 && lifecycle.Snapshot.status == VpnStatus.Disconnected);
         stops = 0;
@@ -91,13 +93,15 @@ internal static class ServiceControlSelfTest
         lifecycle.Observe(VpnStatus.Connected, "late callback");
         Check("late worker callback cannot erase cleanup Error", lifecycle.Snapshot.status == VpnStatus.Error && lifecycle.Snapshot.extra!.Contains("DNS restore failed"));
         lifecycle.Step(true);
-        Check("failed cleanup refuses restart and network polling", starts == 1 && !lifecycle.CanPoll);
+        Check("failed cleanup refuses restart, network polling and idle cadence",
+            starts == 1 && !lifecycle.CanPoll && !lifecycle.CanIdle);
         Check("shutdown with surviving ownership refuses false success", Fails(lifecycle.Shutdown) && lifecycle.Snapshot.status == VpnStatus.Error);
         VpnStatus published = VpnStatus.Disconnected; string? publishedDetail = null;
         lifecycle.Publish((state, detail) => { published = state; publishedDetail = detail; });
         Check("final publication retains failed shutdown status and detail", published == VpnStatus.Error && publishedDetail?.Contains("disconnect incomplete") == true);
         failStop = false; lifecycle.Step(false);
-        Check("successful cleanup clears ownership and Error", !lifecycle.Started && lifecycle.Snapshot.status == VpnStatus.Disconnected);
+        Check("successful cleanup clears ownership and permits idle cadence",
+            !lifecycle.Started && lifecycle.CanIdle && lifecycle.Snapshot.status == VpnStatus.Disconnected);
         lifecycle.Step(true);
         Check("explicit disconnect/reconnect restarts after cleanup", starts == 2 && lifecycle.Started);
         Parallel.For(0, 64, i => lifecycle.Observe(i % 2 == 0 ? VpnStatus.Connected : VpnStatus.Connecting, i % 2 == 0 ? "Connected" : "Connecting"));

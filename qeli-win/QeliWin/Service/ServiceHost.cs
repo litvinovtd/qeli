@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using System.IO;
 using QeliWin.Vpn;
+using Qeli.Shared.Model;
 using Qeli.Shared.Vpn;
 
 namespace QeliWin.Service;
@@ -56,6 +57,8 @@ public sealed class QeliWorker : BackgroundService
         bool startRefused = false;
         bool missingProfileLogged = false;
         bool missingExecutableLogged = false;
+        // Keep the heartbeat within the GUI/CLI's existing 10-second freshness limit.
+        var idleStatus = new IdleServiceStatusCadence(TimeSpan.FromSeconds(5));
         try
         {
             // SCM intentionally auto-starts this worker at boot, but the worker is idle
@@ -65,6 +68,7 @@ public sealed class QeliWorker : BackgroundService
             while (!stoppingToken.IsCancellationRequested)
             {
                 bool desired = ServiceState.DesiredConnected();
+                if (desired || started) idleStatus.LeaveIdle();
                 if (!desired) startRefused = false;
                 string? executable = Environment.ProcessPath;
                 if (desired && (string.IsNullOrEmpty(executable) || !File.Exists(executable)))
@@ -127,11 +131,12 @@ public sealed class QeliWorker : BackgroundService
                         Volatile.Write(ref cleanupPending, 0);
                         last = VpnStatus.Disconnected;
                         lastExtra = null;
-                        ServiceState.WriteStatus(last, null);
                     }
                 }
 
-                if (started && desired && Volatile.Read(ref cleanupPending) == 0)
+                if (!desired && !started && Volatile.Read(ref cleanupPending) == 0)
+                    idleStatus.Publish(null, ServiceState.TryWriteIdleStatus);
+                else if (started && desired && Volatile.Read(ref cleanupPending) == 0)
                 {
                     // In service mode the GUI has no in-process tunnel and its
                     // NetworkAddressChanged/PowerModeChanged handlers cannot reach this instance.

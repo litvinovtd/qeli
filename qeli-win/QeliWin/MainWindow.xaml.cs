@@ -330,7 +330,7 @@ public partial class MainWindow : Window
         }
         if (status != _status) OnStatus(status, extra);
         else if (extra != _lastExtra) RenderStatus(status, extra);
-        TailServiceLog();
+        if (IsVisible && WindowState != WindowState.Minimized) TailServiceLog();
     }
 
     private void TailServiceLog()

@@ -86,7 +86,7 @@ public static class ServiceState
 
     // The containing directory is private and verified before calling this helper.
     // Publication is a same-directory rename; readers see the complete old or new file.
-    internal static void AtomicWrite(string destination, byte[] bytes)
+    internal static void AtomicWrite(string destination, byte[] bytes, bool durable = true)
     {
         CheckExistingFile(destination);
         PublishAtomic(destination, temporary =>
@@ -95,7 +95,7 @@ public static class ServiceState
             {
                 RequireTrusted(temporary, privateFile: true);
                 stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
+                if (durable) stream.Flush(flushToDisk: true);
             }
         });
     }
@@ -237,6 +237,15 @@ public static class ServiceState
     public static void WriteStatus(VpnStatus status, string? extra,
         long bytesUp = 0, long bytesDown = 0, DateTime? since = null,
         DesktopTunnelAddresses? addresses = null, string? profileName = null, string? profileId=null, string? sessionId=null, TunnelFailureKind? failureKind=null)
+        => TryWriteStatus(status, extra, bytesUp, bytesDown, since, addresses,
+            profileName, profileId, sessionId, failureKind, durable: true);
+
+    internal static bool TryWriteIdleStatus(bool durable)
+        => TryWriteStatus(VpnStatus.Disconnected, null, 0, 0, null, null, null, null, null, null, durable);
+
+    private static bool TryWriteStatus(VpnStatus status, string? extra,
+        long bytesUp, long bytesDown, DateTime? since, DesktopTunnelAddresses? addresses,
+        string? profileName, string? profileId, string? sessionId, TunnelFailureKind? failureKind, bool durable)
     {
         try
         {
@@ -257,9 +266,10 @@ public static class ServiceState
                 BytesDown = bytesDown,
                 Since = since,
                 Addresses = status == VpnStatus.Connected ? addresses ?? DesktopTunnelAddresses.Empty : DesktopTunnelAddresses.Empty,
-            })));
+            })), durable);
+            return true;
         }
-        catch { /* ignore */ }
+        catch { return false; }
     }
 
     internal static ServiceStatus? ReadExistingStatus()

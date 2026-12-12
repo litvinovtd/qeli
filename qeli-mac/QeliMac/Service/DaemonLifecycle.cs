@@ -15,6 +15,8 @@ internal sealed class DaemonLifecycle(Func<VpnConfig?> load, Func<VpnConfig, boo
     private bool _startRefused;
     internal bool Started { get; private set; }
     internal bool CanPoll => Started && !_cleanupFailed;
+    // Lifecycle flags are owned by the daemon loop, not by transport callbacks.
+    internal bool CanIdle => !Started && !_needsCleanup && !_cleanupFailed;
     internal (VpnStatus status, string? extra) Snapshot { get { lock (_statusGate) return (_status, _extra); } }
     internal void Publish(Action<VpnStatus, string?> write)
     {

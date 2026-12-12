@@ -312,7 +312,8 @@ public static class ServiceState
         return BoundedStorage.Read(stream, checked((int)maxBytes));
     }
 
-    private static bool AtomicWriteChild(string name, ReadOnlySpan<byte> data, uint mode, bool replace = true)
+    private static bool AtomicWriteChild(string name, ReadOnlySpan<byte> data, uint mode,
+        bool replace = true, bool durable = true)
     {
         EnsureDir();
         if (!OperatingSystem.IsMacOS())
@@ -350,7 +351,7 @@ public static class ServiceState
                 if (fchmod(fd, mode) != 0)
                     throw new InvalidOperationException(
                         $"Cannot protect temporary service state file: errno {Marshal.GetLastPInvokeError()}.");
-                stream.Flush(flushToDisk: true);
+                if (durable) stream.Flush(flushToDisk: true);
             }
             fd = -1; // SafeFileHandle closed it.
             if (!replace)
@@ -362,7 +363,7 @@ public static class ServiceState
                 int error = Marshal.GetLastPInvokeError();
                 throw new InvalidOperationException($"Cannot publish service state file '{name}': errno {error}.");
             }
-            _ = fsync(dirfd);
+            if (durable) _ = fsync(dirfd);
             return true;
         }
         finally
@@ -439,10 +440,25 @@ public static class ServiceState
     internal static void WriteStatusRequired(VpnStatus status, string? extra,
         long bytesUp = 0, long bytesDown = 0, DateTime? since = null, bool stopped = false,
         DesktopTunnelAddresses? addresses = null)
+        => PublishStatus(status, extra, bytesUp, bytesDown, since, stopped, addresses, durable: true);
+
+    internal static bool TryWriteIdleStatus(string? extra, bool durable)
+    {
+        try
+        {
+            PublishStatus(VpnStatus.Disconnected, extra, 0, 0, null, false, null, durable);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static void PublishStatus(VpnStatus status, string? extra,
+        long bytesUp, long bytesDown, DateTime? since, bool stopped, DesktopTunnelAddresses? addresses, bool durable)
     {
         EnsureDir();
         AtomicWriteChild("service-status.json", EncodeStatus(
-            status, extra, DateTime.UtcNow, bytesUp, bytesDown, since, stopped, addresses), 0x1A4); // 0644
+            status, extra, DateTime.UtcNow, bytesUp, bytesDown, since, stopped, addresses),
+            0x1A4, durable: durable); // 0644
     }
 
     internal static byte[] EncodeStatus(VpnStatus status, string? extra, DateTime now,
