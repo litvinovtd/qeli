@@ -503,6 +503,15 @@ pub async fn create_user(
     _guard: auth::AuthGuard,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
+    super::user_transaction(create_user_transaction(state, body))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn create_user_transaction(
+    state: Arc<ServerState>,
+    body: Value,
+) -> Result<Json<Value>, AuthError> {
     if let Err(error) = validate_user_body(&body) {
         return Ok(Json(super::err_json(error)));
     }
@@ -769,6 +778,16 @@ pub async fn update_user(
     Path(username): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
+    super::user_transaction(update_user_transaction(state, username, body))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn update_user_transaction(
+    state: Arc<ServerState>,
+    username: String,
+    body: Value,
+) -> Result<Json<Value>, AuthError> {
     if let Err(error) = validate_user_body(&body) {
         return Ok(Json(super::err_json(error)));
     }
@@ -1028,6 +1047,16 @@ pub async fn delete_user(
     Path(username): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
+    super::user_transaction(delete_user_transaction(state, username, headers))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn delete_user_transaction(
+    state: Arc<ServerState>,
+    username: String,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AuthError> {
     let expected_revision = match headers.get("x-qeli-revision").map(|value| value.to_str()) {
         None => None,
         Some(Ok(revision)) if valid_user_revision(revision) => Some(revision),
@@ -1107,7 +1136,9 @@ pub async fn enable_user(
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
 ) -> Result<Json<Value>, AuthError> {
-    set_user_enabled(&state, &username, true).await
+    super::user_transaction(async move { set_user_enabled(&state, &username, true).await })
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
 }
 
 pub async fn disable_user(
@@ -1115,15 +1146,19 @@ pub async fn disable_user(
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
 ) -> Result<Json<Value>, AuthError> {
-    // Disable in the authoritative users INI file.
-    let result = set_user_enabled(&state, &username, false).await?;
+    super::user_transaction(async move {
+        // Disable in the authoritative users INI file.
+        let result = set_user_enabled(&state, &username, false).await?;
 
-    // also kick the user's active sessions in the worker if just disabled
-    if result["ok"].as_bool().unwrap_or(false) {
-        worker_control(json!({"cmd": "kick", "username": username})).await;
-    }
+        // also kick the user's active sessions in the worker if just disabled
+        if result["ok"].as_bool().unwrap_or(false) {
+            worker_control(json!({"cmd": "kick", "username": username})).await;
+        }
 
-    Ok(result)
+        Ok(result)
+    })
+    .await
+    .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
 }
 
 async fn set_user_enabled(
@@ -1192,6 +1227,16 @@ pub async fn set_user_bandwidth(
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
     Json(body): Json<serde_json::Value>,
+) -> Result<Json<Value>, AuthError> {
+    super::user_transaction(set_user_bandwidth_transaction(state, username, body))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn set_user_bandwidth_transaction(
+    state: Arc<ServerState>,
+    username: String,
+    body: Value,
 ) -> Result<Json<Value>, AuthError> {
     if let Err(error) = super::require_json_object(&body) {
         return Ok(Json(super::err_json(error)));
@@ -1294,6 +1339,16 @@ pub async fn upsert_group(
     Path(name): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
+    super::user_transaction(upsert_group_transaction(state, name, body))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn upsert_group_transaction(
+    state: Arc<ServerState>,
+    name: String,
+    body: Value,
+) -> Result<Json<Value>, AuthError> {
     if let Err(error) = super::require_json_object(&body) {
         return Ok(Json(super::err_json(error)));
     }
@@ -1368,6 +1423,15 @@ pub async fn delete_group(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(name): Path<String>,
+) -> Result<Json<Value>, AuthError> {
+    super::user_transaction(delete_group_transaction(state, name))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn delete_group_transaction(
+    state: Arc<ServerState>,
+    name: String,
 ) -> Result<Json<Value>, AuthError> {
     let _config_write_guard = state.config_write_lock.lock().await;
     let config = match super::current_server_config(&state).await {

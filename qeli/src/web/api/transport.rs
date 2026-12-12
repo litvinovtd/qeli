@@ -95,17 +95,13 @@ pub async fn health(
     _guard: auth::AuthGuard,
 ) -> Result<Json<Value>, AuthError> {
     let (live, queue_live) = tokio::join!(
-        super::status::control(json!({"cmd": "list-clients"})),
+        super::status::live_session_totals(),
         super::status::control(json!({"cmd": "queue-stats"})),
     );
     let queue_profiles = receive_queue_profiles(queue_live.as_ref());
     let packet_path = control_message(queue_live.as_ref());
-    let worker_ok = live
-        .as_ref()
-        .and_then(|value| value.get("ok"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let clients = super::status::client_array(&live);
+    let worker_ok = live.is_some();
+    let totals = live.unwrap_or_default();
     let Some(config) = super::status::current_config(&state).await else {
         return Ok(Json(super::err_json(
             "cannot read the current server configuration",
@@ -120,37 +116,17 @@ pub async fn health(
     let mut active_profiles = 0usize;
 
     for profile in &config.profiles {
-        let sessions = clients
-            .iter()
-            .filter(|client| client.get("profile").and_then(Value::as_str) == Some(&profile.name))
-            .collect::<Vec<_>>();
-        let sent = sessions.iter().fold(0u64, |sum, client| {
-            sum.saturating_add(
-                client
-                    .get("bytes_sent")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-            )
-        });
-        let recv = sessions.iter().fold(0u64, |sum, client| {
-            sum.saturating_add(
-                client
-                    .get("bytes_recv")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-            )
-        });
-        let dropped = sessions.iter().fold(0u64, |sum, client| {
-            sum.saturating_add(client.get("dropped").and_then(Value::as_u64).unwrap_or(0))
-        });
-        let streams = sessions.iter().fold(0u64, |sum, client| {
-            sum.saturating_add(client.get("streams").and_then(Value::as_u64).unwrap_or(1))
-        });
+        let stats = totals.get(&profile.name).copied().unwrap_or_default();
+        let sessions = stats.sessions;
+        let sent = stats.bytes_sent;
+        let recv = stats.bytes_recv;
+        let dropped = stats.dropped;
+        let streams = stats.streams;
 
         total_sent = total_sent.saturating_add(sent);
         total_recv = total_recv.saturating_add(recv);
         total_dropped = total_dropped.saturating_add(dropped);
-        if !sessions.is_empty() {
+        if sessions > 0 {
             active_profiles += 1;
         }
 
@@ -198,7 +174,7 @@ pub async fn health(
             "disabled"
         } else if !worker_ok {
             "unavailable"
-        } else if sessions.is_empty() {
+        } else if sessions == 0 {
             "ready"
         } else {
             "active"
@@ -207,7 +183,7 @@ pub async fn health(
         profiles.push(json!({
             "name": profile.name,
             "status": status,
-            "sessions": sessions.len(),
+            "sessions": sessions,
             "direct_pairs": packet_path.as_ref().filter(|_| worker_ok)
                 .and_then(|message| diagnostic::<u64>(message, "direct_pairs", &profile.name)),
             "streams": streams,
@@ -314,7 +290,7 @@ pub async fn health(
         "summary": {
             "profiles": profiles.len(),
             "active_profiles": active_profiles,
-            "sessions": clients.len(),
+            "sessions": totals.values().map(|total| total.sessions).sum::<usize>(),
             "alerts": alert_count,
             "bytes_sent": total_sent,
             "bytes_recv": total_recv,

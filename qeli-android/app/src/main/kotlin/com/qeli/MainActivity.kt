@@ -379,7 +379,7 @@ ipv6 = auto
         setContentView(binding.root)
         setDisconnectedState()
         val statePrefs = getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE)
-        diagnosticJournal.setRetainLastError(statePrefs.getBoolean(PREF_RETAIN_ERROR_REPORT, false))
+        diagnosticJournal.initializeRetention(statePrefs.getBoolean(PREF_RETAIN_ERROR_REPORT, false))
         diagnosticJournal.beginSession(currentDiagnosticSessionId())
         logTimeFormat = statePrefs
             .getString(PREF_LOG_TIME_FORMAT, DEFAULT_LOG_TIME_FORMAT)
@@ -902,10 +902,11 @@ ipv6 = auto
                     .putString(PREF_LOG_TIME_FORMAT, pickedLogFmt)
                     .putString(PREF_LOG_LEVEL, pickedLogLevel)
                     .putBoolean(PREF_CLEAR_LOG_ON_DISCONNECT, cbClearLog.isChecked)
-                    .putBoolean(PREF_RETAIN_ERROR_REPORT, cbRetainReport.isChecked)
                     .apply()
                 if (!cbRetainReport.isChecked) invalidatePendingReport()
-                val reportPreference = diagnosticJournal.setRetainLastError(cbRetainReport.isChecked)
+                val reportPreference = diagnosticJournal.setRetainLastError(cbRetainReport.isChecked) { enabled ->
+                    statePrefs.edit().putBoolean(PREF_RETAIN_ERROR_REPORT, enabled).apply()
+                }
                 lifecycleScope.launch {
                     try { reportPreference.await() }
                     catch (_: Exception) { Toast.makeText(this@MainActivity, R.string.report_clear_failed, Toast.LENGTH_LONG).show() }

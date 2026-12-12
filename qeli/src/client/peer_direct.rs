@@ -14,7 +14,8 @@ use crate::transport_core::{NetworkFamilyMode, RuntimeCounters};
 use crate::util::lock_or_recover;
 use anyhow::{ensure, Context, Result};
 use portable_atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::net::SocketAddr;
+use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch, Semaphore};
@@ -449,12 +450,21 @@ fn eligible(
     } else {
         (ip.destination, ip.source)
     };
-    if (local, remote) != (pair.local, pair.peer)
-        && !lan.is_some_and(|scope| scope.matches(pair, local, remote))
-    {
-        return false;
-    }
-    if ip.source.is_ipv4() {
+    addresses_allowed(pair, lan, local, remote) && header_allowed(packet, ip.source)
+}
+
+fn addresses_allowed(
+    pair: Addresses,
+    lan: Option<&LanScope>,
+    local: IpAddr,
+    remote: IpAddr,
+) -> bool {
+    (local, remote) == (pair.local, pair.peer)
+        || lan.is_some_and(|scope| scope.matches(pair, local, remote))
+}
+
+fn header_allowed(packet: &[u8], source: IpAddr) -> bool {
+    if source.is_ipv4() {
         return packet[0] == 0x45;
     }
     // parse_ip_packet has validated header boundaries. Reject IP source routing
@@ -571,7 +581,7 @@ impl Controller {
         }
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self) -> bool {
         let now = Instant::now();
         self.report_path_change(now);
         let c = self;
@@ -580,12 +590,12 @@ impl Controller {
             .as_ref()
             .is_some_and(|p| p.authorized(&consent, now))
         {
-            return;
+            return false;
         }
         let grant = consent.grant(now);
         drop(consent);
         if c.current.is_none() && grant.is_none() {
-            return;
+            return false;
         }
         if let Some(old) = &c.current {
             old.retired.store(true, Ordering::Release);
@@ -604,6 +614,7 @@ impl Controller {
             })
         });
         c.updates.send_replace(c.current.clone());
+        true
     }
 
     fn report_path_change(&mut self, now: Instant) {
@@ -685,11 +696,77 @@ struct BindingTask {
     task: JoinHandle<Result<Reservation>>,
 }
 
+/// Lookup candidates by destination before checking the grant's full address scope.
+#[derive(Default)]
+struct PeerDestinations {
+    leases: HashMap<IpAddr, Vec<usize>>,
+    networks: BTreeMap<u8, HashMap<u32, Vec<usize>>>,
+}
+
+impl PeerDestinations {
+    fn insert_network(&mut self, network: ipnet::Ipv4Net, index: usize) {
+        self.networks
+            .entry(network.prefix_len())
+            .or_default()
+            .entry(u32::from(network.network()))
+            .or_default()
+            .push(index);
+    }
+
+    fn from_controllers(controllers: &[Controller]) -> Self {
+        let mut routes = Self::default();
+        for (index, controller) in controllers.iter().enumerate() {
+            routes
+                .leases
+                .entry(controller.pair.peer)
+                .or_default()
+                .push(index);
+            if let Some(scope) = controller
+                .current
+                .as_ref()
+                .and_then(|pair| pair.grant.lan.as_ref())
+            {
+                for network in scope.peer.iter() {
+                    routes.insert_network(network, index);
+                }
+            }
+        }
+        routes
+    }
+
+    fn find(&self, destination: IpAddr, mut matches: impl FnMut(usize) -> bool) -> Option<usize> {
+        let mut selected = None;
+        let mut check = |candidates: &[usize]| {
+            for &index in candidates {
+                // Preserve the controller order if more than one scope matches.
+                if selected.is_none_or(|current| index < current) && matches(index) {
+                    selected = Some(index);
+                }
+            }
+        };
+        if let Some(indices) = self.leases.get(&destination) {
+            check(indices);
+        }
+        if let IpAddr::V4(address) = destination {
+            for (&prefix_len, prefixes) in &self.networks {
+                let mask = u32::MAX
+                    .checked_shl(u32::from(32 - prefix_len))
+                    .unwrap_or(0);
+                if let Some(indices) = prefixes.get(&(u32::from(address) & mask)) {
+                    check(indices);
+                }
+            }
+        }
+        selected
+    }
+}
+
 struct PathSession {
     consent: Arc<Mutex<SessionConsent>>,
     underlay: PeerUnderlay,
     sink: Arc<Sink>,
     controllers: Vec<Controller>,
+    destinations: PeerDestinations,
     binding: Vec<BindingTask>,
     next_peer_id: u64,
     last_keepalive: (Instant, u64),
@@ -734,6 +811,7 @@ impl DirectPaths {
             underlay,
             sink,
             controllers: Vec::new(),
+            destinations: PeerDestinations::default(),
             binding: Vec::new(),
             next_peer_id: 1,
             last_keepalive: (Instant::now(), 0),
@@ -757,9 +835,12 @@ impl DirectPaths {
         let Some(s) = &mut self.0 else {
             return;
         };
-        s.refresh_reservations().await;
+        let mut changed = s.refresh_reservations().await;
         for controller in &mut s.controllers {
-            controller.refresh();
+            changed |= controller.refresh();
+        }
+        if changed {
+            s.destinations = PeerDestinations::from_controllers(&s.controllers);
         }
     }
 
@@ -770,22 +851,21 @@ impl DirectPaths {
         let Ok(ip) = parse_ip_packet(packet) else {
             return false;
         };
-        let pair = Addresses {
-            local: ip.source,
-            peer: ip.destination,
-        };
-        s.controllers
-            .iter()
-            .find(|c| {
-                let lan = c
+        if packet.len() > s.sink.mtu.min(peer_wire::MAX_BODY - SHORT_PROBE)
+            || !header_allowed(packet, ip.source)
+        {
+            return false;
+        }
+        s.destinations
+            .find(ip.destination, |index| {
+                let controller = &s.controllers[index];
+                let lan = controller
                     .current
                     .as_ref()
-                    .and_then(|current| current.grant.lan.as_ref());
-                (c.pair == pair
-                    || lan.is_some_and(|scope| scope.matches(c.pair, ip.source, ip.destination)))
-                    && eligible(packet, c.pair, lan, s.sink.mtu, true)
+                    .and_then(|pair| pair.grant.lan.as_ref());
+                addresses_allowed(controller.pair, lan, ip.source, ip.destination)
             })
-            .is_some_and(|c| c.try_send(packet))
+            .is_some_and(|index| s.controllers[index].try_send(packet))
     }
 
     pub(super) async fn recv_fallback(&mut self) -> Vec<u8> {
@@ -918,7 +998,7 @@ impl DirectPaths {
 }
 
 impl PathSession {
-    async fn refresh_reservations(&mut self) {
+    async fn refresh_reservations(&mut self) -> bool {
         let now = Instant::now();
         self.closing.retain(|task| !task.is_finished());
         let mut changed = false;
@@ -995,6 +1075,7 @@ impl PathSession {
             *lock_or_recover(&self.sink.counters.auto_peers, "peer diagnostics") =
                 Some(self.controllers.iter().map(|c| c.stats.clone()).collect());
         }
+        changed
     }
 }
 
@@ -1588,6 +1669,25 @@ mod tests {
 
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn direct_destination_index_preserves_controller_order_and_checks_source_scope() {
+        let mut routes = PeerDestinations::default();
+        let host: IpAddr = "10.0.0.5".parse().unwrap();
+        routes.leases.insert(host, vec![5]);
+        routes.insert_network("10.0.0.0/24".parse().unwrap(), 4);
+        routes.insert_network("10.0.0.0/8".parse().unwrap(), 2);
+        routes.insert_network("192.168.10.0/24".parse().unwrap(), 0);
+
+        assert_eq!(routes.find(host, |_| true), Some(2));
+        assert_eq!(routes.find(host, |i| i != 2), Some(4));
+        assert_eq!(routes.find(host, |i| i == 5), Some(5));
+        assert_eq!(routes.find(host, |_| false), None);
+        assert_eq!(routes.find("192.168.11.5".parse().unwrap(), |_| true), None);
+        let v6 = "fd00::7".parse().unwrap();
+        routes.leases.insert(v6, vec![8]);
+        assert_eq!(routes.find(v6, |_| true), Some(8));
+    }
 
     #[test]
     fn peer_retired_grant_recovers_untouched_packets_only_while_relay_is_open() {

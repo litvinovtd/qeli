@@ -598,7 +598,8 @@ function transportHealthPage() {
         if (sequence !== this.officeRequest || this.destroyed) return;
         if (!reply.ok || !Array.isArray(reply.users)) throw new Error(reply.error || 'Could not load gateways');
         this.officeAccounts = reply.users.filter(user => user.enabled && user.profiles?.length === 1
-          && user.profiles[0] === profile && user.client_subnets?.length);
+          && user.profiles[0] === profile
+          && user.client_subnets?.some(subnet => !subnet.includes(':')));
       } catch (error) {
         if (sequence === this.officeRequest && !this.destroyed) this.officeError = error.message;
       } finally {

@@ -81,6 +81,41 @@ fn users_write_failure(
     message
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Pagination {
+    page: u32,
+    per_page: u32,
+}
+
+impl Pagination {
+    pub(crate) fn optional(
+        page: Option<u32>,
+        per_page: Option<u32>,
+    ) -> Result<Option<Self>, &'static str> {
+        if page.is_none() && per_page.is_none() {
+            return Ok(None);
+        }
+        let page = page.unwrap_or(1);
+        let per_page = per_page.unwrap_or(50);
+        if page == 0 || !(1..=200).contains(&per_page) {
+            return Err("page must be at least 1 and per_page must be between 1 and 200");
+        }
+        Ok(Some(Self { page, per_page }))
+    }
+
+    pub(crate) fn apply<T>(self, rows: Vec<T>) -> (Vec<T>, serde_json::Value) {
+        let total = rows.len();
+        let per_page = self.per_page as usize;
+        let offset = (self.page as usize - 1).saturating_mul(per_page).min(total);
+        let page_rows = rows.into_iter().skip(offset).take(per_page).collect();
+        (
+            page_rows,
+            serde_json::json!({"page": self.page, "per_page": self.per_page,
+            "total": total, "pages": total.div_ceil(per_page)}),
+        )
+    }
+}
+
 #[derive(Deserialize)]
 struct Request {
     cmd: String,
@@ -88,6 +123,9 @@ struct Request {
     username: String,
     #[serde(default)]
     profile: String,
+    client_profile: Option<String>,
+    page: Option<u32>,
+    per_page: Option<u32>,
     #[serde(default)]
     mbps: u32,
     #[serde(default)]
@@ -259,6 +297,48 @@ pub(super) async fn run_control_server(
     result
 }
 
+// The transaction owns its guards until the disk write and in-memory update
+// finish, even if a caller stops waiting for the response.
+pub(crate) async fn run_user_transaction<F>(
+    permits: &'static tokio::sync::Semaphore,
+    transaction: F,
+) -> Result<F::Output, String>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let permit = permits.acquire().await.map_err(|error| error.to_string())?;
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        runtime.block_on(transaction)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn dropping_a_user_transaction_response_does_not_cancel_its_storage_work() {
+    use tokio::sync::oneshot;
+    static PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let (begin, begun) = oneshot::channel();
+    let (resume, resumed) = oneshot::channel();
+    let (publish, published) = oneshot::channel();
+    let waiter = tokio::spawn(run_user_transaction(&PERMITS, async move {
+        begin.send(()).unwrap();
+        resumed.await.unwrap();
+        publish.send(()).unwrap();
+    }));
+    begun.await.unwrap();
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    assert_eq!(PERMITS.available_permits(), 0);
+    resume.send(()).unwrap();
+    published.await.unwrap();
+    let _next = PERMITS.acquire().await.unwrap();
+}
+
 async fn handle_control(
     mut stream: tokio::net::UnixStream,
     state: Arc<ServerState>,
@@ -268,6 +348,27 @@ async fn handle_control(
         return Ok(());
     };
     let resp = match serde_json::from_str::<Request>(&line) {
+        Ok(req)
+            if matches!(
+                req.cmd.as_str(),
+                "disable-user"
+                    | "enable-user"
+                    | "set-limit"
+                    | "patch-limit"
+                    | "set-bandwidth"
+                    | "reset-usage"
+            ) =>
+        {
+            static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+            run_user_transaction(&WRITES, async move { dispatch(req, &state).await })
+                .await
+                .unwrap_or_else(|error| Response {
+                    ok: false,
+                    error: Some(error),
+                    clients: None,
+                    message: None,
+                })
+        }
         Ok(req) => dispatch(req, &state).await,
         Err(e) => Response {
             ok: false,
@@ -519,11 +620,175 @@ async fn roaming_status(state: &Arc<ServerState>) -> serde_json::Value {
 
     serde_json::json!({ "profiles": out })
 }
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+pub(crate) struct SessionTotals {
+    pub(crate) sessions: usize,
+    pub(crate) bytes_sent: u64,
+    pub(crate) bytes_recv: u64,
+    pub(crate) dropped: u64,
+    pub(crate) streams: u64,
+}
+
+impl SessionTotals {
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.sessions += other.sessions;
+        self.bytes_sent = self.bytes_sent.saturating_add(other.bytes_sent);
+        self.bytes_recv = self.bytes_recv.saturating_add(other.bytes_recv);
+        self.dropped = self.dropped.saturating_add(other.dropped);
+        self.streams = self.streams.saturating_add(other.streams);
+    }
+}
+
+pub(crate) type ProfileSessionTotals = std::collections::BTreeMap<String, SessionTotals>;
+
+fn decode_session_totals(reply: &serde_json::Value) -> Option<ProfileSessionTotals> {
+    if reply.get("ok")?.as_bool()? {
+        serde_json::from_str(reply.get("message")?.as_str()?).ok()
+    } else {
+        None
+    }
+}
+
+pub(crate) async fn query_session_totals(socket: &str) -> Option<ProfileSessionTotals> {
+    use serde_json::{json, Value};
+
+    let reply: Value = serde_json::from_str(
+        &send_command(socket, &json!({"cmd": "session-totals"}).to_string())
+            .await
+            .ok()?,
+    )
+    .ok()?;
+    if reply["error"].as_str() != Some("unknown command: session-totals") {
+        return decode_session_totals(&reply);
+    }
+
+    // During an upgrade, the previous worker may still be serving this socket.
+    let legacy: Value = serde_json::from_str(
+        &send_command(socket, &json!({"cmd": "list-clients"}).to_string())
+            .await
+            .ok()?,
+    )
+    .ok()?;
+    if legacy["ok"].as_bool() != Some(true) {
+        return None;
+    }
+    let mut totals = ProfileSessionTotals::new();
+    for client in legacy["clients"].as_array()? {
+        let profile = client["profile"].as_str()?.to_string();
+        totals.entry(profile).or_default().merge(SessionTotals {
+            sessions: 1,
+            bytes_sent: client["bytes_sent"].as_u64().unwrap_or(0),
+            bytes_recv: client["bytes_recv"].as_u64().unwrap_or(0),
+            dropped: client["dropped"].as_u64().unwrap_or(0),
+            streams: client["streams"].as_u64().unwrap_or(1),
+        });
+    }
+    Some(totals)
+}
+
+async fn session_totals(state: &ServerState) -> ProfileSessionTotals {
+    use std::sync::atomic::Ordering;
+    let profiles = state.profiles.read().await;
+    let mut totals = ProfileSessionTotals::new();
+    for (name, profile) in profiles.iter() {
+        let sessions = profile.sessions.read().await;
+        let mut total = SessionTotals::default();
+        for session in sessions.by_ip.values() {
+            total.merge(SessionTotals {
+                sessions: 1,
+                bytes_sent: session.bytes_sent.load(Ordering::Relaxed),
+                bytes_recv: session.bytes_recv.load(Ordering::Relaxed),
+                dropped: session.dropped.load(Ordering::Relaxed),
+                streams: session.stream_count() as u64,
+            });
+        }
+        totals.insert(name.clone(), total);
+    }
+    totals
+}
+
+fn client_info(profile: String, ip: String, session: &super::SessionShared) -> ClientInfo {
+    use std::sync::atomic::Ordering;
+    let (version, platform) = session.reported_client().unzip();
+    ClientInfo {
+        profile,
+        username: session.username.clone(),
+        ip,
+        addresses: session
+            .assigned_addresses()
+            .map(|address| address.to_string())
+            .collect(),
+        peer: session.peer.to_string(),
+        session_id: session.session_id.to_string(),
+        connected_secs: session.connected_at.elapsed().as_secs(),
+        bytes_sent: session.bytes_sent.load(Ordering::Relaxed),
+        bytes_recv: session.bytes_recv.load(Ordering::Relaxed),
+        dropped: session.dropped.load(Ordering::Relaxed),
+        bandwidth_limit_mbps: session.bandwidth_limit_mbps.load(Ordering::Relaxed),
+        streams: session.stream_count() as u32,
+        client_version: version,
+        client_platform: platform,
+    }
+}
+
+async fn client_list(state: &ServerState, request: &Request) -> Response {
+    let paging = match Pagination::optional(request.page, request.per_page) {
+        Ok(paging) => paging,
+        Err(message) => {
+            return Response {
+                ok: false,
+                error: Some(message.into()),
+                clients: None,
+                message: None,
+            }
+        }
+    };
+    let profiles = state.profiles.read().await;
+    let mut sessions = Vec::new();
+    for (name, profile) in profiles.iter() {
+        if request
+            .client_profile
+            .as_ref()
+            .is_some_and(|filter| filter != name)
+        {
+            continue;
+        }
+        let current = profile.sessions.read().await;
+        sessions.extend(
+            current
+                .by_ip
+                .values()
+                .map(|session| (name.clone(), session.client_ip.to_string(), session.clone())),
+        );
+    }
+    drop(profiles);
+    let (sessions, pagination) = if let Some(paging) = paging {
+        sessions.sort_unstable_by(|(lp, li, ls), (rp, ri, rs)| {
+            (lp, &ls.username, li, ls.session_id).cmp(&(rp, &rs.username, ri, rs.session_id))
+        });
+        let (page, pagination) = paging.apply(sessions);
+        (page, Some(pagination.to_string()))
+    } else {
+        (sessions, None)
+    };
+    let clients = sessions
+        .into_iter()
+        .map(|(profile, ip, session)| client_info(profile, ip, &session))
+        .collect();
+    Response {
+        ok: true,
+        error: None,
+        clients: Some(clients),
+        message: pagination,
+    }
+}
+
 async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
     // Audit-log every administrative (state-changing) control command. list-clients
     // is read-only and may be polled, so it is excluded to avoid log spam.
     if req.cmd != "ready"
         && req.cmd != "list-clients"
+        && req.cmd != "session-totals"
         && req.cmd != "list-blocked"
         && req.cmd != "roaming-stats"
         && req.cmd != "queue-stats"
@@ -578,43 +843,13 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 message: Some(serde_json::json!(tuns).to_string()),
             }
         }
-        "list-clients" => {
-            let profiles = state.profiles.read().await;
-            let mut clients = Vec::new();
-            for (pname, profile) in profiles.iter() {
-                let sessions = profile.sessions.read().await;
-                for s in sessions.by_ip.values() {
-                    let reported = s.reported_client();
-                    clients.push(ClientInfo {
-                        profile: pname.clone(),
-                        username: s.username.clone(),
-                        ip: s.client_ip.to_string(),
-                        addresses: s
-                            .assigned_addresses()
-                            .map(|address| address.to_string())
-                            .collect(),
-                        peer: s.peer.to_string(),
-                        session_id: s.session_id.to_string(),
-                        connected_secs: s.connected_at.elapsed().as_secs(),
-                        bytes_sent: s.bytes_sent.load(std::sync::atomic::Ordering::Relaxed),
-                        bytes_recv: s.bytes_recv.load(std::sync::atomic::Ordering::Relaxed),
-                        dropped: s.dropped.load(std::sync::atomic::Ordering::Relaxed),
-                        bandwidth_limit_mbps: s
-                            .bandwidth_limit_mbps
-                            .load(std::sync::atomic::Ordering::Relaxed),
-                        streams: s.stream_count() as u32,
-                        client_version: reported.as_ref().map(|(v, _)| v.clone()),
-                        client_platform: reported.map(|(_, p)| p),
-                    });
-                }
-            }
-            Response {
-                ok: true,
-                error: None,
-                clients: Some(clients),
-                message: None,
-            }
-        }
+        "list-clients" => client_list(state, &req).await,
+        "session-totals" => Response {
+            ok: true,
+            error: None,
+            clients: None,
+            message: Some(serde_json::json!(session_totals(state).await).to_string()),
+        },
 
         "notify-delivery-stats" => Response {
             ok: true,

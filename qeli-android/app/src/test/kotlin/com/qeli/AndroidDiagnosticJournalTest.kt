@@ -74,6 +74,39 @@ class AndroidDiagnosticJournalTest {
         assertEquals(listOf("Connection lost"), DiagnosticLogStore.read(directory).map { it.message })
     }
 
+    @Test fun `failed report removal is retried and an old report cannot resurface on opt in`() = journal { directory, journal, worker ->
+        journal.setRetainLastError(true)
+        val report = File(directory, AndroidDiagnosticJournal.REPORT_FILE)
+        assertTrue(report.mkdir())
+        val blocker = File(report, "blocker").apply { writeText("fixture") }
+        var persisted = true
+        val first = journal.setRetainLastError(false) { persisted = it }
+        assertFalse(persisted)
+        worker.drain()
+        assertTrue(runBlocking { runCatching { first.await() }.isFailure })
+        val repeated = journal.setRetainLastError(false)
+        worker.drain()
+        assertTrue(runBlocking { runCatching { repeated.await() }.isFailure })
+        val refusedOptIn = journal.setRetainLastError(true) { persisted = it }
+        worker.drain()
+        assertTrue(runBlocking { runCatching { refusedOptIn.await() }.isFailure })
+        assertFalse(persisted)
+        assertTrue(blocker.delete())
+        assertTrue(report.delete())
+        report.writeText("""{"schema":1,"session_id":"discarded"}""")
+        val enabled = journal.setRetainLastError(true) { persisted = it }
+        assertFalse(persisted)
+        journal.initializeRetention(persisted)
+        val exported = journal.exportLastError()
+        worker.drain()
+        runBlocking {
+            enabled.await()
+            assertNull(exported.await())
+        }
+        assertTrue(persisted)
+        assertFalse(report.exists())
+    }
+
     @Test fun `default retention keeps connection error in journal without saving an error report`() = journal { directory, journal, worker ->
         val before = journal.append("[SECURITY] SERVER KEY MISMATCH", "aabbccdd", "error")
         val finish = journal.finishSession("aabbccdd", true, true)

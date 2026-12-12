@@ -24,6 +24,15 @@ pub async fn share_link(
     _guard: auth::AuthGuard,
     Json(params): Json<HashMap<String, String>>,
 ) -> Json<Value> {
+    super::user_transaction(share_link_transaction(state, params))
+        .await
+        .unwrap_or_else(|error| Json(super::err_json(error)))
+}
+
+async fn share_link_transaction(
+    state: Arc<ServerState>,
+    params: HashMap<String, String>,
+) -> Json<Value> {
     let profile_name = params
         .get("profile")
         .map(String::as_str)

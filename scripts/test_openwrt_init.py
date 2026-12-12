@@ -411,6 +411,12 @@ sync_firewall_device
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_runtime_config_is_published_only_after_firewall_sync(self):
+        result = self.run_shell("sync_firewall_device() { return 17; }; render_conf sync_firewall_device")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.root / "run/client.conf").read_text(), "previous-config\n")
+        self.assertFalse(list((self.root / "run").glob(".config.*")))
+
     def test_firewall_failures_return_error_and_retry_committed_staged_values(self):
         for failure in ('delete', 'add_list', 'set', 'commit', 'reload'):
             with self.subTest(failure=failure):

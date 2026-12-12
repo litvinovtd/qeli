@@ -115,6 +115,18 @@ async function main() {
     assert.equal(model.peerDirectSince({report:{...report, direct_since_unix_secs:1e15}}), null);
     assert.equal(model.peerDirectSince({report:null}), null);
   });
+  await check('IPv4 route wizard accepts dual-stack gateways and excludes IPv6-only gateways', async () => {
+    const {model} = component('transport.html', 'transportHealthPage', {
+      apiFetch: async () => ({ok:true, users:[
+        {username:'ipv6-only', enabled:true, profiles:['main'], client_subnets:['2001:db8:1::/64']},
+        {username:'dual', enabled:true, profiles:['main'], client_subnets:['2001:db8:2::/64','192.0.2.0/24']},
+        {username:'ipv4', enabled:true, profiles:['main'], client_subnets:['198.51.100.0/24']},
+      ]}),
+    });
+    model.selectedName = 'main';
+    await model.openOfficeRoutes();
+    assert.deepEqual(Array.from(model.officeAccounts, account => account.username), ['dual','ipv4']);
+  });
   await check('50 direct peer pairs use three pages and filtering returns to the first', async () => {
     let calls = 0;
     const pairs = Array.from({length:50}, (_, index) => ({id:index}));

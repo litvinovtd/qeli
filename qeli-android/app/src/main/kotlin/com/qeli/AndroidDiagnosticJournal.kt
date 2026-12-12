@@ -53,6 +53,7 @@ internal class AndroidDiagnosticJournal private constructor(private val director
     private var dropped = 0L
     private var writeFailures = 0L
     private var pendingReportDelete: CompletableDeferred<Unit>? = null
+    private var reportDeleteRequired = false
     private var externalExportInProgress = false
     private data class Metrics(val snapshot: String?, val capturedAt: Long, val lastUnavailableAt: Long? = null)
     val epoch: Long get() = synchronized(lock) { currentEpoch }
@@ -123,27 +124,59 @@ internal class AndroidDiagnosticJournal private constructor(private val director
         metrics = null
         discardQueuedControlsAndAppends()
         pendingReportDelete = null
+        reportDeleteRequired = true
         val clearEpoch = currentEpoch
         control(essential = true) {
             DiagnosticLogStore.clear(directory)
-            deleteReport()
+            deletePendingReport()
             clearEpoch
         }
     }
 
-    fun setRetainLastError(enabled: Boolean): CompletableDeferred<Unit> = synchronized(lock) {
-        if (retentionInitialized && retainError == enabled) return@synchronized CompletableDeferred(Unit)
-        retentionInitialized = true
-        retainError = enabled
-        reportFence++
-        if (enabled) CompletableDeferred(Unit) else {
-            // Privacy controls cannot be starved by repeated exports/reads. Dropped controls
-            // fail visibly; queued appends still retain their original order.
-            discardQueuedControls()
-            pendingReportDelete?.takeUnless { it.isCompleted } ?: control(essential = true) {
-                deleteReport()
-            }.also { pendingReportDelete = it }
+    fun initializeRetention(enabled: Boolean) = synchronized(lock) {
+        if (!retentionInitialized) setRetainLastError(enabled)
+    }
+
+    fun setRetainLastError(
+        enabled: Boolean, persist: ((Boolean) -> Unit)? = null,
+    ): CompletableDeferred<Unit> = synchronized(lock) {
+        // Persist opt-out immediately. Persist a new opt-in only after purge succeeds,
+        // so an app restart cannot revive a report after a refused deletion.
+        if (!enabled) persist?.invoke(false)
+        if (!retentionInitialized || retainError != enabled) {
+            retentionInitialized = true
+            retainError = enabled
+            reportFence++
+            if (!enabled) reportDeleteRequired = true
         }
+        if (!reportDeleteRequired) {
+            if (enabled) persist?.invoke(true)
+            return@synchronized CompletableDeferred(Unit)
+        }
+        val deletion = pendingReportDelete?.takeUnless { it.isCompleted } ?: run {
+            // A failed deletion remains pending even if the user re-enables reports.
+            discardQueuedControls()
+            control(essential = true) { deletePendingReport() }.also { pendingReportDelete = it }
+        }
+        if (!enabled || persist == null) return@synchronized deletion
+
+        val fence = reportFence
+        val saved = CompletableDeferred<Unit>()
+        deletion.invokeOnCompletion { failure ->
+            synchronized(lock) {
+                val outcome = when {
+                    failure != null -> Result.failure(failure)
+                    !canReadReport(fence) -> Result.failure(IllegalStateException("Report preference was superseded"))
+                    else -> runCatching { persist(true) }
+                }
+                if (outcome.isFailure && reportFence == fence) {
+                    retainError = false
+                    reportFence++
+                }
+                outcome.fold(saved::complete, saved::completeExceptionally)
+            }
+        }
+        saved
     }
 
     /** A failed connection retains its ordinary journal regardless of the disconnect preference.
@@ -159,11 +192,11 @@ internal class AndroidDiagnosticJournal private constructor(private val director
             if (clearLog) metrics = null
             control(essential = true) {
                 try {
-                    if (capture && synchronized(lock) { retainError && reportFence == captureFence }) {
+                    if (capture && synchronized(lock) { canReadReport(captureFence) }) {
                         val report = report(DiagnosticLogStore.read(directory), sessionId, "terminal_error", capturedMetrics)
                         // The single consumer serializes a subsequently requested deletion after
                         // this write. The fence also avoids capture if clear/opt-out raced the read.
-                        if (synchronized(lock) { retainError && reportFence == captureFence }) writeReport(report)
+                        if (synchronized(lock) { canReadReport(captureFence) }) writeReport(report)
                     }
                 } finally { if (clearLog) DiagnosticLogStore.clear(directory) }
                 finishEpoch
@@ -179,7 +212,7 @@ internal class AndroidDiagnosticJournal private constructor(private val director
     fun exportLastError(): CompletableDeferred<String?> = synchronized(lock) {
         val fence = reportFence
         control {
-            if (!synchronized(lock) { retainError && reportFence == fence }) null else {
+            if (!synchronized(lock) { canReadReport(fence) }) null else {
                 val file = File(directory, REPORT_FILE)
                 if (!file.exists()) null else {
                     val bytes = file.inputStream().use { BoundedInput.read(it, REPORT_LIMIT) }
@@ -187,7 +220,7 @@ internal class AndroidDiagnosticJournal private constructor(private val director
                         // Saved files are produced only by this codec; reject corruption/version drift.
                         String(bytes, Charsets.UTF_8).takeIf {
                             file.length() <= REPORT_LIMIT && JSONObject(it).optInt("schema") == 1 &&
-                                synchronized(lock) { retainError && reportFence == fence }
+                                synchronized(lock) { canReadReport(fence) }
                         }
                     } finally { bytes.fill(0) }
                 }
@@ -243,11 +276,15 @@ internal class AndroidDiagnosticJournal private constructor(private val director
         catch (_: Exception) { Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
     }
 
-    private fun deleteReport() {
+    private fun canReadReport(fence: Long): Boolean =
+        retainError && !reportDeleteRequired && reportFence == fence
+
+    private fun deletePendingReport() {
         listOf(REPORT_FILE, "$REPORT_FILE.tmp").forEach { name ->
             val file = File(directory, name)
             check(!file.exists() || file.delete()) { "Unable to delete diagnostic report" }
         }
+        synchronized(lock) { reportDeleteRequired = false }
     }
 }
 

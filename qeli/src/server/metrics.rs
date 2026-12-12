@@ -485,21 +485,13 @@ fn count_conns(pid: i32) -> (u64, u64) {
 /// Aggregate (bytes_sent, bytes_recv, client_count) across all live sessions,
 /// read from the data-plane worker over the control socket.
 async fn tunnel_aggregate(socket_path: &str) -> Option<(u64, u64, usize)> {
-    let reply = crate::server::control::send_command(
-        socket_path,
-        &json!({ "cmd": "list-clients" }).to_string(),
-    )
-    .await
-    .ok()?;
-    let v: Value = serde_json::from_str(&reply).ok()?;
-    let clients = v.get("clients")?.as_array()?;
-    let mut sent = 0u64;
-    let mut recv = 0u64;
-    for c in clients {
-        sent = sent.checked_add(c.get("bytes_sent").and_then(Value::as_u64).unwrap_or(0))?;
-        recv = recv.checked_add(c.get("bytes_recv").and_then(Value::as_u64).unwrap_or(0))?;
+    use crate::server::control::{query_session_totals, SessionTotals};
+    let profiles = query_session_totals(socket_path).await?;
+    let mut total = SessionTotals::default();
+    for profile in profiles.into_values() {
+        total.merge(profile);
     }
-    Some((sent, recv, clients.len()))
+    Some((total.bytes_sent, total.bytes_recv, total.sessions))
 }
 
 fn round1(x: f64) -> f64 {
@@ -636,11 +628,13 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     serde_json::from_str::<Value>(&request).unwrap()["cmd"],
-                    "list-clients"
+                    "session-totals"
                 );
                 if let Some((sent, recv)) = reply {
-                    let body = json!({"ok":true,"clients":[{"bytes_sent":sent,"bytes_recv":recv}]})
-                        .to_string();
+                    let message = json!({"test": {"sessions": 1, "bytes_sent": sent,
+                        "bytes_recv": recv, "dropped": 0, "streams": 1}})
+                    .to_string();
+                    let body = json!({"ok":true,"message":message}).to_string();
                     stream
                         .write_all(format!("{body}\n").as_bytes())
                         .await

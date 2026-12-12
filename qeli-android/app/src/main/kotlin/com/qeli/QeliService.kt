@@ -751,7 +751,7 @@ class VpnServiceImpl : VpnService() {
         synchronized(diagnosticLogLock) { diagnosticLogClosed = false }
         val prefs = getSharedPreferences(MainActivity.PREFS_STATE, Context.MODE_PRIVATE)
         val existing = diagnosticSessionId()
-        diagnosticJournal.setRetainLastError(prefs.getBoolean(MainActivity.PREF_RETAIN_ERROR_REPORT, false))
+        diagnosticJournal.initializeRetention(prefs.getBoolean(MainActivity.PREF_RETAIN_ERROR_REPORT, false))
         val hasLiveController = transportCore != null || vpnInterface != null ||
             transportJob?.isActive == true || pausedByTrustedWifi || trustedPauseInFlight
         val createNew = existing.isBlank() || (!redelivered && !hasLiveController)
@@ -3114,7 +3114,7 @@ class VpnServiceImpl : VpnService() {
 
     private suspend fun finishDiagnosticSession(terminalError: Boolean): Boolean {
         val prefs = getSharedPreferences(MainActivity.PREFS_STATE, Context.MODE_PRIVATE)
-        diagnosticJournal.setRetainLastError(prefs.getBoolean(MainActivity.PREF_RETAIN_ERROR_REPORT, false))
+        diagnosticJournal.initializeRetention(prefs.getBoolean(MainActivity.PREF_RETAIN_ERROR_REPORT, false))
         // Error details must remain in the visible and persistent journal. The preference
         // applies to ordinary stops; it must not turn a failed Connect into an empty Log tab.
         val clearCurrent = !terminalError && prefs.getBoolean(MainActivity.PREF_CLEAR_LOG_ON_DISCONNECT,

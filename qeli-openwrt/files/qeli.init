@@ -373,19 +373,20 @@ render_conf_file() {
 	return 0
 }
 
-# Publish a complete config atomically. A failed render must not truncate the
-# configuration a running procd instance can still be opening during restart.
+# Publish a complete config only after the optional admission step succeeds.
+# The previous config stays available to procd when rendering or admission fails.
 render_conf() {
 	local destination="$CONF" tmp CONF
 	ensure_runtime_dir || return 1
 	umask 077
 	tmp="$(mktemp "$RUNDIR/.config.XXXXXX")" || return 1
 	CONF="$tmp"
-	if ! render_conf_file || ! mv -f "$tmp" "$destination"; then
-		rm -f "$tmp"
-		logger -t qeli "ERROR: could not publish client configuration"
-		return 1
+	if render_conf_file && { [ "$#" -eq 0 ] || "$@"; } && mv -f "$tmp" "$destination"; then
+		return 0
 	fi
+	rm -f "$tmp"
+	logger -t qeli "ERROR: could not publish client configuration"
+	return 1
 }
 
 # Keep the `qeli` firewall zone pointing at the CURRENT tun device.
@@ -557,9 +558,8 @@ qeli_start_service() {
             "$BIN" router restore-secrets --persistent "$STATEDIR/secrets" --runtime "$runtime_root" || return 1
         fi
     fi
-    render_conf || return 1
     ensure_state_dir || return 1
-	sync_firewall_device || return 1
+    render_conf sync_firewall_device || return 1
 
 	procd_open_instance qeli
 	procd_set_param command "$BIN" --config "$CONF"

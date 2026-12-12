@@ -93,6 +93,10 @@ define Build/Compile
 	+$(Qeli/VerifySourceArchive) && \
 	cd $(PKG_BUILD_DIR)/qeli && \
 	test -f Cargo.lock && \
+	source_version=$$(sed -n '/^\[package\]$$/,/^\[/s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"[[:space:]]*$$/\1/p' Cargo.toml) && \
+	{ [ "$$source_version" = "$(PKG_VERSION)" ] || { \
+	    printf 'qeli: Cargo version %s differs from package %s; update the source pin and SDK archive hash\n' \
+	        "$$source_version" "$(PKG_VERSION)" >&2; false; }; } && \
 	grep -Eqx 'crate-type = (\["rlib"\]|\["rlib", "cdylib", "staticlib"\])' Cargo.toml && \
 	sed -i 's/^crate-type = \["rlib", "cdylib", "staticlib"\]/crate-type = ["rlib"]/' Cargo.toml && \
 	grep -qx 'crate-type = \["rlib"\]' Cargo.toml && \

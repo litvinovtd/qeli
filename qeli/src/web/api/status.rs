@@ -77,13 +77,9 @@ pub(super) async fn current_config(
     super::current_server_config(state).await.ok()
 }
 
-pub(super) fn client_array(reply: &Option<Value>) -> Vec<Value> {
-    reply
-        .as_ref()
-        .and_then(|v| v.get("clients"))
-        .and_then(|c| c.as_array())
-        .cloned()
-        .unwrap_or_default()
+pub(super) async fn live_session_totals() -> Option<crate::server::control::ProfileSessionTotals> {
+    use crate::server::control::{control_socket_path, query_session_totals};
+    query_session_totals(&control_socket_path()).await
 }
 
 pub(super) fn checked_client_array(reply: &Option<Value>) -> Result<Vec<Value>, String> {
@@ -231,23 +227,13 @@ pub async fn status(
     _guard: auth::AuthGuard,
 ) -> Result<Json<Value>, AuthError> {
     let (live, roaming_live) = tokio::join!(
-        control(json!({"cmd": "list-clients"})),
+        live_session_totals(),
         control(json!({"cmd": "roaming-stats"}))
     );
-    let worker_ok = live
-        .as_ref()
-        .map(|v| v["ok"].as_bool().unwrap_or(false))
-        .unwrap_or(false);
-    let clients = client_array(&live);
+    let worker_ok = live.is_some();
+    let totals = live.unwrap_or_default();
+    let client_count: usize = totals.values().map(|total| total.sessions).sum();
     let roaming_by_profile = roaming_profiles(&roaming_live);
-
-    // Per-profile connected counts.
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for c in &clients {
-        if let Some(p) = c["profile"].as_str() {
-            *counts.entry(p.to_string()).or_default() += 1;
-        }
-    }
 
     // Profile list from the on-disk config (so newly-applied profiles show up).
     let cfg = current_config(&state).await;
@@ -263,7 +249,7 @@ pub async fn status(
                 json!({
                     "name": p.name,
                     "enabled": p.enabled,
-                    "client_count": counts.get(&p.name).copied().unwrap_or(0),
+                    "client_count": totals.get(&p.name).map_or(0, |total| total.sessions),
                     "bind": p.bind,
                     "roaming": roaming,
                 })
@@ -331,7 +317,7 @@ pub async fn status(
         // How this server was installed ("deb" | "docker" | "other") so the update
         // banner shows the matching copy-paste command.
         "install_kind": crate::server::update::install_kind(),
-        "client_count": clients.len(),
+        "client_count": client_count,
         "profiles": profile_list,
         "warnings": warnings,
     })))
@@ -507,26 +493,46 @@ pub async fn clients(
         Ok(pagination) => pagination,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    let live = control(json!({"cmd": "list-clients"})).await;
+    let live = control(json!({
+        "cmd": "list-clients",
+        "client_profile": qs.profile,
+        "page": qs.page,
+        "per_page": qs.per_page,
+    }))
+    .await;
     let mut clients = match checked_client_array(&live) {
         Ok(clients) => clients,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    if let Some(ref filter) = qs.profile {
-        clients.retain(|c| c["profile"].as_str() == Some(filter.as_str()));
-    }
     if let Some(pagination) = pagination {
+        if let Some(page) = live
+            .as_ref()
+            .and_then(|reply| reply["message"].as_str())
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        {
+            return Ok(Json(
+                json!({ "ok": true, "clients": clients, "pagination": page }),
+            ));
+        }
+        // A worker still running the previous binary ignores these request fields.
+        filter_clients(&mut clients, qs.profile.as_deref());
         fn session_key(session: &Value) -> [Option<&str>; 3] {
             ["profile", "username", "ip"].map(|key| session[key].as_str())
         }
-
         clients.sort_by(|a, b| session_key(a).cmp(&session_key(b)));
         let (clients, page) = pagination.apply(clients);
         return Ok(Json(
             json!({ "ok": true, "clients": clients, "pagination": page }),
         ));
     }
+    filter_clients(&mut clients, qs.profile.as_deref());
     Ok(Json(json!({ "ok": true, "clients": clients })))
+}
+
+fn filter_clients(clients: &mut Vec<Value>, profile: Option<&str>) {
+    if let Some(profile) = profile {
+        clients.retain(|client| client["profile"].as_str() == Some(profile));
+    }
 }
 
 fn command_profile(body: &Value) -> Result<&str, String> {
