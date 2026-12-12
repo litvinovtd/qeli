@@ -132,16 +132,17 @@ class ApiDocsTests(unittest.TestCase):
                 documented = re.findall(r"^\| `([^\x60]+)` \| \d{3}\b", guide["usage"], re.M)
                 self.assertCountEqual(documented, runtime)
 
-    def test_new_panel_routes_document_session_ids_and_typed_request_errors(self):
+    def test_transport_routes_document_session_ids_and_typed_request_errors(self):
         response = self.dereference(self.methods["get", "/api/clients"]["responses"]["200"])
         schema = response["content"]["application/json"]["schema"]["oneOf"][0]
         session_id = schema["properties"]["clients"]["items"]["properties"]["session_id"]
         validator = self.validator(session_id)
         validator.validate("18446744073709551615")
         self.assertFalse(validator.is_valid(480))
-        for action in ("preview", "apply"):
-            method = self.methods["post", f"/api/transport/office-routes/{action}"]
-            self.assertTrue({"400", "401", "403", "413", "415", "422", "429"} <= method["responses"].keys())
+        for prefix, status in (("/api", "429"), ("/api/v1", "503")):
+            for action in ("preview", "apply"):
+                method = self.methods["post", f"{prefix}/transport/office-routes/{action}"]
+                self.assertTrue({"400", "401", "403", "413", "415", "422", status} <= method["responses"].keys())
 
     def test_webhook_event_contract(self):
         source = (ROOT / "qeli/src/server/notify.rs").read_text(encoding="utf-8")
@@ -204,7 +205,7 @@ qapi() {
 }
 """
         office_fixture = """
-qpanel() {
+qapi() {
   if [[ $1 == POST && $2 == /transport/office-routes/preview && $3 == --json ]]; then
     test "$(jq -cS . <<<"$4")" = '{"gateways":["gateway-a","gateway-b"],"profile":"main"}' || return 92
     printf '%s\\n' "$QELI_DOC_REPLY"
@@ -219,12 +220,17 @@ qpanel() {
 """
         scenarios = [
             ("delete", "/api/v1/users/{username}", delete_fixture, "--header", "X-Qeli-Revision: " + REVISION),
-            ("post", "/api/transport/office-routes/apply", office_fixture, "--json",
+            ("post", "/api/v1/transport/office-routes/apply", office_fixture, "--json",
+             {**OFFICE_PLAN, "expected_revision": REVISION}),
+            ("post", "/api/transport/office-routes/apply", office_fixture + '\nqpanel() { qapi "$@"; }\n', "--json",
              {**OFFICE_PLAN, "expected_revision": REVISION}),
         ]
         for verb, path, fixture, argument, expected in scenarios:
-            examples, _ = self.operation_example(verb, path)
+            examples, alias = self.operation_example(verb, path)
             for lang in ("requestEn", "requestRu"):
+                command = examples[lang]
+                if alias:
+                    command = re.sub(r"\bqapi (?=GET|POST|PUT|DELETE)", "qpanel ", command)
                 for reply, status, accepted in [
                     ({"ok": True, "revision": REVISION}, 0, True),
                     ({"ok": True, "revision": REVISION}, 56, False),
@@ -233,7 +239,7 @@ qpanel() {
                     ({"ok": True}, 0, False),
                 ]:
                     with self.subTest(method=path, language=lang, reply=reply, transport=status):
-                        result = self.run_example(examples[lang], fixture, reply, status)
+                        result = self.run_example(command, fixture, reply, status)
                         self.assertEqual(result.returncode == 0, accepted, result.stderr)
                         if accepted:
                             option, value = result.stdout.splitlines()

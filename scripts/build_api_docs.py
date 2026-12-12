@@ -72,7 +72,11 @@ def verify_routes(spec):
         alias = op.get("x-qeli-alias-for")
         canonical = path.replace("/api/", "/api/v1/", 1)
         if (verb, path) in panel_routes and (verb, canonical) in main_routes:
-            if alias != canonical or main_routes[verb, canonical] != panel_routes[verb, path]:
+            # A path to the parent of web::api is absolute in the integration registry.
+            panel_handler = panel_routes[verb, path]
+            if panel_handler.startswith("super::"):
+                panel_handler = "crate::web::" + panel_handler.removeprefix("super::")
+            if alias != canonical or main_routes[verb, canonical] != panel_handler:
                 raise ValueError(f"Wrong panel alias for {name}")
         elif alias:
             raise ValueError(f"Unexpected alias for {name}")

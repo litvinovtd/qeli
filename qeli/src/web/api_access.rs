@@ -281,6 +281,16 @@ mod tests {
             (Method::DELETE, "/users/alice", false, true),
             (Method::POST, "/usage/alice/reset", false, true),
             (Method::GET, "/config/raw", false, false),
+            (Method::GET, "/transport/tcp", false, false),
+            (
+                Method::POST,
+                "/transport/office-routes/preview",
+                false,
+                false,
+            ),
+            (Method::POST, "/transport/office-routes/apply", false, false),
+            (Method::GET, "/logs/operations", false, false),
+            (Method::GET, "/notify/deliveries", false, false),
             (Method::POST, "/restore", false, false),
             (Method::POST, "/share", false, false),
             (Method::POST, "/users/alice/future-action", false, false),
@@ -754,6 +764,11 @@ mod tests {
             ("POST", "/api/v1/identity/tcp/rotate"),
             ("POST", "/api/v1/notify/test"),
             ("GET", "/api/v1/client/profiles"),
+            ("GET", "/api/v1/transport/tcp?profile=api&session=1"),
+            ("POST", "/api/v1/transport/office-routes/preview"),
+            ("POST", "/api/v1/transport/office-routes/apply"),
+            ("GET", "/api/v1/logs/operations"),
+            ("GET", "/api/v1/notify/deliveries"),
         ] {
             let response = call(method, endpoint, Some(cookie.clone()), None, None)
                 .await
@@ -773,6 +788,27 @@ mod tests {
         assert!(methods.iter().any(|entry| entry["path"]
             == "/api/v1/client/profiles/{name}/connect"
             && entry["method"] == "POST"));
+        for (method, endpoint) in [
+            ("GET", "/api/v1/transport/tcp"),
+            ("POST", "/api/v1/transport/office-routes/preview"),
+            ("POST", "/api/v1/transport/office-routes/apply"),
+            ("GET", "/api/v1/logs/operations"),
+            ("GET", "/api/v1/notify/deliveries"),
+        ] {
+            assert!(methods
+                .iter()
+                .any(|entry| entry["path"] == endpoint && entry["method"] == method));
+        }
+        let journal = call(
+            "GET",
+            "/api/v1/logs/operations",
+            None,
+            Some(token.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(journal.status(), StatusCode::OK);
         assert!(methods.iter().all(|entry| !entry["path"]
             .as_str()
             .unwrap()

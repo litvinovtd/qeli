@@ -108,6 +108,7 @@
 
 | Документ | О чём |
 |---|---|
+| [OpenWrt SDK — октябрь 2026](reports/OPENWRT-SDK-2026-10.md) | Сборки OpenWrt SDK и standalone, включая проверки LLVM, исходных архивов и 32-битных ELF |
 | [AUDIT.md](reports/AUDIT.md) | Актуальная модель безопасности и статус аудита |
 | [0.8.6: TCP P1/P4 по 12 профилям, 10 декабря 2026](reports/RELEASE-086-TCP12-2026-12-10.md) | 96 TCP-окон IPv4/IPv6 в обоих направлениях, сравнение с 0.8.5 и ограничения замера |
 | [0.8.5: скорость 12 профилей, 25 ноября 2026](reports/RELEASE-085-SPEED12-2026-11-25.md) | 96 TCP-окон, 48 подтверждённых UDP-ступеней и отдельный A/B UDP-QUIC IPv6 download; границы стенда |
@@ -147,6 +148,7 @@
 
 | Документ | Зафиксированный контекст |
 |---|---|
+| [ROADMAP-HISTORY.md](archive/plans/ROADMAP-HISTORY.md) | История приоритетов и результатов |
 | [REFACTOR-PLAN.md](archive/plans/REFACTOR-PLAN.md) | Завершённый план и журнал устранения production-дублей |
 | [DESIGN-remaining.md](archive/plans/DESIGN-remaining.md) | Снимок разработки REALITY от июня 2026 |
 | [RELEASE-FIXES.md](archive/plans/RELEASE-FIXES.md) | Исторический план стабилизации ранних pre-1.0 релизов |

@@ -844,6 +844,50 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/v1/logs/operations:
+    get:
+      operationId: get-api-v1-logs-operations
+      tags:
+      - Catalog, status and metrics
+      summary: "Read administrative operations"
+      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available. Requires an administrator token."
+      x-qeli-ru:
+        summary: "Журнал действий администратора"
+        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить. Нужен токен администратора."
+      x-qeli-examples:
+        requestEn: "qapi GET '/logs/operations'"
+        requestRu: "qapi GET '/logs/operations'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "entries": [
+              {
+                "at": 1790000000,
+                "actor": "automation",
+                "action": "Update user",
+                "target": "gateway-a",
+                "status": 200,
+                "accepted": true
+              }
+            ]
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/OperationJournal'
+                - $ref: '#/components/schemas/ApiFailure'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/v1/transport/health:
     get:
       operationId: get-api-v1-transport-health
@@ -959,6 +1003,212 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/v1/transport/tcp:
+    get:
+      operationId: get-api-v1-transport-tcp
+      tags:
+      - Transport and Direct Peer
+      summary: "Read TCP session diagnostics"
+      description: "Read per-socket Linux TCP samples for the session ID returned by /api/v1/clients. Requires an administrator token."
+      x-qeli-ru:
+        summary: "Диагностика TCP-сессии"
+        description: "Замеры сокетов Linux для идентификатора сессии из /api/v1/clients. Нужен токен администратора."
+      x-qeli-examples:
+        requestEn: "qapi GET '/transport/tcp?profile=main&session=480'"
+        requestRu: "qapi GET '/transport/tcp?profile=main&session=480'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "diagnostics": {
+              "slots": [
+                {
+                  "slot": 0,
+                  "age_ms": 300,
+                  "rtt_us": 16000,
+                  "min_rtt_us": 14000,
+                  "acked_bytes_per_second": 6200000,
+                  "pending_bytes": 1440,
+                  "retransmissions": 2
+                }
+              ],
+              "outcome": {
+                "slot": 0,
+                "committed": false,
+                "age_secs": 42
+              }
+            }
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/TcpDiagnostics'
+                - $ref: '#/components/schemas/ApiFailure'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: profile
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: session
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/SessionId'
+        description: Decimal session ID from GET /api/v1/clients.
+        x-qeli-ru: Десятичный идентификатор сессии из GET /api/v1/clients.
+  /api/v1/transport/office-routes/preview:
+    post:
+      operationId: post-api-v1-transport-office-routes-preview
+      tags:
+      - Transport and Direct Peer
+      summary: "Preview reciprocal subnet routes"
+      description: "Calculate missing routes for gateways restricted to the same profile. The preview checks address overlaps and does not commit changes. Requires an administrator token."
+      x-qeli-ru:
+        summary: "Проверить маршруты подсетей"
+        description: "Рассчитать встречные маршруты шлюзов одного профиля и проверить адресные пересечения перед сохранением. Нужен токен администратора."
+      x-qeli-examples:
+        requestEn: |-
+          qapi POST /transport/office-routes/preview \
+            --json '{"profile":"main","gateways":["gateway-a","gateway-b"]}'
+        requestRu: |-
+          qapi POST /transport/office-routes/preview \
+            --json '{"profile":"main","gateways":["gateway-a","gateway-b"]}'
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "updates": [
+              {
+                "username": "gateway-a",
+                "previously_inherited": false,
+                "added": [
+                  "192.168.20.0/24"
+                ],
+                "routes": [
+                  {
+                    "cidr": "192.168.20.0/24",
+                    "gateway": null,
+                    "metric": null
+                  }
+                ]
+              }
+            ]
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/OfficeRoutePreview'
+                - $ref: '#/components/schemas/ApiFailure'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/MediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OfficeRoutePreviewRequest'
+      x-qeli-body-limit-bytes: 16777216
+  /api/v1/transport/office-routes/apply:
+    post:
+      operationId: post-api-v1-transport-office-routes-apply
+      tags:
+      - Transport and Direct Peer
+      summary: "Save the reviewed subnet routes"
+      description: "Save all updates atomically. Send the same profile and gateway order as in preview, with the returned revision. If the plan changed, run preview again. When a write reports published:true, read back the current state before retrying. Requires an administrator token."
+      x-qeli-ru:
+        summary: "Сохранить проверенные маршруты подсетей"
+        description: "Сохранить все изменения атомарно. Передайте тот же профиль, тот же порядок шлюзов и ревизию предварительного расчёта. Если план изменился, повторите расчёт. При published:true перечитайте текущее состояние перед повтором записи. Нужен токен администратора."
+      x-qeli-examples:
+        requestEn: |-
+          (
+            request='{"profile":"main","gateways":["gateway-a","gateway-b"]}'
+            plan=$(qapi POST /transport/office-routes/preview --json "$request") &&
+              body=$(jq -ce --argjson request "$request" '
+                select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$")) |
+                $request + {expected_revision:.}
+              ' <<<"$plan") &&
+              qapi POST /transport/office-routes/apply --json "$body"
+          )
+        requestRu: |-
+          (
+            request='{"profile":"main","gateways":["gateway-a","gateway-b"]}'
+            plan=$(qapi POST /transport/office-routes/preview --json "$request") &&
+              body=$(jq -ce --argjson request "$request" '
+                select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$")) |
+                $request + {expected_revision:.}
+              ' <<<"$plan") &&
+              qapi POST /transport/office-routes/apply --json "$body"
+          )
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "updated": 1,
+            "reload_requested": true
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/OfficeRouteApply'
+                - $ref: '#/components/schemas/ApiFailure'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/MediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OfficeRouteApplyRequest'
+      x-qeli-body-limit-bytes: 16777216
   /api/v1/transport/peers:
     get:
       operationId: get-api-v1-transport-peers
@@ -3345,6 +3595,61 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
       x-qeli-body-limit-bytes: 16777216
+  /api/v1/notify/deliveries:
+    get:
+      operationId: get-api-v1-notify-deliveries
+      tags:
+      - Notifications
+      summary: "Read notification delivery history"
+      description: "Up to 20 automatic or test delivery outcomes per channel and process, newest first. The timestamp is the outcome time. Telegram recipients are chat IDs or public handles. Webhook recipients show the host and non-default port. The worker history is null when unavailable. Requires an administrator token."
+      x-qeli-ru:
+        summary: "История отправки уведомлений"
+        description: "До 20 результатов автоматических и пробных отправок на канал и процесс, от новых к старым. Время относится к результату попытки. Для Telegram указан ID чата или публичное имя, для webhook — хост и нестандартный порт. Если история обработчика недоступна, worker равен null. Нужен токен администратора."
+      x-qeli-examples:
+        requestEn: "qapi GET '/notify/deliveries'"
+        requestRu: "qapi GET '/notify/deliveries'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "supervisor": {
+              "telegram": {
+                "last_success": 1790000000,
+                "discarded": 0,
+                "recent": [
+                  {
+                    "at": 1790000000,
+                    "event": "worker_recovered",
+                    "recipient": "-1001234567890",
+                    "result": "delivered",
+                    "http_status": 200
+                  }
+                ]
+              },
+              "webhook": {
+                "last_success": null,
+                "discarded": 0,
+                "recent": []
+              }
+            },
+            "worker": null
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/NotificationDeliveries'
+                - $ref: '#/components/schemas/ApiFailure'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/v1/notify/test:
     post:
       operationId: post-api-v1-notify-test
@@ -6623,7 +6928,8 @@ paths:
     get:
       operationId: get-api-transport-tcp
       tags:
-      - Panel-only methods
+      - Transport and Direct Peer
+      x-qeli-alias-for: /api/v1/transport/tcp
       summary: "Read TCP session diagnostics"
       description: "Read per-socket Linux TCP samples for the session ID returned by /api/clients."
       x-qeli-ru:
@@ -6693,7 +6999,8 @@ paths:
     post:
       operationId: post-api-transport-office-routes-preview
       tags:
-      - Panel-only methods
+      - Transport and Direct Peer
+      x-qeli-alias-for: /api/v1/transport/office-routes/preview
       summary: "Preview reciprocal subnet routes"
       description: "Calculate missing routes for gateways restricted to the same profile. The preview checks address overlaps and does not commit changes."
       x-qeli-ru:
@@ -6766,7 +7073,8 @@ paths:
     post:
       operationId: post-api-transport-office-routes-apply
       tags:
-      - Panel-only methods
+      - Transport and Direct Peer
+      x-qeli-alias-for: /api/v1/transport/office-routes/apply
       summary: "Save the reviewed subnet routes"
       description: "Save all updates atomically. Send the same profile and gateway order as in preview, with the returned revision. If the plan changed, run preview again. When a write reports published:true, read back the current state before retrying."
       x-qeli-ru:
@@ -6838,7 +7146,8 @@ paths:
     get:
       operationId: get-api-notify-deliveries
       tags:
-      - Panel-only methods
+      - Notifications
+      x-qeli-alias-for: /api/v1/notify/deliveries
       summary: "Read notification delivery history"
       description: "Up to 20 automatic or test delivery outcomes per channel and process, newest first. The timestamp is the outcome time. Telegram recipients are chat IDs or public handles. Webhook recipients show the host and non-default port. The worker history is null when unavailable."
       x-qeli-ru:
@@ -6896,7 +7205,8 @@ paths:
     get:
       operationId: get-api-logs-operations
       tags:
-      - Panel-only methods
+      - Catalog, status and metrics
+      x-qeli-alias-for: /api/v1/logs/operations
       summary: "Read administrative operations"
       description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available."
       x-qeli-ru:

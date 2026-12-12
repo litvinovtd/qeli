@@ -1,6 +1,8 @@
 # Full IPv6 support — implementation plan
 
-**Reconciled 16 October 2026:** 0.8.2 remains in development. The agreed audit is complete 37/37; available Linux runtime checks, native A/B and CI are recorded in the [current evidence packet](../../../release/certification/evidence/dependabot-integration-20261016.json). Physical Mac/iOS, router and Windows network-VM platforms were excluded by the user; their rows remain advisory, not ongoing qualification or PASS. The full physical matrix below remains the criterion for broader coverage.
+**Published 0.8.6 Beta.** The shipped Linux amd64 binary passed all 20 automated cases. Another 21 physical-platform checks remain open. [Certification matrix](../../../release/certification/0.8.6.json).
+
+**16 October 2026 reconciliation.** The agreed 0.8.2 audit completed all 37 items. The [16 October evidence packet](../../../release/certification/evidence/dependabot-integration-20261016.json) records the Linux runtime, native A/B and CI checks run at the time and the physical-platform exclusions.
 
 **Historical snapshot, 10 September 2026 (0.8.1):**
 

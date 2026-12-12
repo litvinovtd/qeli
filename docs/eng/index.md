@@ -108,6 +108,7 @@ General analysis, the security model and published benchmarks. Detailed release-
 
 | Document | What it covers |
 |---|---|
+| [OpenWrt SDK — October 2026](reports/OPENWRT-SDK-2026-10.md) | OpenWrt SDK and standalone builds, including LLVM, source archive and 32-bit ELF checks |
 | [AUDIT.md](reports/AUDIT.md) | Current security model and audit status |
 | [0.8.6: TCP P1/P4 across 12 profiles, 10 December 2026](reports/RELEASE-086-TCP12-2026-12-10.md) | 96 TCP windows over IPv4/IPv6 in both directions, comparison with 0.8.5 and measurement limits |
 | [0.8.5: throughput across 12 profiles, 25 November 2026](reports/RELEASE-085-SPEED12-2026-11-25.md) | 96 TCP windows, 48 confirmed UDP cells, and a separate UDP-QUIC IPv6 download A/B; lab limits |
@@ -147,6 +148,7 @@ guidance. Start with the **[archive map](archive/README.md)**.
 
 | Document | Frozen context |
 |---|---|
+| [ROADMAP-HISTORY.md](archive/plans/ROADMAP-HISTORY.md) | Historical priorities and results |
 | [REFACTOR-PLAN.md](archive/plans/REFACTOR-PLAN.md) | Completed production-duplicate removal plan and log |
 | [DESIGN-remaining.md](archive/plans/DESIGN-remaining.md) | June 2026 REALITY development snapshot |
 | [RELEASE-FIXES.md](archive/plans/RELEASE-FIXES.md) | Historical stabilization plan for early pre-1.0 releases |

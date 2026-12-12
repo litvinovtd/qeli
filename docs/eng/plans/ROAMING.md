@@ -433,8 +433,11 @@ anti-amplification, PMTU reset, and bounded DATA_FRAG/reassembly.
   parse authenticated resume JOIN, reserve before JOINOK, and use a fresh KE plus fresh
   per-carrier data keys on every attach. The feature client core can advertise `CONTROL_V2`,
   `TCP_RESUME_V2`, and `TCP_HANDOVER_V2`, but negotiation requires the complete platform contract.
-  Linux advertises it only for feature TCP without a fixed source; Android advertises it only for
-  TCP when the loaded feature core reports the path-transaction ABI.
+  Linux advertises it for TCP and UDP in `experimental-roaming` builds when roaming
+  is allowed, the client manages the TUN, and neither source address nor port is pinned.
+  Android advertises it when the profile allows path changes and the loaded core supports
+  path transactions. The TCP or UDP mechanism requires separate authenticated negotiation
+  with the server.
   Loss of the last carrier preserves the same TUN and NetworkPlan for a 30-second grace and
   retries the same stable logical slot once per second; sibling reader/writer tasks share a
   persistent stop signal. The server permits one bounded authenticated candidate above the

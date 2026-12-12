@@ -11,6 +11,7 @@
 
 | Документ | Зафиксированный контекст |
 |---|---|
+| [ROADMAP-HISTORY.md](plans/ROADMAP-HISTORY.md) | История приоритетов и результатов |
 | [REFACTOR-PLAN.md](plans/REFACTOR-PLAN.md) | Завершённый план и журнал устранения production-дублей |
 | [DESIGN-remaining.md](plans/DESIGN-remaining.md) | Снимок разработки REALITY от июня 2026 |
 | [RELEASE-FIXES.md](plans/RELEASE-FIXES.md) | Исторический план стабилизации ранних pre-1.0 релизов |

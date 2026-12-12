@@ -1,5 +1,5 @@
 use super::{
-    backup, client, config, control, hash, identity, logs, notify, share, status, system,
+    backup, client, config, control, hash, identity, logs, notify, offices, share, status, system,
     transport, usage, users,
 };
 use crate::server::ServerState;
@@ -19,6 +19,9 @@ macro_rules! endpoints {
             GET "/system" => system::get_system, "Read host system information.", "Сведения о системе сервера.";
             GET "/metrics" => system::get_metrics, "Read host and tunnel metrics.", "Метрики сервера и туннелей.";
             GET "/transport/health" => transport::health, "Read transport health and diagnostics.", "Состояние и диагностика транспортов.";
+            GET "/transport/tcp" => transport::tcp_diagnostics, "Read socket diagnostics for an active TCP session. Query: profile, session.", "Диагностика сокетов активной TCP-сессии. Параметры profile, session.";
+            POST "/transport/office-routes/preview" => offices::preview, "Preview routes between gateway subnets. JSON: profile, gateways. Returns a revision for apply.", "Предпросмотр маршрутов между подсетями шлюзов. JSON: profile, gateways. Возвращает ревизию для применения.";
+            POST "/transport/office-routes/apply" => offices::apply, "Apply a previously previewed route plan. JSON: profile, gateways, expected_revision.", "Применить проверенный план маршрутов. JSON: profile, gateways, expected_revision.";
             GET "/transport/peers" => transport::peers, "Read Direct Peer connection state.", "Состояние прямых подключений Direct Peer.";
             POST "/transport/peers" => transport::pause_peer_pair, "Pause a Direct Peer pair. JSON: profile, first, second, seconds.", "Приостановить прямое соединение пары. JSON: profile, first, second, seconds.";
             GET "/clients" => status::clients, "List active clients. Optional query: profile, page, per_page.", "Активные подключения. Необязательные параметры: profile, page, per_page.";
@@ -56,11 +59,13 @@ macro_rules! endpoints {
             POST "/server/restart" => control::restart, "Request a VPN worker restart. Check readiness with GET /ready.", "Запросить перезапуск VPN-процесса. Проверить готовность через GET /ready.";
             POST "/server/full-restart" => control::full_restart, "Request a full Qeli restart on supported installations.", "Запросить полный перезапуск Qeli на поддерживаемой установке.";
             GET "/logs" => logs::get_logs, "Read recent server log entries.", "Последние записи журнала сервера.";
+            GET "/logs/operations" => crate::web::audit::list, "Read recent administrator operation audit entries.", "Последние записи журнала действий администратора.";
             GET "/identity" => identity::list_identity, "List profile identity public keys.", "Публичные ключи профилей сервера.";
             POST "/identity/{profile}/rotate" => identity::rotate_identity, "Rotate the profile identity. Existing clients must update the pinned key.", "Перевыпустить ключ профиля. Подключавшимся клиентам потребуется обновить закреплённый ключ.";
             POST "/share" => share::share_link, "Create a connection link for a user and profile. Treat the response as a VPN credential.", "Создать ссылку подключения для пользователя и профиля. Ответ содержит данные доступа к VPN.";
             POST "/hash-password" => hash::hash_password, "Create an Argon2id hash for a password.", "Вычислить хеш Argon2id для пароля.";
             GET "/notify" => notify::get_notify, "Read configured notification channels and events.", "Настройки каналов и событий уведомлений.";
+            GET "/notify/deliveries" => notify::delivery_status, "Read recent Telegram and webhook delivery outcomes.", "Последние результаты доставки Telegram и webhook.";
             PUT "/notify" => notify::put_notify, "Save notification settings using expected_revision.", "Сохранить настройки уведомлений с expected_revision.";
             POST "/notify/test" => notify::test_notify, "Send a test notification to the chosen channel.", "Отправить тестовое уведомление в выбранный канал.";
             GET "/backup" => backup::download_backup, "Download a gzip-compressed configuration archive.", "Скачать архив конфигурации в формате tar.gz.";
