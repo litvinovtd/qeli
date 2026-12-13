@@ -2,7 +2,7 @@
 //! live in the portable resolver engine so host tests exercise the production code.
 
 use crate::config::server::DnsConfig;
-use crate::dns_resolver::{apply_udp_size_limit, resolve};
+use crate::dns_resolver::{apply_udp_size_limit, resolve, DnsTransport};
 pub(crate) use crate::dns_resolver::{compile_blocklist, new_cache};
 pub use crate::dns_resolver::{DnsBlocklist, DnsCache};
 use crate::profile_tasks::ProfileTasks;
@@ -125,6 +125,7 @@ pub(crate) async fn run_dns_proxy_tcp(
                     _ => return,
                 }
                 let Some(resp) = resolve(
+                    DnsTransport::Tcp,
                     cache.clone(),
                     cfg.clone(),
                     pref.clone(),
@@ -239,14 +240,16 @@ async fn handle_query(
     query: Vec<u8>,
     src: SocketAddr,
 ) {
-    let Some(resp) = resolve(cache, cfg, pref, blocklist, &query).await else {
+    let Some(resp) = resolve(DnsTransport::Udp, cache, cfg, pref, blocklist, &query).await else {
         return;
     };
     // Only the UDP path has a size limit to respect; over TCP the answer goes out whole.
-    let Some(out) = apply_udp_size_limit(&query, resp) else {
+    let Some(out) = apply_udp_size_limit(src.ip().to_canonical().is_ipv4(), &query, resp) else {
         return;
     };
-    let _ = socket.send_to(&out, src).await;
+    if let Err(error) = socket.send_to(&out, src).await {
+        log::debug!("DNS proxy: cannot send UDP reply to {src}: {error}");
+    }
 }
 
 #[cfg(test)]
@@ -413,6 +416,12 @@ mod tests {
         let mut proxy = Proxy::start(listen, vec![], 30).await;
         udp_answer(&proxy, 11).await;
         let mut client = TcpStream::connect(proxy.addr).await.unwrap();
+        let unanswered = query(10, "missing.test");
+        client.write_all(&framed(&unanswered)).await.unwrap();
+        let failure = read_answer(&mut client).await;
+        assert_eq!(failure[3] & 15, 2);
+        assert_eq!(&failure[..2], &unanswered[..2]);
+        assert_eq!(&failure[12..], &unanswered[12..]);
         // Two pipelined questions, followed by another exchange on the same connection.
         let mut batch = framed(&query(12, "blocked.test"));
         batch.extend(framed(&query(13, "blocked.test")));

@@ -3750,7 +3750,7 @@ unreadable chain fails profile startup.
 | `dns.listen_ipv6` | — | IPv6 listener; required with `dns.enabled` in `dual`/`ipv6` and must equal `tun.ipv6_address` |
 | `dns.port` | `53` | the port the **server-side proxy** listens on. Clients are still told 53, and qeli redirects 53 to this port; a non-53 port requires `iptables` for IPv4 and `ip6tables` for managed IPv6; in `manual`, the administrator provides IPv6 redirection |
 | `dns.upstream` | `1.1.1.1, 8.8.8.8` | unique IP-literal upstream resolvers (comma-separated), maximum 16 |
-| `dns.upstream_protocol` | `udp` | `udp` \| `tcp`. `tcp` really does force TCP to the upstream, and a UDP answer that comes back TRUNCATED is retried over TCP either way. ⚠️ **`tls` (DoT) is REJECTED at config load** — the server refuses to start rather than silently sending plaintext UDP while the config says DoT |
+| `dns.upstream_protocol` | `udp` | `udp` \| `tcp`. With `udp`, the proxy starts UDP client queries over UDP and forwards TCP client queries over TCP. With `tcp`, all upstream queries use TCP. A truncated UDP reply (TC) is retried over TCP. `tls` (DoT) is rejected at config load. |
 | `dns.cache_size` | `1000` | maximum cached exchanges; `0` disables caching, at most 10000 entries and 16 MiB of retained query/response bytes per profile |
 | `dns.timeout_secs` | `5` | one total deadline across all upstream attempts, 1–300 seconds |
 | `dns.blocklist` | `[]` | ASCII/punycode domains answered with `NXDOMAIN` (the name and all subdomains); no `*` wildcard, maximum 10000 unique names |
@@ -3762,9 +3762,18 @@ a TTL with the high bit set is treated as zero and prevents caching.
 NXDOMAIN and NODATA, including a CNAME chain,
 are bounded by the negative SOA lifetime and alias TTL; without a suitable SOA,
 a negative response is not cached. Cached record TTLs are reduced by entry age.
+The SOA TTL in a cached negative reply is capped at the remaining cache lifetime.
 Truncated responses (TC) are not cached. If TCP retry also returns TC, the proxy
 tries the next upstream within the total `dns.timeout_secs` deadline; that response
 is retained only as a last resort when no complete answer is available.
+A complete UDP response that exactly fits the receive limit is validated and
+forwarded without a TCP retry. The proxy truncates an ordinary UDP reply that
+exceeds either the EDNS limit or the IP family’s maximum UDP payload and sets TC
+so the client can retry over TCP.
+
+If no upstream supplies a DNS reply, the proxy returns SERVFAIL for an ordinary
+query and keeps the client TCP connection open for later queries. A BADCOOKIE
+response carrying a fresh Server Cookie is relayed for the client to retry.
 
 The byte limit is independent of `dns.cache_size` and shared by IPv4/IPv6 and
 UDP/TCP listeners within one profile. Under pressure expired entries are removed
@@ -3774,7 +3783,8 @@ payloads, not map metadata, in-flight buffers or the process's total memory.
 TSIG and SIG(0) exchanges bypass the cache. Allowed signed requests and their upstream
 replies are relayed unchanged; Qeli does not validate keys or generate signatures.
 An oversized signed UDP reply is dropped because Qeli cannot sign a shortened
-replacement: use TCP or advertise enough space with EDNS. A signed reply to an
+replacement; use TCP for replies above the UDP limit. The proxy does not
+synthesize SERVFAIL when no upstream answers a signed query. A signed reply to an
 unsigned request is rejected and another upstream is tried; ordinary requests
 continue to use random upstream IDs. DNSSEC RRSIG records are distinct from
 transaction signatures; this is not DNSSEC validation. Blocklist decisions still
