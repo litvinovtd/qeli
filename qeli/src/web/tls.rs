@@ -57,7 +57,7 @@ fn build_existing_pair(
 ) -> anyhow::Result<Arc<rustls::ServerConfig>> {
     let certs = load_certs(cert_path)?;
     let key = load_key(key_path)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::crypto::tls_ring_provider());
     let cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()

@@ -130,7 +130,7 @@ pub fn make_server_config(sni: &str) -> anyhow::Result<Arc<ServerConfig>> {
         gen.signing_key.serialize_der(),
     ));
 
-    let mut provider = rustls::crypto::ring::default_provider();
+    let mut provider = crate::crypto::tls_ring_provider();
     provider.cipher_suites = vec![rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256];
 
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
