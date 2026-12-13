@@ -1,6 +1,8 @@
 //! Bounded route encoding inside an authenticated AuthOK record.
 
-use anyhow::{bail, ensure, Context, Result};
+#[cfg(any(feature = "server", test))]
+use anyhow::Context;
+use anyhow::{bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 use ipnet::IpNet;
 use serde_json::{json, Value};
@@ -48,9 +50,9 @@ pub(crate) fn encode(routes: &[Value]) -> Result<String> {
                     .context("invalid route metric")
             })
             .transpose()?;
-        let flags = u8::from(addr.is_ipv6()) * V6
-            | u8::from(gateway.is_some()) * GATEWAY
-            | u8::from(metric.is_some()) * METRIC;
+        let flags = (u8::from(addr.is_ipv6()) * V6)
+            | (u8::from(gateway.is_some()) * GATEWAY)
+            | (u8::from(metric.is_some()) * METRIC);
         bytes.extend([flags, net.prefix_len()]);
         for ip in std::iter::once(addr).chain(gateway) {
             match ip {

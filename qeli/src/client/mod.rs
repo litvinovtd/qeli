@@ -6655,12 +6655,11 @@ where
                                         &mut wire_record, &mut padding,
                                     );
                                     drop(packet);
-                                    if !bulk || !encrypted {
-                                        if legacy_writes.flush_for_carrier(&mut write_half, batch_progress, |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
-                                        {
-                                            if batch_progress.is_none() { in_flight.invalidate(); }
-                                            break 'writer;
-                                        }
+                                    if (!bulk || !encrypted) && legacy_writes.flush_for_carrier(
+                                        &mut write_half, batch_progress, |bytes| in_flight.finish_bytes(bytes, true),
+                                    ).await.is_err() {
+                                        if batch_progress.is_none() { in_flight.invalidate(); }
+                                        break 'writer;
                                     }
                                     if let Some(ticket) = ticket { in_flight.push(ticket); }
                                     if encrypted {

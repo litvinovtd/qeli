@@ -737,7 +737,7 @@ async fn http_post_inner(url: &str, content_type: &str, body: &[u8]) -> Result<u
         .await
         .map_err(|_| "cannot resolve host".to_string())?;
     let candidates = public_candidates(addrs)?;
-    let stream = connect_candidates(candidates, |addr| tokio::net::TcpStream::connect(addr))
+    let stream = connect_candidates(candidates, tokio::net::TcpStream::connect)
         .await
         .map_err(|e| format!("connect {host}:{port}: {e}"))?;
     let authority = host_header(&host, port, https);

@@ -190,6 +190,7 @@ pub(crate) fn legacy_socket_batch_allowed() -> bool {
 }
 
 /// OBFS requires explicit server opt-in; the FakeTLS default is independent.
+#[cfg(feature = "server")]
 pub(crate) fn obfs_socket_batch_requested() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *REQUESTED.get_or_init(|| {
@@ -247,6 +248,7 @@ impl LegacySocketBatch {
         self.records += 1;
     }
 
+    #[cfg(any(feature = "server", test))]
     pub(crate) async fn flush<W: WriteAllFlush>(&mut self, w: &mut W) -> std::io::Result<usize> {
         if self.wire.is_empty() {
             return Ok(0);
@@ -325,6 +327,7 @@ fn recordizer_socket_batch_preference() -> Option<bool> {
     )
 }
 
+#[cfg(feature = "server")]
 pub(crate) fn recordizer_socket_batch_requested() -> bool {
     cfg!(target_os = "linux") && recordizer_socket_batch_preference() == Some(true)
 }
@@ -369,6 +372,7 @@ impl RecordizerSocketBatch {
         self.records == Self::MAX_RECORDS
     }
 
+    #[cfg(any(feature = "server", test))]
     pub(crate) async fn flush<W: WriteAllFlush>(&mut self, writer: &mut W) -> io::Result<usize> {
         if !self.has_records() {
             return Ok(0);
