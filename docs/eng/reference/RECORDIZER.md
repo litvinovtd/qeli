@@ -53,6 +53,8 @@ encryption. Check `PACKET_MUX_V1 active`, not just the INI setting.
 
 ## Legacy TCP FakeTLS socket batching (0.8.7)
 
+[TCP FakeTLS socket batching: 0.8.7 A/B](../reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md): TCP/UDP, CPU, RTT and drops; why the default is limited to Linux with `Recordizer off`.
+
 With an explicit `obf.recordizer.policy = off`, Linux can send up to four ready
 encrypted legacy records in one socket write operation. Record format and order
 stay the same: Recordizer is still off. The writer does not wait for more packets

@@ -10,6 +10,7 @@ throughput is not a performance guarantee.
 | Topic | Design and configuration | Verification and measurements |
 | --- | --- | --- |
 | Recordizer record organization | [How PACKET_MUX_V1 works](RECORDIZER.md); [settings and compatibility](../manuals/OBFUSCATION.md) | [Required versus off across 12 profiles, 20 October 2026](../reports/benchmarks/recordizer_required_off_2026-10-20.md) — one engineering pass of the same build |
+| TCP FakeTLS socket batching | [eligibility and opt-out](RECORDIZER.md#legacy-tcp-faketls-socket-batching-087) | [TCP FakeTLS socket batching: 0.8.7 A/B](../reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md) — TCP/UDP, CPU, RTT and drops; why the default is limited to Linux with `Recordizer off` |
 | Shared transport layer | [Rust transport core and platform adapters](TRANSPORT-CORE.md) | Contracts and verification boundaries are listed in the core reference |
 | Low latency Recordizer and H2 | [Timed/opportunistic strategies](RECORDIZER.md); [switching](../manuals/OPERATIONS.md#recordizer-batch-mode) | [26–29 October A/B, RTT/jitter/throughput and charts](../reports/benchmarks/recordizer_latency_2026-10-29.md): almost no accumulation delay, around 8–9% FakeTLS upload cost; not final dist |
 | Recordizer timing pattern | [Rhythm blurring and VPN detection are different goals](RECORDIZER.md) | [29 October Reality-TLS pilot](../reports/benchmarks/recordizer_masking_pilot_2026-10-29.md): timing correlation, classifiers, charts and limited H2 control; not a DPI-protection percentage |

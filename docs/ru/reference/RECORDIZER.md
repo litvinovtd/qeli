@@ -53,6 +53,8 @@ Qeli. Он меняет отношение «один пакет — одна з
 
 ## Пакетная запись TCP FakeTLS без Recordizer (0.8.7)
 
+[Пакетная запись TCP FakeTLS: A/B 0.8.7](../reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md): TCP/UDP, CPU, RTT и дропы; почему дефолт только для Linux с `Recordizer off`.
+
 При явном `obf.recordizer.policy = off` Linux отправляет до четырёх уже готовых
 зашифрованных legacy-записей одной операцией записи в сокет. Формат и порядок
 записей не меняются: Recordizer по-прежнему выключен. Writer не ждёт следующих

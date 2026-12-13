@@ -27,7 +27,8 @@
 - Linux: пакетная запись ускоряет подходящие TCP FakeTLS-профили с явным
   `Recordizer off`. Она отправляет готовые legacy-записи без таймера ожидания
   и не меняет их формат. `required` и `prefer` работают как раньше. См.
-  [условия и отключение](../docs/ru/reference/RECORDIZER.md#пакетная-запись-tcp-faketls-без-recordizer-087).
+  [условия и отключение](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/ru/reference/RECORDIZER.md#пакетная-запись-tcp-faketls-без-recordizer-087).
+  [Пакетная запись TCP FakeTLS: A/B 0.8.7](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/ru/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md).
 
 ## English
 
@@ -52,5 +53,6 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
 - Linux: socket batching speeds up eligible TCP FakeTLS profiles with explicit
   `Recordizer off`. It writes ready legacy records without an accumulation timer
   or changes to the record format. `required` and `prefer` are unchanged. See
-  [eligibility and opt-out](../docs/eng/reference/RECORDIZER.md#legacy-tcp-faketls-socket-batching-087).
+  [eligibility and opt-out](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/eng/reference/RECORDIZER.md#legacy-tcp-faketls-socket-batching-087).
+  [TCP FakeTLS socket batching: 0.8.7 A/B](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/eng/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md).
 - Direct Peer indexes VPN addresses and IPv4 prefixes before checking the grant.

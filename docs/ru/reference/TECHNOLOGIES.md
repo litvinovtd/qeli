@@ -10,6 +10,7 @@
 | Тема | Описание и настройка | Проверки и измерения |
 | --- | --- | --- |
 | Организация записей Recordizer | [Как работает PACKET_MUX_V1](RECORDIZER.md); [параметры и совместимость](../manuals/OBFUSCATION.md) | [Required и off на 12 профилях, 20 октября 2026](../reports/benchmarks/recordizer_required_off_2026-10-20.md) — инженерный одиночный прогон одной сборки |
+| Пакетная запись TCP FakeTLS | [условия и отключение](RECORDIZER.md#пакетная-запись-tcp-faketls-без-recordizer-087) | [Пакетная запись TCP FakeTLS: A/B 0.8.7](../reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md) — TCP/UDP, CPU, RTT и дропы; почему дефолт только для Linux с `Recordizer off` |
 | Общий транспортный слой | [Rust transport core и платформенные адаптеры](TRANSPORT-CORE.md) | Контракты и границы проверки перечислены в описании ядра |
 | Низколатентный Recordizer и H2 | [Стратегии timed/opportunistic](RECORDIZER.md); [переключение](../manuals/OPERATIONS.md#recordizer-batch-mode) | [A/B 26–29 октября, RTT/jitter/скорость и графики](../reports/benchmarks/recordizer_latency_2026-10-29.md): почти убрано накопление, около 8–9% цены FakeTLS upload; не финальный dist |
 | Временной рисунок Recordizer | [Размытие ритма и распознавание VPN — разные цели](RECORDIZER.md) | [Пилот Reality-TLS 29 октября](../reports/benchmarks/recordizer_masking_pilot_2026-10-29.md): корреляция ритма, классификаторы, графики и ограниченный H2-контроль; не процент защиты от DPI |
