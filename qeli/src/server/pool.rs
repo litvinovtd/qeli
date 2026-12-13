@@ -1,17 +1,27 @@
 use crate::config::server::{IpMode, Ipv6PoolConfig, PoolConfig};
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::time::Instant;
 
-#[derive(Clone)]
+mod dhcp;
+
+enum Candidate<A> {
+    Existing(A),
+    Fixed(A),
+    Released { address: A, index: usize },
+    Fresh(A),
+}
+
 pub struct IpPool {
     pub start_ip: u32,
     pub end_ip: u32,
     pub excluded: HashSet<u32>,
-    static_reservations: Vec<(String, u32)>,
+    static_reservations: HashMap<String, u32>,
     /// `pool.reservation.<user>` addresses: skipped by dynamic allocation, but assignable
     /// by `allocate_fixed` to the user they belong to (see `IpPool::new_with_tun`).
     reserved: HashSet<u32>,
-    allocated: HashSet<u32>,
+    allocated: HashMap<u32, String>,
+    dhcp: dhcp::DhcpLeases,
     user_allocations: HashMap<String, u32>,
     /// Reuse stack of released addresses — popped before scanning fresh ground, so
     /// a release/allocate churn stays O(1) and the pool stays compact.
@@ -27,15 +37,14 @@ pub struct IpPool {
 
 /// Sparse IPv6 allocator. A `/64` is never expanded: only exclusions, reservations and live
 /// leases occupy memory, while `cursor` advances over the `u128` host space.
-#[derive(Clone)]
 pub struct Ipv6Pool {
     network: u128,
     prefix: u8,
     end: u128,
     excluded: HashSet<u128>,
     reserved: HashSet<u128>,
-    static_reservations: Vec<(String, u128)>,
-    allocated: HashSet<u128>,
+    static_reservations: HashMap<String, u128>,
+    allocated: HashMap<u128, String>,
     user_allocations: HashMap<String, u128>,
     freed: Vec<u128>,
     /// Deduplicate pending reuse entries under fixed and DHCP lease churn.
@@ -55,6 +64,8 @@ pub enum AddressAllocationError {
     Ipv4Exhausted,
     #[error("fixed IPv4 address {0} is outside the pool or excluded")]
     InvalidFixedIpv4(Ipv4Addr),
+    #[error("fixed IPv4 address {0} is held by DHCP or under conflict quarantine")]
+    DhcpHeldIpv4(Ipv4Addr),
     #[error("IPv6 address pool is not configured")]
     Ipv6Unavailable,
     #[error("IPv6 address pool is exhausted")]
@@ -101,7 +112,7 @@ impl Ipv6Pool {
         }
 
         let mut reserved = HashSet::new();
-        let mut static_reservations = Vec::new();
+        let mut static_reservations = HashMap::new();
         for (username, value) in &config.static_reservations {
             let address: Ipv6Addr = value.parse().map_err(|_| {
                 anyhow::anyhow!(
@@ -118,7 +129,7 @@ impl Ipv6Pool {
             if !reserved.insert(raw) {
                 anyhow::bail!("duplicate IPv6 reservation for {address}");
             }
-            static_reservations.push((username.clone(), raw));
+            static_reservations.insert(username.clone(), raw);
         }
 
         Ok(Self {
@@ -128,7 +139,7 @@ impl Ipv6Pool {
             excluded,
             reserved,
             static_reservations,
-            allocated: HashSet::new(),
+            allocated: HashMap::new(),
             user_allocations: HashMap::new(),
             freed: Vec::new(),
             freed_set: HashSet::new(),
@@ -140,68 +151,86 @@ impl Ipv6Pool {
         self.prefix
     }
 
-    pub fn allocate(&mut self, key: &str) -> Option<Ipv6Addr> {
-        if let Some(value) = self.user_allocations.get(key) {
-            return Some(Ipv6Addr::from(*value));
+    fn select_address(
+        &self,
+        key: &str,
+        fixed: Option<Ipv6Addr>,
+    ) -> Result<Candidate<u128>, AddressAllocationError> {
+        if fixed.is_none() {
+            if let Some(&address) = self.user_allocations.get(key) {
+                return Ok(Candidate::Existing(address));
+            }
         }
-        let reserved = self
-            .static_reservations
+        let fixed = fixed.or_else(|| {
+            self.static_reservations
+                .get(key)
+                .copied()
+                .map(Ipv6Addr::from)
+        });
+        if let Some(address) = fixed {
+            let value = u128::from(address);
+            if value <= self.network || value > self.end || self.excluded.contains(&value) {
+                return Err(AddressAllocationError::InvalidFixedIpv6(address));
+            }
+            return Ok(Candidate::Fixed(value));
+        }
+        let available = |value: &u128| {
+            !self.excluded.contains(value)
+                && !self.reserved.contains(value)
+                && !self.allocated.contains_key(value)
+        };
+        if let Some((index, &address)) = self
+            .freed
             .iter()
-            .find(|(username, _)| username == key)
-            .map(|(_, address)| *address);
-        if let Some(address) = reserved {
-            return self.allocate_fixed(key, Ipv6Addr::from(address));
-        }
-        while let Some(value) = self.freed.pop() {
-            self.freed_set.remove(&value);
-            if self.assign_dynamic(key, value) {
-                return Some(Ipv6Addr::from(value));
-            }
-        }
-        while let Some(value) = self.cursor {
-            self.cursor = if value == self.end {
-                None
-            } else {
-                value.checked_add(1)
-            };
-            if self.assign_dynamic(key, value) {
-                return Some(Ipv6Addr::from(value));
-            }
-        }
-        None
-    }
-
-    fn assign_dynamic(&mut self, key: &str, value: u128) -> bool {
-        if value <= self.network
-            || value > self.end
-            || self.excluded.contains(&value)
-            || self.reserved.contains(&value)
-            || self.allocated.contains(&value)
+            .enumerate()
+            .rev()
+            .find(|(_, value)| available(value))
         {
-            return false;
+            return Ok(Candidate::Released { address, index });
         }
-        self.allocated.insert(value);
-        self.user_allocations.insert(key.to_string(), value);
-        true
+        self.cursor
+            .and_then(|start| (start..=self.end).find(available))
+            .map(Candidate::Fresh)
+            .ok_or(AddressAllocationError::Ipv6Exhausted)
     }
 
-    pub fn allocate_fixed(&mut self, key: &str, address: Ipv6Addr) -> Option<Ipv6Addr> {
-        let value = u128::from(address);
-        if value <= self.network || value > self.end || self.excluded.contains(&value) {
-            return None;
-        }
-        if let Some(&previous) = self.user_allocations.get(key) {
-            if previous == value {
-                return Some(address);
+    fn commit(&mut self, key: &str, candidate: Candidate<u128>) -> Ipv6Addr {
+        let address = match candidate {
+            Candidate::Existing(address) => return Ipv6Addr::from(address),
+            Candidate::Fixed(address) => address,
+            Candidate::Released { address, index } => {
+                for value in self.freed.drain(index..) {
+                    self.freed_set.remove(&value);
+                }
+                address
             }
-            self.allocated.remove(&previous);
-            self.remember_freed(previous);
+            Candidate::Fresh(address) => {
+                self.freed.clear();
+                self.freed_set.clear();
+                self.cursor = (address < self.end).then(|| address + 1);
+                address
+            }
+        };
+        if self.user_allocations.get(key) != Some(&address) {
+            self.release(key);
+            if let Some(previous_owner) = self.allocated.insert(address, key.to_owned()) {
+                self.user_allocations.remove(&previous_owner);
+            }
+            self.user_allocations.insert(key.to_owned(), address);
         }
-        self.user_allocations
-            .retain(|holder, held| !(*held == value && holder != key));
-        self.allocated.insert(value);
-        self.user_allocations.insert(key.to_string(), value);
-        Some(address)
+        Ipv6Addr::from(address)
+    }
+
+    #[cfg(test)]
+    fn allocate(&mut self, key: &str) -> Option<Ipv6Addr> {
+        let candidate = self.select_address(key, None).ok()?;
+        Some(self.commit(key, candidate))
+    }
+
+    #[cfg(test)]
+    fn allocate_fixed(&mut self, key: &str, address: Ipv6Addr) -> Option<Ipv6Addr> {
+        let candidate = self.select_address(key, Some(address)).ok()?;
+        Some(self.commit(key, candidate))
     }
 
     pub fn release(&mut self, key: &str) {
@@ -219,6 +248,7 @@ impl Ipv6Pool {
         }
     }
 
+    #[cfg(test)]
     pub fn get_ip_by_username(&self, key: &str) -> Option<Ipv6Addr> {
         self.user_allocations.get(key).copied().map(Ipv6Addr::from)
     }
@@ -285,7 +315,7 @@ impl IpPool {
         // report success for an address that will later turn into a dynamic lease.
         let mut configured_reservations: HashMap<u32, &str> = HashMap::new();
         let mut reserved = HashSet::new();
-        let mut static_reservations: Vec<(String, u32)> = Vec::new();
+        let mut static_reservations = HashMap::new();
         for (username, raw) in &config.static_reservations {
             let address = raw.parse::<Ipv4Addr>().map_err(|error| {
                 anyhow::anyhow!(
@@ -306,7 +336,7 @@ impl IpPool {
                 );
             }
             reserved.insert(value);
-            static_reservations.push((username.clone(), value));
+            static_reservations.insert(username.clone(), value);
         }
 
         Ok(IpPool {
@@ -315,7 +345,8 @@ impl IpPool {
             excluded,
             reserved,
             static_reservations,
-            allocated: HashSet::new(),
+            allocated: HashMap::new(),
+            dhcp: Default::default(),
             user_allocations: HashMap::new(),
             freed: Vec::new(),
             freed_set: HashSet::new(),
@@ -333,8 +364,9 @@ impl IpPool {
             end_ip: 0,
             excluded: HashSet::new(),
             reserved: HashSet::new(),
-            static_reservations: Vec::new(),
-            allocated: HashSet::new(),
+            static_reservations: HashMap::new(),
+            allocated: HashMap::new(),
+            dhcp: Default::default(),
             user_allocations: HashMap::new(),
             freed: Vec::new(),
             freed_set: HashSet::new(),
@@ -356,35 +388,19 @@ impl IpPool {
         self.ipv6.as_ref().map(Ipv6Pool::prefix)
     }
 
+    #[cfg(test)]
     pub fn allocate_ipv6(&mut self, key: &str) -> Option<Ipv6Addr> {
         self.ipv6.as_mut()?.allocate(key)
     }
 
-    pub fn allocate_fixed_ipv6(&mut self, key: &str, address: Ipv6Addr) -> Option<Ipv6Addr> {
-        self.ipv6.as_mut()?.allocate_fixed(key, address)
-    }
-
+    #[cfg(test)]
     pub fn get_ipv6_by_username(&self, key: &str) -> Option<Ipv6Addr> {
         self.ipv6.as_ref()?.get_ip_by_username(key)
     }
 
-    /// Drop leases for families that are not part of a renegotiated mode. This is used by
-    /// the legacy IPv4 allocation path so a dual-stack device reconnecting with `ipv6=off`
-    /// does not pin an unreachable IPv6 address indefinitely.
-    pub fn retain_mode_leases(&mut self, key: &str, mode: IpMode) {
-        if mode == IpMode::Ipv6 {
-            self.release_ipv4(key);
-        }
-        if mode == IpMode::Ipv4 {
-            if let Some(ipv6) = &mut self.ipv6 {
-                ipv6.release(key);
-            }
-        }
-    }
-
-    /// Allocate the address set required by one negotiated profile mode. Dual-stack is a
-    /// transaction under the caller's single pool lock: either both leases become visible or
-    /// the allocator is restored byte-for-byte, including cursors and released-address stacks.
+    /// Select both addresses before changing either family's allocation, under
+    /// the caller's single pool lock. Failed selection leaves existing VPN
+    /// leases, cursors and reuse order intact.
     pub fn allocate_for_mode(
         &mut self,
         key: &str,
@@ -392,233 +408,127 @@ impl IpPool {
         fixed_ipv4: Option<Ipv4Addr>,
         fixed_ipv6: Option<Ipv6Addr>,
     ) -> Result<AssignedAddresses, AddressAllocationError> {
-        // Reconnecting a device may change negotiated mode (dual -> IPv4 because the user
-        // selected `ipv6=off`, or the reverse). The address set is one transaction for every
-        // mode: obsolete-family leases are removed, requested leases are acquired, and any
-        // failure restores cursors, freed stacks and both family maps exactly.
-        let before = self.clone();
-        match self.allocate_for_mode_inner(key, mode, fixed_ipv4, fixed_ipv6) {
-            Ok(addresses) => Ok(addresses),
-            Err(error) => {
-                *self = before;
-                Err(error)
+        self.reap_expired_dhcp(Instant::now());
+        let ipv4 = match mode {
+            IpMode::Ipv4 | IpMode::Dual => Some(self.select_address(key, fixed_ipv4)?),
+            IpMode::Ipv6 => None,
+        };
+        let ipv6 = match mode {
+            IpMode::Ipv6 | IpMode::Dual => Some(
+                self.ipv6
+                    .as_ref()
+                    .ok_or(AddressAllocationError::Ipv6Unavailable)?
+                    .select_address(key, fixed_ipv6)?,
+            ),
+            IpMode::Ipv4 => None,
+        };
+        let ipv4 = if let Some(candidate) = ipv4 {
+            Some(self.commit(key, candidate))
+        } else {
+            self.release_ipv4(key);
+            None
+        };
+        let ipv6 = self.ipv6.as_mut().and_then(|pool| {
+            if let Some(candidate) = ipv6 {
+                Some(pool.commit(key, candidate))
+            } else {
+                pool.release(key);
+                None
             }
-        }
-    }
-
-    fn allocate_for_mode_inner(
-        &mut self,
-        key: &str,
-        mode: IpMode,
-        fixed_ipv4: Option<Ipv4Addr>,
-        fixed_ipv6: Option<Ipv6Addr>,
-    ) -> Result<AssignedAddresses, AddressAllocationError> {
-        self.retain_mode_leases(key, mode);
-        let ipv4 = if matches!(mode, IpMode::Ipv4 | IpMode::Dual) {
-            Some(match fixed_ipv4 {
-                Some(address) => self
-                    .allocate_fixed(key, address)
-                    .ok_or(AddressAllocationError::InvalidFixedIpv4(address))?,
-                None => self
-                    .allocate(key)
-                    .ok_or(AddressAllocationError::Ipv4Exhausted)?,
-            })
-        } else {
-            None
-        };
-        let ipv6 = if matches!(mode, IpMode::Ipv6 | IpMode::Dual) {
-            let pool = self
-                .ipv6
-                .as_mut()
-                .ok_or(AddressAllocationError::Ipv6Unavailable)?;
-            Some(match fixed_ipv6 {
-                Some(address) => pool
-                    .allocate_fixed(key, address)
-                    .ok_or(AddressAllocationError::InvalidFixedIpv6(address))?,
-                None => pool
-                    .allocate(key)
-                    .ok_or(AddressAllocationError::Ipv6Exhausted)?,
-            })
-        } else {
-            None
-        };
+        });
         Ok(AssignedAddresses { ipv4, ipv6 })
     }
 
-    pub fn allocate(&mut self, username: &str) -> Option<Ipv4Addr> {
-        // Check if already allocated to this user
-        if let Some(ip_val) = self.user_allocations.get(username) {
-            return Some(ip_from_u32(*ip_val));
-        }
-
-        // Static reservation — through allocate_fixed, so it passes the same assignment
-        // gate as every other fixed address. Construction already proved it assignable;
-        // never turn an invariant violation into a silent dynamic lease.
-        // NOTE on the key: `username` here is the caller's *device key*
-        // (`user` or `user:hex(device_id)`), while `static_reservations` is keyed by plain
-        // username — so this only matches a client without a device id. That is not the
-        // load-bearing path: both the TCP and UDP auth paths resolve reservations up front
-        // via `resolve_static_ip` (which looks them up by username) and call
-        // `allocate_fixed` themselves. This branch is the legacy-client safety net.
-        // (Audit 2026-07-27, C3.)
-        let reserved = self
-            .static_reservations
-            .iter()
-            .find(|(uname, _)| uname == username)
-            .map(|(_, ip_val)| *ip_val);
-        if let Some(ip_val) = reserved {
-            return self.allocate_fixed(username, ip_from_u32(ip_val));
-        }
-
-        // Dynamic allocation: reuse a released address first (compact + O(1)), else
-        // advance the cursor over never-tried ground.
-        while let Some(ip_val) = self.freed.pop() {
-            self.freed_set.remove(&ip_val);
-            if !self.excluded.contains(&ip_val)
-                && !self.reserved.contains(&ip_val)
-                && !self.allocated.contains(&ip_val)
-            {
-                self.allocated.insert(ip_val);
-                self.user_allocations.insert(username.to_string(), ip_val);
-                return Some(ip_from_u32(ip_val));
-            }
-        }
-        while self.cursor <= self.end_ip as u64 {
-            let ip_val = self.cursor as u32;
-            self.cursor += 1;
-            if !self.excluded.contains(&ip_val)
-                && !self.reserved.contains(&ip_val)
-                && !self.allocated.contains(&ip_val)
-            {
-                self.allocated.insert(ip_val);
-                self.user_allocations.insert(username.to_string(), ip_val);
-                return Some(ip_from_u32(ip_val));
-            }
-        }
-        None
-    }
-
-    /// Allocate for `key` from a SUB-RANGE of the pool, or `None` when that sub-range is full.
-    ///
-    /// DHCP needs this because it hands out addresses from its own window (`dhcp.pool_start`
-    /// .. `dhcp.pool_end`) while sharing one allocator with the VPN, and the ordinary
-    /// [`Self::allocate`] knows nothing about that window. Asking it and then rejecting the
-    /// answer did not merely waste a call — it DEADLOCKED the service: the rejected address
-    /// went back via `release`, which pushes onto `freed`, and `freed` is exactly what the
-    /// next `allocate` pops FIRST. So every DHCPDISCOVER got the same out-of-window address
-    /// back, released it again, and reported "no IP available" while the configured window sat
-    /// entirely free. (Audit 2026-08-01, §1.)
-    ///
-    /// Idempotent while the key's existing address is still inside the window, so a repeated
-    /// DHCPREQUEST keeps its lease rather than consuming another address.
-    pub fn allocate_in_range(&mut self, key: &str, lo: u32, hi: u32) -> Option<Ipv4Addr> {
-        self.allocate_in_range_excluding(key, lo, hi, &HashSet::new())
-    }
-
-    /// Allocate within a sub-range while temporarily excluding caller-owned addresses.
-    ///
-    /// DHCP uses this for DECLINE quarantine. The quarantine is intentionally not written to
-    /// the pool's permanent `excluded` set: after the DHCP hold expires the address becomes
-    /// eligible again without weakening administrator-configured exclusions.
-    pub fn allocate_in_range_excluding(
-        &mut self,
+    fn select_address(
+        &self,
         key: &str,
-        lo: u32,
-        hi: u32,
-        temporary_excluded: &HashSet<u32>,
-    ) -> Option<Ipv4Addr> {
-        if let Some(&cur) = self.user_allocations.get(key) {
-            if cur >= lo && cur <= hi && !temporary_excluded.contains(&cur) {
-                return Some(ip_from_u32(cur));
+        fixed: Option<Ipv4Addr>,
+    ) -> Result<Candidate<u32>, AddressAllocationError> {
+        if fixed.is_none() {
+            if let Some(&address) = self.user_allocations.get(key) {
+                return Ok(Candidate::Existing(address));
             }
-            // Held an address OUTSIDE the window (e.g. the VPN side allocated it first):
-            // give it up so it can serve someone else rather than pinning two per client.
-            self.allocated.remove(&cur);
-            self.remember_freed(cur);
-            self.user_allocations.remove(key);
         }
-        // Linear scan of the window. `freed` is not consulted separately: an address released
-        // earlier is simply absent from `allocated`, so the scan picks it up naturally, and
-        // `allocate`'s own `freed` pop re-checks `allocated` before handing anything out — so
-        // an entry left behind there can never be issued twice.
-        let start = lo.max(self.start_ip);
-        let end = hi.min(self.end_ip);
-        let mut ip_val = start;
-        while ip_val <= end {
-            if !self.excluded.contains(&ip_val)
-                && !self.reserved.contains(&ip_val)
-                && !self.allocated.contains(&ip_val)
-                && !temporary_excluded.contains(&ip_val)
-            {
-                self.allocated.insert(ip_val);
-                self.user_allocations.insert(key.to_string(), ip_val);
-                return Some(ip_from_u32(ip_val));
+        // The AUTH paths resolve reservations by username up front. This lookup
+        // also handles older clients whose device key is the username itself.
+        let fixed = fixed.or_else(|| {
+            self.static_reservations
+                .get(key)
+                .copied()
+                .map(Ipv4Addr::from)
+        });
+        if let Some(address) = fixed {
+            let value = u32::from(address);
+            if !(self.start_ip..=self.end_ip).contains(&value) || self.excluded.contains(&value) {
+                return Err(AddressAllocationError::InvalidFixedIpv4(address));
             }
-            // The window can end at u32::MAX in principle; stop rather than wrap.
-            ip_val = match ip_val.checked_add(1) {
-                Some(v) => v,
-                None => break,
-            };
+            if self.dhcp.is_held(value) {
+                return Err(AddressAllocationError::DhcpHeldIpv4(address));
+            }
+            return Ok(Candidate::Fixed(value));
         }
-        None
-    }
-
-    /// Assign a SPECIFIC address to `key` only if NOBODY else holds it — never by eviction.
-    ///
-    /// [`Self::allocate_fixed`] exists for the static-IP path, where a user's configured
-    /// address always wins and the CALLER evicts the previous holder's session first. DHCP has
-    /// no such authority and no such caller: a client simply names an address in Option 50, and
-    /// that address may well belong to a live VPN session or to another user's
-    /// `pool.reservation`. Handing it over there rewrote `user_allocations` while the VPN peer
-    /// carried on using the same IP — two clients on one address, traffic routed to whichever
-    /// the session map happened to name, and the address freed for reuse the moment either one
-    /// disconnected.
-    ///
-    /// Idempotent for a key that already holds the address, so a repeated DHCPREQUEST keeps its
-    /// lease. `None` means "someone else has it" and the caller falls back to dynamic
-    /// allocation. (Audit 2026-08-02, §1.)
-    pub fn allocate_fixed_unclaimed(&mut self, key: &str, ip: Ipv4Addr) -> Option<Ipv4Addr> {
-        let ip_val = u32_from_ip(ip);
-        if let Some(holder) = self.user_allocations.iter().find(|(_, v)| **v == ip_val) {
-            return (holder.0 == key).then_some(ip_from_u32(ip_val));
-        }
-        // A reservation belongs to its owner even while unused: hand it out here and the owner
-        // finds their fixed address taken the next time they connect.
-        if self.reserved.contains(&ip_val) {
-            return None;
-        }
-        self.allocate_fixed(key, ip)
-    }
-
-    /// Assign a SPECIFIC in-range address to `key`, stealing it from any current holder
-    /// (variant-b static IP: a user's fixed address always wins — the caller evicts the
-    /// holder's session, then this reassigns the address). Idempotent for the same key.
-    /// Returns None when `ip` is outside the usable pool range or is an excluded address
-    /// (network / gateway / broadcast / an admin `pool.exclude`), so the caller can fall
-    /// back to dynamic allocation with a warning. A `pool.reservation.<user>` address is
-    /// NOT excluded and is assignable here — that is the whole point of reserving it.
-    pub fn allocate_fixed(&mut self, key: &str, ip: Ipv4Addr) -> Option<Ipv4Addr> {
-        let ip_val = u32_from_ip(ip);
-        if (ip_val as u64) < self.start_ip as u64
-            || (ip_val as u64) > self.end_ip as u64
-            || self.excluded.contains(&ip_val)
+        if let Some((index, &address)) = self
+            .freed
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, value)| self.ipv4_available(**value))
         {
-            return None;
+            return Ok(Candidate::Released { address, index });
         }
-        // Release this key's previous (different) address back to the pool.
-        if let Some(&prev) = self.user_allocations.get(key) {
-            if prev == ip_val {
-                return Some(ip_from_u32(ip_val)); // already ours — idempotent
+        (self.cursor..=u64::from(self.end_ip))
+            .map(|value| value as u32)
+            .find(|&value| self.ipv4_available(value))
+            .map(Candidate::Fresh)
+            .ok_or(AddressAllocationError::Ipv4Exhausted)
+    }
+
+    fn ipv4_available(&self, value: u32) -> bool {
+        !self.excluded.contains(&value)
+            && !self.reserved.contains(&value)
+            && !self.allocated.contains_key(&value)
+            && !self.dhcp.is_held(value)
+    }
+
+    fn commit(&mut self, key: &str, candidate: Candidate<u32>) -> Ipv4Addr {
+        let address = match candidate {
+            Candidate::Existing(address) => return Ipv4Addr::from(address),
+            Candidate::Fixed(address) => address,
+            Candidate::Released { address, index } => {
+                for value in self.freed.drain(index..) {
+                    self.freed_set.remove(&value);
+                }
+                address
             }
-            self.allocated.remove(&prev);
-            self.remember_freed(prev);
+            Candidate::Fresh(address) => {
+                self.freed.clear();
+                self.freed_set.clear();
+                self.cursor = u64::from(address) + 1;
+                address
+            }
+        };
+        if self.user_allocations.get(key) != Some(&address) {
+            self.release_ipv4(key);
+            // VPN admission retires the previous VPN session before reassigning
+            // a fixed address. DHCP leases use their own protected ownership.
+            if let Some(previous_owner) = self.allocated.insert(address, key.to_owned()) {
+                self.user_allocations.remove(&previous_owner);
+            }
+            self.user_allocations.insert(key.to_owned(), address);
         }
-        // Steal the address from any OTHER holder (its session is evicted by the caller).
-        self.user_allocations
-            .retain(|k, v| !(*v == ip_val && k != key));
-        self.allocated.insert(ip_val);
-        self.user_allocations.insert(key.to_string(), ip_val);
-        Some(ip_from_u32(ip_val))
+        Ipv4Addr::from(address)
+    }
+
+    #[cfg(test)]
+    pub fn allocate(&mut self, key: &str) -> Option<Ipv4Addr> {
+        let candidate = self.select_address(key, None).ok()?;
+        Some(self.commit(key, candidate))
+    }
+
+    #[cfg(test)]
+    pub fn allocate_fixed(&mut self, key: &str, address: Ipv4Addr) -> Option<Ipv4Addr> {
+        let candidate = self.select_address(key, Some(address)).ok()?;
+        Some(self.commit(key, candidate))
     }
 
     pub fn release(&mut self, username: &str) {
@@ -645,7 +555,7 @@ impl IpPool {
         }
     }
 
-    /// Current lease for `username` (used by the DHCP allocator to reuse a lease).
+    #[cfg(test)]
     pub fn get_ip_by_username(&self, username: &str) -> Option<Ipv4Addr> {
         self.user_allocations.get(username).map(|&v| ip_from_u32(v))
     }
@@ -674,6 +584,7 @@ pub fn ip_from_u32(val: u32) -> Ipv4Addr {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::time::Duration;
 
     fn pool_config(cidr: &str) -> PoolConfig {
         PoolConfig {
@@ -701,14 +612,20 @@ mod tests {
         let mut pool = IpPool::new(&config).unwrap();
         let fixed: Ipv4Addr = "10.75.0.2".parse().unwrap();
         let reserved: Ipv4Addr = "10.75.0.6".parse().unwrap();
-        let range = u32::from("10.75.0.4".parse::<Ipv4Addr>().unwrap());
+        let address: Ipv4Addr = "10.75.0.4".parse().unwrap();
+        let range = u32::from(address)..=u32::from(address);
+        let mac = [2, 0, 0, 0, 0, 1];
+        let now = Instant::now();
         for _ in 0..10_000 {
             assert_eq!(pool.allocate_fixed("fixed", fixed), Some(fixed));
             pool.release("fixed");
             assert_eq!(pool.allocate_fixed("reserved", reserved), Some(reserved));
             pool.release("reserved");
-            assert!(pool.allocate_in_range("dhcp", range, range).is_some());
-            pool.release("dhcp");
+            assert_eq!(
+                pool.allocate_dhcp(mac, range.clone(), None, true, Duration::from_secs(30), now),
+                Some(address),
+            );
+            assert!(pool.release_dhcp(mac, address, now, None));
         }
         assert!(pool.user_allocations.is_empty());
         assert_eq!(pool.freed.len(), 2);
@@ -914,100 +831,85 @@ mod tests {
             .contains(&u32_from_ip("10.9.0.2".parse().unwrap())));
     }
 
-    /// A sub-range allocation must come FROM that sub-range, and must keep working.
-    ///
-    /// This models the DHCP deadlock: the service asked the shared allocator for any address,
-    /// got one below its window, released it — and `release` pushes onto `freed`, which the
-    /// next `allocate` pops FIRST. So every request received the same out-of-window address,
-    /// released it again, and reported "no IP available" while the window sat entirely free.
-    /// (Audit 2026-08-01, §1.)
     #[test]
-    fn allocating_from_a_sub_range_stays_in_it_and_does_not_deadlock() {
+    fn dhcp_sub_range_stays_in_its_window_and_reuses_released_addresses() {
         let mut pool = IpPool::new(&pool_config("10.8.0.0/24")).unwrap();
-        let (lo, hi) = (
-            u32_from_ip("10.8.0.100".parse().unwrap()),
-            u32_from_ip("10.8.0.102".parse().unwrap()),
-        );
+        let range =
+            u32::from(Ipv4Addr::new(10, 8, 0, 100))..=u32::from(Ipv4Addr::new(10, 8, 0, 102));
+        let now = Instant::now();
+        let hold = Duration::from_secs(30);
+        let mac = |last| [2, 0, 0, 0, 0, last];
 
-        // The VPN side takes the low addresses first, exactly as it does in practice.
-        assert_eq!(pool.allocate("vpn-user").unwrap().to_string(), "10.8.0.2");
-
-        // Every address handed out for the window must be INSIDE the window...
-        let mut got = Vec::new();
-        for mac in ["aa", "bb", "cc"] {
-            let ip = pool
-                .allocate_in_range(mac, lo, hi)
-                .unwrap_or_else(|| panic!("{mac}: the window has free addresses"));
-            let v = u32_from_ip(ip);
-            assert!((lo..=hi).contains(&v), "{mac}: {ip} is outside the window");
-            got.push(ip.to_string());
+        assert_eq!(pool.allocate("vpn-user"), Some(Ipv4Addr::new(10, 8, 0, 2)));
+        for index in 0..3 {
+            assert_eq!(
+                pool.allocate_dhcp(mac(index), range.clone(), None, true, hold, now),
+                Some(Ipv4Addr::new(10, 8, 0, 100 + index)),
+            );
         }
-        // ...and distinct, so a repeat request cannot hand two clients one address.
-        got.sort();
-        assert_eq!(got, ["10.8.0.100", "10.8.0.101", "10.8.0.102"]);
-
-        // A full window reports exhaustion rather than escaping it.
-        assert_eq!(pool.allocate_in_range("dd", lo, hi), None);
-
-        // Idempotent for a key that already holds an in-window address (a repeated
-        // DHCPREQUEST must keep its lease, not consume another address).
         assert_eq!(
-            pool.allocate_in_range("aa", lo, hi).unwrap().to_string(),
-            "10.8.0.100"
+            pool.allocate_dhcp(mac(3), range.clone(), None, true, hold, now),
+            None
         );
-
-        // Releasing one frees it for the next caller — the loop that used to spin.
-        pool.release("bb");
+        let first = Ipv4Addr::new(10, 8, 0, 100);
         assert_eq!(
-            pool.allocate_in_range("ee", lo, hi).unwrap().to_string(),
-            "10.8.0.101"
+            pool.allocate_dhcp(mac(0), range.clone(), Some(first), false, hold, now),
+            Some(first)
         );
-
-        // The VPN side is untouched by any of it.
+        let second = Ipv4Addr::new(10, 8, 0, 101);
+        assert!(pool.release_dhcp(mac(1), second, now, None));
         assert_eq!(
-            pool.get_ip_by_username("vpn-user").unwrap().to_string(),
-            "10.8.0.2"
+            pool.allocate_dhcp(mac(4), range, None, true, hold, now),
+            Some(second)
+        );
+        assert_eq!(
+            pool.get_ip_by_username("vpn-user"),
+            Some(Ipv4Addr::new(10, 8, 0, 2))
         );
     }
 
-    /// A named address must NOT be taken off whoever already holds it.
-    ///
-    /// `allocate_fixed` evicts the current holder and leaves tearing that session down to the
-    /// caller — authority the static-IP path has and DHCP does not. Wiring DHCP's Option 50
-    /// straight into it meant a client could name the address of a live VPN session and be
-    /// ACKed onto it, while the VPN peer carried on using the same IP: two clients on one
-    /// address, and it freed for reuse as soon as either disconnected.
-    /// (Audit 2026-08-02, §1.)
     #[test]
-    fn a_requested_address_is_never_stolen_from_its_holder() {
+    fn dhcp_exact_request_respects_active_vpn_and_reserved_addresses() {
         let mut cfg = pool_config("10.8.0.0/24");
+        let taken = Ipv4Addr::new(10, 8, 0, 2);
+        let reserved = Ipv4Addr::new(10, 8, 0, 50);
         cfg.static_reservations
-            .insert("reserved-user".into(), "10.8.0.50".into());
+            .insert("reserved-user".into(), reserved.to_string());
         let mut pool = IpPool::new(&cfg).unwrap();
+        let mac = [2, 0, 0, 0, 0, 1];
+        let now = Instant::now();
+        let hold = Duration::from_secs(30);
+        let range = pool.start_ip..=pool.end_ip;
+        assert_eq!(pool.allocate("vpn-user"), Some(taken));
 
-        let taken: Ipv4Addr = "10.8.0.2".parse().unwrap();
-        assert_eq!(pool.allocate("vpn-user").unwrap(), taken);
+        for address in [taken, reserved] {
+            assert_eq!(
+                pool.allocate_dhcp(mac, range.clone(), Some(address), false, hold, now),
+                None
+            );
+        }
+        assert_eq!(pool.get_ip_by_username("vpn-user"), Some(taken));
+        let free = Ipv4Addr::new(10, 8, 0, 77);
+        for _ in 0..2 {
+            assert_eq!(
+                pool.allocate_dhcp(mac, range.clone(), Some(free), false, hold, now),
+                Some(free)
+            );
+        }
+        assert_eq!(pool.dhcp_lease(mac).unwrap().0, free);
+        assert_eq!(pool.dhcp_lease_count(), 1);
+    }
 
-        // Someone else's live address: refused, and the holder keeps it.
-        assert_eq!(pool.allocate_fixed_unclaimed("aa:bb", taken), None);
-        assert_eq!(pool.get_ip_by_username("vpn-user").unwrap(), taken);
-
-        // Another user's RESERVATION, even though nobody is using it right now: refused, or
-        // its owner would find it gone the next time they connect.
-        let reserved: Ipv4Addr = "10.8.0.50".parse().unwrap();
-        assert_eq!(pool.allocate_fixed_unclaimed("aa:bb", reserved), None);
-
-        // A free address is granted, and asking again is idempotent rather than a second
-        // allocation — a repeated DHCPREQUEST must keep its lease.
-        let free: Ipv4Addr = "10.8.0.77".parse().unwrap();
-        assert_eq!(pool.allocate_fixed_unclaimed("aa:bb", free), Some(free));
-        assert_eq!(pool.allocate_fixed_unclaimed("aa:bb", free), Some(free));
-        assert_eq!(pool.get_ip_by_username("aa:bb").unwrap(), free);
-
-        // The static-IP path keeps its eviction powers — that contract is unchanged, and the
-        // caller there really does evict the previous holder's session.
-        assert_eq!(pool.allocate_fixed("static-user", taken), Some(taken));
-        assert_eq!(pool.get_ip_by_username("vpn-user"), None);
+    #[test]
+    fn failed_dual_selection_preserves_a_fixed_ipv4_owners_lease() {
+        let mut pool = IpPool::new(&pool_config("10.8.0.0/24")).unwrap();
+        let owners_address = pool.allocate("original").unwrap();
+        assert_eq!(
+            pool.allocate_for_mode("replacement", IpMode::Dual, Some(owners_address), None),
+            Err(AddressAllocationError::Ipv6Unavailable),
+        );
+        assert_eq!(pool.get_ip_by_username("original"), Some(owners_address));
+        assert_eq!(pool.get_ip_by_username("replacement"), None);
     }
 
     /// `pool.reservation.<user>` must be ASSIGNABLE to its owner. Regression guard: the

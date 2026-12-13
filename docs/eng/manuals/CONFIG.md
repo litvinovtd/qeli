@@ -3887,9 +3887,16 @@ incorrectly sized message-type/requested-address/server-ID options are rejected
 before address allocation. Option 52 can select `file`/`sname` option fields;
 those fields undergo the same complete validation. An OFFER reserves an address
 for 30 seconds; REQUEST promotes it to `dhcp.lease_time_secs`. RELEASE requires
-the owning MAC and address, and DECLINE quarantines that address for 600 seconds.
-The shared pool prevents DHCP from taking an active VPN session's address.
-Leases are process-local and are not persisted across profile restart.
+the owning MAC and address. The shared pool protects DHCP offers and committed
+leases from VPN assignment and protects VPN addresses from DHCP. A VPN login
+requesting a fixed IPv4 address currently held by DHCP is refused until the offer
+or lease expires or is released. DECLINE quarantines the address for 600 seconds
+for both DHCP and VPN, including fixed VPN assignment.
+
+The configured DHCP range can span the full validated window. The allocator
+stores only offers, active leases and quarantined addresses and processes their
+expiry in deadline order. Leases and quarantine are held in memory for the
+lifetime of the profile.
 
 With `dhcp.enabled = true` and `dns.enabled = false`, at most **63 IPv4 entries**
 in `dns.push_servers` fit the supported single DNS option. A larger list is
