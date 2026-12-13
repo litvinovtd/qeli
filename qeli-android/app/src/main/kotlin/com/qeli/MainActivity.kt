@@ -173,9 +173,6 @@ class MainActivity : AppCompatActivity() {
         private const val MAX_LOG_LINES = DiagnosticLogStore.MAX_ENTRIES
         private const val PREFS_NAME = "vpn"
         private const val KEY_PROFILES = "profiles_json"
-        /** Intent extra: the Quick Settings tile ([QeliTileService]) sets this to true to ask
-         *  the Activity to connect the active profile (it owns the consent / permission flows). */
-        const val EXTRA_AUTO_CONNECT = "auto_connect"
         // App-state prefs (non-secret) shared with the boot receiver.
         const val PREFS_STATE = "app_state"
         const val PREF_AUTO_CONNECT_LAUNCH = "auto_connect_launch"
@@ -255,8 +252,7 @@ ipv6 = auto
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (connectRequest.finishPermission(VpnConnectRequest.Permission.NOTIFICATION, granted)) {
-            if (granted) proceedWithVpnPermission()
-            else { appendLog("Notification permission denied - required for VPN"); setDisconnectedState() }
+            proceedWithVpnPermission()
         }
     }
 
@@ -463,17 +459,10 @@ ipv6 = auto
         if (!prefs.getBoolean("battery_opt_requested", false)) {
             requestBatteryOptimizationExclusion(); prefs.edit().putBoolean("battery_opt_requested", true).apply()
         }
-        // Launched by the Quick Settings tile? Connect the active profile now that the receiver
-        // and UI are wired (so the connect flow's status/log updates land).
-        maybeAutoConnect(intent)
-        handleDeepLink(intent)   // opened via a tapped qeli:// link?
-        // Auto-connect on launch (opt-in): only on a fresh cold start (not rotation/theme),
-        // not already busy, and not already handling a tile / deep-link request.
-        if (savedInstanceState == null && prefs.getBoolean(PREF_AUTO_CONNECT_LAUNCH, false)
-            && !isConnected && !isConnecting && !isTrustedPaused
-            && intent?.getBooleanExtra(EXTRA_AUTO_CONNECT, false) != true && intent?.data == null) {
-            connect()
-        }
+        handleEntryIntent(
+            intent, launchAutoConnect = savedInstanceState == null &&
+                prefs.getBoolean(PREF_AUTO_CONNECT_LAUNCH, false),
+        )
     }
 
     override fun onStart() {
@@ -2320,8 +2309,18 @@ ipv6 = auto
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        maybeAutoConnect(intent)
-        handleDeepLink(intent)
+        handleEntryIntent(intent, launchAutoConnect = false)
+    }
+
+    private fun handleEntryIntent(intent: Intent?, launchAutoConnect: Boolean) {
+        if (intent == null) return
+        // Classify the entry before the import flow consumes its URI.
+        val hasData = intent.data != null
+        val fromLauncher = isLauncherEntry(intent.action, intent.hasCategory(Intent.CATEGORY_LAUNCHER), hasData)
+        when {
+            hasData -> handleDeepLink(intent)
+            VpnShortcutActivity.consume(intent) || (launchAutoConnect && fromLauncher) -> connect()
+        }
     }
 
     /** Handle a tapped `qeli://` deep link (from a messenger/browser): confirm, then import. */
@@ -2337,14 +2336,6 @@ ipv6 = auto
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.import_config) { _, _ -> addProfileFromQeliUri(raw) }
             .show()
-    }
-
-    /** Honor a one-tap connect request from the Quick Settings tile. Consumes the extra so a
-     *  later configuration change / recreation doesn't reconnect on its own. */
-    private fun maybeAutoConnect(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_AUTO_CONNECT, false) != true) return
-        intent.removeExtra(EXTRA_AUTO_CONNECT)
-        if (!isConnected && !isConnecting && !isDisconnecting && !isTrustedPaused) connect()
     }
 
     private fun connect() = startConnectRequest(reconfigure = false)
@@ -2370,12 +2361,13 @@ ipv6 = auto
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             connectRequest.awaitPermission(VpnConnectRequest.Permission.NOTIFICATION)
-            try { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-            catch (e: Exception) {
-                connectRequest.launchFailed(VpnConnectRequest.Permission.NOTIFICATION)
-                appendLog("Permission request error: ${e.message}"); setDisconnectedState()
+            try {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            } catch (error: Exception) {
+                connectRequest.finishPermission(VpnConnectRequest.Permission.NOTIFICATION, false)
+                Log.w("VpnMain", "Could not request notifications: ${error.javaClass.simpleName}")
             }
-            return
         }
         proceedWithVpnPermission()
     }

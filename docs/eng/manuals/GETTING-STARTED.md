@@ -781,6 +781,17 @@ dns.push_servers = ""
 
 Full-tunnel and "route local networks" are toggles in the app.
 
+On Android, the home-screen widget and Quick Settings tile control the active
+profile and refresh when the VPN state changes. A tap keeps the action shown
+when the control was drawn. If that action no longer applies, the control
+refreshes. You can connect with notifications disabled on Android 13 and later.
+Android VPN consent is still required. The shortcut tries to open Qeli if it needs VPN
+consent or profile setup, or if Android refuses a background start.
+**Settings → Auto-connect on app launch** applies to a fresh launch from the app
+icon. A `qeli://` link opens the import confirmation. **Auto-connect on device
+boot** requires an active profile and existing VPN consent. If Android refuses
+the service start, Qeli records the failure under `QeliEntry` in Logcat.
+
 The timestamp shape in the log pane is **Settings → Log timestamp** (the same five
 variants as the server's `[logging] time_format`: date and time / RFC 3339 in UTC / time
 only / Unix / none). If you plan to compare the app log against the server's, set

@@ -1,33 +1,21 @@
 package com.qeli
 
-import android.Manifest
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
-import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import android.util.Log
 import androidx.core.content.ContextCompat
-import com.qeli.model.VpnConfig
 
-/**
- * Quick Settings tile — one tap connects the DEFAULT (active) profile, one tap disconnects.
- * The QoL shortcut so a user doesn't have to open the app to toggle the VPN.
- *
- * State mirrors [VpnServiceImpl.liveStatus]; a receiver keeps the tile live while the QS panel
- * is open (onStartListening/onStopListening bracket its visibility). Connect path: if the OS
- * VPN consent ([VpnService.prepare]) or the POST_NOTIFICATIONS grant (API 33+) is missing, the
- * default profile is unreadable/blank, or a background foreground-service start is refused
- * (API 31+), we bounce through [MainActivity] (which owns those flows) via
- * startActivityAndCollapse; otherwise we start [VpnServiceImpl] directly with no UI.
- */
+/** Quick Settings shortcut for the active profile. The service publishes the connection phase. */
 class QeliTileService : TileService() {
 
     private var receiver: BroadcastReceiver? = null
+    private var renderedStatus: String? = null
 
     override fun onStartListening() {
         super.onStartListening()
@@ -37,7 +25,7 @@ class QeliTileService : TileService() {
                 override fun onReceive(c: Context, i: Intent) = updateTile()
             }
             ContextCompat.registerReceiver(
-                this, r, IntentFilter(VpnServiceImpl.BROADCAST_STATUS),
+                this, r, IntentFilter(VpnServiceImpl.BROADCAST_CONNECTION_PHASE),
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             receiver = r
@@ -53,61 +41,32 @@ class QeliTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (VpnServiceImpl.liveStatus == VpnServiceImpl.STATUS_DISCONNECTING) return
-        val busy = VpnServiceImpl.liveStatus == VpnServiceImpl.STATUS_CONNECTED ||
-            VpnServiceImpl.liveStatus == VpnServiceImpl.STATUS_CONNECTING ||
-            VpnServiceImpl.liveStatus == VpnServiceImpl.STATUS_WAITING_TRUSTED
-        if (busy) {
-            // Deliver a command to the already-running foreground service (allowed from bg).
-            runCatching {
-                startService(Intent(this, VpnServiceImpl::class.java)
-                    .apply { action = VpnServiceImpl.ACTION_DISCONNECT })
-            }
-            reflect(VpnServiceImpl.STATUS_DISCONNECTING)   // optimistic; the broadcast corrects it
+        val live = VpnServiceImpl.liveStatus
+        val action = VpnShortcutAction.forStatus(renderedStatus ?: live)
+        if (action == null || !action.appliesTo(live)) {
+            updateTile()
             return
         }
-        connectDefault()
-    }
-
-    private fun connectDefault() {
-        // The shared strict parser rejects invalid profiles; consent and notification
-        // requirements are handled below before a headless start.
-        val cfg = ProfileStore.activeProfileConfigText(this)
-            ?.let { runCatching { VpnConfig.parse(it) }.getOrNull() }
-        val needsConsent = runCatching { VpnService.prepare(this) != null }.getOrDefault(true)
-        val needsNotif = Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-
-        // Anything the tile can't safely do headless → let the app handle it: the OS consent
-        // dialog, the notification-permission prompt, or the profile editor for a blank server.
-        if (cfg == null || cfg.serverAddress.isBlank() || cfg.serverAddress == "SERVER_IP_OR_HOST" ||
-            needsConsent || needsNotif) {
-            launchAppToConnect()
-            return
-        }
-
-        // Consent + notifications OK: start the service directly. If the OS refuses a background
-        // foreground-service start (API 31+), fall back to bringing the app forward.
-        try {
-            val intent = Intent(this, VpnServiceImpl::class.java).apply {
-                action = VpnServiceImpl.ACTION_CONNECT
-                putExtra(VpnServiceImpl.EXTRA_CONFIG, cfg)
+        when (action) {
+            VpnShortcutAction.DISCONNECT -> {
+                if (!tryDisconnectVpn(this, "quick settings")) updateTile()
             }
-            startForegroundService(intent)
-            reflect(VpnServiceImpl.STATUS_CONNECTING)   // optimistic; the broadcast corrects it
-        } catch (_: Exception) {
-            launchAppToConnect()
+            VpnShortcutAction.CONNECT -> {
+                if (!tryStartActiveVpn(this, "quick settings")) {
+                    try {
+                        launchAppToConnect()
+                    } catch (error: Exception) {
+                        Log.w("QeliEntry", "VPN tile could not open the app: ${error.javaClass.simpleName}")
+                        updateTile()
+                    }
+                }
+            }
         }
     }
 
-    /** Bring the app forward with a request to connect — it owns the consent / permission /
-     *  editor flows. startActivityAndCollapse closes the QS panel first. */
+    /** The private Activity hands the request to MainActivity for VPN consent or setup. */
     private fun launchAppToConnect() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra(MainActivity.EXTRA_AUTO_CONNECT, true)
-        }
+        val intent = VpnShortcutActivity.launchIntent(this)
         if (Build.VERSION.SDK_INT >= 34) {
             val pi = PendingIntent.getActivity(
                 this, 0, intent,
@@ -137,6 +96,7 @@ class QeliTileService : TileService() {
             VpnServiceImpl.STATUS_DISCONNECTING -> Tile.STATE_ACTIVE to R.string.disconnecting
             else -> Tile.STATE_INACTIVE to R.string.disconnected
         }
+        renderedStatus = status
         tile.state = state
         tile.label = getString(R.string.app_name)
         if (Build.VERSION.SDK_INT >= 29) tile.subtitle = getString(sub)

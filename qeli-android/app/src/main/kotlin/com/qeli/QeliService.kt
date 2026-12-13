@@ -176,6 +176,7 @@ class VpnServiceImpl : VpnService() {
         const val ACTION_REEVALUATE_TRUSTED = "com.qeli.REEVALUATE_TRUSTED_WIFI"
         const val EXTRA_CONFIG = "config"
         const val BROADCAST_STATUS = "com.qeli.STATUS"
+        const val BROADCAST_CONNECTION_PHASE = "com.qeli.CONNECTION_PHASE"
         const val EXTRA_STATUS = "status"
         const val EXTRA_ERROR = "error"
         const val EXTRA_LOG = "log"
@@ -3137,6 +3138,7 @@ class VpnServiceImpl : VpnService() {
     }
 
     private fun broadcastStatus(status: String, error: String? = null, logsCleared: Boolean = false) {
+        val previous = liveStatus
         if (status != STATUS_STATS) {
             liveStatus = status
             if (status != STATUS_CONNECTED) {
@@ -3154,6 +3156,13 @@ class VpnServiceImpl : VpnService() {
             }
             error?.let { putExtra(EXTRA_ERROR, it) }
         })
+        publishShortcutPhase(previous)
+    }
+
+    private fun publishShortcutPhase(previous: String) {
+        if (previous != liveStatus) {
+            sendBroadcast(Intent(BROADCAST_CONNECTION_PHASE).setPackage(packageName))
+        }
     }
 
     private fun broadcastLog(msg: String, level: String = "info") = synchronized(diagnosticLogLock) {
@@ -3849,6 +3858,7 @@ class VpnServiceImpl : VpnService() {
         liveBytesUp = 0L
         liveBytesDown = 0L
         if (attemptConnectedAt < 0) attemptConnectedAt = SystemClock.elapsedRealtime()
+        val previous = liveStatus
         liveStatus = STATUS_CONNECTED
         sendBroadcast(Intent(BROADCAST_STATUS).apply {
             setPackage(packageName)
@@ -3856,6 +3866,7 @@ class VpnServiceImpl : VpnService() {
             putExtra(EXTRA_IP, clientIp)
             putExtra(EXTRA_GATEWAY, tunnelGateway)
         })
+        publishShortcutPhase(previous)
         showNotification(s(R.string.notif_connected, clientIp))
     }
 }

@@ -42,6 +42,10 @@
   доступным. Повтор очистки сохраняет новые записи, даже если отметку
   о втором этапе записать не удалось. iOS реже опрашивает пустую очередь и
   обновляет статистику в простое.
+- Виджет и плитка Android обновляются при смене состояния VPN. Если показанное
+  действие уже неприменимо, нажатие обновляет статус. Уведомления необязательны для подключения.
+  Ссылки открывают подтверждение импорта. Отказ Android при запуске VPN после
+  загрузки устройства фиксируется в Logcat.
 - Direct Peer ищет кандидатов по VPN-адресу и IPv4-префиксу перед проверкой разрешения.
 
 - При замене сессии по TCP или UDP сервер ждёт подтверждения AuthOK от
@@ -104,6 +108,10 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   recovers after a failed cleanup marker write. Retrying cleanup preserves
   new entries even after a failure to record the second phase. iOS polls the
   empty receive queue and publishes idle statistics less frequently.
+- The Android widget and tile refresh on VPN state changes. A tap refreshes the control
+  when the displayed action no longer applies. Notification permission is optional for VPN connections.
+  Profile links open import confirmation. Android service start refusals after
+  boot are recorded in Logcat.
 - On TCP or UDP session replacement, the server waits for AuthOK confirmation
   from an updated client. The previous session keeps working if that response
   is lost. Compact AuthOK carries up to 256 advertised routes. Clients on
