@@ -3801,17 +3801,20 @@ paths:
       - Backups and restore
       summary: Download a gzip-compressed configuration archive
       description: Downloads a tar.gz with top-level `qeli/`. It includes managed files under `/etc/qeli`, including
-        config, users, identity keys and client INI. Treat the archive as secret material. Editor history and rollback
-        snapshots are excluded from the portable archive. By default, the state directory with API tokens and the
-        password decryption key is outside the archive root. Critical paths outside the managed root yield HTTP
-        409. Success returns archive bytes, and errors can be plain text.
+        config, users, identity keys and client INI. Treat the archive as secret material. The portable archive excludes
+        editor history, rollback snapshots and routing hook dependencies. Limits are 16 MiB compressed, 64 MiB
+        expanded and 5,000 entries. An inline-only users configuration gets an empty external users file in the
+        archive. A disabled profile may omit a key that has never been created. By default, the state directory with API tokens and the
+        password decryption key is outside the archive root. Archive incompatibility and critical paths outside the managed root yield HTTP 409. Success returns archive bytes, and errors can be plain text.
       x-qeli-ru:
         summary: Скачать архив конфигурации в формате tar.gz
         description: Скачивает tar.gz с верхним каталогом `qeli/`. В архив входят управляемые файлы `/etc/qeli`,
           включая конфигурацию, пользователей, identity-ключи и клиентские INI. Секреты в архиве требуют защищённого
-          хранения. В переносную копию не входят история редактора и служебные снимки отката. Каталог состояния
-          с токенами API и ключом расшифровки паролей штатно находится вне корня архива. Критичные пути вне управляемого
-          корня дают HTTP 409. Успешный ответ содержит архив, ошибки могут быть текстовыми.
+          хранения. В переносную копию не входят история редактора, служебные снимки отката и зависимости
+          хуков маршрутизации. Лимиты архива — 16 МиБ сжатых данных, 64 МиБ после распаковки и 5 000 записей.
+          Если пользователи заданы только в INI, архив получает пустой файл внешней базы. Отключённый
+          профиль может не иметь ещё не созданного ключа. Каталог состояния
+          с токенами API и ключом расшифровки паролей штатно находится вне корня архива. Несовместимый архив и критичные пути вне управляемого корня дают HTTP 409. Успешный ответ содержит архив, ошибки могут быть текстовыми.
       x-qeli-examples:
         requestEn: |-
           qapi GET /backup \
@@ -3845,8 +3848,10 @@ paths:
       summary: 'Restore a configuration archive. Send the tar.gz bytes. Query: exact=true additionally removes files
         absent from the archive'
       description: Send tar.gz bytes as the body. The limits are 16 MiB compressed, 64 MiB uncompressed, and 5,000
-        entries. `exact` accepts `true/false`, `1/0`, or `yes/no`. The default overlays archived files. `exact=true`
-        additionally removes managed files absent from the archive, with exceptions for local operational state.
+        entries. `exact` accepts `true/false`, `1/0`, or `yes/no`. The default replaces files carried by the archive
+        and keeps other files on disk. Both modes replace the entire archived users database.
+        `exact=true` also removes absent managed files, including nested files, and preserves local operational
+        state and routing hook dependencies.
         The server validates the archive and takes a local snapshot first. Restart after success. HTTP 400 covers
         rejected archive or input, 409 covers conflicts or contention, and 500 covers server faults. If `publication_started:true`,
         some files may be on disk. Check `rollback_snapshot` and current state before retrying.
@@ -3854,8 +3859,9 @@ paths:
         summary: Восстановить конфигурацию из tar.gz. Параметр exact=true также удаляет файлы, которых нет в архиве
         description: Передайте байты tar.gz как тело. До 16 МиБ сжатых данных, до 64 МиБ после распаковки и не более
           5 000 записей. `exact` в query принимает `true/false`, `1/0`, `yes/no`. По умолчанию файлы из архива накладываются
-          поверх текущих. `exact=true` дополнительно удаляет отсутствующие в архиве управляемые файлы, с исключениями
-          для локального служебного состояния. Перед записью сервер проверяет архив и сохраняет локальный снимок.
+          поверх текущих. Оба режима заменяют базу пользователей из архива целиком. `exact=true` дополнительно удаляет
+          отсутствующие в архиве управляемые файлы, в том числе вложенные, и сохраняет локальное служебное состояние
+          и зависимости хуков маршрутизации. Перед записью сервер проверяет архив и сохраняет локальный снимок.
           После успеха требуется перезапуск. HTTP 400 означает отклонённый архив или запрос, 409 — конфликт или
           занятость, 500 — серверную ошибку. Если вернулся `publication_started:true`, часть изменений могла попасть
           на диск. Проверьте `rollback_snapshot` и текущее состояние до повтора.
@@ -3869,7 +3875,7 @@ paths:
         response: |-
           {
             "ok": true,
-            "message": "restored 6 file(s) into /etc/qeli (pre-restore backup saved to /etc/qeli/.pre-restore-1796724000-2311-1.tgz). This is an OVERLAY — files that exist now but are NOT in the archive were left in place, so anything created after the backup survives. Re-run with `?exact=1` for a true rollback. Restart the server to apply."
+            "message": "restored 6 file(s) into /etc/qeli (pre-restore backup saved to /etc/qeli/.pre-restore-1796724000-2311-1.tgz). OVERLAY restore — files in the archive replaced their live copies. Files absent from the archive were kept. User records are not merged. Restart the server to apply."
           }
         responseLanguage: json
       parameters:
@@ -12141,9 +12147,8 @@ components:
           example:
             ok: true
             message: restored 6 file(s) into /etc/qeli (pre-restore backup saved to /etc/qeli/.pre-restore-1796724000-2311-1.tgz).
-              This is an OVERLAY — files that exist now but are NOT in the archive were left in place, so anything
-              created after the backup survives. Re-run with `?exact=1` for a true rollback. Restart the server
-              to apply.
+              OVERLAY restore — files in the archive replaced their live copies. Files absent from the archive
+              were kept. User records are not merged. Restart the server to apply.
     GetApiV1ClientProfiles:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.

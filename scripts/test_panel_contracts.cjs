@@ -4,6 +4,60 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('backup restore requires an explicit mode, cancels on dismissal and guards navigation', async () => {
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const fixture = () => {
+      const {model: shell, context: layout, html} = component('layout.html', 'app');
+      layout.CustomEvent = class { constructor(type, options) { this.detail = options.detail; } };
+      layout.window.dispatchEvent = event => shell.onConfirmRequest(event.detail);
+      const posts = [];
+      const {model: dashboard} = component('dashboard.html', 'dashboard', {
+        qeliConfirm: layout.window.qeliConfirm,
+        apiFetch: async (url, opts) => { posts.push([url, opts]); return {ok:true}; },
+      });
+      return {shell, html, dashboard, posts};
+    };
+    for (const [mode, url] of [[false, null], ['alternate', 'api/restore'], [true, 'api/restore?exact=1']]) {
+      const {shell, dashboard, posts, html} = fixture();
+      let reads = 0;
+      const selection = {target: {files: [{name:'backup.tgz', arrayBuffer: async () => {
+        reads++;
+        return new ArrayBuffer(16);
+      }}], value:'backup.tgz'}};
+      const restore = dashboard.restore(selection);
+      await dashboard.restore(selection);
+      assert.equal(shell.confirmModal.show, true);
+      assert.equal(shell.confirmModal.cancelLabel, 'Cancel');
+      assert.equal(shell.confirmModal.alternateLabel, 'Restore as overlay');
+      assert.match(shell.confirmParagraphs.join(' '), /entire users database/);
+      assert.match(html, /@click\.self="confirmResolve\(false\)"/);
+      assert.match(html, /@keydown\.escape\.window="confirmModal\.show && confirmResolve\(false\)"/);
+      assert.match(html, /modal-close" @click="confirmResolve\(false\)"/);
+      shell.confirmResolve(mode);
+      await restore;
+      assert.deepEqual(posts.map(([path]) => path), url ? [url] : []);
+      assert.equal(reads, url ? 1 : 0);
+      if (url) assert.equal(posts[0][1].method, 'POST');
+      assert.equal(dashboard.restoreBusy, false);
+      assert.equal(selection.target.value, '');
+    }
+
+    for (const timing of ['before-confirm', 'during-file-read']) {
+      const {shell, dashboard, posts} = fixture();
+      let finishRead;
+      const data = new Promise(resolve => {finishRead = resolve;});
+      const selection = {target: {files: [{name:'backup.tgz', arrayBuffer: () => data}], value:'backup.tgz'}};
+      const restore = dashboard.restore(selection);
+      if (timing === 'before-confirm') dashboard.destroy();
+      shell.confirmResolve('alternate');
+      await flush();
+      if (timing === 'during-file-read') dashboard.destroy();
+      finishRead(new ArrayBuffer(16));
+      await restore;
+      assert.deepEqual(posts, []);
+      assert.equal(selection.target.value, '');
+    }
+  });
   await check('release banner delegates Docker and Debian updates to the host updater', async () => {
     const versions = [{draft: false, tag_name: 'v0.8.6', assets: [
       {name: 'qeli_0.8.6_arm64.deb', browser_download_url: 'https://example.invalid/arm.deb'},

@@ -402,8 +402,10 @@ async function apiFetch(url, opts = {}) {
         <p class="text-sm leading-relaxed" style="color:var(--txt-mut);white-space:pre-line" x-text="para"></p>
       </template>
     </div>
-    <div class="flex gap-2 justify-end px-6 pt-4 pb-5" style="border-top:1px solid var(--line)">
+    <div class="flex flex-wrap gap-2 justify-end px-6 pt-4 pb-5" style="border-top:1px solid var(--line)">
       <button id="qeli-confirm-cancel" class="btn btn-ghost" @click="confirmResolve(false)" x-text="qeliT(confirmModal.cancelLabel)"></button>
+      <button type="button" class="btn btn-ghost" x-show="confirmModal.alternateLabel"
+              @click="confirmResolve('alternate')" x-text="qeliT(confirmModal.alternateLabel)"></button>
       <button class="btn" :class="confirmModal.danger ? 'btn-danger' : 'btn-primary'"
               @click="confirmResolve(true)" x-text="qeliT(confirmModal.label)"></button>
     </div>
@@ -424,6 +426,7 @@ window.qeliConfirm = function (title, message, opts) {
         danger: !!opts.danger,
         label: opts.label || 'Confirm',
         cancelLabel: opts.cancelLabel || 'Cancel',
+        alternateLabel: opts.alternateLabel || '',
         resolve: resolve,
       },
     }));
@@ -440,7 +443,7 @@ function app() {
     destroyed: false, statusSequence: 0, statusPending: 0, statusTimer: null,
     activeInboundSessions: '—',
     toast: { show: false, msg: '', type: 'success', _t: null },
-    confirmModal: { show: false, title: '', message: '', danger: false, label: 'Confirm', cancelLabel: 'Cancel', _resolve: null },
+    confirmModal: { show: false, title: '', message: '', danger: false, label: 'Confirm', cancelLabel: 'Cancel', alternateLabel: '', _resolve: null },
     sidebarOpen: false,   // drawer state; only meaningful below the md breakpoint
     update: { show: false, tag: '', url: '', cmd: '' },
     installKind: 'other',
@@ -577,7 +580,7 @@ function app() {
       if (!wasOpen) this.confirmOrigin = origin;
       const sequence = ++this.confirmSequence;
       this.confirmModal = { show:true,title:d.title,message:d.message,
-        danger:d.danger,label:d.label,cancelLabel:d.cancelLabel,_resolve:d.resolve };
+        danger:d.danger,label:d.label,cancelLabel:d.cancelLabel,alternateLabel:d.alternateLabel,_resolve:d.resolve };
       const focus = () => { if (!this.destroyed && sequence === this.confirmSequence && this.confirmModal.show) this.focusConfirm(); };
       if (typeof this.$nextTick === 'function') this.$nextTick(focus);
       else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus);

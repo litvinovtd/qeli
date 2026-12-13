@@ -1,4 +1,5 @@
 //! Bounded, streaming validation before restore. No extraction or live config writes.
+use std::collections::HashSet;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
@@ -15,6 +16,7 @@ struct Listing {
     line: Vec<u8>,
     entries: usize,
     bytes: u64,
+    members: Option<HashSet<String>>,
 }
 
 impl Listing {
@@ -49,6 +51,13 @@ impl Listing {
         if !matches!(line.as_bytes()[0], b'-' | b'd') {
             return Err("refused: archive contains a symlink/hardlink/special entry".into());
         }
+        if line.starts_with('-')
+            && line.as_bytes()[..line.len().min(10)]
+                .iter()
+                .any(|byte| matches!(byte, b'x' | b's' | b't'))
+        {
+            return Err("refused: archive contains an executable file".into());
+        }
         let mut fields = line.split_whitespace();
         let size = fields
             .nth(2)
@@ -61,13 +70,22 @@ impl Listing {
         if self.bytes > MAX_BYTES {
             return Err("refused: archive expands to more than 64 MiB".into());
         }
-        let name = fields.skip(2).collect::<Vec<_>>().join(" ");
+        // Strip GNU tar's five metadata fields without changing spaces in the filename.
+        let mut name = line;
+        for _ in 0..5 {
+            name = name
+                .split_once(char::is_whitespace)
+                .map_or("", |(_, rest)| rest.trim_start());
+        }
         if name.is_empty()
             || name.starts_with('/')
-            || name.contains("..")
+            || name.split('/').any(|component| component == "..")
             || !(name == "qeli" || name.starts_with("qeli/"))
         {
             return Err("refused: archive path must be under qeli/ without '..'".into());
+        }
+        if let Some(members) = &mut self.members {
+            members.insert(name.trim_end_matches('/').to_owned());
         }
         Ok(())
     }
@@ -192,6 +210,28 @@ pub(super) fn validate_archive(path: &str, until: Instant) -> Result<usize, Stri
     run_until(command, until)
 }
 
+/// Apply the same structural and size limits before serving a portable download.
+pub(super) fn generated_members(bytes: &[u8], until: Instant) -> Result<HashSet<String>, String> {
+    let mut command = super::tar_command();
+    command.args(["tzvf", "-"]);
+    let output = crate::system_command::Command::from(command)
+        .output_bounded(until, super::ARCHIVE_TEXT_LIMIT, Some(bytes))
+        .map_err(|error| format!("cannot inspect generated backup: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "generated backup cannot be listed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let mut listing = Listing {
+        members: Some(HashSet::new()),
+        ..Listing::default()
+    };
+    listing.feed(&output.stdout)?;
+    listing.finish()?;
+    Ok(listing.members.unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,12 +278,32 @@ mod tests {
                 archive.to_str().unwrap(),
                 Instant::now() + Duration::from_secs(30),
             );
+            let bytes = std::fs::read(&archive).unwrap();
+            let generated = generated_members(&bytes, Instant::now() + Duration::from_secs(30));
             if count == 1 {
                 assert_eq!(result.unwrap(), 1);
+                assert_eq!(generated.unwrap(), HashSet::from(["qeli".into()]));
             } else {
                 assert!(result.unwrap_err().contains("entries"));
+                assert!(generated.unwrap_err().contains("entries"));
             }
         }
+    }
+
+    #[test]
+    fn listing_accepts_two_dots_in_a_normal_profile_name() {
+        let mut listing = Listing {
+            members: Some(HashSet::new()),
+            ..Listing::default()
+        };
+        listing
+            .feed(b"-rw------- root/root 0 date time qeli/clients/site..east.conf\n")
+            .unwrap();
+        assert_eq!(listing.finish().unwrap(), 1);
+        assert!(listing
+            .members
+            .unwrap()
+            .contains("qeli/clients/site..east.conf"));
     }
 
     #[test]

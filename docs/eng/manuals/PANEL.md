@@ -346,7 +346,7 @@ the control socket and take effect immediately.
 The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* card.
 
 - **Backup** (`GET /api/backup`) — the browser downloads
-  `qeli-backup-<unixtime>.tar.gz`: a `tar czf` of the whole **`/etc/qeli`** directory —
+  `qeli-backup-<unixtime>.tar.gz`: a portable archive of managed files under **`/etc/qeli`** —
   the server config, the users file, the **per-profile identity keys**,
   `usage.json`, `notify.ini`, the client profiles and the panel's TLS cert. Leftovers
   from earlier restores (`.pre-restore-*`, `.restore-*`) are
@@ -356,11 +356,20 @@ The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* 
   on your machine. If any critical file (identity, `server.conf`, the users database)
   turned out to be unreadable, the download is **refused** with an
   explanation rather than handing you an archive that only looks complete.
-  The active config, external users database, per-profile identity keys and explicit TLS
-  files of an **enabled HTTPS panel** must all use normal absolute paths below
-  `/etc/qeli`. Custom filenames and subdirectories there are supported. If any active path is relative or outside that managed
-  root, both panel backup and restore are refused with HTTP 409 instead of silently producing
-  or applying a partial archive; use a manual backup that includes every external path.
+  The active config, users database, existing identity keys and enabled HTTPS panel
+  TLS files need absolute paths within `/etc/qeli`. Take a manual backup when critical
+  files live elsewhere. A disabled profile with no identity key on disk can be backed up and restored
+  without one. A server with users or groups only in
+  the main INI and no external database gets an empty users file in the archive.
+  The live tree is untouched during download, and the empty file keeps the same
+  effective user list after restore. An existing database is included in full.
+
+  The portable archive omits top-level files and subtrees used by retained or live
+  routing hooks. Back up these dependencies separately. To restore on a different
+  machine, install the hooks and their dependencies locally before using the panel
+  archive. If a protected subtree also contains a required managed file, the panel
+  declines the download and asks for a manual backup. Both download and upload
+  enforce 16 MiB compressed, 64 MiB expanded and 5,000 tar entries.
   > **The archive holds secrets.** Private identity keys, argon2 password hashes, the
   > reversibly-encrypted `password_enc` values and client profiles with a plaintext
   > password in them. Treat it as key material — encrypted storage, not a shared drive and
@@ -383,14 +392,17 @@ The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* 
   > fallback without `StateDirectory` is `/etc/qeli/.session_key`, and only then is it
   > included. In practice: after restoring onto a different machine, every panel login has
   > to be done again. Not data loss, but not something to discover mid-incident either.
-- **Restore** (`POST /api/restore`) — pick a `.tar.gz`; the panel warns that the current
-  config, users and identity keys will be **overwritten** and uploads the file as the
-  request body. The **request-body ceiling is 16 MiB** (`DefaultBodyLimit` in
-  `qeli/src/web/api/mod.rs`); anything larger is rejected. Before extracting, the archive
-  is vetted: the expanded size must stay under 64 MiB and 5000 entries (decompression-bomb
-  guard), every path must sit strictly under `qeli/` (no leading `/`, no `..`), and only
-  regular files and directories are accepted — symlinks, hardlinks and special entries are
-  refused.
+- **Restore** (`POST /api/restore`) — choose a `.tar.gz` and then a restore mode.
+  **Restore as overlay** replaces files carried by the archive and keeps other
+  files on disk. **Restore exactly** also removes files absent from the archive,
+  including nested files such as outgoing client profiles. Both modes replace
+  the entire archived users database. Accounts created after the backup can be
+  lost in either mode. Exact restore preserves hidden operational entries,
+  writer lock files and routing hook dependencies. Cancel, Escape, the close
+  button and clicking outside the dialog dismiss it without uploading.
+  Every archive entry must be a regular file or a directory under `qeli/`.
+  A path component consisting of `..` is forbidden. Names such as
+  `site..east.conf` are supported.
 - **A restore is reversible.** Before publishing anything the server snapshots the
   current state to `/etc/qeli/.pre-restore-<tag>.tgz` (`0600`, the newest 5 are kept). If
   the snapshot can't be taken the restore is **refused** — otherwise the change would be
@@ -409,9 +421,9 @@ The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* 
   not published over active ones. A manual SSH editor does not take this lock:
   do not edit the INI concurrently with a panel or CLI save.
 
-The restored active INI requires all profile identities: managed paths below
-`/etc/qeli` must be supplied as regular 32-byte files, including overlay mode.
-Missing keys are never replaced by newly generated identities. Enabled HTTPS
+Each enabled profile in the restored INI requires its identity key. A disabled
+profile can be restored without a key when the archive has none. Included managed keys must be
+regular 32-byte files, including in overlay mode. Enabled HTTPS
 requires a complete readable matching PEM pair; managed paths are checked in
 staging, external paths against existing server files. Missing or corrupt
 dependencies are rejected before publication. Archive UID/GID values are ignored:
@@ -419,8 +431,9 @@ extraction creates files as the server user. Nested `.lock` files retain their
 inodes and do not prevent `exact` restore.
 
 Backup/Restore preparation shares 60 seconds across config-lock admission, all tar
-commands and preflight. Portable gzip is limited to 16 MiB, pre-restore gzip to 64 MiB;
-timeout/overflow never yields a partial archive. An unreadable file makes the rollback
+commands and preflight. Portable gzip is limited to 16 MiB compressed, 64 MiB expanded
+and 5,000 entries. The separate pre-restore gzip is limited to 64 MiB compressed.
+Exceeding the size or time limit stops the operation before publication. An unreadable file makes the rollback
 snapshot fail and prevents publication. Once publication starts, filesystem operations
 finish under the lock; no hard filesystem I/O deadline is promised. Cancelling a request
 does not cancel a running restore. A duplicate restore immediately receives HTTP 409,

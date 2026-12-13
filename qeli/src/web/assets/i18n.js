@@ -52,8 +52,8 @@
       [/^usage counter was not reset because it could not be persisted: (.+)$/, "Счётчик не сброшен из-за ошибки записи: $1"],
       [/^bandwidth for (.+) set to (\d+) Mbps$/, "Лимит скорости пользователя «$1» установлен на $2 Мбит/с"],
       [/^bandwidth for (.+) set to (\d+) Mbps on live session\(s\); users file update could not be confirmed \((.+)\)$/, "Для текущих сессий пользователя «$1» установлен лимит $2 Мбит/с. Не удалось подтвердить обновление файла пользователей: $3"],
-      [/^restored (\d+) file\(s\) into \/etc\/qeli \(pre-restore backup saved to (.+?)\)\. Removed (\d+) item\(s\) not present in the archive\. EXACT restore — files absent from the archive were deleted\. Restart the server to apply\.$/, "Файлы восстановлены в /etc/qeli ($1). Копия перед восстановлением сохранена в $2. Точное восстановление удалило файлы, которых не было в архиве ($3). Перезапустите сервер для применения изменений."],
-      [/^restored (\d+) file\(s\) into \/etc\/qeli \(pre-restore backup saved to (.+?)\)\. This is an OVERLAY — files that exist now but are NOT in the archive were left in place, so anything created after the backup survives\. Re-run with `\?exact=1` for a true rollback\. Restart the server to apply\.$/, "Файлы восстановлены в /etc/qeli ($1). Копия перед восстановлением сохранена в $2. Файлы, созданные после резервного копирования, сохранены. Для точного отката используйте `?exact=1`. Перезапустите сервер для применения изменений."],
+      [/^restored (\d+) file\(s\) into \/etc\/qeli \(pre-restore backup saved to (.+?)\)\. Removed (\d+) item\(s\) not present in the archive\. EXACT restore — files absent from the archive were removed except local operational state and routing hook dependencies\. Restart the server to apply\.$/, "Файлы восстановлены в /etc/qeli ($1). Копия перед восстановлением сохранена в $2. Удалено элементов, отсутствующих в архиве: $3. Служебные файлы и зависимости хуков маршрутизации сохранены. Перезапустите сервер для применения изменений."],
+      [/^restored (\d+) file\(s\) into \/etc\/qeli \(pre-restore backup saved to (.+?)\)\. OVERLAY restore — files in the archive replaced their live copies\. Files absent from the archive were kept\. User records are not merged\. Restart the server to apply\.$/, "Файлы восстановлены в /etc/qeli ($1). Копия перед восстановлением сохранена в $2. Файлы из архива заменили текущие, остальные сохранены. Записи пользователей не объединяются. Перезапустите сервер для применения изменений."],
       [/^`systemctl restart (.+)` exited with (.+) — the server is still running the OLD configuration\. Restart it manually\.$/, "Команда `systemctl restart $1` завершилась со статусом $2. Сервер работает с прежней конфигурацией. Перезапустите его вручную."],
       [/^could not confirm `systemctl restart (.+)` \((.+)\)\. The request may already be queued in systemd; check the service status and journal before retrying\.$/, "Не удалось подтвердить перезапуск $1 ($2). Запрос уже может быть в очереди systemd. Проверьте состояние службы и журнал перед повторной попыткой."],
       [/^source IP locked for (\d+)s after too many failed attempts$/, 'IP-адрес заблокирован на $1 с из-за слишком большого числа неудачных попыток.'],
@@ -892,14 +892,14 @@
       'Restore': 'Восстановить',
       'Set up': 'Настроить',
       'Exact': 'Точное',
-      'Overlay (safe)': 'Наложением (безопасно)',
+      'Restore as overlay': 'Восстановить наложением',
       'Unblock all': 'Разблокировать все',
       'Remove profile': 'Удалить профиль',
       'Kick client': 'Отключить клиента',
       'Delete client profile': 'Удалить клиентский профиль',
       'Rotate identity key': 'Перевыпустить ключ идентичности',
       'Restore /etc/qeli': 'Восстановить /etc/qeli',
-      'Exact restore?': 'Точное восстановление?',
+      'Restore exactly': 'Точное восстановление',
       'Set up and restart': 'Настроить и перезапустить',
       // Dialog bodies. The template is the key; `{}` is filled by qeliTf() AFTER lookup,
       // because a composed sentence ("Delete user \"bob\"?") matches nothing.
@@ -1025,10 +1025,10 @@
         'Этот профиль уже существует. Быстрый старт сохранит его учётные данные и ручные настройки, включит его и перезапустит сервер.',
       'Every client of this profile must update its pinned server key, and a restart is needed for it to take effect.':
         'Каждый клиент этого профиля должен обновить запиненный ключ сервера; для применения нужен перезапуск.',
-      'This OVERWRITES the current config, users and identity keys. A pre-restore snapshot is saved on the server first. A restart is needed to apply.':
-        'Это ПЕРЕЗАПИШЕТ текущий конфиг, пользователей и ключи идентичности. Перед восстановлением на сервере сохраняется снимок. Для применения нужен перезапуск.',
-      'Exact — DELETE anything in /etc/qeli that is not in this archive. Profiles and users created after the backup are lost, recoverable only from the pre-restore snapshot.\n\nOverlay — keep those files (safe).':
-        'Точное — УДАЛИТЬ всё в /etc/qeli, чего нет в архиве. Профили и пользователи, созданные после бэкапа, будут потеряны и восстановимы только из предвосстановительного снимка.\n\nНаложением — сохранить эти файлы (безопасно).',
+      'Both modes replace files from the archive, including the entire users database. Accounts added after the backup can be lost. The server saves a snapshot first. Restart to apply.':
+        'В обоих режимах файлы из архива заменяют текущие, включая всю базу пользователей. Учётные записи, добавленные после создания копии, могут быть потеряны. Сервер сначала сохранит снимок. Для применения нужен перезапуск.',
+      'Overlay keeps files absent from the archive. Exact removes them, including nested files, and preserves local operational state and routing hook dependencies.':
+        'Наложение сохраняет файлы, которых нет в архиве. Точное восстановление удаляет их, включая вложенные файлы, и сохраняет служебные файлы и зависимости хуков маршрутизации.',
       'Disable user': 'Отключить пользователя',
       'Delete user': 'Удалить пользователя',
       'Delete group': 'Удалить группу',
@@ -1752,7 +1752,7 @@
 
       // ── i18n audit: nav / dashboard / logs / users ──
       'Quick start': 'Быстрый старт',
-      'Download /etc/qeli backup (.tar.gz)': 'Скачать бэкап /etc/qeli (.tar.gz)',
+      'Download /etc/qeli backup (.tar.gz). Local routing hook files are excluded.': 'Скачать резервную копию /etc/qeli (.tar.gz). Локальные файлы хуков маршрутизации исключены.',
       'Restore /etc/qeli from a backup .tar.gz': 'Восстановить /etc/qeli из бэкапа .tar.gz',
       '100 lines': '100 строк',
       '200 lines': '200 строк',

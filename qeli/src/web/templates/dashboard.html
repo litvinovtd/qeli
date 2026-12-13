@@ -25,9 +25,9 @@
         </div>
         <div class="host-load-actions">
           <span class="host-load-pid" x-text="processId"></span>
-          <a href="api/backup" class="btn btn-ghost btn-sm" title="Download /etc/qeli backup (.tar.gz)">⤓ Backup</a>
-          <input type="file" x-ref="restoreFile" accept=".gz,.tgz,application/gzip" style="display:none" @change="restore($event)">
-          <button class="btn btn-ghost btn-sm" @click="$refs.restoreFile.click()" title="Restore /etc/qeli from a backup .tar.gz">⤒ Restore</button>
+          <a href="api/backup" class="btn btn-ghost btn-sm" title="Download /etc/qeli backup (.tar.gz). Local routing hook files are excluded.">⤓ Backup</a>
+          <input type="file" x-ref="restoreFile" :disabled="restoreBusy" accept=".gz,.tgz,application/gzip" style="display:none" @change="restore($event)">
+          <button class="btn btn-ghost btn-sm" :disabled="restoreBusy" @click="$refs.restoreFile.click()" title="Restore /etc/qeli from a backup .tar.gz">⤒ Restore</button>
         </div>
       </div>
 
@@ -393,6 +393,7 @@ function dashboard() {
     warnings: [],          // server-side operational warnings (e.g. iptables missing)
     loading: false, loaded: false, loadError: '',
     loadSequence: 0, pendingLoads: 0, metricsSequence: 0, metricsPending: 0,
+    restoreBusy: false,
     destroyed: false, refreshTimer: null, metricsTimer: null, visibilityHandler: null,
     filterProfile: '',
     search: '',
@@ -615,33 +616,27 @@ function dashboard() {
 
     // Restore /etc/qeli from an uploaded backup .tar.gz (server snapshots first).
     async restore(ev) {
-      const f = ev.target.files[0];
-      if (!f) return;
-      if (!await qeliConfirm('Restore /etc/qeli',
-            () => qeliTf('Restore /etc/qeli from "{}"?', f.name) + '\n\n'
-              + qeliT('This OVERWRITES the current config, users and identity keys. A pre-restore snapshot is saved on the server first. A restart is needed to apply.'),
-            { danger: true, label: 'Restore' })) {
-        ev.target.value = ''; return;
-      }
-      // Exact restore is a SECOND, separate question, asked only after the restore itself was
-      // confirmed: it deletes live files the archive does not contain (profiles/users created
-      // after the backup). Here BOTH buttons are real choices rather than confirm/abort, so
-      // they are labelled with the modes instead of Confirm/Cancel — and the safe one is what
-      // dismissing the dialog (Escape, backdrop) selects, keeping the old default. (Р1)
-      const exact = await qeliConfirm('Exact restore?',
-        'Exact — DELETE anything in /etc/qeli that is not in this archive. Profiles and users ' +
-        'created after the backup are lost, recoverable only from the pre-restore snapshot.\n\n' +
-        'Overlay — keep those files (safe).',
-        { danger: true, label: 'Exact', cancelLabel: 'Overlay (safe)' });
+      const file = ev.target.files[0];
+      if (!file || this.destroyed || this.restoreBusy) return;
+      this.restoreBusy = true;
       try {
-        const buf = await f.arrayBuffer();
-        const r = await apiFetch('api/restore' + (exact ? '?exact=1' : ''), {
+        const mode = await qeliConfirm('Restore /etc/qeli',
+          () => qeliTf('Restore /etc/qeli from "{}"?', file.name) + '\n\n' +
+            qeliT('Both modes replace files from the archive, including the entire users database. Accounts added after the backup can be lost. The server saves a snapshot first. Restart to apply.') + '\n\n' +
+            qeliT('Overlay keeps files absent from the archive. Exact removes them, including nested files, and preserves local operational state and routing hook dependencies.'),
+          { danger: true, label: 'Restore exactly', alternateLabel: 'Restore as overlay' });
+        if (this.destroyed || (mode !== true && mode !== 'alternate')) return;
+
+        const buf = await file.arrayBuffer();
+        if (this.destroyed) return;
+        const r = await apiFetch('api/restore' + (mode === true ? '?exact=1' : ''), {
           method: 'POST', headers: { 'Content-Type': 'application/gzip' }, body: buf,
         });
-        this.$dispatch('notify', { msg: r.ok ? (r.message || 'restored') : (r.error || 'restore failed'), type: r.ok ? 'success' : 'error' });
+        if (!this.destroyed) this.$dispatch('notify', { msg: r.ok ? (r.message || 'restored') : (r.error || 'restore failed'), type: r.ok ? 'success' : 'error' });
       } catch (e) {
-        this.$dispatch('notify', { msg: qeliT('restore failed: ') + e.message, type: 'error' });
+        if (!this.destroyed) this.$dispatch('notify', { msg: qeliT('restore failed: ') + e.message, type: 'error' });
       } finally {
+        this.restoreBusy = false;
         ev.target.value = '';
       }
     },
