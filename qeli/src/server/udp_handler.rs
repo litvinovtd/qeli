@@ -186,6 +186,8 @@ struct UdpEgressSnapshot {
     path_epoch: u64,
     // Local generation: a same-address downgrade must invalidate an older probe ACK.
     budget_revision: u64,
+    /// Authenticated upper bound reported for the current path.
+    reported_payload_ceiling: Option<u16>,
     /// Operator policy, not a certified path measurement. Preserved across roaming.
     manual_payload_size: Option<u16>,
 }
@@ -345,6 +347,7 @@ impl UdpActiveEgress {
                 framing: UdpEgressFraming::legacy(quic_enabled, connection_id),
                 path_epoch: 0,
                 budget_revision: 0,
+                reported_payload_ceiling: None,
                 manual_payload_size: None,
             })),
             #[cfg(feature = "experimental-roaming")]
@@ -367,6 +370,7 @@ impl UdpActiveEgress {
                 framing: UdpEgressFraming::RoamingCid(destination_cid),
                 path_epoch: 0,
                 budget_revision: 0,
+                reported_payload_ceiling: None,
                 manual_payload_size: None,
             })),
             Arc::new(std::sync::Mutex::new(None)),
@@ -501,6 +505,38 @@ impl UdpActiveEgress {
         true
     }
 
+    /// Change the report and the effective ceiling under the same lock used for
+    /// egress and PMTU certification. Repeated reports leave the search intact.
+    fn apply_payload_ceiling(
+        &self,
+        expected: &UdpEgressSnapshot,
+        cell: &std::sync::atomic::AtomicU32,
+        reported: u16,
+    ) -> bool {
+        let mut current = self
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.path_epoch != expected.path_epoch
+            || current.peer != expected.peer
+            || !current.socket.same_path(&expected.socket)
+            || current.manual_payload_size.is_some()
+        {
+            return false;
+        }
+        let ceiling = sanitized_udp_payload_budget(
+            reported,
+            current.peer.is_ipv6(),
+            current.wire_wrapper_len(),
+        ) as u16;
+        if current.reported_payload_ceiling != Some(ceiling) {
+            current.reported_payload_ceiling = Some(ceiling);
+            cell.fetch_min(u32::from(ceiling), std::sync::atomic::Ordering::Relaxed);
+            current.budget_revision = current.budget_revision.wrapping_add(1);
+        }
+        true
+    }
+
     /// Certify only the exact path AND local budget generation that sent the probe.
     /// One write lock serializes this publication with EMSGSIZE and roaming changes.
     fn certify_payload_budget(
@@ -519,6 +555,7 @@ impl UdpActiveEgress {
             || current.path_epoch != path_epoch
             || current.peer != peer
             || current.budget_revision != budget_revision
+            || current.reported_payload_ceiling.is_some_and(|ceiling| certified > u32::from(ceiling))
         {
             return None;
         }
@@ -628,6 +665,7 @@ impl UdpActiveEgress {
             framing: UdpEgressFraming::RoamingCid(commit.destination_cid),
             path_epoch: commit.next_epoch,
             budget_revision: current.budget_revision.wrapping_add(1),
+            reported_payload_ceiling: None,
             manual_payload_size: current.manual_payload_size,
         };
         Ok(())
@@ -859,7 +897,6 @@ async fn schedule_downlink_mtu_probe(
     let (
         pending_weak,
         active_egress,
-        ceiling,
         packet_counter,
         activity,
         downlink_activity,
@@ -882,17 +919,9 @@ async fn schedule_downlink_mtu_probe(
             return;
         };
         let egress = active.snapshot();
-        if egress.peer != addr || egress.manual_payload_size.is_some() {
+        if egress.peer != addr || !active.apply_payload_ceiling(&egress, budget_cell, reported) {
             return;
         }
-        let target = sanitized_udp_payload_budget(
-            reported,
-            egress.peer.is_ipv6(),
-            egress.socket.seal_overhead() + egress.framing.wrapper_len(),
-        );
-        client
-            .downlink_mtu_ceiling
-            .store(target as u32, std::sync::atomic::Ordering::Relaxed);
         if client.downlink_mtu_monitor_started {
             return;
         }
@@ -906,7 +935,6 @@ async fn schedule_downlink_mtu_probe(
         (
             Arc::downgrade(&client.downlink_mtu_probe),
             active.clone(),
-            client.downlink_mtu_ceiling.clone(),
             client.packet_counter.clone(),
             client.bytes_recv.clone(),
             downlink_activity,
@@ -920,7 +948,6 @@ async fn schedule_downlink_mtu_probe(
         let mut snapshot = active_egress.snapshot();
         let mut due = tokio::time::Instant::now();
         let mut next_growth = due;
-        let mut growth = false;
         let mut seen_activity = (
             activity.load(std::sync::atomic::Ordering::Relaxed),
             downlink_activity.load(std::sync::atomic::Ordering::Relaxed),
@@ -950,6 +977,13 @@ async fn schedule_downlink_mtu_probe(
                 seen_activity = latest_activity;
                 last_activity = now;
             }
+            if search.is_active() && now.duration_since(last_activity) > crate::protocol::pmtu::CONFIRM_INTERVAL {
+                if search.is_discovering() {
+                    next_growth = now;
+                }
+                search.clear();
+                *lock_or_recover(&pending_probe, "udp::pmtu_idle") = None;
+            }
             let (current, current_budget) =
                 active_egress.snapshot_with_payload_budget(&budget_cell);
             if current.manual_payload_size.is_some() {
@@ -959,12 +993,15 @@ async fn schedule_downlink_mtu_probe(
                 || current.budget_revision != snapshot.budget_revision
             {
                 let changed_path = current.path_epoch != snapshot.path_epoch;
+                let old_ceiling = snapshot.reported_payload_ceiling;
                 search.clear();
                 *lock_or_recover(&pending_probe, "udp::pmtu_revision") = None;
                 snapshot = current.clone();
                 due = now;
-                next_growth = if changed_path {
+                next_growth = if changed_path || old_ceiling.is_none() {
                     now
+                } else if current.reported_payload_ceiling > old_ceiling {
+                    next_growth.min(now + crate::protocol::pmtu::CONFIRM_INTERVAL)
                 } else {
                     now + crate::protocol::pmtu::GROW_INTERVAL
                 };
@@ -1007,18 +1044,17 @@ async fn schedule_downlink_mtu_probe(
                     }
                 }
             }
-            // Time-slice growth so it cannot starve current-size confirmation.
-            if growth && search.is_active() && now >= due {
-                search.clear();
-                *lock_or_recover(&pending_probe, "udp::pmtu_growth_yield") = None;
-            }
+            // The search has its own absolute deadline. An ordinary confirmation
+            // tick does not invalidate its progress.
             if !search.is_active() && now >= due {
                 due = now + crate::protocol::pmtu::CONFIRM_INTERVAL;
                 if now.duration_since(last_activity) > std::time::Duration::from_secs(30) {
                     continue;
                 }
-                let reported = ceiling.load(std::sync::atomic::Ordering::Relaxed) as u16;
-                growth = now >= next_growth;
+                let Some(reported) = current.reported_payload_ceiling else {
+                    continue;
+                };
+                let growth = now >= next_growth;
                 let mut targets = if growth {
                     next_growth = now + crate::protocol::pmtu::GROW_INTERVAL;
                     downlink_mtu_probe_budgets(
@@ -1041,7 +1077,6 @@ async fn schedule_downlink_mtu_probe(
                 }
                 // At the ceiling a discovery round still confirms the current size.
                 if targets.is_empty() {
-                    growth = false;
                     search.start_confirmation(current_budget, current.safe_payload_budget());
                 } else if growth {
                     search.start_discovery(targets);
@@ -1643,7 +1678,6 @@ struct UdpClient {
     /// moving the session's address-map key cannot strand a pending marker.
     downlink_mtu_probe: Arc<std::sync::Mutex<Option<DownlinkMtuProbe>>>,
     downlink_mtu_monitor_started: bool,
-    downlink_mtu_ceiling: Arc<std::sync::atomic::AtomicU32>,
     downlink_mtu_activity: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// Shared with this client's `SessionShared.client_info` — the `(version, platform)` it
     /// reported about itself, written here by the receive loop and read by `list-clients`
@@ -5982,7 +6016,6 @@ async fn handle_new_udp_client(
             udp_payload_budget: None,
             downlink_mtu_probe: Arc::new(std::sync::Mutex::new(None)),
             downlink_mtu_monitor_started: false,
-            downlink_mtu_ceiling: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             downlink_mtu_activity: None,
             client_info: None,
             wire_pool: None,
@@ -6728,6 +6761,36 @@ mod tests {
             assert_eq!(header.packet_number(), 17);
             assert_eq!(record.len(), usize::from(payload_size));
         }
+    }
+
+    #[tokio::test]
+    async fn lower_report_invalidates_pending_probes_and_clamps_the_downlink() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let socket = std::sync::Arc::new(crate::protocol::obfs::ObfsUdp::new(
+            tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            None,
+        ));
+        let peer = "127.0.0.1:41001".parse().unwrap();
+        let active = super::UdpActiveEgress::new_legacy(socket, peer, false, [0; 4]);
+        let budget = AtomicU32::new(1460);
+        assert!(active.apply_payload_ceiling(&active.snapshot(), &budget, 1460));
+        let before = active.snapshot();
+        assert!(active.apply_payload_ceiling(&before, &budget, 1200));
+        let current = active.snapshot();
+        assert_ne!(before.budget_revision, current.budget_revision);
+        assert_eq!(current.reported_payload_ceiling, Some(1200));
+        assert_eq!(budget.load(Ordering::Relaxed), 1200);
+        assert_eq!(active.certify_payload_budget(
+            before.path_epoch, peer, before.budget_revision, &budget, 1460,
+        ), None);
+        assert_eq!(active.certify_payload_budget(
+            current.path_epoch, peer, current.budget_revision, &budget, 1201,
+        ), None);
+        assert!(active.apply_payload_ceiling(&current, &budget, 1200));
+        assert!(active.snapshot_is_current(&current));
+        assert_eq!(active.certify_payload_budget(
+            current.path_epoch, peer, current.budget_revision, &budget, 1200,
+        ), Some(1200));
     }
 
     #[tokio::test]

@@ -8,6 +8,9 @@ use tokio::time::Instant;
 
 pub const CONFIRM_INTERVAL: Duration = Duration::from_secs(30);
 pub const GROW_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Allow the adaptive ladder to finish across ordinary confirmation ticks,
+/// but never let a slow or unreachable path delay confirmation indefinitely.
+const GROW_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
 pub const TICK: Duration = Duration::from_millis(250);
 pub const INITIAL_TIMEOUT: Duration = Duration::from_secs(2);
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -31,6 +34,7 @@ pub struct ProbeSearch {
     confirmations: u8,
     timeout: Duration,
     discovery: bool,
+    discovery_deadline: Option<Instant>,
     lower: Option<usize>,
     upper: Option<usize>,
     previously_certified: Option<usize>,
@@ -44,6 +48,7 @@ impl Default for ProbeSearch {
             confirmations: 0,
             timeout: INITIAL_TIMEOUT,
             discovery: false,
+            discovery_deadline: None,
             lower: None,
             upper: None,
             previously_certified: None,
@@ -77,6 +82,7 @@ impl ProbeSearch {
         self.challenge = None;
         self.confirmations = 0;
         self.discovery = false;
+        self.discovery_deadline = None;
         self.lower = None;
         self.upper = None;
         self.previously_certified = None;
@@ -86,7 +92,19 @@ impl ProbeSearch {
         self.challenge.is_some() || !self.candidates.is_empty()
     }
 
+    #[cfg(any(feature = "client", all(target_os = "linux", feature = "server")))]
+    pub(crate) fn is_discovering(&self) -> bool {
+        self.discovery
+    }
+
     pub fn next_send(&mut self, now: Instant) -> Option<Challenge> {
+        if self.discovery {
+            let deadline = self.discovery_deadline.get_or_insert(now + GROW_SEARCH_TIMEOUT);
+            if now >= *deadline {
+                self.clear();
+                return None;
+            }
+        }
         loop {
             if self.challenge.is_none() {
                 self.challenge = Some(Challenge {
@@ -123,7 +141,8 @@ impl ProbeSearch {
             }
             challenge.sends += 1;
             challenge.sent_at = now;
-            challenge.deadline = now + self.timeout;
+            challenge.deadline = self.discovery_deadline
+                .map_or(now + self.timeout, |deadline| deadline.min(now + self.timeout));
             return Some(*challenge);
         }
     }
@@ -132,18 +151,16 @@ impl ProbeSearch {
     /// not contribute an RTT sample (the returning echo may belong to either send).
     pub fn acknowledge(&mut self, token: u128, budget: usize, now: Instant) -> Option<usize> {
         let challenge = self.challenge?;
-        if challenge.token != token || challenge.budget != budget || challenge.sends == 0 {
+        if challenge.token != token
+            || challenge.budget != budget
+            || challenge.sends == 0
+            || now < challenge.sent_at
+            || now >= challenge.deadline
+        {
             return None;
         }
         if challenge.sends == 1 {
-            let measured = now.saturating_duration_since(challenge.sent_at);
-            let target = measured.saturating_mul(4).clamp(MIN_TIMEOUT, MAX_TIMEOUT);
-            // Raise quickly on a slow path; lower gradually after several samples.
-            self.timeout = if target > self.timeout {
-                target
-            } else {
-                (self.timeout * 3 + target) / 4
-            };
+            self.timeout = adapt_reply_timeout(self.timeout, now.duration_since(challenge.sent_at));
         }
         self.confirmations += 1;
         if self.discovery && self.confirmations == 1 {
@@ -173,6 +190,16 @@ impl ProbeSearch {
             ..challenge
         });
         None
+    }
+}
+
+/// Raise quickly on a slow path and lower gradually after several samples.
+pub(crate) fn adapt_reply_timeout(previous: Duration, rtt: Duration) -> Duration {
+    let target = rtt.saturating_mul(4).clamp(MIN_TIMEOUT, MAX_TIMEOUT);
+    if target > previous {
+        target
+    } else {
+        (previous * 3 + target) / 4
     }
 }
 
@@ -295,7 +322,7 @@ mod tests {
                         break;
                     }
                 } else {
-                    now += MAX_TIMEOUT;
+                    now = probe.deadline;
                 }
             }
             assert_eq!(result, Some(limit), "path budget {limit}");
@@ -375,6 +402,63 @@ mod tests {
                 (index == 2).then_some(548)
             );
         }
+        assert!(!search.is_active());
+    }
+
+    #[test]
+    fn expired_echo_does_not_confirm_current_size() {
+        let start = Instant::now();
+        let mut search = ProbeSearch::default();
+        search.start_confirmation(1464, 548);
+        search.next_send(start).unwrap();
+        let retry = search.next_send(start + INITIAL_TIMEOUT).unwrap();
+        assert_eq!(search.acknowledge(retry.token, retry.budget, retry.deadline), None);
+        let base = search.next_send(retry.deadline).unwrap();
+        assert_eq!(base.budget, 548);
+        assert_ne!(base.token, retry.token);
+    }
+
+    #[test]
+    fn live_discovery_can_finish_after_a_regular_confirmation_tick() {
+        let mut search = ProbeSearch::default();
+        let ladder = crate::protocol::udp_frag::mtu_probe_ladder(1424, 576);
+        search.start_discovery(ladder.into_iter().map(|rung| rung as usize + 48).chain([548]));
+        let start = Instant::now();
+        let rtt = Duration::from_secs(1);
+        let mut replies = VecDeque::new();
+        for tick in 0..(GROW_SEARCH_TIMEOUT.as_millis() / TICK.as_millis()) as u32 {
+            let elapsed = TICK * tick;
+            let now = start + elapsed;
+            if elapsed == CONFIRM_INTERVAL {
+                assert!(search.is_active());
+            }
+            while let Some(&(when, token, budget)) = replies.front() {
+                if when > now {
+                    break;
+                }
+                replies.pop_front();
+                if let Some(certified) = search.acknowledge(token, budget, when) {
+                    assert!(elapsed > CONFIRM_INTERVAL);
+                    assert_eq!(certified, 1368);
+                    return;
+                }
+            }
+            if let Some(challenge) = search.next_send(now) {
+                if challenge.budget <= 1368 {
+                    replies.push_back((now + rtt, challenge.token, challenge.budget));
+                }
+            }
+        }
+        panic!("live discovery did not certify the working budget");
+    }
+
+    #[test]
+    fn live_discovery_has_an_absolute_deadline() {
+        let mut search = ProbeSearch::default();
+        search.start_discovery([1472, 548]);
+        let start = Instant::now();
+        search.next_send(start).unwrap();
+        assert!(search.next_send(start + GROW_SEARCH_TIMEOUT).is_none());
         assert!(!search.is_active());
     }
 

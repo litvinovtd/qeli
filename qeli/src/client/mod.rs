@@ -211,8 +211,8 @@ struct LiveUdpMtuProbe {
     path_epoch: u64,
     budget_revision: u64,
     confirmation: bool,
-    // Linux can forget an ICMP-learned PMTU when its route exception expires.
-    // Keep the lower limit for this connected carrier, including between searches.
+    // Keep the lowest kernel observation within a search. A later growth search
+    // starts from a fresh observation, so a temporary route exception can expire.
     path_mtu_ceiling: Option<u32>,
 }
 
@@ -232,8 +232,11 @@ impl LiveUdpMtuProbe {
     }
 
     fn reset_path(&mut self) {
-        self.clear();
-        self.path_mtu_ceiling = None;
+        *self = Self::default();
+    }
+
+    fn refresh_growth_ceiling(&mut self, observed: Option<u32>) {
+        self.path_mtu_ceiling = observed;
     }
 
     fn start(&mut self, candidates: impl IntoIterator<Item = i32>) {
@@ -9103,12 +9106,17 @@ async fn probe_udp_mtu(
     // Every challenge gets an independent 128-bit token. A random start followed by a
     // predictable increment would let one observed response predict later rungs.
 
+    let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(16);
+    // Keep time for two independent confirmations even if refinement used its budget.
+    let discovery_deadline = startup_deadline - Duration::from_secs(6);
+    let mut reply_timeout = Duration::from_secs(1);
+
     // One rung: send up to twice, accept only an ACK echoing this token AND this size.
     //
     // Requiring the echoed SIZE as well as the id is what stops a stale or forged ACK for a
     // different rung from pinning the client to an MTU the path cannot carry.
     macro_rules! try_mtu {
-        ($m:expr) => {{
+        ($m:expr, $phase_deadline:expr) => {{
             let m: i32 = $m;
             let probe_token: u128 = rand::rng().random();
             let probe_size = (m as usize + UDP_RECORD_PROBE_OVERHEAD) as u16;
@@ -9123,19 +9131,28 @@ async fn probe_udp_mtu(
                         &mut wrapped,
                     );
                     let mut ok = false;
-                    for _ in 0..2u8 {
+                    for attempt in 0..2u8 {
+                        if probe_state.path_mtu_ceiling
+                            .is_some_and(|mtu| m as usize + outer_overhead > mtu as usize)
+                        {
+                            break;
+                        }
+                        let sent_at = tokio::time::Instant::now();
+                        let deadline = (sent_at + reply_timeout).min($phase_deadline);
+                        if sent_at >= deadline {
+                            break;
+                        }
                         // Keep PMTU learned during startup, including an asynchronous
                         // ICMP update delivered while waiting for the probe echo.
-                        let sent = socket.send(pkt).await;
+                        let sent = tokio::time::timeout_at(deadline, socket.send(pkt)).await;
                         probe_state.observe_socket_mtu(socket);
-                        if sent.is_err() {
+                        if !matches!(sent, Ok(Ok(_))) {
                             break;
                         }
                         // Cover, heartbeat, a delayed ACK for an older rung, or any other
                         // service datagram may already be queued on this socket. Keep reading
                         // inside ONE fixed deadline instead of spending the whole attempt on
                         // whichever datagram happened to arrive first.
-                        let deadline = tokio::time::Instant::now() + Duration::from_millis(220);
                         loop {
                             match tokio::time::timeout_at(deadline, socket.recv(&mut buf)).await {
                                 Ok(Ok(n)) if n > 0 => {
@@ -9143,7 +9160,15 @@ async fn probe_udp_mtu(
                                     if parse_mtu_probe_v2_ack(payload)
                                         == Some((probe_token, probe_size))
                                     {
-                                        ok = true;
+                                        let now = tokio::time::Instant::now();
+                                        if now < deadline {
+                                            ok = true;
+                                            if attempt == 0 {
+                                                reply_timeout = crate::protocol::pmtu::adapt_reply_timeout(
+                                                    reply_timeout, now.duration_since(sent_at),
+                                                );
+                                            }
+                                        }
                                         break;
                                     }
                                     // KICK is terminal even while startup PMTU owns the UDP
@@ -9217,7 +9242,10 @@ async fn probe_udp_mtu(
     let mut found: Option<i32> = None;
     let mut failed_above: Option<i32> = None;
     for m in ladder {
-        if try_mtu!(m) {
+        if tokio::time::Instant::now() >= discovery_deadline {
+            break;
+        }
+        if try_mtu!(m, discovery_deadline) {
             found = Some(m);
             break;
         }
@@ -9237,10 +9265,13 @@ async fn probe_udp_mtu(
     if let (Some(lo0), Some(hi0)) = (found, failed_above) {
         let (mut lo, mut hi) = (lo0, hi0);
         for _ in 0..MTU_REFINE_MAX_PROBES {
+            if tokio::time::Instant::now() >= discovery_deadline {
+                break;
+            }
             let Some(mid) = mtu_refine_step(lo, hi) else {
                 break;
             };
-            if try_mtu!(mid) {
+            if try_mtu!(mid, discovery_deadline) {
                 lo = mid;
             } else {
                 hi = mid;
@@ -9257,7 +9288,7 @@ async fn probe_udp_mtu(
     // widening decision from stale/reordered carrier frames. If confirmation is lost or blocked,
     // fail closed to the conservative DATA_FRAG budget (or legacy IP-fragmentation fallback).
     if let Some(candidate) = found {
-        if !try_mtu!(candidate) || !try_mtu!(candidate) {
+        if !try_mtu!(candidate, startup_deadline) || !try_mtu!(candidate, startup_deadline) {
             log::warn!(
                 "path-MTU probe: final candidate {candidate} did not pass independent confirmation"
             );
@@ -9642,6 +9673,31 @@ mod mtu_ladder_tests {
 
     #[tokio::test]
     async fn pppoe_probe_uses_exact_outer_budget_with_small_inner_mtu() {
+        let certified = probe_mtu_fixture(std::time::Duration::ZERO, 1492).await;
+        assert_eq!(certified, 1403);
+        assert_eq!(
+            super::udp_payload_budget_for_probe(certified, 13, 0) + 28,
+            1492
+        );
+        assert_eq!(
+            super::udp_inner_mtu_after_probe(
+                1365,
+                certified,
+                true,
+                crate::transport_core::NetworkFamilyMode::Ipv4,
+                false
+            ),
+            1365
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_pmtu_certifies_full_budget_at_600ms_rtt() {
+        let certified = probe_mtu_fixture(std::time::Duration::from_millis(600), 1500).await;
+        assert_eq!(super::udp_payload_budget_for_probe(certified, 13, 0), 1472);
+    }
+
+    async fn probe_mtu_fixture(reply_delay: std::time::Duration, path_mtu: usize) -> i32 {
         use crate::protocol::obfs::ObfsUdp;
         use crate::protocol::udp_frag::{mtu_probe_v2_ack_datagram, parse_mtu_probe_v2_request};
         use crate::transport_core::udp_client_framing::UdpClientFraming;
@@ -9658,8 +9714,11 @@ mod mtu_ladder_tests {
             let mut bytes = [0u8; 2048];
             loop {
                 let n = peer.recv(&mut bytes).await.unwrap();
-                if n + 13 + 28 <= 1492 {
+                if n + 13 + 28 <= path_mtu {
                     if let Some((token, size)) = parse_mtu_probe_v2_request(&bytes[..n]) {
+                        if !reply_delay.is_zero() {
+                            tokio::time::sleep(reply_delay).await;
+                        }
                         peer.send(&mtu_probe_v2_ack_datagram(token, size))
                             .await
                             .unwrap();
@@ -9692,25 +9751,7 @@ mod mtu_ladder_tests {
         .await;
         responder.abort();
         let _ = responder.await;
-        let certified = result
-            .expect("bounded probe")
-            .unwrap()
-            .expect("path certified");
-        assert_eq!(certified, 1403);
-        assert_eq!(
-            super::udp_payload_budget_for_probe(certified, 13, 0) + 28,
-            1492
-        );
-        assert_eq!(
-            super::udp_inner_mtu_after_probe(
-                1365,
-                certified,
-                true,
-                crate::transport_core::NetworkFamilyMode::Ipv4,
-                false
-            ),
-            1365
-        );
+        result.expect("bounded probe").unwrap().expect("path certified")
     }
 
     #[test]
@@ -9733,7 +9774,7 @@ mod mtu_ladder_tests {
     }
 
     #[test]
-    fn live_probe_keeps_lower_kernel_pmtu_until_path_replacement() {
+    fn live_probe_rechecks_the_kernel_ceiling_for_a_new_growth_search() {
         let mut probe = super::LiveUdpMtuProbe::default();
         let wrapper_len = 13;
         let payload = |mtu| {
@@ -9747,6 +9788,8 @@ mod mtu_ladder_tests {
         probe.clear();
         assert_eq!(payload(probe.remember_path_mtu(None)), 1452);
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1452);
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1472);
 
         probe.reset_path();
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1472);
@@ -12835,7 +12878,10 @@ pub(crate) async fn run_udp_tunnel(
         live_mtu_probe.observe_socket_mtu(&socket);
     }
     let mut udp_budget_revision = 0u64;
-    let mut next_mtu_growth = tokio::time::Instant::now() + crate::protocol::pmtu::GROW_INTERVAL;
+    let mut next_mtu_growth = tokio::time::Instant::now();
+    if initial_probe_confirmed {
+        next_mtu_growth += crate::protocol::pmtu::GROW_INTERVAL;
+    }
     let mut last_pmtu_data_activity = tokio::time::Instant::now();
     let mut live_mtu_due = tokio::time::interval(UDP_MTU_REPROBE_INTERVAL);
     live_mtu_due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -12929,12 +12975,6 @@ pub(crate) async fn run_udp_tunnel(
         if send_budget_changed || next_mux_budget < mux_payload_budget {
             let previous = uplink_udp_payload_budget;
             if send_budget_changed {
-                if live_mtu_reprobe_enabled && effective_payload_budget < previous {
-                    let ip_udp_overhead = if socket.peer_is_ipv6() { 48 } else { 28 };
-                    live_mtu_probe.remember_path_mtu(
-                        u32::try_from(effective_payload_budget + ip_udp_overhead).ok(),
-                    );
-                }
                 uplink_udp_payload_budget = effective_payload_budget;
                 udp_budget_revision = udp_budget_revision.wrapping_add(1);
                 live_mtu_probe.clear();
@@ -13432,13 +13472,10 @@ pub(crate) async fn run_udp_tunnel(
             }
 
             _ = live_mtu_due.tick(), if live_mtu_reprobe_enabled => {
-                // A long growth ladder must not postpone confirmation of the working size.
-                if live_mtu_probe.is_active() && live_mtu_probe.confirmation {
-                    continue;
-                }
+                // Growth has its own absolute deadline. An ordinary confirmation
+                // tick must not discard a partially refined bracket.
                 if live_mtu_probe.is_active() {
-                    live_mtu_probe.clear();
-                    finish_mtu_probe(&socket, keep_df_after_live_probe);
+                    continue;
                 }
                 // Do not keep idle phones awake solely for PMTU. The first user packet after
                 // idle resets this timer below, so stale confirmation is checked promptly.
@@ -13451,7 +13488,12 @@ pub(crate) async fn run_udp_tunnel(
                 let socket_mtu = crate::protocol::pmtu::socket_path_mtu(
                     socket.raw_socket(), socket.peer_is_ipv6(),
                 );
-                let path_mtu_ceiling = live_mtu_probe.remember_path_mtu(socket_mtu);
+                if grow {
+                    live_mtu_probe.refresh_growth_ceiling(socket_mtu);
+                } else {
+                    live_mtu_probe.remember_path_mtu(socket_mtu);
+                }
+                let path_mtu_ceiling = live_mtu_probe.path_mtu_ceiling;
                 let mut candidates: Vec<i32> = if grow {
                     next_mtu_growth = now + crate::protocol::pmtu::GROW_INTERVAL;
                     let outer_overhead = UDP_RECORD_PROBE_OVERHEAD + wrapper + 8
@@ -13511,6 +13553,14 @@ pub(crate) async fn run_udp_tunnel(
             }
 
             _ = live_mtu_tick.tick(), if live_mtu_reprobe_enabled && live_mtu_probe.is_active() => {
+                if last_pmtu_data_activity.elapsed() > UDP_MTU_REPROBE_INTERVAL {
+                    if live_mtu_probe.search.is_discovering() {
+                        next_mtu_growth = tokio::time::Instant::now();
+                    }
+                    live_mtu_probe.clear();
+                    finish_mtu_probe(&socket, keep_df_after_live_probe);
+                    continue;
+                }
                 if let Some((probe_token, candidate)) =
                     live_mtu_probe.next_send(tokio::time::Instant::now())
                 {
@@ -14165,7 +14215,8 @@ pub(crate) async fn run_udp_tunnel(
                                 if manual_udp_payload_size.is_some() { "manual" } else { "fallback" }, Some("path_changed"));
                             data_record_budget = next_record_budget;
                             max_empty_record_padding = next_padding_budget;
-                            udp_payload_budget_report_value = None;
+                            udp_payload_budget_report_value = live_mtu_reprobe_enabled
+                                .then_some(next_payload_budget as u16);
                             keep_df_after_live_probe = manual_udp_payload_size.is_some();
                             live_mtu_probe.reset_path();
                             if manual_udp_payload_size.is_some() && !begin_mtu_probe(&socket) {

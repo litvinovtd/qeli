@@ -640,7 +640,10 @@ session, the inner MTU and the outer datagram size are deliberately independent:
 - **UDP transports** (obfs-UDP / fake-tls-UDP / QUIC) actively probe the real path before
   bringing the tunnel up. The client takes the kernel route MTU as its ceiling
   (or 1500 bytes / a larger inner MTU plus wrappers when unavailable), subtracts
-  IP/UDP and transport wrappers, and refines the result to one byte. A small inner
+  IP/UDP and transport wrappers, and refines the result to one byte while the
+  startup budget permits. Each reply window starts at one second and adapts to
+  the measured RTT. Startup probing has an overall 16-second deadline, with the
+  last six seconds reserved for final confirmation. A small inner
   MTU does not cap outer-path discovery. It sends DF-marked probes and records
   the largest complete **outer UDP payload** that
   traverses client → server without IP fragmentation. Probing also runs with an explicit
@@ -666,11 +669,15 @@ Probe behavior and limits to keep in mind:
 
 - An already certified size is rechecked with **one fresh echo every 30 seconds**
   of active traffic in each direction. A new size still needs three independent
-  exact confirmations; idle sessions do not send probes just to stay active.
-  This is not a heartbeat and does not replace its settings.
+  exact confirmations. Replies outside their attempt deadline are discarded.
+  An active growth search can continue across confirmation ticks, for at most
+  two minutes. Regular confirmation resumes afterward. Idle sessions do not
+  send probes just to stay active.
 - **The two directions are certified separately.** The client's full-size DF ladder certifies
   client → server. Its authenticated UDP-budget report is only a ceiling for the opposite
-  direction: the server starts at the family-safe 548/1232-byte floor, sends its own full-size
+  direction. A changed report invalidates outstanding reverse probes, and a
+  lower report caps the current downlink budget. The server starts at the
+  family-safe 548/1232-byte floor, sends its own full-size
   DF probe server → client, and widens downlink only after the client echoes the exact tiny ACK.
   A genuinely asymmetric path therefore cannot borrow the uplink result for downlink. A lost
   report/probe is retried; an old peer or a peer that never answers remains at the safe floor.
@@ -679,7 +686,11 @@ Probe behavior and limits to keep in mind:
   authenticated inner-MTU report remains in place for PMTU/ICMP handling. Older peers ignore
   the additive control type.
 - **A DATA_FRAG session with `udp_payload_size = 0` and `mtu_probe = true` re-probes a wider path every 10 minutes**,
-  including when the inner MTU is explicit. The state machine
+  including when the inner MTU is explicit. If startup cannot confirm a size,
+  the first live check can retry. A committed WAN change restarts discovery
+  from the safe size on the new path. A later growth search refreshes its
+  kernel ceiling. An EMSGSIZE fallback alone does not establish a permanent
+  ceiling for the socket. The state machine
   uses the existing socket receive loop (there is no competing reader), tries only rungs above
   the currently certified uplink budget and requires three independently random exact
   challenge/ACK confirmations before widening it. A success atomically updates the record,
