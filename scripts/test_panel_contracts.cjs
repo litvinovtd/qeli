@@ -273,7 +273,7 @@ async function main() {
     const profile={name:'fixture',connected:true,state:'up',diagnostics:{state:'running',updated_at_ms:now,stats:{tx_bytes:0},plan:{full_tunnel:false,mtu:1400}}};
     model.diagProfile=profile;assert.equal(model.displayState(profile),'up');assert.equal(model.diagBoolean('plan.full_tunnel'),'Disabled');
     assert.equal(model.diagBytes('stats.tx_bytes'),'0');assert.equal(model.diagBytes('stats.rx_bytes'),'—');assert.equal(model.diagBoolean('plan.kill_switch'),'—');
-    profile.diagnostics.updated_at_ms-=16000;assert.equal(model.displayState(profile),'unknown');
+    profile.diagnostics_stale=true;assert.equal(model.displayState(profile),'unknown');
     profile.connected=false;assert.equal(model.displayState(profile),'down');assert.match(model.snapshotLabel(profile),/Last session/);
     assert.equal(model.displayState({connected:true,state:'up'}),'connecting');
   });

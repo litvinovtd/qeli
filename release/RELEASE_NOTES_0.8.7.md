@@ -42,6 +42,10 @@
   доступным. Повтор очистки сохраняет новые записи, даже если отметку
   о втором этапе записать не удалось. iOS реже опрашивает пустую очередь и
   обновляет статистику в простое.
+- Панель исходящих туннелей подтверждает готовность по данным текущего клиента
+  и сохраняет ошибку неподтверждённой остановки. Журнал ротируется во время
+  работы. Редактор распознаёт ключи INI в обоих регистрах и возвращает
+  актуальную ревизию после сохранения.
 - Виджет и плитка Android обновляются при смене состояния VPN. Если показанное
   действие уже неприменимо, нажатие обновляет статус. Уведомления необязательны для подключения.
   Ссылки открывают подтверждение импорта. Отказ Android при запуске VPN после
@@ -108,6 +112,9 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   recovers after a failed cleanup marker write. Retrying cleanup preserves
   new entries even after a failure to record the second phase. iOS polls the
   empty receive queue and publishes idle statistics less frequently.
+- Outbound tunnel readiness comes from the current client process. The panel
+  retains unconfirmed cleanup errors, and logs rotate while the client runs.
+  The editor reads case-insensitive INI keys and keeps the saved revision.
 - The Android widget and tile refresh on VPN state changes. A tap refreshes the control
   when the displayed action no longer applies. Notification permission is optional for VPN connections.
   Profile links open import confirmation. Android service start refusals after

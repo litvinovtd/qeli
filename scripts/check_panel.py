@@ -314,7 +314,7 @@ client_path = TEMPLATES / "client.html"
 client_source = client_path.read_text(encoding="utf-8")
 if 'p.connected && p.log_tail' in client_source or 'x-text="p.log_tail"' in client_source:
     fail(client_path, 1, "outbound profile rows must not render the raw multiline log tail")
-if "lastLine(p.log_tail)" not in client_source:
+if "profileIssue(p)" not in client_source or "lastLine(profile.log_tail)" not in client_source:
     fail(client_path, 1, "legacy client errors need a bounded one-line log fallback")
 
 # IPv6 route policy is common enough to be first-class in the outbound profile form. Keep the

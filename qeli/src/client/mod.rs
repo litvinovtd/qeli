@@ -2054,6 +2054,8 @@ struct ClientStatusReporter {
 #[derive(Clone)]
 struct ClientDiagnosticState {
     profile: String,
+    attempt: Option<String>,
+    network_recovered: bool,
     state: String,
     generation: u64,
     reconnects: u64,
@@ -2085,7 +2087,12 @@ impl ClientStatusReporter {
                 if let Some(parent) = path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                if let Ok(encoded) = serde_json::to_vec(&body) {
+                let encoded = if body.get("profile").is_some() {
+                    crate::outbound_status::encode(body)
+                } else {
+                    serde_json::to_vec(&body).map(Some)
+                };
+                if let Ok(Some(encoded)) = encoded {
                     if let Err(error) = crate::util::write_atomic_private(&path, &encoded) {
                         log::debug!(
                             "cannot publish client diagnostics {}: {error}",
@@ -2107,6 +2114,8 @@ impl ClientStatusReporter {
                 sender,
                 state: Arc::new(std::sync::Mutex::new(ClientDiagnosticState {
                     profile,
+                    attempt: std::env::var("QELI_CLIENT_ATTEMPT").ok(),
+                    network_recovered: false,
                     state: "created".to_string(),
                     generation: 0,
                     reconnects: 0,
@@ -2280,6 +2289,9 @@ impl ClientStatusReporter {
         let body = serde_json::json!({
             "schema": 1,
             "profile": current.profile,
+            "attempt": current.attempt,
+            "device": self.device,
+            "network_recovered": current.network_recovered,
             "state": current.state,
             "updated_at_ms": updated_at_ms,
             "generation": current.generation,
@@ -2323,7 +2335,7 @@ impl ClientStatusReporter {
         let body = {
             let mut body = body;
             if let Some(stats) = body["stats"].as_object_mut() {
-                counters.add_peer_diagnostics(stats, usize::MAX);
+                counters.add_peer_diagnostics(stats, 64);
             }
             body
         };
@@ -3299,6 +3311,13 @@ async fn run_client_inner(
         return Ok(());
     };
     _network_lease = lease;
+    // Attached devices keep their existing routes. Their old state is not
+    // certified by the normal startup recovery of a client-owned interface.
+    if !attach_existing {
+        if let Ok(mut status) = core_adapter.diagnostics.state.lock() {
+            status.network_recovered = true;
+        }
+    }
     // A stop during admitted recovery still observes its errors, but successful
     // recovery must not proceed to hooks, firewall preparation or a new connection.
     if shutdown_requested.load(Ordering::Acquire) {

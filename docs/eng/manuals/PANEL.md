@@ -870,8 +870,9 @@ internal reconnect loop does not reload the file.
 - The TUN device, unless you set one, is auto-assigned: the lowest free `vpnN` that is
   claimed neither by another client profile nor by an interface that already exists on the
   host (including a server profile's TUN).
-- Each tunnel's log: `/var/log/qeli/client-<name>.log`, appended across reconnects/connects and
-  trimmed from the oldest half after 4 MiB.
+- Each tunnel writes to `/var/log/qeli/client-<name>.log`. The active log rotates
+  during operation at 4 MiB, with up to three archives. Download exports the active
+  file. Older entries are available on the server in `.log.1` through `.log.3`.
 - Structured diagnostics: beside the control socket, `client-<name>.status.json` (`0600`). It
   contains only state/retry, negotiated `NetworkPlan` and TX/RX/UDP counters — never credentials.
 
@@ -881,10 +882,13 @@ connect, disconnect, or delete the selected profile.
 **Connect / Disconnect.** Connect spawns `qeli client -c <file>` as a child of the
 supervisor (inheriting its privileges, so it can bring up its TUN and routes). Disconnect
 sends SIGTERM — the client restores DNS and routes and exits; if it hasn't left after 5 s
-it is SIGKILLed. **Delete** checks the INI revision before disconnecting, then
-removes the profile and its log. A stale page leaves the tunnel running and the
-file intact; refresh the list. Direct Delete API calls require the
-X-Qeli-Revision header from the profile list. A
+it is SIGKILLed. If network cleanup cannot be confirmed, the supervisor remembers
+the failure. A repeated Disconnect or Delete reports it even after the process
+has exited. For a client-owned TUN, a subsequent start that completes network
+recovery and then shuts down successfully clears that failure. **Delete** checks
+the INI revision before stopping the profile. It reports any auxiliary file it
+could not remove after deleting the profile. The API requires the
+`X-Qeli-Revision` header from the profile list. A
 profile with `autostart = true` is connected when the supervisor starts. Autostart
 reads only a stable client INI up to 256 KiB; a file that changes during reading
 or exceeds the limit is skipped.
@@ -901,10 +905,14 @@ the Rust client's structured status: **● Connected**, **◌ Connecting…**, *
 retrying** (the process is alive but the tunnel is looping on reconnect — e.g.
 `reality-tls` with no short_id) or **○ Disconnected**. **Details** shows carrier/tunnel
 addresses, MTU, DNS, effective routes, full-tunnel/kill-switch/multipath decisions and
-TX/RX/UDP buffer/drop counters. The short log tail remains a human audit trail and a
-compatibility fallback for a client process started by an older binary. A
-structured status file over 64 KiB or changed during reading is ignored,
-leaving the log fallback.
+TX/RX/UDP buffer/drop counters. The supervisor confirms **Connected** from a
+fresh status for the current process. It checks freshness using the server clock.
+Log lines remain available for diagnosis. Reports stay within 64 KiB. When
+needed, Qeli omits some details while retaining the connection state.
+
+The form understands INI keys in either case. A successful save returns the
+revision of the written INI. Changes entered while a save is in progress remain
+in the editor and use that revision on the next save.
 
 ### Panel source and visual checks
 `python3 scripts/check_panel.py` is a dependency-free CI gate for shared control styling,

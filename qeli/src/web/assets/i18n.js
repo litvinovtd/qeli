@@ -754,6 +754,8 @@
       'Error or retrying': 'Ошибка или повтор подключения',
       'Process running; connecting': 'Процесс запущен, идёт подключение',
       'Telemetry outdated': 'Данные диагностики устарели',
+      'Network cleanup unconfirmed': 'Очистка сети не подтверждена',
+      'Some diagnostic details were omitted to fit the report.': 'Часть подробностей не поместилась в отчёт.',
       'Starting client': 'Запуск клиента',
       'Connecting and authenticating': 'Подключение и авторизация',
       'Applying network plan': 'Применение сетевого плана',

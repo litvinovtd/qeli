@@ -56,6 +56,17 @@ impl Drop for Unlock<'_> {
 
 impl RotatingLog {
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::open_inner(path, MAX_FILE_BYTES)
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn open_with_limit(path: &Path, max_bytes: u64) -> io::Result<Self> {
+        let log = Self::open_inner(path, max_bytes)?;
+        log.trim_legacy_tail()?;
+        Ok(log)
+    }
+
+    fn open_inner(path: &Path, max_bytes: u64) -> io::Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
@@ -64,9 +75,39 @@ impl RotatingLog {
         Ok(Self {
             path: path.into(),
             lock,
-            max_bytes: MAX_FILE_BYTES,
+            max_bytes,
             warned: false,
         })
+    }
+
+    /// Earlier outbound clients appended without a running size limit. Retain
+    /// a bounded tail of that file before opening a new log capture for it.
+    #[cfg(feature = "server")]
+    fn trim_legacy_tail(&self) -> io::Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        if unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let _unlock = Unlock(&self.lock);
+        let current = open_regular(&self.path)?.metadata()?;
+        if current.len() <= self.max_bytes {
+            return Ok(());
+        }
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(&self.path)?;
+        let opened = file.metadata()?;
+        if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+            return Err(io::Error::other(
+                "client log changed during legacy retention",
+            ));
+        }
+        file.seek(SeekFrom::Start(current.len() - self.max_bytes))?;
+        let mut tail = Vec::new();
+        file.take(self.max_bytes).read_to_end(&mut tail)?;
+        let start = tail.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+        crate::util::write_atomic_private(&self.path, &tail[start..]).map_err(io::Error::other)
     }
 
     fn write_record(&self, bytes: &[u8]) -> io::Result<()> {
@@ -194,6 +235,20 @@ pub fn init(level: &str, file: Option<&str>, time: &str, format: &str) {
         }
     }
     builder.init();
+}
+
+#[cfg(all(test, feature = "server"))]
+#[test]
+fn legacy_outbound_capture_retains_only_a_bounded_log_tail() {
+    let dir = std::env::temp_dir().join(format!("qeli-old-outbound-log-{}", rand::random::<u64>()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("client.log");
+    std::fs::write(&path, "old line\n".repeat(100) + "latest line\n").unwrap();
+    let _capture = RotatingLog::open_with_limit(&path, 24).unwrap();
+    let tail = std::fs::read_to_string(&path).unwrap();
+    assert!(tail.len() <= 24 && tail.ends_with("latest line\n"));
+    assert!(tail.starts_with("old line\n") || tail.starts_with("latest line\n"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(test)]

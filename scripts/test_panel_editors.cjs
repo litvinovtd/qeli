@@ -746,6 +746,55 @@ async function main() {
     model.openCreate(); assert.equal(model.form.gateway, false);
     model.openRaw(); assert.match(model.form.raw, /^gateway = false$/m);
   });
+  await check('outbound form reads client section and keys case-insensitively', () => {
+    const {model} = component('client.html', 'clientPage');
+    model.openCreate();
+    model.parseIni('[QELI]\nSERVER = example.test:443\nGATEWAY = false\n[LOGGING]\nlevel = debug\n',model.form);
+    assert.equal(model.form.server, 'example.test:443');
+    assert.equal(model.form.gateway, false);
+    assert.equal(model.form._extraQeli.length, 0);
+    assert.equal(model.form._extraSections[0], '[LOGGING]');
+  });
+  await check('outbound status uses server freshness and shows cleanup failure after exit', () => {
+    const {model} = component('client.html', 'clientPage', {Date:{now: () => 1}});
+    const fresh = {connected:true,state:'up',diagnostics:{state:'running',updated_at_ms:1797200000000},diagnostics_stale:false};
+    assert.equal(model.displayState(fresh), 'up');
+    assert.equal(model.displayState({...fresh,diagnostics_stale:true}), 'unknown');
+    assert.equal(model.displayState({...fresh,diagnostics:null}), 'connecting');
+    const failed = {connected:false,state:'down',cleanup_error:'fixture cleanup unconfirmed'};
+    assert.equal(model.statusLabel(failed), 'Network cleanup unconfirmed');
+    assert.equal(model.profileIssue(failed), 'fixture cleanup unconfirmed');
+  });
+  await check('outbound delete displays partial cleanup warning', async () => {
+    const {model,events} = component('client.html', 'clientPage', {
+      apiFetch:async()=>({ok:true,warning:'profile deleted, but auxiliary cleanup failed: fixture'}),
+    });
+    model.refresh=async()=>{};
+    await model.del({name:'fixture',revision:'checked'});
+    assert.equal(events.at(-1)[1].msg, 'profile deleted, but auxiliary cleanup failed: fixture');
+    assert.equal(events.at(-1)[1].type, 'info');
+  });
+  await check('outbound save advances its revision without losing edits made during the request', async () => {
+    const writes=[]; let first;
+    const {model} = component('client.html','clientPage',{apiFetch:async(url, options)=>{
+      writes.push(JSON.parse(options.body));
+      return writes.length===1 ? new Promise(resolve=>{first=resolve;})
+        : {ok:true,name:'branch',revision:'third',requires_reconnect:true};
+    }});
+    model.openCreate();
+    Object.assign(model.form,{editing:true,name:'branch',revision:'first',server:'old.test:443'});
+    model.refresh=async()=>{};
+    const pending = model.save();
+    model.form.server='new.test:443';
+    first({ok:true,name:'branch',revision:'second',requires_reconnect:true});
+    await pending;
+    assert(model.formOpen);
+    assert.equal(model.form.server,'new.test:443');
+    await model.save();
+    assert.equal(writes[1].expected_revision,'second');
+    assert.equal(writes[1].server,'new.test:443');
+    assert(!model.formOpen);
+  });
   await check('invalid raw input preserves the draft and stays in INI', () => {
     const { model } = component('client.html', 'clientPage'); model.notify = () => {};
     for (const extra of ['gateway=maybe', 'gateway=', 'jc=1oops', 'jc=4294967296', 'jmin=65536', 'server=second.invalid:443', '[qeli]']) {

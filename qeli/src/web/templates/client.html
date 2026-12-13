@@ -64,10 +64,8 @@
               <div x-show="p.tun_ip" class="text-[11px] font-mono mt-1">
                 <span class="text-slate-500">internal IP</span> <span class="text-white" x-text="p.tun_ip"></span>
               </div>
-              <div x-show="(p.diagnostics && p.diagnostics.last_error) || (p.state==='error' && p.log_tail)"
-                class="text-[10px] font-mono mt-1 max-w-md truncate text-red-400"
-                :title="(p.diagnostics && p.diagnostics.last_error) || lastLine(p.log_tail)"
-                x-text="(p.diagnostics && p.diagnostics.last_error) || lastLine(p.log_tail)"></div>
+              <div x-show="profileIssue(p)" class="text-[10px] font-mono mt-1 max-w-md truncate text-red-400"
+                :title="profileIssue(p)" x-text="profileIssue(p)"></div>
             </td>
             <td class="tbl-td record-wide text-xs text-slate-300" role="cell" data-label="Traffic and network">
               <div x-text="trafficLabel(p)"></div>
@@ -146,7 +144,8 @@
             <p class="transport-detail-note" x-text="diagProfile ? snapshotLabel(diagProfile) : ''" data-i18n-skip></p>
             <p class="transport-row-alert" x-show="diagProfile && !diagProfile.connected">Last session snapshot. It does not describe an active tunnel.</p>
             <p class="transport-detail-note" x-show="diagProfile && !diagProfile.diagnostics">Structured diagnostics unavailable. The log may contain the reason.</p>
-            <p class="transport-row-alert" data-severity="critical" x-show="diagValue('last_error', '')" x-text="qeliT(diagValue('last_error', ''))" data-i18n-skip></p>
+            <p class="transport-row-alert" data-severity="critical" x-show="profileIssue(diagProfile)" x-text="profileIssue(diagProfile)" data-i18n-skip></p>
+            <p class="transport-detail-note" x-show="diagValue('details_truncated', false)">Some diagnostic details were omitted to fit the report.</p>
           </section>
           <section class="transport-detail-section">
             <h3>Session traffic</h3>
@@ -524,18 +523,21 @@ function clientPage() {
       for (const part of path.split('.')) value = value?.[part];
       return value === undefined || value === null ? fallback : value;
     },
-    snapshotStale(profile) {
-      const updated = this.valueAt(profile, 'updated_at_ms', null);
-      return !Number.isFinite(updated) || updated <= 0 || updated > Date.now() + 5000 || Date.now() - updated > 15000;
+    snapshotStale(profile) { return profile.diagnostics_stale === true; },
+    profileIssue(profile) {
+      if (!profile) return '';
+      return this.qeliT(profile.cleanup_error || profile.diagnostics?.last_error ||
+        (profile.state === 'error' ? this.lastLine(profile.log_tail) : ''));
     },
     displayState(profile) {
-      if (!profile.connected) return 'down';
+      if (!profile.connected) return profile.cleanup_error ? 'error' : 'down';
       if (this.loadError) return 'unknown';
       if (!profile.diagnostics) return 'connecting';
       if (this.snapshotStale(profile)) return 'unknown';
       return profile.state || 'connecting';
     },
     statusLabel(profile) {
+      if (!profile.connected && profile.cleanup_error) return this.qeliT('Network cleanup unconfirmed');
       return this.qeliT(({up:'Connected',down:'Disconnected',error:'Error or retrying',connecting:'Process running; connecting',unknown:'Telemetry outdated'})[this.displayState(profile)]);
     },
     phaseLabel(profile) {
@@ -648,8 +650,13 @@ function clientPage() {
                              { danger: true, label: 'Delete' })) return;
       if (!revision) { this.notify(qeliT('Profile revision unavailable. Reload before deleting.'), 'error'); await this.refresh(); return; }
       const r = await apiFetch(`api/client/profiles/${encodeURIComponent(n)}`, {method:'DELETE', headers:{'X-Qeli-Revision': revision}});
-      if (r.ok) { this.notify('Deleted'); await this.refresh(); }
-      else { this.notify(r.error, 'error'); if (r.kind === 'config_conflict') await this.refresh(); }
+      if (r.ok) {
+        this.notify(r.warning ? this.qeliT(r.warning) : this.qeliT('Deleted'), r.warning ? 'info' : 'success');
+        await this.refresh();
+      } else {
+        this.notify(r.error, 'error');
+        await this.refresh();
+      }
     },
 
     openImport() { this.editorSequence++; this.importSequence++; this.importSaving=false; this.importLink=''; this.importName=''; this.importGateway=false; this.importOpen=true; },
@@ -697,7 +704,7 @@ function clientPage() {
         const t = line.trim();
         if (t.startsWith('[')) {
           if (!t.endsWith(']')) throw new Error(qeliT('Invalid INI section'));
-          section = t.slice(1, -1).trim();
+          section = t.slice(1, -1).trim().toLowerCase();
           if (section === 'qeli') {
             if (++qeliSections > 1) throw new Error(qeliT('Duplicate [qeli] section'));
           } else next._extraSections.push(line);
@@ -711,7 +718,7 @@ function clientPage() {
         if (!t || t.startsWith('#') || t.startsWith(';')) continue;
         const i = line.indexOf('=');
         if (i < 1) throw new Error(qeliT('Expected INI key = value'));
-        const k = line.slice(0, i).trim(), v = this.iniValue(line.slice(i + 1));
+        const k = line.slice(0, i).trim().toLowerCase(), v = this.iniValue(line.slice(i + 1));
         const managed = Object.hasOwn(map, k) || flags.has(k) || numbers.has(k);
         if (managed && seen.has(k) && !lists.has(k)) throw new Error(qeliT('Duplicate INI key: ') + k);
         if (Object.hasOwn(map, k)) {
@@ -801,7 +808,15 @@ function clientPage() {
         body: JSON.stringify(body)});
       if (this.destroyed) return;
       if (r.ok) {
-        if (this.form === form && JSON.stringify(Object.assign({}, form, {saving:false})) === draft) this.formOpen=false;
+        if (this.form === form) {
+          const unchanged = JSON.stringify(Object.assign({}, form, {saving:false})) === draft;
+          if (typeof r.revision === 'string') {
+            form.revision = r.revision;
+            form.name = r.name;
+            form.editing = true;
+          }
+          if (unchanged) this.formOpen=false;
+        }
         this.notify(r.requires_reconnect
           ? qeliTf('Saved "{}". Disconnect and Connect to apply changes.', r.name)
           : qeliTf('Saved "{}"', r.name));

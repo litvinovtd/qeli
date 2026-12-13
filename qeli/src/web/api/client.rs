@@ -96,8 +96,7 @@ fn tail_lines(path: &str, n: usize) -> String {
 fn read_log_tail(path: &str, n: usize) -> std::io::Result<String> {
     use std::io::{Read, Seek, SeekFrom};
     const CAP: u64 = 64 * 1024;
-    let mut f = std::fs::File::open(path)?;
-    let len = f.metadata()?.len();
+    let (mut f, len) = open_download_log(FsPath::new(path))?;
     let start = len.saturating_sub(CAP);
     if start > 0 {
         f.seek(SeekFrom::Start(start))?;
@@ -223,67 +222,17 @@ pub async fn download_profile_log(
             .into_response(),
     }
 }
-/// Real connection state from the client's log tail. A live child process is NOT the
-/// same as an up tunnel: a mis-configured client (e.g. reality-tls without a short_id)
-/// loops on reconnect while the process stays alive, which showed a misleading
-/// "connected" in the panel. Scan the recent log; the LAST of a success marker
-/// (`… is up` / `Auth OK`) vs a failure marker (`Connection error` / `Reconnecting` /
-/// ` ERROR `) decides. Returns "up" | "error" | "connecting".
-fn tunnel_state(log_path: &str) -> &'static str {
-    let tail = tail_lines(log_path, 40);
-    let mut state = "connecting";
-    for line in tail.lines() {
-        if line.contains(" is up") || line.contains("Auth OK") {
-            state = "up";
-        } else if line.contains("Connection error")
-            || line.contains("Reconnecting")
-            || line.contains(" ERROR ")
-        {
-            state = "error";
-        }
-    }
-    state
+fn active_diagnostics(diagnostics: Option<Value>, attempt: Option<&str>) -> Option<Value> {
+    let attempt = attempt?;
+    diagnostics.filter(|status| status["attempt"].as_str() == Some(attempt))
 }
 
-/// Extract the outbound tunnel's assigned INTERNAL IP from the client log — the key
-/// diagnostic ("what tunnel address did we get") that was only buried in the log file.
-/// Reads the "assigned IP: X" / "TUN <dev> is up (IP: X)" markers; last one wins.
-fn tunnel_ip(log_path: &str) -> Option<String> {
-    let tail = tail_lines(log_path, 40);
-    let mut ip: Option<String> = None;
-    for line in tail.lines() {
-        if let Some(rest) = line.split("assigned IP: ").nth(1) {
-            ip = Some(rest.trim().trim_end_matches(['.', ',']).to_string());
-        } else if let Some(rest) = line.split("is up (IP: ").nth(1) {
-            if let Some(v) = rest.split(')').next() {
-                ip = Some(v.trim().to_string());
-            }
-        }
-    }
-    ip.filter(|s| !s.is_empty())
-}
-
-/// Read the client's bounded machine-readable status sidecar. This is the primary panel
-/// contract; the log parsers above remain only as compatibility fallback for an older client
-/// process that was started before the server binary was upgraded.
-fn structured_status(name: &str) -> Option<Value> {
-    read_structured_status(&ClientManager::status_path(name), name)
-}
-
-fn read_structured_status(path: &str, name: &str) -> Option<Value> {
-    const MAX_STATUS_BYTES: u64 = 64 * 1024;
-    let raw = crate::config_source::load_bounded(path, MAX_STATUS_BYTES)
-        .ok()?
-        .into_parts()
-        .0;
-    let value: Value = serde_json::from_str(&raw).ok()?;
-    if value.get("schema").and_then(Value::as_u64) != Some(1)
-        || value.get("profile").and_then(Value::as_str) != Some(name)
-        || !value.get("state").is_some_and(Value::is_string)
-    {
-        return None;
-    }
-    Some(value)
+fn diagnostics_stale(status: &Value, now_ms: u64) -> bool {
+    status["updated_at_ms"].as_u64().is_none_or(|updated| {
+        updated == 0
+            || updated > now_ms.saturating_add(5_000)
+            || now_ms.saturating_sub(updated) > 15_000
+    })
 }
 
 fn panel_state_from_diagnostics(status: &Value) -> &'static str {
@@ -331,35 +280,41 @@ pub async fn list_profiles(
     let mut out = Vec::new();
     for name in ClientManager::list_profiles() {
         let mut s = profile_summary(&name);
-        let running = state.client_manager.is_running(&name).await;
-        // `connected` stays "is the child alive" so the UI can offer Disconnect for a
-        // looping tunnel; `state` is the HONEST status (up / connecting / error / down).
-        s["connected"] = json!(running);
-        if running {
-            let log = ClientManager::log_path(&name);
-            if let Some(diagnostics) = structured_status(&name) {
-                s["state"] = json!(panel_state_from_diagnostics(&diagnostics));
-                if let Some(ip) = diagnostics
-                    .pointer("/plan/tunnel_address")
-                    .and_then(Value::as_str)
-                {
-                    s["tun_ip"] = json!(ip);
-                }
-                s["diagnostics"] = diagnostics;
-            } else {
-                s["state"] = json!(tunnel_state(&log));
-                if let Some(ip) = tunnel_ip(&log) {
-                    s["tun_ip"] = json!(ip); // assigned internal tunnel IP (diagnostic)
-                }
-            }
-            s["log_tail"] = json!(tail_lines(&log, 8));
+        let observed = state.client_manager.observation(&name).await;
+        s["connected"] = json!(observed.running);
+        let snapshot = crate::outbound_status::read(&ClientManager::status_path(&name), &name);
+        s["state"] = json!(if observed.running {
+            "connecting"
         } else {
-            s["state"] = json!("down");
-            // Preserve the last negotiated plan/error for post-mortem inspection, but never
-            // let a stale "running" value override the authoritative dead child handle.
-            if let Some(diagnostics) = structured_status(&name) {
+            "down"
+        });
+        if observed.running {
+            if let Some(diagnostics) = active_diagnostics(snapshot, observed.attempt.as_deref()) {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+                    .unwrap_or_default();
+                let stale = diagnostics_stale(&diagnostics, now_ms);
+                s["diagnostics_stale"] = json!(stale);
+                if !stale {
+                    s["state"] = json!(panel_state_from_diagnostics(&diagnostics));
+                    if s["state"] == "up" {
+                        if let Some(ip) = diagnostics
+                            .pointer("/plan/tunnel_address")
+                            .and_then(Value::as_str)
+                        {
+                            s["tun_ip"] = json!(ip);
+                        }
+                    }
+                }
                 s["diagnostics"] = diagnostics;
             }
+        } else if let Some(diagnostics) = snapshot {
+            // Last snapshot is for post-mortem inspection; the child has exited.
+            s["diagnostics"] = diagnostics;
+        }
+        if let Some(error) = observed.cleanup_error {
+            s["cleanup_error"] = json!(error);
         }
         s["log_tail"] = json!(tail_lines(&ClientManager::log_path(&name), 8));
         out.push(s);
@@ -668,7 +623,7 @@ pub async fn preview_profile(_g: auth::AuthGuard, Json(body): Json<Value>) -> Js
 }
 
 /// Persist the original INI, retaining comments and assigning a TUN device if absent.
-fn persist(name: &str, ini: &str, checked_raw: Option<&str>) -> anyhow::Result<bool> {
+fn persist(name: &str, ini: &str, checked_raw: Option<&str>) -> anyhow::Result<Option<String>> {
     validate_panel_profile(ini)?;
     let ini = ensure_unique_dev(name, ini)?;
     // Validate the bytes that will be written, including the automatic device assignment.
@@ -677,7 +632,10 @@ fn persist(name: &str, ini: &str, checked_raw: Option<&str>) -> anyhow::Result<b
     // The profile embeds the plaintext VPN password (`pass = …`), so it must be
     // born 0600 — `write_atomic` would fall back to 0644 for a new file, leaving
     // credentials world-readable to any local user.
-    write_profile_if_unchanged(&ClientManager::profile_path(name), &ini, checked_raw)
+    Ok(
+        write_profile_if_unchanged(&ClientManager::profile_path(name), &ini, checked_raw)?
+            .then(|| super::config::config_revision(&ini)),
+    )
 }
 
 /// Create/replace a profile. Body is EITHER a full raw INI (`{name, raw}` — full
@@ -723,11 +681,13 @@ pub async fn save_profile(
         return Json(conflict);
     }
     match persist(&name, &ini, current.as_deref()) {
-        Ok(true) => {
+        Ok(Some(revision)) => {
             let requires_reconnect = state.client_manager.is_running(&name).await;
-            Json(json!({ "ok": true, "name": name, "requires_reconnect": requires_reconnect }))
+            Json(
+                json!({ "ok": true, "name": name, "revision": revision, "requires_reconnect": requires_reconnect }),
+            )
         }
-        Ok(false) => Json(super::err_json(
+        Ok(None) => Json(super::err_json(
             "The client profile changed on disk during this save. Reload and review it.",
         )),
         Err(e) => Json(super::err_json(e.to_string())),
@@ -792,8 +752,8 @@ pub async fn import_link(
         return Json(conflict);
     }
     match persist(&name, &cfg.to_ini_string(), current.as_deref()) {
-        Ok(true) => Json(json!({ "ok": true, "name": name })),
-        Ok(false) => Json(super::err_json(
+        Ok(Some(_)) => Json(json!({ "ok": true, "name": name })),
+        Ok(None) => Json(super::err_json(
             "The client profile changed on disk during this import. Reload and review it.",
         )),
         Err(e) => Json(super::err_json(e.to_string())),
@@ -877,10 +837,7 @@ pub async fn delete_profile(
     }
 
     let mut cleanup_warnings = Vec::new();
-    for path in [
-        ClientManager::log_path(&name),
-        ClientManager::status_path(&name),
-    ] {
+    for path in ClientManager::auxiliary_paths(&name) {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1094,18 +1051,34 @@ mod diagnostic_tests {
         let path_str = path.to_str().unwrap();
         std::fs::write(&path, r#"{"schema":1,"profile":"alpha","state":"running"}"#).unwrap();
         assert_eq!(
-            read_structured_status(path_str, "alpha").unwrap()["state"],
+            crate::outbound_status::read(path_str, "alpha").unwrap()["state"],
             "running"
         );
-        assert!(read_structured_status(path_str, "beta").is_none());
+        assert!(crate::outbound_status::read(path_str, "beta").is_none());
         std::fs::OpenOptions::new()
             .write(true)
             .open(&path)
             .unwrap()
             .set_len(64 * 1024 + 1)
             .unwrap();
-        assert!(read_structured_status(path_str, "alpha").is_none());
+        assert!(crate::outbound_status::read(path_str, "alpha").is_none());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn only_a_current_fresh_running_snapshot_confirms_readiness() {
+        let running = json!({"attempt":"old","state":"running","updated_at_ms": 20_000});
+        assert!(active_diagnostics(Some(running.clone()), Some("new")).is_none());
+        assert!(active_diagnostics(Some(running.clone()), None).is_none());
+        assert!(active_diagnostics(None, Some("new")).is_none());
+        let current = active_diagnostics(Some(running), Some("old")).unwrap();
+        assert_eq!(panel_state_from_diagnostics(&current), "up");
+        assert!(!diagnostics_stale(&current, 20_000));
+        assert!(diagnostics_stale(&current, 35_001));
+        assert!(diagnostics_stale(&current, 14_999));
+        let authenticating =
+            json!({"attempt":"old","state":"awaiting_network","updated_at_ms":20_000});
+        assert_eq!(panel_state_from_diagnostics(&authenticating), "connecting");
     }
 
     #[test]

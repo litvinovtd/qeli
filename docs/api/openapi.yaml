@@ -3923,13 +3923,17 @@ paths:
       description: Lists profiles this Qeli server runs as a client. `connected` means the process is alive, while
         `state` is `up`, `connecting`, `error`, or `down`. `tun_ip` can appear after connection. `diagnostics` contains
         the client status snapshot when available, including the last snapshot after the process stops. `log_tail`
-        contains recent lines. Unparseable INI can yield `invalid:true` and `server:"?"`.
+        contains recent lines. Only a fresh snapshot from the current process can report `up`. The
+        server sets `diagnostics_stale` when freshness can be evaluated and reports unconfirmed shutdown
+        cleanup in `cleanup_error`. Unparseable INI can yield `invalid:true` and `server:"?"`.
       x-qeli-ru:
         summary: Исходящие туннели и их текущее состояние
         description: Список профилей, которые этот Qeli-сервер сам запускает как клиент. `connected` сообщает, жив
           ли процесс, а `state` — `up`, `connecting`, `error` или `down`. `tun_ip` может появиться после подключения.
           `diagnostics` содержит снимок состояния клиента при наличии, в том числе последний снимок после остановки.
-          `log_tail` — последние строки. При нечитаемом INI возможны `invalid:true` и `server:"?"`.
+          `log_tail` — последние строки. Для `up` нужен свежий снимок текущего процесса. Сервер
+          отмечает устаревший снимок в `diagnostics_stale` и сообщает о неподтверждённой очистке
+          после остановки в `cleanup_error`. При нечитаемом INI возможны `invalid:true` и `server:"?"`.
       x-qeli-examples:
         requestEn: qapi GET /client/profiles
         requestRu: qapi GET /client/profiles
@@ -3974,14 +3978,16 @@ paths:
       description: Creates or replaces a profile. Send `name` and a nonempty `raw` string with complete INI, or
         use the form fields described below. An edit requires `expected_revision` from profile GET. Omit the revision
         for creation. Existing profiles cannot be overwritten without a revision. Qeli may add a device name to
-        the INI. With `requires_reconnect:true`, the running process keeps using its previous configuration until
+        the INI. The response includes the written `revision` for the next edit. With `requires_reconnect:true`,
+        the running process keeps using its previous configuration until
         reconnected.
       x-qeli-ru:
         summary: Сохранить профиль исходящего туннеля
         description: Создаёт профиль или сохраняет замену. Передайте `name` и непустую строку `raw` с полным INI
           либо поля формы, описанные ниже. При редактировании нужна `expected_revision` из GET профиля. При создании
           ревизию опустите. Если имя уже существует, запись без ревизии отклоняется. Qeli может дописать имя устройства
-          в INI. При `requires_reconnect:true` текущий процесс продолжает пользоваться прежней конфигурацией до
+          в INI. Метод возвращает записанную `revision` для следующей правки. При `requires_reconnect:true`
+          текущий процесс продолжает пользоваться прежней конфигурацией до
           повторного подключения.
       x-qeli-examples:
         requestEn: |-
@@ -3994,6 +4000,7 @@ paths:
           {
             "ok": true,
             "name": "branch",
+            "revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
             "requires_reconnect": false
           }
         responseLanguage: json
@@ -12193,6 +12200,10 @@ components:
                         type: boolean
                       tun_ip:
                         type: string
+                      diagnostics_stale:
+                        type: boolean
+                      cleanup_error:
+                        type: string
                       diagnostics:
                         type: object
                         properties:
@@ -12227,6 +12238,8 @@ components:
                             type:
                             - object
                             - 'null'
+                          details_truncated:
+                            type: boolean
                           stats:
                             type: object
               required:
@@ -12264,16 +12277,21 @@ components:
                   const: true
                 name:
                   type: string
+                revision:
+                  type: string
+                  pattern: ^[0-9a-f]{64}$
                 requires_reconnect:
                   type: boolean
               required:
               - ok
               - name
+              - revision
               - requires_reconnect
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
             name: branch
+            revision: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
             requires_reconnect: false
     PostApiV1ClientImport:
       description: Response from Qeli.
