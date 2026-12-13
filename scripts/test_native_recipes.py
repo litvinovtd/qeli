@@ -272,8 +272,8 @@ class NativeRecipeTests(unittest.TestCase):
             ),
             (
                 "qeli/src/server/mod.rs",
-                "for (pname, ip, session_id, _over, _expired) in to_kick",
-                "profile.pool.lock().await.release",
+                "async fn enforce_usage_disconnects",
+                "pool.release(&session.device_key)",
             ),
         )
         for relative, start_marker, release_marker in cases:

@@ -15,6 +15,8 @@ use tokio::process::Command;
 
 const METRIC: u32 = 42760;
 const IP_TIMEOUT: Duration = Duration::from_secs(2);
+const INVENTORY_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_ROUTE_ROW_BYTES: usize = 1024 * 1024;
 const MAX_IP_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -32,15 +34,25 @@ struct HostRoute {
 
 impl HostRoute {
     fn owned(&self, family: &str, tun: &str) -> bool {
-        self.dev.as_deref() == Some(tun)
-            && self.metric == Some(METRIC)
-            && self.kind.as_deref().is_none_or(|kind| kind == "unicast")
-            // ip omits the default boot protocol from its JSON listing.
-            && self.protocol.as_deref().is_none_or(|proto| matches!(proto, "3" | "boot"))
+        self.may_match_delete(family, tun)
+            && self.dev.as_deref() == Some(tun)
             && (family != "-4" || matches!(self.scope.as_deref(), Some("253" | "link")))
             && ["gateway", "via", "nexthops", "nhid", "from", "encap", "tos"]
                 .iter()
                 .all(|attribute| !self.attributes.contains_key(*attribute))
+    }
+
+    /// Keep a foreign route if the available selectors cannot distinguish it.
+    /// Multipath and nexthop objects can refer to our device indirectly.
+    fn may_match_delete(&self, family: &str, tun: &str) -> bool {
+        self.metric == Some(METRIC)
+            && self.kind.as_deref().is_none_or(|kind| kind == "unicast")
+            // ip omits the default boot protocol from its JSON listing.
+            && self.protocol.as_deref().is_none_or(|proto| matches!(proto, "3" | "boot"))
+            && (family != "-4" || self.scope.as_deref().is_none_or(|scope| matches!(scope, "253" | "link")))
+            && (self.dev.as_deref().is_none_or(|dev| dev == tun)
+                || self.attributes.contains_key("nexthops")
+                || self.attributes.contains_key("nhid"))
     }
 }
 
@@ -137,6 +149,141 @@ async fn ip(family: &str, args: &[&str], batch: Option<&str>, budget: Duration) 
 struct Ownership {
     has_owned: bool,
     has_foreign: bool,
+    ambiguous_delete: bool,
+}
+
+impl Ownership {
+    fn deletable(&self) -> bool {
+        self.has_owned && !self.ambiguous_delete
+    }
+}
+
+fn inventory_selector(wanted: &BTreeSet<IpNet>) -> Option<(&'static str, IpNet)> {
+    let first = *wanted.first()?;
+    if wanted.len() == 1 {
+        return Some(("exact", first));
+    }
+    let prefix = wanted.iter().fold(first.prefix_len(), |prefix, net| {
+        let shared_bits = match (first.network(), net.network()) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => (u32::from(a) ^ u32::from(b)).leading_zeros(),
+            (IpAddr::V6(a), IpAddr::V6(b)) => (u128::from(a) ^ u128::from(b)).leading_zeros(),
+            _ => 0,
+        } as u8;
+        prefix.min(net.prefix_len()).min(shared_bits)
+    });
+    // For disjoint prefixes a single streaming dump avoids one full kernel
+    // route walk per prefix. Otherwise ask ip to filter the common subtree.
+    (prefix > 0).then(|| {
+        (
+            "root",
+            IpNet::new(first.network(), prefix)
+                .expect("valid family prefix")
+                .trunc(),
+        )
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum InventoryState {
+    #[default]
+    Start,
+    First,
+    Row,
+    Separator,
+    End,
+}
+
+/// ip prints a JSON array, potentially on a single line. Deserialize one row
+/// at a time and retain only an unfinished row across reads.
+#[derive(Default)]
+struct InventoryRows {
+    buffer: Vec<u8>,
+    state: InventoryState,
+}
+
+impl InventoryRows {
+    fn push(&mut self, data: &[u8], mut visit: impl FnMut(HostRoute) -> Result<()>) -> Result<()> {
+        self.buffer.extend_from_slice(data);
+        let mut offset = 0;
+        while offset < self.buffer.len() {
+            let byte = self.buffer[offset];
+            if byte.is_ascii_whitespace() {
+                offset += 1;
+                continue;
+            }
+            match self.state {
+                InventoryState::Start if byte == b'[' => self.state = InventoryState::First,
+                InventoryState::First | InventoryState::Separator if byte == b']' => {
+                    self.state = InventoryState::End;
+                }
+                InventoryState::Separator if byte == b',' => self.state = InventoryState::Row,
+                InventoryState::First | InventoryState::Row if byte == b'{' => {
+                    let mut stream = serde_json::Deserializer::from_slice(&self.buffer[offset..])
+                        .into_iter::<HostRoute>();
+                    match stream.next().expect("nonempty route row") {
+                        Ok(row) => {
+                            ensure!(
+                                stream.byte_offset() <= MAX_ROUTE_ROW_BYTES,
+                                "ip route row exceeds 1 MiB"
+                            );
+                            visit(row)?;
+                            offset += stream.byte_offset();
+                            self.state = InventoryState::Separator;
+                            continue;
+                        }
+                        Err(error) if error.is_eof() => break,
+                        Err(error) => return Err(error).context("invalid ip route row"),
+                    }
+                }
+                _ => bail!("invalid ip route inventory JSON array"),
+            }
+            offset += 1;
+        }
+        self.buffer.drain(..offset);
+        ensure!(
+            self.buffer.len() <= MAX_ROUTE_ROW_BYTES,
+            "ip route row exceeds 1 MiB"
+        );
+        Ok(())
+    }
+}
+
+async fn read_inventory(
+    mut stdout: impl AsyncRead + Unpin,
+    family: &str,
+    wanted: &BTreeSet<IpNet>,
+    tun: &str,
+) -> Result<BTreeMap<IpNet, Ownership>> {
+    let mut buffer = [0; 16 * 1024];
+    let mut rows = InventoryRows::default();
+    let mut routes = BTreeMap::<_, Ownership>::new();
+    loop {
+        let length = stdout.read(&mut buffer).await?;
+        if length == 0 {
+            break;
+        }
+        rows.push(&buffer[..length], |row| {
+            if row.dst != "default" {
+                let prefix =
+                    destination(&row.dst).context("invalid destination returned by ip route")?;
+                if wanted.contains(&prefix) {
+                    let ownership = routes.entry(prefix).or_default();
+                    if row.owned(family, tun) {
+                        ownership.has_owned = true;
+                    } else {
+                        ownership.has_foreign = true;
+                        ownership.ambiguous_delete |= row.may_match_delete(family, tun);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
+    ensure!(
+        rows.state == InventoryState::End,
+        "incomplete ip route inventory"
+    );
+    Ok(routes)
 }
 
 async fn inventory(
@@ -144,28 +291,33 @@ async fn inventory(
     wanted: &BTreeSet<IpNet>,
     tun: &str,
 ) -> Result<BTreeMap<IpNet, Ownership>> {
-    let output = ip(
-        family,
-        &["-j", "-N", "route", "show", "table", "main"],
-        None,
-        IP_TIMEOUT,
-    )
-    .await?;
-    let mut routes = BTreeMap::<_, Ownership>::new();
-    for row in serde_json::from_slice::<Vec<HostRoute>>(&output)? {
-        if row.dst == "default" {
-            continue;
-        }
-        let prefix = destination(&row.dst).context("invalid destination returned by ip route")?;
-        if wanted.contains(&prefix) {
-            let ownership = routes.entry(prefix).or_default();
-            if row.owned(family, tun) {
-                ownership.has_owned = true;
-            } else {
-                ownership.has_foreign = true;
-            }
-        }
+    let mut command = Command::new("ip");
+    command
+        .args([family, "-j", "-N", "route", "show", "table", "main"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some((filter, prefix)) = inventory_selector(wanted) {
+        command.arg(filter).arg(prefix.to_string());
     }
+    let mut child = command.spawn().context("start ip route inventory")?;
+    let stdout = child.stdout.take().expect("piped ip stdout");
+    let stderr = child.stderr.take().expect("piped ip stderr");
+    let (status, routes, stderr) = tokio::time::timeout(INVENTORY_TIMEOUT, async {
+        tokio::try_join!(
+            async { Ok::<_, anyhow::Error>(child.wait().await?) },
+            read_inventory(stdout, family, wanted, tun),
+            async { Ok::<_, anyhow::Error>(read_output(stderr).await?) },
+        )
+    })
+    .await
+    .context("ip route inventory timed out")??;
+    ensure!(
+        status.success(),
+        "ip route inventory: {}",
+        String::from_utf8_lossy(&stderr).trim()
+    );
     Ok(routes)
 }
 
@@ -227,7 +379,7 @@ async fn remove_owned(family: &str, wanted: &BTreeSet<IpNet>, tun: &str) -> Resu
     let before = inventory(family, wanted, tun).await?;
     let owned = before
         .iter()
-        .filter_map(|(&prefix, route)| (route.has_owned && !route.has_foreign).then_some(prefix))
+        .filter_map(|(&prefix, route)| route.deletable().then_some(prefix))
         .collect::<BTreeSet<_>>();
     if before.values().all(|route| !route.has_owned) {
         return Ok(());
@@ -329,6 +481,99 @@ mod tests {
         program(false, &defaults, "").await.unwrap();
         assert!(program(true, &["0.0.0.0/1".into()], "").await.is_err());
         assert!(program(true, &["not-an-ip/0".into()], "").await.is_err());
+    }
+
+    #[test]
+    fn inventory_filters_exactly_or_uses_the_smallest_common_subtree() {
+        let net = |text| destination(text).unwrap();
+        let wanted = BTreeSet::from([net("10.2.3.4")]);
+        assert_eq!(
+            inventory_selector(&wanted),
+            Some(("exact", net("10.2.3.4/32")))
+        );
+        let wanted = BTreeSet::from([net("10.2.3.0/25"), net("10.2.2.0/24")]);
+        assert_eq!(
+            inventory_selector(&wanted),
+            Some(("root", net("10.2.2.0/23")))
+        );
+        let wanted = BTreeSet::from([net("2001:db8:20::8"), net("2001:db8:20::/64")]);
+        assert_eq!(
+            inventory_selector(&wanted),
+            Some(("root", net("2001:db8:20::/64")))
+        );
+        let wanted = BTreeSet::from([net("10.0.0.0/24"), net("192.0.2.0/24")]);
+        assert_eq!(inventory_selector(&wanted), None);
+    }
+
+    #[tokio::test]
+    async fn cleanup_keeps_foreign_routes_and_rejects_ambiguous_selectors() {
+        let wanted = BTreeSet::from([destination("198.51.100.0/24").unwrap()]);
+        let own = r#"{"dst":"198.51.100.0/24","dev":"vpn0","scope":"253","metric":42760}"#;
+        for (foreign, deletable) in [
+            (
+                r#"{"dst":"198.51.100.0/24","dev":"eth0","scope":"253","metric":50000,"protocol":"4"}"#,
+                true,
+            ),
+            (
+                r#"{"dst":"198.51.100.0/24","dev":"eth0","scope":"253","metric":42760}"#,
+                true,
+            ),
+            (
+                r#"{"dst":"198.51.100.0/24","dev":"vpn0","scope":"253","metric":42760,"nhid":1}"#,
+                false,
+            ),
+            (
+                r#"{"dst":"198.51.100.0/24","scope":"253","metric":42760,"nexthops":[{"dev":"vpn0"}]}"#,
+                false,
+            ),
+        ] {
+            let data = format!("[{own},{foreign}]");
+            let routes = read_inventory(data.as_bytes(), "-4", &wanted, "vpn0")
+                .await
+                .unwrap();
+            let state = routes.values().next().unwrap();
+            assert!(state.has_owned && state.has_foreign);
+            assert_eq!(state.deletable(), deletable, "{foreign}");
+        }
+    }
+
+    #[tokio::test]
+    async fn inventory_finds_the_wanted_route_after_more_than_sixteen_mib() {
+        let target = destination("198.51.100.0/24").unwrap();
+        let wanted = BTreeSet::from([target]);
+        let (reader, mut writer) = tokio::io::duplex(8192);
+        let send = async move {
+            writer.write_all(b"[").await.unwrap();
+            let row = format!(
+                r#"{{"dst":"192.0.2.0/24","padding":"{}"}},"#,
+                "x".repeat(8192)
+            );
+            for _ in 0..2048 {
+                writer.write_all(row.as_bytes()).await.unwrap();
+            }
+            writer
+                .write_all(
+                    br#"{"dst":"198.51.100.0/24","dev":"vpn0","scope":"253","metric":42760}]"#,
+                )
+                .await
+                .unwrap();
+        };
+        let (routes, ()) = tokio::join!(read_inventory(reader, "-4", &wanted, "vpn0"), send);
+        let routes = routes.unwrap();
+        assert_eq!(routes.len(), 1);
+        assert!(routes[&target].deletable());
+    }
+
+    #[tokio::test]
+    async fn inventory_rejects_a_truncated_or_malformed_array() {
+        let wanted = BTreeSet::from([destination("198.51.100.0/24").unwrap()]);
+        for bytes in [
+            &b"[{\"dst\":\"198.51.100.0/24\"}"[..],
+            &b"[{\"dst\":\"198.51.100.0/24\"},]"[..],
+            &b"[]{\"dst\":\"198.51.100.0/24\"}"[..],
+        ] {
+            assert!(read_inventory(bytes, "-4", &wanted, "vpn0").await.is_err());
+        }
     }
 
     #[test]

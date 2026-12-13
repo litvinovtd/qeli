@@ -267,10 +267,14 @@ static_ipv6 = 2001:db8:1200:10::10
 client_subnet = 2001:db8:1200:20::/64
 ```
 
-The `client_subnet` may be a separate delegated network; its Linux route exists only while the
-session is active. Do not assign `pool.ipv6.cidr` to the server WAN or add a competing connected
-route there: the profile TUN must remain the only owner of that route, while only the upstream
-side performs NDP.
+A `client_subnet` can be a separate delegated network. Qeli installs its
+Linux route when the session becomes active and removes its own route when the
+session ends. A distinguishable administrator route for the same prefix is
+preserved. If the selectors cannot distinguish the routes, Qeli reports that
+cleanup could not complete.
+
+Keep `pool.ipv6.cidr` on the profile TUN. Assigning the same subnet to the
+server WAN creates a competing connected route.
 
 ##### Complete scenario: a public on-link `/64` for clients
 
@@ -730,16 +734,20 @@ automatically. Return clients to `ipv6 = auto` or `off`. Restart the profile/ser
 server data-plane change.
 
 
-#### NDP responder changes in 0.8.3
+#### NDP responder startup and recovery
 
-The NA source is a usable IPv6 address assigned to the uplink, preferably
-link-local, otherwise another usable assigned unicast address. Target remains the client's address.
-Tentative, optimistic, deprecated and DAD-failed addresses are excluded in the
-worker network namespace. `required` now also requires a usable source;
-`auto` reports startup failure and continues without proxying. Runtime address
-loss pauses advertisements; source changes are refreshed once per second.
-A replaced interface index or MAC stops the responder instead of using stale
-link identity.
+The NA source is a usable IPv6 address assigned to the uplink. Automatic
+selection prefers link-local addresses. The target is the client's address.
+The responder excludes tentative, optimistic, deprecated and DAD-failed
+addresses in the worker's network namespace.
+
+`required` needs a usable source before starting the profile. In `auto`, the
+profile stays up and Qeli retries every two seconds after a failed bind or a
+stopped responder. This covers a source address assigned after startup and an
+uplink recreated under the selected interface name. If the interface stays
+present and loses its usable source, the responder pauses advertisements and
+checks the addresses once per second. In `auto`, Qeli reopens the NDP sockets
+after a change of interface index or MAC.
 
 Ownership includes completed admission: kernel routes and primary AuthOK must
 commit before an address is eligible. Exact leases precede non-default delegated
@@ -758,12 +766,17 @@ appropriate router/switch multicast policy).
 
 One unsolicited all-nodes NA is attempted for a newly admitted known address or
 changed owner/source binding: at most 16 per second per profile, sharing the
-4096/s response budget. Pending work is bounded by the target limit. There is
-no periodic reannouncement option. Solicited proxy replies use S=1,O=0; DAD and
-appearance announcements use S=0,O=0. R=0 describes the advertised client-host
-role, rather than blindly advertising the proxy host as a router. Arbitrary
-R/S/O overrides are not exposed. Unsolicited NA is an optimization, not a
-reachability guarantee or replacement for normal Neighbor Discovery.
+4096/s response budget. Pending work is bounded by the target limit.
+`routing.ipv6.ndp_proxy_announce_interval_secs` enables periodic refresh for
+concrete addresses. Set it to 0 (the default) to disable periodic refresh, or
+10–86400 seconds since the last successful NA. The same target and rate
+limits apply, and delegated prefixes are never enumerated.
+
+Solicited replies use S=1. DAD replies and unsolicited announcements use S=0.
+The Router bit defaults to 0 and can be set with `routing.ipv6.ndp_proxy_router`.
+`routing.ipv6.ndp_proxy_override` sets the Override bit only on unsolicited
+announcements. The bit stays clear on solicited and DAD replies. Normal
+Neighbor Discovery still handles reachability.
 See [RFC 4861 §4.4](https://www.rfc-editor.org/rfc/rfc4861.html#section-4.4) and
 [§7.2.8](https://www.rfc-editor.org/rfc/rfc4861.html#section-7.2.8).
 The `manual` mode still leaves routing, firewall and forwarding to the administrator.
