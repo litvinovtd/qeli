@@ -33,6 +33,12 @@
   и не меняет их формат. `required` и `prefer` работают как раньше. См.
   [условия и отключение](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/ru/reference/RECORDIZER.md#пакетная-запись-tcp-faketls-без-recordizer-087).
   [Пакетная запись TCP FakeTLS: A/B 0.8.7](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/ru/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md).
+- `QELI_RECORDIZER_SOCKET_BATCH=1` — отдельная опция для согласованного
+  Recordizer `opportunistic`, по умолчанию выключена; `timed` не меняется.
+  В лабораторном TCP P4 A/B прирост на насыщении: FakeTLS **+7,5% / +9,9%**,
+  OBFS **+6,5% / +4,6%**, OBFS-AWG **+3,7% / +2,8%** (IPv4 download / IPv6 upload).
+  При равной скорости с опцией не было TUN drops и ретрансляций;
+  на насыщении счётчики потерь улучшились не везде. [Методика, SHA и таблицы A/B](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/ru/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md#ab-готовых-записей-recordizer-087).
 
 ## English
 
@@ -63,4 +69,10 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   or changes to the record format. `required` and `prefer` are unchanged. See
   [eligibility and opt-out](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/eng/reference/RECORDIZER.md#legacy-tcp-faketls-socket-batching-087).
   [TCP FakeTLS socket batching: 0.8.7 A/B](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/eng/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md).
+- `QELI_RECORDIZER_SOCKET_BATCH=1` is an opt-in for negotiated Recordizer
+  `opportunistic`, off by default; `timed` is unchanged. Saturated lab TCP P4
+  gains: FakeTLS **+7.5% / +9.9%**, OBFS **+6.5% / +4.6%**, OBFS-AWG **+3.7% / +2.8%**
+  (IPv4 download / IPv6 upload). The batching arm had no TUN drops or retransmits
+  at matched load; saturation counters did not improve everywhere.
+  [Methodology, SHA and A/B tables](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/eng/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md#ready-recordizer-socket-batching-ab-087).
 - Direct Peer indexes VPN addresses and IPv4 prefixes before checking the grant.

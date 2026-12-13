@@ -337,6 +337,9 @@ pub struct PushedObf {
     /// Omitted for ineligible profiles or when the server opts out locally.
     #[serde(default, skip_serializing_if = "omit_false")]
     pub tcp_legacy_socket_batch: bool,
+    /// Authenticated opt-in for grouping ready opportunistic mux records on TCP.
+    #[serde(default, skip_serializing_if = "omit_false")]
+    pub tcp_recordizer_socket_batch: bool,
 }
 
 fn omit_false(value: &bool) -> bool {

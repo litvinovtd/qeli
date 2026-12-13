@@ -3649,6 +3649,10 @@ In 0.8.7, eligible Linux TCP FakeTLS profiles with explicit `off` use separate
 To disable it, set `QELI_LEGACY_SOCKET_BATCH=0` in the process environment, not
 in the INI. This does not change `obf.recordizer.policy`.
 
+`QELI_RECORDIZER_SOCKET_BATCH=1` is a separate server-environment opt-in for
+[writing ready Recordizer records](../reference/RECORDIZER.md#socket-batching-of-ready-recordizer-records-opportunistic). It
+requires negotiated `opportunistic`, is off by default, and does not change `timed`.
+
 Enable low latency in an existing server profile with
 `obf.recordizer.batch.mode = opportunistic`, with an active `prefer/required` policy.
 Since 0.8.4 the default is `opportunistic`; there is no client key. Update both cores and reconnect:

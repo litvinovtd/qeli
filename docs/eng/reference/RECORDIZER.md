@@ -82,6 +82,33 @@ TCP carrier diagnostics count each complete record accepted by the local socket,
 even if a later record in the same group stalls. The counters describe local
 I/O. They cannot establish peer delivery.
 
+### Socket batching of ready Recordizer records (opportunistic)
+
+`QELI_RECORDIZER_SOCKET_BATCH=1` in the **server environment** enables separate
+socket batching for Linux TCP FakeTLS, OBFS, and OBFS-AWG. OBFS requires WebSocket
+fronting, and traffic shaping and normalization must be off. The session must
+actually negotiate `PACKET_MUX_V1` in `opportunistic` mode: both `required` and
+`prefer` work when negotiation succeeds. Legacy fallback, `off`, `timed`, genuine
+Reality-TLS/H2 and UDP are unchanged.
+
+The writer sends up to four ready encrypted mux records from the current drain
+in one write operation and immediately flushes any remainder. It adds no timer
+and changes neither record format nor IP packet aggregation. A control record or
+server bandwidth cap breaks grouping in the current drain. Burstier writes at
+saturation can affect p99 and TUN drops.
+
+The option is off by default. With `systemd`, add
+`Environment="QELI_RECORDIZER_SOCKET_BATCH=1"` to the `qeli.service` override,
+restart the server, and reconnect clients. The server advertises the permission
+in an authenticated reply; compatible clients need no separate opt-in. Removing
+the variable or setting `QELI_RECORDIZER_SOCKET_BATCH=0` on the server disables
+grouping at both ends for new sessions. Setting `0` on the client alone disables
+only that client's grouped writes. This is not an INI key and is independent
+of `QELI_LEGACY_SOCKET_BATCH` and `QELI_OBFS_SOCKET_BATCH`. The log entry
+`Recordizer opportunistic socket batching enabled` confirms path selection;
+`Recordizer socket batching wrote multiple ready records` confirms an actual
+write with multiple records.
+
 ## Aggregation and limits
 
 In `timed`, the first packet starts a flush deadline. A record may also become ready when its

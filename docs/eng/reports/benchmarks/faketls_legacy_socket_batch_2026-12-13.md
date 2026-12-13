@@ -285,6 +285,61 @@ Three matched-load repeats at 250 Mbps in `required/opportunistic` after the ini
 | `tcp-obfs-awg` | off | default | no / no | 722.5 / 0 / 0 | 249.99 / 0.0000 / 0 |
 | `udp-faketls-awg` | off | default | no / no | 1221.0 / 1073 / 603 | 249.99 / 0.0000 / 0 |
 
+## Ready Recordizer socket batching A/B (0.8.7)
+
+Separate run on 13 December 2026, **20:29–20:43 Moscow time**. Lab amd64 candidate 0.8.7, SHA-256 `cbbe1a24c67b7ab32a0dc4fb42565712d1c59c213460c77616d82964f2d470d1`: `5a83f5d6` plus the candidate patches. The binary also contained a separate OBFS legacy opt-in, but it was off for this series; the logs confirmed that legacy grouping was inactive. This is not a benchmark of a published artifact.
+
+**Decision: [`QELI_RECORDIZER_SOCKET_BATCH`](../../reference/RECORDIZER.md#socket-batching-of-ready-recordizer-records-opportunistic) remains off by default.** The server opt-in was exercised with TCP FakeTLS, OBFS and OBFS-AWG after successful `opportunistic` negotiation. `timed` and `off` did not activate mux grouping even with the opt-in set; the `prefer` control activated it only after negotiating `opportunistic`. Every measured B block showed actual multi-record writes at both ends.
+
+VM300/301: 2 vCPUs and 2 GiB each, Linux `6.12.111+deb13-amd64`, iperf 3.18, TUN TX queue `1000`. Same SHA and `required/opportunistic`, TCP P4: IPv4 download and IPv6 upload at 1200/1000 Mbps respectively, then uncapped. Two repeats with reversed A/B order, 12 s after 2 s of warm-up. 48 measurement windows plus three functional controls. All 12 matched-load pairs passed: observed sender and receiver rates within ±5% of target, and A/B goodput difference ≤2%.
+
+`A → B` means mux socket batching **off → on**, not a change of Recordizer policy. Goodput, CPU and p99 are medians of both windows; drops, retransmits and missed RTT probes are sums over both. CPU is a percentage of one vCPU. p99 is measured with 400 short UDP probes per window, not TCP socket RTT. TUN drops are summed across both VMs.
+
+### Matched goodput
+
+| Profile | Direction | Offered, Mbps | Goodput, Mbps | Server CPU, % | Client CPU, % | p99, ms | TUN drops | Retransmits | Probe losses |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `tcp-faketls` | IPv4 download | 1200 | 1200.10 → 1199.92 | 67.3 → 60.2 | 81.2 → 74.1 | 3.716 → 3.905 | 0 → 0 | 0 → 0 | 0 → 0 |
+| `tcp-faketls` | IPv6 upload | 1000 | 999.78 → 1000.01 | 82.3 → 75.2 | 65.6 → 57.3 | 3.703 → 3.386 | 0 → 0 | 0 → 0 | 0 → 0 |
+| `tcp-obfs` | IPv4 download | 1200 | 1200.23 → 1200.14 | 78.4 → 72.2 | 114.0 → 108.8 | 6.630 → 5.702 | 0 → 0 | 0 → 0 | 0 → 0 |
+| `tcp-obfs` | IPv6 upload | 1000 | 999.93 → 999.71 | 112.3 → 107.8 | 86.3 → 77.6 | 5.584 → 5.317 | 0 → 0 | 0 → 0 | 0 → 0 |
+| `tcp-obfs-awg` | IPv4 download | 1200 | 1200.27 → 1199.96 | 77.0 → 72.5 | 111.0 → 110.3 | 14.963 → 6.256 | 437 → 0 | 222 → 0 | 1 → 0 |
+| `tcp-obfs-awg` | IPv6 upload | 1000 | 1000.11 → 1000.02 | 112.7 → 110.2 | 86.0 → 78.3 | 5.815 → 4.971 | 0 → 0 | 0 → 0 | 0 → 0 |
+
+All batching-on windows had zero TUN drops, TCP retransmits or missed RTT probes. The only A loss episode was the first OBFS-AWG download: 437 TUN drops, 222 retransmits and one missed probe. Its p99 was 23.218 ms versus 6.708 ms in the second repeat, explaining the high A median; this does not establish a repeatable 8.7 ms OBFS-AWG gain. FakeTLS download p99 rose slightly in both pairs, even as CPU fell.
+
+### Saturation
+
+| Profile | Direction | Goodput, Mbps | Δ | Server CPU, % | Client CPU, % | p99, ms | TUN drops | Retransmits | Probe losses |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `tcp-faketls` | IPv4 download | 2029.4 → 2181.0 | +7.5% | 124.4 → 118.6 | 134.8 → 131.4 | 9.173 → 8.373 | 5631 → 6763 | 3896 → 4087 | 2 → 1 |
+| `tcp-faketls` | IPv6 upload | 1756.3 → 1930.1 | +9.9% | 136.2 → 133.5 | 123.0 → 119.6 | 10.405 → 8.699 | 3270 → 3423 | 2105 → 2435 | 0 → 0 |
+| `tcp-obfs` | IPv4 download | 1509.3 → 1607.9 | +6.5% | 105.9 → 102.2 | 135.9 → 136.0 | 12.358 → 11.808 | 3750 → 3443 | 2480 → 2338 | 4 → 1 |
+| `tcp-obfs` | IPv6 upload | 1313.9 → 1373.8 | +4.6% | 152.1 → 152.2 | 116.2 → 112.9 | 13.436 → 11.977 | 4830 → 4978 | 2946 → 2608 | 0 → 0 |
+| `tcp-obfs-awg` | IPv4 download | 1518.2 → 1573.9 | +3.7% | 104.7 → 100.3 | 134.5 → 133.7 | 11.810 → 12.253 | 3297 → 3755 | 1836 → 2610 | 0 → 2 |
+| `tcp-obfs-awg` | IPv6 upload | 1384.9 → 1424.0 | +2.8% | 154.9 → 154.5 | 119.4 → 114.7 | 12.859 → 12.961 | 4958 → 5285 | 3065 → 3065 | 0 → 0 |
+
+At saturation, median FakeTLS goodput improved about 7.5% download and 9.9% upload, OBFS by 6.5% and 4.6%, and OBFS-AWG by 3.7% and 2.8%. OBFS-AWG was less consistent: its first upload repeat lost goodput and had more drops. The higher FakeTLS peaks came with more TUN drops; do not treat different rates as a matched-load regression. This A/B does not justify a universal default for latency-sensitive or variable links.
+
+### Repeat-level p99 and peak goodput
+
+| Profile | Direction | Repeat | Matched-load p99, ms | Saturated goodput, Mbps | Saturated p99, ms |
+| --- | --- | --- | --- | --- | --- |
+| `tcp-faketls` | IPv4 download | 1 | 3.473 → 3.675 | 2022.5 → 2177.5 | 8.909 → 8.754 |
+| `tcp-faketls` | IPv4 download | 2 | 3.960 → 4.134 | 2036.2 → 2184.5 | 9.438 → 7.992 |
+| `tcp-faketls` | IPv6 upload | 1 | 3.660 → 3.300 | 1754.0 → 1938.9 | 10.908 → 8.764 |
+| `tcp-faketls` | IPv6 upload | 2 | 3.747 → 3.472 | 1758.7 → 1921.3 | 9.901 → 8.635 |
+| `tcp-obfs` | IPv4 download | 1 | 6.763 → 5.673 | 1498.4 → 1619.9 | 12.481 → 11.182 |
+| `tcp-obfs` | IPv4 download | 2 | 6.496 → 5.731 | 1520.3 → 1595.9 | 12.234 → 12.433 |
+| `tcp-obfs` | IPv6 upload | 1 | 5.574 → 4.813 | 1295.5 → 1323.4 | 14.167 → 11.659 |
+| `tcp-obfs` | IPv6 upload | 2 | 5.595 → 5.822 | 1332.4 → 1424.3 | 12.704 → 12.295 |
+| `tcp-obfs-awg` | IPv4 download | 1 | 23.218 → 6.408 | 1548.7 → 1644.7 | 11.322 → 12.205 |
+| `tcp-obfs-awg` | IPv4 download | 2 | 6.708 → 6.104 | 1487.7 → 1503.1 | 12.297 → 12.302 |
+| `tcp-obfs-awg` | IPv6 upload | 1 | 6.170 → 5.086 | 1431.3 → 1425.0 | 11.549 → 13.663 |
+| `tcp-obfs-awg` | IPv6 upload | 2 | 5.461 → 4.857 | 1338.5 → 1422.9 | 14.170 → 12.259 |
+
+The full summary is `recordizer-socket-ab-087.json`. Original windows and the checkpoint remain separate in the lab (`lab-qeli-recordizer-socket-087-20261213-r01-*`, `results.json` on VM301). The candidate SHA was checked after every block; both VMs matched their previous state on 12 restoration checks per end. ARM64, WAN behavior and other carriers were not qualified by this run.
+
 ## Sources and limitations
 
 These tables use lab summaries `results.json`, `ipv4-p4-matched-650-r02.json`, `ipv4-p4-matched-650-r03.json`, `ipv6-rtt-ab-250.json`, `faketls-uplink-matched-r01.json`, `profiles-off-ab.json`, `profiles-off-resumed-ab.json`, `profiles-off-padding-recheck.json`, `faketls-required-opportunistic-ab.json`, `all-profile-batch-smoke-r01.json`, `carrier-batch-ab-r04.json`, `carrier-awg-resume-r04.json`, `faketls-tail-group-r01.json`, `faketls-default-087-lab.json`, `frag-ipv4-p4-matched-650-087.json` and the final r04 `results.json` checkpoint. Full raw data and initial failed runs remain separate in the lab; private configurations, management addresses and dumps are not published in the repository.

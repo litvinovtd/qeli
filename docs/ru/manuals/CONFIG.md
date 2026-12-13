@@ -3636,6 +3636,10 @@ TCP `plain`, `fake-tls`, `reality-tls`, `obfs`/WebSocket/AWG и UDP `fake-tls`, 
 Чтобы её выключить, задайте `QELI_LEGACY_SOCKET_BATCH=0` в окружении процесса,
 не в INI. Это не меняет `obf.recordizer.policy`.
 
+`QELI_RECORDIZER_SOCKET_BATCH=1` — отдельная серверная переменная окружения для
+[записи готовых записей Recordizer](../reference/RECORDIZER.md#пакетная-запись-готовых-записей-recordizer-opportunistic).
+Требует согласованного `opportunistic`, по умолчанию выключена и не меняет `timed`.
+
 Низкая латентность включается в существующем серверном профиле ключом
 `obf.recordizer.batch.mode = opportunistic` при активной policy `prefer/required`.
 Default с 0.8.4 — `opportunistic`; отдельного клиентского ключа нет. Обновите оба ядра и переподключите

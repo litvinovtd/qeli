@@ -261,9 +261,96 @@ impl LegacySocketBatch {
     }
 }
 
+/// A separate opt-in from legacy socket batching. Only the server can offer it.
+fn recordizer_socket_batch_preference() -> Option<bool> {
+    static VALUE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| match std::env::var_os("QELI_RECORDIZER_SOCKET_BATCH").as_deref() {
+        Some(value) if value == "1" => Some(true),
+        Some(value) if value == "0" => Some(false),
+        _ => None,
+    })
+}
+
+pub(crate) fn recordizer_socket_batch_requested() -> bool {
+    cfg!(target_os = "linux") && recordizer_socket_batch_preference() == Some(true)
+}
+
+#[cfg(feature = "client")]
+pub(crate) fn recordizer_socket_batch_client_allowed() -> bool {
+    cfg!(target_os = "linux") && recordizer_socket_batch_preference() != Some(false)
+}
+
+pub(crate) fn recordizer_socket_batch_carrier(mode: &str, fronting: &str, awg: bool) -> bool {
+    match mode {
+        "fake-tls" => !awg,
+        "obfs" => fronting == "websocket",
+        _ => false,
+    }
+}
+
+/// Already encrypted mux records from one ready drain. This buffer has no
+/// timer and is always emptied before the writer returns to its select loop.
+#[derive(Default)]
+pub(crate) struct RecordizerSocketBatch {
+    wire: Vec<u8>,
+    records: usize,
+    payload_bytes: usize,
+    logged_group: bool,
+}
+
+impl RecordizerSocketBatch {
+    pub(crate) const MAX_RECORDS: usize = 4;
+
+    pub(crate) fn has_records(&self) -> bool {
+        self.records != 0
+    }
+
+    pub(crate) fn push(&mut self, record: &[u8], payload_bytes: usize) -> bool {
+        debug_assert!(self.records < Self::MAX_RECORDS);
+        self.wire.extend_from_slice(record);
+        self.records += 1;
+        self.payload_bytes += payload_bytes;
+        self.records == Self::MAX_RECORDS
+    }
+
+    pub(crate) async fn flush<W: WriteAllFlush>(&mut self, writer: &mut W) -> io::Result<usize> {
+        if !self.has_records() {
+            return Ok(0);
+        }
+        writer.write_all_flush(&self.wire).await?;
+        if self.records > 1 && !self.logged_group {
+            self.logged_group = true;
+            log::info!("Recordizer socket batching wrote multiple ready records");
+        }
+        self.wire.clear();
+        self.records = 0;
+        Ok(std::mem::take(&mut self.payload_bytes))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn recordizer_socket_batch_flushes_short_tail_in_order() {
+        use tokio::io::AsyncReadExt;
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        let mut batch = RecordizerSocketBatch::default();
+        assert!(!batch.push(b"first", 3));
+        assert!(!batch.push(b"last", 7));
+        assert_eq!(batch.flush(&mut writer).await.unwrap(), 10);
+        let mut got = [0; 9];
+        tokio::time::timeout(Duration::from_secs(1), reader.read_exact(&mut got))
+            .await.unwrap().unwrap();
+        assert_eq!(&got, b"firstlast");
+        assert_eq!(batch.flush(&mut writer).await.unwrap(), 0);
+        for i in 0..RecordizerSocketBatch::MAX_RECORDS {
+            assert_eq!(batch.push(b"x",1), i + 1 == RecordizerSocketBatch::MAX_RECORDS);
+        }
+        assert_eq!(batch.flush(&mut writer).await.unwrap(), 4);
+    }
+
 
     #[tokio::test]
     async fn legacy_socket_batch_drains_a_short_final_group() {

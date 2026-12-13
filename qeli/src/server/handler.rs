@@ -3569,6 +3569,12 @@ async fn run_stream<R, W>(
         )
         .expect("validated TCP recordizer configuration")
     });
+    let recordizer_socket_batch = framing == Framing::Tls && !shaping_on
+        && offer_recordizer_socket_batch(pcfg, session.recordizer.as_ref());
+    let mut mux_writes = crate::protocol::stream_io::RecordizerSocketBatch::default();
+    if recordizer_socket_batch {
+        log::info!("Recordizer opportunistic socket batching enabled (server)");
+    }
     let mut recordizer = recordizer_runtime.map(crate::protocol::recordizer::Recordizer::new);
     use crate::protocol::stream_io::{
         legacy_socket_bulk, LegacySocketBatch, LEGACY_SOCKET_BATCH_MAX,
@@ -3764,6 +3770,19 @@ async fn run_stream<R, W>(
                         if session.is_revoked() {
                             continue;
                         }
+                        macro_rules! flush_recordizer_writes {
+                            () => {
+                                if mux_writes.has_records() {
+                                    if mux_writes.flush(&mut write_half).await.is_err() { break 'writer; }
+                                    last_tx_ms = base.elapsed().as_millis() as u64;
+                                    heartbeat_deadline = tokio::time::Instant::now()
+                                        + crate::protocol::randomized_heartbeat_delay(
+                                            heartbeat_interval,
+                                            Duration::from_millis(hb_config.jitter_ms),
+                                        );
+                                }
+                            }
+                        }
                         let opportunistic = session.recordizer.as_ref().is_some_and(|mux| mux.batch.mode == "opportunistic");
                         let mut packets = Vec::new();
                         if opportunistic && !shaper.stealth() && session.bandwidth_limit_mbps.load(Ordering::Relaxed) == 0 {
@@ -3791,6 +3810,7 @@ async fn run_stream<R, W>(
                         }
                         let batch_len = packets.len() + 1;
                         let mut coalesce = legacy_socket_batch && batch_len > 1;
+                        let mut group_mux = recordizer_socket_batch;
                         for (batch_index, packet) in std::iter::once(packet).chain(packets).enumerate() {
                         last_act.store(base.elapsed().as_millis() as u64, Ordering::Relaxed);
                         crate::trace::record(
@@ -3808,6 +3828,10 @@ async fn run_stream<R, W>(
                             dequeued.fetch_add(packet.len() as u64, Ordering::Relaxed);
                         }
                         let bw = session.bandwidth_limit_mbps.load(Ordering::Relaxed);
+                        if group_mux && (priority_control || bw != 0) {
+                            flush_recordizer_writes!();
+                            group_mux = false;
+                        }
                         if coalesce && (bw != 0 || !legacy_socket_bulk(packet.as_ref())) {
                             if legacy_writes.flush(&mut write_half).await.is_err() {
                                 break 'writer;
@@ -3869,6 +3893,7 @@ async fn run_stream<R, W>(
                             let mut payloads = match ready {
                                 Ok(payloads) => payloads,
                                 Err(error) => {
+                                    flush_recordizer_writes!();
                                     log::debug!("server TCP recordizer dropped a packet: {error}");
                                     if opportunistic { break 'writer; }
                                     continue;
@@ -3882,7 +3907,8 @@ async fn run_stream<R, W>(
                             if batch_index + 1 == batch_len {
                                 if let Some(payload) = mux.finish_ready_batch() { payloads.push(payload); }
                             }
-                            for payload in payloads {
+                            let payload_count = payloads.len();
+                            for (payload_index, payload) in payloads.into_iter().enumerate() {
                                 if !encrypt_server_stream_payload(
                                     &server_tx,
                                     &payload,
@@ -3891,8 +3917,17 @@ async fn run_stream<R, W>(
                                     &mut wire_record,
                                     &mut padding,
                                 ) {
+                                    flush_recordizer_writes!();
                                     continue;
                                 }
+                                if group_mux && payload.len() >= 256
+                                    && (mux_writes.has_records() || batch_index + 1 < batch_len
+                                        || payload_index + 1 < payload_count)
+                                {
+                                    if mux_writes.push(&wire_record, payload.len()) { flush_recordizer_writes!(); }
+                                    continue;
+                                }
+                                flush_recordizer_writes!();
                                 if write_half.write_all_flush(&wire_record).await.is_err() {
                                     break 'writer;
                                 }
@@ -3937,6 +3972,7 @@ async fn run_stream<R, W>(
                             }
                         }
                     }
+                        flush_recordizer_writes!();
                         if legacy_socket_batch {
                             match legacy_writes.flush(&mut write_half).await {
                                 Ok(bytes) if bytes != 0 => {
@@ -4982,6 +5018,31 @@ fn offer_legacy_socket_batch(p: &crate::config::server::ProfileConfig) -> bool {
         && crate::protocol::stream_io::legacy_socket_batch_allowed()
 }
 
+fn recordizer_socket_batch_profile(
+    p: &crate::config::server::ProfileConfig,
+    negotiated: Option<&crate::config::RecordizerConfig>,
+) -> bool {
+    let obf = &p.obfuscation;
+    p.bind.transport == "tcp"
+        && !obf.recordizer.is_off()
+        && obf.recordizer.batch.mode == "opportunistic"
+        && negotiated.is_some_and(|mux| mux.batch.mode == "opportunistic")
+        && !obf.traffic_shaping.enabled
+        && !obf.traffic_normalization.enabled
+        && !(obf.tls.reality_proxy.enabled && obf.tls.reality_proxy.real_tls)
+        && crate::protocol::stream_io::recordizer_socket_batch_carrier(
+            &obf.mode, &obf.fronting, obf.awg.enabled,
+        )
+}
+
+fn offer_recordizer_socket_batch(
+    p: &crate::config::server::ProfileConfig,
+    negotiated: Option<&crate::config::RecordizerConfig>,
+) -> bool {
+    crate::protocol::stream_io::recordizer_socket_batch_requested()
+        && recordizer_socket_batch_profile(p, negotiated)
+}
+
 pub fn build_auth_ok_for_addresses(
     assigned: crate::server::pool::AssignedAddresses,
     pcfg: &crate::config::server::ProfileConfig,
@@ -5043,19 +5104,21 @@ fn build_auth_ok_body(
     let client_ip = primary_address
         .map(|address| address.to_string())
         .unwrap_or_default();
+    let recordizer = if !pcfg.obfuscation.recordizer.is_off()
+        && crate::protocol::capabilities::packet_mux_supported(client_capabilities)
+    {
+        Some(pcfg.obfuscation.recordizer.clone())
+    } else {
+        None
+    };
     let obf = crate::config::PushedObf {
         padding: pcfg.obfuscation.padding.clone(),
         heartbeat: pcfg.obfuscation.heartbeat.clone(),
         traffic_normalization: pcfg.obfuscation.traffic_normalization.clone(),
         traffic_shaping: pcfg.obfuscation.traffic_shaping.clone(),
         tcp_legacy_socket_batch: offer_legacy_socket_batch(pcfg),
-        recordizer: if !pcfg.obfuscation.recordizer.is_off()
-            && crate::protocol::capabilities::packet_mux_supported(client_capabilities)
-        {
-            Some(pcfg.obfuscation.recordizer.clone())
-        } else {
-            None
-        },
+        tcp_recordizer_socket_batch: offer_recordizer_socket_batch(pcfg, recordizer.as_ref()),
+        recordizer,
     };
     let routes: serde_json::Value =
         serde_json::from_str(routes_json).unwrap_or_else(|_| serde_json::json!([]));
@@ -5297,6 +5360,45 @@ pub(crate) fn prepare_auth_ok(
         "AuthOK exceeds the encrypted record budget"
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod recordizer_socket_batch_policy_tests {
+    use super::recordizer_socket_batch_profile;
+    use crate::config::server::ProfileConfig;
+
+    #[test]
+    fn recordizer_socket_batch_only_after_opportunistic_negotiation() {
+        let mut p = ProfileConfig::default();
+        p.bind.transport = "tcp".into();
+        p.obfuscation.recordizer.policy = "required".into();
+        p.obfuscation.recordizer.batch.mode = "opportunistic".into();
+        p.obfuscation.traffic_shaping.enabled = false;
+        p.obfuscation.traffic_normalization.enabled = false;
+        p.obfuscation.tls.reality_proxy.enabled = false;
+        let opportunistic = p.obfuscation.recordizer.clone();
+        let mut timed = opportunistic.clone();
+        timed.batch.mode = "timed".into();
+        for (mode, awg) in [("fake-tls",false),("obfs",false),("obfs",true)] {
+            p.obfuscation.mode = mode.into();
+            p.obfuscation.awg.enabled = awg;
+            p.obfuscation.fronting = "websocket".into();
+            assert!(recordizer_socket_batch_profile(&p, Some(&opportunistic)));
+            assert!(!recordizer_socket_batch_profile(&p, None));
+            assert!(!recordizer_socket_batch_profile(&p, Some(&timed)));
+            p.obfuscation.recordizer.batch.mode = "timed".into();
+            assert!(!recordizer_socket_batch_profile(&p, Some(&opportunistic)));
+            p.obfuscation.recordizer.batch.mode = "opportunistic".into();
+        }
+        p.obfuscation.traffic_shaping.enabled = true;
+        assert!(!recordizer_socket_batch_profile(&p, Some(&opportunistic)));
+        p.obfuscation.traffic_shaping.enabled = false;
+        p.bind.transport = "udp".into();
+        assert!(!recordizer_socket_batch_profile(&p, Some(&opportunistic)));
+        p.bind.transport = "tcp".into();
+        p.obfuscation.mode = "reality-tls".into();
+        assert!(!recordizer_socket_batch_profile(&p, Some(&opportunistic)));
+    }
 }
 
 #[cfg(test)]

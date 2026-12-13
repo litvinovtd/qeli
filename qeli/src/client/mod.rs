@@ -4663,6 +4663,7 @@ type SlotProbeRequest = Arc<std::sync::Mutex<Option<crate::protocol::tcp_slot_pr
 #[derive(Clone)]
 struct StreamPump {
     legacy_socket_batch: bool,
+    recordizer_socket_batch: bool,
     #[cfg(feature = "experimental-roaming")]
     slot_probe: Option<SlotProbeRequest>,
     framing: Framing,
@@ -6532,12 +6533,42 @@ where
             if legacy_socket_batch {
                 log::info!("FakeTLS legacy socket batching enabled (client)");
             }
+            use crate::protocol::stream_io::RecordizerSocketBatch;
+            let recordizer_socket_batch = cfg.recordizer_socket_batch && !shaping_on;
+            let mut mux_writes = RecordizerSocketBatch::default();
+            if recordizer_socket_batch {
+                log::info!("Recordizer opportunistic socket batching enabled (client)");
+            }
             let ledger_capacity = cfg.recordizer.as_ref().map_or(
                 if legacy_socket_batch { LEGACY_SOCKET_BATCH_MAX } else { 1 },
                 crate::protocol::recordizer::pending_packet_capacity,
             );
+            let ledger_capacity = if recordizer_socket_batch {
+                ledger_capacity.saturating_mul(RecordizerSocketBatch::MAX_RECORDS)
+            } else {
+                ledger_capacity
+            };
             let mut in_flight = InFlight::new(carrier_metrics, ledger_capacity);
             'writer: loop {
+                macro_rules! flush_recordizer_writes {
+                    () => {
+                        if mux_writes.has_records() {
+                            let Ok(bytes) = mux_writes.flush(&mut write_half).await else {
+                                // Raw carrier progress may include OBFS headers; after
+                                // a partial write it cannot identify mux completions.
+                                in_flight.invalidate();
+                                break 'writer;
+                            };
+                            in_flight.finish_bytes(bytes, true);
+                            last_tx_ms = base.elapsed().as_millis() as u64;
+                            heartbeat_deadline = tokio::time::Instant::now()
+                                + crate::protocol::randomized_heartbeat_delay(
+                                    cfg.heartbeat_interval,
+                                    Duration::from_millis(cfg.hb_jitter),
+                                );
+                        }
+                    }
+                }
                 let mux_deadline = recordizer
                     .as_ref()
                     .and_then(|mux| mux.deadline())
@@ -6651,11 +6682,17 @@ where
                             }
                         }
                         let batch_len = packets.len() + 1;
+                        let mut group_mux = recordizer_socket_batch;
                         for (batch_index, pt) in std::iter::once(pt).chain(packets).enumerate() {
                         let QueuedUplink { packet: pt, ticket } = pt;
                         if let Some(ticket) = ticket { in_flight.push(ticket); }
                         let data_len = pt.as_ref().len();
                         if let Some(mux) = recordizer.as_mut() {
+                            if group_mux && crate::protocol::control_v2::is_control_v2(pt.as_ref()) {
+                                flush_recordizer_writes!();
+                                // A control may share this drain's pending envelope.
+                                group_mux = false;
+                            }
                             let ready = mux.push(pt.as_ref(), std::time::Instant::now());
                             drop(pt);
                             let mut payloads = match ready {
@@ -6666,6 +6703,7 @@ where
                                 Err(error) => {
                                     // A rejected push can have mutated pending mux
                                     // state; stop claiming exact completion thereafter.
+                                    flush_recordizer_writes!();
                                     in_flight.invalidate();
                                     log::debug!("TCP recordizer dropped a packet: {error}");
                                     if opportunistic { break 'writer; }
@@ -6675,9 +6713,13 @@ where
                             if batch_index + 1 == batch_len {
                                 if let Some(payload) = mux.finish_ready_batch() { payloads.push(payload); }
                             }
-                            for payload in payloads {
+                            let payload_count = payloads.len();
+                            for (payload_index, payload) in payloads.into_iter().enumerate() {
                                 let payload_bytes = crate::protocol::recordizer::encoded_payload_len(&payload);
-                                if payload_bytes.is_none() { in_flight.invalidate(); }
+                                if payload_bytes.is_none() {
+                                    flush_recordizer_writes!();
+                                    in_flight.invalidate();
+                                }
                                 if !encrypt_client_payload(
                                     &mut tx,
                                     &payload,
@@ -6686,9 +6728,19 @@ where
                                     &mut wire_record,
                                     &mut padding,
                                 ) {
+                                    flush_recordizer_writes!();
                                     if let Some(bytes) = payload_bytes { in_flight.finish_bytes(bytes, false); }
                                     continue;
                                 }
+                                if let Some(bytes) = payload_bytes.filter(|bytes| {
+                                    group_mux && terminal_rx.is_empty() && *bytes >= 256
+                                        && (mux_writes.has_records() || batch_index + 1 < batch_len
+                                            || payload_index + 1 < payload_count)
+                                }) {
+                                    if mux_writes.push(&wire_record, bytes) { flush_recordizer_writes!(); }
+                                    continue;
+                                }
+                                flush_recordizer_writes!();
                                 if !write_client_wire_record(
                                     &mut write_half,
                                     &mut tx,
@@ -6741,6 +6793,7 @@ where
                             }
                         }
                     }
+                        flush_recordizer_writes!();
 
                         }
                     _ = tokio::time::sleep_until(mux_deadline),
@@ -7375,6 +7428,16 @@ where
         crate::protocol::control_v2::Reassembler::new(),
     ));
     let pump = StreamPump {
+        recordizer_socket_batch: framing == Framing::Tls
+            && crate::protocol::stream_io::recordizer_socket_batch_carrier(
+                &config.obfuscation.mode,
+                &config.obfuscation.fronting,
+                config.obfuscation.awg.enabled,
+            )
+            && !eff_obf.traffic_normalization.enabled
+            && recordizer.as_ref().is_some_and(|mux| mux.opportunistic)
+            && pushed_obf.as_ref().is_some_and(|p| p.tcp_recordizer_socket_batch)
+            && crate::protocol::stream_io::recordizer_socket_batch_client_allowed(),
         legacy_socket_batch: config.obfuscation.mode == "fake-tls"
             && framing == Framing::Tls
             && !config.obfuscation.awg.enabled
@@ -16153,6 +16216,7 @@ mod tcp_task_shutdown_tests {
             tasks.spawner(),
             StreamPump {
                 legacy_socket_batch: false,
+                recordizer_socket_batch: false,
                 #[cfg(feature = "experimental-roaming")]
                 slot_probe: None,
                 framing: Framing::Raw,
