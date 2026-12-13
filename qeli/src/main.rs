@@ -784,7 +784,10 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                     "Rotated identity for profile '{}'.\nNew server public key:\n  {}",
                     profile, hex
                 );
-                eprintln!("Restart qeli for the new key to take effect, then set this value as\n  auth.server_public_key on clients of profile '{}' (else they get SERVER KEY MISMATCH).", profile);
+                eprintln!(
+                    "Restart qeli for the new key to take effect, then set this value as\n  auth.server_public_key on clients of profile '{}' (else they get SERVER KEY MISMATCH).",
+                    profile
+                );
             }
         }
 
@@ -1037,7 +1040,7 @@ fn repair_service_state_ownership() -> anyhow::Result<()> {
                 return Err(anyhow::anyhow!(
                     "cannot inspect {}: {error}",
                     path.display()
-                ))
+                ));
             }
         }
     }
@@ -1185,7 +1188,9 @@ fn read_password_arg(password: Option<String>, from_stdin: bool) -> anyhow::Resu
         line.pop();
     }
     if line.is_empty() {
-        anyhow::bail!("--password-stdin: stdin was empty — pipe the password in, e.g. `printf %s 's3cret' | qeli …`");
+        anyhow::bail!(
+            "--password-stdin: stdin was empty — pipe the password in, e.g. `printf %s 's3cret' | qeli …`"
+        );
     }
     Ok(Some(line))
 }

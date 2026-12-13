@@ -3569,7 +3569,8 @@ async fn run_stream<R, W>(
         )
         .expect("validated TCP recordizer configuration")
     });
-    let recordizer_socket_batch = framing == Framing::Tls && !shaping_on
+    let recordizer_socket_batch = framing == Framing::Tls
+        && !shaping_on
         && offer_recordizer_socket_batch(pcfg, session.recordizer.as_ref());
     let mut mux_writes = crate::protocol::stream_io::RecordizerSocketBatch::default();
     if recordizer_socket_batch {
@@ -5011,7 +5012,10 @@ pub(crate) fn build_auth_error(reason: &str) -> String {
     format!("ERR:{reason}")
 }
 
-fn legacy_socket_batch_profile(p: &crate::config::server::ProfileConfig, obfs_opt_in: bool) -> bool {
+fn legacy_socket_batch_profile(
+    p: &crate::config::server::ProfileConfig,
+    obfs_opt_in: bool,
+) -> bool {
     let obf = &p.obfuscation;
     p.bind.transport == "tcp"
         && obf.recordizer.is_off()
@@ -5027,8 +5031,7 @@ fn legacy_socket_batch_profile(p: &crate::config::server::ProfileConfig, obfs_op
 
 fn offer_legacy_socket_batch(p: &crate::config::server::ProfileConfig) -> bool {
     use crate::protocol::stream_io::{legacy_socket_batch_allowed, obfs_socket_batch_requested};
-    legacy_socket_batch_allowed()
-        && legacy_socket_batch_profile(p, obfs_socket_batch_requested())
+    legacy_socket_batch_allowed() && legacy_socket_batch_profile(p, obfs_socket_batch_requested())
 }
 
 fn recordizer_socket_batch_profile(
@@ -5044,7 +5047,9 @@ fn recordizer_socket_batch_profile(
         && !obf.traffic_normalization.enabled
         && !(obf.tls.reality_proxy.enabled && obf.tls.reality_proxy.real_tls)
         && crate::protocol::stream_io::recordizer_socket_batch_carrier(
-            &obf.mode, &obf.fronting, obf.awg.enabled,
+            &obf.mode,
+            &obf.fronting,
+            obf.awg.enabled,
         )
 }
 
@@ -5441,7 +5446,7 @@ mod recordizer_socket_batch_policy_tests {
         let opportunistic = p.obfuscation.recordizer.clone();
         let mut timed = opportunistic.clone();
         timed.batch.mode = "timed".into();
-        for (mode, awg) in [("fake-tls",false),("obfs",false),("obfs",true)] {
+        for (mode, awg) in [("fake-tls", false), ("obfs", false), ("obfs", true)] {
             p.obfuscation.mode = mode.into();
             p.obfuscation.awg.enabled = awg;
             p.obfuscation.fronting = "websocket".into();

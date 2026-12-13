@@ -99,7 +99,9 @@ impl ProbeSearch {
 
     pub fn next_send(&mut self, now: Instant) -> Option<Challenge> {
         if self.discovery {
-            let deadline = self.discovery_deadline.get_or_insert(now + GROW_SEARCH_TIMEOUT);
+            let deadline = self
+                .discovery_deadline
+                .get_or_insert(now + GROW_SEARCH_TIMEOUT);
             if now >= *deadline {
                 self.clear();
                 return None;
@@ -141,8 +143,11 @@ impl ProbeSearch {
             }
             challenge.sends += 1;
             challenge.sent_at = now;
-            challenge.deadline = self.discovery_deadline
-                .map_or(now + self.timeout, |deadline| deadline.min(now + self.timeout));
+            challenge.deadline = self
+                .discovery_deadline
+                .map_or(now + self.timeout, |deadline| {
+                    deadline.min(now + self.timeout)
+                });
             return Some(*challenge);
         }
     }
@@ -412,7 +417,10 @@ mod tests {
         search.start_confirmation(1464, 548);
         search.next_send(start).unwrap();
         let retry = search.next_send(start + INITIAL_TIMEOUT).unwrap();
-        assert_eq!(search.acknowledge(retry.token, retry.budget, retry.deadline), None);
+        assert_eq!(
+            search.acknowledge(retry.token, retry.budget, retry.deadline),
+            None
+        );
         let base = search.next_send(retry.deadline).unwrap();
         assert_eq!(base.budget, 548);
         assert_ne!(base.token, retry.token);
@@ -422,7 +430,12 @@ mod tests {
     fn live_discovery_can_finish_after_a_regular_confirmation_tick() {
         let mut search = ProbeSearch::default();
         let ladder = crate::protocol::udp_frag::mtu_probe_ladder(1424, 576);
-        search.start_discovery(ladder.into_iter().map(|rung| rung as usize + 48).chain([548]));
+        search.start_discovery(
+            ladder
+                .into_iter()
+                .map(|rung| rung as usize + 48)
+                .chain([548]),
+        );
         let start = Instant::now();
         let rtt = Duration::from_secs(1);
         let mut replies = VecDeque::new();
