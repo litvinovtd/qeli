@@ -4664,6 +4664,7 @@ type SlotProbeRequest = Arc<std::sync::Mutex<Option<crate::protocol::tcp_slot_pr
 struct StreamPump {
     legacy_socket_batch_mode: Option<&'static str>,
     recordizer_socket_batch: bool,
+    recordizer_batch_raw: bool,
     #[cfg(feature = "experimental-roaming")]
     slot_probe: Option<SlotProbeRequest>,
     framing: Framing,
@@ -6150,6 +6151,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: crate::protocol::obfs::CarrierWriteControl + Unpin + Send + 'static,
 {
+    let framed_payload_progress = write_half.framed_payload_progress();
     let progress = write_half.write_progress();
     let mut write_half = crate::protocol::stream_io::StallGuard::observing(write_half, progress);
     let write_progress = write_half.progress();
@@ -6473,7 +6475,7 @@ where
                 Duration::from_millis(cfg.shaping.idle_gap_max_ms),
             )
             .map(|deadline| u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX));
-            let legacy_write_progress = write_progress.clone();
+            let raw_batch_progress = write_progress.clone();
             // Supervise the entire pump, including blocked writes and pacing.
             let health = async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(5));
@@ -6530,7 +6532,10 @@ where
             use crate::protocol::stream_io::{legacy_socket_bulk, LegacySocketBatch, LEGACY_SOCKET_BATCH_MAX};
             let legacy_socket_batch_mode = cfg.legacy_socket_batch_mode.filter(|_| !shaping_on);
             let legacy_socket_batch = legacy_socket_batch_mode.is_some();
-            let legacy_byte_exact_progress = legacy_socket_batch_mode == Some("FakeTLS");
+            let batch_progress = framed_payload_progress.as_ref().or_else(|| {
+                (legacy_socket_batch_mode == Some("FakeTLS") || cfg.recordizer_batch_raw)
+                    .then_some(&raw_batch_progress)
+            });
             let mut legacy_writes = LegacySocketBatch::for_mode(legacy_socket_batch_mode);
             if let Some(mode) = legacy_socket_batch_mode {
                 log::info!("{mode} legacy socket batching enabled (client)");
@@ -6553,15 +6558,18 @@ where
             let mut in_flight = InFlight::new(carrier_metrics, ledger_capacity);
             'writer: loop {
                 macro_rules! flush_recordizer_writes {
+                    (@send) => {{
+                        let pending = mux_writes.has_records();
+                        if pending && mux_writes.flush_for_carrier(&mut write_half, batch_progress,
+                            |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
+                        {
+                            if batch_progress.is_none() { in_flight.invalidate(); }
+                            break 'writer;
+                        }
+                        pending
+                    }};
                     () => {
-                        if mux_writes.has_records() {
-                            let Ok(bytes) = mux_writes.flush(&mut write_half).await else {
-                                // Raw carrier progress may include OBFS headers; after
-                                // a partial write it cannot identify mux completions.
-                                in_flight.invalidate();
-                                break 'writer;
-                            };
-                            in_flight.finish_bytes(bytes, true);
+                        if flush_recordizer_writes!(@send) {
                             last_tx_ms = base.elapsed().as_millis() as u64;
                             heartbeat_deadline = tokio::time::Instant::now()
                                 + crate::protocol::randomized_heartbeat_delay(
@@ -6648,10 +6656,9 @@ where
                                     );
                                     drop(packet);
                                     if !bulk || !encrypted {
-                                        if legacy_writes.flush_for_carrier(&mut write_half, &legacy_write_progress,
-                                            legacy_byte_exact_progress, |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
+                                        if legacy_writes.flush_for_carrier(&mut write_half, batch_progress, |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
                                         {
-                                            if !legacy_byte_exact_progress { in_flight.invalidate(); }
+                                            if batch_progress.is_none() { in_flight.invalidate(); }
                                             break 'writer;
                                         }
                                     }
@@ -6670,10 +6677,9 @@ where
                                         in_flight.finish_bytes(data_len, false);
                                     }
                                 }
-                                if legacy_writes.flush_for_carrier(&mut write_half, &legacy_write_progress,
-                                    legacy_byte_exact_progress, |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
+                                if legacy_writes.flush_for_carrier(&mut write_half, batch_progress, |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
                                 {
-                                    if !legacy_byte_exact_progress { in_flight.invalidate(); }
+                                    if batch_progress.is_none() { in_flight.invalidate(); }
                                     break 'writer;
                                 }
                                 last_tx_ms = base.elapsed().as_millis() as u64;
@@ -6744,7 +6750,7 @@ where
                                     if mux_writes.push(&wire_record, bytes) { flush_recordizer_writes!(); }
                                     continue;
                                 }
-                                flush_recordizer_writes!();
+                                flush_recordizer_writes!(@send);
                                 if !write_client_wire_record(
                                     &mut write_half,
                                     &mut tx,
@@ -7432,6 +7438,7 @@ where
         crate::protocol::control_v2::Reassembler::new(),
     ));
     let pump = StreamPump {
+        recordizer_batch_raw: config.obfuscation.mode == "fake-tls",
         recordizer_socket_batch: framing == Framing::Tls
             && crate::protocol::stream_io::recordizer_socket_batch_carrier(
                 &config.obfuscation.mode,
@@ -7440,7 +7447,9 @@ where
             )
             && !eff_obf.traffic_normalization.enabled
             && recordizer.as_ref().is_some_and(|mux| mux.opportunistic)
-            && pushed_obf.as_ref().is_some_and(|p| p.tcp_recordizer_socket_batch)
+            && pushed_obf
+                .as_ref()
+                .is_some_and(|p| p.tcp_recordizer_socket_batch)
             && crate::protocol::stream_io::recordizer_socket_batch_client_allowed(),
         legacy_socket_batch_mode: crate::protocol::stream_io::legacy_socket_batch_mode(
             &config.obfuscation.mode,
@@ -16227,6 +16236,7 @@ mod tcp_task_shutdown_tests {
             StreamPump {
                 legacy_socket_batch_mode: None,
                 recordizer_socket_batch: false,
+                recordizer_batch_raw: false,
                 #[cfg(feature = "experimental-roaming")]
                 slot_probe: None,
                 framing: Framing::Raw,

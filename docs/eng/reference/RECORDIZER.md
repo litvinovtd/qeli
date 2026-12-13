@@ -85,7 +85,7 @@ I/O. They cannot establish peer delivery.
 ### Opt-in TCP OBFS and OBFS-AWG socket batching
 
 In builds that support it, **`QELI_OBFS_SOCKET_BATCH=1`** enables batching for
-Linux TCP OBFS with `fronting = websocket`, including OBFS-AWG. The server
+Linux TCP OBFS with `obf.obfs_fronting = websocket`, including OBFS-AWG. The server
 profile must explicitly set `obf.recordizer.policy = off`. The path is not
 enabled for `prefer` (including legacy fallback) or `required`. UDP, genuine
 Reality-TLS/H2, and profiles with traffic shaping or normalization are unchanged.
@@ -114,6 +114,11 @@ at both ends for new sessions. Setting it only on a client disables only that
 client's grouped writes. To disable **only OBFS**, remove `QELI_OBFS_SOCKET_BATCH`
 from the server environment or set it to `0`, then restart. Check the log for
 `OBFS legacy socket batching enabled` or `OBFS-AWG legacy socket batching enabled`.
+
+For both legacy and opportunistic Recordizer writes over WebSocket, diagnostics
+count complete Qeli records carried in fully written data frames. WebSocket
+headers, masking and control frames do not count as tunnel payload. If a later
+frame stalls, previously completed records remain in the local completion count.
 
 ### Socket batching of ready Recordizer records (opportunistic)
 

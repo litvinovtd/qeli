@@ -86,7 +86,7 @@ TCP ACK) и управляющие сообщения не группируют�
 ### Пакетная запись TCP OBFS и OBFS-AWG по запросу
 
 В сборках с этой поддержкой **`QELI_OBFS_SOCKET_BATCH=1`** включает группировку
-для Linux TCP OBFS с `fronting = websocket`, в том числе OBFS-AWG. В серверном
+для Linux TCP OBFS с `obf.obfs_fronting = websocket`, в том числе OBFS-AWG. В серверном
 профиле требуется явное `obf.recordizer.policy = off`. При `prefer` (включая
 fallback в legacy) и `required` ветка не включается. UDP, настоящий Reality-TLS/H2,
 профили с traffic shaping или нормализацией не затрагиваются. Без переменной или
@@ -114,6 +114,11 @@ Environment="QELI_OBFS_SOCKET_BATCH=1"
 `QELI_OBFS_SOCKET_BATCH` из окружения сервера или задайте `0`, затем перезапустите
 сервер. Для проверки ищите в журнале `OBFS legacy socket batching enabled`
 или `OBFS-AWG legacy socket batching enabled`.
+
+Диагностика legacy и opportunistic Recordizer через WebSocket учитывает полные
+записи Qeli в полностью записанных кадрах данных. Заголовки WebSocket, маски
+и управляющие кадры не считаются полезной нагрузкой туннеля. При остановке
+на следующем кадре уже завершённые записи остаются в счётчике.
 
 ### Пакетная запись готовых записей Recordizer (opportunistic)
 

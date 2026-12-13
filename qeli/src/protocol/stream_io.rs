@@ -21,7 +21,7 @@ impl WriteProgress {
     pub(crate) fn snapshot(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
     }
-    fn advance(&self, bytes: usize) {
+    pub(crate) fn advance(&self, bytes: usize) {
         self.0.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 }
@@ -258,58 +258,21 @@ impl LegacySocketBatch {
         Ok(std::mem::take(&mut self.plain_bytes))
     }
 
-    /// WebSocket carrier progress includes framing and cannot be mapped to
-    /// individual Qeli record boundaries. Keep that progress for the stall
-    /// guard, but only acknowledge the batch for diagnostics after flush.
     #[cfg(any(feature = "client", test))]
     pub(crate) async fn flush_for_carrier<W: WriteAllFlush>(
         &mut self,
         writer: &mut W,
-        progress: &WriteProgress,
-        byte_exact_progress: bool,
-        mut complete: impl FnMut(usize),
+        progress: Option<&WriteProgress>,
+        complete: impl FnMut(usize),
     ) -> io::Result<()> {
-        if byte_exact_progress {
-            return self.flush_counted(writer, progress, complete).await;
-        }
-        let bytes = self.flush(writer).await?;
-        if bytes != 0 {
-            complete(bytes);
-        }
-        Ok(())
-    }
-
-    /// The legacy FakeTLS writer uses the byte-for-byte socket progress
-    /// boundary. A completed prefix of a batch remains written if a later
-    /// record stalls or the carrier is cancelled.
-    pub(crate) async fn flush_counted<W: WriteAllFlush>(
-        &mut self,
-        writer: &mut W,
-        progress: &WriteProgress,
-        mut complete: impl FnMut(usize),
-    ) -> io::Result<()> {
-        if self.records == 0 {
-            return Ok(());
-        }
-        let start = progress.snapshot();
-        {
-            let mut write = std::pin::pin!(writer.write_all_flush(&self.wire));
-            let mut accounted = 0;
-            std::future::poll_fn(|cx| {
-                let poll = write.as_mut().poll(cx);
-                let accepted = if matches!(poll, Poll::Ready(Ok(()))) {
-                    self.wire.len() as u64
-                } else {
-                    progress.snapshot().saturating_sub(start)
-                };
-                while accounted < self.records && self.record_ends[accounted].0 as u64 <= accepted {
-                    complete(self.record_ends[accounted].1);
-                    accounted += 1;
-                }
-                poll
-            })
-            .await?;
-        }
+        write_record_batch(
+            writer,
+            &self.wire,
+            &self.record_ends[..self.records],
+            progress,
+            complete,
+        )
+        .await?;
         self.log_obfs_group();
         self.wire.clear();
         self.records = 0;
@@ -318,14 +281,48 @@ impl LegacySocketBatch {
     }
 }
 
+/// Map completed carrier input bytes to whole Qeli records. Without an exact
+/// boundary, wait for the full flush and never infer completion from wire bytes.
+#[cfg(any(feature = "client", test))]
+async fn write_record_batch<W: WriteAllFlush>(
+    writer: &mut W,
+    wire: &[u8],
+    record_ends: &[(usize, usize)],
+    progress: Option<&WriteProgress>,
+    mut complete: impl FnMut(usize),
+) -> io::Result<()> {
+    if record_ends.is_empty() {
+        return Ok(());
+    }
+    let start = progress.map_or(0, WriteProgress::snapshot);
+    let mut write = std::pin::pin!(writer.write_all_flush(wire));
+    let mut accounted = 0;
+    std::future::poll_fn(|cx| {
+        let poll = write.as_mut().poll(cx);
+        let accepted = if matches!(poll, Poll::Ready(Ok(()))) {
+            wire.len() as u64
+        } else {
+            progress.map_or(0, |progress| progress.snapshot().saturating_sub(start))
+        };
+        while accounted < record_ends.len() && record_ends[accounted].0 as u64 <= accepted {
+            complete(record_ends[accounted].1);
+            accounted += 1;
+        }
+        poll
+    })
+    .await
+}
+
 /// A separate opt-in from legacy socket batching. Only the server can offer it.
 fn recordizer_socket_batch_preference() -> Option<bool> {
     static VALUE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| match std::env::var_os("QELI_RECORDIZER_SOCKET_BATCH").as_deref() {
-        Some(value) if value == "1" => Some(true),
-        Some(value) if value == "0" => Some(false),
-        _ => None,
-    })
+    *VALUE.get_or_init(
+        || match std::env::var_os("QELI_RECORDIZER_SOCKET_BATCH").as_deref() {
+            Some(value) if value == "1" => Some(true),
+            Some(value) if value == "0" => Some(false),
+            _ => None,
+        },
+    )
 }
 
 pub(crate) fn recordizer_socket_batch_requested() -> bool {
@@ -352,6 +349,7 @@ pub(crate) struct RecordizerSocketBatch {
     wire: Vec<u8>,
     records: usize,
     payload_bytes: usize,
+    record_ends: [(usize, usize); RecordizerSocketBatch::MAX_RECORDS],
     logged_group: bool,
 }
 
@@ -365,6 +363,7 @@ impl RecordizerSocketBatch {
     pub(crate) fn push(&mut self, record: &[u8], payload_bytes: usize) -> bool {
         debug_assert!(self.records < Self::MAX_RECORDS);
         self.wire.extend_from_slice(record);
+        self.record_ends[self.records] = (self.wire.len(), payload_bytes);
         self.records += 1;
         self.payload_bytes += payload_bytes;
         self.records == Self::MAX_RECORDS
@@ -375,13 +374,36 @@ impl RecordizerSocketBatch {
             return Ok(0);
         }
         writer.write_all_flush(&self.wire).await?;
+        Ok(self.clear())
+    }
+
+    #[cfg(any(feature = "client", test))]
+    pub(crate) async fn flush_for_carrier<W: WriteAllFlush>(
+        &mut self,
+        writer: &mut W,
+        progress: Option<&WriteProgress>,
+        complete: impl FnMut(usize),
+    ) -> io::Result<()> {
+        write_record_batch(
+            writer,
+            &self.wire,
+            &self.record_ends[..self.records],
+            progress,
+            complete,
+        )
+        .await?;
+        self.clear();
+        Ok(())
+    }
+
+    fn clear(&mut self) -> usize {
         if self.records > 1 && !self.logged_group {
             self.logged_group = true;
             log::info!("Recordizer socket batching wrote multiple ready records");
         }
         self.wire.clear();
         self.records = 0;
-        Ok(std::mem::take(&mut self.payload_bytes))
+        std::mem::take(&mut self.payload_bytes)
     }
 }
 
@@ -399,15 +421,19 @@ mod tests {
         assert_eq!(batch.flush(&mut writer).await.unwrap(), 10);
         let mut got = [0; 9];
         tokio::time::timeout(Duration::from_secs(1), reader.read_exact(&mut got))
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(&got, b"firstlast");
         assert_eq!(batch.flush(&mut writer).await.unwrap(), 0);
         for i in 0..RecordizerSocketBatch::MAX_RECORDS {
-            assert_eq!(batch.push(b"x",1), i + 1 == RecordizerSocketBatch::MAX_RECORDS);
+            assert_eq!(
+                batch.push(b"x", 1),
+                i + 1 == RecordizerSocketBatch::MAX_RECORDS
+            );
         }
         assert_eq!(batch.flush(&mut writer).await.unwrap(), 4);
     }
-
 
     #[tokio::test]
     async fn legacy_socket_batch_drains_a_short_final_group() {
@@ -442,7 +468,7 @@ mod tests {
         let mut finished = Vec::new();
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            batch.flush_counted(&mut writer, &progress, |bytes| finished.push(bytes)),
+            batch.flush_for_carrier(&mut writer, Some(&progress), |bytes| finished.push(bytes)),
         )
         .await;
         assert!(result.is_err());
@@ -454,7 +480,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_socket_batch_obfs_waits_for_confirmed_flush() {
+    async fn legacy_socket_batch_without_progress_waits_for_successful_flush() {
         struct BufferedFailure(WriteProgress);
         impl AsyncWrite for BufferedFailure {
             fn poll_write(
@@ -484,16 +510,16 @@ mod tests {
         let mut finished = Vec::new();
         let mut writer = BufferedFailure(progress.clone());
         assert!(make_batch()
-            .flush_for_carrier(&mut writer, &progress, false, |n| finished.push(n))
+            .flush_for_carrier(&mut writer, None, |n| finished.push(n))
             .await
             .is_err());
         assert_eq!(progress.snapshot(), 6);
         assert!(finished.is_empty());
         make_batch()
-            .flush_for_carrier(&mut tokio::io::sink(), &progress, false, |n| finished.push(n))
+            .flush_for_carrier(&mut tokio::io::sink(), None, |n| finished.push(n))
             .await
             .unwrap();
-        assert_eq!(finished, [10]);
+        assert_eq!(finished, [3, 7]);
     }
 
     use std::sync::atomic::AtomicUsize;
