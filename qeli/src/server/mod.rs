@@ -4302,6 +4302,16 @@ async fn run_worker_inner(
         usage_sweep(state.clone(), worker_services.subscribe()),
     );
     worker_services.spawn(
+        "usage persistence",
+        true,
+        usage_persistence(state.usage.clone(), worker_services.subscribe()),
+    );
+    worker_services.spawn(
+        "session policy",
+        true,
+        session_policy_sweep(state.clone(), worker_services.subscribe()),
+    );
+    worker_services.spawn(
         "UDP loss report",
         true,
         udp_drop_report(state.clone(), worker_services.subscribe()),
@@ -4574,8 +4584,34 @@ async fn udp_drop_report(
     }
 }
 
-/// Collect live and retired session counters, persist usage, and enforce quotas/expiry.
-/// A stop finishes the current cycle before profiles can tear down its resources.
+/// Persist on a separate tick. A slow write must never gate the quota sweep.
+async fn usage_persistence(
+    usage: Arc<usage::UsageStore>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
+        if let Err(error) = usage.flush_async().await {
+            log::error!("usage: periodic flush failed: {error}");
+        }
+    }
+}
+
+async fn session_policy_sweep(
+    state: Arc<ServerState>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
+        // Recheck immutable packet permissions and reduced device caps as well as
+        // absence/disablement: admission may have finished after the reload scan.
+        control::apply_user_policy_to_sessions(&state).await;
+    }
+}
+
+/// Collect live and retired session counters and apply quotas/expiry in memory.
 async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -4583,21 +4619,10 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
     // fresh notice while a long-lived session is not spammed every ten seconds.
     let mut management_notices: HashMap<u64, u8> = HashMap::new();
     while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
-        let usage_snapshot = match state.usage.collect_snapshot_async().await {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                log::error!("usage: cannot collect quota snapshot: {error}");
-                // Required-service termination makes the worker fail closed rather
-                // than silently skipping quota and authorization enforcement.
-                return;
-            }
-        };
-        // Recheck immutable packet permissions and reduced device caps as well as
-        // absence/disablement: admission may have finished after the reload scan.
-        control::apply_user_policy_to_sessions(&state).await;
+        let usage_snapshot = state.usage.collect_snapshot();
 
-        // Admission can finish after a reload's immediate revoke scan. The sweep
-        // closes that race by checking current authorization as well as usage/expiry.
+        // The snapshot is used for warning notices and to find candidates.
+        // Revalidate the policy and fresh bytes when taking a session offline.
         let mut authorized_profiles = HashMap::new();
         // Per-user caps snapshot from the (hot-reloadable) users DB.
         let (limit_gb, expire): (HashMap<String, u64>, HashMap<String, Option<i64>>) = {
@@ -4616,7 +4641,7 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
         let now = usage::now_unix();
 
         let mut live: HashSet<u64> = HashSet::new();
-        let mut to_kick = Vec::new();
+        let mut to_kick: HashMap<String, Vec<_>> = HashMap::new();
         #[cfg(feature = "experimental-roaming")]
         let mut to_notice: Vec<(
             Arc<crate::server::handler::SessionShared>,
@@ -4706,10 +4731,8 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                             }
                         }
                     }
-                    if let Some(reason) =
-                        notify::AccountDisconnect::from_policy(access_revoked, over, expired)
-                    {
-                        to_kick.push((pname.clone(), *ip, s.session_id, reason));
+                    if access_revoked || over || expired {
+                        to_kick.entry(pname.clone()).or_default().push((*ip, s.session_id));
                     }
                 }
             }
@@ -4727,103 +4750,192 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
             }
         }
 
-        if let Err(error) = state.usage.flush_async().await {
-            log::error!("usage: periodic flush failed: {error}");
-        }
+        enforce_usage_disconnects(&state, to_kick).await;
+    }
+}
 
-        #[cfg(feature = "experimental-roaming")]
-        for (pname, ip, session_id, reason) in &to_kick {
-            let profile = { state.profiles.read().await.get(pname).cloned() };
-            if let Some(session) = profile
-                .as_ref()
-                .and_then(|profile| profile.sessions.try_read().ok())
-                .and_then(|sessions| {
-                    sessions
-                        .by_ip
-                        .get(ip)
-                        .filter(|session| session.session_id == *session_id)
-                        .cloned()
-                })
-            {
-                use crate::protocol::control_v2::KickReason;
-                let (reason, message) = match reason {
-                    notify::AccountDisconnect::OverQuota => {
-                        (KickReason::QuotaExceeded, "Data quota exceeded")
-                    }
-                    notify::AccountDisconnect::Expired => {
-                        (KickReason::AccountExpired, "Account expired")
-                    }
-                    notify::AccountDisconnect::AccessRevoked => {
-                        (KickReason::Administrative, "Session revoked")
-                    }
+type UsageKickCandidates = HashMap<String, Vec<(std::net::IpAddr, u64)>>;
+#[cfg(feature = "experimental-roaming")]
+type UsageDisconnect = (String, Arc<handler::SessionShared>, notify::AccountDisconnect);
+
+fn usage_disconnect_reason(
+    user: Option<&crate::config::users::UserEntry>,
+    profile: &str,
+    used_down: u64,
+    now: i64,
+) -> Option<notify::AccountDisconnect> {
+    let allowed = user.is_some_and(|user| user.enabled && user.allowed_on_profile(profile));
+    let over = user.is_some_and(|user| {
+        user.data_limit_gb > 0 && used_down >= user.data_limit_gb.saturating_mul(1_000_000_000)
+    });
+    let expired = user.and_then(|user| user.expire_at).is_some_and(|expiry| now >= expiry);
+    notify::AccountDisconnect::from_policy(!allowed, over, expired)
+}
+
+/// Remove authoritative routing/ingress eligibility before notification I/O.
+async fn enforce_usage_disconnects(state: &ServerState, candidates: UsageKickCandidates) {
+    let mut removed = Vec::new();
+    for (name, candidates) in candidates {
+        let Some(profile) = state.profiles.read().await.get(&name).cloned() else {
+            continue;
+        };
+        // Same lock order as admission. Keep the lease bound until its routes are removed.
+        let _admission = profile.admission.lock().await;
+        let (kicked, routes) = {
+            let users = state.users_db.read().await;
+            let mut sessions = profile.sessions.write().await;
+            let mut kicked = Vec::new();
+            let mut routes = Vec::new();
+            for (ip, id) in candidates {
+                let Some(session) = sessions.by_ip.get(&ip).filter(|s| s.session_id == id).cloned() else {
+                    continue;
                 };
-                let event = crate::protocol::control_v2::ManagementEvent::Kick(
-                    crate::protocol::control_v2::Kick {
-                        reason,
-                        message: message.to_string(),
-                        reconnect_allowed: false,
-                    },
-                );
-                let _ = session.send_management(&event).await;
-            }
-        }
-
-        for (pname, ip, session_id, reason) in to_kick {
-            let profile = { state.profiles.read().await.get(&pname).cloned() };
-            if let Some(profile) = profile {
-                // Quota/expiry removal and lease release must be one admission transaction.
-                // Otherwise a reconnect can reclaim the same device_key lease after by_ip is
-                // cleared but before the old teardown releases it, leaving the new live
-                // session backed by an address the pool considers free.
-                let _admission_guard = profile.admission.lock().await;
-                let mut sessions = profile.sessions.write().await;
-                // Guard on session_id: between the read-lock snapshot above and this
-                // write lock the flagged session may have disconnected and a DIFFERENT
-                // device reconnected onto the same pool IP. Only evict if it's still
-                // the same session (mirrors the handler's own session-cleanup).
-                let still_same = sessions
-                    .by_ip
-                    .get(&ip)
-                    .map(|s| s.session_id == session_id)
-                    .unwrap_or(false);
-                if still_same {
-                    if let Some(s) = sessions.remove(ip) {
-                        let iroutes = sessions.take_client_routes(ip);
-                        drop(sessions);
-                        // Actually DISCONNECT the flagged session — signal its stream tasks
-                        // to stop. Without kick_all it was only unlinked from by_ip: a live
-                        // TCP reader kept forwarding uploads and refreshing liveness, so an
-                        // over-quota / expired user was never cut off (and a UDP writer task
-                        // leaked). This is the teardown, not just a bookkeeping removal.
-                        //
-                        // Until 0.7.12 this comment was only half true: kick_all signalled
-                        // the WRITER, and the TCP reader kept going until the client chose
-                        // to close the socket — right after the IP had been released back
-                        // to the pool. kick_all now raises the per-stream shutdown watch,
-                        // which both halves observe.
-                        s.kick_all();
-                        // Keep the kernel route transition inside admission as well. A
-                        // detached delete could otherwise execute after a reconnect installed
-                        // the same CIDR and tear down the new session's iroute.
-                        let _ = crate::server::handler::program_client_subnet_routes(
-                            false,
-                            &iroutes,
-                            &profile.config.tun.name,
-                        )
-                        .await;
-                        profile.pool.lock().await.release(&s.device_key);
-                        log::info!(
-                            "usage: disconnected '{}' on profile '{}' — {}",
-                            crate::util::log_identity(&s.username),
-                            pname,
-                            reason.detail()
-                        );
-                        notify::fire_enforced_disconnect(&s.username, &pname, reason);
-                        notify::fire_disconnect(&s.username, &pname, s.peer);
+                state.usage.with_download(&session.username, |used| {
+                    let Some(reason) = usage_disconnect_reason(
+                        users.find_user(&session.username), &name, used, usage::now_unix(),
+                    ) else {
+                        return;
+                    };
+                    // Revalidation and removal are serialized with a successful usage reset.
+                    if let Some(session) = sessions.remove(ip) {
+                        session.mark_revoked();
+                        routes.extend(sessions.take_client_routes(ip));
+                        kicked.push((session, reason));
                     }
-                }
+                });
             }
+            (kicked, routes)
+        };
+        if !routes.is_empty() {
+            let _ = handler::program_client_subnet_routes(false, &routes, &profile.config.tun.name).await;
         }
+        let mut pool = profile.pool.lock().await;
+        for (session, reason) in kicked {
+            pool.release(&session.device_key);
+            removed.push((name.clone(), session, reason));
+        }
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    deliver_usage_disconnects(&removed).await;
+
+    for (name, session, reason) in removed {
+        // Also close legacy sessions and writers whose final reason could not be sent.
+        session.kick_all();
+        log::info!(
+            "usage: disconnected '{}' on profile '{}' - {}",
+            crate::util::log_identity(&session.username),
+            name,
+            reason.detail()
+        );
+        notify::fire_enforced_disconnect(&session.username, &name, reason);
+        notify::fire_disconnect(&session.username, &name, session.peer);
+    }
+}
+
+#[cfg(feature = "experimental-roaming")]
+async fn deliver_usage_disconnects(removed: &[UsageDisconnect]) {
+    let mut deliveries = tokio::task::JoinSet::new();
+    for (_, session, reason) in removed {
+        let session = session.clone();
+        let reason = *reason;
+        deliveries.spawn(async move {
+            session.send_enforced_kick(reason).await;
+            session.kick_all();
+        });
+    }
+    // One deadline for the cohort. Revocation is already in force even if all
+    // clients are unreachable. Drop cancels attempts the writers did not finish.
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while deliveries.join_next().await.is_some() {}
+    }).await;
+}
+
+#[cfg(test)]
+mod usage_policy_tests {
+    use super::*;
+
+    #[test]
+    fn downlink_counts_only_packets_accepted_by_the_writer() {
+        let session = client_route_tests::session(108, "10.8.0.2".parse().unwrap());
+        let pool = BufferPool::new(2, 256).unwrap();
+        let (writer, mut reader) = mpsc::channel(1);
+        for len in [100, 150] {
+            let mut packet = pool.try_acquire().unwrap();
+            packet.as_vec_mut().resize(len, 0);
+            session.queue_downlink(&writer, packet);
+        }
+        assert_eq!(reader.try_recv().unwrap().len(), 100);
+        assert!(reader.try_recv().is_err());
+        assert_eq!(session.bytes_sent.load(std::sync::atomic::Ordering::Relaxed), 100);
+        assert_eq!(session.dropped.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    #[tokio::test]
+    async fn usage_disconnect_delivery_does_not_wait_for_previous_session() {
+        fn fixture(id: u64) -> (
+            Arc<handler::SessionShared>,
+            mpsc::Receiver<handler::TerminalManagementWrite>,
+            mpsc::Receiver<()>,
+        ) {
+            let mut session = client_route_tests::session(id, "10.8.0.2".parse().unwrap());
+            Arc::get_mut(&mut session).unwrap().management_v1 = true;
+            let (terminal_management, terminal_rx) = mpsc::channel(1);
+            let (kick_tx, kick_rx) = mpsc::channel(1);
+            session.streams.lock().unwrap().push(handler::StreamHandle {
+                logical_slot_id: 0,
+                ready: true,
+                stream_id: id,
+                tcp_sample: None,
+                codec: Arc::new(std::sync::Mutex::new(crate::protocol::packet::PacketCodec::new([0; 32]))),
+                writer: mpsc::channel(1).0,
+                terminal_management,
+                kick_tx,
+                retire_tx: tokio::sync::watch::channel(false).0,
+                shutdown_tx: tokio::sync::watch::channel(false).0,
+            });
+            session.mark_revoked();
+            (session, terminal_rx, kick_rx)
+        }
+        let (slow, mut slow_rx, _slow_kick) = fixture(109);
+        let (fast, mut fast_rx, mut fast_kick) = fixture(110);
+        let removed = vec![
+            ("tcp".to_owned(), slow, notify::AccountDisconnect::Expired),
+            ("udp".to_owned(), fast, notify::AccountDisconnect::OverQuota),
+        ];
+        let delivery = tokio::spawn(async move { deliver_usage_disconnects(&removed).await });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let stalled = slow_rx.recv().await.unwrap();
+            fast_rx.recv().await.unwrap().sent.send(true).unwrap();
+            fast_kick.recv().await.unwrap();
+            // The first writer has still not acknowledged the frame.
+            stalled.sent.send(true).unwrap();
+        }).await.unwrap();
+        delivery.await.unwrap();
+    }
+
+    #[test]
+    fn revalidation_uses_updated_quota_expiry_and_access() {
+        let mut user = crate::config::users::UserEntry {
+            enabled: true,
+            data_limit_gb: 1,
+            expire_at: Some(60),
+            ..Default::default()
+        };
+        let cap = 1_000_000_000;
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 30),
+                   Some(notify::AccountDisconnect::OverQuota));
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", 0, 30), None);
+        user.data_limit_gb = 2;
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 30), None);
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 60),
+                   Some(notify::AccountDisconnect::Expired));
+        user.expire_at = Some(120);
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 60), None);
+        user.enabled = false;
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 60),
+                   Some(notify::AccountDisconnect::AccessRevoked));
     }
 }
 
@@ -7188,11 +7300,7 @@ async fn run_profile_generation(
                                     continue;
                                 }
                                 queued.as_vec_mut().extend_from_slice(packet);
-                                if writer.try_send(queued).is_err() {
-                                    session
-                                        .dropped
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                }
+                                session.queue_downlink(&writer, queued);
                             }
                         }
                     }

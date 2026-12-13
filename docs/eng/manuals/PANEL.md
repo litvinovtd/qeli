@@ -789,23 +789,28 @@ The quota bar appears when a cap is set. Quota, expiry and counter reset are ava
   file (which holds password hashes and is rewritten on every CRUD), so accounting never
   risks it. The worker writes it atomically; the panel re-reads it on every `/api/usage`
   request and marks who is currently online.
-- **How it accrues.** The worker's usage sweep runs **every 10 s**, reads each live
-  session's byte counters and folds only the delta since the last pass into the lifetime
-  total (idempotent per `session_id`) — so no per-packet work is added to the hot path.
-- **The cap counts DOWNLOAD only** — `used_down` (server→client); 1 GB =
-  1,000,000,000 bytes, `0` = unlimited. Upload (`used_up`) is tracked and displayed but
-  **never capped**, so a user cannot be locked out by sending.
-- **What happens over quota.** A new login is refused at authentication
-  (`AUTH DENIED … download quota exhausted`), and **the same sweep drops the live
-  session**: it is disconnected, its pool IP is released, the log records
-  `usage: disconnected` with `over data quota` or `subscription expired`, and a *Quota breach* notification fires
-  (throttled to once an hour per user so a reconnect loop can't spam). A reached expiry
-  is handled identically.
-- **Setting and resetting** (`POST /api/usage/{username}/limit` and `…/reset`) go through
-  the worker over the control socket, so the authoritative users DB is edited and the file
-  saved. An invalid number is rejected with an error instead of quietly becoming
-  "unlimited" / "never expires". A reset zeroes **both** directions and leaves the cap and
-  expiry alone.
+- **How it accrues.** TCP and UDP count the size of inner packets accepted into
+  the server's outbound queue, including their inner IP headers. Padding,
+  encryption, outer headers and management frames are excluded. The counter
+  measures queue acceptance and does not attest to delivery. Direct Peer
+  traffic that bypasses the server is outside the server's usage counters.
+  Previously stored totals carry forward.
+- **Connection count.** Each successful VPN authentication counts once, including
+  a session that stays idle. Adding a bonded stream or changing the WAN path
+  does not add a connection. After a successful login or traffic collection,
+  the service updates the user's last-seen timestamp.
+- **Download cap.** The cap applies to server-to-client bytes. Upload is recorded
+  separately. A value of 0 means unlimited. Authentication checks the current
+  download counters, including bytes since the last sweep.
+- **Quota and expiry on active connections.** The worker checks active sessions
+  every 10 seconds, independently of saving the sidecar. Before removing a
+  session it checks the current limit, usage, expiry and access again. The
+  worker revokes routing before attempting to deliver the final reason to
+  clients. The entire notification batch shares a two-second deadline.
+- **Changing limits and resetting totals.** These operations run in the worker.
+  A reset clears both directions and keeps the configured cap, expiry and
+  connection count. New traffic during the save counts toward the next total.
+  If publication fails before the file is replaced, the previous totals remain.
 
 ### Issuing a config (Share / QR) — no password needed
 The **Share/QR** button on a user. Give only the public host (pre-filled from

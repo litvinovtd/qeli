@@ -5133,21 +5133,6 @@ async fn handle_udp_auth(
         revoked,
         closing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
-    if let Err(error) = server_state
-        .usage
-        .track_async(
-            session.session_id,
-            session.username.clone(),
-            session.bytes_sent.clone(),
-            session.bytes_recv.clone(),
-        )
-        .await
-    {
-        log::error!("UDP: cannot register usage counters: {error}");
-        sessions.write().await.remove(&addr);
-        profile.pool.lock().await.release(&session.device_key);
-        return;
-    }
     // The writer task outlives this function and needs the rate bucket + byte
     // counter, but `session` is moved into the profile map below — clone first.
     let writer_session = session.clone();
@@ -5292,6 +5277,12 @@ async fn handle_udp_auth(
         log::warn!("UDP AuthOK send failed for {addr}: {error}; admission rolled back");
         return;
     }
+    server_state.usage.track(
+        writer_session.session_id,
+        &writer_session.username,
+        writer_session.bytes_sent.clone(),
+        writer_session.bytes_recv.clone(),
+    );
     // The AuthOK is on the wire — the beacon and cover loops may write to this session now.
     // Set AFTER the sends, not before: the whole point is that nothing precedes it, and the
     // flag exists to make that an invariant rather than a timing accident. See `auth_ok_sent`.
@@ -5426,12 +5417,7 @@ async fn handle_udp_auth(
                                 &mut quic_record,
                             );
                             match egress.socket.send_to(packet, egress.peer).await {
-                                Ok(sent) => {
-                                    writer_session.bytes_sent.fetch_add(
-                                        sent as u64,
-                                        std::sync::atomic::Ordering::Relaxed,
-                                    );
-                                }
+                                Ok(_) => {}
                                 Err(error) => {
                                     log::debug!(
                                         "UDP terminal management send to {} failed: {}",
@@ -5539,6 +5525,9 @@ async fn handle_udp_auth(
                     }
                 }
             };
+            if writer_session.is_revoked() {
+                continue;
+            }
             let mut encrypted_records = Vec::with_capacity(payloads.len());
             for payload in payloads {
                 if !handler::encrypt_server_stream_payload(
@@ -5592,11 +5581,10 @@ async fn handle_udp_auth(
                                 .to_vec()
                         })
                         .collect();
-                    let mut sent_wire_len = 0u64;
                     while batch_sent < wire_datagrams.len() {
                         // Each datagram here is a complete record. Leave unsent records
                         // for the per-record path if PMTU changed between batch calls.
-                        if !writer_egress.snapshot_is_current(&egress) {
+                        if writer_session.is_revoked() || !writer_egress.snapshot_is_current(&egress) {
                             break;
                         }
                         let end = (batch_sent + crate::transport_core::udp_batch::MAX_BATCH)
@@ -5611,12 +5599,6 @@ async fn handle_udp_auth(
                         match sent {
                             Ok(0) => break,
                             Ok(sent) => {
-                                sent_wire_len += wire_datagrams[batch_sent..batch_sent + sent]
-                                    .iter()
-                                    .map(|packet| {
-                                        (packet.len() + egress.socket.seal_overhead()) as u64
-                                    })
-                                    .sum::<u64>();
                                 batch_sent += sent;
                             }
                             Err(error) => {
@@ -5631,11 +5613,6 @@ async fn handle_udp_auth(
                             }
                         }
                     }
-                    if sent_wire_len > 0 {
-                        writer_session
-                            .bytes_sent
-                            .fetch_add(sent_wire_len, std::sync::atomic::Ordering::Relaxed);
-                    }
                 }
             }
             for encrypted_record in encrypted_records.into_iter().skip(batch_sent) {
@@ -5643,6 +5620,9 @@ async fn handle_udp_auth(
                     let mut retried_at_floor = false;
                     let mut budget_restarts = 0u8;
                     'budget_attempt: loop {
+                        if writer_session.is_revoked() {
+                            break 'budget_attempt;
+                        }
                         // One complete encrypted record uses one immutable egress snapshot. A
                         // concurrent commit may affect the next record, never split fragments
                         // of this one across old and new paths.
@@ -5691,6 +5671,9 @@ async fn handle_udp_auth(
                             if !delay.is_zero() {
                                 tokio::time::sleep(delay).await;
                             }
+                            if writer_session.is_revoked() {
+                                break 'budget_attempt;
+                            }
                             // Pacing can outlive a downgrade. Rebuild unsent fragments
                             // with a NEW record_id, preserving the immutable ciphertext.
                             if !writer_egress.snapshot_is_current(&egress) {
@@ -5718,7 +5701,6 @@ async fn handle_udp_auth(
                                         .to_vec()
                                 })
                                 .collect();
-                            let mut sent_wire_len = 0u64;
                             let mut send_error = None;
                             let mut offset = 0usize;
                             while offset < wire_datagrams.len() {
@@ -5745,12 +5727,6 @@ async fn handle_udp_auth(
                                         break;
                                     }
                                     Ok(sent) => {
-                                        sent_wire_len += wire_datagrams[offset..offset + sent]
-                                            .iter()
-                                            .map(|packet| {
-                                                (packet.len() + egress.socket.seal_overhead()) as u64
-                                            })
-                                            .sum::<u64>();
                                         offset += sent;
                                     }
                                     Err(error) => {
@@ -5758,11 +5734,6 @@ async fn handle_udp_auth(
                                         break;
                                     }
                                 }
-                            }
-                            if sent_wire_len > 0 {
-                                writer_session
-                                    .bytes_sent
-                                    .fetch_add(sent_wire_len, std::sync::atomic::Ordering::Relaxed);
                             }
                             if let Some(error) = send_error {
                                 if is_message_too_long(&error)
@@ -5793,9 +5764,8 @@ async fn handle_udp_auth(
                             break 'budget_attempt;
                         }
 
-                        // Build the actual wire datagram before accounting. Only a successful
-                        // send is charged; a local EMSGSIZE after a path change downgrades the
-                        // session and retries the SAME encrypted record through DATA_FRAG.
+                        // Pace on actual wire bytes. A local EMSGSIZE after a path change
+                        // downgrades the session and retries the same encrypted record.
                         let packet_number = if egress.framing.uses_packet_number() {
                             writer_pn.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                         } else {
@@ -5813,6 +5783,9 @@ async fn handle_udp_auth(
                         if !delay.is_zero() {
                             tokio::time::sleep(delay).await;
                         }
+                        if writer_session.is_revoked() {
+                            break 'budget_attempt;
+                        }
                         if !writer_egress.snapshot_is_current(&egress) {
                             budget_restarts += 1;
                             if budget_restarts > 2 {
@@ -5822,11 +5795,7 @@ async fn handle_udp_auth(
                             continue 'budget_attempt;
                         }
                         match egress.socket.send_to(pkt, egress.peer).await {
-                            Ok(sent) => {
-                                writer_session
-                                    .bytes_sent
-                                    .fetch_add(sent as u64, std::sync::atomic::Ordering::Relaxed);
-                            }
+                            Ok(_) => {}
                             Err(error)
                                 if data_frag_enabled
                                     && is_message_too_long(&error)

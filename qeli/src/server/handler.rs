@@ -723,6 +723,17 @@ impl SessionShared {
         Some((streams[i].writer.clone(), self.wire_pool.clone()))
     }
 
+    /// Count a routed plaintext packet once when its writer accepts it. This is
+    /// shared by TCP and UDP and excludes carrier overhead and protocol control traffic.
+    pub(super) fn queue_downlink(&self, writer: &mpsc::Sender<PooledBuffer>, packet: PooledBuffer) {
+        let len = packet.len() as u64;
+        if writer.try_send(packet).is_ok() {
+            self.bytes_sent.fetch_add(len, Ordering::Relaxed);
+        } else {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Queue one authenticated management event on every live carrier. CONTROL_V2 frames
     /// use the ordinary bounded queue for advisory NOTICE, while terminal KICK uses a priority
     /// lane and waits for an authenticated client ACK. A false return means the peer is legacy,
@@ -733,7 +744,37 @@ impl SessionShared {
         &self,
         event: &crate::protocol::control_v2::ManagementEvent,
     ) -> bool {
-        if !self.management_v1 || self.is_revoked() {
+        self.deliver_management(event, false).await
+    }
+
+    /// After local policy revocation the writer can still send the terminal reason.
+    /// UDP no longer processes client acknowledgements for a revoked session.
+    #[cfg(feature = "experimental-roaming")]
+    pub(super) async fn send_enforced_kick(
+        &self,
+        reason: super::notify::AccountDisconnect,
+    ) {
+        use crate::protocol::control_v2::{Kick, KickReason, ManagementEvent};
+        let (reason, message) = match reason {
+            super::notify::AccountDisconnect::OverQuota => (KickReason::QuotaExceeded, "Data quota exceeded"),
+            super::notify::AccountDisconnect::Expired => (KickReason::AccountExpired, "Account expired"),
+            super::notify::AccountDisconnect::AccessRevoked => (KickReason::Administrative, "Session revoked"),
+        };
+        let event = ManagementEvent::Kick(Kick {
+            reason,
+            message: message.to_string(),
+            reconnect_allowed: false,
+        });
+        let _ = self.deliver_management(&event, true).await;
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    async fn deliver_management(
+        &self,
+        event: &crate::protocol::control_v2::ManagementEvent,
+        locally_revoked: bool,
+    ) -> bool {
+        if !self.management_v1 || (self.is_revoked() && !locally_revoked) {
             return false;
         }
         let message_id: u32 = rand::random();
@@ -745,8 +786,10 @@ impl SessionShared {
             }
         };
         if matches!(event, crate::protocol::control_v2::ManagementEvent::Kick(_)) {
-            let (ack_sender, ack_receiver) = tokio::sync::oneshot::channel();
-            {
+            let ack_receiver = if locally_revoked {
+                None
+            } else {
+                let (ack_sender, ack_receiver) = tokio::sync::oneshot::channel();
                 let mut pending = lock_or_recover(&self.management_acks, "send_management_acks");
                 // A random collision must not replace an in-flight terminal receipt.
                 if pending.contains_key(&message_id) {
@@ -754,7 +797,8 @@ impl SessionShared {
                     return false;
                 }
                 pending.insert(message_id, ack_sender);
-            }
+                Some(ack_receiver)
+            };
             let writers = lock_or_recover(&self.streams, "send_terminal_management")
                 .iter()
                 .filter(|stream| stream.ready)
@@ -774,7 +818,10 @@ impl SessionShared {
                 }
             }
             if receipts.is_empty() {
-                lock_or_recover(&self.management_acks, "send_management_acks").remove(&message_id);
+                if ack_receiver.is_some() {
+                    lock_or_recover(&self.management_acks, "send_management_acks")
+                        .remove(&message_id);
+                }
                 return false;
             }
             let write_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -787,6 +834,9 @@ impl SessionShared {
                     written = true;
                 }
             }
+            let Some(ack_receiver) = ack_receiver else {
+                return written;
+            };
             if !written {
                 lock_or_recover(&self.management_acks, "send_management_acks").remove(&message_id);
                 return false;
@@ -907,6 +957,12 @@ impl SessionShared {
                 break;
             }
         }
+    }
+
+    /// Stop admitting data or new carriers before a policy kick is sent.
+    pub(super) fn mark_revoked(&self) {
+        let _streams = lock_or_recover(&self.streams, "mark_revoked");
+        self.revoked.store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// All streams' kick channels (used by control-plane kick / supersede).
@@ -1578,19 +1634,6 @@ where
                 // the report stays here, and both surfaces show it as unknown.
                 client_info: Arc::new(std::sync::Mutex::new(None)),
             });
-            if let Err(error) = server_state
-                .usage
-                .track_async(
-                    session.session_id,
-                    session.username.clone(),
-                    session.bytes_sent.clone(),
-                    session.bytes_recv.clone(),
-                )
-                .await
-            {
-                profile.pool.lock().await.release(&dkey);
-                return Err(error.context("cannot register usage counters"));
-            }
             #[cfg(target_os = "linux")]
             if let Some(roaming) = &session.tcp_roaming {
                 use crate::protocol::capabilities::client_capability::TCP_SLOT_PROBE_V1;
@@ -1724,6 +1767,13 @@ where
             session
                 .ndp_ready
                 .store(true, std::sync::atomic::Ordering::Release);
+
+            server_state.usage.track(
+                session.session_id,
+                &session.username,
+                session.bytes_sent.clone(),
+                session.bytes_recv.clone(),
+            );
 
             // Client-visible admission commits at AUTH OK. Keeping the profile admission
             // guard through this small write prevents a concurrent TCP/UDP reconnect from
@@ -3457,9 +3507,6 @@ async fn run_stream<R, W>(
                                     delivered = false;
                                     break 'terminal;
                                 }
-                                session
-                                    .bytes_sent
-                                    .fetch_add(frame.len() as u64, Ordering::Relaxed);
                                 last_tx_ms = base.elapsed().as_millis() as u64;
                                 heartbeat_deadline = tokio::time::Instant::now()
                                     + crate::protocol::randomized_heartbeat_delay(
@@ -3511,6 +3558,9 @@ async fn run_stream<R, W>(
                             }
                             break 'writer;
                         };
+                        if session.is_revoked() {
+                            continue;
+                        }
                         let opportunistic = session.recordizer.as_ref().is_some_and(|mux| mux.batch.mode == "opportunistic");
                         let mut packets = Vec::new();
                         if opportunistic && !shaper.stealth() && session.bandwidth_limit_mbps.load(Ordering::Relaxed) == 0 {
@@ -3589,8 +3639,10 @@ async fn run_stream<R, W>(
                         } else if !delay.is_zero() {
                             tokio::time::sleep(delay).await;
                         }
+                        if session.is_revoked() {
+                            continue 'writer;
+                        }
                         let packet_len = packet.len();
-                        session.bytes_sent.fetch_add(packet_len as u64, Ordering::Relaxed);
                         if let Some(mux) = recordizer.as_mut() {
                             let ready = mux.push(packet.as_ref(), std::time::Instant::now());
                             drop(packet);
@@ -4530,10 +4582,7 @@ pub async fn verify_client_auth(
     }
     if data_limit_gb > 0 {
         // The cap applies to DOWNLOAD only (server→client); uploads are unmetered.
-        let used = server_state
-            .usage
-            .used_down_async(username.to_owned())
-            .await?;
+        let used = server_state.usage.used_down(username);
         if used >= data_limit_gb.saturating_mul(1_000_000_000) {
             log::warn!(
                 "AUTH DENIED {} {}: user={} — download quota exhausted ({} / {} GB down)",

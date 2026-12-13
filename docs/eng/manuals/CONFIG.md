@@ -1795,7 +1795,7 @@ The file is flat-INI, written atomically by `add-client` and the web panel. Full
 | `allowed_networks` | `[]` | destination ACL — a nonempty list overrides the group; empty inherits its ACL, or allows any destination when the group has no ACL |
 | `bandwidth.limit_mbps` | `0` | per-user rate cap in Mbit/s (`0` = unlimited or from the group), applied independently to concurrent upload and download; multipath streams share their direction's cap |
 | `bandwidth.burst_mbps` | `0` | legacy compatibility field: stored in INI; no separate burst limit is enforced |
-| `data_limit_gb` | `0` | lifetime data cap in GB (`0` = unlimited), counted on **download only** (server→client, `used_down`); upload is tracked separately (`used_up`) but does NOT count against the cap. Enforced at auth and by the usage sweep (over-quota live sessions are disconnected). Consumption is tracked in the `usage.json` sidecar |
+| `data_limit_gb` | `0` | lifetime download cap in decimal GB. The server counts the inner bytes it queues for the client and checks fresh totals at login and during periodic enforcement. See [Usage & quotas](PANEL.md#usage--quotas) |
 | `expire_at` | — | account expiry as a Unix timestamp (seconds); absent = never expires. Past it the user is rejected at auth and disconnected by the sweep |
 | `metadata.<key>` | — | free-form string annotations (repeatable, one per `<key>`); stored as-is, not interpreted by the server |
 | `peer_direct_disabled` | `false` | Keeps an account on server forwarding while preserving its VPN access. A user reload withdraws any live direct grants. |

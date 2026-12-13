@@ -11,7 +11,7 @@
 //! packet path has no additional work.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -65,6 +65,14 @@ struct Inner {
     /// In-memory: `(down, up)` already folded for a live `session_id` (idempotency).
     committed: HashMap<u64, (u64, u64)>,
     tracked: HashMap<u64, SessionCounters>,
+    by_user: HashMap<String, HashSet<u64>>,
+    resetting: Option<PendingReset>,
+}
+
+struct PendingReset {
+    user: String,
+    down: u64,
+    up: u64,
 }
 
 struct SessionCounters {
@@ -87,6 +95,8 @@ struct UsageIo {
 pub struct UsageStore {
     path: String,
     inner: Mutex<Inner>,
+    /// Serializes disk publication without holding the accounting mutex during I/O.
+    writer: Mutex<()>,
     io: Mutex<Option<UsageIo>>,
     /// When set, this handle NEVER writes: `flush` is a no-op and `Drop` does nothing.
     ///
@@ -118,6 +128,7 @@ impl UsageStore {
                 usage,
                 ..Inner::default()
             }),
+            writer: Mutex::new(()),
             io: Mutex::new(None),
             read_only: false,
         })
@@ -144,6 +155,7 @@ impl UsageStore {
                 usage,
                 ..Inner::default()
             }),
+            writer: Mutex::new(()),
             io: Mutex::new(None),
             read_only: true,
         }
@@ -168,14 +180,25 @@ impl UsageStore {
     /// Retain counters, not the session or its resources. Writers may outlive the registry
     /// entry; keeping the atomic pair lets the next sweep account for their final bytes.
     pub fn track(&self, session_id: u64, user: &str, down: Arc<AtomicU64>, up: Arc<AtomicU64>) {
-        self.lock()
-            .tracked
-            .entry(session_id)
-            .or_insert_with(|| SessionCounters {
-                user: user.to_string(),
-                down,
-                up,
-            });
+        use std::collections::hash_map::Entry;
+        let mut inner = self.lock();
+        let Entry::Vacant(slot) = inner.tracked.entry(session_id) else {
+            return;
+        };
+        slot.insert(SessionCounters {
+            user: user.to_owned(),
+            down,
+            up,
+        });
+        inner
+            .by_user
+            .entry(user.to_owned())
+            .or_default()
+            .insert(session_id);
+        inner.committed.insert(session_id, (0, 0));
+        let usage = inner.usage.entry(user.to_owned()).or_default();
+        usage.sessions = usage.sessions.saturating_add(1);
+        usage.last_seen = now_unix();
     }
 
     fn fold_inner(g: &mut Inner, session_id: u64, user: &str, cur_down: u64, cur_up: u64) {
@@ -184,11 +207,15 @@ impl UsageStore {
             let first = !g.committed.contains_key(&session_id);
             g.committed
                 .insert(session_id, (cur_down.max(prev_down), cur_up.max(prev_up)));
+            let down = cur_down.saturating_sub(prev_down);
+            let up = cur_up.saturating_sub(prev_up);
+            if let Some(reset) = g.resetting.as_mut().filter(|reset| reset.user == user) {
+                reset.down = reset.down.saturating_add(down);
+                reset.up = reset.up.saturating_add(up);
+            }
             let e = g.usage.entry(user.to_string()).or_default();
-            e.used_down = e
-                .used_down
-                .saturating_add(cur_down.saturating_sub(prev_down));
-            e.used_up = e.used_up.saturating_add(cur_up.saturating_sub(prev_up));
+            e.used_down = e.used_down.saturating_add(down);
+            e.used_up = e.used_up.saturating_add(up);
             e.used_bytes = e.used_down.saturating_add(e.used_up);
             e.last_seen = now_unix();
             if first {
@@ -219,13 +246,20 @@ impl UsageStore {
             );
             if finished {
                 inner.committed.remove(id);
+                if let Some(ids) = inner.by_user.get_mut(&counters.user) {
+                    ids.remove(id);
+                    if ids.is_empty() {
+                        inner.by_user.remove(&counters.user);
+                    }
+                }
             }
             !finished
         });
         inner.tracked = tracked;
     }
 
-    pub fn collect(&self) {
+    #[cfg(test)]
+    fn collect(&self) {
         Self::collect_inner(&mut self.lock());
     }
 
@@ -241,19 +275,31 @@ impl UsageStore {
     /// Lifetime DOWNLOAD total (server→client). This is the direction the data cap
     /// limits, so quota enforcement reads this, not the combined total.
     pub fn used_down(&self, user: &str) -> u64 {
-        self.lock()
-            .usage
-            .get(user)
-            .map(|u| u.used_down)
-            .unwrap_or(0)
+        self.with_download(user, |used| used)
+    }
+
+    /// Check the persisted total plus unswept bytes. A synchronous decision can
+    /// commit under this lock so a concurrent reset cannot invalidate it mid-flight.
+    pub fn with_download<R>(&self, user: &str, decide: impl FnOnce(u64) -> R) -> R {
+        let inner = self.lock();
+        let mut used = inner.usage.get(user).map_or(0, |entry| entry.used_down);
+        if let Some(ids) = inner.by_user.get(user) {
+            for id in ids {
+                let current = inner.tracked[id].down.load(Ordering::Relaxed);
+                let committed = inner.committed.get(id).map_or(0, |(down, _)| *down);
+                used = used.saturating_add(current.saturating_sub(committed));
+            }
+        }
+        let result = decide(used);
+        drop(inner);
+        result
     }
 
     /// Zero a user's counters and persist the change as one transaction.
     ///
-    /// Keep the mutex across serialization and atomic replacement so the usage sweep cannot
-    /// fold a delta between mutation and publication. Failures before rename restore the
-    /// previous counters. If rename succeeded but directory sync failed, retain the published
-    /// reset and report uncertain durability; restoring memory would disagree with the file.
+    /// Serialize writers and track traffic arriving during publication separately.
+    /// Keep the existing total until publication succeeds, including the case in
+    /// which rename succeeded but the final directory sync reported uncertainty.
     pub fn reset_and_flush(&self, user: &str) -> anyhow::Result<()> {
         self.reset_with_writer(user, |path, bytes| crate::util::write_atomic(path, bytes))
     }
@@ -266,42 +312,48 @@ impl UsageStore {
         if self.read_only {
             anyhow::bail!("cannot reset usage through a read-only store");
         }
-        let mut inner = self.lock();
-        // Advance live baselines before resetting, including traffic not swept yet.
-        Self::collect_inner(&mut inner);
-        let previous = inner.usage.get(user).cloned();
-        if let Some(usage) = inner.usage.get_mut(user) {
-            usage.used_down = 0;
-            usage.used_up = 0;
-            usage.used_bytes = 0;
-        }
-        let result = serde_json::to_vec_pretty(&inner.usage)
-            .map_err(|error| anyhow::anyhow!("failed to encode {}: {error}", self.path))
-            .and_then(|json| {
-                write(&self.path, &json)
-                    .map_err(|error| error.context(format!("failed to persist {}", self.path)))
+        let _writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let mut usage = {
+            let mut inner = self.lock();
+            Self::collect_inner(&mut inner);
+            inner.resetting = Some(PendingReset {
+                user: user.to_owned(),
+                down: 0,
+                up: 0,
             });
-        if let Err(error) = result {
-            // Publication is irreversible here. Preserve the typed cause through context,
-            // so the control API can distinguish uncertainty from an unchanged store.
-            if crate::util::atomic_write_was_published(&error) {
-                return Err(error);
-            }
-            match previous {
-                Some(usage) => {
-                    inner.usage.insert(user.to_string(), usage);
-                }
-                None => {
-                    inner.usage.remove(user);
-                }
-            }
-            return Err(error);
+            inner.usage.clone()
+        };
+        if let Some(entry) = usage.get_mut(user) {
+            entry.used_down = 0;
+            entry.used_up = 0;
+            entry.used_bytes = 0;
         }
-        Ok(())
+        let result = self.persist_snapshot(&usage, write);
+        let mut inner = self.lock();
+        Self::collect_inner(&mut inner);
+        let reset = inner.resetting.take().expect("writer owns pending reset");
+        let published = result
+            .as_ref()
+            .err()
+            .is_some_and(crate::util::atomic_write_was_published);
+        if result.is_ok() || published {
+            if let Some(entry) = inner.usage.get_mut(user) {
+                entry.used_down = reset.down;
+                entry.used_up = reset.up;
+                entry.used_bytes = reset.down.saturating_add(reset.up);
+            }
+        }
+        result
     }
 
     pub fn snapshot(&self) -> HashMap<String, UserUsage> {
         self.lock().usage.clone()
+    }
+
+    pub fn collect_snapshot(&self) -> HashMap<String, UserUsage> {
+        let mut inner = self.lock();
+        Self::collect_inner(&mut inner);
+        inner.usage.clone()
     }
 
     fn io_sender(&self) -> anyhow::Result<tokio::sync::mpsc::Sender<UsageJob>> {
@@ -373,37 +425,6 @@ impl UsageStore {
         tokio::task::spawn_blocking(move || store.flush()).await?
     }
 
-    /// Mutex waits and persistence run on the store's bounded FIFO worker.
-    pub async fn track_async(
-        self: &Arc<Self>,
-        session_id: u64,
-        user: String,
-        down: Arc<AtomicU64>,
-        up: Arc<AtomicU64>,
-    ) -> anyhow::Result<()> {
-        let store = self.clone();
-        self.run_io(move || {
-            store.track(session_id, &user, down, up);
-        })
-        .await
-    }
-
-    pub async fn collect_snapshot_async(
-        self: &Arc<Self>,
-    ) -> anyhow::Result<HashMap<String, UserUsage>> {
-        let store = self.clone();
-        self.run_io(move || {
-            store.collect();
-            store.snapshot()
-        })
-        .await
-    }
-
-    pub async fn used_down_async(self: &Arc<Self>, user: String) -> anyhow::Result<u64> {
-        let store = self.clone();
-        self.run_io(move || store.used_down(&user)).await
-    }
-
     pub async fn reset_and_flush_async(self: &Arc<Self>, user: String) -> anyhow::Result<()> {
         let store = self.clone();
         self.run_io(move || store.reset_and_flush(&user)).await?
@@ -459,15 +480,19 @@ impl UsageStore {
             log::trace!("usage: flush skipped (read-only handle)");
             return Ok(());
         }
-        // Serialize and replace while holding the same lock used by reset_and_flush. If a
-        // periodic flush took a snapshot and released the lock before writing, it could write
-        // that stale snapshot *after* a successful admin reset and silently undo the reset.
-        let mut inner = self.lock();
-        Self::collect_inner(&mut inner);
-        let json = serde_json::to_vec_pretty(&inner.usage)
+        let _writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        self.persist_snapshot(&self.collect_snapshot(), write)
+    }
+
+    fn persist_snapshot(
+        &self,
+        usage: &HashMap<String, UserUsage>,
+        write: impl FnOnce(&str, &[u8]) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let json = serde_json::to_vec_pretty(usage)
             .map_err(|error| anyhow::anyhow!("failed to encode {}: {error}", self.path))?;
         write(&self.path, &json)
-            .map_err(|error| anyhow::anyhow!("failed to persist {}: {error}", self.path))
+            .map_err(|error| error.context(format!("failed to persist {}", self.path)))
     }
 }
 
@@ -530,7 +555,7 @@ mod tests {
         down.fetch_add(20, Ordering::Relaxed);
         store.shutdown_async().await.unwrap();
         assert_eq!(UsageStore::load_read_only(&path).used_down("alice"), 20);
-        assert!(store.used_down_async("alice".into()).await.is_err());
+        assert!(store.flush_async().await.is_err());
         store.shutdown_async().await.unwrap(); // A cancelled/finished drain can be retried.
         drop((down, up, store));
         std::fs::remove_file(path).unwrap();
@@ -595,17 +620,14 @@ mod tests {
         let resetting = store.clone();
         let reset =
             tokio::spawn(async move { resetting.reset_and_flush_async("alice".into()).await });
-        let tracking = store.clone();
-        let track = tokio::spawn(async move {
-            tracking
-                .track_async(
-                    73,
-                    "bob".into(),
-                    Arc::new(AtomicU64::new(30)),
-                    Arc::new(AtomicU64::new(0)),
-                )
-                .await
-        });
+        store.track(
+            73,
+            "bob",
+            Arc::new(AtomicU64::new(30)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        assert_eq!(store.used_down("bob"), 30);
+        assert_eq!(store.collect_snapshot()["alice"].used_down, 700);
         // A single-thread Tokio runtime must still serve timers while both disk
         // I/O and the reset's mutex acquisition are blocked on owned OS threads.
         tokio::time::timeout(
@@ -616,16 +638,14 @@ mod tests {
         .unwrap();
         assert!(!flush.is_finished());
         assert!(!reset.is_finished());
-        assert!(!track.is_finished());
         release.send(()).unwrap();
         flush.await.unwrap().unwrap();
         reset.await.unwrap().unwrap();
-        track.await.unwrap().unwrap();
         down.fetch_add(20, Ordering::Relaxed);
         store.flush_async().await.unwrap();
-        assert_eq!(store.used_down_async("alice".into()).await.unwrap(), 20);
+        assert_eq!(store.used_down("alice"), 20);
         assert_eq!(UsageStore::load_read_only(&path).used_down("alice"), 20);
-        assert_eq!(store.used_down_async("bob".into()).await.unwrap(), 30);
+        assert_eq!(store.used_down("bob"), 30);
         drop((down, up, store));
         std::fs::remove_file(path).unwrap();
     }
@@ -640,10 +660,7 @@ mod tests {
             .flush_with_writer_async(|_, _| anyhow::bail!("injected write failure"))
             .await
             .is_err());
-        assert_eq!(
-            store.collect_snapshot_async().await.unwrap()["alice"].used_down,
-            90
-        );
+        assert_eq!(store.collect_snapshot()["alice"].used_down, 90);
         store.flush_async().await.unwrap();
         assert_eq!(
             store.reload_snapshot_async().await.unwrap()["alice"].used_down,
@@ -754,6 +771,44 @@ mod tests {
     }
 
     #[test]
+    fn idle_sessions_count_and_admission_reads_unswept_bytes() {
+        let store = UsageStore::load(&empty_store_path("idle-fresh")).unwrap();
+        let (down, up) = counters(&store, 124);
+        assert_eq!(store.snapshot()["alice"].sessions, 1);
+        assert!(store.snapshot()["alice"].last_seen > 0);
+        store.track(124, "alice", down.clone(), up);
+        down.store(1_000_000_000, Ordering::Relaxed);
+        assert_eq!(store.snapshot()["alice"].used_down, 0);
+        assert_eq!(store.used_down("alice"), 1_000_000_000);
+        assert_eq!(store.collect_snapshot()["alice"].sessions, 1);
+        assert_eq!(store.used_down("alice"), 1_000_000_000);
+    }
+
+    #[test]
+    fn concurrent_reset_retains_traffic_incurred_during_publication() {
+        let path = empty_store_path("reset-concurrent");
+        let store = UsageStore::load(&path).unwrap();
+        let (down, up) = counters(&store, 125);
+        down.store(u64::MAX - 3, Ordering::Relaxed);
+        store
+            .reset_with_writer("alice", |path, bytes| {
+                assert!(store.used_down("alice") >= u64::MAX - 3);
+                // Simulate other live traffic being collected during the disk write.
+                let (second_down, second_up) = counters(&store, 126);
+                second_down.store(17, Ordering::Relaxed);
+                second_up.store(3, Ordering::Relaxed);
+                assert_eq!(store.collect_snapshot()["alice"].used_down, u64::MAX);
+                crate::util::write_atomic(path, bytes)
+            })
+            .unwrap();
+        assert_eq!(store.used_down("alice"), 17);
+        assert_eq!(store.snapshot()["alice"].used_up, 3);
+        assert_eq!(store.snapshot()["alice"].sessions, 2);
+        drop((down, up, store));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn fold_counts_each_session_once() {
         let s = UsageStore::load(&empty_store_path("a4")).unwrap();
         s.fold(1, "alice", 80, 20); // down 80, up 20
@@ -842,6 +897,7 @@ mod tests {
         let store = UsageStore {
             path: unwritable_path.to_string_lossy().into_owned(),
             inner: Mutex::new(Inner::default()),
+            writer: Mutex::new(()),
             io: Mutex::new(None),
             read_only: false,
         };
