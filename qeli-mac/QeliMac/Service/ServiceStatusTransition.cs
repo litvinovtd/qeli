@@ -12,6 +12,29 @@ internal static class ServiceStatusTransition
         enableConnection();
     }
 
+    internal static void RunWithConnectionIntent(Func<bool> desiredConnected, Action<bool> setDesired, Action start)
+    {
+        bool alreadyRequested = desiredConnected();
+        try
+        {
+            setDesired(true);
+            start();
+        }
+        catch (Exception startupFailure)
+        {
+            if (!alreadyRequested)
+            {
+                try { setDesired(false); }
+                catch (Exception rollbackFailure)
+                {
+                    throw new AggregateException("Daemon start and connection intent rollback both failed",
+                        startupFailure, rollbackFailure);
+                }
+            }
+            throw;
+        }
+    }
+
     internal static void CompleteStop(IEnumerable<Action> recoveries,
         Func<ServiceStatus?> readStatus, Action<VpnStatus, string?, bool> publish)
     {

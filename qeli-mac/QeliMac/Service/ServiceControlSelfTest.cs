@@ -72,38 +72,60 @@ internal static class ServiceControlSelfTest
         int starts = 0, stops = 0, loads = 0;
         var lifecycle = new DaemonLifecycle(() => { loads++; throw new InvalidDataException("profile invalid"); }, _ => { starts++; return true; }, () => stops++, _ => {}, _ => {});
         Check("fresh daemon with no tunnel can use idle cadence", lifecycle.CanIdle);
-        lifecycle.Step(true); lifecycle.Step(true);
+        lifecycle.Step(() => true); lifecycle.Step(() => true);
         Check("profile read failure remains Error and does not loop starts", lifecycle.Snapshot.status == VpnStatus.Error && loads == 1 && starts == 0);
         lifecycle.Shutdown();
         Check("shutdown after rejected profile confirms idle state without network cleanup",
             lifecycle.Snapshot.status == VpnStatus.Disconnected && stops == 0);
-        lifecycle = new(() => first, _ => false, () => stops++, _ => {}, _ => {}); lifecycle.Step(true);
+        lifecycle = new(() => first, _ => false, () => stops++, _ => {}, _ => {}); lifecycle.Step(() => true);
         Check("Start refusal remains Error and partial ownership cannot idle",
             lifecycle.Snapshot.status == VpnStatus.Error && !lifecycle.Started && !lifecycle.CanIdle);
         stops = 0; lifecycle.Shutdown();
         Check("partial refused Start still cleans on shutdown", stops == 1 && lifecycle.Snapshot.status == VpnStatus.Disconnected);
         stops = 0;
         lifecycle = new(() => first, _ => throw new IOException("partial start"), () => stops++, _ => {}, _ => {});
-        lifecycle.Step(true); lifecycle.Shutdown();
+        lifecycle.Step(() => true); lifecycle.Shutdown();
         Check("throwing partial Start retains cleanup responsibility", stops == 1 && lifecycle.Snapshot.status == VpnStatus.Disconnected);
         bool failStop = true; starts = 0; stops = 0;
         lifecycle = new(() => first, _ => { starts++; return true; }, () => { stops++; if (failStop) throw new IOException("DNS restore failed"); }, _ => {}, _ => {});
-        lifecycle.Step(true); lifecycle.Observe(VpnStatus.Connected, "ready"); lifecycle.Step(false);
+        lifecycle.Step(() => true); lifecycle.Observe(VpnStatus.Connected, "ready"); lifecycle.Step(() => false);
         Check("failed cleanup retries exactly three times", stops == 3 && lifecycle.Snapshot.status == VpnStatus.Error);
         lifecycle.Observe(VpnStatus.Connected, "late callback");
         Check("late worker callback cannot erase cleanup Error", lifecycle.Snapshot.status == VpnStatus.Error && lifecycle.Snapshot.extra!.Contains("DNS restore failed"));
-        lifecycle.Step(true);
+        lifecycle.Step(() => true);
         Check("failed cleanup refuses restart, network polling and idle cadence",
             starts == 1 && !lifecycle.CanPoll && !lifecycle.CanIdle);
         Check("shutdown with surviving ownership refuses false success", Fails(lifecycle.Shutdown) && lifecycle.Snapshot.status == VpnStatus.Error);
         VpnStatus published = VpnStatus.Disconnected; string? publishedDetail = null;
         lifecycle.Publish((state, detail) => { published = state; publishedDetail = detail; });
         Check("final publication retains failed shutdown status and detail", published == VpnStatus.Error && publishedDetail?.Contains("disconnect incomplete") == true);
-        failStop = false; lifecycle.Step(false);
+        failStop = false;
+        int stopsBeforeRecovery = stops;
+        lifecycle.Step(() => true);
+        Check("pending cleanup is retried before a new connection starts",
+            stops == stopsBeforeRecovery + 1 && starts == 2 && lifecycle.CanPoll);
+        lifecycle.Step(() => false);
         Check("successful cleanup clears ownership and permits idle cadence",
             !lifecycle.Started && lifecycle.CanIdle && lifecycle.Snapshot.status == VpnStatus.Disconnected);
-        lifecycle.Step(true);
-        Check("explicit disconnect/reconnect restarts after cleanup", starts == 2 && lifecycle.Started);
+        lifecycle.Step(() => true);
+        Check("explicit disconnect/reconnect restarts after cleanup", starts == 3 && lifecycle.Started);
+        bool desiredDuringCleanup = true;
+        bool cleanupAllowed = false;
+        int startsWithChangingIntent = 0;
+        var changingIntent = new DaemonLifecycle(() => first,
+            _ => { startsWithChangingIntent++; return true; },
+            () =>
+            {
+                if (!cleanupAllowed) throw new IOException("cleanup pending");
+                desiredDuringCleanup = false;
+            }, _ => {}, _ => {});
+        changingIntent.Step(() => true);
+        changingIntent.Step(() => false);
+        cleanupAllowed = true;
+        changingIntent.Step(() => desiredDuringCleanup);
+        Check("disconnect during cleanup prevents restart",
+            startsWithChangingIntent == 1 && changingIntent.CanIdle);
+
         Parallel.For(0, 64, i => lifecycle.Observe(i % 2 == 0 ? VpnStatus.Connected : VpnStatus.Connecting, i % 2 == 0 ? "Connected" : "Connecting"));
         var pair = lifecycle.Snapshot;
         Check("worker status and detail remain one synchronized pair", pair.status.ToString() == pair.extra);
@@ -308,6 +330,29 @@ internal static class ServiceControlSelfTest
         snapshot = new() { Status = "Disconnected", Time = now.AddMinutes(-1), Stopped = true };
         check("failed intent write cannot retain old completed Stop receipt",
             Fails(() => ServiceStatusTransition.BeginStart(Invalidate, () => throw new IOException("intent failed"))) && !snapshot.Stopped);
+
+        bool requested = false;
+        void SetRequested(bool value) => requested = value;
+        check("failed daemon launch restores disabled boot intent",
+            Fails(() => ServiceStatusTransition.RunWithConnectionIntent(() => requested, SetRequested,
+                () => throw new IOException("launchctl failed"))) && !requested);
+        ServiceStatusTransition.RunWithConnectionIntent(() => requested, SetRequested, () => { });
+        check("successful daemon launch retains the connection request", requested);
+        check("failed redundant start retains an already requested connection",
+            Fails(() => ServiceStatusTransition.RunWithConnectionIntent(() => requested, SetRequested,
+                () => throw new IOException("launchctl failed"))) && requested);
+        requested = false;
+        try
+        {
+            ServiceStatusTransition.RunWithConnectionIntent(() => requested,
+                enabled => { if (!enabled) throw new IOException("cannot disarm"); requested = true; },
+                () => throw new IOException("launchctl failed"));
+            check("startup and rollback failure is visible", false);
+        }
+        catch (AggregateException error)
+        {
+            check("startup and rollback failure is visible", error.InnerExceptions.Count == 2);
+        }
 
         var writes = new List<(VpnStatus status, string? detail, bool stopped)>();
         void Publish(VpnStatus status, string? detail, bool stopped) => writes.Add((status, detail, stopped));

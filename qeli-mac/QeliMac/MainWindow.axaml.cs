@@ -535,16 +535,11 @@ public partial class MainWindow : Window
             }
             if (ServiceManager.NeedsElevation)
             {
-                var verb = running ? "daemon-stop" : "daemon-start";
-                var (ok, msg, canceled) = await Task.Run(() => ServiceManager.RunSelfElevated(verb));
+                var (ok, msg, canceled) = await Task.Run(() => ServiceManager.RunSelfElevated("daemon-stop"));
                 if (!ok && !canceled)
                     await Dialogs.InfoAsync(this, Loc.F("ServiceControlError", msg), Loc.T("ServiceWord"));
             }
-            else
-            {
-                if (running) await Task.Run(ServiceManager.Stop);
-                else await Task.Run(ServiceManager.Start);
-            }
+            else await Task.Run(ServiceManager.Stop);
         }
         catch (Exception ex)
         {
