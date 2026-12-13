@@ -84,6 +84,8 @@ pub mod client_capability {
     pub const PEER_LAN_HOST_V1: u64 = 1 << 24;
     /// Direct transport without ALPN, with the wire version confirmed inside TLS.
     pub const PEER_DISCOVERY_V2: u64 = 1 << 25;
+    pub const AUTH_ROUTE_BATCH_V1: u64 = 1 << 26;
+    pub const AUTH_CONFIRM_V1: u64 = 1 << 27;
     pub const PEER_LIFECYCLE_V1: u64 = 1 << 18;
     pub const PEER_TELEMETRY_V1: u64 = 1 << 19;
     pub const PEER_REVOKE_ACK_V1: u64 = 1 << 20;
@@ -355,7 +357,9 @@ pub const fn implemented_client_core_capabilities() -> u64 {
         | client_capability::UDP_DATA_FRAG_V1
         | client_capability::PACKET_MUX_V1
         | client_capability::UDP_MANUAL_PAYLOAD_V1
-        | client_capability::UDP_MANUAL_PAYLOAD_AUTH_V1;
+        | client_capability::UDP_MANUAL_PAYLOAD_AUTH_V1
+        | client_capability::AUTH_ROUTE_BATCH_V1
+        | client_capability::AUTH_CONFIRM_V1;
     // The shared supervisor owns terminal close, management events, TCP resume/handover,
     // and the UDP path actor. Negotiation below strips each migration bit unless this exact
     // transport and platform can use it.

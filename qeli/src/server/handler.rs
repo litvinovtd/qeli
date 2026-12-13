@@ -21,8 +21,9 @@ use crate::transport_core::tcp_roaming::{
     CommitOutcome, DetachOutcome, DetachReason, LifecycleError, OrphanLimiter, ReapTicket,
     ResumeReservation, SessionLifecycle,
 };
+use anyhow::Context as _;
 use rand::prelude::*;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -750,15 +751,18 @@ impl SessionShared {
     /// After local policy revocation the writer can still send the terminal reason.
     /// UDP no longer processes client acknowledgements for a revoked session.
     #[cfg(feature = "experimental-roaming")]
-    pub(super) async fn send_enforced_kick(
-        &self,
-        reason: super::notify::AccountDisconnect,
-    ) {
+    pub(super) async fn send_enforced_kick(&self, reason: super::notify::AccountDisconnect) {
         use crate::protocol::control_v2::{Kick, KickReason, ManagementEvent};
         let (reason, message) = match reason {
-            super::notify::AccountDisconnect::OverQuota => (KickReason::QuotaExceeded, "Data quota exceeded"),
-            super::notify::AccountDisconnect::Expired => (KickReason::AccountExpired, "Account expired"),
-            super::notify::AccountDisconnect::AccessRevoked => (KickReason::Administrative, "Session revoked"),
+            super::notify::AccountDisconnect::OverQuota => {
+                (KickReason::QuotaExceeded, "Data quota exceeded")
+            }
+            super::notify::AccountDisconnect::Expired => {
+                (KickReason::AccountExpired, "Account expired")
+            }
+            super::notify::AccountDisconnect::AccessRevoked => {
+                (KickReason::Administrative, "Session revoked")
+            }
         };
         let event = ManagementEvent::Kick(Kick {
             reason,
@@ -962,7 +966,8 @@ impl SessionShared {
     /// Stop admitting data or new carriers before a policy kick is sent.
     pub(super) fn mark_revoked(&self) {
         let _streams = lock_or_recover(&self.streams, "mark_revoked");
-        self.revoked.store(true, std::sync::atomic::Ordering::Release);
+        self.revoked
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// All streams' kick channels (used by control-plane kick / supersede).
@@ -1228,7 +1233,7 @@ where
     // KE + server identity proof + read the first client message (AUTH or JOIN).
     let (
         mut server_tx_codec,
-        server_rx,
+        mut server_rx,
         static_shared,
         shared,
         transcript_hash,
@@ -1382,7 +1387,7 @@ where
             // while holding the sessions write lock).
             // Pool leases, session ownership and kernel iroutes must change atomically
             // across TCP and UDP authentication for this profile.
-            let admission_guard = handshake_until(handshake_deadline, async {
+            let mut admission_guard = handshake_until(handshake_deadline, async {
                 Ok(profile.admission.lock().await)
             })
             .await?;
@@ -1412,6 +1417,106 @@ where
                         .map(std::net::IpAddr::V6),
                 )
                 .collect::<Vec<_>>();
+            let address_bound = auth_reply_address_bound(negotiated_ip_mode);
+            let mut token = [0u8; JOIN_TOKEN_LEN];
+            rand::rng().fill_bytes(&mut token[..]);
+
+            let (routes_json, exit_access, initial_bandwidth_mbps, dst_acl, src_subnets) = {
+                let users_db = server_state.users_db.read().await;
+                let raw_routes =
+                    build_routes_json_for_user(pcfg, &users_db, &username, address_bound);
+                let exit_access = exit_access_from_routes_json(&raw_routes);
+                let routes = routes_without_exit_defaults(&raw_routes);
+                let u = users_db.find_user(&username);
+                let bw = u
+                    .map(|u| u.effective_bandwidth_limit(&users_db.groups))
+                    .unwrap_or(0);
+                // Destination ACL (`allowed_networks`), own or inherited from the
+                // group; compiled once here so the per-packet check is a few masks.
+                let acl = crate::server::acl::DstAcl::compile(
+                    &u.map(|u| crate::server::acl::effective_allowed_networks(u, &users_db.groups))
+                        .unwrap_or_default(),
+                    &crate::util::log_identity(&username),
+                );
+                let subnets = u.map(|u| u.client_subnets.clone()).unwrap_or_default();
+                (routes, exit_access, bw, acl, subnets)
+            };
+            let fixed = crate::server::pool::AssignedAddresses {
+                ipv4: fixed_ip,
+                ipv6: fixed_ipv6,
+            };
+            let replacement = plan_auth_replacement(
+                &profile,
+                &username,
+                &dkey,
+                max_sessions,
+                fixed,
+                &fixed_addresses,
+                negotiated_ip_mode,
+                capabilities,
+            )
+            .await?;
+            let auth_projection = replacement
+                .as_ref()
+                .map_or(address_bound, |plan| plan.assigned);
+            let draft = match prepare_auth_ok(
+                auth_projection,
+                pcfg,
+                &routes_json,
+                &token,
+                max_streams,
+                capabilities,
+                None,
+                replacement.is_some(),
+            ) {
+                Ok(draft) => draft,
+                Err(error) => {
+                    let message = build_auth_error(&error.to_string());
+                    let packet = server_tx_codec.encrypt_packet(message.as_bytes(), &[])?;
+                    let _ = handshake_until(handshake_deadline, async {
+                        stream.write_all_flush(&packet).await?;
+                        Ok(())
+                    })
+                    .await;
+                    log::warn!("TCP AuthOK preparation failed for {addr}: {error}");
+                    return Err(error);
+                }
+            };
+            let reserved = if let Some(plan) = replacement.as_ref() {
+                let packet = server_tx_codec.encrypt_packet(draft.as_bytes(), &[])?;
+                drop(admission_guard);
+                handshake_until(handshake_deadline, async {
+                    stream.write_all_flush(&packet).await?;
+                    let record = crate::protocol::packet::read_record(&mut stream, framing).await?;
+                    let confirmation = server_rx.decrypt_packet(&record)?;
+                    anyhow::ensure!(
+                        confirmation == crate::protocol::auth_routes::ACK,
+                        "invalid AuthOK confirmation"
+                    );
+                    Ok(())
+                })
+                .await
+                .context("TCP AuthOK confirmation failed")?;
+                admission_guard = handshake_until(handshake_deadline, async {
+                    Ok(profile.admission.lock().await)
+                })
+                .await?;
+                Some(
+                    reserve_confirmed_replacement(
+                        &profile,
+                        &username,
+                        &dkey,
+                        max_sessions,
+                        fixed,
+                        &fixed_addresses,
+                        negotiated_ip_mode,
+                        plan,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
             let (evicted, routes) = supersede_admission_sessions(
                 &profile,
                 &username,
@@ -1476,8 +1581,11 @@ where
                 for s in &cap_evicted {
                     pool.release(&s.device_key);
                 }
-                let result = pool
-                    .allocate_for_mode(&dkey, negotiated_ip_mode, fixed_ip, fixed_ipv6)
+                let result = reserved
+                    .map_or_else(
+                        || pool.allocate_for_mode(&dkey, negotiated_ip_mode, fixed_ip, fixed_ipv6),
+                        Ok,
+                    )
                     .map_err(|error| {
                         anyhow::anyhow!(
                             "cannot allocate {} address set for '{}' on profile '{}': {}",
@@ -1502,28 +1610,6 @@ where
                 .map(std::net::IpAddr::V4)
                 .or_else(|| assigned.ipv6.map(std::net::IpAddr::V6))
                 .expect("negotiated address mode assigns at least one family");
-            let mut token = [0u8; JOIN_TOKEN_LEN];
-            rand::rng().fill_bytes(&mut token[..]);
-
-            let (routes_json, exit_access, initial_bandwidth_mbps, dst_acl, src_subnets) = {
-                let users_db = server_state.users_db.read().await;
-                let raw_routes = build_routes_json_for_user(pcfg, &users_db, &username, assigned);
-                let exit_access = exit_access_from_routes_json(&raw_routes);
-                let routes = routes_without_exit_defaults(&raw_routes);
-                let u = users_db.find_user(&username);
-                let bw = u
-                    .map(|u| u.effective_bandwidth_limit(&users_db.groups))
-                    .unwrap_or(0);
-                // Destination ACL (`allowed_networks`), own or inherited from the
-                // group; compiled once here so the per-packet check is a few masks.
-                let acl = crate::server::acl::DstAcl::compile(
-                    &u.map(|u| crate::server::acl::effective_allowed_networks(u, &users_db.groups))
-                        .unwrap_or_default(),
-                    &crate::util::log_identity(&username),
-                );
-                let subnets = u.map(|u| u.client_subnets.clone()).unwrap_or_default();
-                (routes, exit_access, bw, acl, subnets)
-            };
             let assigned_sources: Vec<std::net::IpAddr> = assigned
                 .ipv4
                 .map(std::net::IpAddr::V4)
@@ -1730,15 +1816,23 @@ where
             // default). Roll the whole thing back before propagating the error.
             // (Audit 2026-07-27, B5.)
             let send_result = handshake_until(handshake_deadline, async {
-                let msg = build_auth_ok_for_addresses(
-                    assigned,
-                    pcfg,
-                    &routes_json,
-                    &token,
-                    max_streams,
-                    capabilities,
-                );
-                let auth_response = server_tx_codec.encrypt_packet(msg.as_bytes(), &[])?;
+                let msg;
+                let auth_payload = if reserved.is_some() {
+                    crate::protocol::auth_routes::COMMIT
+                } else {
+                    msg = prepare_auth_ok(
+                        assigned,
+                        pcfg,
+                        &routes_json,
+                        &token,
+                        max_streams,
+                        capabilities,
+                        None,
+                        false,
+                    )?;
+                    msg.as_bytes()
+                };
+                let auth_response = server_tx_codec.encrypt_packet(auth_payload, &[])?;
                 stream.write_all_flush(&auth_response).await?;
                 Ok::<(), anyhow::Error>(())
             })
@@ -2516,35 +2610,13 @@ pub(crate) async fn supersede_admission_sessions(
     max_sessions: u32,
     fixed_addresses: &[std::net::IpAddr],
 ) -> (Vec<Arc<SessionShared>>, Vec<String>) {
-    let victims = {
-        let sessions = profile.sessions.read().await;
-        let mut ids = std::collections::HashSet::new();
-        let mut victims = Vec::new();
-        for session in sessions.by_ip.values() {
-            if session.device_key == device_key && ids.insert(session.session_id) {
-                victims.push(session.clone());
-            }
-        }
-        for address in fixed_addresses {
-            if let Some(holder) = sessions.get_by_address(*address) {
-                if ids.insert(holder.session_id) {
-                    victims.push(holder.clone());
-                }
-            }
-        }
-        if max_sessions > 0 {
-            let mut remaining = sessions
-                .by_ip
-                .values()
-                .filter(|s| s.username == username && !ids.contains(&s.session_id))
-                .cloned()
-                .collect::<Vec<_>>();
-            remaining.sort_by_key(|s| (s.connected_at, s.session_id));
-            let evict_count = remaining.len().saturating_sub(max_sessions as usize - 1);
-            victims.extend(remaining.into_iter().take(evict_count));
-        }
-        victims
-    };
+    let victims = admission_victims(
+        &*profile.sessions.read().await,
+        username,
+        device_key,
+        max_sessions,
+        fixed_addresses,
+    );
     supersede_sessions(&victims).await;
     let mut removed = Vec::new();
     let mut routes = Vec::new();
@@ -2572,6 +2644,126 @@ pub(crate) async fn supersede_admission_sessions(
         crate::server::notify::fire_disconnect(&victim.username, &profile.name, victim.peer);
     }
     (removed, routes)
+}
+
+fn admission_victims(
+    sessions: &super::SessionMap,
+    username: &str,
+    device_key: &str,
+    max_sessions: u32,
+    fixed_addresses: &[IpAddr],
+) -> Vec<Arc<SessionShared>> {
+    let mut ids = std::collections::HashSet::new();
+    let mut victims = Vec::new();
+    for session in sessions.by_ip.values() {
+        if session.device_key == device_key && ids.insert(session.session_id) {
+            victims.push(session.clone());
+        }
+    }
+    for address in fixed_addresses {
+        if let Some(holder) = sessions.get_by_address(*address) {
+            if ids.insert(holder.session_id) {
+                victims.push(holder.clone());
+            }
+        }
+    }
+    if max_sessions > 0 {
+        let mut remaining = sessions
+            .by_ip
+            .values()
+            .filter(|s| s.username == username && !ids.contains(&s.session_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        remaining.sort_by_key(|s| (s.connected_at, s.session_id));
+        let evict_count = remaining.len().saturating_sub(max_sessions as usize - 1);
+        victims.extend(remaining.into_iter().take(evict_count));
+    }
+    victims
+}
+
+pub(crate) struct AuthReplacement {
+    pub assigned: crate::server::pool::AssignedAddresses,
+    owners: Vec<u64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn plan_auth_replacement(
+    profile: &ProfileRuntime,
+    username: &str,
+    device_key: &str,
+    max_sessions: u32,
+    fixed: crate::server::pool::AssignedAddresses,
+    requested: &[IpAddr],
+    mode: crate::config::server::IpMode,
+    capabilities: Option<crate::protocol::capabilities::ClientCapabilities>,
+) -> anyhow::Result<Option<AuthReplacement>> {
+    use crate::protocol::capabilities::client_capability::AUTH_CONFIRM_V1;
+    if !capabilities.is_some_and(|caps| caps.core_bits & AUTH_CONFIRM_V1 != 0) {
+        return Ok(None);
+    }
+    let victims = admission_victims(
+        &*profile.sessions.read().await,
+        username,
+        device_key,
+        max_sessions,
+        requested,
+    );
+    if victims.is_empty() {
+        return Ok(None);
+    }
+    let mut owners: Vec<_> = victims.iter().map(|session| session.session_id).collect();
+    owners.sort_unstable();
+    // Only replacements need a projection. Never hold a live pool reservation
+    // or an admission lock during the repeated network exchange.
+    let mut projected = profile.pool.lock().await.clone();
+    for victim in victims
+        .iter()
+        .filter(|victim| victim.device_key != device_key)
+    {
+        projected.release(&victim.device_key);
+    }
+    let assigned = projected.allocate_for_mode(device_key, mode, fixed.ipv4, fixed.ipv6)?;
+    Ok(Some(AuthReplacement { assigned, owners }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn reserve_confirmed_replacement(
+    profile: &ProfileRuntime,
+    username: &str,
+    device_key: &str,
+    max_sessions: u32,
+    fixed: crate::server::pool::AssignedAddresses,
+    requested: &[IpAddr],
+    mode: crate::config::server::IpMode,
+    plan: &AuthReplacement,
+) -> anyhow::Result<crate::server::pool::AssignedAddresses> {
+    let sessions = profile.sessions.read().await;
+    let victims = admission_victims(&sessions, username, device_key, max_sessions, requested);
+    let mut owners: Vec<_> = victims.iter().map(|session| session.session_id).collect();
+    owners.sort_unstable();
+    anyhow::ensure!(
+        owners == plan.owners,
+        "session ownership changed during AuthOK confirmation"
+    );
+    anyhow::ensure!(
+        sessions.by_ip.len().saturating_sub(owners.len())
+            < profile.config.performance.connection.max_clients as usize,
+        "profile reached max clients during AuthOK confirmation"
+    );
+    drop(sessions);
+    let mut pool = profile.pool.lock().await;
+    let mut projected = pool.clone();
+    for victim in victims
+        .iter()
+        .filter(|victim| victim.device_key != device_key)
+    {
+        projected.release(&victim.device_key);
+    }
+    anyhow::ensure!(
+        projected.allocate_for_mode(device_key, mode, fixed.ipv4, fixed.ipv6)? == plan.assigned,
+        "address allocation changed during AuthOK confirmation"
+    );
+    Ok(pool.allocate_for_mode(device_key, mode, plan.assigned.ipv4, plan.assigned.ipv6)?)
 }
 
 /// Tell supported clients that replacement is terminal before closing their carriers.
@@ -3378,7 +3570,9 @@ async fn run_stream<R, W>(
         .expect("validated TCP recordizer configuration")
     });
     let mut recordizer = recordizer_runtime.map(crate::protocol::recordizer::Recordizer::new);
-    use crate::protocol::stream_io::{legacy_socket_bulk, LegacySocketBatch, LEGACY_SOCKET_BATCH_MAX};
+    use crate::protocol::stream_io::{
+        legacy_socket_bulk, LegacySocketBatch, LEGACY_SOCKET_BATCH_MAX,
+    };
     let legacy_socket_batch = framing == Framing::Tls
         && recordizer.is_none()
         && !shaping_on
@@ -3387,7 +3581,6 @@ async fn run_stream<R, W>(
     if legacy_socket_batch {
         log::info!("FakeTLS legacy socket batching enabled (server)");
     }
-
 
     // Reapers and cancellation supervise the whole pump, not individual select
     // branches. A pending record/flush or long pacing wait cannot hide expiry.
@@ -4820,6 +5013,29 @@ pub(crate) fn build_auth_ok_for_addresses_with_udp_roaming(
     client_capabilities: Option<crate::protocol::capabilities::ClientCapabilities>,
     udp_roaming_session_id: Option<u64>,
 ) -> String {
+    format!(
+        "OK:{}",
+        build_auth_ok_body(
+            assigned,
+            pcfg,
+            routes_json,
+            token,
+            max_streams,
+            client_capabilities,
+            udp_roaming_session_id
+        )
+    )
+}
+
+fn build_auth_ok_body(
+    assigned: crate::server::pool::AssignedAddresses,
+    pcfg: &crate::config::server::ProfileConfig,
+    routes_json: &str,
+    token: &[u8; JOIN_TOKEN_LEN],
+    max_streams: u32,
+    client_capabilities: Option<crate::protocol::capabilities::ClientCapabilities>,
+    udp_roaming_session_id: Option<u64>,
+) -> serde_json::Value {
     let primary_address = assigned
         .ipv4
         .map(std::net::IpAddr::V4)
@@ -4984,7 +5200,103 @@ pub(crate) fn build_auth_ok_for_addresses_with_udp_roaming(
             object.insert("dns_servers".into(), serde_json::json!(dns_servers));
         }
     }
-    format!("OK:{}", serde_json::to_string(&body).unwrap_or_default())
+    body
+}
+
+pub(crate) fn auth_reply_address_bound(
+    mode: crate::config::server::IpMode,
+) -> crate::server::pool::AssignedAddresses {
+    use crate::config::server::IpMode;
+    // The test projection is at least as long as any actual address of the
+    // same family. Only used to check the wire budget before changing owners.
+    crate::server::pool::AssignedAddresses {
+        ipv4: (mode != IpMode::Ipv6).then_some(std::net::Ipv4Addr::BROADCAST),
+        ipv6: (mode != IpMode::Ipv4).then_some(std::net::Ipv6Addr::from([0xff; 16])),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_auth_ok(
+    assigned: crate::server::pool::AssignedAddresses,
+    pcfg: &crate::config::server::ProfileConfig,
+    routes_json: &str,
+    token: &[u8; JOIN_TOKEN_LEN],
+    max_streams: u32,
+    client_capabilities: Option<crate::protocol::capabilities::ClientCapabilities>,
+    udp_roaming_session_id: Option<u64>,
+    confirm: bool,
+) -> anyhow::Result<String> {
+    use crate::protocol::capabilities::client_capability::AUTH_ROUTE_BATCH_V1;
+    use crate::protocol::packet::MAX_TUNNEL_MTU;
+    let mut body = build_auth_ok_body(
+        assigned,
+        pcfg,
+        routes_json,
+        token,
+        max_streams,
+        client_capabilities,
+        udp_roaming_session_id,
+    );
+    if confirm {
+        body["confirm"] = serde_json::json!(true);
+    }
+    let raw = format!("OK:{body}");
+    if raw.len() <= MAX_TUNNEL_MTU {
+        return Ok(raw);
+    }
+
+    // Existing clients already recover these defaults from the negotiated
+    // address plan. Keep them on the legacy route representation where it fits.
+    let routes = body["routes"]
+        .as_array_mut()
+        .expect("server serializes a route array");
+    for route in routes.iter_mut() {
+        let cidr = route["cidr"]
+            .as_str()
+            .and_then(|text| text.parse::<ipnet::IpNet>().ok());
+        let Some(cidr) = cidr else { continue };
+        route["cidr"] = serde_json::json!(cidr.trunc().to_string());
+        let default_gateway = if matches!(cidr, ipnet::IpNet::V4(_)) {
+            Some(pcfg.tun.address.as_str())
+        } else {
+            pcfg.tun.ipv6_address.as_deref()
+        };
+        let as_ip = |text: &str| text.parse::<IpAddr>().ok();
+        let fields = route
+            .as_object_mut()
+            .expect("server serializes route objects");
+        if fields
+            .get("gateway")
+            .and_then(serde_json::Value::as_str)
+            .and_then(as_ip)
+            == default_gateway.and_then(as_ip)
+        {
+            fields.remove("gateway");
+        }
+        if fields.get("metric").and_then(serde_json::Value::as_u64) == Some(100) {
+            fields.remove("metric");
+        }
+    }
+    let compact = format!("OK:{body}");
+    if compact.len() <= MAX_TUNNEL_MTU {
+        return Ok(compact);
+    }
+    anyhow::ensure!(
+        client_capabilities.is_some_and(|caps| caps.core_bits & AUTH_ROUTE_BATCH_V1 != 0),
+        "pushed routes exceed the AuthOK budget for this client; update the client or reduce its route list"
+    );
+    let batch =
+        crate::protocol::auth_routes::encode(body["routes"].as_array().expect("route array"))?;
+    body.as_object_mut()
+        .expect("AuthOK object")
+        .remove("routes");
+    body["routes_v1"] = serde_json::json!(batch);
+    let response = format!("OK:{body}");
+    anyhow::ensure!(
+        response.len() <= MAX_TUNNEL_MTU,
+        "AuthOK exceeds the encrypted record budget"
+    );
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -4994,6 +5306,81 @@ mod auth_ok_prefix_tests {
         build_auth_ok_for_addresses_with_udp_roaming, build_routes_json_for_user,
         resolve_static_addresses, JOIN_TOKEN_LEN,
     };
+
+    #[test]
+    fn auth_ok_routes_fit_legacy_defaults_and_keep_large_explicit_routes() {
+        use super::{auth_reply_address_bound, prepare_auth_ok};
+        use crate::config::server::{IpMode, ProfileConfig};
+        use crate::protocol::capabilities::{client_capability, ClientCapabilities};
+        let profile = ProfileConfig::default();
+        let assigned = auth_reply_address_bound(IpMode::Ipv4);
+        let short = (0..256).map(|i| serde_json::json!({
+            "cidr": format!("198.51.{i}.0/24"), "gateway": profile.tun.address, "metric": 100,
+        })).collect::<Vec<_>>();
+        let msg = prepare_auth_ok(
+            assigned,
+            &profile,
+            &serde_json::json!(short).to_string(),
+            &[0; JOIN_TOKEN_LEN],
+            1,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let legacy: serde_json::Value =
+            serde_json::from_str(msg.strip_prefix("OK:").unwrap()).unwrap();
+        assert_eq!(legacy["routes"].as_array().unwrap().len(), 256);
+        assert!(legacy.get("routes_v1").is_none());
+
+        let mut profile = profile;
+        profile.tun.ipv6_address = Some("fd94:250::1".into());
+        let assigned = auth_reply_address_bound(IpMode::Dual);
+        let long = (0..256)
+            .map(|i| {
+                serde_json::json!({
+                    "cidr": format!("fd80:1234:2345:3456:4567:5678:6789:{:04x}/128", 0x8000 + i),
+                    "gateway": "fd81:1234:2345:3456:4567:5678:6789:aaaa",
+                    "metric": 400,
+                })
+            })
+            .collect::<Vec<_>>();
+        let json = serde_json::json!(long).to_string();
+        assert!(prepare_auth_ok(
+            assigned,
+            &profile,
+            &json,
+            &[0; JOIN_TOKEN_LEN],
+            1,
+            None,
+            None,
+            false
+        )
+        .is_err());
+        let caps = ClientCapabilities {
+            core_bits: client_capability::AUTH_ROUTE_BATCH_V1,
+            ..Default::default()
+        };
+        let msg = prepare_auth_ok(
+            assigned,
+            &profile,
+            &json,
+            &[0; JOIN_TOKEN_LEN],
+            1,
+            Some(caps),
+            None,
+            true,
+        )
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(msg.strip_prefix("OK:").unwrap()).unwrap();
+        assert_eq!(body["confirm"], true);
+        assert!(body.get("routes").is_none());
+        assert_eq!(
+            crate::protocol::auth_routes::decode(body["routes_v1"].as_str().unwrap()).unwrap(),
+            serde_json::json!(long)
+        );
+    }
 
     #[test]
     fn inactive_static_address_family_is_not_parsed() {

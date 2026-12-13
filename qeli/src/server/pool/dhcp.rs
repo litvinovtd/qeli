@@ -13,7 +13,7 @@ struct Hold {
 
 /// DHCP leases and quarantine share the VPN pool lock. Only occupied addresses
 /// have entries, and renewals replace their deadline instead of queuing another.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct DhcpLeases {
     by_mac: HashMap<[u8; 6], u32>,
     by_address: HashMap<u32, Hold>,

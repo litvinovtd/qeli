@@ -78,6 +78,10 @@ Fewer write operations can lower CPU usage and improve throughput. Sends can bec
 burstier: TUN drops and tail RTT can rise at saturation. There is no accumulation
 timer, but this does not guarantee unchanged p99 or TCP segment timing.
 
+TCP carrier diagnostics count each complete record accepted by the local socket,
+even if a later record in the same group stalls. The counters describe local
+I/O. They cannot establish peer delivery.
+
 ## Aggregation and limits
 
 In `timed`, the first packet starts a flush deadline. A record may also become ready when its

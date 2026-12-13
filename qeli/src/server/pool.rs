@@ -12,6 +12,7 @@ enum Candidate<A> {
     Fresh(A),
 }
 
+#[derive(Clone)]
 pub struct IpPool {
     pub start_ip: u32,
     pub end_ip: u32,
@@ -37,6 +38,7 @@ pub struct IpPool {
 
 /// Sparse IPv6 allocator. A `/64` is never expanded: only exclusions, reservations and live
 /// leases occupy memory, while `cursor` advances over the `u128` host space.
+#[derive(Clone)]
 pub struct Ipv6Pool {
     network: u128,
     prefix: u8,

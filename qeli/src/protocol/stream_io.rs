@@ -182,9 +182,11 @@ pub(crate) const LEGACY_SOCKET_BATCH_MAX: usize = 4;
 /// Local opt-out; a server setting of 0 also suppresses its authenticated offer.
 pub(crate) fn legacy_socket_batch_allowed() -> bool {
     static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ALLOWED.get_or_init(|| cfg!(target_os = "linux")
-        && std::env::var_os("QELI_LEGACY_SOCKET_BATCH").as_deref()
-            != Some(std::ffi::OsStr::new("0")))
+    *ALLOWED.get_or_init(|| {
+        cfg!(target_os = "linux")
+            && std::env::var_os("QELI_LEGACY_SOCKET_BATCH").as_deref()
+                != Some(std::ffi::OsStr::new("0"))
+    })
 }
 
 pub(crate) fn legacy_socket_bulk(packet: &[u8]) -> bool {
@@ -199,12 +201,16 @@ pub(crate) fn legacy_socket_bulk(packet: &[u8]) -> bool {
 pub(crate) struct LegacySocketBatch {
     wire: Vec<u8>,
     plain_bytes: usize,
+    record_ends: [(usize, usize); LEGACY_SOCKET_BATCH_MAX],
+    records: usize,
 }
 
 impl LegacySocketBatch {
     pub(crate) fn push(&mut self, record: &[u8], plain_bytes: usize) {
         self.wire.extend_from_slice(record);
         self.plain_bytes += plain_bytes;
+        self.record_ends[self.records] = (self.wire.len(), plain_bytes);
+        self.records += 1;
     }
 
     pub(crate) async fn flush<W: WriteAllFlush>(&mut self, w: &mut W) -> std::io::Result<usize> {
@@ -213,7 +219,45 @@ impl LegacySocketBatch {
         }
         w.write_all_flush(&self.wire).await?;
         self.wire.clear();
+        self.records = 0;
         Ok(std::mem::take(&mut self.plain_bytes))
+    }
+
+    /// The legacy FakeTLS writer uses the byte-for-byte socket progress
+    /// boundary. A completed prefix of a batch remains written if a later
+    /// record stalls or the carrier is cancelled.
+    pub(crate) async fn flush_counted<W: WriteAllFlush>(
+        &mut self,
+        writer: &mut W,
+        progress: &WriteProgress,
+        mut complete: impl FnMut(usize),
+    ) -> io::Result<()> {
+        if self.records == 0 {
+            return Ok(());
+        }
+        let start = progress.snapshot();
+        {
+            let mut write = std::pin::pin!(writer.write_all_flush(&self.wire));
+            let mut accounted = 0;
+            std::future::poll_fn(|cx| {
+                let poll = write.as_mut().poll(cx);
+                let accepted = if matches!(poll, Poll::Ready(Ok(()))) {
+                    self.wire.len() as u64
+                } else {
+                    progress.snapshot().saturating_sub(start)
+                };
+                while accounted < self.records && self.record_ends[accounted].0 as u64 <= accepted {
+                    complete(self.record_ends[accounted].1);
+                    accounted += 1;
+                }
+                poll
+            })
+            .await?;
+        }
+        self.wire.clear();
+        self.records = 0;
+        self.plain_bytes = 0;
+        Ok(())
     }
 }
 
@@ -231,12 +275,38 @@ mod tests {
         // Less than the four-record cap and no further input to wake the writer.
         assert_eq!(batch.flush(&mut writer).await.unwrap(), 10);
         let mut received = [0; 9];
-        tokio::time::timeout(std::time::Duration::from_secs(1), reader.read_exact(&mut received))
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            reader.read_exact(&mut received),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(&received, b"firstlast");
         assert_eq!(batch.flush(&mut writer).await.unwrap(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn legacy_socket_batch_accounts_for_complete_prefix_when_tail_stalls() {
+        use tokio::io::AsyncReadExt;
+        let (writer, mut reader) = tokio::io::duplex(7);
+        let mut writer = StallGuard::new(writer);
+        let progress = writer.progress();
+        let mut batch = LegacySocketBatch::default();
+        batch.push(b"first", 3);
+        batch.push(b"second", 7);
+        let mut finished = Vec::new();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            batch.flush_counted(&mut writer, &progress, |bytes| finished.push(bytes)),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(finished, [3]);
+        assert_eq!(progress.snapshot(), 7);
+        let mut received = [0; 7];
+        reader.read_exact(&mut received).await.unwrap();
+        assert_eq!(&received, b"firstse");
     }
 
     use std::sync::atomic::AtomicUsize;

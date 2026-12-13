@@ -24,6 +24,10 @@
   и обновляет статистику в простое.
 - Direct Peer ищет кандидатов по VPN-адресу и IPv4-префиксу перед проверкой разрешения.
 
+- При замене сессии по TCP или UDP сервер ждёт подтверждения AuthOK от
+  обновлённого клиента. Если ответ потерялся, прежняя сессия продолжает работу.
+  Компактный AuthOK передаёт до 256 объявляемых маршрутов. Списки, которые
+  помещаются в обычный формат, доступны клиентам 0.8.6.
 - Linux: пакетная запись ускоряет подходящие TCP FakeTLS-профили с явным
   `Recordizer off`. Она отправляет готовые legacy-записи без таймера ожидания
   и не меняет их формат. `required` и `prefer` работают как раньше. См.
@@ -50,6 +54,10 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   database mutations run in the blocking task pool.
 - Android retries failed report deletion. iOS polls the empty receive queue and
   publishes idle statistics less frequently.
+- On TCP or UDP session replacement, the server waits for AuthOK confirmation
+  from an updated client. The previous session keeps working if that response
+  is lost. Compact AuthOK carries up to 256 advertised routes. Clients on
+  0.8.6 can still use lists that fit the standard format.
 - Linux: socket batching speeds up eligible TCP FakeTLS profiles with explicit
   `Recordizer off`. It writes ready legacy records without an accumulation timer
   or changes to the record format. `required` and `prefer` are unchanged. See

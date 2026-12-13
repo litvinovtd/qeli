@@ -6472,6 +6472,7 @@ where
                 Duration::from_millis(cfg.shaping.idle_gap_max_ms),
             )
             .map(|deadline| u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX));
+            let legacy_write_progress = write_progress.clone();
             // Supervise the entire pump, including blocked writes and pacing.
             let health = async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(5));
@@ -6614,10 +6615,10 @@ where
                                     );
                                     drop(packet);
                                     if !bulk || !encrypted {
-                                        match legacy_writes.flush(&mut write_half).await {
-                                            Ok(bytes) if bytes != 0 => in_flight.finish_bytes(bytes, true),
-                                            Ok(_) => {}
-                                            Err(_) => break 'writer,
+                                        if legacy_writes.flush_counted(&mut write_half, &legacy_write_progress,
+                                            |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
+                                        {
+                                            break 'writer;
                                         }
                                     }
                                     if let Some(ticket) = ticket { in_flight.push(ticket); }
@@ -6635,10 +6636,10 @@ where
                                         in_flight.finish_bytes(data_len, false);
                                     }
                                 }
-                                match legacy_writes.flush(&mut write_half).await {
-                                    Ok(bytes) if bytes != 0 => in_flight.finish_bytes(bytes, true),
-                                    Ok(_) => {}
-                                    Err(_) => break 'writer,
+                                if legacy_writes.flush_counted(&mut write_half, &legacy_write_progress,
+                                    |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
+                                {
+                                    break 'writer;
                                 }
                                 last_tx_ms = base.elapsed().as_millis() as u64;
                                 heartbeat_deadline = tokio::time::Instant::now()
@@ -6919,6 +6920,7 @@ where
         dns_port,
         dns_servers,
         routes_json,
+        confirm: _,
         pushed_obf,
         session_token,
         max_streams,
@@ -9201,7 +9203,8 @@ async fn probe_udp_mtu(
                     );
                     let mut ok = false;
                     for attempt in 0..2u8 {
-                        if probe_state.path_mtu_ceiling
+                        if probe_state
+                            .path_mtu_ceiling
                             .is_some_and(|mtu| m as usize + outer_overhead > mtu as usize)
                         {
                             break;
@@ -9233,9 +9236,11 @@ async fn probe_udp_mtu(
                                         if now < deadline {
                                             ok = true;
                                             if attempt == 0 {
-                                                reply_timeout = crate::protocol::pmtu::adapt_reply_timeout(
-                                                    reply_timeout, now.duration_since(sent_at),
-                                                );
+                                                reply_timeout =
+                                                    crate::protocol::pmtu::adapt_reply_timeout(
+                                                        reply_timeout,
+                                                        now.duration_since(sent_at),
+                                                    );
                                             }
                                         }
                                         break;
@@ -9820,7 +9825,10 @@ mod mtu_ladder_tests {
         .await;
         responder.abort();
         let _ = responder.await;
-        result.expect("bounded probe").unwrap().expect("path certified")
+        result
+            .expect("bounded probe")
+            .unwrap()
+            .expect("path certified")
     }
 
     #[test]
@@ -12278,12 +12286,50 @@ pub(crate) async fn run_udp_tunnel(
         dns_port,
         dns_servers,
         routes_json: routes_json_udp,
+        confirm,
         pushed_obf,
         session_token: _,
         max_streams: max_streams_udp,
         adaptive: adaptive_udp,
         udp_roaming_session_id: _udp_roaming_session_id,
     } = parse_auth_ok(&response_str)?;
+    if confirm {
+        use crate::protocol::auth_routes::{ACK, COMMIT};
+        let ack = client_tx.encrypt_packet(ACK, &[])?;
+        'confirm: loop {
+            let wire = if quic_enabled {
+                quic_pn += 1;
+                wrap_quic_short(&ack, &connection_id, quic_pn - 1)
+            } else {
+                ack.clone()
+            };
+            let now = tokio::time::Instant::now();
+            anyhow::ensure!(now < hs_deadline, "UDP AuthOK confirmation timed out");
+            tokio::time::timeout_at(hs_deadline, socket.send(&wire)).await??;
+            let round_deadline = (now + HS_RETRANSMIT_INTERVAL).min(hs_deadline);
+            while let Ok(received) =
+                tokio::time::timeout_at(round_deadline, socket.recv(&mut recv_buf)).await
+            {
+                let packet = &recv_buf[..received?];
+                let unwrapped;
+                let packet = if quic_enabled {
+                    let Ok(frame) = unwrap_quic(packet) else {
+                        continue;
+                    };
+                    unwrapped = frame.payload;
+                    unwrapped.as_slice()
+                } else {
+                    packet
+                };
+                if client_rx
+                    .decrypt_packet(packet)
+                    .is_ok_and(|reply| reply == COMMIT)
+                {
+                    break 'confirm;
+                }
+            }
+        }
+    }
     #[cfg(feature = "experimental-roaming")]
     let udp_roaming_session_id = if crate::protocol::capabilities::udp_roaming_negotiated(
         server_capabilities,

@@ -4064,6 +4064,22 @@ NDP is upstream neighbor maintenance, not VPN keepalive; it stops publishing a
 lease when its owning session is gone. New leases take priority over refreshes.
 Values can also be edited in the profile's IPv6 routing section of the panel.
 
+### Route delivery and session replacement
+
+AuthOK carries up to 256 advertised routes over TCP or UDP. Qeli uses the
+standard route list when it fits. If needed, it omits the default gateway and
+metric that the client already knows. Recent clients also support a compact
+encoding for lists that still exceed the record budget. Qeli 0.8.6 clients
+continue to use the standard encoding. If a custom list cannot fit that
+encoding, the server rejects the new login before retiring an existing session.
+
+When both sides support AuthOK confirmation, a client replacing a session
+must acknowledge the authenticated response before the server transfers
+ownership. If the response is lost or the confirmation times out, the old
+session keeps its addresses and routes. UDP retries the response within
+the handshake deadline. A fresh login can retry after a TCP or UDP timeout.
+Older clients retain the original one-response handshake.
+
 ## Web panel (`[web]`)
 
 The built-in admin UI (profiles, users, clients, identity, link/QR issuance).

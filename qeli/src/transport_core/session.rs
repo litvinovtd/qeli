@@ -87,6 +87,8 @@ pub(crate) struct AuthOk {
     pub dns_port: String,
     pub dns_servers: Vec<crate::transport_core::NetworkDns>,
     pub routes_json: String,
+    #[cfg(any(feature = "client", test))]
+    pub confirm: bool,
     pub pushed_obf: Option<PushedObf>,
     #[cfg(any(feature = "client", test))]
     pub session_token: String,
@@ -388,10 +390,26 @@ pub(crate) fn parse_auth_ok(response: &str) -> anyhow::Result<AuthOk> {
         dns_ip: value["dns"].as_str().unwrap_or("").to_string(),
         dns_port,
         dns_servers,
-        routes_json: value
-            .get("routes")
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "[]".into()),
+        routes_json: match value.get("routes_v1") {
+            Some(batch) => {
+                anyhow::ensure!(
+                    value.get("routes").is_none(),
+                    "conflicting pushed route encodings"
+                );
+                crate::protocol::auth_routes::decode(
+                    batch
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("invalid route batch"))?,
+                )?
+                .to_string()
+            }
+            None => value
+                .get("routes")
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "[]".into()),
+        },
+        #[cfg(any(feature = "client", test))]
+        confirm: value["confirm"].as_bool().unwrap_or(false),
         pushed_obf,
         #[cfg(any(feature = "client", test))]
         session_token: value["session_token"].as_str().unwrap_or("").to_string(),
@@ -400,6 +418,28 @@ pub(crate) fn parse_auth_ok(response: &str) -> anyhow::Result<AuthOk> {
         #[cfg(any(feature = "client", test))]
         udp_roaming_session_id: _udp_roaming_session_id,
     })
+}
+
+#[cfg(any(feature = "client", test))]
+async fn confirm_tcp_auth<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    tx: &mut PacketCodec,
+    rx: &mut PacketCodec,
+    framing: Framing,
+    auth: &AuthOk,
+) -> anyhow::Result<()> {
+    if auth.confirm {
+        use crate::protocol::auth_routes::{ACK, COMMIT};
+        stream
+            .write_all_flush(&tx.encrypt_packet(ACK, &[])?)
+            .await?;
+        let reply = read_record(stream, framing).await?;
+        anyhow::ensure!(
+            rx.decrypt_packet(&reply)? == COMMIT,
+            "TCP AuthOK was not committed"
+        );
+    }
+    Ok(())
 }
 
 /// Shared raw key exchange for primary AUTH and secondary JOIN/resume carriers.
@@ -539,6 +579,7 @@ where
         })?;
         let auth_response = client_rx.decrypt_packet(&auth_response_record)?;
         let auth = parse_auth_ok(&String::from_utf8(auth_response)?)?;
+        confirm_tcp_auth(stream, &mut client_tx, &mut client_rx, Framing::Raw, &auth).await?;
         log::info!("Auth OK (raw inner), assigned IP: {}", auth.client_ip);
         return Ok(TcpAuthentication {
             client_rx,
@@ -677,6 +718,7 @@ where
         .map_err(|error| anyhow::anyhow!("failed to read auth response: {error}"))?;
     let auth_response = client_rx.decrypt_packet(&auth_response_record)?;
     let auth = parse_auth_ok(&String::from_utf8(auth_response)?)?;
+    confirm_tcp_auth(stream, &mut client_tx, &mut client_rx, Framing::Tls, &auth).await?;
     log::info!("Auth OK, assigned IP: {}", auth.client_ip);
     if auth.pushed_obf.is_some() {
         log::info!("Applying server-pushed obfuscation params");
