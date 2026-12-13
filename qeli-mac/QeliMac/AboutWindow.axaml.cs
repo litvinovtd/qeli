@@ -27,12 +27,10 @@ public partial class AboutWindow : Window
 
     private void OnOk(object? sender, RoutedEventArgs e) => Close();
 
-    /// <summary>Manual, user-initiated update check. Privacy: only runs while the tunnel is
-    /// up (so it travels inside the tunnel); when disconnected we ask the user to connect
-    /// first rather than leaking the real IP / a "runs qeli" signal on the bare link.</summary>
+    /// <summary>Check through the same active tunnel policy used by automatic checks.</summary>
     private async void OnCheckUpdates(object? sender, RoutedEventArgs e)
     {
-        if (Owner is not MainWindow mw || !mw.IsTunnelUp)
+        if (Owner is not MainWindow mw || mw.TryCheckForUpdates() is not { } check)
         {
             ShowStatus(Loc.T("UpdateCheckConnect"));
             return;
@@ -40,7 +38,7 @@ public partial class AboutWindow : Window
 
         CheckUpdatesBtn.IsEnabled = false;
         ShowStatus(Loc.T("UpdateChecking"));
-        var info = await UpdateChecker.CheckAsync(AppVersion());
+        var info = await check;
         CheckUpdatesBtn.IsEnabled = true;
 
         if (info == null) ShowStatus(Loc.T("UpdateCheckFailed"));

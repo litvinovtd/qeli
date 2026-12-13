@@ -4160,8 +4160,10 @@ and QR codes stay absolute in either mode.
   single unauthenticated GET of public release metadata (`/repos/litvinovtd/qeli/releases`,
   cached ~6 h), sends nothing that identifies the host, and is **notification-only** —
   it never downloads or installs anything. Leave it OFF to make no outbound request at all.
-  (Desktop/mobile clients have their own opt-in toggle in Settings; the CLI offers
-  `qeli version --check`.)
+  Desktop and mobile clients have a separate opt-in setting. On Windows and macOS,
+  both manual and automatic checks require an active full tunnel with the kill switch
+  engaged, tunnel DNS, and no per-app filtering, route exclusions, or IPv4/IPv6 bypass.
+  The server CLI offers the opt-in `qeli version --check` command.
 - **Fail-closed:** with a non-loopback `bind` and an empty `password_hash` the
   panel **refuses to start** (the VPN is unaffected). Set a password (Config → Web
   → Set admin password, the `argon2` CLI, or `/api/hash-password`).

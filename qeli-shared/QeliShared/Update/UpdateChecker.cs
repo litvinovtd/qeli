@@ -39,14 +39,14 @@ public static class UpdateChecker
 
     /// <summary>Fetch the newest non-draft release and compare it to <paramref name="currentVersion"/>.
     /// Returns null on any failure (fail-soft) — the caller treats null as "no update info".
-    /// The caller is responsible for the opt-in gate and for only calling this while connected.</summary>
-    public static async Task<UpdateInfo?> CheckAsync(string currentVersion, CancellationToken ct = default)
+    /// Called by the active desktop update session after route policy admission.</summary>
+    internal static async Task<UpdateInfo?> CheckAsync(string currentVersion, CancellationToken ct)
     {
         try
         {
             // UseProxy=false: deterministic behaviour regardless of any configured system proxy,
             // so the request follows the OS route table (i.e. the tunnel) and nothing else.
-            using var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = true };
+            using var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
             using var http = new HttpClient(handler) { Timeout = Timeout };
             // ResponseHeadersRead ends HttpClient.Timeout at the headers. Keep a single
             // deadline through the body too, so a stalled feed cannot outlive this check.
@@ -72,6 +72,7 @@ public static class UpdateChecker
             var (tag, url) = latest.Value;
             var latestVer = SemVer.Normalize(tag);
             bool newer = SemVer.IsNewer(latestVer, currentVersion);
+            requestToken.ThrowIfCancellationRequested();
             return new UpdateInfo(latestVer, SafeReleaseUrl(url), newer);
         }
         catch

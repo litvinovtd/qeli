@@ -878,7 +878,7 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                     match server::update::check_latest().await {
                         Ok(rel) if rel.is_newer => {
                             println!("Update available: {} → {}", rel.tag, rel.url);
-                            print_update_command(&rel);
+                            print_update_command();
                         }
                         Ok(_) => println!("You are on the latest version."),
                         Err(e) => {
@@ -1622,40 +1622,15 @@ fn generate_password(len: usize) -> String {
         .collect()
 }
 
-/// Print a copy-paste update command matching how this server was installed. qeli
-/// never runs it — the operator does. When the release publishes `SHA256SUMS`, the
-/// command verifies the download before installing.
+/// Direct the operator to the updater for the installed deployment.
 #[cfg(target_os = "linux")]
-fn print_update_command(rel: &server::update::LatestRelease) {
-    match server::update::install_kind() {
-        "docker" => {
-            println!("\nUpdate (Docker):");
-            println!("  docker pull ghcr.io/litvinovtd/qeli:latest \\");
-            println!("    && docker restart qeli   # or recreate your container");
-        }
-        "deb" => match &rel.deb_url {
-            Some(deb) => {
-                let name = deb.rsplit('/').next().unwrap_or("qeli.deb");
-                println!("\nUpdate (.deb) — verify the download, then install:");
-                println!("  cd /tmp \\");
-                println!("    && curl -fsSLO \"{}\" \\", deb);
-                match &rel.sha_url {
-                    Some(sha) => {
-                        println!("    && curl -fsSLO \"{}\" \\", sha);
-                        println!("    && sha256sum --ignore-missing -c SHA256SUMS \\");
-                    }
-                    None => println!(
-                        "    # (no SHA256SUMS published for this release — checksum skipped)"
-                    ),
-                }
-                println!(
-                    "    && sudo dpkg -i \"{}\" && sudo systemctl restart qeli",
-                    name
-                );
-            }
-            None => println!("\nDownload it from the release page above."),
-        },
-        _ => println!("\nDownload it from the release page above."),
+fn print_update_command() {
+    if let Some(command) = server::update::update_command(server::update::install_kind()) {
+        println!("\nOn the Linux host, from the directory containing the Qeli updater:");
+        println!("  {command}");
+        println!("Instructions: https://github.com/litvinovtd/qeli/blob/main/docs/eng/manuals/OPERATIONS.md#3-upgrades-and-rollback");
+    } else {
+        println!("\nDownload it from the release page above.");
     }
 }
 

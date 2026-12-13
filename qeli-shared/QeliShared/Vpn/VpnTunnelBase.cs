@@ -154,6 +154,11 @@ public abstract class VpnTunnelBase
     public TunnelFailureKind FailureKind => (TunnelFailureKind)Volatile.Read(ref _failureKind);
     private void ObserveFailure(string message) => Volatile.Write(ref _failureKind, (int)TunnelFailurePolicy.FromNativeError(message));
 
+    private readonly UpdateCheckSession _updateCheck = new();
+
+    public Task<UpdateInfo?>? TryCheckForUpdates(string currentVersion) =>
+        _updateCheck.TryCheck(currentVersion);
+
     public bool IsRunning => _runTask is { IsCompleted: false };
 
     public bool Start(VpnConfig config)
@@ -1548,6 +1553,7 @@ public abstract class VpnTunnelBase
             });
             runner = Task.Run(() => NativeTransportCore.Run(handle, runtimeInput));
             byte[] eventPayload = new byte[NativeTransportCore.MaxEventPayload];
+            bool privateUpdatePath = false;
 
             while (!ct.IsCancellationRequested)
             {
@@ -1566,6 +1572,7 @@ public abstract class VpnTunnelBase
 
                         case NativeTransportCore.EventNetworkPlan:
                         {
+                            _updateCheck.Close();
                             var plan = JsonSerializer.Deserialize<NativePlan>(nativeEvent.Payload)
                                 ?? throw new InvalidDataException("native NetworkPlan is empty");
                             if (plan.Generation == 0 || plan.Generation != nativeEvent.PlanGeneration)
@@ -1619,6 +1626,10 @@ public abstract class VpnTunnelBase
                                     RouteFileRoutes: routeFileRoutes);
                                 SetupTun(config, session, carrier, carrierCandidates, ct);
                                 EnforceDnsPolicy(config);
+                                privateUpdatePath = UpdateCheckSession.AllowsNetwork(config,
+                                    Volatile.Read(ref _ksEngaged) == 1,
+                                    dns.Count != 0 && !NetworkDnsFailed,
+                                    session.AllowIpv4Leak, session.AllowIpv6Leak);
                                 _persistedClientIp = plan.TunnelAddress;
                                 _persistedTunnelAddresses = string.Join(", ",
                                     addresses.Select(address => $"{address.Address}/{address.PrefixLength}"));
@@ -1700,6 +1711,7 @@ public abstract class VpnTunnelBase
                             _wasConnected = true;
                             ConnectedSince = DateTime.Now;
                             string tunnelAddresses = _persistedTunnelAddresses ?? _persistedClientIp ?? "";
+                            if (privateUpdatePath) _updateCheck.Open(ct);
                             Status(VpnStatus.Connected, DescribeConnected(tunnelAddresses));
                             Log($"TUN ready; Rust owns the complete transport data plane " +
                                 $"({NativeTransportCore.LoadedAbiDescription()})");
@@ -1770,6 +1782,7 @@ public abstract class VpnTunnelBase
         }
         finally
         {
+            _updateCheck.Close();
             Interlocked.Exchange(ref _attemptEndedAtTick, Environment.TickCount64);
             lock (_nativeRoamingGate)
             {

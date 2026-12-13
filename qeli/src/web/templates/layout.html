@@ -340,7 +340,7 @@ async function apiFetch(url, opts = {}) {
              x-text="update.cmd" data-i18n-skip></pre>
         <button @click="copyCmd()" class="btn btn-ghost btn-sm flex-shrink-0" title="Copy command">Copy</button>
       </div>
-      <div class="text-[11px] mt-1" style="color:var(--txt-dim)">Run on the server to update — qeli never installs anything itself.</div>
+      <div class="text-[11px] mt-1" style="color:var(--txt-dim)">Run from the updater directory on the Linux host. <a class="underline" href="https://github.com/litvinovtd/qeli/blob/main/docs/eng/manuals/OPERATIONS.md#3-upgrades-and-rollback" target="_blank" rel="noopener noreferrer">Update instructions</a></div>
     </div>
   </div>
 
@@ -501,7 +501,7 @@ function app() {
       this._updChecked = true;
       try {
         // Cache 6h to respect GitHub's 60 req/h/IP unauthenticated limit (shared behind a NAT).
-        const KEY = 'qeli_upd', TTL = 6 * 3600 * 1000;
+        const KEY = 'qeli_release_notice', TTL = 6 * 3600 * 1000;
         let rel = null;
         try { const c = JSON.parse(localStorage.getItem(KEY) || 'null'); if (c && Date.now() - c.t < TTL) rel = c.rel; } catch {}
         if (!rel) {
@@ -511,17 +511,14 @@ function app() {
           if (!Array.isArray(arr)) return;
           const r = arr.find(x => x && !x.draft && x.tag_name);
           if (!r) return;
-          const assets = Array.isArray(r.assets) ? r.assets : [];
-          const deb = (assets.find(a => /\.deb$/i.test(a.name || '')) || {}).browser_download_url || '';
-          const sha = (assets.find(a => (a.name || '') === 'SHA256SUMS') || {}).browser_download_url || '';
-          rel = { tag: r.tag_name, url: r.html_url || 'https://github.com/litvinovtd/qeli/releases', deb, sha };
+          rel = { tag: r.tag_name, url: r.html_url || 'https://github.com/litvinovtd/qeli/releases' };
           try { localStorage.setItem(KEY, JSON.stringify({ t: Date.now(), rel })); } catch {}
         }
         if (this.destroyed) return;
         if (verNewer(rel.tag, this.version)) {
           this.update = {
             show: true, tag: normVer(rel.tag), url: rel.url,
-            cmd: this.buildUpdateCmd(this.installKind, rel.deb, rel.sha),
+            cmd: this.buildUpdateCmd(this.installKind),
           };
         }
       } catch (e) {
@@ -532,37 +529,9 @@ function app() {
       }
     },
 
-    // Build the copy-paste command the OPERATOR runs on the server (qeli never runs it).
-    // Matches how the server was installed; the .deb path verifies SHA256SUMS when present.
-    // Accept only a plain https URL on a GitHub release host, with a path made of safe
-    // characters. `deb`/`sha` come from api.github.com's JSON and land inside a
-    // double-quoted shell word in a command the operator is told to run as ROOT — a
-    // release asset whose name or URL contained a quote (which GitHub permits, and which
-    // an account with release-publish rights could set deliberately) would close the quote
-    // and append arbitrary commands. Nothing validated them before.
-    // (Audit 2026-07-27, P2.)
-    safeAssetUrl(u) {
-      if (typeof u !== 'string' || u.length > 512) return null;
-      if (!/^https:\/\/[A-Za-z0-9.-]*github(usercontent)?\.com\/[A-Za-z0-9._~\-\/]+$/.test(u)) return null;
-      return u;
-    },
-
-    buildUpdateCmd(kind, deb, sha) {
-      if (kind === 'docker') {
-        return 'docker pull ghcr.io/litvinovtd/qeli:latest \\\n  && docker restart qeli   # or recreate your container';
-      }
-      if (kind !== 'deb') return '';
-      const debUrl = this.safeAssetUrl(deb);
-      if (!debUrl) return '';
-      const name = debUrl.split('/').pop() || 'qeli.deb';
-      // The filename is a path segment of an already-validated URL, so it cannot contain
-      // a quote — assert it anyway rather than rely on that reasoning holding forever.
-      if (!/^[A-Za-z0-9._~-]+$/.test(name)) return '';
-      const shaUrl = this.safeAssetUrl(sha);
-      let c = 'cd /tmp \\\n  && curl -fsSLO "' + debUrl + '" \\\n';
-      if (shaUrl) c += '  && curl -fsSLO "' + shaUrl + '" \\\n  && sha256sum --ignore-missing -c SHA256SUMS \\\n';
-      c += '  && sudo dpkg -i "' + name + '" && sudo systemctl restart qeli';
-      return c;
+    buildUpdateCmd(kind) {
+      // The updater selects the host package and verifies it, or recreates the Compose service.
+      return kind === 'deb' || kind === 'docker' ? 'sudo ./update-qeli-server.sh' : '';
     },
 
     copyCmd() {

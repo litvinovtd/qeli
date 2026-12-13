@@ -255,6 +255,41 @@ def run_bash_fixture(script, mode):
                               capture_output=True, timeout=20)
 
 
+class UpdaterChecksumTests(unittest.TestCase):
+    def test_only_the_selected_package_checksum_admits_installation(self):
+        source = SOURCE.read_text(encoding='utf-8')
+        checksum = source[source.index('\nALLOW_UNVERIFIED='):source.index('# Optional: verify')]
+        fixture = r"""
+set -euo pipefail
+unset QELI_DEB QELI_ALLOW_UNVERIFIED
+QELI_TMP_PATHS=()
+DEB_NAME=qeli_example_arm64.deb
+TMP_DEB=download.deb
+printf '%s' 'fixture package' > "$TMP_DEB"
+printf '%s' 'other architecture' > qeli_example_amd64.deb
+sha256sum qeli_example_amd64.deb > releases.sha
+SHA_URL=https://example.invalid/SHA256SUMS
+case "$1" in
+  matching) printf '%s  %s\n' "$(sha256sum "$TMP_DEB" | awk '{print $1}')" "$DEB_NAME" >> releases.sha ;;
+  mismatch) printf '%064d  %s\n' 0 "$DEB_NAME" >> releases.sha ;;
+  no-manifest) SHA_URL= ;;
+esac
+curl() { cp releases.sha "$5"; }
+die() { printf '%s\n' "$*" >&2; exit 1; }
+"""
+        for mode, expected in [('matching', 'install-admitted'), ('other-only', 'not listed'),
+                               ('no-manifest', 'no SHA256SUMS'), ('mismatch', 'SHA256 mismatch')]:
+            with self.subTest(mode=mode):
+                result = run_bash_fixture(fixture + checksum + '\necho install-admitted\n', mode)
+                if mode == 'matching':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(expected, result.stdout)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(expected, result.stderr)
+                    self.assertNotIn('install-admitted', result.stdout)
+
+
 class UpdaterReadinessTests(unittest.TestCase):
     def run_package(self, mode):
         source = SOURCE.read_text(encoding='utf-8')
@@ -374,15 +409,18 @@ docker() {
             if [[ "$MODE" = missing ]]; then echo "$PWD/missing.yml"; else echo "$PWD/base qeli.yml,$PWD/override.yml"; fi ;;
           *project.working_dir*) echo "$PWD" ;;
           *project.environment_file*) echo "$PWD/custom.env" ;;
-          *compose.project* ) echo production ;;
+          *compose.project* )
+            if [[ "$MODE" = standalone ]]; then echo '<no value>'; else echo production; fi ;;
           *compose.service* ) echo vpn ;;
           *State.Running*)
             if [[ "$MODE" = stale ]]; then echo 'true sha256:old'; else echo 'true sha256:new'; fi ;;
           *Id*)
             if [[ "$4" = "$new_id" ]]; then echo "$new_id"; else echo "$old_id"; fi ;;
+          *'.Image'*) echo sha256:old ;;
           *) return 2 ;;
         esac ;;
       image) echo sha256:new ;;
+      restart) echo 'unexpected restart' ;;
       pull) : ;;
       compose)
         [[ "$2" != version ]] || return 0
@@ -422,6 +460,13 @@ docker() {
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertNotIn('targeted compose up vpn', result.stdout)
+
+    def test_new_standalone_image_is_not_applied_with_a_restart(self):
+        result = self.run_compose('standalone')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('plain restart would keep', result.stderr)
+        self.assertNotIn('unexpected restart', result.stdout)
+        self.assertNotIn('Done', result.stdout)
 
     def test_old_image_after_recreation_cannot_be_reported_as_success(self):
         result = self.run_compose('stale')

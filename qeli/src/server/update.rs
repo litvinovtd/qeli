@@ -14,6 +14,7 @@
 //! an `Err(reason)` so the caller can stay quiet / fail soft.
 
 use super::notify::{parse_url, tls_connector};
+
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -39,10 +40,6 @@ pub struct LatestRelease {
     pub url: String,
     /// True if `tag` is strictly newer than [`current_version`].
     pub is_newer: bool,
-    /// `browser_download_url` of the `.deb` asset (for the operator's update command), if any.
-    pub deb_url: Option<String>,
-    /// `browser_download_url` of the `SHA256SUMS` asset (to verify the download), if any.
-    pub sha_url: Option<String>,
 }
 
 /// Best-effort detection of how this server was installed, so the update instructions
@@ -62,30 +59,12 @@ pub fn install_kind() -> &'static str {
     }
 }
 
-/// From a release object, pick the `.deb` asset URL and the `SHA256SUMS` asset URL
-/// (both by `browser_download_url`) — used to build a copy-paste update command.
-fn pick_assets(rel: &serde_json::Value) -> (Option<String>, Option<String>) {
-    let assets = match rel.get("assets").and_then(serde_json::Value::as_array) {
-        Some(a) => a,
-        None => return (None, None),
-    };
-    let mut deb = None;
-    let mut sha = None;
-    for a in assets {
-        let name = a
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let url = a
-            .get("browser_download_url")
-            .and_then(serde_json::Value::as_str);
-        if name.ends_with(".deb") && deb.is_none() {
-            deb = url.map(str::to_string);
-        } else if name == "SHA256SUMS" {
-            sha = url.map(str::to_string);
-        }
+/// Delegate machine-specific updates to the same updater used by operators and CI.
+pub fn update_command(kind: &str) -> Option<&'static str> {
+    match kind {
+        "deb" | "docker" => Some("sudo ./update-qeli-server.sh"),
+        _ => None,
     }
-    (deb, sha)
 }
 
 /// Fetch the newest non-draft release (pre-releases INCLUDED) and compare it to the
@@ -113,13 +92,10 @@ pub async fn check_latest() -> Result<LatestRelease, String> {
             .to_string();
         let norm = normalize(tag);
         let is_newer = is_newer(&norm, current_version());
-        let (deb_url, sha_url) = pick_assets(rel);
         return Ok(LatestRelease {
             tag: norm,
             url,
             is_newer,
-            deb_url,
-            sha_url,
         });
     }
     Err("no releases found".into())
@@ -273,6 +249,14 @@ fn is_newer(latest: &str, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supported_installations_delegate_to_the_server_updater() {
+        for kind in ["deb", "docker"] {
+            assert_eq!(update_command(kind), Some("sudo ./update-qeli-server.sh"));
+        }
+        assert_eq!(update_command("other"), None);
+    }
 
     #[test]
     fn normalize_strips_v_and_suffix() {

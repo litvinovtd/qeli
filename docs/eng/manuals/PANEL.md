@@ -1094,9 +1094,12 @@ unsupported. HTTPS verifies certificates and names against the bundled root stor
 When `[web] update_check = true`, the panel shows a dismissible **"Update available"**
 banner if a newer qeli release exists on GitHub. The check runs in the **operator's
 browser** (like the marketing site) — not the server process — so there is no
-server-side beacon; it sends nothing identifying and never downloads anything. The
-banner offers a **copy-paste update command** matched to the install type (`.deb`:
-download → verify SHA256 → `dpkg -i` → restart; Docker: `docker pull`) — you run it.
+server-side beacon; the browser only fetches release metadata. For `.deb` and Docker
+deployments, the banner and `qeli version --check` show the command for the
+[server updater](OPERATIONS.md#3-upgrades-and-rollback). Run it from the updater directory
+on the Linux host. The updater chooses the host architecture, verifies the package's
+checksum, or recreates the original Compose service and checks its running image.
+For a locally built image, follow the [Docker build and update instructions](../../../release/docker/README.md).
 Default OFF. (Desktop/mobile clients have their own opt-in check in Settings; the CLI
 has `qeli version --check`.) See "Update check" in [CONFIG.md](CONFIG.md).
 

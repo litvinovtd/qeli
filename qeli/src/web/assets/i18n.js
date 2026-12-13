@@ -570,8 +570,9 @@
       'Copy': 'Копировать',
       'Copy command': 'Копировать команду',
       'Command copied': 'Команда скопирована',
-      'Run on the server to update — qeli never installs anything itself.':
-        'Выполните на сервере для обновления — qeli сам ничего не устанавливает.',
+      'Run from the updater directory on the Linux host.':
+        'Запустите из папки со скриптом на Linux-хосте.',
+      'Update instructions': 'Инструкция по обновлению',
       'Copy failed': 'Не удалось скопировать',
 
       // ── login ──

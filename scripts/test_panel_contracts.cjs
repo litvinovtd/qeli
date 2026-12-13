@@ -4,6 +4,27 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('release banner delegates Docker and Debian updates to the host updater', async () => {
+    const versions = [{draft: false, tag_name: 'v0.8.6', assets: [
+      {name: 'qeli_0.8.6_arm64.deb', browser_download_url: 'https://example.invalid/arm.deb'},
+      {name: 'qeli_0.8.6_amd64.deb', browser_download_url: 'https://example.invalid/x64.deb'},
+    ]}];
+    for (const [kind, expected] of [
+      ['docker', 'sudo ./update-qeli-server.sh'],
+      ['deb', 'sudo ./update-qeli-server.sh'],
+      ['other', ''],
+    ]) {
+      const storage = {getItem: () => null, setItem() {}};
+      const {model} = component('layout.html', 'app', {
+        localStorage: storage, fetch: async () => ({ok: true, json: async () => versions}),
+      });
+      model.version = '0.8.5';
+      model.installKind = kind;
+      await model.checkUpdate();
+      assert.equal(model.update.show, true);
+      assert.equal(model.update.cmd, expected);
+    }
+  });
   await check('panel notices localize server alerts and retain runtime details', () => {
     const fs = require('node:fs');
     const path = require('node:path');
