@@ -43,6 +43,9 @@ final class TunnelManager: NSObject, ObservableObject {
     @Published private(set) var snapshot: TunnelSnapshot
     @Published private(set) var systemStatus: NEVPNStatus = .invalid
 
+    var currentSystemStatus: NEVPNStatus { manager?.connection.status ?? .invalid }
+    var isStartingConnection: Bool { connectInProgress }
+
     private let sharedStore: SharedTunnelStore
     private var manager: NETunnelProviderManager?
     private var prepareTask: Task<NETunnelProviderManager, Error>?
@@ -113,9 +116,15 @@ final class TunnelManager: NSObject, ObservableObject {
         }
     }
 
-    func connect(profile: Profile, settings: AppSettings) async throws {
+    func connect(
+        profile: Profile,
+        settings: AppSettings,
+        managedProfile: Bool,
+        checkIntent: @MainActor () throws -> Void
+    ) async throws {
         do {
-            try await startConnection(profile: profile, settings: settings)
+            try await startConnection(
+                profile: profile, settings: settings, managedProfile: managedProfile, checkIntent: checkIntent)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -126,7 +135,13 @@ final class TunnelManager: NSObject, ObservableObject {
         }
     }
 
-    private func startConnection(profile: Profile, settings: AppSettings) async throws {
+    private func startConnection(
+        profile: Profile,
+        settings: AppSettings,
+        managedProfile: Bool,
+        checkIntent: @MainActor () throws -> Void
+    ) async throws {
+        try checkIntent()
         guard !connectInProgress else { throw TunnelManagerError.connectAlreadyInProgress }
         // reality-tls seals the auth token into the ClientHello, so it cannot even be built
         // without the pinned key + short id. Android refuses this up front with a readable
@@ -151,7 +166,8 @@ final class TunnelManager: NSObject, ObservableObject {
                 value.message = ""
                 clearConnectionFields(&value)
                 publish(value)
-            } else if operationGeneration == generation && !handedOffToSystem {
+            } else if operationGeneration == generation && !handedOffToSystem,
+                      (try? checkIntent()) != nil {
                 var value = snapshot
                 value.phase = .error
                 value.message = "Could not start the VPN tunnel"
@@ -172,21 +188,27 @@ final class TunnelManager: NSObject, ObservableObject {
 
         try await prepare()
         try ensureCurrent(generation)
+        try checkIntent()
         guard let manager else { throw TunnelManagerError.managerUnavailable }
 
         try await preferenceMutationGate.withLock {
             try ensureCurrent(generation)
-            Self.configure(manager, profile: profile, config: config, settings: settings)
+            try checkIntent()
+            Self.configure(
+                manager, profile: profile, config: config, settings: settings, managedProfile: managedProfile)
             try await Self.save(manager)
             try ensureCurrent(generation)
+            try checkIntent()
             try await Self.load(manager)
             try ensureCurrent(generation)
+            try checkIntent()
         }
 
         guard let session = manager.connection as? NETunnelProviderSession else {
             throw TunnelManagerError.sessionUnavailable
         }
         try ensureCurrent(generation)
+        try checkIntent()
         try session.startTunnel(options: ["profileID": profile.id.uuidString as NSString])
         handedOffToSystem = true
         startStatsPolling()
@@ -197,6 +219,7 @@ final class TunnelManager: NSObject, ObservableObject {
     /// this so a background start cannot fall back to a previously selected profile.
     func applyProfileConfiguration(
         profile: Profile,
+        managedProfile: Bool,
         settings: @MainActor () -> AppSettings
     ) async throws {
         invalidatePendingOnDemandUpdates()
@@ -209,7 +232,8 @@ final class TunnelManager: NSObject, ObservableObject {
             try ensureCurrent(generation)
             // Read settings at admission, after prepare/queue suspension. A newer UI edit
             // may already have persisted while this managed profile update was waiting.
-            Self.configure(manager, profile: profile, config: config, settings: settings())
+            Self.configure(
+                manager, profile: profile, config: config, settings: settings(), managedProfile: managedProfile)
             try await Self.save(manager)
             try ensureCurrent(generation)
             try await Self.load(manager)
@@ -272,26 +296,61 @@ final class TunnelManager: NSObject, ObservableObject {
         return onDemandPreferenceRevision
     }
 
-    func updateOnDemand(settings: AppSettings, revision: UInt64) async throws {
+    func updateOnDemand(
+        settings: AppSettings,
+        profile: Profile?,
+        managedProfile: Bool,
+        revision: UInt64
+    ) async throws {
         try await prepare()
         try ensureCurrentOnDemandRevision(revision)
         guard let manager else { throw TunnelManagerError.managerUnavailable }
         try await preferenceMutationGate.withLock {
             try ensureCurrentOnDemandRevision(revision)
             let rules = Self.makeOnDemandRules(settings: settings)
-            manager.onDemandRules = rules
-            manager.isOnDemandEnabled = !rules.isEmpty
-            // Persist ALWAYS. The save used to be gated on `manager.isEnabled`, so with a
-            // disabled manager this mutated the in-memory object, wrote nothing to the VPN
-            // preferences, and returned success. Serialize the complete mutate/save/load
-            // transaction as well: MainActor may re-enter at either await, and an older
-            // Trusted Wi-Fi edit must never overwrite a newer rule set.
-            try await Self.save(manager)
-            try await Self.load(manager)
-            // The revision can change while either callback is suspended. The older write may
-            // already have reached preferences, but its caller must not perform a follow-up
-            // action (notably manual stop); the queued latest revision will replace it.
+            let previousProtocol = manager.protocolConfiguration
+            let previousRules = manager.onDemandRules
+            let previouslyOnDemand = manager.isOnDemandEnabled
+            let previouslyEnabled = manager.isEnabled
+            let previousDescription = manager.localizedDescription
+
+            if !rules.isEmpty, let profile {
+                let config = try VPNConfig(parsing: profile.configText)
+                let candidate = Self.makeTunnelProtocol(
+                    profile: profile, config: config, settings: settings, managedProfile: managedProfile)
+                if OnDemandPolicy.needsNewProtocol(previousProtocol, candidate: candidate) {
+                    manager.protocolConfiguration = candidate
+                }
+                manager.localizedDescription = "Qeli"
+                manager.isEnabled = true
+            } else if previousProtocol == nil {
+                // A device with no installed Qeli profile has nothing to disarm.
+                if !rules.isEmpty { throw TunnelManagerError.onDemandProfileMissing }
+                return
+            }
+
+            manager.onDemandRules = profile == nil ? [] : rules
+            manager.isOnDemandEnabled = !rules.isEmpty && profile != nil
+            do {
+                try await OnDemandPreferenceCommit.run(
+                    save: { try await Self.save(manager) },
+                    reload: { try await Self.load(manager) },
+                    restoreUnsaved: {
+                        manager.protocolConfiguration = previousProtocol
+                        manager.onDemandRules = previousRules
+                        manager.isOnDemandEnabled = previouslyOnDemand
+                        manager.isEnabled = previouslyEnabled
+                        manager.localizedDescription = previousDescription
+                    }
+                )
+            } catch {
+                try ensureCurrentOnDemandRevision(revision)
+                throw error
+            }
+            // A save may already have reached iOS. Never continue an older command
+            // after a newer action reserved a replacement policy.
             try ensureCurrentOnDemandRevision(revision)
+            if !rules.isEmpty && profile == nil { throw TunnelManagerError.onDemandProfileMissing }
         }
         consume(status: manager.connection.status)
     }
@@ -505,7 +564,8 @@ final class TunnelManager: NSObject, ObservableObject {
     nonisolated static func makeTunnelProtocol(
         profile: Profile,
         config: VPNConfig,
-        settings: AppSettings
+        settings: AppSettings,
+        managedProfile: Bool = false
     ) -> NETunnelProviderProtocol {
         let tunnelProtocol = NETunnelProviderProtocol()
         tunnelProtocol.providerBundleIdentifier = AppConstants.tunnelBundleIdentifier
@@ -529,6 +589,8 @@ final class TunnelManager: NSObject, ObservableObject {
         tunnelProtocol.providerConfiguration = [
             "schema": 1,
             "profileID": profile.id.uuidString,
+            TunnelProfileSelection.bindingKey: managedProfile
+                ? TunnelProfileSelection.managedBinding : TunnelProfileSelection.localBinding,
             "logLevel": settings.logLevel.rawValue
         ]
         return tunnelProtocol
@@ -538,10 +600,11 @@ final class TunnelManager: NSObject, ObservableObject {
         _ manager: NETunnelProviderManager,
         profile: Profile,
         config: VPNConfig,
-        settings: AppSettings
+        settings: AppSettings,
+        managedProfile: Bool
     ) {
         manager.protocolConfiguration = makeTunnelProtocol(
-            profile: profile, config: config, settings: settings)
+            profile: profile, config: config, settings: settings, managedProfile: managedProfile)
         manager.localizedDescription = "Qeli"
         manager.isEnabled = true
         let rules = makeOnDemandRules(settings: settings)
@@ -583,6 +646,7 @@ enum TunnelManagerError: LocalizedError {
     case managerUnavailable
     case sessionUnavailable
     case connectAlreadyInProgress
+    case onDemandProfileMissing
     case providerMessageRejected(String)
     case providerMessageTimedOut
     case realityRequiresPinnedKey
@@ -592,6 +656,7 @@ enum TunnelManagerError: LocalizedError {
         case .managerUnavailable: return "The system VPN manager is unavailable."
         case .sessionUnavailable: return "The Qeli Packet Tunnel session is unavailable."
         case .connectAlreadyInProgress: return "A Qeli connection attempt is already in progress."
+        case .onDemandProfileMissing: return "Select a VPN profile before enabling On Demand."
         case .realityRequiresPinnedKey:
             return "reality-tls needs both the pinned server key and reality_sid; add them to the profile."
         case .providerMessageTimedOut: return "The Packet Tunnel did not respond to the settings update in time."

@@ -59,6 +59,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_ENTITLEMENTS: Config/QeliIOS.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) QELI_CONTAINER_APP
     dependencies:
       # The container app embeds the core; QeliPacketTunnel links it with `embed: false` and
       # resolves it from the app bundle at runtime. Nothing embedded it before, so the

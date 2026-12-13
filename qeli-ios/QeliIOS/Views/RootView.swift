@@ -59,7 +59,6 @@ struct RootView: View {
         .onOpenURL { url in
             if WidgetControlBridge.isControlURL(url) {
                 tab = .connection
-                Task { await model.handleWidgetControlURL(url) }
                 return
             }
             guard url.scheme?.lowercased() == "qeli" else { return }

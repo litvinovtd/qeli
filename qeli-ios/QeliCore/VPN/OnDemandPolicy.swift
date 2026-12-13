@@ -1,3 +1,4 @@
+import Foundation
 import NetworkExtension
 
 /// Side-effect-free construction and inspection of the system On-Demand rule set.
@@ -16,6 +17,18 @@ enum OnDemandPolicy {
         }
         rules.append(NEOnDemandRuleConnect())
         return rules
+    }
+
+    static func needsNewProtocol(_ installed: NEVPNProtocol?, candidate: NETunnelProviderProtocol) -> Bool {
+        guard let current = installed as? NETunnelProviderProtocol,
+              let fields = current.providerConfiguration,
+              let replacement = candidate.providerConfiguration else { return true }
+        return !NSDictionary(dictionary: fields).isEqual(to: replacement)
+            || current.providerBundleIdentifier != candidate.providerBundleIdentifier
+            || current.serverAddress != candidate.serverAddress
+            || current.includeAllNetworks != candidate.includeAllNetworks
+            || current.excludeLocalNetworks != candidate.excludeLocalNetworks
+            || current.enforceRoutes != candidate.enforceRoutes
     }
 
     static func hasTrustedWiFiDisconnectRule(

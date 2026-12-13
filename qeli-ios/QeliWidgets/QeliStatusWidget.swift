@@ -60,7 +60,7 @@ struct QeliStatusWidgetView: View {
 
             Spacer(minLength: 0)
 
-            Button(intent: QeliToggleConnectionIntent()) {
+            Button(intent: QeliToggleConnectionIntent(connect: entry.snapshot.phase.widgetActionConnects)) {
                 Label(actionTitle, systemImage: entry.snapshot.phase.isActive ? "stop.fill" : "play.fill")
                     .frame(maxWidth: .infinity)
             }
@@ -78,7 +78,7 @@ struct QeliStatusWidgetView: View {
     }
 
     private var actionTitle: LocalizedStringKey {
-        entry.snapshot.phase.isActive ? "Disconnect" : "Connect"
+        entry.snapshot.phase.widgetActionConnects ? "Connect" : "Disconnect"
     }
 
     private var statusTitle: LocalizedStringKey {

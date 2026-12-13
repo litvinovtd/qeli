@@ -28,8 +28,35 @@ struct AppAlert: Identifiable {
     var isLiteralMessage = false
 }
 
+enum ConnectionCommandError: LocalizedError {
+    case noProfile
+    case unconfiguredProfile
+    case invalidSigning
+    case controlsDisabled
+    case managedOnDemand
+    case timedOut
+    case onDemandWaiting
+    case tunnelFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .noProfile: return "Create or import a profile first."
+        case .unconfiguredProfile:
+            return "Replace SERVER_IP_OR_HOST and the placeholder credentials with your Qeli server settings."
+        case .invalidSigning: return "This copy of Qeli is missing the required VPN entitlements."
+        case .controlsDisabled: return "Your organization disabled Qeli widget controls."
+        case .managedOnDemand: return "Your organization requires VPN On Demand."
+        case .timedOut: return "Qeli could not confirm the requested VPN state in time."
+        case .onDemandWaiting: return "Connect On Demand is waiting for the current network policy."
+        case .tunnelFailed(let message): return message.isEmpty ? "Could not start the VPN tunnel" : message
+        }
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
+    static let shared = AppModel()
+
     @Published private(set) var profiles: [Profile] = []
     @Published private(set) var activeProfileID: UUID? {
         didSet {
@@ -58,7 +85,7 @@ final class AppModel: ObservableObject {
     private var updateTask: Task<Void, Never>?
     private var updateTaskIsAutomatic = false
     private var updateCheckGeneration: UInt64 = 0
-    private var updateChecksSuspendedForTunnelTeardown = false
+    private var updateTeardownsInProgress = 0
     private struct ProbeRequest {
         let profile: Profile
         let automatic: Bool
@@ -76,6 +103,7 @@ final class AppModel: ObservableObject {
     private var profileStoreLoadRejected = false
     private var activeProbeCount = 0
     private let managedPolicyGate = PreferenceMutationGate()
+    private let connectionCommands = ConnectionCommandSequence()
     private static let maximumConcurrentProbes = 4
 
     init(
@@ -178,15 +206,6 @@ final class AppModel: ObservableObject {
             .sink { [weak self] _ in self?.configureAutomaticProbes(runImmediately: true) }
             .store(in: &cancellables)
 
-        NotificationCenter.default.publisher(for: .qeliWidgetControlRequestAvailable)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    await self?.consumePendingWidgetControlRequest()
-                }
-            }
-            .store(in: &cancellables)
-
         Task { [weak self] in
             guard let self else { return }
             guard !startupSigningInvalid else { return }
@@ -195,13 +214,15 @@ final class AppModel: ObservableObject {
                 tunnelSnapshot = tunnelManager.snapshot
                 tunnelStatePrepared = true
                 await refreshManagedConfiguration(forceVPNPolicy: true)
-                let handledWidgetRequest = await consumePendingWidgetControlRequest()
-                if !handledWidgetRequest,
-                   settings.autoConnectOnLaunch,
-                   !tunnelSnapshot.phase.isActive,
-                   let profile = activeProfile {
-                    setConnectionDesired(true)
-                    try await tunnelManager.connect(profile: profile, settings: effectiveSettings)
+                if !connectionCommands.hasStarted,
+                   settings.autoConnectOnLaunch, !tunnelSnapshot.phase.isActive, activeProfile != nil {
+                    let command = connectionCommands.begin()
+                    try await connectSelectedProfile(command)
+                } else if !connectionCommands.hasStarted, !managedConfiguration.hasActiveProfilePolicy,
+                          managedConfiguration.onDemandEnabled == nil, effectiveOnDemandEnabled {
+                    // Align existing system preferences with the current local selection after upgrade.
+                    let revision = tunnelManager.reserveOnDemandUpdate()
+                    try await updateOnDemand(settings: effectiveSettings, revision: revision)
                 }
                 configureAutomaticProbes(runImmediately: true)
             } catch is CancellationError {
@@ -245,48 +266,99 @@ final class AppModel: ObservableObject {
     }
 
     func toggleConnection() async {
-        if isTunnelBusy {
-            await disconnectManually()
-            return
-        }
-        guard let activeProfile else {
-            alert = AppAlert(title: "No profile", message: "Create or import a profile first.")
-            return
-        }
+        let connect = !isTunnelBusy
+        let command = connectionCommands.begin()
         do {
-            let config = try VPNConfig(parsing: activeProfile.configText)
-            guard config.serverAddress != "SERVER_IP_OR_HOST" else {
-                alert = AppAlert(
-                    title: "Set up the profile",
-                    message: "Replace SERVER_IP_OR_HOST and the placeholder credentials with your Qeli server settings."
-                )
-                return
-            }
-            automaticProbeTask?.cancel()
-            automaticProbeTask = nil
-            cancelAutomaticProbes()
-            defer { configureAutomaticProbes(runImmediately: false) }
-            setConnectionDesired(true)
-            try await tunnelManager.connect(profile: activeProfile, settings: effectiveSettings)
+            if connect { try await connectSelectedProfile(command) }
+            else { try await disconnectManually(command) }
         } catch is CancellationError {
             return
         } catch {
-            present(error, title: "Could not connect")
+            present(error, title: connect ? "Could not connect" : "VPN settings")
         }
     }
 
-    @discardableResult
-    func consumePendingWidgetControlRequest() async -> Bool {
-        guard managedConfiguration.widgetControlsEnabled != false else { return false }
-        guard let request = WidgetControlBridge.consumePendingIntent() else { return false }
-        await applyWidgetCommand(request.command)
-        return true
+    private func connectSelectedProfile(_ command: UInt64) async throws {
+        try connectionCommands.check(command)
+        try await tunnelManager.prepare()
+        try connectionCommands.check(command)
+        if tunnelManager.currentSystemStatus == .disconnecting || tunnelManager.isStartingConnection {
+            try await waitForConnectionCommand(command) {
+                self.tunnelManager.currentSystemStatus != .disconnecting && !self.tunnelManager.isStartingConnection
+            }
+        }
+        try connectionCommands.check(command)
+        guard !profileStoreLoadRejected, let activeProfile else { throw ConnectionCommandError.noProfile }
+        let config = try VPNConfig(parsing: activeProfile.configText)
+        guard config.serverAddress != "SERVER_IP_OR_HOST" else {
+            throw ConnectionCommandError.unconfiguredProfile
+        }
+
+        let previousDesired = settings.connectionDesired
+        setConnectionDesired(true)
+        if !vpnIsStopped || tunnelManager.snapshot.phase == .waiting {
+            let revision = tunnelManager.reserveOnDemandUpdate()
+            do {
+                try await updateOnDemand(settings: effectiveSettings, revision: revision)
+            } catch {
+                restoreConnectionIntent(previousDesired, command: command, after: error)
+                throw error
+            }
+            return
+        }
+
+        automaticProbeTask?.cancel()
+        automaticProbeTask = nil
+        cancelAutomaticProbes()
+        defer { configureAutomaticProbes(runImmediately: false) }
+        try await tunnelManager.connect(
+            profile: activeProfile, settings: effectiveSettings,
+            managedProfile: managedConfiguration.hasActiveProfilePolicy,
+            checkIntent: {
+                try self.connectionCommands.check(command)
+                guard self.activeProfile?.id == activeProfile.id,
+                      self.activeProfile?.configText == activeProfile.configText else { throw CancellationError() }
+            })
     }
 
-    @discardableResult
-    func handleWidgetControlURL(_ url: URL) async -> Bool {
-        guard WidgetControlBridge.isControlURL(url) else { return false }
-        return true
+    func performWidgetConnection(connect: Bool) async throws {
+        guard !startupSigningInvalid else { throw ConnectionCommandError.invalidSigning }
+        let command = connectionCommands.begin()
+        await refreshManagedConfiguration()
+        try connectionCommands.check(command)
+        guard managedConfiguration.widgetControlsEnabled != false,
+              WidgetControlBridge.widgetControlsEnabled else { throw ConnectionCommandError.controlsDisabled }
+        if connect {
+            try await connectSelectedProfile(command)
+        } else {
+            try await disconnectManually(command)
+        }
+        let requestedProfileID = activeProfileID
+        try await waitForConnectionCommand(command) {
+            if !connect { return self.vpnIsStopped && !self.tunnelManager.isStartingConnection }
+            guard self.activeProfileID == requestedProfileID else { throw CancellationError() }
+            let snapshot = self.tunnelManager.snapshot
+            if snapshot.phase == .error {
+                throw ConnectionCommandError.tunnelFailed(snapshot.error ?? snapshot.message)
+            }
+            if self.vpnIsStopped && snapshot.phase == .waiting {
+                throw ConnectionCommandError.onDemandWaiting
+            }
+            return snapshot.confirmsWidgetConnection(
+                systemConnected: self.tunnelManager.currentSystemStatus == .connected,
+                requestedProfileID: requestedProfileID)
+        }
+    }
+
+    private var vpnIsStopped: Bool {
+        let status = tunnelManager.currentSystemStatus
+        return status == .invalid || status == .disconnected
+    }
+
+    private func waitForConnectionCommand(_ command: UInt64, completed: @MainActor () throws -> Bool) async throws {
+        guard try await connectionCommands.waitUntil(command, timeout: .seconds(20), completed: completed) else {
+            throw ConnectionCommandError.timedOut
+        }
     }
 
     func selectProfile(_ id: UUID) {
@@ -452,10 +524,7 @@ final class AppModel: ObservableObject {
         Task {
             if let onDemandRevision {
                 do {
-                    try await tunnelManager.updateOnDemand(
-                        settings: currentEffectiveSettings,
-                        revision: onDemandRevision
-                    )
+                    try await updateOnDemand(settings: currentEffectiveSettings, revision: onDemandRevision)
                 } catch is CancellationError {
                     // A newer UI edit reserved the authoritative revision.
                 } catch {
@@ -487,39 +556,51 @@ final class AppModel: ObservableObject {
         settingsStore.save(settings)
     }
 
-    /// Disable On Demand before stopping the live tunnel. Reversing this order allows iOS to
-    /// reconnect between the stop and the preference write, which defeats a manual Disconnect.
-    private func disconnectManually() async {
+    private func updateOnDemand(settings: AppSettings, revision: UInt64) async throws {
+        try await tunnelManager.updateOnDemand(
+            settings: settings, profile: profileStoreLoadRejected ? nil : activeProfile,
+            managedProfile: managedConfiguration.hasActiveProfilePolicy, revision: revision)
+    }
+
+    private func restoreConnectionIntent(_ previous: Bool, command: UInt64, after error: Error) {
+        guard connectionCommands.isCurrent(command),
+              !(error is CancellationError), !(error is OnDemandPreferencesReloadError) else { return }
+        setConnectionDesired(previous)
+    }
+
+    /// Disarm automatic reconnect, drain the private update request, then recheck intent.
+    private func disconnectManually(_ command: UInt64) async throws {
+        try connectionCommands.check(command)
+        guard managedConfiguration.onDemandEnabled != true else { throw ConnectionCommandError.managedOnDemand }
         let previousDesired = settings.connectionDesired
         setConnectionDesired(false)
-        while !effectiveSettings.connectionDesired {
-            let onDemandRevision = tunnelManager.reserveOnDemandUpdate()
+        while true {
+            try connectionCommands.check(command)
+            guard !effectiveSettings.connectionDesired else { throw CancellationError() }
+            let revision = tunnelManager.reserveOnDemandUpdate()
             do {
-                try await tunnelManager.updateOnDemand(
-                    settings: effectiveSettings,
-                    revision: onDemandRevision
-                )
-                guard !effectiveSettings.connectionDesired else { return }
-                // URLSession is not bindable to a specific iOS packet-tunnel interface.
-                // Wait until its cancellation has completed before removing that interface,
-                // so DNS/connect cannot be retried on the physical default route.
-                await cancelUpdateCheckBeforeTunnelTeardown()
-                tunnelManager.disconnect()
-                return
+                try await updateOnDemand(settings: effectiveSettings, revision: revision)
             } catch is CancellationError {
-                if Task.isCancelled { return }
-                // A concurrent settings edit also captured connectionDesired=false. Retry
-                // its latest policy instead of restoring true and diverging from the rules
-                // that newer task is about to persist. An explicit Connect flips the bit and
-                // exits the loop without stopping its new generation.
+                try connectionCommands.check(command)
+                // A concurrent settings edit can supersede the rule write without superseding
+                // the disconnect. Retry against its latest policy while the intent is current.
                 continue
             } catch {
-                // The system preference still contains the previous rules, so keep our persisted
-                // intent consistent and leave the live tunnel up instead of pretending it stopped.
-                setConnectionDesired(previousDesired)
-                present(error, title: "VPN settings")
-                return
+                restoreConnectionIntent(previousDesired, command: command, after: error)
+                throw error
             }
+
+            updateTeardownsInProgress += 1
+            defer { updateTeardownsInProgress -= 1 }
+            try await connectionCommands.stop(command, prepare: {
+                await self.cancelUpdateCheckBeforeTunnelTeardown()
+            }, stopTunnel: {
+                if !self.effectiveSettings.connectionDesired {
+                    self.tunnelManager.disconnect()
+                }
+            })
+            guard !effectiveSettings.connectionDesired else { throw CancellationError() }
+            return
         }
     }
 
@@ -747,6 +828,7 @@ final class AppModel: ObservableObject {
         }
         try profileStore.save(archive)
         profileStoreLoadRejected = false
+        let previousActiveID = activeProfileID
         let previousConfigs = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0.configText) })
         profiles = archive.profiles
         let currentConfigs = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0.configText) })
@@ -763,69 +845,17 @@ final class AppModel: ObservableObject {
             Task { [weak self] in
                 await self?.refreshManagedConfiguration(forceVPNPolicy: true)
             }
-        }
-    }
-
-    private func applyWidgetCommand(_ command: QeliConnectionCommand) async {
-        guard managedConfiguration.widgetControlsEnabled != false else { return }
-        do {
-            // Reconcile the persisted snapshot with the system VPN status before
-            // applying a desired state. This also makes a cold-launch disconnect
-            // operate on the loaded NETunnelProviderManager instead of a nil one.
-            try await tunnelManager.prepare()
-        } catch is CancellationError {
-            return
-        } catch {
-            present(error, title: "VPN configuration")
-            return
-        }
-        tunnelSnapshot = tunnelManager.snapshot
-
-        let systemIsActive: Bool
-        switch tunnelManager.systemStatus {
-        case .invalid, .disconnected:
-            systemIsActive = tunnelManager.snapshot.phase.isActive
-        case .connecting, .connected, .reasserting, .disconnecting:
-            systemIsActive = true
-        @unknown default:
-            systemIsActive = tunnelManager.snapshot.phase.isActive
-        }
-
-        switch command {
-        case .toggle:
-            // Resolve a toggle only after prepare() refreshed the real NEVPNStatus.
-            // App Group snapshots are display caches and may survive a provider crash.
-            if systemIsActive {
-                await disconnectManually()
-            } else {
-                await toggleConnection()
+        } else if previousActiveID != activeProfileID && effectiveOnDemandEnabled {
+            let revision = tunnelManager.reserveOnDemandUpdate()
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await updateOnDemand(settings: effectiveSettings, revision: revision)
+                } catch is CancellationError {
+                } catch {
+                    present(error, title: "VPN settings")
+                }
             }
-        case .connect:
-            if !systemIsActive {
-                await toggleConnection()
-                return
-            }
-            // The Widget request is a desired-state command, not merely a request to flip
-            // the current NEVPNStatus. Reconcile the durable bit and On-Demand rules even
-            // when an older widget build already started the session directly.
-            let previousDesired = settings.connectionDesired
-            setConnectionDesired(true)
-            let onDemandRevision = tunnelManager.reserveOnDemandUpdate()
-            do {
-                try await tunnelManager.updateOnDemand(
-                    settings: effectiveSettings,
-                    revision: onDemandRevision
-                )
-            } catch is CancellationError {
-                return
-            } catch {
-                setConnectionDesired(previousDesired)
-                present(error, title: "VPN settings")
-            }
-        case .disconnect:
-            // Always persist connectionDesired=false and disable On Demand before stop.
-            // Skipping an already-disconnected session left the automatic policy armed.
-            await disconnectManually()
         }
     }
 
@@ -886,14 +916,12 @@ final class AppModel: ObservableObject {
                 }
                 try await tunnelManager.applyProfileConfiguration(
                     profile: profile,
+                    managedProfile: current.hasActiveProfilePolicy,
                     settings: { self.effectiveSettings }
                 )
             } else {
                 let onDemandRevision = tunnelManager.reserveOnDemandUpdate()
-                try await tunnelManager.updateOnDemand(
-                    settings: effectiveSettings,
-                    revision: onDemandRevision
-                )
+                try await updateOnDemand(settings: effectiveSettings, revision: onDemandRevision)
             }
         } catch is CancellationError {
         } catch {
@@ -965,8 +993,8 @@ final class AppModel: ObservableObject {
     /// connected snapshot; without this guard that publication could start a fresh automatic
     /// request after the cancellation barrier but before NetworkExtension removes the tunnel.
     private func failClosedForManagedProfilePolicy() async throws {
-        updateChecksSuspendedForTunnelTeardown = true
-        defer { updateChecksSuspendedForTunnelTeardown = false }
+        updateTeardownsInProgress += 1
+        defer { updateTeardownsInProgress -= 1 }
         await cancelUpdateCheckBeforeTunnelTeardown()
         try await tunnelManager.failClosedForManagedProfilePolicy()
     }
@@ -1029,7 +1057,7 @@ final class AppModel: ObservableObject {
     }
 
     private var hasPrivateUpdatePath: Bool {
-        guard !updateChecksSuspendedForTunnelTeardown,
+        guard updateTeardownsInProgress == 0,
               tunnelManager.systemStatus == .connected,
               tunnelSnapshot.phase == .connected else { return false }
         // Profiles can be edited while their previous config is still active. The provider

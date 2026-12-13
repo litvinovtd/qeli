@@ -93,11 +93,15 @@ The following list describes implementation, not an assertion of Apple runtime p
   BIND applies Darwin interface/source binding to the borrowed socket, COMMIT narrows routes to
   new-only, and ABORT restores old-only. Ordinary TCP and all UDP modes share this Rust transaction;
   explicit `local`/non-zero `lport`, old/default cores and unsupported peers reconnect normally.
-- WidgetKit status widget with an authenticated App Intent action and an iOS 18
-  Control Center / Lock Screen / Action button control. The toggle drives the installed
-  tunnel from the widget process, so it connects without foregrounding the app (matching
-  the Android widget / Quick Settings tile); if the extension cannot reach the tunnel the
-  request is queued and applied at the next app launch.
+- The status widget and the iOS 18 Control Center, Lock Screen and Action button control
+  use authenticated App Intents. The Qeli app opens and applies the requested Connect or
+  Disconnect action, preserving the button’s meaning if the displayed state is stale.
+  The action finishes when the selected profile’s VPN is ready or the tunnel has stopped.
+  Control Center shows Connected once the tunnel is established. If On Demand is waiting
+  for network policy, Qeli reports that state.
+- On Demand saves the selected profile and its routing policy in system preferences.
+  After a local profile switch, the provider rejects automatic starts with the previous
+  configuration until the new selection is saved. An MDM-selected profile remains authoritative.
 - Managed app configuration reader and truthful Per-App VPN / IKEv2 Always On
   [MDM templates](../../../qeli-ios/MDM/README.md#en).
 
