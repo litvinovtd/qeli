@@ -16,12 +16,32 @@
   обновлением кэша. В Docker Compose он проверяет ID образа после пересоздания
   целевого сервиса. Версионные теги Docker выставляются после smoke-тестов и
   подписи, а пересобранные Linux-файлы сверяются с SHA-256 сертификации.
-- После частичного запуска служба Windows сохраняет состояние, необходимое для очистки firewall и адаптера.
-- OpenWrt сохраняет действующий INI при ошибке обновления firewall.
-- API получает страницу сессий и сводные счётчики от обработчика VPN. Запись базы
-  пользователей выполняется в пуле для блокирующих операций.
-- Android повторяет неудачное удаление отчёта. iOS реже опрашивает пустую очередь
-  и обновляет статистику в простое.
+- Служба Windows подтверждает сетевую очистку перед сменой профиля и заново
+  проверяет запрос подключения после загрузки профиля. Явная ошибка сетевой
+  очистки сохраняется между запусками. `wait --state disconnected` сообщает об ошибке сразу.
+- macOS перепроверяет запрос подключения после очистки и отменяет новый
+  запрос при отказе запуска через launchd. OpenWrt применяет INI
+  и firewall из одного снимка UCI, сохраняет исходные параметры до подтверждения
+  procd и повторяет прерванный откат. Если запись подтверждения прервалась,
+  OpenWrt сверяет принятую конфигурацию с procd. Рабочий INI удаляется после
+  подтверждения запроса на удаление экземпляра. Служба `qeli-router`
+  сохраняет INI и снимок основного клиента при запуске и остановке.
+- Панель получает от VPN worker страницы с поиском и сортировкой и отдельно
+  получает общие счётчики. Подробные записи собираются для выбранной страницы. В разделе «Пользователи» активные адреса сгруппированы
+  по учётным записям. Запись базы пользователей выполняется в пуле для блокирующих
+  операций. При сбое загрузки номер страницы соответствует показанным строкам.
+  Для прежних обработчиков с пагинацией сервер повторяет сбор сводки при
+  обнаружении сдвига страниц. Работающий обработчик остаётся онлайн, пока
+  сводка сессий временно недоступна. Панель проверяет смену процесса при
+  перезапуске, готовность профилей и загруженную ревизию INI. Ошибки полного
+  перезапуска привязаны к запросу.
+- Android продолжает незавершённую очистку диагностики после перезапуска.
+  Журнал скрывает старые записи после сохранения отметки об очистке. При
+  нескольких переключениях подряд последнее включение ждёт удаления старого
+  отчёта. Если отметку об очистке записать не удалось, журнал остаётся
+  доступным. Повтор очистки сохраняет новые записи, даже если отметку
+  о втором этапе записать не удалось. iOS реже опрашивает пустую очередь и
+  обновляет статистику в простое.
 - Direct Peer ищет кандидатов по VPN-адресу и IPv4-префиксу перед проверкой разрешения.
 
 - При замене сессии по TCP или UDP сервер ждёт подтверждения AuthOK от
@@ -41,6 +61,8 @@
   на насыщении счётчики потерь улучшились не везде. [Методика, SHA и таблицы A/B](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/ru/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md#ab-готовых-записей-recordizer-087).
 - TCP OBFS и OBFS-AWG на Linux: пакетная запись выключена по умолчанию;
   `QELI_OBFS_SOCKET_BATCH=1` в окружении сервера включает её при явном `off` и WebSocket-fronting.
+  При обрыве клиент учитывает только целые записи, отправленные в завершённых
+  WebSocket-кадрах. Это правило также применяется к пакетной записи Recordizer.
   [Условия и откат](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/ru/reference/RECORDIZER.md#пакетная-запись-tcp-obfs-и-obfs-awg-по-запросу).
 
 ## English
@@ -57,12 +79,31 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   updating the cache. Docker Compose updates verify the selected service's running
   image ID. Docker version tags follow smoke tests and signing, and rebuilt Linux
   release files must match the certified SHA-256 values.
-- Windows retains responsibility for firewall and adapter cleanup after a partial service start.
-- OpenWrt preserves the active INI when firewall synchronization fails.
-- The API receives session pages and aggregate counters from the VPN worker. User
-  database mutations run in the blocking task pool.
-- Android retries failed report deletion. iOS polls the empty receive queue and
-  publishes idle statistics less frequently.
+- Windows confirms network cleanup before replacing a service profile and
+  rechecks connection intent after loading the profile. An explicit network
+  cleanup failure survives service starts and `wait --state disconnected` reports it immediately.
+- macOS rechecks the connection request after cleanup and rolls back a new
+  request if launchd rejects the start. OpenWrt uses one
+  UCI snapshot for the INI and firewall, keeps the previous settings until procd
+  acknowledges the update, and retries interrupted rollbacks. It queries procd
+  after an interrupted acknowledgment and removes the runtime INI after procd
+  acknowledges the instance deletion request. Starting or stopping `qeli-router`
+  preserves the main client's INI and rollback checkpoint.
+- The panel requests filtered, sorted session pages from the VPN worker and receives
+  overall totals separately. Full session records are assembled for the selected page.
+  The Users page groups active addresses by account.
+  User database mutations run in the blocking task pool. If a page fails to
+  load, the page number still matches the rows on screen. The panel retries
+  totals from earlier paged workers if it detects moving page boundaries.
+  A responding worker remains online while session totals are unavailable.
+  The panel verifies process replacement, profile readiness and the loaded
+  INI revision. Full restart errors are tied to the request.
+- Android resumes unfinished diagnostic cleanup after restart. The journal
+  hides old entries after saving the cleanup marker. After rapid toggles,
+  the latest opt-in waits for the old report to be removed. The journal
+  recovers after a failed cleanup marker write. Retrying cleanup preserves
+  new entries even after a failure to record the second phase. iOS polls the
+  empty receive queue and publishes idle statistics less frequently.
 - On TCP or UDP session replacement, the server waits for AuthOK confirmation
   from an updated client. The previous session keeps working if that response
   is lost. Compact AuthOK carries up to 256 advertised routes. Clients on
@@ -80,5 +121,7 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   [Methodology, SHA and A/B tables](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/eng/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md#ready-recordizer-socket-batching-ab-087).
 - Linux TCP OBFS and OBFS-AWG socket batching stays off by default. Set
   `QELI_OBFS_SOCKET_BATCH=1` in the server environment with explicit `off` and WebSocket fronting.
+  On interruption, the client counts whole records from completed WebSocket
+  frames, including with Recordizer batching.
   [Eligibility and rollback](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/eng/reference/RECORDIZER.md#opt-in-tcp-obfs-and-obfs-awg-socket-batching).
 - Direct Peer indexes VPN addresses and IPv4 prefixes before checking the grant.
