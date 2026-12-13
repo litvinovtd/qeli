@@ -25,6 +25,14 @@ preflight. Physical rows additionally accept `deferred` and `not_available`. The
 lists live in the validator, so deleting a row cannot hide either a required automated gate or the
 advisory qualification backlog. Additional exploratory cases are allowed.
 
+For stable or manual CI publication of rebuilt Linux artifacts, record the
+SHA-256 of each qualified file in the release manifest's `linux_assets` object,
+keyed by its exact filename. Include `qeli-linux-amd64`, `qeli-linux-arm64`
+and `qeli_<version>_{amd64,arm64}.deb`. The required VPN matrix must refer to
+the approved Linux binaries. The workflow compares the staged files against
+these hashes before regenerating `SHA256SUMS` and uploading. If a rebuilt file
+differs, qualify those bytes or use the already qualified files.
+
 ## По-русски
 
 `<версия>.json` — машиночитаемая матрица выпуска. Автоматические Linux-сценарии обязательны.
@@ -35,3 +43,11 @@ advisory qualification backlog. Additional exploratory cases are allowed.
 APK/EXE/архива/бинарника, время, точное окружение и ссылка на логи. После любого коммита вне этого
 каталога digest меняется, поэтому старые результаты нельзя случайно использовать для нового
 кандидата.
+
+Для публикации пересобранных Linux-файлов через CI (stable или ручной запуск)
+заполните объект `linux_assets` в матрице релиза. Ключи — точные имена двух
+бинарников `qeli-linux-*` и двух пакетов `qeli_<версия>_{amd64,arm64}.deb`.
+Значения — SHA-256 проверенных файлов. Обязательные VPN-тесты должны ссылаться
+на утверждённые Linux-бинарники. Workflow сверяет контрольные суммы перед
+созданием `SHA256SUMS` и загрузкой. Если пересборка даёт другие байты,
+проверьте их на стенде или используйте уже проверенные файлы.

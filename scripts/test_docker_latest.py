@@ -111,6 +111,20 @@ class PromotionTests(unittest.TestCase):
         self.assertIsNone(failure)
         self.assertTrue(any(c[0] == "docker" and c[-1].endswith(latest.RECOVERED[2]) for c in calls))
 
+    def test_version_tag_is_published_only_after_smoke_and_attestation(self):
+        path = Path(__file__).resolve().parents[1]/".github/workflows/docker-publish.yml"
+        workflow = path.read_text(encoding="utf-8")
+        publisher = workflow.split("\n  publish:\n", 1)[1].split("\n  latest:\n", 1)[0]
+        build_tag = publisher.split("id: build_tag", 1)[1].split("- id: build", 1)[0]
+        self.assertIn(':sha-$(git rev-parse HEAD)', build_tag)
+        self.assertNotIn("METADATA_TAGS", build_tag)
+        self.assertIn("tags: ${{ steps.build_tag.outputs.tag }}", publisher)
+        smoke = publisher.index("Run exact published image on all three architectures")
+        signature = publisher.index("actions/attest-build-provenance@")
+        tagged = publisher.index('imagetools create --tag "$IMAGE:$VERSION"')
+        self.assertLess(smoke, signature)
+        self.assertLess(signature, tagged)
+
     def test_workflow_skips_publisher_in_promotion_mode_and_separates_credentials(self):
         path = Path(__file__).resolve().parents[1]/".github/workflows/docker-publish.yml"
         workflow = path.read_text(encoding="utf-8")

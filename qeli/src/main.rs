@@ -100,6 +100,14 @@ enum Commands {
         #[arg(long, default_value_t = qeli::server::control::control_socket_path())]
         socket: String,
     },
+    /// Verify that the supervised VPN worker has started all enabled profiles.
+    ServerReady {
+        #[arg(long)]
+        supervisor_pid: i32,
+        /// Override the control socket configured in the supervisor's environment.
+        #[arg(long)]
+        socket: Option<String>,
+    },
     /// Forcefully disconnect a user
     Kick {
         username: String,
@@ -487,6 +495,19 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                     server::control::send_command(&socket, r#"{"cmd":"list-clients"}"#).await?;
                 print_list_clients(&resp)?;
             }
+        }
+
+        Commands::ServerReady {
+            supervisor_pid,
+            socket,
+        } => {
+            #[cfg(target_os = "linux")]
+            println!(
+                "{}",
+                server::control::ready_worker_pid(supervisor_pid, socket.as_deref()).await?
+            );
+            #[cfg(not(target_os = "linux"))]
+            anyhow::bail!("Server readiness is available on Linux");
         }
 
         Commands::Kick { username, socket } => {

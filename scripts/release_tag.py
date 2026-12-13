@@ -78,15 +78,19 @@ def main(argv=None):
                         help=f"Wait up to {MAX_CI_WAIT_SECONDS} seconds for pending exact-commit CI; requires --require-ci")
     parser.add_argument("--require-certification", action="store_true",
                         help="Require current-source runtime certification before publication")
+    parser.add_argument("--linux-assets", type=Path, help="Compare final Linux assets with the certification manifest")
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args(argv)
+    if args.linux_assets is not None and not args.require_certification:
+        parser.error("--linux-assets requires --require-certification")
     if not 0 <= args.wait_ci <= MAX_CI_WAIT_SECONDS or (args.wait_ci and not args.require_ci):
         parser.error(f"--wait-ci must be 0..{MAX_CI_WAIT_SECONDS} and requires --require-ci when nonzero")
     try:
         identity = admit_tag(args.repo, args.tag)
         if args.require_certification:
             manifest = args.repo / "release/certification" / (identity["version"] + ".json")
-            _, failures = load_and_validate(manifest, args.repo)
+            certification_options = {"linux_assets": args.linux_assets} if args.linux_assets is not None else {}
+            _, failures = load_and_validate(manifest, args.repo, **certification_options)
             if failures:
                 raise CertificationError("Release certification refused: " + "; ".join(failures))
             if admit_tag(args.repo, args.tag) != identity:

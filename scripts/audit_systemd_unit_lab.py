@@ -66,6 +66,7 @@ obf.mode = fake-tls
 c=http.client.HTTPConnection('127.0.0.1',24880,timeout=5);c.request('GET','/audit/api/status');r=c.getresponse();r.read();print(r.status);c.close()
 '''
  health_source=(ROOT/'update-qeli-server.sh').read_text(encoding='utf8');health=re.search(r'^service_healthy\(\) \{\n.*?^\}',health_source,re.M|re.S)[0]
+ health_script='SERVICE='+shlex.quote(unit)+'\nPROBE='+shlex.quote(remote+'/qeli')+'\n'+health+'\nservice_healthy\n'
  try:
   r['host_before']=snapshot(lab);r['service_before']=checked(['systemctl','show','qeli.service','-p','MainPID','-p','ExecMainStartTimestampMonotonic','-p','ActiveState'],'production service before');r['working_before']=checked(['sha256sum','/usr/bin/qeli'],'production binary before');user=checked(['getent','passwd','qeli'],'service user').split(':');uid,gid=int(user[2]),int(user[3]);r['service_uid']=uid;r['service_gid']=gid
   code="from pathlib import Path; r=Path("+repr(remote)+"); assert not r.exists(); r.mkdir(mode=0o755); (r/'etc').mkdir(mode=0o700); (r/'etc/users.conf').touch(mode=0o600); (r/'etc/client-links').mkdir(mode=0o700)"
@@ -75,7 +76,7 @@ c=http.client.HTTPConnection('127.0.0.1',24880,timeout=5);c.request('GET','/audi
     checked(['test','!','-L',a.reuse_remote_binary],'reuse regular binary');check('reused remote binary SHA',checked(['sha256sum',a.reuse_remote_binary],'reuse SHA').split()[0]==a.sha256);checked(['cp','--',a.reuse_remote_binary,remote+'/qeli'],'copy own prior candidate')
    else:sf.put(str(binary),remote+'/qeli')
    sf.chmod(remote+'/qeli',0o755)
-   for path,data in [('etc/server.conf',config),('etc/client-links/INSTALL-PENDING-fixture','synthetic fixture password\n'),('health.sh','SERVICE='+shlex.quote(unit)+'\n'+health+'\nservice_healthy\n')]:
+   for path,data in [('etc/server.conf',config),('etc/client-links/INSTALL-PENDING-fixture','synthetic fixture password\n'),('health.sh',health_script)]:
     with sf.open(remote+'/'+path,'w') as f:f.write(data)
     sf.chmod(remote+'/'+path,0o600)
   check('uploaded current CLI SHA',checked(['sha256sum',remote+'/qeli'],'candidate SHA').split()[0]==a.sha256)
@@ -92,7 +93,7 @@ c=http.client.HTTPConnection('127.0.0.1',24880,timeout=5);c.request('GET','/audi
   parsed=configparser.ConfigParser(interpolation=None,strict=False);parsed.optionxform=str;parsed.read_string(text);base=configparser.ConfigParser(interpolation=None,strict=False);base.optionxform=str;base.read_string(template)
   altered={'StateDirectory','RuntimeDirectory','LogsDirectory'}
   check('packaged sandbox directives retained',all(parsed['Service'][k]==v for k,v in base['Service'].items() if k not in altered))
-  (out/'owned.service').write_text(text,encoding='utf8',newline='\n');(out/'health.sh').write_text('SERVICE='+shlex.quote(unit)+'\n'+health+'\nservice_healthy\n',encoding='utf8',newline='\n')
+  (out/'owned.service').write_text(text,encoding='utf8',newline='\n');(out/'health.sh').write_text(health_script,encoding='utf8',newline='\n')
   checked(['test','!','-e',unitfile],'fresh owned unit')
   with lab.open_sftp() as sf:
    with sf.open(unitfile,'w') as f:f.write(text)

@@ -7,6 +7,10 @@
 Версия 0.8.7 в разработке и ещё не опубликована. Для установки используйте
 [опубликованный релиз 0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6).
 
+- Linux updater сохраняет пакет для отката и подтверждает готовность VPN перед
+  обновлением кэша. В Docker Compose он проверяет ID образа после пересоздания
+  целевого сервиса. Версионные теги Docker выставляются после smoke-тестов и
+  подписи, а пересобранные Linux-файлы сверяются с SHA-256 сертификации.
 - После частичного запуска служба Windows сохраняет состояние, необходимое для очистки firewall и адаптера.
 - OpenWrt сохраняет действующий INI при ошибке обновления firewall.
 - API получает страницу сессий и сводные счётчики от обработчика VPN. Запись базы
@@ -20,6 +24,10 @@
 Version 0.8.7 is in development and has not been published.
 For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6).
 
+- The Linux updater retains the rollback package and verifies VPN readiness before
+  updating the cache. Docker Compose updates verify the selected service's running
+  image ID. Docker version tags follow smoke tests and signing, and rebuilt Linux
+  release files must match the certified SHA-256 values.
 - Windows retains responsibility for firewall and adapter cleanup after a partial service start.
 - OpenWrt preserves the active INI when firewall synchronization fails.
 - The API receives session pages and aggregate counters from the VPN worker. User

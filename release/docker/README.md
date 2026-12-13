@@ -587,13 +587,19 @@ image builds, daemon networking, health or recreation.
 ### Publication and recovery policy
 
 `docker-publish` validates release tags before login/build. Manual branch runs
-normally publish a full `sha-<commit>` tag. The separate `latest` job selects the
+normally publish a full `sha-<commit>` tag. The version tag is assigned to the
+exact digest after all three platform checks and signed provenance succeed.
+The separate `latest` job selects the
 newest published stable release, or the newest published prerelease if there is
 no stable release yet, and verifies its OCI index and signature before promotion.
 For a no-push check, dispatch `docker-publish` with `verify_only: true`. It builds
 the actual Dockerfile on each target platform, loads the images into the runner's
 local Docker daemon and runs smoke checks without logging in to GHCR. Cargo builds
 use `--locked`.
+
+The server updater reconstructs the original Compose invocation from the
+container labels, recreates the selected Qeli service and checks its running
+image ID against the pulled image. See [server operations](../../docs/eng/manuals/OPERATIONS.md#32-docker).
 
 Keep `/etc/qeli` and `/var/lib/qeli` volumes across recreation. Record and retain
 the current image ID and back up configuration/state before upgrading. Check logs,

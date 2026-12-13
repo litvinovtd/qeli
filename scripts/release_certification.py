@@ -234,7 +234,40 @@ def advisory_statuses(document: Any) -> dict[str, int]:
     return statuses
 
 
-def load_and_validate(path: Path, root: Path = ROOT) -> tuple[str, list[str]]:
+def validate_linux_assets(document: dict, directory: Path) -> list[str]:
+    """Bind the final Linux upload to the explicitly qualified files for this release."""
+    version = document["release_version"]
+    binaries = {f"qeli-linux-{arch}" for arch in ("amd64", "arm64")}
+    required = binaries | {f"qeli_{version}_{arch}.deb" for arch in ("amd64", "arm64")}
+    approved = document.get("linux_assets")
+    if not isinstance(approved, dict) or set(approved) != required:
+        return ["certification linux_assets must list both portable binaries and both .deb packages"]
+    if not all(isinstance(digest, str) and HEX_256.fullmatch(digest) for digest in approved.values()):
+        return ["certification linux_assets requires lowercase SHA-256 values"]
+
+    matrix_hashes = {
+        case["artifact_sha256"].lower()
+        for case in document["cases"]
+        if case["id"] in REQUIRED_CASES and case["status"] == "passed"
+    }
+    if not matrix_hashes or not matrix_hashes <= {approved[name] for name in binaries}:
+        return ["the approved Linux binaries must include all hashes from the required VPN matrix"]
+    errors = []
+    for name in sorted(required):
+        try:
+            with (directory / name).open("rb") as artifact:
+                actual = hashlib.file_digest(artifact, "sha256").hexdigest()
+        except OSError as error:
+            errors.append(f"{name}: cannot read Linux upload artifact: {error}")
+            continue
+        if actual != approved[name]:
+            errors.append(f"{name}: upload SHA-256 differs from the certified artifact")
+    return errors
+
+
+def load_and_validate(
+    path: Path, root: Path = ROOT, *, linux_assets: Path | None = None,
+) -> tuple[str, list[str]]:
     version = development_version(root)
     digest = repository_source_digest(root)
     try:
@@ -243,11 +276,14 @@ def load_and_validate(path: Path, root: Path = ROOT) -> tuple[str, list[str]]:
         return digest, [f"certification manifest is missing: {path}"]
     except (OSError, json.JSONDecodeError) as error:
         return digest, [f"cannot read certification manifest {path}: {error}"]
-    return digest, validate_manifest(
+    failures = validate_manifest(
         document,
         expected_version=version,
         expected_source_digest=digest,
     )
+    if not failures and linux_assets is not None:
+        failures = validate_linux_assets(document, linux_assets)
+    return digest, failures
 
 
 def main(argv: list[str] | None = None) -> int:

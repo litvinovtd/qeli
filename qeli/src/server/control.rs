@@ -686,6 +686,177 @@ pub(crate) async fn query_session_totals(socket: &str) -> Option<ProfileSessionT
     Some(totals)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkerReadiness {
+    Ready,
+    Starting,
+    NoEnabledProfiles,
+}
+
+pub(crate) struct WorkerReadinessSnapshot {
+    pub state: WorkerReadiness,
+}
+
+pub(crate) async fn query_worker_readiness(
+    socket: &str,
+    worker_pid: Option<i32>,
+) -> Option<WorkerReadinessSnapshot> {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let reply = send_command_to(socket, r#"{"cmd":"ready-revision"}"#, worker_pid)
+            .await
+            .ok()?;
+        let mut reply: serde_json::Value = serde_json::from_str(&reply).ok()?;
+        if reply["error"].as_str() == Some("unknown command: ready-revision") {
+            let legacy = send_command_to(socket, r#"{"cmd":"ready"}"#, worker_pid)
+                .await
+                .ok()?;
+            reply = serde_json::from_str(&legacy).ok()?;
+        }
+        parse_worker_readiness(&reply)
+    })
+    .await
+    .ok()?
+}
+
+/// Probe the Unix peer of the specified supervisor, including after a package rollback.
+pub async fn ready_worker_pid(supervisor_pid: i32, socket: Option<&str>) -> anyhow::Result<i32> {
+    anyhow::ensure!(supervisor_pid > 0, "Invalid supervisor PID");
+    let socket = socket
+        .map(str::to_owned)
+        .or_else(|| {
+            let env = std::fs::read(format!("/proc/{supervisor_pid}/environ")).ok()?;
+            env.split(|byte| *byte == 0)
+                .find_map(|entry| entry.strip_prefix(b"QELI_CONTROL_SOCKET="))
+                .and_then(|path| std::str::from_utf8(path).ok())
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(control_socket_path);
+    let stream = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::net::UnixStream::connect(&socket),
+    )
+    .await??;
+    let pid = stream
+        .peer_cred()?
+        .pid()
+        .ok_or_else(|| anyhow::anyhow!("Control socket peer has no PID"))?;
+    drop(stream);
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
+    anyhow::ensure!(
+        worker_parent_pid(&status) == Some(supervisor_pid),
+        "Control socket does not belong to a child of supervisor {supervisor_pid}"
+    );
+    let ready = query_worker_readiness(&socket, Some(pid))
+        .await
+        .is_some_and(|snapshot| {
+            matches!(
+                snapshot.state,
+                WorkerReadiness::Ready | WorkerReadiness::NoEnabledProfiles
+            )
+        });
+    anyhow::ensure!(ready, "VPN worker has not confirmed profile readiness");
+    Ok(pid)
+}
+
+fn worker_parent_pid(status: &str) -> Option<i32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("PPid:"))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+#[test]
+fn readiness_uses_the_process_parent_field() {
+    assert_eq!(
+        worker_parent_pid("Name:\tqeli\nPid:\t92\nPPid:\t91\n"),
+        Some(91)
+    );
+    assert_eq!(worker_parent_pid("Name:\tqeli\nTracerPid:\t92\n"), None);
+}
+
+#[tokio::test]
+async fn readiness_probe_checks_the_supervisor_and_uses_legacy_ready_on_rollback() {
+    let dir = std::env::temp_dir().join(format!(
+        "qeli-ready-probe-{}-{}",
+        std::process::id(),
+        rand::random::<u64>(),
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("control.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let peer = tokio::spawn(async move {
+        // The probe checks the Unix peer credentials before sending a request.
+        drop(listener.accept().await.unwrap());
+        drop(listener.accept().await.unwrap());
+        for (command, reply) in [
+            (
+                "ready-revision",
+                serde_json::json!({"ok":false,"error":"unknown command: ready-revision"}),
+            ),
+            ("ready", serde_json::json!({"ok":true,"message":"ready"})),
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = control_io::read_line(&mut stream, MAX_REQUEST, IO_TIMEOUT)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&request).unwrap()["cmd"],
+                command
+            );
+            control_io::write_line(&mut stream, &reply.to_string(), MAX_RESPONSE, IO_TIMEOUT)
+                .await
+                .unwrap();
+        }
+    });
+    let parent = worker_parent_pid(&std::fs::read_to_string("/proc/self/status").unwrap()).unwrap();
+    assert!(ready_worker_pid(i32::MAX, path.to_str()).await.is_err());
+    assert_eq!(
+        ready_worker_pid(parent, path.to_str()).await.unwrap(),
+        std::process::id() as i32
+    );
+    peer.await.unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+fn parse_worker_readiness(reply: &serde_json::Value) -> Option<WorkerReadinessSnapshot> {
+    if reply["ok"].as_bool() != Some(true) {
+        return None;
+    }
+    let message = reply["message"].as_str()?;
+    let details = serde_json::from_str::<serde_json::Value>(message).ok();
+    let state = match details
+        .as_ref()
+        .and_then(|details| details["state"].as_str())
+        .unwrap_or(message)
+    {
+        "ready" => WorkerReadiness::Ready,
+        "profiles_not_ready" => WorkerReadiness::Starting,
+        "no_enabled_profiles" => WorkerReadiness::NoEnabledProfiles,
+        _ => return None,
+    };
+    Some(WorkerReadinessSnapshot { state })
+}
+
+#[test]
+fn readiness_accepts_current_and_legacy_worker_replies() {
+    let details = serde_json::json!({"state": "no_enabled_profiles"});
+    let current = parse_worker_readiness(&serde_json::json!({
+        "ok": true, "message": details.to_string(),
+    }))
+    .unwrap();
+    assert_eq!(current.state, WorkerReadiness::NoEnabledProfiles);
+
+    let legacy =
+        parse_worker_readiness(&serde_json::json!({"ok": true, "message": "ready"})).unwrap();
+    assert_eq!(legacy.state, WorkerReadiness::Ready);
+}
+
 async fn session_totals(state: &ServerState) -> ProfileSessionTotals {
     use std::sync::atomic::Ordering;
     let profiles = state.profiles.read().await;
@@ -787,6 +958,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
     // Audit-log every administrative (state-changing) control command. list-clients
     // is read-only and may be polled, so it is excluded to avoid log spam.
     if req.cmd != "ready"
+        && req.cmd != "ready-revision"
         && req.cmd != "list-clients"
         && req.cmd != "session-totals"
         && req.cmd != "list-blocked"
@@ -809,7 +981,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
         );
     }
     match req.cmd.as_str() {
-        "ready" => {
+        "ready" | "ready-revision" => {
             let live = state.profiles.read().await;
             let mut configured = state
                 .config
@@ -817,17 +989,28 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 .iter()
                 .filter(|profile| profile.enabled)
                 .peekable();
-            let ready = configured.peek().is_some()
-                && configured.all(|profile| {
-                    live.get(&profile.name).is_some_and(|runtime| {
-                        runtime.ready.load(std::sync::atomic::Ordering::Acquire)
-                    })
-                });
+            let readiness = if configured.peek().is_none() {
+                "no_enabled_profiles"
+            } else if configured.all(|profile| {
+                live.get(&profile.name)
+                    .is_some_and(|runtime| runtime.ready.load(std::sync::atomic::Ordering::Acquire))
+            }) {
+                "ready"
+            } else {
+                "profiles_not_ready"
+            };
             Response {
                 ok: true,
                 error: None,
                 clients: None,
-                message: Some(if ready { "ready" } else { "profiles_not_ready" }.to_owned()),
+                message: Some(if req.cmd == "ready-revision" {
+                    serde_json::json!({
+                        "state": readiness,
+                    })
+                    .to_string()
+                } else {
+                    readiness.to_owned()
+                }),
             }
         }
         "preflight-tun-owners" => {

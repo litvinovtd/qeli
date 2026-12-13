@@ -159,7 +159,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Push only version/SHA tags before the smoke tests and attestation.
+      # Keep the release metadata for labels and the verified version promotion.
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
@@ -171,28 +171,14 @@ jobs:
             type=semver,pattern={{version}},enable=${{ steps.ref.outputs.release_tag }}
             type=sha,format=long,enable=${{ !inputs.recover_085 }}
 
-      # Publish immutable/version tags first; latest stays unchanged until checks pass.
-      - name: Exclude latest from the initial image push
-        id: version_tags
+      - name: Select a build tag without exposing the release version
+        id: build_tag
         env:
-          METADATA_TAGS: ${{ steps.meta.outputs.tags }}
-          RECOVERY_SOURCE: ${{ steps.recovery.outputs.source }}
           IMAGE: ghcr.io/${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ -n "$RECOVERY_SOURCE" ]; then
-            # Do not expose the version tag until runtime smoke and attestation pass.
-            tags="$IMAGE:sha-$RECOVERY_SOURCE"
-          else
-            tags=$(printf '%s\n' "$METADATA_TAGS" | grep -v ':latest$')
-          fi
-          test -n "$tags"
-          {
-            echo 'tags<<QELI_IMAGE_TAGS'
-            printf '%s\n' "$tags"
-            echo 'QELI_IMAGE_TAGS'
-          } >> "$GITHUB_OUTPUT"
+          echo "tag=$IMAGE:sha-$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -202,7 +188,7 @@ jobs:
           file: release/docker/Dockerfile
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: true
-          tags: ${{ steps.version_tags.outputs.tags }}
+          tags: ${{ steps.build_tag.outputs.tag }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: true                        # BuildKit inline SLSA provenance
           sbom: true                              # SPDX SBOM attached to the image (R-02)
@@ -259,16 +245,21 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
-      - name: Publish the verified v0.8.5 Beta version only
-        if: inputs.recover_085
+      - name: Publish the verified version by digest
+        if: ${{ inputs.recover_085 || steps.ref.outputs.release_tag == 'true' }}
         env:
           IMAGE: ghcr.io/${{ github.repository }}
           DIGEST: ${{ steps.build.outputs.digest }}
-          VERSION: ${{ steps.recovery.outputs.version }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          RECOVER_085: ${{ inputs.recover_085 || false }}
         shell: bash
         run: |
           set -euo pipefail
-          test "$VERSION" = '0.8.5'
+          if [ "$RECOVER_085" = 'true' ]; then
+            test "$VERSION" = '0.8.5'
+          else
+            test "v$VERSION" = "$GITHUB_REF_NAME"
+          fi
           docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           actual=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}' | tr -d '"')
           test "$actual" = "$DIGEST"
