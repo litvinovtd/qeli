@@ -167,13 +167,32 @@ internal static class Tests
             Check(!ServiceResultPolicy.Connected(observation,"old",100),"other profile cannot confirm connect");
             Check(!ServiceResultPolicy.Connected(observation,"new",101),"old snapshot cannot confirm connect");
             Check(!ServiceResultPolicy.Connected(new(VpnStatus.Error,null,snapshot),"new",100),"error cannot confirm connect");
-            Check(!ServiceResultPolicy.CleanupConfirmed(null,100),"missing cleanup confirmation");
-            Check(!ServiceResultPolicy.CleanupConfirmed(snapshot,100,100),"connected cannot confirm cleanup");
+            bool ConfirmsStop(ServiceStatus? terminal, System.ServiceProcess.ServiceControllerStatus initial,
+                long requestedAt = 100, long now = 101)
+            {
+                try { ServiceManager.RequireCleanShutdown(terminal, initial, requestedAt, now); return true; }
+                catch (InvalidOperationException) { return false; }
+            }
+            const System.ServiceProcess.ServiceControllerStatus runningState = System.ServiceProcess.ServiceControllerStatus.Running;
+            const System.ServiceProcess.ServiceControllerStatus stoppedState = System.ServiceProcess.ServiceControllerStatus.Stopped;
+            Check(!ConfirmsStop(null, runningState),"missing cleanup confirmation");
+            Check(ConfirmsStop(null, stoppedState),"never-run installed service stops idempotently");
+            Check(!ConfirmsStop(snapshot, runningState),"connected cannot confirm cleanup");
             snapshot.Status="Disconnected";
-            Check(ServiceResultPolicy.CleanupConfirmed(snapshot,100,100),"fresh cleanup confirmation");
-            Check(!ServiceResultPolicy.CleanupConfirmed(snapshot,101,101),"stale cleanup confirmation");
+            Check(ConfirmsStop(snapshot, runningState),"fresh cleanup confirmation from legacy worker");
+            snapshot.CleanShutdown = false;
+            Check(!ConfirmsStop(snapshot, runningState) && !ConfirmsStop(snapshot, stoppedState),
+                "current idle heartbeat cannot confirm terminal cleanup");
+            snapshot.CleanShutdown = true;
+            Check(ConfirmsStop(snapshot, runningState) && ConfirmsStop(snapshot, stoppedState),"fresh explicit stop confirmation");
+            Check(!ConfirmsStop(snapshot, runningState, requestedAt: 101),"stale cleanup confirmation");
+            snapshot.Status="Error";
+            snapshot.CleanShutdown = false;
+            Check(!ConfirmsStop(snapshot, runningState) && !ConfirmsStop(snapshot, stoppedState),"cleanup failure survives SCM stop");
+            snapshot.Status="Disconnected";
             snapshot.MonotonicTimeMs=null;
-            Check(!ServiceResultPolicy.CleanupConfirmed(snapshot,100,100),"legacy status not invented as confirmation");
+            snapshot.CleanShutdown=null;
+            Check(!ConfirmsStop(snapshot, runningState),"legacy status without timestamp cannot confirm a new stop");
             var ini=Path.Combine(Path.GetTempPath(),"qeli-cli-parser-"+Guid.NewGuid().ToString("N")+".ini");
             try {
                 File.WriteAllText(ini,"[qeli]\nserver = 192.0.2.1:443\nproto = tcp\nuser = fixture\npass = canary-password\nmode = fake-tls\n");

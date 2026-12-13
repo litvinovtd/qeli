@@ -15,6 +15,10 @@ public sealed class ServiceStatus : DesktopServiceStatus
 {
     public TunnelFailureKind? FailureKind {get;set;}
     public int? ControlProtocolVersion {get;set;}
+    // Older builds omit this field. Current workers set it true only after cleanup.
+    public bool? CleanShutdown { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CleanupFailed { get; set; }
     public string? ProfileId {get;set;}
     public string? SessionId {get;set;}
     // Optional for old services/GUIs. Do not infer the running profile from GUI selection.
@@ -243,9 +247,24 @@ public static class ServiceState
     internal static bool TryWriteIdleStatus(bool durable)
         => TryWriteStatus(VpnStatus.Disconnected, null, 0, 0, null, null, null, null, null, null, durable);
 
+    internal static string? PreviousCleanupFailure(ServiceStatus? snapshot)
+    {
+        if (snapshot?.Status != nameof(VpnStatus.Error)) return null;
+        return snapshot.CleanupFailed || snapshot.Extra == QeliWorker.CleanupIncomplete
+            ? snapshot.Extra ?? QeliWorker.CleanupIncomplete : null;
+    }
+
+    internal static void WriteLifecycleStatus(bool cleanShutdown, VpnStatus status, string? detail = null)
+    {
+        if (!TryWriteStatus(status, detail, 0, 0, null, null, null, null, null, null,
+            durable: true, cleanShutdown: cleanShutdown, cleanupFailed: status == VpnStatus.Error))
+            throw new IOException("Could not publish the Windows service lifecycle status");
+    }
+
     private static bool TryWriteStatus(VpnStatus status, string? extra,
         long bytesUp, long bytesDown, DateTime? since, DesktopTunnelAddresses? addresses,
-        string? profileName, string? profileId, string? sessionId, TunnelFailureKind? failureKind, bool durable)
+        string? profileName, string? profileId, string? sessionId, TunnelFailureKind? failureKind,
+        bool durable, bool cleanShutdown = false, bool cleanupFailed = false)
     {
         try
         {
@@ -257,6 +276,8 @@ public static class ServiceState
             {
                 Status = status.ToString(),
                 ProfileId=profileId,SessionId=sessionId,ControlProtocolVersion=1,FailureKind=status==VpnStatus.Error ? failureKind : null,
+                CleanShutdown = cleanShutdown,
+                CleanupFailed = cleanupFailed,
                 ProfileName = profileName is { Length: > 256 } ? profileName[..256] : profileName,
                 // Bound status even when an upstream error includes a large file/response.
                 Extra = extra is { Length: > 2048 } ? extra[..2048] : extra,
@@ -303,6 +324,9 @@ public static class ServiceState
         var status = DesktopServiceStatus.Decode<ServiceStatus>(bytes);
         if(status.FailureKind.HasValue && !Enum.IsDefined(status.FailureKind.Value)) throw new InvalidDataException("Invalid service failure category");
         if(status.ProfileId?.Length>64 || status.SessionId?.Length>64 || status.ControlProtocolVersion is <1 or >4096) throw new InvalidDataException("Invalid service control metadata");
+        if ((status.CleanShutdown == true && status.Status != nameof(VpnStatus.Disconnected)) ||
+            (status.CleanupFailed && status.Status != nameof(VpnStatus.Error)))
+            throw new InvalidDataException("Invalid service shutdown status");
         if (status.ProfileName?.Length > 256) throw new InvalidDataException("Service profile name is too long");
         return status;
     }

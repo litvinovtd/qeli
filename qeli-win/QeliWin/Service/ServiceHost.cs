@@ -30,8 +30,17 @@ public sealed class QeliWorker : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (ServiceState.PreviousCleanupFailure(ServiceState.ReadExistingStatus()) is { } failure)
+        {
+            // An idle generation owns no network resources and cannot certify
+            // that the previous generation's recovery has completed.
+            ServiceState.AppendLog($"Service start refused: {failure}");
+            return;
+        }
         ServiceState.ResetLog();
         ServiceState.AppendLog("Service starting");
+        // Invalidate any predecessor's stop acknowledgment before taking network ownership.
+        ServiceState.WriteLifecycleStatus(false, VpnStatus.Connecting);
 
         var tunnel = new VpnTunnel();
         VpnStatus last = VpnStatus.Disconnected;
@@ -112,6 +121,7 @@ public sealed class QeliWorker : BackgroundService
                     {
                         missingProfileLogged = false;
                         ServiceState.AppendLog($"Connecting profile '{cfg.DisplayName}'");
+                        if (stoppingToken.IsCancellationRequested || !ServiceState.DesiredConnected()) continue;
                         activeProfileName = cfg.DisplayName;
                         activeProfileId=cfg.Id;activeSessionId=Guid.NewGuid().ToString("N");
                         tunnel.LogLevel = cfg.LoggingLevel;
@@ -166,8 +176,7 @@ public sealed class QeliWorker : BackgroundService
             ServiceState.AppendLog("Service stopping");
             Volatile.Write(ref cleanupPending, 1);
             bool cleaned = !needsCleanup || StopWithRetry(tunnel);
-            if (cleaned) Volatile.Write(ref cleanupPending, 0);
-            ServiceState.WriteStatus(cleaned ? VpnStatus.Disconnected : VpnStatus.Error,
+            ServiceState.WriteLifecycleStatus(cleaned, cleaned ? VpnStatus.Disconnected : VpnStatus.Error,
                 cleaned ? null : CleanupIncomplete);
         }
     }
