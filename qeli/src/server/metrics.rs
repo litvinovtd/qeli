@@ -91,28 +91,8 @@ pub async fn run_sampler(
 ) {
     let mut tick = tokio::time::interval(SAMPLE_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut reported = None;
-    let mut unavailable_since = None;
     while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
-        if sample_once(&metrics, &tun_names).await {
-            if reported == Some(false) {
-                super::notify::fire(
-                    super::notify::Event::WorkerRecovered,
-                    "The VPN worker responds again.",
-                );
-            }
-            reported = Some(true);
-            unavailable_since = None;
-        } else {
-            let start = unavailable_since.get_or_insert_with(Instant::now);
-            if start.elapsed() >= Duration::from_secs(30) && reported != Some(false) {
-                reported = Some(false);
-                super::notify::fire(
-                    super::notify::Event::WorkerUnavailable,
-                    "The VPN worker did not respond for at least 30 seconds.",
-                );
-            }
-        }
+        sample_once(&metrics, &tun_names).await;
     }
 }
 

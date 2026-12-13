@@ -3,8 +3,7 @@ use super::format::{IniDoc, Section};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Which events a single channel sends. Defaults to all-on, so a freshly enabled
-/// channel notifies everything until the admin trims it.
+/// Which events a single channel sends. Individual events can be opt-in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelEvents {
@@ -12,6 +11,8 @@ pub struct ChannelEvents {
     pub on_server_start: bool,
     #[serde(default = "d_true")]
     pub on_quota_breach: bool,
+    #[serde(default)]
+    pub on_access_revoked: bool,
     #[serde(default = "d_true")]
     pub on_login_lockout: bool,
     #[serde(default = "d_true")]
@@ -35,6 +36,7 @@ impl Default for ChannelEvents {
         Self {
             on_server_start: true,
             on_quota_breach: true,
+            on_access_revoked: false,
             on_login_lockout: true,
             on_auth_lockout: true,
             on_restore: true,
@@ -81,6 +83,7 @@ impl ChannelEvents {
     fn read(&mut self, section: &Section) {
         self.on_server_start = section.bool_or("on_server_start", self.on_server_start);
         self.on_quota_breach = section.bool_or("on_quota_breach", self.on_quota_breach);
+        self.on_access_revoked = section.bool_or("on_access_revoked", self.on_access_revoked);
         self.on_login_lockout = section.bool_or("on_login_lockout", self.on_login_lockout);
         self.on_auth_lockout = section.bool_or("on_auth_lockout", self.on_auth_lockout);
         self.on_restore = section.bool_or("on_restore", self.on_restore);
@@ -94,6 +97,10 @@ impl ChannelEvents {
     fn write(&self, section: &mut Section) {
         section.set("on_server_start", self.on_server_start.to_string());
         section.set("on_quota_breach", self.on_quota_breach.to_string());
+        // Preserve the old sidecar format until an operator opts into the new event.
+        if self.on_access_revoked {
+            section.set("on_access_revoked", "true");
+        }
         section.set("on_login_lockout", self.on_login_lockout.to_string());
         section.set("on_auth_lockout", self.on_auth_lockout.to_string());
         section.set("on_restore", self.on_restore.to_string());
@@ -290,6 +297,20 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
+    #[test]
+    fn access_revocation_is_opt_in_and_legacy_sidecars_keep_working() {
+        let mut config = NotifyConfig::from_ini("[telegram]\nenabled=false\n").unwrap();
+        assert!(!config.telegram_events.on_access_revoked);
+        assert!(!config
+            .to_ini_string()
+            .unwrap()
+            .contains("on_access_revoked"));
+        config.telegram_events.on_access_revoked = true;
+        let raw = config.to_ini_string().unwrap();
+        assert!(raw.contains("on_access_revoked"));
+        assert_eq!(NotifyConfig::from_ini(&raw).unwrap(), config);
+    }
+
     #[test]
     fn settings_and_secrets_survive_ini_roundtrip() {
         let config = fixture();

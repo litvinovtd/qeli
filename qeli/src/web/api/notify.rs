@@ -52,13 +52,12 @@ pub async fn get_notify(
 }
 
 pub(super) async fn delivery_status(_guard: auth::AuthGuard) -> Json<Value> {
-    let reply = super::status::control(json!({"cmd": "notify-delivery-stats"})).await;
-    let worker = reply
-        .as_ref()
-        .filter(|reply| reply.get("ok").and_then(Value::as_bool) == Some(true))
-        .and_then(|reply| reply.get("message")?.as_str())
-        .and_then(|payload| serde_json::from_str::<Value>(payload).ok());
-    Json(json!({"ok": true, "supervisor": notify::delivery_history(), "worker": worker}))
+    Json(
+        notify::delivery_snapshot(super::status::control(
+            json!({"cmd": "notify-delivery-stats"}),
+        ))
+        .await,
+    )
 }
 
 fn merge_events(ev: &mut ChannelEvents, v: Option<&Value>) {
@@ -70,6 +69,9 @@ fn merge_events(ev: &mut ChannelEvents, v: Option<&Value>) {
     }
     if let Some(b) = v.get("on_quota_breach").and_then(Value::as_bool) {
         ev.on_quota_breach = b;
+    }
+    if let Some(b) = v.get("on_access_revoked").and_then(Value::as_bool) {
+        ev.on_access_revoked = b;
     }
     if let Some(b) = v.get("on_login_lockout").and_then(Value::as_bool) {
         ev.on_login_lockout = b;
@@ -205,4 +207,16 @@ pub async fn test_notify(
         _ => json!({ "ok": false, "error": "unknown channel" }),
     };
     Ok(Json(json!({ "ok": true, "result": result })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_revocation_event_patches_independently() {
+        let mut events = ChannelEvents::default();
+        merge_events(&mut events, Some(&json!({"on_access_revoked": true})));
+        assert!(events.on_access_revoked && events.on_quota_breach);
+    }
 }

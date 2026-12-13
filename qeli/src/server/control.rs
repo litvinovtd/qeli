@@ -391,13 +391,26 @@ async fn handle_control(
 /// session lingering in the panel and its IP held — the reported "kicked user
 /// stays connected and can't reconnect". The stuck task's own later cleanup is a
 /// no-op (its `by_ip` guard no longer matches). Returns the number kicked.
-async fn kick_user_on_profile(profile: &Arc<ProfileRuntime>, username: &str) -> usize {
-    kick_matching_sessions_on_profile(profile, |session| session.username == username).await
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionKick {
+    Administrative,
+    AccessRevoked,
+}
+
+async fn kick_user_on_profile(
+    profile: &Arc<ProfileRuntime>,
+    username: &str,
+    reason: SessionKick,
+) -> usize {
+    kick_matching_sessions_on_profile(profile, |session| {
+        (session.username == username).then_some(reason)
+    })
+    .await
 }
 
 async fn kick_matching_sessions_on_profile(
     profile: &Arc<ProfileRuntime>,
-    mut should_kick: impl FnMut(&crate::server::handler::SessionShared) -> bool,
+    kick_reason: impl Fn(&crate::server::handler::SessionShared) -> Option<SessionKick>,
 ) -> usize {
     // Kicking is an authoritative session/lease transition, just like authentication.
     // Hold admission until every removed session has released its device lease so a
@@ -405,18 +418,17 @@ async fn kick_matching_sessions_on_profile(
     let _admission_guard = profile.admission.lock().await;
     let (kicked, iroutes) = {
         let mut sessions = profile.sessions.write().await;
-        let ips: Vec<std::net::IpAddr> = sessions
+        let ips: Vec<_> = sessions
             .by_ip
             .iter()
-            .filter(|(_, s)| should_kick(s))
-            .map(|(ip, _)| *ip)
+            .filter_map(|(ip, session)| kick_reason(session).map(|reason| (*ip, reason)))
             .collect();
         let mut out = Vec::with_capacity(ips.len());
         let mut iroutes: Vec<String> = Vec::new();
-        for ip in ips {
+        for (ip, reason) in ips {
             if let Some(s) = sessions.remove(ip) {
                 iroutes.extend(sessions.take_client_routes(ip));
-                out.push(s);
+                out.push((s, reason));
             }
         }
         (out, iroutes)
@@ -431,7 +443,7 @@ async fn kick_matching_sessions_on_profile(
     )
     .await;
     #[cfg(feature = "experimental-roaming")]
-    for session in &kicked {
+    for (session, _) in &kicked {
         let event =
             crate::protocol::control_v2::ManagementEvent::Kick(crate::protocol::control_v2::Kick {
                 reason: crate::protocol::control_v2::KickReason::Administrative,
@@ -440,12 +452,17 @@ async fn kick_matching_sessions_on_profile(
             });
         let _ = session.send_management(&event).await;
     }
-    for s in &kicked {
+    for (s, reason) in &kicked {
         s.kick_all();
         profile.pool.lock().await.release(&s.device_key);
         // Notify (opt-in): admin-kicked. Per-user throttle coalesces a multi-session
         // kick into one alert; already out of by_ip so no teardown double-fire.
         crate::server::notify::fire_disconnect(&s.username, &profile.name, s.peer);
+        if *reason == SessionKick::AccessRevoked {
+            super::notify::fire_enforced_disconnect(
+                &s.username, &profile.name, super::notify::AccountDisconnect::AccessRevoked,
+            );
+        }
     }
     kicked.len()
 }
@@ -457,13 +474,13 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
     let profiles: Vec<_> = state.profiles.read().await.values().cloned().collect();
     let mut count = 0;
     for profile in profiles {
-        let denied: std::collections::HashSet<u64> = {
+        let denied = {
             // Admission takes the users lock too. Acquire admission FIRST so a
             // queued users writer cannot deadlock this scan against authentication.
             let _admission_guard = profile.admission.lock().await;
             let users = state.users_db.read().await;
             let sessions = profile.sessions.read().await;
-            let mut denied = std::collections::HashSet::new();
+            let mut denied = std::collections::HashMap::new();
             let mut by_user: std::collections::HashMap<&str, Vec<_>> =
                 std::collections::HashMap::new();
             for session in sessions.by_ip.values() {
@@ -471,7 +488,7 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
                     .find_user(&session.username)
                     .filter(|user| user.allowed_on_profile(&profile.name))
                 else {
-                    denied.insert(session.session_id);
+                    denied.insert(session.session_id, SessionKick::AccessRevoked);
                     continue;
                 };
                 session.bandwidth_limit_mbps.store(
@@ -483,7 +500,7 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
                     &users,
                     session,
                 ) {
-                    denied.insert(session.session_id);
+                    denied.insert(session.session_id, SessionKick::Administrative);
                     continue;
                 }
                 by_user.entry(&session.username).or_default().push(session);
@@ -501,7 +518,7 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
                     denied.extend(
                         live.into_iter()
                             .skip(cap as usize)
-                            .map(|session| session.session_id),
+                            .map(|session| (session.session_id, SessionKick::Administrative)),
                     );
                 }
             }
@@ -510,7 +527,7 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
         if !denied.is_empty() {
             // The snapshot cannot kick a replacement session admitted in this gap.
             count += kick_matching_sessions_on_profile(&profile, |session| {
-                denied.contains(&session.session_id)
+                denied.get(&session.session_id).copied()
             })
             .await;
         }
@@ -1252,7 +1269,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             };
             let mut total_kicked = 0;
             for profile in &target_profiles {
-                total_kicked += kick_user_on_profile(profile, &req.username).await;
+                total_kicked +=
+                    kick_user_on_profile(profile, &req.username, SessionKick::Administrative).await;
             }
 
             if total_kicked == 0 {
@@ -1330,7 +1348,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 state.profiles.read().await.values().cloned().collect();
             let mut total_kicked = 0;
             for profile in &target_profiles {
-                total_kicked += kick_user_on_profile(profile, &req.username).await;
+                total_kicked +=
+                    kick_user_on_profile(profile, &req.username, SessionKick::AccessRevoked).await;
             }
 
             match save_err {

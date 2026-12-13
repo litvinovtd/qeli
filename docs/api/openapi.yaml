@@ -283,7 +283,7 @@ x-qeli-guide:
 
       ### Outgoing webhook events
 
-      An enabled webhook receives a POST with `Content-Type: application/json`. Normal events contain `event`, `server`, `detail`, `text`, and `ts`. The timestamp is Unix seconds. IDs `server_start`, `quota_breach`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable`, and `worker_recovered` correspond to the `on_*` switches. A test sends `event:"test"` without `detail`. A receiver HTTP 2xx indicates a successful test. The destination must be reachable and redirects are not followed. Destination validation blocks private, loopback and link-local addresses.
+      An enabled webhook receives a POST with `Content-Type: application/json`. Normal events contain `event`, `server`, `detail`, `text`, and `ts`. The timestamp is Unix seconds. IDs `server_start`, `quota_breach`, `access_revoked`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable`, and `worker_recovered` correspond to the `on_*` switches. `quota_breach` covers traffic limits and expiry. The opt-in `access_revoked` event reports removal of a live session after account access to its profile was revoked. Worker alerts also work with the panel disabled. A test sends `event:"test"` without `detail`. A receiver HTTP 2xx indicates a successful test. The destination must be reachable and redirects are not followed. Destination validation blocks private, loopback and link-local addresses. Before sending the POST, Qeli tries up to four validated public addresses within the delivery deadline.
 
       ```json
       {
@@ -543,7 +543,7 @@ x-qeli-guide:
 
       ### Исходящие события Webhook
 
-      Включённый Webhook получает POST с `Content-Type: application/json`. Поля обычного события — `event`, `server`, `detail`, `text`, `ts`. `ts` в Unix-секундах. Идентификаторы `server_start`, `quota_breach`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable` и `worker_recovered` соответствуют переключателям `on_*`. Тест отправляет `event:"test"` без `detail`. HTTP 2xx получателя означает успех теста. Требуется доступный адрес получателя, перенаправления не выполняются. Приватные, loopback и link-local назначения блокируются проверкой назначения.
+      Включённый Webhook получает POST с `Content-Type: application/json`. Поля обычного события — `event`, `server`, `detail`, `text`, `ts`. `ts` в Unix-секундах. Идентификаторы `server_start`, `quota_breach`, `access_revoked`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable` и `worker_recovered` соответствуют переключателям `on_*`. `quota_breach` относится к лимиту трафика и сроку подписки. Событие `access_revoked` включается отдельно и сообщает о завершении активной сессии после отзыва доступа к её профилю. Уведомления о состоянии обработчика работают при выключенной панели. Тест отправляет `event:"test"` без `detail`. HTTP 2xx получателя означает успех теста. Требуется доступный адрес получателя, перенаправления не выполняются. Приватные, loopback и link-local назначения блокируются проверкой назначения. До отправки POST Qeli пробует до четырёх проверенных публичных адресов в пределах таймаута доставки.
 
       ```json
       {
@@ -3480,6 +3480,7 @@ paths:
               "telegram_events": {
                 "on_server_start": true,
                 "on_quota_breach": true,
+                "on_access_revoked": false,
                 "on_login_lockout": true,
                 "on_auth_lockout": true,
                 "on_restore": true,
@@ -3491,6 +3492,7 @@ paths:
               "webhook_events": {
                 "on_server_start": true,
                 "on_quota_breach": true,
+                "on_access_revoked": false,
                 "on_login_lockout": true,
                 "on_auth_lockout": true,
                 "on_restore": true,
@@ -3548,6 +3550,7 @@ paths:
               "telegram_events": {
                 "on_server_start": true,
                 "on_quota_breach": true,
+                "on_access_revoked": false,
                 "on_login_lockout": true,
                 "on_auth_lockout": true,
                 "on_restore": true,
@@ -3559,6 +3562,7 @@ paths:
               "webhook_events": {
                 "on_server_start": true,
                 "on_quota_breach": true,
+                "on_access_revoked": false,
                 "on_login_lockout": true,
                 "on_auth_lockout": true,
                 "on_restore": true,
@@ -3601,10 +3605,10 @@ paths:
       tags:
       - Notifications
       summary: "Read notification delivery history"
-      description: "Up to 20 automatic or test delivery outcomes per channel and process, newest first. The timestamp is the outcome time. Telegram recipients are chat IDs or public handles. Webhook recipients show the host and non-default port. The worker history is null when unavailable. Requires an administrator token."
+      description: "Up to 20 automatic or test delivery outcomes per channel and process, newest first. The timestamp is the outcome time. Telegram recipients are chat IDs or public handles. Webhook recipients show the host and non-default port. The worker history is null when unavailable or after two seconds without a reply. Requires an administrator token."
       x-qeli-ru:
         summary: "История отправки уведомлений"
-        description: "До 20 результатов автоматических и пробных отправок на канал и процесс, от новых к старым. Время относится к результату попытки. Для Telegram указан ID чата или публичное имя, для webhook — хост и нестандартный порт. Если история обработчика недоступна, worker равен null. Нужен токен администратора."
+        description: "До 20 результатов автоматических и пробных отправок на канал и процесс, от новых к старым. Время относится к результату попытки. Для Telegram указан ID чата или публичное имя, для webhook — хост и нестандартный порт. Если история обработчика недоступна или ответа нет две секунды, worker равен null. Нужен токен администратора."
       x-qeli-examples:
         requestEn: "qapi GET '/notify/deliveries'"
         requestRu: "qapi GET '/notify/deliveries'"
@@ -7149,10 +7153,10 @@ paths:
       - Notifications
       x-qeli-alias-for: /api/v1/notify/deliveries
       summary: "Read notification delivery history"
-      description: "Up to 20 automatic or test delivery outcomes per channel and process, newest first. The timestamp is the outcome time. Telegram recipients are chat IDs or public handles. Webhook recipients show the host and non-default port. The worker history is null when unavailable."
+      description: "Up to 20 automatic or test delivery outcomes per channel and process, newest first. The timestamp is the outcome time. Telegram recipients are chat IDs or public handles. Webhook recipients show the host and non-default port. The worker history is null when unavailable or after two seconds without a reply."
       x-qeli-ru:
         summary: "История отправки уведомлений"
-        description: "До 20 результатов автоматических и пробных отправок на канал и процесс, от новых к старым. Время относится к результату попытки. Для Telegram указан ID чата или публичное имя, для webhook — хост и нестандартный порт. Если история обработчика недоступна, worker равен null."
+        description: "До 20 результатов автоматических и пробных отправок на канал и процесс, от новых к старым. Время относится к результату попытки. Для Telegram указан ID чата или публичное имя, для webhook — хост и нестандартный порт. Если история обработчика недоступна или ответа нет две секунды, worker равен null."
       security:
       - panelSession: []
       - panelBasic: []
@@ -7803,6 +7807,9 @@ components:
           type: boolean
         on_quota_breach:
           type: boolean
+        on_access_revoked:
+          type: boolean
+          default: false
         on_login_lockout:
           type: boolean
         on_auth_lockout:
@@ -7917,6 +7924,7 @@ components:
           enum:
           - server_start
           - quota_breach
+          - access_revoked
           - login_lockout
           - auth_lockout
           - restore
@@ -11822,6 +11830,7 @@ components:
               telegram_events:
                 on_server_start: true
                 on_quota_breach: true
+                on_access_revoked: false
                 on_login_lockout: true
                 on_auth_lockout: true
                 on_restore: true
@@ -11832,6 +11841,7 @@ components:
               webhook_events:
                 on_server_start: true
                 on_quota_breach: true
+                on_access_revoked: false
                 on_login_lockout: true
                 on_auth_lockout: true
                 on_restore: true
@@ -11870,6 +11880,7 @@ components:
               telegram_events:
                 on_server_start: true
                 on_quota_breach: true
+                on_access_revoked: false
                 on_login_lockout: true
                 on_auth_lockout: true
                 on_restore: true
@@ -11880,6 +11891,7 @@ components:
               webhook_events:
                 on_server_start: true
                 on_quota_breach: true
+                on_access_revoked: false
                 on_login_lockout: true
                 on_auth_lockout: true
                 on_restore: true

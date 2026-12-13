@@ -798,7 +798,7 @@ The quota bar appears when a cap is set. Quota, expiry and counter reset are ava
 - **What happens over quota.** A new login is refused at authentication
   (`AUTH DENIED … download quota exhausted`), and **the same sweep drops the live
   session**: it is disconnected, its pool IP is released, the log records
-  `usage: disconnected … over quota / expired`, and a *Quota breach* notification fires
+  `usage: disconnected` with `over data quota` or `subscription expired`, and a *Quota breach* notification fires
   (throttled to once an hour per user so a reconnect loop can't spam). A reached expiry
   is handled identically.
 - **Setting and resetting** (`POST /api/usage/{username}/limit` and `…/reset`) go through
@@ -987,15 +987,19 @@ event and result for automatic and test deliveries. Filter by channel or see
 both together. The worker and supervisor each hold 20 outcomes per channel in
 memory. Telegram displays the chat ID or public handle. Webhook displays the
 host and any non-default port. Credentials, URL paths and queries are excluded.
-The optional worker availability alerts fire after 30 seconds without a response
-and when the worker responds again.
+The optional worker availability alerts work with the web panel disabled. They
+report 30 seconds without a response and subsequent recovery. The panel keeps
+the supervisor's history available if the worker has not returned its history
+within two seconds.
 
 Open **Notifications** and choose **Telegram** or **Webhook**. Set a destination,
 select the events and turn on **Automatic notifications** for the relevant
 channel. The server name in **Shared settings** applies to both channels.
 **Send test** uses the current fields for the selected channel, including unsaved
 values. You can run a test with automatic notifications off. The result appears
-next to the button. **Save changes** applies the settings of both channels.
+next to the button and refreshes the delivery history. If a history read is
+already in progress, the panel reads it again when that request completes.
+**Save changes** applies the settings of both channels.
 
 Settings live in `/etc/qeli/notify.ini`. Both channels are off by default. Delivery is
 best-effort and does not block the VPN data plane. Outbound TLS certificates are verified.
@@ -1014,6 +1018,7 @@ token = ""
 chat_id = ""
 on_server_start = true
 on_quota_breach = true
+on_access_revoked = false
 on_login_lockout = true
 on_auth_lockout = true
 on_restore = true
@@ -1044,8 +1049,14 @@ the page and review the new values before saving again.
   user hit their data cap or their expiry), *Panel login lockout* (an IP locked after
   too many failed **panel** logins), **VPN auth IP lockout** (an IP locked by
   brute-force protection after repeated wrong **VPN** login/password), *Config
-  restored*. Quota/VPN-auth alerts have a one-hour per-key cooldown; panel lockouts use ten minutes.
-  Opt-in connect/disconnect alerts use ten seconds per user and event type.
+  restored*. **VPN access revoked** (`on_access_revoked`, off by default) reports
+  an active session removed when its account loses access to the profile.
+  Webhooks receive `access_revoked` for that event. `quota_breach` covers the
+  traffic limit and expiry. Revocation alerts are coalesced for ten seconds per
+  account and profile. Quota/VPN-auth alerts have a one-hour per-key cooldown.
+  Panel lockouts use ten minutes, and connect/disconnect alerts use ten seconds
+  per user and event type. Before reverting to older software that does not
+  recognize `on_access_revoked`, remove that key from both channel sections if present.
 - The panel displays a masked Telegram token after saving. Leaving the field
   blank keeps the token while the channel is enabled. Saving the channel in the
   disabled state removes the token.
@@ -1057,6 +1068,9 @@ An event sent to both channels uses two slots. A full queue drops new automatic 
 intervals. A panel probe gets an explicit error instead. Its **10-second total timeout
 includes queue wait**; timeout or handler cancellation cancels unsent work. Each automatic
 HTTP send also has a ten-second timeout after admission to the active group.
+Qeli tries up to four validated public addresses when TCP connection fails, with
+two seconds per attempt within the same send deadline. When both IP families are
+available, the second attempt uses the other family. A POST uses one connection.
 
 Event details and the displayed server name are clipped at UTF-8 boundaries to 2048 and
 256 bytes respectively. Webhook bodies are capped at 32 KiB. URL/token/chat id longer

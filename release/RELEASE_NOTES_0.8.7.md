@@ -9,6 +9,9 @@
 
 - Панель и CLI используют штатный updater для `.deb` и Docker. В Windows и
   macOS проверка версий требует полного туннеля, kill switch и DNS через VPN.
+- Уведомления о состоянии VPN-обработчика работают без панели. Доставка
+  перебирает допустимые IP получателя, отзыв доступа имеет отдельное событие,
+  а история доступна при сбое обработчика и обновляется после пробной отправки.
 - Linux updater сохраняет пакет для отката и подтверждает готовность VPN перед
   обновлением кэша. В Docker Compose он проверяет ID образа после пересоздания
   целевого сервиса. Версионные теги Docker выставляются после smoke-тестов и
@@ -28,6 +31,9 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
 
 - The panel and CLI direct `.deb` and Docker upgrades to the supported updater.
   Windows and macOS release checks require a full tunnel, kill switch, and tunnel DNS.
+- Worker availability alerts work with the panel disabled. Delivery tries
+  alternative public IPs, access revocation has its own event, and delivery
+  history stays available during worker faults and refreshes after a test.
 - The Linux updater retains the rollback package and verifies VPN readiness before
   updating the cache. Docker Compose updates verify the selected service's running
   image ID. Docker version tags follow smoke tests and signing, and rebuilt Linux

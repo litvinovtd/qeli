@@ -4616,7 +4616,7 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
         let now = usage::now_unix();
 
         let mut live: HashSet<u64> = HashSet::new();
-        let mut to_kick: Vec<(String, std::net::IpAddr, u64, bool, bool)> = Vec::new();
+        let mut to_kick = Vec::new();
         #[cfg(feature = "experimental-roaming")]
         let mut to_notice: Vec<(
             Arc<crate::server::handler::SessionShared>,
@@ -4706,24 +4706,10 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                             }
                         }
                     }
-                    if over || expired || access_revoked {
-                        // Notify (Tier-3) — throttled to once/hour per user so a
-                        // client that keeps reconnecting over quota can't spam.
-                        let key = format!("quota:{}", s.username);
-                        let detail = format!(
-                            "user '{}' on profile '{}' — {}",
-                            s.username,
-                            pname,
-                            if over {
-                                "over data quota"
-                            } else if expired {
-                                "subscription expired"
-                            } else {
-                                "access revoked"
-                            }
-                        );
-                        notify::fire_throttled(&key, 3600, notify::Event::QuotaBreach, &detail);
-                        to_kick.push((pname.clone(), *ip, s.session_id, over, expired));
+                    if let Some(reason) =
+                        notify::AccountDisconnect::from_policy(access_revoked, over, expired)
+                    {
+                        to_kick.push((pname.clone(), *ip, s.session_id, reason));
                     }
                 }
             }
@@ -4746,7 +4732,7 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
         }
 
         #[cfg(feature = "experimental-roaming")]
-        for (pname, ip, session_id, over, expired) in &to_kick {
+        for (pname, ip, session_id, reason) in &to_kick {
             let profile = { state.profiles.read().await.get(pname).cloned() };
             if let Some(session) = profile
                 .as_ref()
@@ -4759,21 +4745,17 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                         .cloned()
                 })
             {
-                let (reason, message) = if *over {
-                    (
-                        crate::protocol::control_v2::KickReason::QuotaExceeded,
-                        "Data quota exceeded",
-                    )
-                } else if *expired {
-                    (
-                        crate::protocol::control_v2::KickReason::AccountExpired,
-                        "Account expired",
-                    )
-                } else {
-                    (
-                        crate::protocol::control_v2::KickReason::Administrative,
-                        "Session revoked",
-                    )
+                use crate::protocol::control_v2::KickReason;
+                let (reason, message) = match reason {
+                    notify::AccountDisconnect::OverQuota => {
+                        (KickReason::QuotaExceeded, "Data quota exceeded")
+                    }
+                    notify::AccountDisconnect::Expired => {
+                        (KickReason::AccountExpired, "Account expired")
+                    }
+                    notify::AccountDisconnect::AccessRevoked => {
+                        (KickReason::Administrative, "Session revoked")
+                    }
                 };
                 let event = crate::protocol::control_v2::ManagementEvent::Kick(
                     crate::protocol::control_v2::Kick {
@@ -4786,7 +4768,7 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
             }
         }
 
-        for (pname, ip, session_id, _over, _expired) in to_kick {
+        for (pname, ip, session_id, reason) in to_kick {
             let profile = { state.profiles.read().await.get(&pname).cloned() };
             if let Some(profile) = profile {
                 // Quota/expiry removal and lease release must be one admission transaction.
@@ -4831,12 +4813,13 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                         .await;
                         profile.pool.lock().await.release(&s.device_key);
                         log::info!(
-                            "usage: disconnected '{}' on profile '{}' — over quota / expired",
+                            "usage: disconnected '{}' on profile '{}' — {}",
                             crate::util::log_identity(&s.username),
-                            pname
+                            pname,
+                            reason.detail()
                         );
-                        // Notify (opt-in): forced off for quota/expiry.
-                        crate::server::notify::fire_disconnect(&s.username, &pname, s.peer);
+                        notify::fire_enforced_disconnect(&s.username, &pname, reason);
+                        notify::fire_disconnect(&s.username, &pname, s.peer);
                     }
                 }
             }
@@ -4993,6 +4976,13 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
             Ok(())
         });
     }
+
+    // Worker notifications also serve deployments with the web panel disabled.
+    let shutdown = services.subscribe();
+    services.spawn("worker notification monitor", async move {
+        notify::monitor_worker(shutdown).await;
+        Ok(())
+    });
 
     // systemd: publish the running version as the `systemctl status` Status: line, so the
     // service "knows" and shows its version (needs NotifyAccess=main in the unit; no-op

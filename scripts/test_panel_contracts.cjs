@@ -61,6 +61,67 @@ async function main() {
     }
     assert.equal(ru('unrecognized server detail: fixture'), 'unrecognized server detail: fixture');
   });
+  await check('test delivery queues one fresh history read behind an in-flight refresh', async () => {
+    const {model, context} = component('notifications.html', 'notificationsPage');
+    const before = {ok: true, supervisor: {webhook: {recent: []}}, worker: null};
+    const delivered = {at: 100, event: 'test', result: 'delivered'};
+    const after = {ok: true, supervisor: {webhook: {recent: [delivered]}}, worker: null};
+    let finishRefresh;
+    const stale = new Promise(resolve => {finishRefresh = resolve;});
+    let reads = 0;
+    context.apiFetch = async url => {
+      if (url === 'api/notify/test') return {ok: true, result: {ok: true, status: 204}};
+      assert.equal(url, 'api/notify/deliveries');
+      return [before, stale, after][reads++];
+    };
+    model.loaded = true;
+    model.activeChannel = 'webhook';
+    model.cfg.webhook_url = 'https://fixture.invalid/hooks';
+    await model.loadDeliveryHistory();
+    const refresh = model.loadDeliveryHistory();
+    await model.testChan('webhook');
+    assert.equal(model.resultOk('webhook'), true);
+    assert.equal(reads, 2);
+    finishRefresh(before);
+    await refresh;
+    assert.equal(reads, 3);
+    assert.equal(model.deliveryRows[0].event, 'test');
+  });
+  await check('failed first history load recovers after a test and Russian delivery errors are localized', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const script = fs.readFileSync(path.join(__dirname, '../qeli/src/web/assets/i18n.js'), 'utf8');
+    const language = {window: {}, localStorage: {getItem: () => 'ru'},
+      document: {readyState: 'loading', addEventListener() {}}};
+    vm.runInNewContext(script, language);
+    let error = 'notification delivery cancelled';
+    let reads = 0;
+    const {model} = component('notifications.html', 'notificationsPage', {
+      qeliLang: () => 'ru', qeliT: language.window.qeliT,
+      apiFetch: async url => {
+        if (url === 'api/notify/test') return {ok: true, result: {ok: false, error}};
+        return ++reads === 1 ? {ok: false} : {ok: true, supervisor: {}, worker: null};
+      },
+    });
+    model.loaded = true;
+    model.activeChannel = 'webhook';
+    model.cfg.webhook_url = 'https://fixture.invalid/hooks';
+    await model.loadDeliveryHistory();
+    assert.equal(model.deliveryHistory, null);
+    for (const [serverError, translated] of [
+      ['notification delivery cancelled', 'Отправка уведомления отменена'],
+      ['notification delivery timed out (including queue wait)', 'Истекло время отправки уведомления с учётом ожидания в очереди'],
+      ['cannot resolve host', 'Не удалось разрешить имя хоста'],
+    ]) {
+      error = serverError;
+      await model.testChan('webhook');
+      assert.equal(model.testResultDetail('webhook'), translated);
+    }
+    assert.equal(model.deliveryHistory.ok, true);
+    assert.equal(model.deliveryEvent('access_revoked'), 'Доступ к VPN отозван');
+    assert.equal(model.eventEnabled('on_access_revoked'), false);
+  });
   await check('delivery history lists both channels and keeps the original recipient across settings edits', async () => {
     const {model, context, html} = component('notifications.html', 'notificationsPage');
     assert(html.indexOf('class="card notify-history"') > html.indexOf('class="notify-save card"'));

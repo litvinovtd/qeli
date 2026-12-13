@@ -186,9 +186,9 @@ function notificationsPage() {
     cfg: {
       server_name: '',
       telegram_enabled: false, telegram_token: '', telegram_chat_id: '',
-      telegram_events: { on_server_start: true, on_quota_breach: true, on_login_lockout: true, on_auth_lockout: true, on_restore: true, on_client_connect: false, on_client_disconnect: false, on_worker_unavailable: false, on_worker_recovered: false },
+      telegram_events: { on_server_start: true, on_quota_breach: true, on_access_revoked: false, on_login_lockout: true, on_auth_lockout: true, on_restore: true, on_client_connect: false, on_client_disconnect: false, on_worker_unavailable: false, on_worker_recovered: false },
       webhook_enabled: false, webhook_url: '',
-      webhook_events: { on_server_start: true, on_quota_breach: true, on_login_lockout: true, on_auth_lockout: true, on_restore: true, on_client_connect: false, on_client_disconnect: false, on_worker_unavailable: false, on_worker_recovered: false },
+      webhook_events: { on_server_start: true, on_quota_breach: true, on_access_revoked: false, on_login_lockout: true, on_auth_lockout: true, on_restore: true, on_client_connect: false, on_client_disconnect: false, on_worker_unavailable: false, on_worker_recovered: false },
     },
     activeChannel: 'telegram',
     language: typeof qeliLang === 'function' ? qeliLang() : 'en',
@@ -205,7 +205,7 @@ function notificationsPage() {
     testInputTg: '',
     testInputWh: '',
     busy: false,
-    deliveryHistory: null, deliveryLoading: false, deliveryError: '', deliveryChannel: 'all',
+    deliveryHistory: null, deliveryLoading: false, deliveryRefreshPending: false, deliveryError: '', deliveryChannel: 'all',
     testingTg: false,
     testingWh: false,
     resultTg: null,
@@ -213,6 +213,7 @@ function notificationsPage() {
     eventDefs: [
       { key: 'on_server_start',  label: 'Server start / restart', desc: 'Qeli started or restarted.' },
       { key: 'on_quota_breach',  label: 'Quota breach',           desc: 'A user hit their data cap or their subscription expired.' },
+      { key: 'on_access_revoked', label: 'VPN access revoked', desc: 'An active session ended because the account lost access to the profile.' },
       { key: 'on_login_lockout', label: 'Panel login lockout',    desc: 'An IP was locked out after too many failed panel logins.' },
       { key: 'on_auth_lockout',  label: 'VPN auth IP lockout',    desc: 'An IP was locked out after repeated wrong VPN login/password.' },
       { key: 'on_restore',       label: 'Config restored',        desc: 'Settings were restored from a backup.' },
@@ -263,17 +264,26 @@ function notificationsPage() {
     deliveryBadge(result) {
       return result === 'delivered' ? 'badge-on' : result === 'discarded' ? 'badge-off' : 'badge-red';
     },
-    async loadDeliveryHistory() {
-      if (this.deliveryLoading || this.destroyed) return;
+    async loadDeliveryHistory(afterDelivery = false) {
+      if (this.destroyed) return;
+      if (this.deliveryLoading) {
+        if (afterDelivery) this.deliveryRefreshPending = true;
+        return;
+      }
       this.deliveryLoading = true;
       try {
-        const reply = await apiFetch('api/notify/deliveries', { cache: 'no-store' });
-        if (this.destroyed) return;
-        if (!reply?.ok || !reply.supervisor) throw new Error(reply?.error || 'Delivery history unavailable');
-        this.deliveryHistory = reply;
-        this.deliveryError = '';
-      } catch (error) {
-        if (!this.destroyed) this.deliveryError = error.message;
+        do {
+          this.deliveryRefreshPending = false;
+          try {
+            const reply = await apiFetch('api/notify/deliveries', { cache: 'no-store' });
+            if (this.destroyed) return;
+            if (!reply?.ok || !reply.supervisor) throw new Error(reply?.error || 'Delivery history unavailable');
+            this.deliveryHistory = reply;
+            this.deliveryError = '';
+          } catch (error) {
+            if (!this.destroyed) this.deliveryError = error.message;
+          }
+        } while (this.deliveryRefreshPending && !this.destroyed);
       } finally {
         if (!this.destroyed) this.deliveryLoading = false;
       }
@@ -444,7 +454,7 @@ function notificationsPage() {
         const result = d?.ok === true && d.result && typeof d.result.ok === 'boolean'
           ? d.result : { ok: false, error: d?.error || 'Test failed' };
         this['result' + suffix] = result; this['testInput' + suffix] = input;
-        if (d?.ok === true && this.deliveryHistory) this.loadDeliveryHistory();
+        if (d?.ok === true) this.loadDeliveryHistory(true);
         if (channel !== this.activeChannel && input === this.testInput(channel)) this.$dispatch('notify', {
           msg: result.ok ? 'Test notification sent' : 'Test delivery failed',
           type: result.ok ? 'success' : 'error',

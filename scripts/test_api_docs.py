@@ -153,6 +153,9 @@ class ApiDocsTests(unittest.TestCase):
         self.check_content_examples({"application/json": webhook})
         declared = self.dereference(webhook["schema"])["properties"]["event"]["enum"]
         self.assertCountEqual(declared, events | {"test"})
+        event_settings = self.spec["components"]["schemas"]["NotificationEvents"]["properties"]
+        self.assertEqual(set(event_settings), {f"on_{event}" for event in events})
+        self.assertIs(event_settings["on_access_revoked"]["default"], False)
         validator = self.validator(webhook["schema"])
         payload = {"server": "test", "text": "test", "ts": 1796724000}
         for event in events:
