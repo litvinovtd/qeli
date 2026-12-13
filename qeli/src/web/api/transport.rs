@@ -95,13 +95,14 @@ pub async fn health(
     _guard: auth::AuthGuard,
 ) -> Result<Json<Value>, AuthError> {
     let (live, queue_live) = tokio::join!(
-        super::status::live_session_totals(),
+        super::status::live_session_snapshot(),
         super::status::control(json!({"cmd": "queue-stats"})),
     );
     let queue_profiles = receive_queue_profiles(queue_live.as_ref());
     let packet_path = control_message(queue_live.as_ref());
-    let worker_ok = live.is_some();
-    let totals = live.unwrap_or_default();
+    let worker_ok = live.worker_ok;
+    let session_totals_available = live.totals.is_some();
+    let totals = live.totals.unwrap_or_default();
     let Some(config) = super::status::current_config(&state).await else {
         return Ok(Json(super::err_json(
             "cannot read the current server configuration",
@@ -283,6 +284,7 @@ pub async fn health(
     Ok(Json(json!({
         "ok": true,
         "worker_ok": worker_ok,
+        "session_totals_available": session_totals_available,
         "generated_at_ms": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)

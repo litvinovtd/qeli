@@ -133,7 +133,7 @@
   <!-- Stat cards -->
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
     <div class="stat-card">
-      <div class="stat-val text-blue-400" x-text="totalClients">0</div>
+      <div class="stat-val text-blue-400" x-text="sessionTotalsAvailable ? totalClients : '—'">0</div>
       <div class="stat-lbl">Connected clients</div>
     </div>
     <div class="stat-card">
@@ -200,7 +200,7 @@
           </div>
         </div>
         <div class="text-right flex-shrink-0 ml-2">
-          <div class="text-lg font-bold text-white" x-text="p.client_count"></div>
+          <div class="text-lg font-bold text-white" x-text="sessionTotalsAvailable ? p.client_count : '—'"></div>
           <div class="text-xs text-slate-500">clients</div>
         </div>
       </div>
@@ -216,17 +216,17 @@
       </div>
       <div class="panel-toolbar">
         <input class="inp inp-compact sessions-search" type="search"
-               placeholder="Search clients…" aria-label="Search clients…" x-model="search"
-               @input.debounce.200ms="[page = 1, refreshView()]">
+               placeholder="Search clients…" aria-label="Search clients…" x-model="search" maxlength="256"
+               @input.debounce.200ms="resetPage()">
         <select class="inp inp-compact inp-fit flex-shrink-0"
-                aria-label="Filter by profile" x-model="filterProfile" @change="[page = 1, refreshView()]">
+                aria-label="Filter by profile" x-model="filterProfile" @change="resetPage()">
           <option value="">All profiles</option>
           <template x-for="p in profiles" :key="p.name">
             <option data-i18n-skip :value="p.name" x-text="p.name"></option>
           </template>
         </select>
         <select class="inp inp-compact inp-fit flex-shrink-0"
-                aria-label="Sort by" x-model="sortMode" @change="[page = 1, refreshView()]">
+                aria-label="Sort by" x-model="sortMode" @change="resetPage()">
           <option value="uptime_desc">Longest online</option>
           <option value="username_asc">Username A–Z</option>
           <option value="profile_asc">Profile A–Z</option>
@@ -234,7 +234,7 @@
           <option value="drops_desc">Most drops</option>
         </select>
         <select class="inp inp-compact inp-fit flex-shrink-0"
-                aria-label="Rows per page" x-model.number="pageSize" @change="page = 1">
+                aria-label="Rows per page" x-model.number="pageSize" @change="resetPage()">
           <option value="25">25 rows</option>
           <option value="50">50 rows</option>
           <option value="100">100 rows</option>
@@ -246,12 +246,12 @@
       </div>
     </div>
 
-    <div x-show="loaded && !loading && !loadError && filtered.length === 0" class="py-16 text-center text-slate-600 text-sm">
+    <div x-show="loaded && !loading && !loadError && clients.length === 0" class="py-16 text-center text-slate-600 text-sm">
       <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8z"/></svg>
-      <span x-text="clients.length ? 'No matching clients' : 'No clients connected'"></span>
+      <span x-text="(totalClients || search.trim() || filterProfile) ? 'No matching clients' : 'No clients connected'"></span>
     </div>
 
-    <div class="overflow-x-auto" x-show="filtered.length > 0">
+    <div class="overflow-x-auto" x-show="clients.length > 0">
     <table role="table" aria-label="Connected Clients" class="w-full responsive-table responsive-sessions">
       <thead role="rowgroup">
         <tr role="row">
@@ -269,10 +269,12 @@
         </tr>
       </thead>
       <tbody role="rowgroup">
-        <template x-for="c in pageClients" :key="clientKey(c)">
+        <template x-for="c in clients" :key="clientKey(c)">
           <tr role="row">
             <td class="tbl-td" role="cell" data-label="Profile">
-              <span class="badge" :class="c.profile.includes('udp') ? 'badge-udp' : 'badge-tcp'" x-text="c.profile"></span>
+              <span class="badge" style="max-width:100%" :class="c.profile.includes('udp') ? 'badge-udp' : 'badge-tcp'" :title="c.profile">
+                <span class="truncate" x-text="c.profile"></span>
+              </span>
               <span x-show="(c.streams || 1) > 1" class="text-xs text-slate-500 ml-1" :title="qeliTf('{} bonded streams', c.streams)" x-text="'×' + c.streams"></span>
             </td>
             <td class="tbl-td record-title record-wide font-medium text-white" role="cell" data-label="Username">
@@ -311,7 +313,7 @@
     </table>
     </div>
 
-    <div x-show="filtered.length > 0" class="flex flex-col gap-2 px-5 py-3 border-t border-[#21314e] sm:flex-row sm:items-center sm:justify-between">
+    <div x-show="clients.length > 0" class="flex flex-col gap-2 px-5 py-3 border-t border-[#21314e] sm:flex-row sm:items-center sm:justify-between">
       <span class="text-xs" style="color:var(--txt-dim)"
             x-text="pageRangeLabel"></span>
       <div class="flex items-center gap-2">
@@ -382,7 +384,11 @@
 function dashboard() {
   return {
     clients: [],
-    filtered: [],
+    matchingCount: 0,
+    clientCount: 0,
+    sessionTotalsAvailable: true,
+    sentBytes: 0,
+    recvBytes: 0,
     profiles: [],
     warnings: [],          // server-side operational warnings (e.g. iptables missing)
     loading: false, loaded: false, loadError: '',
@@ -392,7 +398,9 @@ function dashboard() {
     search: '',
     sortMode: 'uptime_desc',
     page: 1,
+    requestedPage: 1,
     pageSize: 50,
+    loadedPageSize: 50,
     tcpTarget: null, tcpSlots: [], tcpOutcome: null, tcpError: '', tcpLoading: false, tcpRequest: 0,
     bwModal: { show: false, username: '', profile: '', mbps: 0, saving: false },
     sys: {},
@@ -402,41 +410,17 @@ function dashboard() {
     metricsLoaded: false,
     showLoad: false,
 
-    refreshView() {
-      const q = this.search.trim().toLowerCase();
-      const rows = this.clients.filter(c => {
-        if (this.filterProfile && c.profile !== this.filterProfile) return false;
-        if (!q) return true;
-        return [c.username, c.ip, c.peer, c.profile, c.client_version, c.client_platform]
-          .some(v => String(v || '').toLowerCase().includes(q));
-      });
-      const [key, dir] = this.sortMode.split('_');
-      const value = c => {
-        if (key === 'username' || key === 'profile') return String(c[key] || '').toLowerCase();
-        if (key === 'uptime') return Number(c.connected_secs || 0);
-        if (key === 'traffic') return Number(c.bytes_sent || 0) + Number(c.bytes_recv || 0);
-        if (key === 'drops') return Number(c.dropped || 0);
-        return 0;
-      };
-      this.filtered = [...rows].sort((a, b) => {
-        const av = value(a), bv = value(b);
-        const cmp = typeof av === 'string' ? av.localeCompare(bv) : av - bv;
-        if (cmp) return dir === 'desc' ? -cmp : cmp;
-        return String(a.username || '').localeCompare(String(b.username || ''));
-      });
-      this.page = Math.min(this.safePage, this.pageCount);
+    resetPage() { this.requestedPage = 1; return this.load(); },
+    get pageCount() { return Math.max(1, Math.ceil(this.matchingCount / this.loadedPageSize)); },
+    get safePage() { return this.page; },
+    get pageFrom() { return this.clients.length ? (this.page - 1) * this.loadedPageSize + 1 : 0; },
+    get pageTo() { return this.clients.length ? this.pageFrom + this.clients.length - 1 : 0; },
+    setPage(next) {
+      this.requestedPage = Math.min(Math.max(1, next), this.pageCount);
+      return this.load();
     },
-    get pageCount() { return Math.max(1, Math.ceil(this.filtered.length / this.pageSize)); },
-    get safePage() { return Math.min(Math.max(1, this.page), this.pageCount); },
-    get pageClients() {
-      const start = (this.safePage - 1) * this.pageSize;
-      return this.filtered.slice(start, start + this.pageSize);
-    },
-    get pageFrom() { return this.filtered.length ? (this.safePage - 1) * this.pageSize + 1 : 0; },
-    get pageTo() { return Math.min(this.safePage * this.pageSize, this.filtered.length); },
-    setPage(next) { this.page = Math.min(Math.max(1, next), this.pageCount); },
     clientKey(c) { return [c.profile, c.username, c.ip, c.peer || '', c.client_platform || ''].join('|'); },
-    get totalClients() { return this.clients.length; },
+    get totalClients() { return this.clientCount; },
     fmt(value) { return window.fmt ? window.fmt(value) : String(value); },
     // The CSP-compatible Alpine evaluator resolves template calls only against
     // component data. Keep the shared formatter behind a component method so
@@ -530,8 +514,8 @@ function dashboard() {
         + stats.failures + ' ' + this.qeliT('failed') + ' · '
         + stats.pending + ' ' + this.qeliT('pending');
     },
-    get totalSent() { return fmt(this.clients.reduce((s, c) => s + (c.bytes_sent || 0), 0)); },
-    get totalRecv() { return fmt(this.clients.reduce((s, c) => s + (c.bytes_recv || 0), 0)); },
+    get totalSent() { return this.sessionTotalsAvailable ? fmt(this.sentBytes) : '—'; },
+    get totalRecv() { return this.sessionTotalsAvailable ? fmt(this.recvBytes) : '—'; },
     hasMetric(value) {
       return value !== undefined && value !== null && Number.isFinite(Number(value));
     },
@@ -606,7 +590,7 @@ function dashboard() {
       const value = this.sys.conns && this.sys.conns.udp;
       return this.hasMetric(value) ? Number(value) : '—';
     },
-    get pageRangeLabel() { return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.filtered.length + ' sessions'; },
+    get pageRangeLabel() { return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.matchingCount + ' sessions'; },
     get pageLabel() { return 'Page ' + this.safePage + ' of ' + this.pageCount; },
 
     async init() {
@@ -714,15 +698,46 @@ function dashboard() {
       this.pendingLoads++;
       if (!background) this.loading = true;
       try {
-        const [st, cl] = await Promise.all([apiFetch('api/status'), apiFetch('api/clients')]);
+        const query = new URLSearchParams({
+          page: this.requestedPage, per_page: this.pageSize, sort: this.sortMode,
+        });
+        if (this.search.trim()) query.set('search', this.search.trim());
+        if (this.filterProfile) query.set('profile', this.filterProfile);
+        const fetchPage = async () => {
+          const reply = await apiFetch('api/clients?' + query.toString());
+          if (!reply.ok) throw new Error(reply.error || qeliT('Request failed'));
+          const metadata = reply.pagination;
+          if (!Array.isArray(reply.clients) || !metadata ||
+              !Number.isSafeInteger(metadata.total) || metadata.total < 0 ||
+              !Number.isSafeInteger(metadata.pages) || metadata.pages < 0 ||
+              metadata.page !== Number(query.get('page')) ||
+              metadata.per_page !== Number(query.get('per_page')) || reply.clients.length > metadata.per_page) {
+            throw new Error(qeliT('Request failed'));
+          }
+          return reply;
+        };
+        let [st, cl] = await Promise.all([apiFetch('api/status'), fetchPage()]);
         if (this.destroyed || sequence !== this.loadSequence) return;
-        if (!st.ok || !cl.ok) throw new Error([st, cl].filter(r => !r.ok).map(r => r.error || qeliT('Request failed')).join('; '));
-        if (!Array.isArray(st.profiles || []) || !Array.isArray(cl.clients || [])) throw new Error(qeliT('Request failed'));
+        if (!st.ok || !Array.isArray(st.profiles || [])) throw new Error(st.error || qeliT('Request failed'));
+        for (const useFirstPage of [false, true]) {
+          const last = Math.max(1, cl.pagination.pages);
+          if (!cl.pagination.total || cl.pagination.page <= last) break;
+          query.set('page', useFirstPage ? 1 : last);
+          cl = await fetchPage();
+          if (this.destroyed || sequence !== this.loadSequence) return;
+        }
+        this.page = cl.pagination.total ? cl.pagination.page : 1;
+        this.requestedPage = this.page;
+        this.loadedPageSize = cl.pagination.per_page;
         this.profiles = st.profiles || [];
         this.warnings = st.warnings || [];
-        this.clients = cl.clients || [];
+        this.sessionTotalsAvailable = st.session_totals_available ?? (st.worker_ok !== false);
+        this.clientCount = st.client_count || 0;
+        this.sentBytes = st.bytes_sent || 0;
+        this.recvBytes = st.bytes_recv || 0;
+        this.matchingCount = cl.pagination.total;
+        this.clients = cl.clients;
         this.loaded = true; this.loadError = '';
-        this.refreshView();
       } catch (e) {
         if (!this.destroyed && sequence === this.loadSequence) this.loadError = e.message;
       } finally {

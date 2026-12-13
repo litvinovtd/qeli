@@ -310,7 +310,7 @@ async function apiFetch(url, opts = {}) {
     <!-- The counters are supporting detail, not controls — dropped below md so the
          page title and the drawer toggle keep the full topbar width. -->
     <div class="hidden md:flex items-center gap-4 text-xs flex-shrink-0" style="color:var(--txt-dim)">
-      <span>Inbound sessions: <strong class="text-white" x-text="activeInboundSessions">0</strong></span>
+      <span>Inbound sessions: <strong class="text-white" x-text="activeInboundSessions">—</strong></span>
       <span class="flex items-center gap-1.5">
         <span class="panel-poll-dot w-1.5 h-1.5 rounded-full" :data-paused="pollPaused" aria-hidden="true"></span>
         Status refresh <strong class="text-white" x-text="pollPaused ? qeliT('Paused') : qeliTf('{}s', 10)">10s</strong>
@@ -438,7 +438,7 @@ function app() {
     serverOk: false, statusLoaded: false, statusError: '',
     pollPaused: qeliPolling.paused,
     destroyed: false, statusSequence: 0, statusPending: 0, statusTimer: null,
-    activeInboundSessions: 0,
+    activeInboundSessions: '—',
     toast: { show: false, msg: '', type: 'success', _t: null },
     confirmModal: { show: false, title: '', message: '', danger: false, label: 'Confirm', cancelLabel: 'Cancel', _resolve: null },
     sidebarOpen: false,   // drawer state; only meaningful below the md breakpoint
@@ -478,7 +478,8 @@ function app() {
         if (this.destroyed || sequence !== this.statusSequence) return;
         if (!d.ok) throw new Error(d.error || qeliT('Request failed'));
         this.serverOk = true; this.statusError = ''; this.statusLoaded = true;
-        this.activeInboundSessions = d.client_count || 0;
+        const sessionTotalsAvailable = d.session_totals_available ?? (d.worker_ok !== false);
+        this.activeInboundSessions = sessionTotalsAvailable && Number.isSafeInteger(d.client_count) ? d.client_count : '—';
         this.version = d.version || '—';
         if (typeof d.hostname === 'string' && d.hostname) {
           this.hostname = d.hostname;
@@ -689,58 +690,76 @@ function randHex(n) {
   return Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Trigger a server restart (re-exec) so on-disk config changes go live, then
-// poll /api/status until it answers again. Returns true once back online.
-async function restartServer(maxWaitMs = 25000) {
-  try {
-    const r = await fetch('api/server/restart', { method: 'POST' }).then(r => r.json()).catch(() => ({ ok: true }));
-    if (r && r.ok === false) throw new Error(r.error || 'restart rejected');
-  } catch (e) {
-    throw e;
+function restartPost(expectedRevision) {
+  const options = { method: 'POST' };
+  if (expectedRevision != null) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify({ expected_revision: expectedRevision });
   }
-  // The server re-execs ~0.5s after replying; wait for it to disappear then return.
+  return options;
+}
+
+function vpnRestartReady(ready) {
+  return ready?.worker_ok === true && (ready.ok === true ||
+    (ready.kind === 'profiles_not_ready' && ready.enabled_profiles === false));
+}
+
+// Acknowledgment queues the restart. Confirm listeners and the loaded revision on the replacement worker.
+async function restartServer(maxWaitMs = 75000, expectedRevision = null) {
+  const request = await apiFetch('api/server/restart', restartPost(expectedRevision));
+  if (!request?.ok) throw new Error(qeliT(request?.error || 'Restart failed'));
+  if (!Number.isSafeInteger(request.worker_pid) || typeof request.supervisor_instance !== 'string') return false;
+  const revision = expectedRevision ?? request.config_revision;
+
   const start = Date.now();
-  await new Promise(res => setTimeout(res, 1500));
   while (Date.now() - start < maxWaitMs) {
-    try {
-      const d = await apiFetch('api/status', { cache: 'no-store' });
-      // `ok` is hardcoded true in /api/status — it means "the panel answered", not "the
-      // server is up". Returning on it declared success while the DATA PLANE was in a
-      // respawn loop (a taken port, a TUN failure, a route clash), and the panel then said
-      // "server is live" over a tunnel that never came up. `worker_ok` is the field that
-      // actually knows. Waiting for it costs nothing: the loop already has its deadline and
-      // now returns false instead of a false yes. (Audit 2026-08-03, P1.)
-      if (d && d.ok && d.worker_ok !== false) return true;
-    } catch {}
-    await new Promise(res => setTimeout(res, 1000));
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    if (Date.now() - start >= maxWaitMs) break;
+    const ready = await apiFetch('api/ready', { cache: 'no-store' });
+    if (ready?.worker_ok !== true || ready.supervisor_instance !== request.supervisor_instance ||
+        !Number.isSafeInteger(ready.worker_pid) || ready.worker_pid <= 0 ||
+        ready.worker_pid === request.worker_pid) continue;
+    if (revision != null && ready.config_revision !== revision) {
+      throw new Error(qeliT('Could not confirm the requested configuration revision.'));
+    }
+    if (vpnRestartReady(ready) &&
+        (request.enabled_profiles === false ? ready.enabled_profiles === false : ready.ok === true)) return true;
   }
   return false;
 }
 
-// FULL systemd restart (systemctl restart) — needed for panel-socket changes
-// (web.bind/port/tls/enabled) the worker restart can't apply. The whole process (incl. this
-// panel) is replaced, so it takes longer; the login session survives when
-// web.persist_session_key is on (the default). Polls /api/status until the panel answers.
-// Returns a structured result so the caller can react to WHY a restart could not run
-// (the server pre-flights the environment and answers ok:false with a `kind` +
-// actionable `error` for the no-systemd / container / missing-polkit cases):
-//   { ok:false, kind, error, ... }         — pre-flight rejected; nothing was restarted
-//   { ok:true,  cameBack:true  }            — restart done and the panel answered again
-//   { ok:true,  cameBack:false }            — restart scheduled but the panel didn't return in time
-async function fullRestartServer(maxWaitMs = 40000) {
-  let r = null;
+// A full restart replaces the panel process. The initial identity also lets
+// us confirm replacement if the HTTP response is interrupted by systemd.
+async function fullRestartServer(maxWaitMs = 75000, expectedRevision = null) {
+  const before = await apiFetch('api/status', { cache: 'no-store' });
+  let request;
   try {
-    r = await fetch('api/server/full-restart', { method: 'POST' }).then(res => res.json());
-  } catch { /* connection hiccup — the restart may be underway; fall through to polling */ }
-  if (r && r.ok === false) return r; // pre-flight rejected — reason is inside
+    request = await fetch('api/server/full-restart', restartPost(expectedRevision)).then(response => response.json());
+  } catch { /* The restart may already be queued. Check for replacement. */ }
+  if (request?.ok === false) return request;
+  const previous = request?.supervisor_instance ?? (before?.ok ? before.supervisor_instance : null);
+  if (typeof previous !== 'string' || !previous) return { ok: true, cameBack: false };
+  const id = request?.restart_id;
+  const statusUrl = id ? 'api/status?restart_id=' + encodeURIComponent(id) : 'api/status';
+  const revision = expectedRevision ?? request?.config_revision;
+  const revisionError = () => ({ ok: false, error: qeliT('Could not confirm the requested configuration revision.') });
+
   const start = Date.now();
-  await new Promise(res => setTimeout(res, 2500));
   while (Date.now() - start < maxWaitMs) {
-    try {
-      const d = await apiFetch('api/status', { cache: 'no-store' });
-      if (d && d.ok) return { ok: true, cameBack: true };
-    } catch {}
-    await new Promise(res => setTimeout(res, 1500));
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    if (Date.now() - start >= maxWaitMs) break;
+    const status = await apiFetch(statusUrl, { cache: 'no-store' });
+    if (!status?.ok || typeof status.supervisor_instance !== 'string' || !status.supervisor_instance) continue;
+    if (status.supervisor_instance !== previous) {
+      if (revision != null && status.config_revision !== revision) return revisionError();
+      const ready = await apiFetch('api/ready', { cache: 'no-store' });
+      if (ready?.worker_ok !== true || ready.supervisor_instance !== status.supervisor_instance ||
+          !Number.isSafeInteger(ready.worker_pid) || ready.worker_pid <= 0) continue;
+      if (revision != null && ready.config_revision !== revision) return revisionError();
+      if (vpnRestartReady(ready)) return { ok: true, cameBack: true };
+    } else if (id && status.restart_id === id && status.restart_error) {
+      return { ok: false, error: qeliT(status.restart_error) };
+    }
   }
   return { ok: true, cameBack: false };
 }

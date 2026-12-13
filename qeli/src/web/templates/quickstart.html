@@ -250,7 +250,7 @@ function quickstartPage() {
         this.qs.step = 'Restarting…';
         // The profile is already saved: distinguish an unconfirmed restart from a failed save.
         let ok = false;
-        try { ok = await restartServer(); } catch { /* show the saved/unconfirmed result */ }
+        try { ok = await restartServer(undefined, built.revision); } catch { /* show the saved/unconfirmed result */ }
         if (this.destroyed) return;
         this.qs.done = { id: m.id, name: m.name, profile: profile.name, ok,
           endpoint: this.endpointFor(profile),

@@ -2340,7 +2340,7 @@ function configPage() {
         if (this.dirty && !await this.writeConfig(this.view,true)) return false;
         if (this.destroyed || this.dirty || !this.loaded) return false;
         this.restarting = true;
-        const res = await fullRestartServer();
+        const res = await fullRestartServer(undefined, this.revision);
         if (this.destroyed) return false;
         if (res?.ok === true) {
           if (res.cameBack) this.needsFullRestart = false;
@@ -2348,12 +2348,12 @@ function configPage() {
             : qeliT('Restart sent; panel did not come back in time — check `systemctl status qeli`'),type:res.cameBack?'success':'warn'}); return !!res.cameBack;
         }
         if (res?.kind === 'no_systemd' && res.container && !this.needsFullRestart) {
-          const back = await restartServer();
+          const back = await restartServer(undefined, this.revision);
           if (this.destroyed) return false;
           this.$dispatch('notify', {msg:back ? qeliT('Applied via worker restart (container — systemctl not available)')
             : qeliT('Restart sent; panel did not come back in time — check `systemctl status qeli`'),type:back?'success':'warn'}); return !!back;
         }
-        this.$dispatch('notify', {msg:res?.error || qeliT('Restart failed'),type:'error',timeout:15000}); return false;
+        this.$dispatch('notify', {msg:qeliT(res?.error || 'Restart failed'),type:'error',timeout:15000}); return false;
       } catch (e) {
         if (!this.destroyed) this.$dispatch('notify', {msg:qeliT('Restart failed: ')+e.message,type:'error'});
         return false;

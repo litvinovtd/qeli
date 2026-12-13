@@ -816,26 +816,17 @@ function usersPage() {
     },
     async loadUsage(background = false) {
       await this.readSection('usage', background, async () => {
-        const [usage, live] = await Promise.all([apiFetch('api/usage'), apiFetch('api/clients')]);
-        if (!usage.ok || !live.ok) return {ok:false,error:[usage,live].filter(r => !r.ok).map(r => r.error || this.qeliT('Request failed')).join('; ')};
-        if (!Array.isArray(usage.usage || []) || !Array.isArray(live.clients || [])) return {ok:false,error:this.qeliT('Request failed')};
-        return {ok:true,usage:usage.usage || [],clients:live.clients || []};
+        const usage = await apiFetch('api/usage');
+        if (usage.ok && !Array.isArray(usage.usage)) {
+          return {ok:false,error:this.qeliT('Request failed')};
+        }
+        return usage;
       }, d => {
         this.usage = d.usage;
         this.usageByUser = Object.fromEntries(this.usage.map(row => [row.username, row]));
-        const active = {};
-        for (const session of d.clients) {
-          const username = String(session.username || '').trim();
-          if (!username) continue;
-          const addresses = Array.isArray(session.addresses) && session.addresses.length ? session.addresses : [session.ip];
-          for (const rawAddress of addresses) {
-            const address = String(rawAddress || '').trim();
-            if (!address) continue;
-            active[username] ||= [];
-            if (!active[username].includes(address)) active[username].push(address);
-          }
-        }
-        this.activeAddressesByUser = active;
+        this.activeAddressesByUser = Object.fromEntries(this.usage.map(row => [
+          row.username, Array.isArray(row.active_addresses) ? row.active_addresses : [],
+        ]));
         this.refreshUserView();
       });
     },

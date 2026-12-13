@@ -1,9 +1,11 @@
 use crate::server::web::auth::{self, AuthError};
 use crate::server::{ServerState, WorkerCmd};
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::Json;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 fn validate_restart_candidate(
     config: &crate::config::server::ServerConfig,
@@ -28,48 +30,48 @@ fn validate_full_restart_panel(config: &crate::config::server::ServerConfig) -> 
     Ok(())
 }
 
-/// Restart preflight must use one config snapshot for both values and file-path trust.
-async fn current_restart_config(
-    state: &Arc<ServerState>,
-) -> Result<crate::config::server::ServerConfig, String> {
-    let Some(path) = state.config_path.lock().await.clone() else {
-        return Ok(state.config.clone());
-    };
-    let source = crate::server::read_config_source(&path)
-        .map_err(|error| format!("cannot read current server config '{path}': {error}"))?;
-    let (config, findings) = crate::config::parse_server_config_reporting(source.text())
-        .map_err(|error| format!("cannot parse current server config '{path}': {error}"))?;
-    if !findings.is_empty() {
-        return Err(format!(
-            "current server config '{path}' has {} unreadable or ambiguous value(s): {}",
-            findings.len(),
-            findings.join("; ")
-        ));
+#[derive(Default, serde::Deserialize)]
+struct RestartRequest {
+    expected_revision: Option<String>,
+}
+
+impl RestartRequest {
+    fn parse(body: &[u8]) -> Result<Self, Value> {
+        if body.is_empty() {
+            return Ok(Self::default());
+        }
+        serde_json::from_slice(body).map_err(|error| super::err_json(error.to_string()))
     }
-    source
-        .validate_users_file_trust(&config)
-        .map_err(|error| error.to_string())?;
-    source
-        .validate_tls_paths_trust(&config)
-        .map_err(|error| error.to_string())?;
-    for profile in &config.profiles {
-        source
-            .validate_identity_key_trust(profile)
-            .map_err(|error| error.to_string())?;
+}
+
+fn check_restart_revision(expected: Option<&str>, current: &str) -> Result<(), Value> {
+    if let Some(expected) = expected.filter(|expected| *expected != current) {
+        return Err(json!({
+            "ok": false,
+            "kind": "config_conflict",
+            "error": "The saved configuration changed before restart. Reload and review it before applying.",
+            "expected_revision": expected,
+            "current_revision": current,
+        }));
     }
-    Ok(config)
+    Ok(())
 }
 
 async fn preflight_restart(
     state: &Arc<ServerState>,
-) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
-    let (guard, observed) = super::preflight::lock(state, false).await?;
-    let config = current_restart_config(state)
+    expected_revision: Option<&str>,
+) -> Result<(tokio::sync::OwnedMutexGuard<()>, String), Value> {
+    let (guard, observed) = super::preflight::lock(state, false)
         .await
-        .map_err(|error| format!("restart refused: {error}"))?;
-    validate_restart_candidate(&config, |config| observed.check(config))?;
-    validate_full_restart_panel(&config)?;
-    Ok(guard)
+        .map_err(super::err_json)?;
+    let (config, revision) = super::current_server_config_with_revision(state)
+        .await
+        .map_err(|error| super::err_json(format!("restart refused: {error}")))?;
+    check_restart_revision(expected_revision, &revision)?;
+    validate_restart_candidate(&config, |config| observed.check(config))
+        .map_err(super::err_json)?;
+    validate_full_restart_panel(&config).map_err(super::err_json)?;
+    Ok((guard, revision))
 }
 
 /// Apply config changes by restarting the data-plane worker process. The
@@ -80,7 +82,12 @@ async fn preflight_restart(
 pub async fn restart(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
+    body: Bytes,
 ) -> Result<Json<Value>, AuthError> {
+    let request = match RestartRequest::parse(&body) {
+        Ok(request) => request,
+        Err(error) => return Ok(Json(error)),
+    };
     // Re-check the exact on-disk config immediately before touching the healthy worker.  Saves
     // already preflight, but the file can also be edited by hand between save and restart.
     // Refusing here preserves the currently-working VPN instead of killing it and only then
@@ -89,10 +96,13 @@ pub async fn restart(
         Ok(value) => value,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    let config = match current_restart_config(&state).await {
+    let (config, revision) = match super::current_server_config_with_revision(&state).await {
         Ok(config) => config,
         Err(error) => return Ok(Json(super::err_json(format!("restart refused: {error}")))),
     };
+    if let Err(conflict) = check_restart_revision(request.expected_revision.as_deref(), &revision) {
+        return Ok(Json(conflict));
+    }
     if super::config::needs_full_restart_for_config(&state.config, &config) {
         return Ok(Json(json!({
             "ok": false,
@@ -105,12 +115,22 @@ pub async fn restart(
     }
     match &state.worker_tx {
         Some(tx) => {
+            let worker_pid = state
+                .metrics
+                .worker_pid
+                .load(std::sync::atomic::Ordering::Relaxed);
             if tx.try_send(WorkerCmd::Restart).is_err() {
                 return Ok(Json(super::err_json(
                     "supervisor command queue is busy or closed; retry the restart",
                 )));
             }
-            Ok(Json(json!({"ok": true, "message": "worker restarting"})))
+            Ok(Json(json!({
+                "ok": true, "message": "worker restarting",
+                "worker_pid": worker_pid,
+                "supervisor_instance": supervisor_instance(),
+                "config_revision": revision,
+                "enabled_profiles": config.profiles.iter().any(|profile| profile.enabled),
+            })))
         }
         None => Ok(Json(super::err_json(
             "server is not running under a supervisor",
@@ -132,58 +152,97 @@ pub async fn restart(
 /// the installed rule is valid and systemd accepts the restart.
 /// Only when the pre-flight passes do we schedule the real restart (returned FIRST, the
 /// `systemctl restart` runs ~0.8 s later so the browser gets the reply before we're replaced).
-/// Outcome of the last DETACHED restart, when it failed.
-///
-/// The reply to `full_restart` is necessarily sent BEFORE the restart runs — systemd
-/// replaces this process, so there is no later moment to answer from. That made every
-/// outcome look like `ok: true`, including the ones where `systemctl` refused and the
-/// server kept running the old config; the failure reached the journal only.
-///
-/// This closes the loop without changing that design: on SUCCESS the process is replaced
-/// and this cell dies with it (the panel reconnecting IS the success signal), while on
-/// FAILURE the process survives, so the message persists and `/api/status` reports it on
-/// the panel's next poll. (S-18)
-static LAST_RESTART_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+#[derive(Clone)]
+pub(super) enum FullRestartIssue {
+    Failed(String),
+    Unconfirmed(String),
+}
 
-fn record_restart_failure(msg: String) {
-    if let Ok(mut g) = LAST_RESTART_FAILURE.lock() {
-        *g = Some(msg);
+const RESTART_HISTORY_LIMIT: usize = 32;
+
+#[derive(Default)]
+struct FullRestartHistory(VecDeque<(String, Option<FullRestartIssue>)>);
+
+impl FullRestartHistory {
+    fn start(&mut self, id: String) {
+        if self.0.len() == RESTART_HISTORY_LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, None));
+    }
+
+    fn record(&mut self, id: &str, issue: FullRestartIssue) {
+        if let Some((_, entry)) = self.0.iter_mut().find(|(attempt, _)| attempt == id) {
+            *entry = Some(issue);
+        }
+    }
+
+    fn get(&self, id: Option<&str>) -> Option<(String, Option<FullRestartIssue>)> {
+        match id {
+            Some(id) => self.0.iter().find(|(attempt, _)| attempt == id),
+            None => self.0.back(),
+        }
+        .cloned()
     }
 }
 
-/// The pending restart-failure message, if the last requested restart never happened.
-pub fn last_restart_failure() -> Option<String> {
-    LAST_RESTART_FAILURE.lock().ok().and_then(|g| g.clone())
+// These results belong to the supervisor that accepted the requests.
+static RESTART_HISTORY: Mutex<FullRestartHistory> = Mutex::new(FullRestartHistory(VecDeque::new()));
+
+pub(super) fn supervisor_instance() -> &'static str {
+    static INSTANCE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{:032x}", rand::random::<u128>()));
+    &INSTANCE
+}
+
+fn record_restart_issue(id: &str, issue: FullRestartIssue) {
+    if let Ok(mut history) = RESTART_HISTORY.lock() {
+        history.record(id, issue);
+    }
+}
+
+pub(super) fn restart_attempt(id: Option<&str>) -> Option<(String, Option<FullRestartIssue>)> {
+    RESTART_HISTORY.lock().ok()?.get(id)
 }
 
 pub async fn full_restart(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
+    body: Bytes,
 ) -> Result<Json<Value>, AuthError> {
-    match preflight_restart(&state).await {
-        Ok(guard) => drop(guard),
-        Err(error) => return Ok(Json(super::err_json(error))),
-    }
-    // A fresh attempt supersedes any stale failure from a previous one.
-    if let Ok(mut g) = LAST_RESTART_FAILURE.lock() {
-        *g = None;
-    }
+    let request = match RestartRequest::parse(&body) {
+        Ok(request) => request,
+        Err(error) => return Ok(Json(error)),
+    };
+    let revision = match preflight_restart(&state, request.expected_revision.as_deref()).await {
+        Ok((_guard, revision)) => revision,
+        Err(error) => return Ok(Json(error)),
+    };
     let unit = detect_systemd_unit().unwrap_or_else(|| "qeli.service".to_string());
 
     match restart_capability(&unit).await {
         RestartReady::Ok => {
+            let id = format!("{:032x}", rand::random::<u128>());
+            if let Ok(mut history) = RESTART_HISTORY.lock() {
+                history.start(id.clone());
+            }
             let unit_bg = unit.clone();
             let state_bg = state.clone();
+            let revision_bg = revision.clone();
+            let id_bg = id.clone();
             tokio::spawn(async move {
                 // Let the HTTP response flush before systemd stops us.
                 tokio::time::sleep(std::time::Duration::from_millis(800)).await;
                 // A config edit or network change during the response delay must not kill
                 // the healthy process. Keep writes excluded through command dispatch.
-                let _write_guard = match preflight_restart(&state_bg).await {
-                    Ok(guard) => guard,
+                let _write_guard = match preflight_restart(&state_bg, Some(&revision_bg)).await {
+                    Ok((guard, _)) => guard,
                     Err(error) => {
+                        let error = error["error"]
+                            .as_str()
+                            .unwrap_or("restart preflight failed");
                         log::error!("full-restart: {error}");
-                        record_restart_failure(error);
+                        record_restart_issue(&id_bg, FullRestartIssue::Failed(error.to_owned()));
                         return;
                     }
                 };
@@ -198,25 +257,34 @@ pub async fn full_restart(
                     Ok(s) if s.success() => {} // being replaced — nothing more to do
                     Ok(s) => {
                         log::error!("full-restart: `systemctl restart {unit_bg}` exited with {s}");
-                        record_restart_failure(format!(
-                            "`systemctl restart {unit_bg}` exited with {s} — the server is still \
+                        record_restart_issue(
+                            &id_bg,
+                            FullRestartIssue::Failed(format!(
+                                "`systemctl restart {unit_bg}` exited with {s} — the server is still \
                              running the OLD configuration. Restart it manually."
-                        ));
+                            )),
+                        );
                     }
                     Err(e) => {
                         log::error!(
                             "full-restart: systemctl result unknown ({e}); check {unit_bg} before retrying"
                         );
-                        record_restart_failure(format!(
-                            "could not confirm `systemctl restart {unit_bg}` ({e}). The request may \
+                        record_restart_issue(
+                            &id_bg,
+                            FullRestartIssue::Unconfirmed(format!(
+                                "could not confirm `systemctl restart {unit_bg}` ({e}). The request may \
                              already be queued in systemd; check the service status and journal before retrying."
-                        ));
+                            )),
+                        );
                     }
                 }
             });
             Ok(Json(json!({
                 "ok": true,
                 "unit": unit,
+                "restart_id": id,
+                "config_revision": revision,
+                "supervisor_instance": supervisor_instance(),
                 "message": "full restart requested — the panel will reconnect in a few seconds"
             })))
         }
@@ -309,7 +377,7 @@ async fn restart_capability(unit: &str) -> RestartReady {
             // `pkcheck` is optional and its own operational failure says nothing about
             // whether systemd will authorise the real request. Do not recreate the old
             // false-negative with a different probe: let systemctl make the authoritative
-            // decision. A failure is retained by LAST_RESTART_FAILURE and shown by status.
+            // decision. A failure remains available in the supervisor status.
             log::warn!(
                 "full-restart: could not preflight polkit authorization for {unit}; \
                  deferring the authorization decision to systemctl"
@@ -483,6 +551,54 @@ mod tests {
 #[cfg(test)]
 mod restart_validation_tests {
     use super::*;
+    #[test]
+    fn errors_belong_to_individual_full_restart_attempts() {
+        let mut history = FullRestartHistory::default();
+        history.start("a".into());
+        history.start("b".into());
+        history.record("a", FullRestartIssue::Failed("first failed".into()));
+        assert!(
+            matches!(history.get(Some("a")), Some((_, Some(FullRestartIssue::Failed(message)))) if message == "first failed")
+        );
+        assert!(matches!(history.get(Some("b")), Some((id, None)) if id == "b"));
+        assert!(matches!(history.get(None), Some((id, None)) if id == "b"));
+    }
+
+    #[tokio::test]
+    async fn both_restart_endpoints_reject_a_stale_revision_before_dispatch() {
+        let dir = std::env::temp_dir().join(format!(
+            "qeli-restart-revision-{}-{}",
+            std::process::id(),
+            rand::random::<u64>(),
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("server.conf");
+        let mut config = crate::config::server::ServerConfig::default();
+        config
+            .profiles
+            .push(crate::config::server::ProfileConfig::baseline());
+        let raw = config.to_ini_string();
+        std::fs::write(&path, &raw).unwrap();
+        let state = crate::server::test_api_state(config, &path);
+        let body = Bytes::from_static(br#"{"expected_revision":"stale"}"#);
+        let worker = restart(State(state.clone()), auth::AuthGuard, body.clone())
+            .await
+            .unwrap()
+            .0;
+        let full = full_restart(State(state), auth::AuthGuard, body)
+            .await
+            .unwrap()
+            .0;
+        for result in [worker, full] {
+            assert_eq!(result["kind"], "config_conflict", "{result}");
+            assert_eq!(
+                result["current_revision"],
+                crate::server::config_revision(&raw)
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn full_restart_refuses_invalid_disk_config_before_systemd_dispatch() {
         let dir = std::env::temp_dir().join(format!(
@@ -494,7 +610,10 @@ mod restart_validation_tests {
         std::fs::write(&path, "not valid INI").unwrap();
         let state =
             crate::server::test_api_state(crate::config::server::ServerConfig::default(), &path);
-        let response = full_restart(State(state), auth::AuthGuard).await.unwrap().0;
+        let response = full_restart(State(state), auth::AuthGuard, Bytes::new())
+            .await
+            .unwrap()
+            .0;
         assert_eq!(response["ok"], false);
         assert!(
             response["error"]
@@ -527,7 +646,10 @@ mod restart_validation_tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
         let state =
             crate::server::test_api_state(crate::config::server::ServerConfig::default(), &path);
-        let response = full_restart(State(state), auth::AuthGuard).await.unwrap().0;
+        let response = full_restart(State(state), auth::AuthGuard, Bytes::new())
+            .await
+            .unwrap()
+            .0;
         assert_eq!(response["ok"], false, "{response}");
         assert!(
             response["error"]
@@ -558,7 +680,10 @@ mod restart_validation_tests {
         candidate.auth.users_file = dir.join("other-users.conf").to_string_lossy().into_owned();
         std::fs::write(&path, candidate.to_ini_string()).unwrap();
         let state = crate::server::test_api_state(startup, &path);
-        let response = restart(State(state), auth::AuthGuard).await.unwrap().0;
+        let response = restart(State(state), auth::AuthGuard, Bytes::new())
+            .await
+            .unwrap()
+            .0;
         assert_eq!(response["kind"], "full_restart_required", "{response}");
         std::fs::remove_dir_all(dir).unwrap();
     }

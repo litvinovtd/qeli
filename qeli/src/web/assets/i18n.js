@@ -93,6 +93,7 @@
       [/^snapshot has (\d+) invalid setting\(s\): (.+)$/, "В снимке есть некорректные параметры ($1): $2"],
       [/^inspect config snapshot (.+): (.+)$/, "Не удалось проверить снимок конфигурации $1: $2"],
       [/^Restart did NOT take effect: ([\s\S]+)$/, detailNotice("Перезапуск не выполнен")],
+      [/^Restart outcome is unconfirmed: ([\s\S]+)$/, detailNotice("Результат перезапуска пока не подтверждён")],
       [/^Could not load config: ([\s\S]+)$/, detailNotice("Не удалось загрузить конфигурацию")],
       [/^Logout failed: ([\s\S]+)$/, detailNotice("Не удалось выйти из панели")],
       [/^Client log unavailable: ([\s\S]+)$/, detailNotice("Журнал клиента недоступен")],
@@ -436,6 +437,8 @@
       "Profiles needing attention": "Профили требуют внимания",
       "Has active sessions": "Есть сессии",
       "No active sessions": "Без активных сессий",
+      "Session totals unavailable": "Сводка сессий недоступна",
+      "Session totals are temporarily unavailable.": "Сводка по сессиям временно недоступна.",
       "Loading profiles…": "Загружаем профили…",
       "No transport profiles configured.": "Транспортные профили не настроены.",
       "Session traffic": "Трафик сессий",
@@ -2106,6 +2109,8 @@
       'Applied via worker restart (container — systemctl not available)':
         'Применено через перезапуск воркера (контейнер — systemctl недоступен)',
       'Restart failed': 'Перезапуск не удался',
+      'Could not confirm the requested configuration revision.': 'Не удалось подтвердить, что запущена нужная ревизия конфигурации.',
+      'The saved configuration changed before restart. Reload and review it before applying.': 'Сохранённая конфигурация изменилась до перезапуска. Обновите её и проверьте перед применением.',
 
       // ── 0.8.0 roaming / recordizer / dual-stack UI ──
       'Session Roaming': 'Роуминг сессии',

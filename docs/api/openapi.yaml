@@ -81,6 +81,8 @@ x-qeli-guide:
 
       Add `page` (starts at 1) or `per_page` (1–200, default 50) to `GET /users` or `GET /clients`. The response adds `pagination` with `page`, `per_page`, `total` and `pages`. Omitting both parameters preserves the full-list response. An out-of-range page is empty. Results can move between requests as users or sessions change.
 
+      During a rolling upgrade, a worker that supports pagination can supply session totals through multiple page reads. Pages are live and can change between reads. The panel retries once when it detects a duplicate session or a changed total. A 0.8.6 worker sends one full list over its 8 MiB control channel. Upgrade the worker before loading larger lists.
+
       Get the user's `revision` from `GET /users/{username}`. Pass it as `expected_revision` on PUT or as the `X-Qeli-Revision` header on DELETE. A stale revision yields HTTP 200 with `ok:false`, `kind:"user_revision_conflict"` and `current_revision` (null when the account is gone). Fetch and reconcile the latest record before retrying. PUT returns the saved revision. Requests without the revision still work.
 
       ## Running examples
@@ -189,7 +191,7 @@ x-qeli-guide:
       | `kind` | HTTP and operation | Meaning and action |
       |---|---|---|
       | `config_revision_required` | 200, revision-protected configuration writes and existing outgoing profiles | The write needs a revision from the corresponding GET. If an import would overwrite an existing profile name, choose a new name or edit the existing profile. |
-      | `config_conflict` | 200, revision-protected server, notification, lockout and outgoing profile settings | The checked state changed. Read the current object, reconcile changes and submit its fresh revision. `current_revision` can be null for a deleted outgoing profile. |
+      | `config_conflict` | 200, revision-protected server, notification, lockout and outgoing profile settings, and revision-checked restarts | The checked state changed. Read the current object, reconcile changes and submit its fresh revision. `current_revision` can be null for a deleted outgoing profile. |
       | `invalid_user_revision` | 200, PUT or DELETE of `/users/{username}` | The supplied revision is malformed. Use the opaque `revision` from the account's GET. |
       | `user_revision_conflict` | 200, PUT or DELETE of `/users/{username}` | The account changed or was removed. Read it again before retrying. `current_revision:null` indicates that the account is absent. |
       | `full_restart_required` | 200, `POST /server/restart` | A setting read only at startup changed. Apply it with a full Qeli process restart. |
@@ -341,6 +343,8 @@ x-qeli-guide:
 
       Передайте `page` (с 1) или `per_page` (1–200, по умолчанию 50) в `GET /users` или `GET /clients`. В ответ добавится `pagination` с полями `page`, `per_page`, `total` и `pages`. Без обоих параметров возвращается полный список. За последней страницей список пуст. Между запросами порядок записей на страницах может измениться при добавлении или удалении пользователей и сессий.
 
+      При поэтапном обновлении панель может собирать сводку из нескольких страниц, если VPN-обработчик поддерживает пагинацию. Состав страниц может меняться между запросами. При обнаружении повторяющейся сессии или изменения общего количества панель повторяет чтение один раз. Обработчик 0.8.6 передаёт полный список одним ответом через канал с лимитом 8 МиБ. Для более крупных списков обновите обработчик.
+
       Возьмите `revision` из `GET /users/{username}`. Передайте её как `expected_revision` для PUT или в заголовке `X-Qeli-Revision` для DELETE. Устаревшая ревизия даёт HTTP 200 с `ok:false`, `kind:"user_revision_conflict"` и `current_revision` (null, если запись удалена). Прочитайте актуальную запись и сверяйте её перед повтором. PUT возвращает сохранённую ревизию. Запросы без ревизии продолжают работать.
 
       ## Запуск примеров
@@ -449,7 +453,7 @@ x-qeli-guide:
       | `kind` | HTTP и операция | Значение и действие |
       |---|---|---|
       | `config_revision_required` | 200, запись настроек с проверкой ревизии и изменение существующего исходящего профиля | Для записи нужна ревизия из соответствующего GET. Если импорт использует занятое имя профиля, выберите новое имя или откройте существующий профиль для редактирования. |
-      | `config_conflict` | 200, запись настроек сервера, уведомлений, блокировки входа или исходящих профилей с проверкой ревизии | Состояние изменилось. Перечитайте объект, сверьте правки и отправьте актуальную ревизию. Для удалённого исходящего профиля `current_revision` может быть null. |
+      | `config_conflict` | 200, запись настроек сервера, уведомлений, блокировки входа или исходящих профилей и перезапуск с проверкой ревизии | Состояние изменилось. Перечитайте объект, сверьте правки и отправьте актуальную ревизию. Для удалённого исходящего профиля `current_revision` может быть null. |
       | `invalid_user_revision` | 200, PUT или DELETE для `/users/{username}` | Передана некорректная ревизия. Возьмите поле `revision` из GET этой учётной записи. |
       | `user_revision_conflict` | 200, PUT или DELETE для `/users/{username}` | Учётная запись изменилась или была удалена. Перечитайте её перед повтором. `current_revision:null` означает, что записи уже нет. |
       | `full_restart_required` | 200, `POST /server/restart` | Изменились настройки, которые Qeli читает при запуске. Примените их полным перезапуском процесса. |
@@ -607,18 +611,24 @@ paths:
       summary: Check VPN worker readiness
       description: Checks the data-plane worker over its local control socket with a two-second deadline.
         HTTP 200 requires at least one enabled profile and all enabled listeners to be ready.
+        If present, `config_revision` identifies the exact INI the worker loaded at startup.
+        Compare `worker_pid` and `supervisor_instance` with the restart acknowledgment to confirm replacement.
+        A responding worker with no enabled profiles still returns 503 with `enabled_profiles:false`.
         For end-to-end availability use a client test.
         Monitoring, VPN operator and administrator tokens can call the versioned route.
       x-qeli-ru:
         summary: Проверить готовность обработчика VPN
         description: Панель проверяет сокет управления обработчика VPN с таймаутом две секунды.
           HTTP 200 возвращается, если включён хотя бы один профиль и все включённые профили готовы принимать подключения.
+          Поле `config_revision` содержит ревизию INI, с которой запустился обработчик. У прежних версий поля может не быть.
+          Для подтверждения замены сравните `worker_pid` и `supervisor_instance` с ответом на запрос перезапуска.
+          Работающий обработчик без включённых профилей возвращает 503 с `enabled_profiles:false`.
           Прохождение трафика проверяется с клиента.
           Версионный маршрут доступен токенам мониторинга, оператора VPN и администратора.
       x-qeli-examples:
         requestEn: qapi GET /ready
         requestRu: qapi GET /ready
-        response: '{"ok":true,"worker_ok":true}'
+        response: '{"ok":true,"worker_ok":true,"worker_pid":1251,"supervisor_instance":"83d9036f041bafba67d696575c64b527","config_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","enabled_profiles":true}'
         responseLanguage: json
         additionalResponses:
         - language: json
@@ -644,15 +654,23 @@ paths:
       summary: Read the version, worker health, profiles and connection count
       description: Reports supervisor health, profiles from the current server INI, and active sessions. `version`
         is the Qeli version and `install_kind` is `deb`, `docker`, or `other`. Check `worker_ok` and `warnings`
-        for VPN monitoring. `ok` can remain `true` and session counters can be zero when the worker is down. `roaming`
+        for VPN monitoring. `session_totals_available:false` means the session counters are unknown, even when
+        `worker_ok:true`. Older panel versions can omit this field. `roaming`
         exposes worker-lifetime counters, `runtime_available`, and `feature_compiled` (`null` without a worker report).
+        `config_revision` is the supervisor's startup INI revision. `restart_id` and `restart_error` report the latest
+        accepted full restart by default. Pass `?restart_id=…` to select one request in the current supervisor's
+        history of up to 32 requests. Both fields are null when that request is unknown.
       x-qeli-ru:
         summary: Версия, состояние VPN-процесса, профили и число подключений
         description: Обзор супервизора, профилей из текущего серверного INI и текущих сессий. `version` обозначает
           версию Qeli, `install_kind` принимает `deb`, `docker`, `other`. Для мониторинга VPN проверяйте `worker_ok`
-          и `warnings`. При недоступном воркере `ok` может оставаться `true`, а счётчики сессий будут нулевыми.
+          и `warnings`. При `session_totals_available:false` счётчики сессий неизвестны, даже если `worker_ok:true`.
+          В прежних версиях панели этого поля может не быть.
           `roaming` содержит накопительные счётчики воркера и признаки `runtime_available` и `feature_compiled`
           (`null`, если без ответа воркера).
+          `config_revision` — ревизия INI, с которой запустился супервизор. `restart_id` и `restart_error`
+          по умолчанию относятся к последнему принятому запросу полного перезапуска. Укажите `?restart_id=…`,
+          чтобы выбрать запрос из истории текущего супервизора (до 32 запросов). Если запрос неизвестен, оба поля равны null.
       x-qeli-examples:
         requestEn: qapi GET /status
         requestRu: qapi GET /status
@@ -660,7 +678,12 @@ paths:
           {
             "ok": true,
             "worker_ok": true,
-            "version": "0.8.6",
+            "session_totals_available": true,
+            "supervisor_instance": "83d9036f041bafba67d696575c64b527",
+            "config_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "restart_id": null,
+            "restart_error": null,
+            "version": "0.8.7",
             "hostname": "vpn-1",
             "update_check": false,
             "install_kind": "deb",
@@ -701,6 +724,13 @@ paths:
             "warnings": []
           }
         responseLanguage: json
+      parameters:
+      - name: restart_id
+        in: query
+        required: false
+        description: Limit the reported restart result to this full-restart request.
+        x-qeli-ru: Показать результат конкретного запроса полного перезапуска.
+        schema: {type: string}
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Status'
@@ -719,13 +749,15 @@ paths:
       description: Latest sample from the 1 Hz sampler. `t` is Unix seconds, memory fields are bytes, and `load`
         covers 1, 5, and 15 minutes. `proc` describes the VPN worker, `net` the host interfaces, and `conns` the
         worker sockets. Startup can return `{"ok":true,"warming_up":true}` and `disk_pct` can be `null`. Tunnel
-        upload is client → server and download is server → client.
+        upload is client → server and download is server → client. `worker_responding` reports control-channel
+        reachability. If `session_totals_available` is false, tunnel rates and client count are unknown.
       x-qeli-ru:
         summary: Сведения о системе сервера
         description: Последний снимок с частотой 1 Гц. `t` в Unix-секундах, память в байтах, `load` за 1, 5 и 15
           минут. `proc` относится к VPN-воркеру, `net` к интерфейсам хоста, `conns` к его сокетам. При старте возможен
           `{"ok":true,"warming_up":true}`, `disk_pct` может быть `null`. `up_mbps` — клиент → сервер, `down_mbps`
-          — сервер → клиент.
+          — сервер → клиент. `worker_responding` показывает, отвечает ли обработчик. При
+          `session_totals_available:false` скорость внутри туннеля и число клиентов неизвестны.
       x-qeli-examples:
         requestEn: qapi GET /system
         requestRu: qapi GET /system
@@ -746,7 +778,9 @@ paths:
             "conns": {"tcp":4,"udp":1},
             "up_mbps": 2.4,
             "down_mbps": 8.1,
-            "clients": 1
+            "clients": 1,
+            "worker_responding": true,
+            "session_totals_available": true
           }
         responseLanguage: json
       responses:
@@ -897,16 +931,18 @@ paths:
       description: Combines on-disk settings with current session state. `status` is `disabled`, `unavailable`,
         `ready`, or `active`. `active_profiles` counts profiles with sessions. `dropped` aggregates several causes
         across current sessions. `generated_at_ms` is Unix milliseconds. `advertised_routes` is a route count. `udp_receive_queue`
-        can be `null` when metrics are unavailable. With `worker_ok:false`, zeros do not establish that there were
-        no drops. `direct_pairs` counts unique pairs of active client sessions with a live grant and a fresh direct
+        can be `null` when metrics are unavailable. If `session_totals_available` is false, the session totals
+        and zero values are unknown. Treat `ready` as no active sessions only when totals are available.
+        `direct_pairs` counts unique pairs of active client sessions with a live grant and a fresh direct
         UDP or TCP report in at least one direction. It is `null` if unavailable.
       x-qeli-ru:
         summary: Состояние и диагностика транспортов
         description: Соединяет настройки на диске с состоянием текущих сессий. `status` принимает `disabled`, `unavailable`,
           `ready`, `active`. `active_profiles` считает профили с сессиями. `dropped` относится к текущим сессиям
           и включает несколько причин. `generated_at_ms` — Unix-миллисекунды. `advertised_routes` здесь число маршрутов.
-          `udp_receive_queue` может быть `null` при недоступности метрик. При `worker_ok:false` нулевые значения
-          не подтверждают отсутствие потерь. `direct_pairs` считает уникальные пары активных клиентских сессий
+          `udp_receive_queue` может быть `null` при недоступности метрик. При `session_totals_available:false`
+          сводные значения неизвестны. Статус `ready` означает отсутствие активных сессий только при доступной сводке.
+          `direct_pairs` считает уникальные пары активных клиентских сессий
           с действующим разрешением и свежим отчётом о прямом UDP или TCP хотя бы в одном направлении.
           При недоступности метрики возвращается `null`.
       x-qeli-examples:
@@ -916,6 +952,7 @@ paths:
           {
             "ok": true,
             "worker_ok": true,
+            "session_totals_available": true,
             "generated_at_ms": 1796724000000,
             "summary": {
               "profiles": 1,
@@ -1469,6 +1506,18 @@ paths:
         description: Server profile name.
         x-qeli-ru: Имя серверного профиля.
         example: main
+      - name: search
+        in: query
+        required: false
+        schema: {type: string}
+        description: Case-insensitive substring in the username, primary VPN address, peer, profile, client version or platform. Up to 1024 UTF-8 bytes.
+        x-qeli-ru: Поиск без учёта регистра по имени пользователя, основному VPN-адресу, пиру, профилю, версии или платформе клиента. До 1024 байт UTF-8.
+      - name: sort
+        in: query
+        required: false
+        schema: {type: string, enum: [uptime_desc, username_asc, profile_asc, traffic_desc, drops_desc]}
+        description: Sort matching sessions before pagination. Traffic is the sum of bytes in both directions.
+        x-qeli-ru: Сортировка совпавших сессий до пагинации. Трафик считается суммой байтов в обоих направлениях.
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Clients'
@@ -3197,22 +3246,39 @@ paths:
       - Server lifecycle, identity and access provisioning
       summary: Request a VPN worker restart. Check readiness with GET /ready
       description: 'Validates on-disk configuration and queues a VPN worker restart. The supervisor and panel stay
-        up while VPN sessions reconnect. Check `/status` and target profiles after the transition. A startup-only
-        change returns `kind: full_restart_required`.'
+        up while VPN sessions reconnect. The acknowledgment includes the previous `worker_pid` (0 if absent)
+        and `supervisor_instance`. Poll `/ready` for a different worker PID from the same supervisor. A startup-only
+        change returns `kind: full_restart_required`. A stale `expected_revision` returns `kind: config_conflict`.
+        Compare the replacement worker’s `config_revision` with the revision from the acknowledgment.'
       x-qeli-ru:
         summary: Запросить перезапуск VPN-процесса. Проверить готовность через GET /ready
         description: 'Проверяет конфигурацию на диске и ставит перезапуск VPN-воркера в очередь. Супервизор и панель
-          остаются, VPN-сессии поднимаются заново. Проверяйте `/status` и нужные профили после переходного периода.
-          При изменении настроек, читаемых только при запуске супервизора, ответ содержит `kind: full_restart_required`.'
+          остаются, VPN-сессии поднимаются заново. Ответ содержит прежний `worker_pid` (0, если его нет) и
+          `supervisor_instance`. Через `/ready` проверьте, что у того же супервизора появился новый PID обработчика.
+          При изменении настроек, читаемых только при запуске супервизора, ответ содержит `kind: full_restart_required`.
+          Устаревший `expected_revision` возвращает `kind: config_conflict`. Сверьте `config_revision` нового обработчика
+          с ревизией из ответа на запрос.'
       x-qeli-examples:
         requestEn: qapi POST /server/restart
         requestRu: qapi POST /server/restart
         response: |-
           {
             "ok": true,
-            "message": "worker restarting"
+            "message": "worker restarting",
+            "worker_pid": 1247,
+            "supervisor_instance": "83d9036f041bafba67d696575c64b527",
+            "config_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "enabled_profiles": true
           }
         responseLanguage: json
+      requestBody:
+        required: false
+        description: Pass the saved INI revision to refuse restart if the file changed. An empty body preserves existing behavior.
+        x-qeli-ru: Передайте ревизию сохранённого INI, чтобы отменить перезапуск, если файл изменился. Пустое тело сохраняет прежнее поведение.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestartRequest'
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ServerRestart'
@@ -3229,14 +3295,19 @@ paths:
       - Server lifecycle, identity and access provisioning
       summary: Request a full Qeli restart on supported installations
       description: Asks systemd to restart the entire Qeli process, including the panel. Success acknowledges the
-        request. Late failures appear in `/status` warnings if the old process stays up. Possible kinds include
-        `polkit_missing`, `no_systemd`, and `no_systemctl`. Check the panel address after a listener or `base_path`
-        change.
+        request. Poll `/status?restart_id=<restart_id>` using the returned ID. Late failures appear as
+        `restart_error` and in `warnings` while the old process stays up. The delayed dispatch rechecks the
+        accepted revision. Confirm a different `supervisor_instance` and the same `config_revision` in both
+        `/status` and `/ready`. Possible kinds include `config_conflict`, `polkit_missing`, `no_systemd`, and
+        `no_systemctl`. Check the panel address after a listener or `base_path` change.
       x-qeli-ru:
         summary: Запросить полный перезапуск Qeli на поддерживаемой установке
-        description: 'Просит systemd перезапустить весь Qeli, включая панель. Успех означает принятие запроса. Поздний
-          сбой отображается в `warnings` метода `/status`, если старый процесс продолжает работать. Возможны `kind:
-          polkit_missing`, `no_systemd` и `no_systemctl`. Проверьте адрес панели после изменения listener или `base_path`.'
+        description: Просит systemd перезапустить весь Qeli, включая панель. Успех означает принятие запроса.
+          Для проверки используйте `/status?restart_id=<restart_id>` с ID из ответа. Пока старый процесс работает,
+          поздний сбой отображается в `restart_error` и `warnings`. Перед вызовом systemd сервер повторно проверяет
+          принятую ревизию. Сверьте смену `supervisor_instance` и совпадение `config_revision` в `/status` и `/ready`.
+          Возможны `config_conflict`, `polkit_missing`, `no_systemd` и `no_systemctl`.
+          Проверьте адрес панели после изменения listener или `base_path`.
       x-qeli-examples:
         requestEn: qapi POST /server/full-restart
         requestRu: qapi POST /server/full-restart
@@ -3244,9 +3315,20 @@ paths:
           {
             "ok": true,
             "unit": "qeli.service",
+            "restart_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "config_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "supervisor_instance": "83d9036f041bafba67d696575c64b527",
             "message": "full restart requested — the panel will reconnect in a few seconds"
           }
         responseLanguage: json
+      requestBody:
+        required: false
+        description: Pass the saved INI revision to refuse restart if the file changed. An empty body preserves existing behavior.
+        x-qeli-ru: Передайте ревизию сохранённого INI, чтобы отменить перезапуск, если файл изменился. Пустое тело сохраняет прежнее поведение.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestartRequest'
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ServerFullRestart'
@@ -4725,12 +4807,18 @@ paths:
       summary: Check VPN worker readiness
       description: Checks the data-plane worker over its local control socket with a two-second deadline.
         HTTP 200 requires at least one enabled profile and all enabled listeners to be ready.
+        If present, `config_revision` identifies the exact INI the worker loaded at startup.
+        Compare `worker_pid` and `supervisor_instance` with the restart acknowledgment to confirm replacement.
+        A responding worker with no enabled profiles still returns 503 with `enabled_profiles:false`.
         For end-to-end availability use a client test.
         Monitoring, VPN operator and administrator tokens can call the versioned route.
       x-qeli-ru:
         summary: Проверить готовность обработчика VPN
         description: Панель проверяет сокет управления обработчика VPN с таймаутом две секунды.
           HTTP 200 возвращается, если включён хотя бы один профиль и все включённые профили готовы принимать подключения.
+          Поле `config_revision` содержит ревизию INI, с которой запустился обработчик. У прежних версий поля может не быть.
+          Для подтверждения замены сравните `worker_pid` и `supervisor_instance` с ответом на запрос перезапуска.
+          Работающий обработчик без включённых профилей возвращает 503 с `enabled_profiles:false`.
           Прохождение трафика проверяется с клиента.
           Версионный маршрут доступен токенам мониторинга, оператора VPN и администратора.
       x-qeli-alias-for: /api/v1/ready
@@ -4762,6 +4850,13 @@ paths:
       security:
       - panelSession: []
       - panelBasic: []
+      parameters:
+      - name: restart_id
+        in: query
+        required: false
+        description: Limit the reported restart result to this full-restart request.
+        x-qeli-ru: Показать результат конкретного запроса полного перезапуска.
+        schema: {type: string}
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Status'
@@ -4967,6 +5062,18 @@ paths:
         '429':
           $ref: '#/components/responses/LockedOut'
       parameters:
+      - name: search
+        in: query
+        required: false
+        schema: {type: string}
+        description: Case-insensitive substring in the username, primary VPN address, peer, profile, client version or platform. Up to 1024 UTF-8 bytes.
+        x-qeli-ru: Поиск без учёта регистра по имени пользователя, основному VPN-адресу, пиру, профилю, версии или платформе клиента. До 1024 байт UTF-8.
+      - name: sort
+        in: query
+        required: false
+        schema: {type: string, enum: [uptime_desc, username_asc, profile_asc, traffic_desc, drops_desc]}
+        description: Sort matching sessions before pagination. Traffic is the sum of bytes in both directions.
+        x-qeli-ru: Сортировка совпавших сессий до пагинации. Трафик считается суммой байтов в обоих направлениях.
       - name: page
         in: query
         required: false
@@ -6199,6 +6306,14 @@ paths:
       security:
       - panelSession: []
       - panelBasic: []
+      requestBody:
+        required: false
+        description: Pass the saved INI revision to refuse restart if the file changed. An empty body preserves existing behavior.
+        x-qeli-ru: Передайте ревизию сохранённого INI, чтобы отменить перезапуск, если файл изменился. Пустое тело сохраняет прежнее поведение.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestartRequest'
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ServerRestart'
@@ -6222,6 +6337,14 @@ paths:
       security:
       - panelSession: []
       - panelBasic: []
+      requestBody:
+        required: false
+        description: Pass the saved INI revision to refuse restart if the file changed. An empty body preserves existing behavior.
+        x-qeli-ru: Передайте ревизию сохранённого INI, чтобы отменить перезапуск, если файл изменился. Пустое тело сохраняет прежнее поведение.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestartRequest'
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ServerFullRestart'
@@ -7293,6 +7416,10 @@ components:
       type: http
       scheme: basic
   schemas:
+    RestartRequest:
+      type: object
+      properties:
+        expected_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
     SessionId:
       type: string
       pattern: '^[0-9]{1,20}$'
@@ -9500,7 +9627,11 @@ components:
             properties:
               ok: {const: true}
               worker_ok: {const: true}
-          example: {ok: true, worker_ok: true}
+              worker_pid: {type: [integer, 'null'], minimum: 1}
+              supervisor_instance: {type: string}
+              config_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+              enabled_profiles: {const: true}
+          example: {ok: true, worker_ok: true, worker_pid: 1251, supervisor_instance: 83d9036f041bafba67d696575c64b527, enabled_profiles: true}
     WorkerUnavailable:
       description: The worker is unavailable or enabled profiles are not ready. An unavailable token store can also cause HTTP 503.
       x-qeli-ru: Обработчик недоступен или включённые профили ещё не готовы. Недоступное хранилище токенов также может вернуть HTTP 503.
@@ -9513,6 +9644,10 @@ components:
               properties:
                 worker_ok: {type: boolean}
                 kind: {enum: [worker_unavailable, profiles_not_ready]}
+                worker_pid: {type: [integer, 'null'], minimum: 1}
+                supervisor_instance: {type: string}
+                config_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                enabled_profiles: {type: boolean}
           examples:
             workerUnavailable:
               value: {ok: false, worker_ok: false, kind: worker_unavailable, error: data-plane worker unavailable}
@@ -9672,6 +9807,14 @@ components:
                 const: true
               worker_ok:
                 type: boolean
+              session_totals_available:
+                type: boolean
+              supervisor_instance:
+                type: string
+              config_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+              restart_id: {type: [string, 'null']}
+              restart_error:
+                type: [string, 'null']
               version:
                 type: string
               hostname:
@@ -9687,6 +9830,16 @@ components:
               client_count:
                 type: integer
                 minimum: 0
+              bytes_sent:
+                type: integer
+                minimum: 0
+                description: Total bytes sent to all active clients.
+                x-qeli-ru: Всего байтов отправлено всем активным клиентам.
+              bytes_recv:
+                type: integer
+                minimum: 0
+                description: Total bytes received from all active clients.
+                x-qeli-ru: Всего байтов получено от всех активных клиентов.
               profiles:
                 type: array
                 items:
@@ -9890,6 +10043,10 @@ components:
                 clients:
                   type: integer
                   minimum: 0
+                worker_responding:
+                  type: boolean
+                session_totals_available:
+                  type: boolean
               required:
               - ok
               - t
@@ -10030,6 +10187,8 @@ components:
                 ok:
                   const: true
                 worker_ok:
+                  type: boolean
+                session_totals_available:
                   type: boolean
                 generated_at_ms:
                   type: integer
@@ -10275,6 +10434,7 @@ components:
           example:
             ok: true
             worker_ok: true
+            session_totals_available: true
             generated_at_ms: 1796724000000
             summary:
               profiles: 1
@@ -10617,6 +10777,11 @@ components:
                       online_sessions:
                         type: integer
                         minimum: 0
+                      active_addresses:
+                        type: array
+                        description: Unique VPN addresses assigned to the account's active sessions.
+                        x-qeli-ru: Уникальные VPN-адреса активных сессий этой учётной записи.
+                        items: {type: string}
               required:
               - ok
               - usage
@@ -11662,6 +11827,10 @@ components:
                   const: true
                 message:
                   type: string
+                worker_pid: {type: integer, minimum: 0}
+                supervisor_instance: {type: string}
+                config_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                enabled_profiles: {type: boolean}
               required:
               - ok
               - message
@@ -11669,6 +11838,9 @@ components:
           example:
             ok: true
             message: worker restarting
+            worker_pid: 1247
+            supervisor_instance: 83d9036f041bafba67d696575c64b527
+            enabled_profiles: true
     PostApiV1ServerFullRestart:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -11684,6 +11856,9 @@ components:
                   type: string
                 message:
                   type: string
+                supervisor_instance: {type: string}
+                config_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                restart_id: {type: string, pattern: '^[0-9a-f]{32}$'}
               required:
               - ok
               - unit
@@ -11693,6 +11868,7 @@ components:
             ok: true
             unit: qeli.service
             message: full restart requested — the panel will reconnect in a few seconds
+            supervisor_instance: 83d9036f041bafba67d696575c64b527
     GetApiV1Identity:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.

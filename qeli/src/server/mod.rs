@@ -1533,6 +1533,7 @@ pub use crate::server_supervisor::WorkerCmd;
 /// socket; `worker_tx = Some` to drive the worker child).
 pub struct ServerState {
     pub config: ServerConfig,
+    pub(crate) startup_config_revision: String,
     /// Keep a SIGHUP revocation across subsequent worker-local profile generations.
     #[cfg(feature = "experimental-peer-control")]
     peer_direct_policy: HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
@@ -1654,6 +1655,7 @@ pub(crate) fn test_api_state(
     config_path: &std::path::Path,
 ) -> Arc<ServerState> {
     Arc::new(ServerState {
+        startup_config_revision: config_revision(&config.to_ini_string()),
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
         #[cfg(feature = "experimental-peer-control")]
@@ -1827,6 +1829,16 @@ impl ServerState {
             false
         }
     }
+}
+
+/// Revision of the exact INI bytes, including comments.
+pub(crate) fn config_revision(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Read the same bounded, descriptor-stable INI snapshot as the worker.
@@ -2248,7 +2260,10 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
         if p.tun.queues > MAX_TUN_QUEUES {
             anyhow::bail!(
                 "profile '{}': tun.queues = {} exceeds the kernel limit {}; use 0 for auto or an explicit 1..={}",
-                p.name, p.tun.queues, MAX_TUN_QUEUES, MAX_TUN_QUEUES
+                p.name,
+                p.tun.queues,
+                MAX_TUN_QUEUES,
+                MAX_TUN_QUEUES
             );
         }
         if p.name.is_empty() {
@@ -2266,14 +2281,23 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
         if p.routing.peer_direct_lan
             && (!p.routing.peer_direct || p.tun.ip_mode == crate::config::server::IpMode::Ipv6)
         {
-            anyhow::bail!("profile '{}': routing.peer_direct_lan requires routing.peer_direct and an IPv4 or dual TUN profile", p.name);
+            anyhow::bail!(
+                "profile '{}': routing.peer_direct_lan requires routing.peer_direct and an IPv4 or dual TUN profile",
+                p.name
+            );
         }
         if p.routing.peer_direct {
             if !p.routing.client_to_client || p.tun.device_type != "tun" {
-                anyhow::bail!("profile '{}': routing.peer_direct requires routing.client_to_client = true and tun.device_type = tun", p.name);
+                anyhow::bail!(
+                    "profile '{}': routing.peer_direct requires routing.client_to_client = true and tun.device_type = tun",
+                    p.name
+                );
             }
             if !cfg!(feature = "experimental-peer-control") {
-                anyhow::bail!("profile '{}': routing.peer_direct requires a binary built with experimental-peer-control", p.name);
+                anyhow::bail!(
+                    "profile '{}': routing.peer_direct requires a binary built with experimental-peer-control",
+                    p.name
+                );
             }
         }
         if p.roaming.enabled && !cfg!(feature = "experimental-roaming") {
@@ -2632,7 +2656,10 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
         {
             if let Some(host) = &p.obfuscation.ws_host {
                 if !crate::config::share::valid_websocket_host(host) {
-                    anyhow::bail!("profile '{}': obf.ws.host must be a DNS hostname or bare IP address, not a TLS SNI marker", p.name);
+                    anyhow::bail!(
+                        "profile '{}': obf.ws.host must be a DNS hostname or bare IP address, not a TLS SNI marker",
+                        p.name
+                    );
                 }
             }
         }
@@ -3424,51 +3451,51 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
             // field and use `dns.listen_ipv6` below.
             if p.tun.ip_mode != crate::config::server::IpMode::Ipv6 {
                 match p.dns.listen.trim().parse::<std::net::IpAddr>() {
-                Ok(ip) if ip.is_unspecified() || ip.is_multicast() => anyhow::bail!(
-                    "profile '{}': dns.listen = {} is not an address a client can query — use                      the profile's tun address",
-                    p.name,
-                    p.dns.listen
-                ),
-                // A loopback address is bindable HERE and meaningless THERE. This value is
-                // pushed to clients as their resolver, and `127.0.0.1` inside the tunnel means
-                // the CLIENT's own loopback — so every lookup goes to whatever is (or is not)
-                // listening on the client machine, and the profile's resolver is never asked.
-                // It binds cleanly on the server, which is exactly why it was worth catching
-                // here rather than leaving to fail as "DNS just doesn't work".
-                // (Audit 2026-08-01, §P2.)
-                Ok(ip) if ip.is_loopback() => anyhow::bail!(
-                    "profile '{}': dns.listen = {} is a loopback address — clients are handed \
+                    Ok(ip) if ip.is_unspecified() || ip.is_multicast() => anyhow::bail!(
+                        "profile '{}': dns.listen = {} is not an address a client can query — use                      the profile's tun address",
+                        p.name,
+                        p.dns.listen
+                    ),
+                    // A loopback address is bindable HERE and meaningless THERE. This value is
+                    // pushed to clients as their resolver, and `127.0.0.1` inside the tunnel means
+                    // the CLIENT's own loopback — so every lookup goes to whatever is (or is not)
+                    // listening on the client machine, and the profile's resolver is never asked.
+                    // It binds cleanly on the server, which is exactly why it was worth catching
+                    // here rather than leaving to fail as "DNS just doesn't work".
+                    // (Audit 2026-08-01, §P2.)
+                    Ok(ip) if ip.is_loopback() => anyhow::bail!(
+                        "profile '{}': dns.listen = {} is a loopback address — clients are handed \
                      this as their resolver, and inside the tunnel it points at their OWN \
                      loopback, not at this server. Use the profile's tun address ({}).",
-                    p.name,
-                    p.dns.listen,
-                    p.tun.address
-                ),
-                // The primary field remains IPv4. IPv6 has its own explicit listen key, so a
-                // literal here is ambiguous in dual mode and ignored in IPv6-only mode.
-                Ok(ip) if ip.is_ipv6() => anyhow::bail!(
-                    "profile '{}': dns.listen = {} is IPv6 — put the IPv6 resolver address in \
+                        p.name,
+                        p.dns.listen,
+                        p.tun.address
+                    ),
+                    // The primary field remains IPv4. IPv6 has its own explicit listen key, so a
+                    // literal here is ambiguous in dual mode and ignored in IPv6-only mode.
+                    Ok(ip) if ip.is_ipv6() => anyhow::bail!(
+                        "profile '{}': dns.listen = {} is IPv6 — put the IPv6 resolver address in \
                      dns.listen_ipv6; keep dns.listen equal to the IPv4 tun.address ({})",
-                    p.name,
-                    p.dns.listen,
-                    p.tun.address
-                ),
-                Ok(std::net::IpAddr::V4(address)) => {
-                    if tunnel_address.is_some_and(|tunnel_address| address != tunnel_address) {
-                        anyhow::bail!(
-                            "profile '{}': dns.listen {} must equal tun.address {} — it is the only IPv4 address configured on the server TUN",
-                            p.name,
-                            address,
-                            tunnel_address.expect("IPv4 DNS comparison has an IPv4 tunnel")
-                        );
+                        p.name,
+                        p.dns.listen,
+                        p.tun.address
+                    ),
+                    Ok(std::net::IpAddr::V4(address)) => {
+                        if tunnel_address.is_some_and(|tunnel_address| address != tunnel_address) {
+                            anyhow::bail!(
+                                "profile '{}': dns.listen {} must equal tun.address {} — it is the only IPv4 address configured on the server TUN",
+                                p.name,
+                                address,
+                                tunnel_address.expect("IPv4 DNS comparison has an IPv4 tunnel")
+                            );
+                        }
                     }
-                }
-                Ok(std::net::IpAddr::V6(_)) => unreachable!(),
-                Err(_) => anyhow::bail!(
-                    "profile '{}': dns.listen = '{}' is not an IP address",
-                    p.name,
-                    p.dns.listen
-                ),
+                    Ok(std::net::IpAddr::V6(_)) => unreachable!(),
+                    Err(_) => anyhow::bail!(
+                        "profile '{}': dns.listen = '{}' is not an IP address",
+                        p.name,
+                        p.dns.listen
+                    ),
                 }
             }
             // A non-default dns.port is only usable because the tunnel bridges 53 to it with
@@ -3538,10 +3565,10 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 }
                 if tunnel_ipv6_address != Some(address) {
                     anyhow::bail!(
-                    "profile '{}': dns.listen_ipv6 {} must equal tun.ipv6_address — it is the only IPv6 address configured on the server TUN",
-                    p.name,
-                    address
-                );
+                        "profile '{}': dns.listen_ipv6 {} must equal tun.ipv6_address — it is the only IPv6 address configured on the server TUN",
+                        p.name,
+                        address
+                    );
                 }
             } else {
                 anyhow::bail!(
@@ -3606,7 +3633,10 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                     .count()
                     > 63
             {
-                anyhow::bail!("profile '{}': DHCP supports at most 63 IPv4 dns.push_servers when dns.enabled = false", p.name);
+                anyhow::bail!(
+                    "profile '{}': DHCP supports at most 63 IPv4 dns.push_servers when dns.enabled = false",
+                    p.name
+                );
             }
             let _ = dhcp_bind_addr(p)?;
         }
@@ -3812,7 +3842,10 @@ pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> a
                     if *owner != user.username {
                         anyhow::bail!(
                             "profile '{}': user '{}' static_ip {} collides with pool.reservation.{}",
-                            profile.name, user.username, address, owner
+                            profile.name,
+                            user.username,
+                            address,
+                            owner
                         );
                     }
                 }
@@ -3820,7 +3853,11 @@ pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> a
                     if reserved.parse::<Ipv4Addr>().ok() != Some(address) {
                         anyhow::bail!(
                             "profile '{}': user '{}' has static_ip {}, but pool.reservation.{} is {} — the user value would silently override the profile reservation",
-                            profile.name, user.username, address, user.username, reserved
+                            profile.name,
+                            user.username,
+                            address,
+                            user.username,
+                            reserved
                         );
                     }
                 }
@@ -3856,7 +3893,10 @@ pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> a
                     if *owner != user.username {
                         anyhow::bail!(
                             "profile '{}': user '{}' static_ipv6 {} collides with pool.ipv6.reservation.{}",
-                            profile.name, user.username, address, owner
+                            profile.name,
+                            user.username,
+                            address,
+                            owner
                         );
                     }
                 }
@@ -3864,7 +3904,11 @@ pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> a
                     if reserved.parse::<Ipv6Addr>().ok() != Some(address) {
                         anyhow::bail!(
                             "profile '{}': user '{}' has static_ipv6 {}, but pool.ipv6.reservation.{} is {} — the user value would silently override the profile reservation",
-                            profile.name, user.username, address, user.username, reserved
+                            profile.name,
+                            user.username,
+                            address,
+                            user.username,
+                            reserved
                         );
                     }
                 }
@@ -4244,6 +4288,7 @@ async fn run_worker_inner(
     let mut control_socket = control::bind_control_server()?;
     let live_web = Arc::new(RwLock::new(config.web.clone()));
     let state = Arc::new(ServerState {
+        startup_config_revision: config_revision(&config_content),
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
         #[cfg(feature = "experimental-peer-control")]
@@ -4448,7 +4493,9 @@ async fn run_worker_inner(
 
     if let Some(budget) = process_budget.as_deref() {
         budget.arm();
-        log::info!("worker shutdown: shared 45-second process budget armed; expiry exits 124 with cleanup unconfirmed");
+        log::info!(
+            "worker shutdown: shared 45-second process budget armed; expiry exits 124 with cleanup unconfirmed"
+        );
     }
     notifications.request_shutdown();
     let cleanup = async {
@@ -4560,9 +4607,16 @@ async fn udp_drop_report(
             let now = profile.udp_buffer_counters.snapshot();
             let was = previous.insert(name.clone(), now).unwrap_or_default();
             if now.path.fragmented_records != was.path.fragmented_records {
-                log::debug!("UDP DATA_FRAG on profile '{}': split record attempts +{}, fragments created +{} (not IP fragments or delivery receipts)",
-                    name, now.path.fragmented_records.saturating_sub(was.path.fragmented_records),
-                    now.path.fragments_created.saturating_sub(was.path.fragments_created));
+                log::debug!(
+                    "UDP DATA_FRAG on profile '{}': split record attempts +{}, fragments created +{} (not IP fragments or delivery receipts)",
+                    name,
+                    now.path
+                        .fragmented_records
+                        .saturating_sub(was.path.fragmented_records),
+                    now.path
+                        .fragments_created
+                        .saturating_sub(was.path.fragments_created)
+                );
             }
             let internal = now.internal_drops.saturating_sub(was.internal_drops);
             let kernel = now.kernel_drops.saturating_sub(was.kernel_drops);
@@ -4574,7 +4628,8 @@ async fn udp_drop_report(
                 name,
                 kernel,
                 internal,
-                now.pool_exhausted_drops.saturating_sub(was.pool_exhausted_drops),
+                now.pool_exhausted_drops
+                    .saturating_sub(was.pool_exhausted_drops),
                 now.queue_full_drops.saturating_sub(was.queue_full_drops),
                 now.oversize_drops.saturating_sub(was.oversize_drops),
                 now.unsupported_drops.saturating_sub(was.unsupported_drops),
@@ -4734,7 +4789,10 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                         }
                     }
                     if access_revoked || over || expired {
-                        to_kick.entry(pname.clone()).or_default().push((*ip, s.session_id));
+                        to_kick
+                            .entry(pname.clone())
+                            .or_default()
+                            .push((*ip, s.session_id));
                     }
                 }
             }
@@ -4758,7 +4816,11 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
 
 type UsageKickCandidates = HashMap<String, Vec<(std::net::IpAddr, u64)>>;
 #[cfg(feature = "experimental-roaming")]
-type UsageDisconnect = (String, Arc<handler::SessionShared>, notify::AccountDisconnect);
+type UsageDisconnect = (
+    String,
+    Arc<handler::SessionShared>,
+    notify::AccountDisconnect,
+);
 
 fn usage_disconnect_reason(
     user: Option<&crate::config::users::UserEntry>,
@@ -4770,7 +4832,9 @@ fn usage_disconnect_reason(
     let over = user.is_some_and(|user| {
         user.data_limit_gb > 0 && used_down >= user.data_limit_gb.saturating_mul(1_000_000_000)
     });
-    let expired = user.and_then(|user| user.expire_at).is_some_and(|expiry| now >= expiry);
+    let expired = user
+        .and_then(|user| user.expire_at)
+        .is_some_and(|expiry| now >= expiry);
     notify::AccountDisconnect::from_policy(!allowed, over, expired)
 }
 
@@ -4789,12 +4853,20 @@ async fn enforce_usage_disconnects(state: &ServerState, candidates: UsageKickCan
             let mut kicked = Vec::new();
             let mut routes = Vec::new();
             for (ip, id) in candidates {
-                let Some(session) = sessions.by_ip.get(&ip).filter(|s| s.session_id == id).cloned() else {
+                let Some(session) = sessions
+                    .by_ip
+                    .get(&ip)
+                    .filter(|s| s.session_id == id)
+                    .cloned()
+                else {
                     continue;
                 };
                 state.usage.with_download(&session.username, |used| {
                     let Some(reason) = usage_disconnect_reason(
-                        users.find_user(&session.username), &name, used, usage::now_unix(),
+                        users.find_user(&session.username),
+                        &name,
+                        used,
+                        usage::now_unix(),
                     ) else {
                         return;
                     };
@@ -4809,7 +4881,8 @@ async fn enforce_usage_disconnects(state: &ServerState, candidates: UsageKickCan
             (kicked, routes)
         };
         if !routes.is_empty() {
-            let _ = handler::program_client_subnet_routes(false, &routes, &profile.config.tun.name).await;
+            let _ = handler::program_client_subnet_routes(false, &routes, &profile.config.tun.name)
+                .await;
         }
         let mut pool = profile.pool.lock().await;
         for (session, reason) in kicked {
@@ -4850,7 +4923,8 @@ async fn deliver_usage_disconnects(removed: &[UsageDisconnect]) {
     // clients are unreachable. Drop cancels attempts the writers did not finish.
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         while deliveries.join_next().await.is_some() {}
-    }).await;
+    })
+    .await;
 }
 
 #[cfg(test)]
@@ -4869,14 +4943,24 @@ mod usage_policy_tests {
         }
         assert_eq!(reader.try_recv().unwrap().len(), 100);
         assert!(reader.try_recv().is_err());
-        assert_eq!(session.bytes_sent.load(std::sync::atomic::Ordering::Relaxed), 100);
-        assert_eq!(session.dropped.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(
+            session
+                .bytes_sent
+                .load(std::sync::atomic::Ordering::Relaxed),
+            100
+        );
+        assert_eq!(
+            session.dropped.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
     }
 
     #[cfg(feature = "experimental-roaming")]
     #[tokio::test]
     async fn usage_disconnect_delivery_does_not_wait_for_previous_session() {
-        fn fixture(id: u64) -> (
+        fn fixture(
+            id: u64,
+        ) -> (
             Arc<handler::SessionShared>,
             mpsc::Receiver<handler::TerminalManagementWrite>,
             mpsc::Receiver<()>,
@@ -4890,7 +4974,9 @@ mod usage_policy_tests {
                 ready: true,
                 stream_id: id,
                 tcp_sample: None,
-                codec: Arc::new(std::sync::Mutex::new(crate::protocol::packet::PacketCodec::new([0; 32]))),
+                codec: Arc::new(std::sync::Mutex::new(
+                    crate::protocol::packet::PacketCodec::new([0; 32]),
+                )),
                 writer: mpsc::channel(1).0,
                 terminal_management,
                 kick_tx,
@@ -4913,7 +4999,9 @@ mod usage_policy_tests {
             fast_kick.recv().await.unwrap();
             // The first writer has still not acknowledged the frame.
             stalled.sent.send(true).unwrap();
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         delivery.await.unwrap();
     }
 
@@ -4926,18 +5014,24 @@ mod usage_policy_tests {
             ..Default::default()
         };
         let cap = 1_000_000_000;
-        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 30),
-                   Some(notify::AccountDisconnect::OverQuota));
+        assert_eq!(
+            usage_disconnect_reason(Some(&user), "tcp", cap, 30),
+            Some(notify::AccountDisconnect::OverQuota)
+        );
         assert_eq!(usage_disconnect_reason(Some(&user), "tcp", 0, 30), None);
         user.data_limit_gb = 2;
         assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 30), None);
-        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 60),
-                   Some(notify::AccountDisconnect::Expired));
+        assert_eq!(
+            usage_disconnect_reason(Some(&user), "tcp", cap, 60),
+            Some(notify::AccountDisconnect::Expired)
+        );
         user.expire_at = Some(120);
         assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 60), None);
         user.enabled = false;
-        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 60),
-                   Some(notify::AccountDisconnect::AccessRevoked));
+        assert_eq!(
+            usage_disconnect_reason(Some(&user), "tcp", cap, 60),
+            Some(notify::AccountDisconnect::AccessRevoked)
+        );
     }
 }
 
@@ -4999,6 +5093,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     let live_web = Arc::new(RwLock::new(config.web.clone()));
     let udp_buffer_budget = server_udp_buffer_budget(&config)?;
     let state = Arc::new(ServerState {
+        startup_config_revision: config_revision(&config_content),
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
         #[cfg(feature = "experimental-peer-control")]
@@ -6394,7 +6489,10 @@ fn setup_profile_nat(
         }
     }
     if pcfg.routing.ipv6.mode == crate::config::server::Ipv6RoutingMode::Manual {
-        log::info!("Profile '{}': manual IPv6; firewall, forwarding, accept_ra and external routing are administrator-managed", name);
+        log::info!(
+            "Profile '{}': manual IPv6; firewall, forwarding, accept_ra and external routing are administrator-managed",
+            name
+        );
     }
     Ok((wan_ipv4, wan_ipv6))
 }
@@ -7718,7 +7816,8 @@ async fn run_profile_generation(
             Some(addr) => listeners.push((addr, primary_transport)),
             None => log::error!(
                 "Profile '{}': ignoring malformed listen '{}' (want a bare `addr:port` on the profile's transport)",
-                name, spec
+                name,
+                spec
             ),
         }
     }
@@ -9288,7 +9387,10 @@ pool.cidr = 10.{net}.0.0/24
             // from a live server's log, or not at all. (Audit 2026-07-30, #6.)
             ("listen without a port", "listen = 0.0.0.0\n"),
             ("listen with port 0", "listen = 0.0.0.0:0\n"),
-            ("listen with a bare IPv6 (needs brackets)", "listen = ::1:443\n"),
+            (
+                "listen with a bare IPv6 (needs brackets)",
+                "listen = ::1:443\n",
+            ),
             ("listen with a non-numeric port", "listen = 0.0.0.0:https\n"),
             (
                 "padding min > max",

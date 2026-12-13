@@ -46,6 +46,7 @@ async function main() {
       ['Host CPU at 99% — sustained load can throttle throughput.', 'Загрузка CPU — 99%. Длительная нагрузка может снизить пропускную способность.'],
       ['Host memory at 95% — risk of OOM-kill.', 'Оперативная память занята на 95%. При её нехватке ОС может завершить процессы.'],
       ['Restart did NOT take effect: fixture unit error', 'Перезапуск не выполнен: fixture unit error'],
+      ['Restart outcome is unconfirmed: fixture timeout', 'Результат перезапуска пока не подтверждён: fixture timeout'],
       ['Data-plane worker is not responding — VPN profiles may be down. Check: journalctl -u qeli -e', 'Обработчик трафика не отвечает. Профили VPN могут быть недоступны. Проверьте журнал командой journalctl -u qeli -e'],
       ['Could not verify iptables availability: fixture detail. Check the host\'s firewall tools and retry diagnostics.', 'Не удалось проверить доступность iptables: fixture detail. Проверьте средства настройки брандмауэра и повторите диагностику.'],
       ['Network error: Failed to fetch', 'Сетевая ошибка: Не удалось выполнить сетевой запрос'],

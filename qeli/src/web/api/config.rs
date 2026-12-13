@@ -7,7 +7,6 @@ use crate::server::ServerState;
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
@@ -41,14 +40,7 @@ pub(super) fn read_trusted_config_text(path: &FsPath, label: &str) -> Result<Str
     Ok(source.text().to_owned())
 }
 
-/// Revision of the exact file bytes, comments included. Structured and raw editors therefore
-/// share one optimistic-concurrency token and a hand edit is detected just like a panel edit.
-pub(super) fn config_revision(raw: &str) -> String {
-    Sha256::digest(raw.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
+pub(super) use crate::server::config_revision;
 
 pub(super) fn revision_conflict(body: &Value, current_raw: &str) -> Option<Value> {
     let Some(expected) = body
@@ -256,7 +248,7 @@ pub async fn get_config(
                 return Ok(Json(super::err_json(format!(
                     "cannot read current server config '{}': {error}",
                     path
-                ))))
+                ))));
             }
         };
         let (config, findings) = match crate::config::parse_server_config_reporting(&raw) {
@@ -265,7 +257,7 @@ pub async fn get_config(
                 return Ok(Json(super::err_json(format!(
                     "cannot parse current server config '{}': {error}",
                     path
-                ))))
+                ))));
             }
         };
         if !findings.is_empty() {
@@ -1210,7 +1202,7 @@ pub async fn apply_quickstart_profile(
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "current config is invalid: {error}"
-            ))))
+            ))));
         }
     };
     let (profile, short_id, obfs_key, reused) = match quickstart_profile_for_current(
@@ -1234,7 +1226,7 @@ pub async fn apply_quickstart_profile(
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "Quick Start generated an unreadable config: {error}"
-            ))))
+            ))));
         }
     };
     if let Err(error) = validate_web_auth_for_save(&reparsed.web) {
@@ -1265,7 +1257,7 @@ pub async fn apply_quickstart_profile(
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "refusing Quick Start without a rollback snapshot: {error}"
-            ))))
+            ))));
         }
     };
     if let Err(error) = write_server_config(&canon, &next_raw) {
@@ -1326,7 +1318,7 @@ pub async fn put_config(
             None => {
                 return Ok(Json(super::err_json(
                     "config_path not set — running from in-memory config",
-                )))
+                )));
             }
         };
     let current_raw_for_revision =
@@ -1709,7 +1701,7 @@ pub async fn put_config(
             Err(error) => {
                 return Ok(Json(super::err_json(format!(
                     "refusing to save without a rollback snapshot: {error}"
-                ))))
+                ))));
             }
         };
     if let Err(e) = write_server_config(&canon, &config_str) {
@@ -1758,7 +1750,7 @@ pub async fn get_config_raw(
             return Ok(Json(json!({
                 "ok": false,
                 "error": "config_path not set — running from in-memory config",
-            })))
+            })));
         }
     };
     drop(config_path);
@@ -1769,7 +1761,7 @@ pub async fn get_config_raw(
             return Ok(Json(super::err_json(format!(
                 "config path rejected: {}",
                 e
-            ))))
+            ))));
         }
     };
     match read_config_text(&canon) {
@@ -2021,7 +2013,7 @@ pub async fn put_config_raw(
             None => {
                 return Ok(Json(super::err_json(
                     "config_path not set — running from in-memory config",
-                )))
+                )));
             }
         };
     let current_raw_for_revision =
@@ -2112,7 +2104,7 @@ pub async fn put_config_raw(
             return Ok(Json(json!({
                 "ok": false,
                 "error": "config_path not set — running from in-memory config",
-            })))
+            })));
         }
     };
     drop(config_path);
@@ -2195,7 +2187,7 @@ pub async fn put_config_raw(
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "refusing to save without a rollback snapshot: {error}"
-            ))))
+            ))));
         }
     };
     if let Err(e) = write_server_config(&canon, &raw) {
@@ -2349,12 +2341,12 @@ pub async fn restore_config_history(
         Ok(_) => {
             return Ok(Json(super::err_json(
                 "config history path is not a real directory",
-            )))
+            )));
         }
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "inspect config history: {error}"
-            ))))
+            ))));
         }
     }
     let snapshot_path = history_dir.join(&id);
@@ -2363,12 +2355,12 @@ pub async fn restore_config_history(
         Ok(_) => {
             return Ok(Json(super::err_json(
                 "config snapshot is not a regular file",
-            )))
+            )));
         }
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "inspect config snapshot {id}: {error}"
-            ))))
+            ))));
         }
     };
     if snapshot_meta.len() > crate::server::MAX_SERVER_INI_BYTES {
@@ -2385,7 +2377,7 @@ pub async fn restore_config_history(
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "snapshot is no longer parseable: {error}"
-            ))))
+            ))));
         }
     };
     if !findings.is_empty() {
@@ -2426,7 +2418,7 @@ pub async fn restore_config_history(
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "refusing rollback without preserving the current config: {error}"
-            ))))
+            ))));
         }
     };
     if let Err(error) = write_server_config(&canon, &raw) {

@@ -124,6 +124,8 @@ struct Request {
     #[serde(default)]
     profile: String,
     client_profile: Option<String>,
+    client_search: Option<String>,
+    client_sort: Option<String>,
     page: Option<u32>,
     per_page: Option<u32>,
     #[serde(default)]
@@ -211,7 +213,7 @@ pub struct BlockedInfo {
     pub unblock_in_secs: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct ClientInfo {
     pub profile: String,
     pub username: String,
@@ -460,7 +462,9 @@ async fn kick_matching_sessions_on_profile(
         crate::server::notify::fire_disconnect(&s.username, &profile.name, s.peer);
         if *reason == SessionKick::AccessRevoked {
             super::notify::fire_enforced_disconnect(
-                &s.username, &profile.name, super::notify::AccountDisconnect::AccessRevoked,
+                &s.username,
+                &profile.name,
+                super::notify::AccountDisconnect::AccessRevoked,
             );
         }
     }
@@ -666,7 +670,111 @@ fn decode_session_totals(reply: &serde_json::Value) -> Option<ProfileSessionTota
     }
 }
 
-pub(crate) async fn query_session_totals(socket: &str) -> Option<ProfileSessionTotals> {
+const LEGACY_CLIENT_PAGE_SIZE: u32 = 200;
+
+#[derive(Clone, Copy, Deserialize)]
+struct LegacyClientPagination {
+    page: u32,
+    per_page: u32,
+    total: usize,
+    pages: u32,
+}
+
+async fn legacy_client_page(
+    socket: &str,
+    profile: Option<&str>,
+    page: u32,
+) -> Result<(Vec<serde_json::Value>, Option<LegacyClientPagination>), String> {
+    use serde_json::{json, Value};
+
+    let request = json!({
+        "cmd": "list-clients",
+        "client_profile": profile,
+        "page": page,
+        "per_page": LEGACY_CLIENT_PAGE_SIZE,
+    });
+    let text = send_command(socket, &request.to_string())
+        .await
+        .map_err(|_| {
+            "Legacy VPN worker did not return session data; upgrade the worker for paged queries"
+                .to_owned()
+        })?;
+    let mut reply: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    if reply["ok"].as_bool() != Some(true) {
+        return Err(reply["error"]
+            .as_str()
+            .unwrap_or("VPN worker rejected the query")
+            .to_owned());
+    }
+    let pagination = if let Some(message) = reply["message"].as_str() {
+        let metadata: LegacyClientPagination =
+            serde_json::from_str(message).map_err(|error| error.to_string())?;
+        if metadata.page != page
+            || metadata.per_page != LEGACY_CLIENT_PAGE_SIZE
+            || metadata.pages as usize != metadata.total.div_ceil(LEGACY_CLIENT_PAGE_SIZE as usize)
+        {
+            return Err("VPN worker returned invalid session pagination".to_owned());
+        }
+        Some(metadata)
+    } else {
+        None
+    };
+    let clients = reply
+        .get_mut("clients")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .ok_or("VPN worker omitted active clients")?;
+    Ok((clients, pagination))
+}
+
+async fn legacy_client_snapshot(
+    socket: &str,
+    profile: Option<&str>,
+) -> Result<Option<Vec<serde_json::Value>>, String> {
+    let (mut rows, pagination) = legacy_client_page(socket, profile, 1).await?;
+    let Some(first) = pagination else {
+        // Pre-pagination workers reply with one complete list.
+        return Ok(Some(rows));
+    };
+
+    for page in 2..=first.pages {
+        let (batch, metadata) = legacy_client_page(socket, profile, page).await?;
+        let metadata = metadata.ok_or("VPN worker changed during session listing")?;
+        if metadata.total != first.total {
+            return Ok(None);
+        }
+        rows.extend(batch);
+    }
+
+    // Different pages are separate live reads. Deduplicate by profile and
+    // session ID so an insertion at a page boundary cannot inflate counters.
+    let mut identities = std::collections::HashSet::with_capacity(rows.len());
+    for row in &rows {
+        let id = (row["profile"].as_str(), row["session_id"].as_str());
+        if !matches!(id, (Some(_), Some(_))) {
+            return Err("VPN worker omitted a session identity".to_owned());
+        }
+        identities.insert(id);
+    }
+    Ok((identities.len() == rows.len() && rows.len() == first.total).then_some(rows))
+}
+
+pub(crate) async fn legacy_client_rows(
+    socket: &str,
+    profile: Option<&str>,
+) -> Result<Vec<serde_json::Value>, String> {
+    for _ in 0..2 {
+        if let Some(mut rows) = legacy_client_snapshot(socket, profile).await? {
+            if let Some(profile) = profile {
+                rows.retain(|client| client["profile"].as_str() == Some(profile));
+            }
+            return Ok(rows);
+        }
+    }
+    Err("VPN sessions changed during listing; retry the request".to_owned())
+}
+
+async fn query_session_totals(socket: &str) -> Option<ProfileSessionTotals> {
     use serde_json::{json, Value};
 
     let reply: Value = serde_json::from_str(
@@ -680,17 +788,8 @@ pub(crate) async fn query_session_totals(socket: &str) -> Option<ProfileSessionT
     }
 
     // During an upgrade, the previous worker may still be serving this socket.
-    let legacy: Value = serde_json::from_str(
-        &send_command(socket, &json!({"cmd": "list-clients"}).to_string())
-            .await
-            .ok()?,
-    )
-    .ok()?;
-    if legacy["ok"].as_bool() != Some(true) {
-        return None;
-    }
     let mut totals = ProfileSessionTotals::new();
-    for client in legacy["clients"].as_array()? {
+    for client in legacy_client_rows(socket, None).await.ok()? {
         let profile = client["profile"].as_str()?.to_string();
         totals.entry(profile).or_default().merge(SessionTotals {
             sessions: 1,
@@ -703,6 +802,19 @@ pub(crate) async fn query_session_totals(socket: &str) -> Option<ProfileSessionT
     Some(totals)
 }
 
+pub(crate) struct SessionSnapshot {
+    pub worker_ok: bool,
+    pub totals: Option<ProfileSessionTotals>,
+}
+
+pub(crate) async fn query_session_snapshot(socket: &str) -> SessionSnapshot {
+    let totals = query_session_totals(socket).await;
+    // The rolling-upgrade fallback can reject a moving page boundary even
+    // while the worker is healthy. Only probe separately when totals failed.
+    let worker_ok = totals.is_some() || query_worker_readiness(socket, None).await.is_some();
+    SessionSnapshot { worker_ok, totals }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkerReadiness {
     Ready,
@@ -712,6 +824,7 @@ pub(crate) enum WorkerReadiness {
 
 pub(crate) struct WorkerReadinessSnapshot {
     pub state: WorkerReadiness,
+    pub config_revision: Option<String>,
 }
 
 pub(crate) async fn query_worker_readiness(
@@ -857,21 +970,28 @@ fn parse_worker_readiness(reply: &serde_json::Value) -> Option<WorkerReadinessSn
         "no_enabled_profiles" => WorkerReadiness::NoEnabledProfiles,
         _ => return None,
     };
-    Some(WorkerReadinessSnapshot { state })
+    Some(WorkerReadinessSnapshot {
+        state,
+        config_revision: details
+            .and_then(|details| details["config_revision"].as_str().map(str::to_owned)),
+    })
 }
 
 #[test]
 fn readiness_accepts_current_and_legacy_worker_replies() {
-    let details = serde_json::json!({"state": "no_enabled_profiles"});
+    let details =
+        serde_json::json!({"state": "no_enabled_profiles", "config_revision": "revision"});
     let current = parse_worker_readiness(&serde_json::json!({
         "ok": true, "message": details.to_string(),
     }))
     .unwrap();
     assert_eq!(current.state, WorkerReadiness::NoEnabledProfiles);
+    assert_eq!(current.config_revision.as_deref(), Some("revision"));
 
     let legacy =
         parse_worker_readiness(&serde_json::json!({"ok": true, "message": "ready"})).unwrap();
     assert_eq!(legacy.state, WorkerReadiness::Ready);
+    assert!(legacy.config_revision.is_none());
 }
 
 async fn session_totals(state: &ServerState) -> ProfileSessionTotals {
@@ -893,6 +1013,179 @@ async fn session_totals(state: &ServerState) -> ProfileSessionTotals {
         totals.insert(name.clone(), total);
     }
     totals
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct AccountSessions {
+    pub(crate) count: usize,
+    pub(crate) addresses: std::collections::BTreeSet<std::net::IpAddr>,
+}
+
+async fn account_sessions(
+    state: &ServerState,
+) -> std::collections::BTreeMap<String, AccountSessions> {
+    let profiles = state.profiles.read().await;
+    let mut accounts = std::collections::BTreeMap::<String, AccountSessions>::new();
+    for profile in profiles.values() {
+        for session in profile.sessions.read().await.by_ip.values() {
+            let account = accounts.entry(session.username.clone()).or_default();
+            account.count += 1;
+            account.addresses.extend(session.assigned_addresses());
+        }
+    }
+    accounts
+}
+
+pub(crate) fn validate_client_controls(
+    search: Option<&str>,
+    sort: Option<&str>,
+) -> Result<(), &'static str> {
+    if search.is_some_and(|search| search.len() > 1024) {
+        return Err("client search must be at most 1024 bytes");
+    }
+    if sort.is_some_and(|sort| {
+        !matches!(
+            sort,
+            "uptime_desc" | "username_asc" | "profile_asc" | "traffic_desc" | "drops_desc"
+        )
+    }) {
+        return Err("unknown client sort");
+    }
+    Ok(())
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct ClientSortKey {
+    rank: std::cmp::Reverse<u128>,
+    group: String,
+    username: String,
+    profile: String,
+    ip: String,
+    session_id: String,
+}
+
+struct ClientOrder<'a> {
+    search: Option<String>,
+    sort: Option<&'a str>,
+}
+
+impl<'a> ClientOrder<'a> {
+    fn new(search: Option<&str>, sort: Option<&'a str>) -> Self {
+        Self {
+            search: search
+                .map(|value| value.trim().to_lowercase())
+                .filter(|value| !value.is_empty()),
+            sort,
+        }
+    }
+
+    fn matches<'b>(&self, keys: impl IntoIterator<Item = &'b str>) -> bool {
+        self.search.as_ref().is_none_or(|search| {
+            keys.into_iter()
+                .any(|value| value.to_lowercase().contains(search))
+        })
+    }
+
+    fn key(
+        &self,
+        profile: &str,
+        username: &str,
+        ip: &str,
+        session_id: String,
+        rank: u128,
+    ) -> ClientSortKey {
+        let group = match self.sort {
+            Some("profile_asc") | None => profile.to_lowercase(),
+            _ => String::new(),
+        };
+        ClientSortKey {
+            rank: std::cmp::Reverse(rank),
+            group,
+            username: username.to_lowercase(),
+            profile: profile.to_owned(),
+            ip: ip.to_owned(),
+            session_id,
+        }
+    }
+
+    fn sort_rank(
+        &self,
+        uptime: impl FnOnce() -> u64,
+        traffic: impl FnOnce() -> u128,
+        drops: impl FnOnce() -> u64,
+    ) -> u128 {
+        match self.sort {
+            Some("uptime_desc") => uptime() as u128,
+            Some("traffic_desc") => traffic(),
+            Some("drops_desc") => drops() as u128,
+            _ => 0,
+        }
+    }
+}
+
+pub(crate) fn refine_client_rows(
+    rows: &mut Vec<ClientInfo>,
+    search: Option<&str>,
+    sort: Option<&str>,
+) {
+    let order = ClientOrder::new(search, sort);
+    rows.retain(|row| {
+        order.matches(
+            [
+                Some(row.username.as_str()),
+                Some(row.ip.as_str()),
+                Some(row.peer.as_str()),
+                Some(row.profile.as_str()),
+                row.client_version.as_deref(),
+                row.client_platform.as_deref(),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+    });
+    rows.sort_by_cached_key(|row| {
+        let rank = order.sort_rank(
+            || row.connected_secs,
+            || row.bytes_sent as u128 + row.bytes_recv as u128,
+            || row.dropped,
+        );
+        order.key(
+            &row.profile,
+            &row.username,
+            &row.ip,
+            row.session_id.clone(),
+            rank,
+        )
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn client_search_and_sort_apply_before_pagination() {
+    fn row(username: &str, profile: &str, platform: &str, sent: u64, recv: u64) -> ClientInfo {
+        serde_json::from_value(serde_json::json!({
+            "profile": profile, "username": username, "ip": "192.0.2.1",
+            "peer": "198.51.100.1:443", "connected_secs": 2, "session_id": username,
+            "bytes_sent": sent, "bytes_recv": recv, "bandwidth_limit_mbps": 0,
+            "client_platform": platform,
+        }))
+        .unwrap()
+    }
+    assert!(validate_client_controls(Some(&"a".repeat(1025)), None).is_err());
+    assert!(validate_client_controls(None, Some("invalid")).is_err());
+    let mut clients = vec![
+        row("beta", "second", "Linux", 20, 0),
+        row("first", "first", "android", u64::MAX, 1),
+        row("alpha", "first", "linux", u64::MAX, u64::MAX),
+    ];
+    refine_client_rows(&mut clients, Some("  LINUX "), Some("traffic_desc"));
+    let (page, metadata) = Pagination::optional(Some(2), Some(1))
+        .unwrap()
+        .unwrap()
+        .apply(clients);
+    assert_eq!(page[0].username, "beta");
+    assert_eq!(metadata["total"], 2);
+    assert_eq!(metadata["pages"], 2);
 }
 
 fn client_info(profile: String, ip: String, session: &super::SessionShared) -> ClientInfo {
@@ -928,9 +1221,21 @@ async fn client_list(state: &ServerState, request: &Request) -> Response {
                 error: Some(message.into()),
                 clients: None,
                 message: None,
-            }
+            };
         }
     };
+    let advanced = request.cmd == "query-clients";
+    if let Err(message) = validate_client_controls(
+        request.client_search.as_deref(),
+        request.client_sort.as_deref(),
+    ) {
+        return Response {
+            ok: false,
+            error: Some(message.into()),
+            clients: None,
+            message: None,
+        };
+    }
     let profiles = state.profiles.read().await;
     let mut sessions = Vec::new();
     for (name, profile) in profiles.iter() {
@@ -950,10 +1255,47 @@ async fn client_list(state: &ServerState, request: &Request) -> Response {
         );
     }
     drop(profiles);
-    let (sessions, pagination) = if let Some(paging) = paging {
+    if advanced {
+        use std::sync::atomic::Ordering;
+        let order = ClientOrder::new(
+            request.client_search.as_deref(),
+            request.client_sort.as_deref(),
+        );
+        sessions.retain(|(profile, ip, session)| {
+            if order.matches([session.username.as_str(), ip.as_str(), profile.as_str()])
+                || order.matches([session.peer.to_string().as_str()])
+            {
+                return true;
+            }
+            session
+                .reported_client()
+                .is_some_and(|(version, platform)| {
+                    order.matches([version.as_str(), platform.as_str()])
+                })
+        });
+        sessions.sort_by_cached_key(|(profile, ip, session)| {
+            let rank = order.sort_rank(
+                || session.connected_at.elapsed().as_secs(),
+                || {
+                    session.bytes_sent.load(Ordering::Relaxed) as u128
+                        + session.bytes_recv.load(Ordering::Relaxed) as u128
+                },
+                || session.dropped.load(Ordering::Relaxed),
+            );
+            order.key(
+                profile,
+                &session.username,
+                ip,
+                session.session_id.to_string(),
+                rank,
+            )
+        });
+    } else if paging.is_some() {
         sessions.sort_unstable_by(|(lp, li, ls), (rp, ri, rs)| {
             (lp, &ls.username, li, ls.session_id).cmp(&(rp, &rs.username, ri, rs.session_id))
         });
+    }
+    let (sessions, pagination) = if let Some(paging) = paging {
         let (page, pagination) = paging.apply(sessions);
         (page, Some(pagination.to_string()))
     } else {
@@ -978,6 +1320,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
         && req.cmd != "ready-revision"
         && req.cmd != "list-clients"
         && req.cmd != "session-totals"
+        && req.cmd != "query-clients"
+        && req.cmd != "account-sessions"
         && req.cmd != "list-blocked"
         && req.cmd != "roaming-stats"
         && req.cmd != "queue-stats"
@@ -1023,6 +1367,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 message: Some(if req.cmd == "ready-revision" {
                     serde_json::json!({
                         "state": readiness,
+                        "config_revision": state.startup_config_revision,
                     })
                     .to_string()
                 } else {
@@ -1043,7 +1388,13 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 message: Some(serde_json::json!(tuns).to_string()),
             }
         }
-        "list-clients" => client_list(state, &req).await,
+        "list-clients" | "query-clients" => client_list(state, &req).await,
+        "account-sessions" => Response {
+            ok: true,
+            error: None,
+            clients: None,
+            message: serde_json::to_string(&account_sessions(state).await).ok(),
+        },
         "session-totals" => Response {
             ok: true,
             error: None,
@@ -1262,7 +1613,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                                 error: Some(format!("profile '{}' not found", req.profile)),
                                 clients: None,
                                 message: None,
-                            }
+                            };
                         }
                     }
                 }
@@ -1570,7 +1921,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                             error: Some(format!("profile '{}' not found", req.profile)),
                             clients: None,
                             message: None,
-                        }
+                        };
                     }
                 }
             };
@@ -1823,6 +2174,54 @@ mod tests {
     //! parsing an untrusted command off the socket without panicking on malformed /
     //! unknown / wrong-typed input — is unit-testable and is what these lock in.
     use super::*;
+
+    #[tokio::test]
+    async fn legacy_worker_retries_a_shifted_page_boundary() {
+        use serde_json::{json, Value};
+
+        let dir = std::env::temp_dir().join(format!(
+            "qeli-session-pages-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("control.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let worker = tokio::spawn(async move {
+            for (page, ids) in [(1, 1..201), (2, 200..201), (1, 0..200), (2, 200..201)] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let request = control_io::read_line(&mut stream, MAX_REQUEST, IO_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let request: Value = serde_json::from_str(&request).unwrap();
+                assert_eq!(request["cmd"], "list-clients");
+                assert_eq!(request["page"], page);
+                assert_eq!(request["per_page"], LEGACY_CLIENT_PAGE_SIZE);
+                assert_eq!(request["client_profile"], "vpn");
+                let clients: Vec<_> = ids
+                    .map(|id| json!({"profile":"vpn","session_id":id.to_string()}))
+                    .collect();
+                let reply = json!({
+                    "ok": true,
+                    "clients": clients,
+                    "message": json!({"page":page,"per_page":LEGACY_CLIENT_PAGE_SIZE,"pages":2,"total":201}).to_string()
+                });
+                control_io::write_line(&mut stream, &reply.to_string(), MAX_RESPONSE, IO_TIMEOUT)
+                    .await
+                    .unwrap();
+            }
+        });
+        let rows = legacy_client_rows(path.to_str().unwrap(), Some("vpn"))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 201);
+        assert_eq!(rows[0]["session_id"], "0");
+        assert_eq!(rows[200]["session_id"], "200");
+        worker.await.unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn reset_failure_message_distinguishes_publication_from_rollback() {

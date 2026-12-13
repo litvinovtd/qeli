@@ -12,6 +12,9 @@
     <strong x-text="loadErrorLabel()" data-i18n-skip></strong>
     <p x-text="translate(error)" data-i18n-skip></p>
   </div>
+  <div x-show="loaded && workerOk && !sessionTotalsAvailable && !error" role="status" class="transport-notice transport-notice-warn">
+    <p>Session totals are temporarily unavailable.</p>
+  </div>
   <div x-show="loaded && !workerOk && !error" role="status" class="transport-notice transport-notice-warn">
     <p>Configured profiles are shown, but their listeners and sessions cannot be verified.</p>
   </div>
@@ -39,6 +42,7 @@
           <option value="attention">Needs attention</option>
           <option value="active">Has active sessions</option>
           <option value="ready">No active sessions</option>
+          <option value="session_totals_unavailable">Session totals unavailable</option>
           <option value="unavailable">Unavailable</option>
           <option value="disabled">Disabled</option>
         </select>
@@ -75,19 +79,19 @@
             </div>
           </div>
           <div class="transport-profile-state">
-            <span class="badge" :class="statusClass(profile.status)" x-text="statusLabel(profile.status)" data-i18n-skip></span>
+            <span class="badge" :class="statusClass(profileState(profile))" x-text="statusLabel(profileState(profile))" data-i18n-skip></span>
           </div>
           <dl class="transport-row-count">
             <dt class="transport-mobile-label">Sessions</dt>
-            <dd x-text="metric(profile.sessions)" data-i18n-skip></dd>
+            <dd x-text="sessionMetric(profile.sessions)" data-i18n-skip></dd>
           </dl>
           <dl class="transport-row-count" title="Pairs with a fresh direct UDP or TCP report in at least one direction">
             <dt class="transport-mobile-label">Direct pairs</dt>
             <dd x-text="metric(profile.direct_pairs)" data-i18n-skip></dd>
           </dl>
           <dl class="transport-row-traffic">
-            <div><dt>To clients</dt><dd x-text="metric(profile.bytes_sent, true)" data-i18n-skip></dd></div>
-            <div><dt>From clients</dt><dd x-text="metric(profile.bytes_recv, true)" data-i18n-skip></dd></div>
+            <div><dt>To clients</dt><dd x-text="sessionMetric(profile.bytes_sent, true)" data-i18n-skip></dd></div>
+            <div><dt>From clients</dt><dd x-text="sessionMetric(profile.bytes_recv, true)" data-i18n-skip></dd></div>
           </dl>
           <div class="transport-row-alert" :data-severity="rowAlertSeverity(profile)"
                x-show="priorityAlert(profile)">
@@ -133,12 +137,12 @@
             <section class="transport-detail-section">
               <h3>Session traffic</h3>
               <dl class="diag-grid">
-                <dt>State</dt><dd x-text="statusLabel(selectedProfile.status)" data-i18n-skip></dd>
-                <dt>Sessions</dt><dd x-text="metric(selectedProfile.sessions)" data-i18n-skip></dd>
-                <dt>Streams</dt><dd x-text="metric(selectedProfile.streams)" data-i18n-skip></dd>
-                <dt>Server to clients</dt><dd x-text="metric(selectedProfile.bytes_sent, true)" data-i18n-skip></dd>
-                <dt>Clients to server</dt><dd x-text="metric(selectedProfile.bytes_recv, true)" data-i18n-skip></dd>
-                <dt>Packets dropped by server</dt><dd x-text="metric(selectedProfile.dropped)" data-i18n-skip></dd>
+                <dt>State</dt><dd x-text="statusLabel(profileState(selectedProfile))" data-i18n-skip></dd>
+                <dt>Sessions</dt><dd x-text="sessionMetric(selectedProfile.sessions)" data-i18n-skip></dd>
+                <dt>Streams</dt><dd x-text="sessionMetric(selectedProfile.streams)" data-i18n-skip></dd>
+                <dt>Server to clients</dt><dd x-text="sessionMetric(selectedProfile.bytes_sent, true)" data-i18n-skip></dd>
+                <dt>Clients to server</dt><dd x-text="sessionMetric(selectedProfile.bytes_recv, true)" data-i18n-skip></dd>
+                <dt>Packets dropped by server</dt><dd x-text="sessionMetric(selectedProfile.dropped)" data-i18n-skip></dd>
               </dl>
               <p class="transport-detail-note">Traffic and drops cover currently connected sessions.</p>
             </section>
@@ -436,7 +440,7 @@
 <script>
 function transportHealthPage() {
   return {
-    profiles: [], summary: {}, workerOk: false, loaded: false, loading: false, error: '',
+    profiles: [], summary: {}, workerOk: false, sessionTotalsAvailable: true, loaded: false, loading: false, error: '',
     language: typeof qeliLang === 'function' ? qeliLang() : 'en',
     loadSequence: 0, pendingLoads: 0, destroyed: false,
     query: '', statusFilter: 'all', selectedName: null, generatedAt: 0, timer: null,
@@ -482,6 +486,7 @@ function transportHealthPage() {
         if (this.selectedName && !this.profiles.some(profile => profile.name === this.selectedName)) this.closeDetails();
         this.summary = response.summary || {};
         this.workerOk = !!response.worker_ok;
+        this.sessionTotalsAvailable = response.session_totals_available ?? this.workerOk;
         this.generatedAt = Number.isFinite(response.generated_at_ms) && response.generated_at_ms > 0 &&
           response.generated_at_ms <= 8.64e15 ? response.generated_at_ms : 0;
         this.loaded = true;
@@ -504,6 +509,11 @@ function transportHealthPage() {
     updatedAt() { return this.generatedAt ? new Date(this.generatedAt).toLocaleTimeString(this.language) : '—'; },
     number(value) { return Number.isFinite(value) ? value.toLocaleString(this.language) : '—'; },
     metric(value, bytes = false) { return this.workerOk && Number.isFinite(value) ? (bytes ? this.fmt(value) : this.number(value)) : '—'; },
+    sessionMetric(value, bytes = false) { return this.sessionTotalsAvailable ? this.metric(value, bytes) : '—'; },
+    profileState(profile) {
+      return this.workerOk && !this.sessionTotalsAvailable && profile.status === 'ready'
+        ? 'session_totals_unavailable' : profile.status;
+    },
     priorityAlert(profile) {
       if (profile.status === 'disabled') return null;
       return profile.alerts?.find(alert => alert.severity === 'critical') || profile.alerts?.[0] || null;
@@ -520,7 +530,7 @@ function transportHealthPage() {
     get visibleProfiles() {
       const query = this.query.trim().toLowerCase();
       return this.profiles.filter(profile => {
-        const statusMatches = this.statusFilter === 'all' || profile.status === this.statusFilter ||
+        const statusMatches = this.statusFilter === 'all' || this.profileState(profile) === this.statusFilter ||
           (this.statusFilter === 'attention' && this.priority(profile) >= 2);
         return statusMatches && (!query || profile.name.toLowerCase().includes(query) ||
           this.endpoint(profile).toLowerCase().includes(query) || this.protocol(profile).toLowerCase() === query);
@@ -536,10 +546,10 @@ function transportHealthPage() {
       const attention = this.profiles.filter(profile => this.priority(profile) >= 2).length;
       return [
         {label:'Total profiles', value:this.number(this.profiles.length)},
-        {label:'Active sessions', value:this.metric(this.summary.sessions)},
+        {label:'Active sessions', value:this.sessionMetric(this.summary.sessions)},
         {label:'Profiles needing attention', value:this.number(attention), highlight:attention > 0},
-        {label:'Packets dropped by server', value:this.metric(this.summary.dropped),
-          highlight:this.workerOk && this.summary.dropped > 0},
+        {label:'Packets dropped by server', value:this.sessionMetric(this.summary.dropped),
+          highlight:this.sessionTotalsAvailable && this.workerOk && this.summary.dropped > 0},
       ];
     },
     queueDepth(queue) { return this.number(queue.queued_packets) + ' / ' + this.number(queue.limit_packets); },
@@ -826,7 +836,7 @@ function transportHealthPage() {
     yesNo(value) { return this.translate(value ? 'On' : 'Off'); },
     statusLabel(status) {
       return this.translate({active:'Has active sessions', ready:'No active sessions', disabled:'Disabled',
-        unavailable:'Unavailable'}[status] || status);
+        unavailable:'Unavailable', session_totals_unavailable:'Session totals unavailable'}[status] || status);
     },
     statusClass(status) {
       return {active:'badge-green', ready:'badge-blue', disabled:'badge-gray', unavailable:'badge-red'}[status] || 'badge-gray';

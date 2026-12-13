@@ -330,14 +330,15 @@ for key in ("include", "exclude", "lan_subnet_ipv6"):
     if f'"{key}"' not in client_api_source:
         fail(client_api_path, 1, f"profile API must serialize {key}")
 
-# The Users table promises tunnel addresses, so it must merge active session IPs from the same
-# /api/clients source as the dashboard instead of displaying configured static values alone.
+# The Users table merges active dual-stack addresses from the per-account summary
+# with the static addresses. The usage API translates legacy worker replies.
 users_path = TEMPLATES / "users.html"
 users_source = users_path.read_text(encoding="utf-8")
-if "apiFetch('api/clients')" not in users_source or "addressRows(u)" not in users_source:
-    fail(users_path, 1, "users table must merge live and fixed tunnel addresses")
-if "session.addresses" not in users_source or "[session.ip]" not in users_source:
-    fail(users_path, 1, "users table must support dual-stack addresses and the legacy primary IP")
+if ("apiFetch('api/usage')" not in users_source or "row.active_addresses" not in users_source
+        or "addressRows(u)" not in users_source):
+    fail(users_path, 1, "users table must merge active and fixed tunnel addresses")
+if "apiFetch('api/clients')" in users_source:
+    fail(users_path, 1, "users table must use the per-account summary for live session data")
 
 control_path = ROOT / "qeli" / "src" / "server" / "control.rs"
 control_source = control_path.read_text(encoding="utf-8")

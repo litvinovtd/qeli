@@ -1,33 +1,56 @@
+use super::status::control;
+use crate::server::control::{control_socket_path, legacy_client_rows, AccountSessions};
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
 use axum::extract::{Path, State};
 use axum::Json;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-async fn control(cmd: Value) -> Option<Value> {
-    let reply = crate::server::control::send_command(
-        &crate::server::control::control_socket_path(),
-        &cmd.to_string(),
-    )
-    .await
-    .ok()?;
-    serde_json::from_str::<Value>(&reply).ok()
+fn legacy_account_sessions(rows: Vec<Value>) -> BTreeMap<String, AccountSessions> {
+    let mut accounts = BTreeMap::<String, AccountSessions>::new();
+    for client in rows {
+        let Some(username) = client["username"].as_str() else {
+            continue;
+        };
+        let account = accounts.entry(username.to_owned()).or_default();
+        account.count += 1;
+        if let Some(addresses) = client["addresses"]
+            .as_array()
+            .filter(|addresses| !addresses.is_empty())
+        {
+            account.addresses.extend(
+                addresses
+                    .iter()
+                    .filter_map(|addr| addr.as_str()?.parse::<std::net::IpAddr>().ok()),
+            );
+        } else if let Some(address) = client["ip"].as_str().and_then(|addr| addr.parse().ok()) {
+            account.addresses.insert(address);
+        }
+    }
+    accounts
 }
 
-fn online_session_counts(reply: &Option<Value>) -> HashMap<String, usize> {
-    reply
-        .as_ref()
-        .and_then(|v| v.get("clients"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|client| client.get("username").and_then(Value::as_str))
-        .fold(HashMap::new(), |mut counts, username| {
-            *counts.entry(username.to_string()).or_default() += 1;
-            counts
-        })
+async fn active_accounts() -> Result<BTreeMap<String, AccountSessions>, String> {
+    let reply = control(json!({"cmd":"account-sessions"}))
+        .await
+        .ok_or("VPN worker unavailable; live data is unknown")?;
+    if reply["error"].as_str() == Some("unknown command: account-sessions") {
+        return Ok(legacy_account_sessions(
+            legacy_client_rows(&control_socket_path(), None).await?,
+        ));
+    }
+    if reply["ok"].as_bool() != Some(true) {
+        return Err(reply["error"]
+            .as_str()
+            .unwrap_or("VPN worker rejected the query")
+            .to_owned());
+    }
+    let message = reply["message"]
+        .as_str()
+        .ok_or("VPN worker omitted active accounts")?;
+    serde_json::from_str(message).map_err(|error| error.to_string())
 }
 
 /// Per-user lifetime usage + caps for the panel. Reloads the worker-flushed
@@ -47,12 +70,10 @@ pub async fn get_usage(
         }
     };
 
-    let live = control(json!({ "cmd": "list-clients" })).await;
-    let clients = match super::status::checked_client_array(&live) {
-        Ok(clients) => clients,
+    let accounts = match active_accounts().await {
+        Ok(accounts) => accounts,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    let online_sessions = online_session_counts(&Some(json!({"clients":clients})));
 
     // Join against the exact external + inline users union selected by current server.conf.
     // A read/parse failure is surfaced instead of silently serving a boot-time ACL snapshot.
@@ -63,6 +84,7 @@ pub async fn get_usage(
     let mut out: Vec<Value> = Vec::new();
     for u in &db.users {
         let us = snap.get(&u.username);
+        let active = accounts.get(&u.username);
         out.push(json!({
             "username": u.username,
             "used_bytes": us.map(|x| x.used_bytes).unwrap_or(0),
@@ -72,8 +94,9 @@ pub async fn get_usage(
             "sessions": us.map(|x| x.sessions).unwrap_or(0),
             "data_limit_gb": u.data_limit_gb,
             "expire_at": u.expire_at,
-            "online": online_sessions.contains_key(&u.username),
-            "online_sessions": online_sessions.get(&u.username).copied().unwrap_or(0),
+            "online": active.is_some_and(|account| account.count > 0),
+            "online_sessions": active.map_or(0, |account| account.count),
+            "active_addresses": active.into_iter().flat_map(|account| &account.addresses).collect::<Vec<_>>(),
         }));
     }
     Ok(Json(json!({ "ok": true, "usage": out })))
@@ -121,20 +144,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn online_session_counts_groups_sessions_by_user() {
-        let reply = Some(json!({
-            "clients": [
-                { "username": "alice" },
-                { "username": "bob" },
-                { "username": "alice" },
-                { "profile": "missing-username" }
-            ]
-        }));
-
-        let counts = online_session_counts(&reply);
-        assert_eq!(counts.get("alice"), Some(&2));
-        assert_eq!(counts.get("bob"), Some(&1));
-        assert_eq!(counts.len(), 2);
-        assert!(online_session_counts(&None).is_empty());
+    fn legacy_accounts_merge_duplicate_sessions_and_preserve_both_families() {
+        let clients = json!([
+            {"username":"alice", "ip":"192.0.2.1"},
+            {"username":"alice", "addresses":["192.0.2.1","2001:db8::1"]},
+            {"username":"bob", "ip":"192.0.2.2"},
+            {"ip":"192.0.2.3"}
+        ]);
+        let accounts = legacy_account_sessions(clients.as_array().unwrap().clone());
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts["alice"].count, 2);
+        assert_eq!(accounts["alice"].addresses.len(), 2);
+        assert_eq!(accounts["bob"].count, 1);
     }
 }

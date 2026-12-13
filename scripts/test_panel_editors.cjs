@@ -16,7 +16,7 @@ function component(file, factory, overrides = {}) {
   const events = [];
   const context = {
     clearInterval() {}, clearTimeout() {}, setTimeout() { return 0; },
-    console, document: { readyState: 'loading', hidden: false, addEventListener() {}, removeEventListener() {}, getElementById() { return null; } }, window: {},
+    console, URLSearchParams, document: { readyState: 'loading', hidden: false, addEventListener() {}, removeEventListener() {}, getElementById() { return null; } }, window: {},
     qeliT: s => s, qeliTf: s => s, qeliConfirm: async () => true,
     apiFetch: async () => ({ ok: true }), fetch: async () => ({ json: async () => ({ ok: false }) }),
     ...overrides,
@@ -34,6 +34,11 @@ function component(file, factory, overrides = {}) {
   const model = context[factory]();
   model.$dispatch = (...args) => events.push(args);
   return { model, context, events, html };
+}
+function clientPageReply(url, clients, total = clients.length) {
+  const params = new URLSearchParams(url.split('?')[1]);
+  const page = Number(params.get('page')), perPage = Number(params.get('per_page'));
+  return {ok:true, clients, pagination:{page, per_page:perPage, total, pages:Math.ceil(total / perPage)}};
 }
 async function check(name, fn) { await fn(); passed++; console.log('PASS ' + name); }
 function userMutationFixture() {
@@ -79,6 +84,18 @@ async function main() {
     assert.equal(model.loadErrorLabel(),'Showing the last successful snapshot');
     assert.equal(model.snapshotTime(),lastUpdate);
     assert.equal(model.visibleProfiles[0].name,'busy');
+    response={ok:true,worker_ok:true,session_totals_available:false,profiles:[
+      {name:'vpn',status:'ready',alerts:[],sessions:0,direct_pairs:2}
+    ],summary:{sessions:0,dropped:0}};
+    await model.refresh();
+    assert(model.workerOk && !model.sessionTotalsAvailable);
+    assert.equal(model.sessionMetric(model.profiles[0].sessions),'—');
+    assert.equal(model.metric(model.profiles[0].direct_pairs),'2');
+    assert.equal(model.statusLabel(model.profileState(model.profiles[0])),'Session totals unavailable');
+    model.statusFilter='ready';
+    assert.equal(model.visibleProfiles.length,0);
+    model.statusFilter='session_totals_unavailable';
+    assert.equal(model.visibleProfiles.length,1);
     response={ok:true,worker_ok:false,profiles:[],summary:{sessions:0,dropped:0}};
     await model.refresh();
     assert(model.loaded && !model.workerOk && !model.error);
@@ -286,6 +303,129 @@ async function main() {
     const [key, timer] = timers.entries().next().value; timers.delete(key);
     const running = timer.fn(); assert.equal(timers.size, 0); pending.stop(); finish(false); await running;
     assert.equal(timers.size, 0);
+  });
+  await check('worker restart requires a new worker with the requested readiness', async () => {
+    let now=0;
+    const replies=[
+      {ok:true,worker_ok:true,worker_pid:11,supervisor_instance:'parent'},
+      {ok:false,worker_ok:true,worker_pid:12,supervisor_instance:'parent',kind:'profiles_not_ready',enabled_profiles:true},
+      {ok:true,worker_ok:true,worker_pid:12,supervisor_instance:'other'},
+      {ok:true,worker_ok:true,worker_pid:12,supervisor_instance:'parent'},
+    ];
+    let enabled=true;
+    const {context}=component('layout.html','app',{
+      Date:{now:()=>now},setTimeout(fn,delay){now+=delay;queueMicrotask(fn);},
+      apiFetch:async(url, options)=>{
+        if(url==='api/server/restart') {
+          assert.equal(options.method,'POST');
+          return {ok:true,worker_pid:11,supervisor_instance:'parent',enabled_profiles:enabled};
+        }
+        assert.equal(url,'api/ready');
+        return replies.shift();
+      },
+    });
+    assert.equal(await context.restartServer(),true);
+    assert.equal(replies.length,0);
+    enabled=false;
+    replies.push({ok:false,worker_ok:true,worker_pid:12,supervisor_instance:'parent',kind:'profiles_not_ready',enabled_profiles:false});
+    assert.equal(await context.restartServer(),true);
+    enabled=true;
+    replies.push({ok:true,worker_ok:true,worker_pid:11,supervisor_instance:'parent'});
+    assert.equal(await context.restartServer(2000),false);
+  });
+  await check('worker restart rejects a different loaded configuration revision', async () => {
+    let now=0;
+    const {context}=component('layout.html','app',{
+      Date:{now:()=>now},setTimeout(fn,delay){now+=delay;queueMicrotask(fn);},
+      apiFetch:async(url, options)=>{
+        if(url==='api/server/restart') {
+          assert.deepEqual(JSON.parse(options.body),{expected_revision:'rev-a'});
+          return {ok:true,worker_pid:11,supervisor_instance:'parent',enabled_profiles:true,config_revision:'rev-a'};
+        }
+        return {ok:true,worker_ok:true,worker_pid:12,supervisor_instance:'parent',config_revision:'rev-b'};
+      },
+    });
+    await assert.rejects(context.restartServer(undefined,'rev-a'),/requested configuration revision/);
+  });
+  await check('full restart confirms a different panel and surfaces the old panel failure', async () => {
+    let now=0;
+    let loseResponse=false;
+    const replies=[];
+    const {context}=component('layout.html','app',{
+      Date:{now:()=>now},setTimeout(fn,delay){now+=delay;queueMicrotask(fn);},
+      fetch:async(url, options)=>{
+        assert.equal(url,'api/server/full-restart');
+        assert.equal(options.method,'POST');
+        assert.deepEqual(JSON.parse(options.body),{expected_revision:'rev-a'});
+        if(loseResponse) throw new Error('interrupted response');
+        return {json:async()=>({ok:true,supervisor_instance:'old',restart_id:'attempt-b',config_revision:'rev-a'})};
+      },
+      apiFetch:async(url)=>{
+        const [expectedUrl, response]=replies.shift();
+        assert.equal(url,expectedUrl);
+        return response;
+      },
+    });
+    const old={ok:true,supervisor_instance:'old'};
+    const fresh={ok:true,supervisor_instance:'new',config_revision:'rev-a'};
+    const worker={...fresh,worker_ok:true,worker_pid:23};
+    const statusUrl='api/status?restart_id=attempt-b';
+    const apply=(timeout)=>context.fullRestartServer(timeout,'rev-a');
+    replies.push(['api/status',old],
+      [statusUrl,{...old,restart_id:'attempt-a',restart_error:'unrelated failure'}],
+      [statusUrl,{...old,restart_id:'attempt-b',restart_error:'systemctl refused'}]);
+    const failed=await apply();
+    assert.equal(failed.ok,false);
+    assert.equal(failed.error,'systemctl refused');
+    assert.equal(replies.length,0);
+    replies.push(['api/status',old],[statusUrl,{...old,restart_id:'attempt-b',restart_error:null}],
+      [statusUrl,fresh],['api/ready',{...worker,ok:false,kind:'profiles_not_ready',enabled_profiles:true}],
+      [statusUrl,fresh],['api/ready',worker]);
+    assert.equal((await apply()).cameBack,true);
+    replies.push(['api/status',old],[statusUrl,fresh],['api/ready',{...worker,config_revision:'rev-b'}]);
+    assert.match((await apply()).error,/requested configuration revision/);
+    replies.push(['api/status',old],[statusUrl,{...fresh,config_revision:'rev-b'}]);
+    assert.match((await apply()).error,/requested configuration revision/);
+    replies.push(['api/status',old],[statusUrl,old]);
+    assert.equal((await apply(2000)).cameBack,false);
+    loseResponse=true;
+    replies.push(['api/status',old],['api/status',{...old,restart_error:'unrelated failure'}],
+      ['api/status',fresh],['api/ready',worker]);
+    assert.equal((await apply()).cameBack,true);
+  });
+  await check('full restart with a lost reply and no saved revision still waits for the VPN worker', async () => {
+    let now = 0;
+    let readinessChecks = 0;
+    let statusChecks = 0;
+    const { context } = component('layout.html', 'app', {
+      Date: { now: () => now },
+      setTimeout(fn, delay) { now += delay; queueMicrotask(fn); },
+      fetch: async () => { throw new Error('interrupted response'); },
+      apiFetch: async (url) => {
+        if (url === 'api/status') {
+          return { ok: true, supervisor_instance: statusChecks++ === 0 ? 'old' : 'new' };
+        }
+        assert.equal(url, 'api/ready');
+        readinessChecks++;
+        return { ok: false, supervisor_instance: 'new', worker_ok: false };
+      },
+    });
+    const result = await context.fullRestartServer(3000);
+    assert.equal(result.cameBack, false);
+    assert.equal(readinessChecks, 2);
+  });
+  await check('panel header shows unknown session totals without marking the server offline', async () => {
+    let response={ok:true,worker_ok:true,session_totals_available:true,client_count:9};
+    const {model}=component('layout.html','app',{apiFetch:async()=>response});
+    await model.fetchStatus();
+    assert.equal(model.activeInboundSessions,9);
+    response={...response,session_totals_available:false,client_count:0};
+    await model.fetchStatus();
+    assert.equal(model.activeInboundSessions,'—');
+    assert(model.serverOk);
+    response={ok:true,worker_ok:true,client_count:0};
+    await model.fetchStatus();
+    assert.equal(model.activeInboundSessions,0);
   });
   await check('three failed cycles pause every poll and only explicit resume can restart them', async () => {
     const timers = new Map(); let next=0, calls=0, finish;
@@ -822,7 +962,7 @@ async function main() {
   });
 
   for (const [file, factory, method, errorKey, success, dataKey] of [
-    ['dashboard.html','dashboard','load','loadError',url => url.endsWith('status') ? {ok:true,profiles:[],warnings:[]} : {ok:true,clients:[{username:'fresh'}]},'clients'],
+    ['dashboard.html','dashboard','load','loadError',url => url.endsWith('status') ? {ok:true,profiles:[],warnings:[]} : clientPageReply(url,[{username:'fresh'}]),'clients'],
     ['client.html','clientPage','refresh','loadError',() => ({ok:true,profiles:[{name:'fresh'}]}),'profiles'],
     ['users.html','usersPage','load','loadError',url => url.endsWith('users') ? {ok:true,users:[{username:'fresh'}]} : {ok:true,usage:[],clients:[],groups:{},config:{profiles:[]}},'users'],
     ['layout.html','app','fetchStatus','statusError',() => ({ok:true,client_count:7,version:'0.8.2'}),'activeInboundSessions'],
@@ -848,6 +988,71 @@ async function main() {
       assert.equal(JSON.stringify(model[dataKey]),snapshot);
     });
   }
+  await check('dashboard pages and filters sessions without truncating server totals',async()=>{
+    const requests=[];
+    let matching=24000;
+    let shrinkAgain=false;
+    let totalsAvailable=true;
+    const {model}=component('dashboard.html','dashboard',{apiFetch:async url=>{
+      if(url==='api/status') return {ok:true,worker_ok:true,session_totals_available:totalsAvailable,
+        profiles:[],client_count:24000,bytes_sent:9500,bytes_recv:4500};
+      assert(url.startsWith('api/clients?'));
+      const params=new URLSearchParams(url.split('?')[1]);
+      requests.push(Object.fromEntries(params));
+      if(shrinkAgain && params.get('page')==='2') matching=40;
+      const start=(Number(params.get('page'))-1)*Number(params.get('per_page'));
+      const rows=start>=matching?[]:[{username:'fixture'}];
+      return clientPageReply(url,rows,matching);
+    }});
+    await model.load();
+    assert.equal(model.totalClients,24000); assert.equal(model.sentBytes,9500);
+    assert.equal(model.clients.length,1); assert.equal(model.pageCount,480);
+    await model.setPage(480); assert.equal(requests.at(-1).page,'480');
+    matching=51;
+    shrinkAgain=true;
+    await model.load(true);
+    assert.deepEqual(requests.slice(-3).map(query=>query.page),['480','2','1']);
+    assert.equal(model.safePage,1);
+    assert.equal(model.clients[0].username,'fixture');
+    matching=51;
+    model.sortMode='drops_desc'; model.search='alice'; model.filterProfile='vpn';
+    model.pageSize=25;
+    await model.resetPage();
+    assert.deepEqual(requests.at(-1),{page:'1',per_page:'25',sort:'drops_desc',search:'alice',profile:'vpn'});
+    assert.equal(model.totalClients,24000); assert.equal(model.matchingCount,51);
+    totalsAvailable=false;
+    await model.load();
+    assert.equal(model.sessionTotalsAvailable,false);
+    assert.equal(model.totalSent,'—');
+    assert.equal(model.totalRecv,'—');
+    assert.equal(model.clients[0].username,'fixture');
+  });
+
+  await check('dashboard keeps page labels tied to rows when the next page fails',async()=>{
+    let finish;
+    const {model}=component('dashboard.html','dashboard',{apiFetch:async url=>{
+      if(url==='api/status') return {ok:true,profiles:[],client_count:100};
+      const params=new URLSearchParams(url.split('?')[1]);
+      if(params.get('page')==='2') return new Promise(resolve=>{finish=resolve;});
+      return clientPageReply(url,[{username:'page one'}],100);
+    }});
+    await model.load();
+    const pending=model.setPage(2);
+    assert.equal(model.pageLabel,'Page 1 of 2');
+    assert.equal(model.clients[0].username,'page one');
+    finish({ok:false,error:'fixture refusal'});
+    await pending;
+    assert.equal(model.pageLabel,'Page 1 of 2');
+    assert.equal(model.clients[0].username,'page one');
+
+    const retry=model.load(true);
+    finish(clientPageReply('api/clients?page=2&per_page=50',[{username:'page two'}],100));
+    await retry;
+    assert.equal(model.pageLabel,'Page 2 of 2');
+    assert.equal(model.pageFrom,51);
+    assert.equal(model.clients[0].username,'page two');
+  });
+
   await check('dashboard metrics own freshness and do not revive after destroy',async()=>{
     const pending=[];const {model}=component('dashboard.html','dashboard',{apiFetch:url=>new Promise(resolve=>pending.push({url,resolve}))});
     const old=model.loadMetrics(), fresh=model.loadMetrics(); const background=model.loadMetrics(true);assert.equal(pending.length,4);await background;
@@ -912,10 +1117,14 @@ async function main() {
   });
   await check('users usage errors are visible and an obsolete failure cannot clear newer addresses',async()=>{
     const pending=[];const {model,context}=component('users.html','usersPage',{apiFetch:url=>new Promise(resolve=>pending.push({url,resolve}))});
-    const old=model.loadUsage(),fresh=model.loadUsage();const background=model.loadUsage(true);assert.equal(pending.length,4);await background;
-    for(const req of pending.slice(2))req.resolve(req.url.endsWith('usage')?{ok:true,usage:[{username:'A',online:true}]}:{ok:true,clients:[{username:'A',ip:'10.1.2.3'}]});await fresh;
-    for(const req of pending.slice(0,2))req.resolve({ok:false,error:'obsolete'});await old;
+    const old=model.loadUsage(),fresh=model.loadUsage();const background=model.loadUsage(true);assert.equal(pending.length,2);await background;
+    assert(pending.every(req=>req.url==='api/usage'));
+    pending[1].resolve({ok:true,usage:[{username:'A',online:true,active_addresses:['10.1.2.3','2001:db8::1']}]});await fresh;
+    pending[0].resolve({ok:false,error:'obsolete'});await old;
     assert.equal(model.activeAddressesByUser.A[0],'10.1.2.3');assert.equal(model.readErrors.usage,'');
+    const addresses=model.addressRows({username:'A',static_ipv6:'2001:db8::1'});
+    assert.equal(addresses.length,2);
+    assert(addresses[1].active && addresses[1].fixed);
     context.apiFetch=async()=>({ok:false,error:'current failure'});await model.loadUsage();assert.match(model.readErrors.usage,/current failure/);assert.equal(Object.keys(model.activeAddressesByUser).length,0);assert.equal(model.usage.length,1);
   });
   await check('client import completion and duplicate submits belong to the original import modal',async()=>{
@@ -926,7 +1135,7 @@ async function main() {
 
   for(const kind of ['dashboard','client','users'])await check(kind+' rejects malformed collection replies without corrupting the snapshot',async()=>{
     const factory=kind==='client'?'clientPage':kind==='users'?'usersPage':'dashboard';const {model,context}=component(kind+'.html',factory);
-    let healthy=true;context.apiFetch=async url=>url.endsWith('clients')?{ok:true,clients:healthy?[]:'broken'}:url.endsWith('profiles')?{ok:true,profiles:healthy?[]:'broken'}:url.endsWith('users')?{ok:true,users:healthy?[]:'broken'}:url.endsWith('config')?{ok:true,config:{profiles:[]}}:{ok:true,profiles:[],usage:[],groups:{}};
+    let healthy=true;context.apiFetch=async url=>url.startsWith('api/clients?')?(healthy?clientPageReply(url,[]):{ok:true,clients:'broken'}):url.endsWith('profiles')?{ok:true,profiles:healthy?[]:'broken'}:url.endsWith('users')?{ok:true,users:healthy?[]:'broken'}:url.endsWith('config')?{ok:true,config:{profiles:[]}}:{ok:true,profiles:[],usage:[],groups:{}};
     await model.load();healthy=false;await model.load();assert(model.loadError);assert(Array.isArray(kind==='dashboard'?model.clients:kind==='client'?model.profiles:model.users));
   });
 
@@ -1126,7 +1335,7 @@ async function main() {
       let restarts=0;const {model}=readyEditor(false,{qeliConfirm:async()=>mode!=='cancel',apiFetch:async()=>{if(mode==='new draft')model.cfg.logging.level='later';return mode==='fail'?{ok:false,error:'fixture refused'}:{ok:true,revision:'r2'};},fullRestartServer:async()=>{restarts++;return{ok:true,cameBack:true};}});
       model.cfg.logging.level='draft';model.dirty=true;await model.applyRestart();assert.equal(restarts,0);assert.equal(model.action,null);assert(!model.restarting);
     }
-    let finish,calls=0;const {model}=readyEditor(false,{fullRestartServer:()=>{calls++;return new Promise(r=>finish=r);}});model.needsFullRestart=true;const p=model.applyRestart();await model.applyRestart();assert.equal(calls,1);finish({ok:true,cameBack:false});await p;assert(model.needsFullRestart);
+    let finish,calls=0;const {model}=readyEditor(false,{fullRestartServer:(_,revision)=>{assert.equal(revision,model.revision);calls++;return new Promise(r=>finish=r);}});model.needsFullRestart=true;const p=model.applyRestart();await model.applyRestart();assert.equal(calls,1);finish({ok:true,cameBack:false});await p;assert(model.needsFullRestart);
   });
   await check('identity read failures retain keys, newest response wins and only public fields are retained',async()=>{
     const {model,context}=component('config.html','configPage');const pending=[];context.apiFetch=()=>new Promise(r=>pending.push(r));

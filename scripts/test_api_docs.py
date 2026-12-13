@@ -13,7 +13,7 @@ from urllib.parse import unquote
 from jsonschema import Draft202012Validator
 import yaml
 
-from build_api_docs import ASSETS, MARKDOWN, ROOT, ContractLoader, operations, verify_routes
+from build_api_docs import ASSETS, MARKDOWN, ROOT, ContractLoader, operations, render_page, verify_routes
 
 
 REVISION = "ab" * 32
@@ -56,6 +56,13 @@ class ApiDocsTests(unittest.TestCase):
         alias = operation.get("x-qeli-alias-for")
         original = self.methods[verb, alias] if alias else operation
         return original["x-qeli-examples"], alias
+
+    def test_both_portal_languages_render(self):
+        for language in ("en", "ru"):
+            with self.subTest(language=language):
+                html = render_page(self.spec, language, "test")
+                self.assertIn('id="get-api-clients"', html)
+                self.assertIn("restart_id", html)
 
     def test_routes_examples_and_schemas(self):
         verify_routes(self.spec)
