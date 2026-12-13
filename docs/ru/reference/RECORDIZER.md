@@ -83,6 +83,38 @@ TCP ACK) и управляющие сообщения не группируют�
 Если следующая запись той же группы зависнет, уже принятые записи останутся
 в счётчике. Счётчик отражает локальную запись в сокет. Доставку пиру он не подтверждает.
 
+### Пакетная запись TCP OBFS и OBFS-AWG по запросу
+
+В сборках с этой поддержкой **`QELI_OBFS_SOCKET_BATCH=1`** включает группировку
+для Linux TCP OBFS с `fronting = websocket`, в том числе OBFS-AWG. В серверном
+профиле требуется явное `obf.recordizer.policy = off`. При `prefer` (включая
+fallback в legacy) и `required` ветка не включается. UDP, настоящий Reality-TLS/H2,
+профили с traffic shaping или нормализацией не затрагиваются. Без переменной или
+при `QELI_OBFS_SOCKET_BATCH=0` группировка OBFS выключена; дефолт FakeTLS не меняется.
+
+Переменная задаётся **в окружении сервера**, не в INI. При ручном запуске:
+
+```bash
+QELI_OBFS_SOCKET_BATCH=1 qeli server --config /etc/qeli/server.conf
+```
+
+Для `systemd` добавьте через `systemctl edit qeli.service`:
+
+```ini
+[Service]
+Environment="QELI_OBFS_SOCKET_BATCH=1"
+```
+
+Перезапустите сервер (`systemctl restart qeli.service`) и переподключите клиентов.
+Совместимый клиент получает разрешение в аутентифицированном ответе, отдельный
+клиентский opt-in не нужен. Если на сервере также задано
+`QELI_LEGACY_SOCKET_BATCH=0`, этот выключатель имеет приоритет и отключает
+группировку для новых сессий на обеих сторонах. Такой выключатель только у
+клиента отключает только его отправку. Для выключения **только OBFS** удалите
+`QELI_OBFS_SOCKET_BATCH` из окружения сервера или задайте `0`, затем перезапустите
+сервер. Для проверки ищите в журнале `OBFS legacy socket batching enabled`
+или `OBFS-AWG legacy socket batching enabled`.
+
 ### Пакетная запись готовых записей Recordizer (opportunistic)
 
 `QELI_RECORDIZER_SOCKET_BATCH=1` в окружении **сервера** разрешает отдельную

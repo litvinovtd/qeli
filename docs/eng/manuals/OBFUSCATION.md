@@ -49,6 +49,10 @@ In 0.8.7, eligible Linux TCP FakeTLS profiles with explicit `off` can group
 already-encrypted legacy records for socket writes. This does not change the selected
 obfuscation mode or enable Recordizer. See [eligibility and opt-out](../reference/RECORDIZER.md#legacy-tcp-faketls-socket-batching-087).
 
+For Linux TCP OBFS and OBFS-AWG with WebSocket fronting and explicit `off`,
+the server can enable legacy socket batching with `QELI_OBFS_SOCKET_BATCH=1`. It is off by
+default. See [how to enable and disable it](../reference/RECORDIZER.md#opt-in-tcp-obfs-and-obfs-awg-socket-batching).
+
 ## 2. Recommended default
 
 Put this block in every new server profile. These are the shipped balanced values:

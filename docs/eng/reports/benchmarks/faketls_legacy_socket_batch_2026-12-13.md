@@ -285,6 +285,15 @@ Three matched-load repeats at 250 Mbps in `required/opportunistic` after the ini
 | `tcp-obfs-awg` | off | default | no / no | 722.5 / 0 / 0 | 249.99 / 0.0000 / 0 |
 | `udp-faketls-awg` | off | default | no / no | 1221.0 / 1073 / 603 | 249.99 / 0.0000 / 0 |
 
+### Separate OBFS setting
+
+Follow-up validation did not expand the FakeTLS default. In the current code,
+Linux TCP OBFS and OBFS-AWG with WebSocket fronting and explicit `off` require
+the server environment opt-in `QELI_OBFS_SOCKET_BATCH=1`. `QELI_LEGACY_SOCKET_BATCH=0` takes
+precedence. The tables above describe the named historical binaries; renaming
+the switch does not change their settings or results. See the
+[current instructions](../../reference/RECORDIZER.md#opt-in-tcp-obfs-and-obfs-awg-socket-batching).
+
 ## Ready Recordizer socket batching A/B (0.8.7)
 
 Separate run on 13 December 2026, **20:29–20:43 Moscow time**. Lab amd64 candidate 0.8.7, SHA-256 `cbbe1a24c67b7ab32a0dc4fb42565712d1c59c213460c77616d82964f2d470d1`: `5a83f5d6` plus the candidate patches. The binary also contained a separate OBFS legacy opt-in, but it was off for this series; the logs confirmed that legacy grouping was inactive. This is not a benchmark of a published artifact.

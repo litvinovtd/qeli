@@ -3636,6 +3636,10 @@ TCP `plain`, `fake-tls`, `reality-tls`, `obfs`/WebSocket/AWG и UDP `fake-tls`, 
 Чтобы её выключить, задайте `QELI_LEGACY_SOCKET_BATCH=0` в окружении процесса,
 не в INI. Это не меняет `obf.recordizer.policy`.
 
+`QELI_OBFS_SOCKET_BATCH=1` — отдельная серверная переменная окружения для пакетной записи TCP
+OBFS/OBFS-AWG при явном `off`; это не ключ INI. Без неё режим выключен.
+[`QELI_LEGACY_SOCKET_BATCH=0` имеет приоритет](../reference/RECORDIZER.md#пакетная-запись-tcp-obfs-и-obfs-awg-по-запросу).
+
 `QELI_RECORDIZER_SOCKET_BATCH=1` — отдельная серверная переменная окружения для
 [записи готовых записей Recordizer](../reference/RECORDIZER.md#пакетная-запись-готовых-записей-recordizer-opportunistic).
 Требует согласованного `opportunistic`, по умолчанию выключена и не меняет `timed`.

@@ -39,6 +39,9 @@
   OBFS **+6,5% / +4,6%**, OBFS-AWG **+3,7% / +2,8%** (IPv4 download / IPv6 upload).
   При равной скорости с опцией не было TUN drops и ретрансляций;
   на насыщении счётчики потерь улучшились не везде. [Методика, SHA и таблицы A/B](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/ru/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md#ab-готовых-записей-recordizer-087).
+- TCP OBFS и OBFS-AWG на Linux: пакетная запись выключена по умолчанию;
+  `QELI_OBFS_SOCKET_BATCH=1` в окружении сервера включает её при явном `off` и WebSocket-fronting.
+  [Условия и откат](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/ru/reference/RECORDIZER.md#пакетная-запись-tcp-obfs-и-obfs-awg-по-запросу).
 
 ## English
 
@@ -75,4 +78,7 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   (IPv4 download / IPv6 upload). The batching arm had no TUN drops or retransmits
   at matched load; saturation counters did not improve everywhere.
   [Methodology, SHA and A/B tables](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/eng/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md#ready-recordizer-socket-batching-ab-087).
+- Linux TCP OBFS and OBFS-AWG socket batching stays off by default. Set
+  `QELI_OBFS_SOCKET_BATCH=1` in the server environment with explicit `off` and WebSocket fronting.
+  [Eligibility and rollback](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/eng/reference/RECORDIZER.md#opt-in-tcp-obfs-and-obfs-awg-socket-batching).
 - Direct Peer indexes VPN addresses and IPv4 prefixes before checking the grant.

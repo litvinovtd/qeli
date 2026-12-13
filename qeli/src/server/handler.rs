@@ -3583,9 +3583,14 @@ async fn run_stream<R, W>(
         && recordizer.is_none()
         && !shaping_on
         && offer_legacy_socket_batch(pcfg);
-    let mut legacy_writes = LegacySocketBatch::default();
-    if legacy_socket_batch {
-        log::info!("FakeTLS legacy socket batching enabled (server)");
+    let legacy_socket_batch_mode = crate::protocol::stream_io::legacy_socket_batch_mode(
+        &pcfg.obfuscation.mode,
+        pcfg.obfuscation.awg.enabled,
+    )
+    .filter(|_| legacy_socket_batch);
+    let mut legacy_writes = LegacySocketBatch::for_mode(legacy_socket_batch_mode);
+    if let Some(mode) = legacy_socket_batch_mode {
+        log::info!("{mode} legacy socket batching enabled (server)");
     }
 
     // Reapers and cancellation supervise the whole pump, not individual select
@@ -5006,16 +5011,24 @@ pub(crate) fn build_auth_error(reason: &str) -> String {
     format!("ERR:{reason}")
 }
 
-fn offer_legacy_socket_batch(p: &crate::config::server::ProfileConfig) -> bool {
+fn legacy_socket_batch_profile(p: &crate::config::server::ProfileConfig, obfs_opt_in: bool) -> bool {
     let obf = &p.obfuscation;
     p.bind.transport == "tcp"
-        && obf.mode == "fake-tls"
         && obf.recordizer.is_off()
-        && !obf.awg.enabled
         && !obf.traffic_shaping.enabled
         && !obf.traffic_normalization.enabled
         && !(obf.tls.reality_proxy.enabled && obf.tls.reality_proxy.real_tls)
-        && crate::protocol::stream_io::legacy_socket_batch_allowed()
+        && match obf.mode.as_str() {
+            "fake-tls" => !obf.awg.enabled,
+            "obfs" => obfs_opt_in && obf.fronting == "websocket",
+            _ => false,
+        }
+}
+
+fn offer_legacy_socket_batch(p: &crate::config::server::ProfileConfig) -> bool {
+    use crate::protocol::stream_io::{legacy_socket_batch_allowed, obfs_socket_batch_requested};
+    legacy_socket_batch_allowed()
+        && legacy_socket_batch_profile(p, obfs_socket_batch_requested())
 }
 
 fn recordizer_socket_batch_profile(
@@ -5360,6 +5373,55 @@ pub(crate) fn prepare_auth_ok(
         "AuthOK exceeds the encrypted record budget"
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod obfs_socket_batch_policy_tests {
+    use super::legacy_socket_batch_profile;
+    use crate::config::server::ProfileConfig;
+
+    #[test]
+    fn legacy_socket_batch_obfs_requires_explicit_opt_in() {
+        let mut p = ProfileConfig::default();
+        p.bind.transport = "tcp".into();
+        p.obfuscation.traffic_shaping.enabled = false;
+        p.obfuscation.traffic_normalization.enabled = false;
+        p.obfuscation.tls.reality_proxy.enabled = false;
+        p.obfuscation.recordizer.policy = "off".into();
+        p.obfuscation.mode = "fake-tls".into();
+        p.obfuscation.awg.enabled = false;
+        assert!(legacy_socket_batch_profile(&p, false));
+        p.obfuscation.awg.enabled = true;
+        assert!(!legacy_socket_batch_profile(&p, true));
+        p.obfuscation.mode = "obfs".into();
+        p.obfuscation.fronting = "websocket".into();
+        for awg in [false, true] {
+            p.obfuscation.awg.enabled = awg;
+            assert!(!legacy_socket_batch_profile(&p, false));
+            assert!(legacy_socket_batch_profile(&p, true));
+        }
+        p.obfuscation.fronting = "none".into();
+        assert!(!legacy_socket_batch_profile(&p, true));
+        p.obfuscation.fronting = "websocket".into();
+        for policy in ["prefer", "required"] {
+            p.obfuscation.recordizer.policy = policy.into();
+            assert!(!legacy_socket_batch_profile(&p, true));
+        }
+        p.obfuscation.recordizer.policy = "off".into();
+        p.obfuscation.traffic_shaping.enabled = true;
+        assert!(!legacy_socket_batch_profile(&p, true));
+        p.obfuscation.traffic_shaping.enabled = false;
+        p.obfuscation.traffic_normalization.enabled = true;
+        assert!(!legacy_socket_batch_profile(&p, true));
+        p.obfuscation.traffic_normalization.enabled = false;
+        p.bind.transport = "udp".into();
+        assert!(!legacy_socket_batch_profile(&p, true));
+        p.bind.transport = "tcp".into();
+        for mode in ["plain", "reality-tls"] {
+            p.obfuscation.mode = mode.into();
+            assert!(!legacy_socket_batch_profile(&p, true));
+        }
+    }
 }
 
 #[cfg(test)]

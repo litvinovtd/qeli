@@ -37,6 +37,8 @@
   готовые legacy-записи при записи в сокет, без таймера и без смены формата.
   `QELI_LEGACY_SOCKET_BATCH=0` отключает группировку. См.
   [условия применения](docs/ru/reference/RECORDIZER.md#пакетная-запись-tcp-faketls-без-recordizer-087).
+- Linux TCP OBFS/OBFS-AWG: пакетная запись по явному запросу через `QELI_OBFS_SOCKET_BATCH=1`
+  в окружении сервера при Recordizer `off`; дефолт не меняется.
 
 ## [0.8.6] — 2026-12-11
 

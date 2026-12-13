@@ -4662,7 +4662,7 @@ type SlotProbeRequest = Arc<std::sync::Mutex<Option<crate::protocol::tcp_slot_pr
 
 #[derive(Clone)]
 struct StreamPump {
-    legacy_socket_batch: bool,
+    legacy_socket_batch_mode: Option<&'static str>,
     recordizer_socket_batch: bool,
     #[cfg(feature = "experimental-roaming")]
     slot_probe: Option<SlotProbeRequest>,
@@ -6528,10 +6528,12 @@ where
                 .clone()
                 .map(crate::protocol::recordizer::Recordizer::new);
             use crate::protocol::stream_io::{legacy_socket_bulk, LegacySocketBatch, LEGACY_SOCKET_BATCH_MAX};
-            let legacy_socket_batch = cfg.legacy_socket_batch && !shaping_on;
-            let mut legacy_writes = LegacySocketBatch::default();
-            if legacy_socket_batch {
-                log::info!("FakeTLS legacy socket batching enabled (client)");
+            let legacy_socket_batch_mode = cfg.legacy_socket_batch_mode.filter(|_| !shaping_on);
+            let legacy_socket_batch = legacy_socket_batch_mode.is_some();
+            let legacy_byte_exact_progress = legacy_socket_batch_mode == Some("FakeTLS");
+            let mut legacy_writes = LegacySocketBatch::for_mode(legacy_socket_batch_mode);
+            if let Some(mode) = legacy_socket_batch_mode {
+                log::info!("{mode} legacy socket batching enabled (client)");
             }
             use crate::protocol::stream_io::RecordizerSocketBatch;
             let recordizer_socket_batch = cfg.recordizer_socket_batch && !shaping_on;
@@ -6646,9 +6648,10 @@ where
                                     );
                                     drop(packet);
                                     if !bulk || !encrypted {
-                                        if legacy_writes.flush_counted(&mut write_half, &legacy_write_progress,
-                                            |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
+                                        if legacy_writes.flush_for_carrier(&mut write_half, &legacy_write_progress,
+                                            legacy_byte_exact_progress, |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
                                         {
+                                            if !legacy_byte_exact_progress { in_flight.invalidate(); }
                                             break 'writer;
                                         }
                                     }
@@ -6667,9 +6670,10 @@ where
                                         in_flight.finish_bytes(data_len, false);
                                     }
                                 }
-                                if legacy_writes.flush_counted(&mut write_half, &legacy_write_progress,
-                                    |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
+                                if legacy_writes.flush_for_carrier(&mut write_half, &legacy_write_progress,
+                                    legacy_byte_exact_progress, |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
                                 {
+                                    if !legacy_byte_exact_progress { in_flight.invalidate(); }
                                     break 'writer;
                                 }
                                 last_tx_ms = base.elapsed().as_millis() as u64;
@@ -7438,14 +7442,20 @@ where
             && recordizer.as_ref().is_some_and(|mux| mux.opportunistic)
             && pushed_obf.as_ref().is_some_and(|p| p.tcp_recordizer_socket_batch)
             && crate::protocol::stream_io::recordizer_socket_batch_client_allowed(),
-        legacy_socket_batch: config.obfuscation.mode == "fake-tls"
-            && framing == Framing::Tls
-            && !config.obfuscation.awg.enabled
-            && !eff_obf.traffic_normalization.enabled
-            && recordizer.is_none()
-            // No mux does not imply server policy=off: prefer may fall back.
-            && pushed_obf.as_ref().is_some_and(|p| p.tcp_legacy_socket_batch)
-            && crate::protocol::stream_io::legacy_socket_batch_allowed(),
+        legacy_socket_batch_mode: crate::protocol::stream_io::legacy_socket_batch_mode(
+            &config.obfuscation.mode,
+            config.obfuscation.awg.enabled,
+        )
+        .filter(|_| {
+            framing == Framing::Tls
+                && (config.obfuscation.mode != "obfs"
+                    || config.obfuscation.fronting == "websocket")
+                && !eff_obf.traffic_normalization.enabled
+                && recordizer.is_none()
+                // No mux does not imply server policy=off: prefer may fall back.
+                && pushed_obf.as_ref().is_some_and(|p| p.tcp_legacy_socket_batch)
+                && crate::protocol::stream_io::legacy_socket_batch_allowed()
+        }),
         #[cfg(feature = "experimental-roaming")]
         slot_probe: (tcp_resume.is_some() && config.server.local_port == 0)
             .then(|| Arc::new(std::sync::Mutex::new(None))),
@@ -16215,7 +16225,7 @@ mod tcp_task_shutdown_tests {
             None,
             tasks.spawner(),
             StreamPump {
-                legacy_socket_batch: false,
+                legacy_socket_batch_mode: None,
                 recordizer_socket_batch: false,
                 #[cfg(feature = "experimental-roaming")]
                 slot_probe: None,

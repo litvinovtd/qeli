@@ -189,6 +189,23 @@ pub(crate) fn legacy_socket_batch_allowed() -> bool {
     })
 }
 
+/// OBFS requires explicit server opt-in; the FakeTLS default is independent.
+pub(crate) fn obfs_socket_batch_requested() -> bool {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REQUESTED.get_or_init(|| {
+        std::env::var_os("QELI_OBFS_SOCKET_BATCH").as_deref() == Some(std::ffi::OsStr::new("1"))
+    })
+}
+
+pub(crate) fn legacy_socket_batch_mode(mode: &str, awg: bool) -> Option<&'static str> {
+    match (mode, awg) {
+        ("fake-tls", false) => Some("FakeTLS"),
+        ("obfs", false) => Some("OBFS"),
+        ("obfs", true) => Some("OBFS-AWG"),
+        _ => None,
+    }
+}
+
 pub(crate) fn legacy_socket_bulk(packet: &[u8]) -> bool {
     // Keep short packets (including ordinary TCP ACKs) and non-IP controls
     // outside a burst. This is not a TCP flag parser.
@@ -199,6 +216,8 @@ pub(crate) fn legacy_socket_bulk(packet: &[u8]) -> bool {
 
 #[derive(Default)]
 pub(crate) struct LegacySocketBatch {
+    obfs_log_pending: bool,
+    obfs_multiple_records: bool,
     wire: Vec<u8>,
     plain_bytes: usize,
     record_ends: [(usize, usize); LEGACY_SOCKET_BATCH_MAX],
@@ -206,7 +225,22 @@ pub(crate) struct LegacySocketBatch {
 }
 
 impl LegacySocketBatch {
+    pub(crate) fn for_mode(mode: Option<&str>) -> Self {
+        Self {
+            obfs_log_pending: matches!(mode, Some("OBFS" | "OBFS-AWG")),
+            ..Self::default()
+        }
+    }
+
+    fn log_obfs_group(&mut self) {
+        if self.obfs_log_pending && self.obfs_multiple_records {
+            self.obfs_log_pending = false;
+            log::info!("OBFS legacy socket batching wrote multiple ready records");
+        }
+    }
+
     pub(crate) fn push(&mut self, record: &[u8], plain_bytes: usize) {
+        self.obfs_multiple_records |= self.obfs_log_pending && !self.wire.is_empty();
         self.wire.extend_from_slice(record);
         self.plain_bytes += plain_bytes;
         self.record_ends[self.records] = (self.wire.len(), plain_bytes);
@@ -218,9 +252,31 @@ impl LegacySocketBatch {
             return Ok(0);
         }
         w.write_all_flush(&self.wire).await?;
+        self.log_obfs_group();
         self.wire.clear();
         self.records = 0;
         Ok(std::mem::take(&mut self.plain_bytes))
+    }
+
+    /// WebSocket carrier progress includes framing and cannot be mapped to
+    /// individual Qeli record boundaries. Keep that progress for the stall
+    /// guard, but only acknowledge the batch for diagnostics after flush.
+    #[cfg(any(feature = "client", test))]
+    pub(crate) async fn flush_for_carrier<W: WriteAllFlush>(
+        &mut self,
+        writer: &mut W,
+        progress: &WriteProgress,
+        byte_exact_progress: bool,
+        mut complete: impl FnMut(usize),
+    ) -> io::Result<()> {
+        if byte_exact_progress {
+            return self.flush_counted(writer, progress, complete).await;
+        }
+        let bytes = self.flush(writer).await?;
+        if bytes != 0 {
+            complete(bytes);
+        }
+        Ok(())
     }
 
     /// The legacy FakeTLS writer uses the byte-for-byte socket progress
@@ -254,6 +310,7 @@ impl LegacySocketBatch {
             })
             .await?;
         }
+        self.log_obfs_group();
         self.wire.clear();
         self.records = 0;
         self.plain_bytes = 0;
@@ -394,6 +451,49 @@ mod tests {
         let mut received = [0; 7];
         reader.read_exact(&mut received).await.unwrap();
         assert_eq!(&received, b"firstse");
+    }
+
+    #[tokio::test]
+    async fn legacy_socket_batch_obfs_waits_for_confirmed_flush() {
+        struct BufferedFailure(WriteProgress);
+        impl AsyncWrite for BufferedFailure {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                // Raw progress can cross a plaintext record boundary even
+                // before the carrier has confirmed the framed write.
+                self.0.advance(6);
+                Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+        let progress = WriteProgress::default();
+        let make_batch = || {
+            let mut batch = LegacySocketBatch::for_mode(Some("OBFS"));
+            batch.push(b"first", 3);
+            batch.push(b"last", 7);
+            batch
+        };
+        let mut finished = Vec::new();
+        let mut writer = BufferedFailure(progress.clone());
+        assert!(make_batch()
+            .flush_for_carrier(&mut writer, &progress, false, |n| finished.push(n))
+            .await
+            .is_err());
+        assert_eq!(progress.snapshot(), 6);
+        assert!(finished.is_empty());
+        make_batch()
+            .flush_for_carrier(&mut tokio::io::sink(), &progress, false, |n| finished.push(n))
+            .await
+            .unwrap();
+        assert_eq!(finished, [10]);
     }
 
     use std::sync::atomic::AtomicUsize;

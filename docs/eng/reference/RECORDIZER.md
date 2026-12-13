@@ -82,6 +82,39 @@ TCP carrier diagnostics count each complete record accepted by the local socket,
 even if a later record in the same group stalls. The counters describe local
 I/O. They cannot establish peer delivery.
 
+### Opt-in TCP OBFS and OBFS-AWG socket batching
+
+In builds that support it, **`QELI_OBFS_SOCKET_BATCH=1`** enables batching for
+Linux TCP OBFS with `fronting = websocket`, including OBFS-AWG. The server
+profile must explicitly set `obf.recordizer.policy = off`. The path is not
+enabled for `prefer` (including legacy fallback) or `required`. UDP, genuine
+Reality-TLS/H2, and profiles with traffic shaping or normalization are unchanged.
+If the variable is omitted or set to `0`, OBFS batching is off; the FakeTLS
+default is unchanged.
+
+Set the variable in the **server process environment**, not in the INI. For a
+manual launch:
+
+```bash
+QELI_OBFS_SOCKET_BATCH=1 qeli server --config /etc/qeli/server.conf
+```
+
+For `systemd`, add this via `systemctl edit qeli.service`:
+
+```ini
+[Service]
+Environment="QELI_OBFS_SOCKET_BATCH=1"
+```
+
+Restart the server (`systemctl restart qeli.service`) and reconnect clients.
+A compatible client receives permission in the authenticated server reply; it
+does not need a separate opt-in. If the server also has
+`QELI_LEGACY_SOCKET_BATCH=0`, that switch takes precedence and disables batching
+at both ends for new sessions. Setting it only on a client disables only that
+client's grouped writes. To disable **only OBFS**, remove `QELI_OBFS_SOCKET_BATCH`
+from the server environment or set it to `0`, then restart. Check the log for
+`OBFS legacy socket batching enabled` or `OBFS-AWG legacy socket batching enabled`.
+
 ### Socket batching of ready Recordizer records (opportunistic)
 
 `QELI_RECORDIZER_SOCKET_BATCH=1` in the **server environment** enables separate
