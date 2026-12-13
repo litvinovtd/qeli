@@ -45,6 +45,10 @@ particular, `plain` is still a conspicuous high-entropy stream, fake-TLS is not 
 QUIC shape is not genuine HTTP/3, and only Reality handles unauthenticated active probes by
 bridging them to its target.
 
+In 0.8.7, eligible Linux TCP FakeTLS profiles with explicit `off` can group
+already-encrypted legacy records for socket writes. This does not change the selected
+obfuscation mode or enable Recordizer. See [eligibility and opt-out](../reference/RECORDIZER.md#legacy-tcp-faketls-socket-batching-087).
+
 ## 2. Recommended default
 
 Put this block in every new server profile. These are the shipped balanced values:

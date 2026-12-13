@@ -3378,6 +3378,16 @@ async fn run_stream<R, W>(
         .expect("validated TCP recordizer configuration")
     });
     let mut recordizer = recordizer_runtime.map(crate::protocol::recordizer::Recordizer::new);
+    use crate::protocol::stream_io::{legacy_socket_bulk, LegacySocketBatch, LEGACY_SOCKET_BATCH_MAX};
+    let legacy_socket_batch = framing == Framing::Tls
+        && recordizer.is_none()
+        && !shaping_on
+        && offer_legacy_socket_batch(pcfg);
+    let mut legacy_writes = LegacySocketBatch::default();
+    if legacy_socket_batch {
+        log::info!("FakeTLS legacy socket batching enabled (server)");
+    }
+
 
     // Reapers and cancellation supervise the whole pump, not individual select
     // branches. A pending record/flush or long pacing wait cannot hide expiry.
@@ -3576,7 +3586,18 @@ async fn run_stream<R, W>(
                                 }
                             }
                         }
+                        if legacy_socket_batch && legacy_socket_bulk(packet.as_ref())
+                            && session.bandwidth_limit_mbps.load(Ordering::Relaxed) == 0
+                        {
+                            while packets.len() + 1 < LEGACY_SOCKET_BATCH_MAX {
+                                let Ok(next) = rx.try_recv() else { break };
+                                let bulk = legacy_socket_bulk(next.as_ref());
+                                packets.push(next);
+                                if !bulk { break; }
+                            }
+                        }
                         let batch_len = packets.len() + 1;
+                        let mut coalesce = legacy_socket_batch && batch_len > 1;
                         for (batch_index, packet) in std::iter::once(packet).chain(packets).enumerate() {
                         last_act.store(base.elapsed().as_millis() as u64, Ordering::Relaxed);
                         crate::trace::record(
@@ -3594,6 +3615,12 @@ async fn run_stream<R, W>(
                             dequeued.fetch_add(packet.len() as u64, Ordering::Relaxed);
                         }
                         let bw = session.bandwidth_limit_mbps.load(Ordering::Relaxed);
+                        if coalesce && (bw != 0 || !legacy_socket_bulk(packet.as_ref())) {
+                            if legacy_writes.flush(&mut write_half).await.is_err() {
+                                break 'writer;
+                            }
+                            coalesce = false;
+                        }
                         let limit = if shaping_on && shaper.stealth() {
                             let sr = shaper.stealth_rate_mbps();
                             if bw == 0 { sr } else { bw.min(sr) }
@@ -3701,6 +3728,10 @@ async fn run_stream<R, W>(
                             );
                             drop(packet);
                             if encrypted {
+                                if coalesce {
+                                    legacy_writes.push(&wire_record, packet_len);
+                                    continue;
+                                }
                                 if write_half.write_all_flush(&wire_record).await.is_err() {
                                     break 'writer;
                                 }
@@ -3713,6 +3744,20 @@ async fn run_stream<R, W>(
                             }
                         }
                     }
+                        if legacy_socket_batch {
+                            match legacy_writes.flush(&mut write_half).await {
+                                Ok(bytes) if bytes != 0 => {
+                                    last_tx_ms = base.elapsed().as_millis() as u64;
+                                    heartbeat_deadline = tokio::time::Instant::now()
+                                        + crate::protocol::randomized_heartbeat_delay(
+                                            heartbeat_interval,
+                                            Duration::from_millis(hb_config.jitter_ms),
+                                        );
+                                }
+                                Ok(_) => {}
+                                Err(_) => break 'writer,
+                            }
+                        }
 
                         }
                     _ = tokio::time::sleep_until(mux_deadline),
@@ -4732,6 +4777,18 @@ pub(crate) fn build_auth_error(reason: &str) -> String {
     format!("ERR:{reason}")
 }
 
+fn offer_legacy_socket_batch(p: &crate::config::server::ProfileConfig) -> bool {
+    let obf = &p.obfuscation;
+    p.bind.transport == "tcp"
+        && obf.mode == "fake-tls"
+        && obf.recordizer.is_off()
+        && !obf.awg.enabled
+        && !obf.traffic_shaping.enabled
+        && !obf.traffic_normalization.enabled
+        && !(obf.tls.reality_proxy.enabled && obf.tls.reality_proxy.real_tls)
+        && crate::protocol::stream_io::legacy_socket_batch_allowed()
+}
+
 pub fn build_auth_ok_for_addresses(
     assigned: crate::server::pool::AssignedAddresses,
     pcfg: &crate::config::server::ProfileConfig,
@@ -4775,6 +4832,7 @@ pub(crate) fn build_auth_ok_for_addresses_with_udp_roaming(
         heartbeat: pcfg.obfuscation.heartbeat.clone(),
         traffic_normalization: pcfg.obfuscation.traffic_normalization.clone(),
         traffic_shaping: pcfg.obfuscation.traffic_shaping.clone(),
+        tcp_legacy_socket_batch: offer_legacy_socket_batch(pcfg),
         recordizer: if !pcfg.obfuscation.recordizer.is_off()
             && crate::protocol::capabilities::packet_mux_supported(client_capabilities)
         {

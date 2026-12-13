@@ -2859,6 +2859,7 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
             traffic_normalization: p.obfuscation.traffic_normalization.clone(),
             traffic_shaping: p.obfuscation.traffic_shaping.clone(),
             recordizer: Some(p.obfuscation.recordizer.clone()),
+            tcp_legacy_socket_batch: false,
         }
         .validate(&format!("profile '{}' obf", p.name))?;
 

@@ -3644,6 +3644,11 @@ When `policy = off`, the nested `batch`, `record` and `fragment` values are dorm
 preserved without blocking an unrelated panel save and are validated again when policy changes to
 `prefer` or `required`. This makes disabling and later restoring a tuned profile lossless.
 
+In 0.8.7, eligible Linux TCP FakeTLS profiles with explicit `off` use separate
+[legacy socket batching](../reference/RECORDIZER.md#legacy-tcp-faketls-socket-batching-087).
+To disable it, set `QELI_LEGACY_SOCKET_BATCH=0` in the process environment, not
+in the INI. This does not change `obf.recordizer.policy`.
+
 Enable low latency in an existing server profile with
 `obf.recordizer.batch.mode = opportunistic`, with an active `prefer/required` policy.
 Since 0.8.4 the default is `opportunistic`; there is no client key. Update both cores and reconnect:

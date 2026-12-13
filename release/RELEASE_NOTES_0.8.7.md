@@ -24,6 +24,11 @@
   и обновляет статистику в простое.
 - Direct Peer ищет кандидатов по VPN-адресу и IPv4-префиксу перед проверкой разрешения.
 
+- Linux: пакетная запись ускоряет подходящие TCP FakeTLS-профили с явным
+  `Recordizer off`. Она отправляет готовые legacy-записи без таймера ожидания
+  и не меняет их формат. `required` и `prefer` работают как раньше. См.
+  [условия и отключение](../docs/ru/reference/RECORDIZER.md#пакетная-запись-tcp-faketls-без-recordizer-087).
+
 ## English
 
 Version 0.8.7 is in development and has not been published.
@@ -44,4 +49,8 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   database mutations run in the blocking task pool.
 - Android retries failed report deletion. iOS polls the empty receive queue and
   publishes idle statistics less frequently.
+- Linux: socket batching speeds up eligible TCP FakeTLS profiles with explicit
+  `Recordizer off`. It writes ready legacy records without an accumulation timer
+  or changes to the record format. `required` and `prefer` are unchanged. See
+  [eligibility and opt-out](../docs/eng/reference/RECORDIZER.md#legacy-tcp-faketls-socket-batching-087).
 - Direct Peer indexes VPN addresses and IPv4 prefixes before checking the grant.

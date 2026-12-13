@@ -51,6 +51,31 @@ In `reality-tls`, both required and off retain genuine TLS/H2. A
 `legacy packet-per-record` message refers to Recordizer, not disabling H2, TLS or
 encryption. Check `PACKET_MUX_V1 active`, not just the INI setting.
 
+## Legacy TCP FakeTLS socket batching (0.8.7)
+
+With an explicit `obf.recordizer.policy = off`, Linux can send up to four ready
+encrypted legacy records in one socket write operation. Record format and order
+stay the same: Recordizer is still off. The writer does not wait for more packets
+and sends a partial group immediately. Short packets (including typical TCP ACKs)
+and control messages are not grouped.
+
+This applies to TCP FakeTLS without AWG, traffic shaping or normalization, including
+padding, fragmentation and legacy Reality over FakeTLS (`tcp-reality`, not
+`tcp-reality-tls`). Genuine Reality-TLS/H2, UDP, other transports, `required` and
+`prefer` (even when it falls back to legacy) are unchanged. Grouping applies on the
+Linux sending side; the client enables it only after an authenticated server offer.
+An older server does not advertise it.
+
+To disable this on both ends for new connections, set `QELI_LEGACY_SOCKET_BATCH=0`
+in the server environment and restart it. Setting it only in the Linux client
+environment and restarting that client disables grouping only for its writes. This is not an
+INI key. The `info` log entry `FakeTLS legacy socket batching enabled` confirms
+that the write path was selected, not the size of any particular group.
+
+Fewer write operations can lower CPU usage and improve throughput. Sends can become
+burstier: TUN drops and tail RTT can rise at saturation. There is no accumulation
+timer, but this does not guarantee unchanged p99 or TCP segment timing.
+
 ## Aggregation and limits
 
 In `timed`, the first packet starts a flush deadline. A record may also become ready when its

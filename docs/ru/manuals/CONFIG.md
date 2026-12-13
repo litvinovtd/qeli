@@ -3631,6 +3631,11 @@ TCP `plain`, `fake-tls`, `reality-tls`, `obfs`/WebSocket/AWG и UDP `fake-tls`, 
 `prefer` или `required`. Поэтому временное выключение и возврат настроенного режима не теряет
 параметры.
 
+Для подходящих Linux-профилей TCP FakeTLS с явным `off` в 0.8.7 действует отдельная
+[пакетная запись legacy](../reference/RECORDIZER.md#пакетная-запись-tcp-faketls-без-recordizer-087).
+Чтобы её выключить, задайте `QELI_LEGACY_SOCKET_BATCH=0` в окружении процесса,
+не в INI. Это не меняет `obf.recordizer.policy`.
+
 Низкая латентность включается в существующем серверном профиле ключом
 `obf.recordizer.batch.mode = opportunistic` при активной policy `prefer/required`.
 Default с 0.8.4 — `opportunistic`; отдельного клиентского ключа нет. Обновите оба ядра и переподключите

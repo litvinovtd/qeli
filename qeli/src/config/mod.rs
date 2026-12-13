@@ -333,6 +333,14 @@ pub struct PushedObf {
     pub traffic_shaping: TrafficShapingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recordizer: Option<RecordizerConfig>,
+    /// Authenticated profile opt-in for grouping ready legacy TCP records.
+    /// Omitted for ineligible profiles or when the server opts out locally.
+    #[serde(default, skip_serializing_if = "omit_false")]
+    pub tcp_legacy_socket_batch: bool,
+}
+
+fn omit_false(value: &bool) -> bool {
+    !value
 }
 
 impl PushedObf {

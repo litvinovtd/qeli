@@ -176,9 +176,69 @@ pub(crate) trait WriteAllFlush: AsyncWrite + Unpin {
 }
 impl<W: AsyncWrite + Unpin + ?Sized> WriteAllFlush for W {}
 
+/// Batch only records that can be taken from the ready queue immediately.
+pub(crate) const LEGACY_SOCKET_BATCH_MAX: usize = 4;
+
+/// Local opt-out; a server setting of 0 also suppresses its authenticated offer.
+pub(crate) fn legacy_socket_batch_allowed() -> bool {
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALLOWED.get_or_init(|| cfg!(target_os = "linux")
+        && std::env::var_os("QELI_LEGACY_SOCKET_BATCH").as_deref()
+            != Some(std::ffi::OsStr::new("0")))
+}
+
+pub(crate) fn legacy_socket_bulk(packet: &[u8]) -> bool {
+    // Keep short packets (including ordinary TCP ACKs) and non-IP controls
+    // outside a burst. This is not a TCP flag parser.
+    packet.len() >= 256
+        && !crate::protocol::control_v2::is_control_v2(packet)
+        && matches!(packet[0] >> 4, 4 | 6)
+}
+
+#[derive(Default)]
+pub(crate) struct LegacySocketBatch {
+    wire: Vec<u8>,
+    plain_bytes: usize,
+}
+
+impl LegacySocketBatch {
+    pub(crate) fn push(&mut self, record: &[u8], plain_bytes: usize) {
+        self.wire.extend_from_slice(record);
+        self.plain_bytes += plain_bytes;
+    }
+
+    pub(crate) async fn flush<W: WriteAllFlush>(&mut self, w: &mut W) -> std::io::Result<usize> {
+        if self.wire.is_empty() {
+            return Ok(0);
+        }
+        w.write_all_flush(&self.wire).await?;
+        self.wire.clear();
+        Ok(std::mem::take(&mut self.plain_bytes))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn legacy_socket_batch_drains_a_short_final_group() {
+        use tokio::io::AsyncReadExt;
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        let mut batch = LegacySocketBatch::default();
+        batch.push(b"first", 3);
+        batch.push(b"last", 7);
+        // Less than the four-record cap and no further input to wake the writer.
+        assert_eq!(batch.flush(&mut writer).await.unwrap(), 10);
+        let mut received = [0; 9];
+        tokio::time::timeout(std::time::Duration::from_secs(1), reader.read_exact(&mut received))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&received, b"firstlast");
+        assert_eq!(batch.flush(&mut writer).await.unwrap(), 0);
+    }
+
     use std::sync::atomic::AtomicUsize;
 
     struct PartialThenPending {

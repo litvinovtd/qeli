@@ -4662,6 +4662,7 @@ type SlotProbeRequest = Arc<std::sync::Mutex<Option<crate::protocol::tcp_slot_pr
 
 #[derive(Clone)]
 struct StreamPump {
+    legacy_socket_batch: bool,
     #[cfg(feature = "experimental-roaming")]
     slot_probe: Option<SlotProbeRequest>,
     framing: Framing,
@@ -6524,8 +6525,16 @@ where
                 .recordizer
                 .clone()
                 .map(crate::protocol::recordizer::Recordizer::new);
-            let ledger_capacity = cfg.recordizer.as_ref()
-                .map_or(1, crate::protocol::recordizer::pending_packet_capacity);
+            use crate::protocol::stream_io::{legacy_socket_bulk, LegacySocketBatch, LEGACY_SOCKET_BATCH_MAX};
+            let legacy_socket_batch = cfg.legacy_socket_batch && !shaping_on;
+            let mut legacy_writes = LegacySocketBatch::default();
+            if legacy_socket_batch {
+                log::info!("FakeTLS legacy socket batching enabled (client)");
+            }
+            let ledger_capacity = cfg.recordizer.as_ref().map_or(
+                if legacy_socket_batch { LEGACY_SOCKET_BATCH_MAX } else { 1 },
+                crate::protocol::recordizer::pending_packet_capacity,
+            );
             let mut in_flight = InFlight::new(carrier_metrics, ledger_capacity);
             'writer: loop {
                 let mux_deadline = recordizer
@@ -6586,6 +6595,58 @@ where
                                     }
                                     Err(_) => break,
                                 }
+                            }
+                        }
+                        if legacy_socket_batch && legacy_socket_bulk(pt.as_ref()) {
+                            while packets.len() + 1 < LEGACY_SOCKET_BATCH_MAX && terminal_rx.is_empty() {
+                                let Ok(next) = out_rx.try_recv() else { break };
+                                let bulk = legacy_socket_bulk(next.as_ref());
+                                packets.push(next);
+                                if !bulk { break; }
+                            }
+                            if !packets.is_empty() {
+                                for QueuedUplink { packet, ticket } in std::iter::once(pt).chain(packets) {
+                                    let data_len = packet.as_ref().len();
+                                    let bulk = legacy_socket_bulk(packet.as_ref());
+                                    let encrypted = encrypt_client_payload(
+                                        &mut tx, packet.as_ref(), cfg.tun_mtu, &cfg,
+                                        &mut wire_record, &mut padding,
+                                    );
+                                    drop(packet);
+                                    if !bulk || !encrypted {
+                                        match legacy_writes.flush(&mut write_half).await {
+                                            Ok(bytes) if bytes != 0 => in_flight.finish_bytes(bytes, true),
+                                            Ok(_) => {}
+                                            Err(_) => break 'writer,
+                                        }
+                                    }
+                                    if let Some(ticket) = ticket { in_flight.push(ticket); }
+                                    if encrypted {
+                                        total_tx.fetch_add(data_len as u64, Ordering::Relaxed);
+                                        if bulk {
+                                            legacy_writes.push(&wire_record, data_len);
+                                        } else {
+                                            if write_half.write_all_flush(&wire_record).await.is_err() {
+                                                break 'writer;
+                                            }
+                                            in_flight.finish_bytes(data_len, true);
+                                        }
+                                    } else {
+                                        in_flight.finish_bytes(data_len, false);
+                                    }
+                                }
+                                match legacy_writes.flush(&mut write_half).await {
+                                    Ok(bytes) if bytes != 0 => in_flight.finish_bytes(bytes, true),
+                                    Ok(_) => {}
+                                    Err(_) => break 'writer,
+                                }
+                                last_tx_ms = base.elapsed().as_millis() as u64;
+                                heartbeat_deadline = tokio::time::Instant::now()
+                                    + crate::protocol::randomized_heartbeat_delay(
+                                        cfg.heartbeat_interval,
+                                        Duration::from_millis(cfg.hb_jitter),
+                                    );
+                                continue 'writer;
                             }
                         }
                         let batch_len = packets.len() + 1;
@@ -7312,6 +7373,14 @@ where
         crate::protocol::control_v2::Reassembler::new(),
     ));
     let pump = StreamPump {
+        legacy_socket_batch: config.obfuscation.mode == "fake-tls"
+            && framing == Framing::Tls
+            && !config.obfuscation.awg.enabled
+            && !eff_obf.traffic_normalization.enabled
+            && recordizer.is_none()
+            // No mux does not imply server policy=off: prefer may fall back.
+            && pushed_obf.as_ref().is_some_and(|p| p.tcp_legacy_socket_batch)
+            && crate::protocol::stream_io::legacy_socket_batch_allowed(),
         #[cfg(feature = "experimental-roaming")]
         slot_probe: (tcp_resume.is_some() && config.server.local_port == 0)
             .then(|| Arc::new(std::sync::Mutex::new(None))),
@@ -16037,6 +16106,7 @@ mod tcp_task_shutdown_tests {
             None,
             tasks.spawner(),
             StreamPump {
+                legacy_socket_batch: false,
                 #[cfg(feature = "experimental-roaming")]
                 slot_probe: None,
                 framing: Framing::Raw,
