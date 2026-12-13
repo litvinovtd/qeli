@@ -7,6 +7,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -49,9 +50,11 @@ uci() {
     printf '%s\n' "$verb" >> "$QELI_TEST_ROOT/calls"
     [ "${QELI_TEST_FAIL:-}" != "$verb" ] || return 17
     case "$verb" in
-        delete) : > "$QELI_TEST_ROOT/device" ;;
-        add_list) printf '%s' "${key#*=}" > "$QELI_TEST_ROOT/device" ;;
-        set) printf 1 > "$QELI_TEST_ROOT/masq6" ;;
+        delete) : > "$QELI_TEST_ROOT/${key##*.}" ;;
+        add_list)
+            current="$(cat "$QELI_TEST_ROOT/device")"
+            printf '%s' "${current:+$current }${key#*=}" > "$QELI_TEST_ROOT/device" ;;
+        set) printf '%s' "${key#*=}" > "$QELI_TEST_ROOT/masq6" ;;
     esac
 }
 '''
@@ -155,6 +158,7 @@ qeli_state_directory
         result = self.run_shell('''
 rm() { return 17; }
 stop_service
+QELI_PROCD_DELETE_CONFIRMED=1
 service_stopped
 ''')
         self.assertEqual(result.returncode, 17)
@@ -416,6 +420,178 @@ sync_firewall_device
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.root / "run/client.conf").read_text(), "previous-config\n")
         self.assertFalse(list((self.root / "run").glob(".config.*")))
+
+    def test_failed_config_publish_restores_previously_admitted_firewall(self):
+        (self.root / 'device').write_text('qeli0 qeli-extra')
+        (self.root / 'masq6').write_text('0')
+        result = self.run_shell('mv() { return 73; }; render_conf sync_firewall_device', dev='qeli7')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.config(), 'previous-config\n')
+        self.assertEqual((self.root / 'device').read_text(), 'qeli0 qeli-extra')
+        self.assertEqual((self.root / 'masq6').read_text(), '0')
+        self.assertEqual(self.calls().count('reload'), 2)
+        self.assertFalse((self.root / 'run/firewall-pending').exists())
+        self.assertFalse(list((self.root / 'run').glob('.config.*')))
+
+    def test_second_failed_publish_restores_original_firewall_after_failed_rollback(self):
+        first = self.run_shell("""
+mv() { return 73; }
+restore_firewall_device() { return 74; }
+render_conf sync_firewall_device
+""", dev='qeli7')
+        self.assertNotEqual(first.returncode, 0)
+        checkpoint = self.root / 'run/config-transaction'
+        self.assertTrue(checkpoint.is_dir())
+        self.assertEqual(self.config(), 'previous-config\n')
+        self.assertEqual((self.root / 'device').read_text(), 'qeli7')
+
+        second = self.run_shell('mv() { return 73; }; render_conf sync_firewall_device', dev='qeli7')
+        self.assertNotEqual(second.returncode, 0)
+        self.assertEqual(self.config(), 'previous-config\n')
+        self.assertEqual((self.root / 'device').read_text(), 'qeli0')
+        self.assertFalse(checkpoint.exists())
+
+    def install_procd_fixture(self):
+        self.env["QELI_TEST_PYTHON"] = sys.executable
+        self.procd_state = self.root / "procd-state.json"
+        self.procd_state.write_text('{}')
+        ubus = self.root / 'ubus'
+        ubus.write_text("""#!/bin/sh
+state="$QELI_TEST_ROOT/procd-state.json"
+case "$3" in
+    list)
+        [ "${QELI_TEST_LIST_RESULT:-0}" = 0 ] || exit "$QELI_TEST_LIST_RESULT"
+        cat "$state"
+        ;;
+    set)
+        [ "${QELI_TEST_UBUS_RESULT:-0}" = 0 ] || exit "$QELI_TEST_UBUS_RESULT"
+        printf '%s\\n' "$4" > "$state"
+        ;;
+    delete)
+        [ "${QELI_TEST_UBUS_RESULT:-0}" = 0 ] || exit "$QELI_TEST_UBUS_RESULT"
+        printf '{}\\n' > "$state"
+        ;;
+    *) exit 99 ;;
+esac
+""", newline='\n')
+        ubus.chmod(0o700)
+        jsonfilter = self.root / "jsonfilter"
+        jsonfilter.write_text("""#!/bin/sh
+"$QELI_TEST_PYTHON" -c 'import json,sys
+value=json.loads(sys.argv[1])
+for key in sys.argv[2].split(".")[1:]:
+    if not isinstance(value,dict) or key not in value:
+        raise SystemExit(1)
+    value=value[key]
+print(value if isinstance(value,str) else json.dumps(value))
+' "$2" "$4"
+""", newline='\n')
+        jsonfilter.chmod(0o700)
+        return """
+fixture_bin="$QELI_TEST_ROOT"
+if command -v cygpath >/dev/null; then fixture_bin="$(cygpath -u "$fixture_bin")"; fi
+PATH="$fixture_bin:$PATH"
+"""
+
+    def test_start_keeps_checkpoint_until_procd_accepts_the_candidate(self):
+        environment = self.install_procd_fixture()
+        launch = environment + """
+qeli_start_service() { render_conf sync_firewall_device; }
+start_service || exit
+[ -f "$RUNDIR/config-transaction/firewall" ] || exit 99
+generation="$(read_config_generation)" || exit
+state="$(printf '{"qeli":{"instances":{"qeli":{"data":{"qeli_config_generation":"%s"}}}}}' "$generation")"
+ubus call service set "$state"
+service_started
+"""
+        refused = self.run_shell(launch, dev='qeli7', UBUS_RESULT='17')
+        self.assertEqual(refused.returncode, 17)
+        self.assertEqual(self.config(), 'previous-config\n')
+        self.assertEqual((self.root / 'device').read_text(), 'qeli0')
+        self.assertFalse((self.root / 'run/config-transaction').exists())
+
+        accepted = self.run_shell(launch, dev='qeli7')
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn('dev = "qeli7"', self.config())
+        self.assertEqual((self.root / 'device').read_text(), 'qeli7')
+        self.assertFalse((self.root / 'run/config-transaction').exists())
+
+        admitted_ini = self.config()
+        (self.root / 'device').write_text('qeli0')
+        refused_same_ini = self.run_shell(launch, dev='qeli7', UBUS_RESULT='17')
+        self.assertEqual(refused_same_ini.returncode, 17)
+        self.assertEqual(self.config(), admitted_ini)
+        self.assertEqual((self.root / 'device').read_text(), 'qeli0')
+        self.assertFalse((self.root / 'run/config-transaction').exists())
+
+    def test_recovery_keeps_generation_procd_admitted_before_local_ack_failed(self):
+        environment = self.install_procd_fixture()
+        launch = environment + """
+qeli_start_service() { render_conf sync_firewall_device; }
+start_service || exit
+generation="$(read_config_generation)" || exit
+state="$(printf '{"qeli":{"instances":{"qeli":{"data":{"qeli_config_generation":"%s"}}}}}' "$generation")"
+commit_config_transaction() { return 73; }
+ubus call service set "$state"
+service_started
+"""
+        result = self.run_shell(launch, dev='qeli7')
+        self.assertEqual(result.returncode, 73)
+        txn = self.root / 'run/config-transaction'
+        self.assertTrue((txn / 'submitting').is_file())
+        self.assertFalse((txn / 'accepted').exists())
+        accepted_ini = self.config()
+        self.assertIn('dev = "qeli7"', accepted_ini)
+
+        recovery = environment + 'recover_config_transaction "$CONF"'
+        uncertain = self.run_shell(recovery, LIST_RESULT='17')
+        self.assertNotEqual(uncertain.returncode, 0)
+        self.assertTrue(txn.exists())
+        self.assertEqual(self.config(), accepted_ini)
+
+        confirmed = self.run_shell(recovery)
+        self.assertEqual(confirmed.returncode, 0, confirmed.stderr)
+        self.assertEqual(self.config(), accepted_ini)
+        self.assertEqual((self.root / 'device').read_text(), 'qeli7')
+        self.assertFalse(txn.exists())
+
+    def test_remove_runtime_ini_only_after_procd_confirms_stop(self):
+        environment = self.install_procd_fixture()
+        self.procd_state.write_text('{"qeli":{"instances":{"qeli":{"running":true}}}}')
+        stop = environment + "stop_service\nubus call service delete '{}'\nservice_stopped"
+        failure = self.run_shell(stop, UBUS_RESULT='17')
+        self.assertEqual(failure.returncode, 17)
+        self.assertEqual(self.config(), 'previous-config\n')
+
+        uncertain = self.run_shell(stop, UBUS_RESULT='17', LIST_RESULT='8')
+        self.assertEqual(uncertain.returncode, 17)
+        self.assertEqual(self.config(), 'previous-config\n')
+
+        success = self.run_shell(stop)
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertFalse((self.root / 'run/client.conf').exists())
+
+        (self.root / 'run/client.conf').write_text('stale-config')
+        absent = self.run_shell(stop, UBUS_RESULT='4')
+        self.assertEqual(absent.returncode, 0, absent.stderr)
+        self.assertFalse((self.root / 'run/client.conf').exists())
+
+    def test_render_and_firewall_share_one_tunnel_device_snapshot(self):
+        result = self.run_shell("""
+config_get() {
+    local value
+    if [ "$3" = dev ]; then
+        value=qeli3
+    else
+        value="$(printenv "QELI_TEST_$3")" || value="$4"
+    fi
+    export "$1=$value"
+}
+render_conf sync_firewall_device
+""", dev='qeli7')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('dev = "qeli3"', self.config())
+        self.assertEqual((self.root / 'device').read_text(), 'qeli3')
 
     def test_firewall_failures_return_error_and_retry_committed_staged_values(self):
         for failure in ('delete', 'add_list', 'set', 'commit', 'reload'):

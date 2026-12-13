@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
 # The policy supervisor is independent of the qeli VPN process.
-# Reuse the package's private-directory/procd transaction helpers.
+# Reuse the private-directory helpers and procd status tracking.
 . /etc/init.d/qeli
 
 USE_PROCD=1
@@ -39,6 +39,7 @@ qeli_router_prepare() {
 start_service() {
     local result
     QELI_START_RESULT=1
+    [ "${QELI_STOP_RESULT:-0}" = 0 ] || return 1
     qeli_track_procd_result
     qeli_router_prepare
     result=$?
@@ -56,10 +57,19 @@ start_service() {
     procd_close_instance
     QELI_START_RESULT=0
 }
+# Policy service acknowledgments do not own the VPN client's runtime INI.
+service_started() {
+    [ "${QELI_START_RESULT:-1}" = 0 ] || return "${QELI_START_RESULT:-1}"
+    return "${QELI_PROCD_RESULT:-1}"
+}
 stop_service() {
     qeli_track_procd_result
     QELI_STOP_RESULT=0
     # Kernel guard remains until explicit external ownership/disable.
+}
+service_stopped() {
+    QELI_STOP_RESULT="${QELI_PROCD_RESULT:-1}"
+    return "$QELI_STOP_RESULT"
 }
 reload_service() { start; }
 service_triggers() { procd_add_reload_trigger qeli; }

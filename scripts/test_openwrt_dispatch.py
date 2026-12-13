@@ -22,6 +22,7 @@ config_load() {
     printf 'load:%s\n' "$1" >> "$QELI_FIXTURE_ROOT/calls"
     [ "$qeli_fixture_loads" != "$QELI_FIXTURE_LOAD_FAILURE" ]
 }
+config_get() { export "$1=${4:-}"; }
 config_get_bool() { export "$1=${QELI_FIXTURE_ENABLED:-0}"; }
 uci() { return 1; }
 list_contains() { case " $ALL_COMMANDS " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
@@ -29,8 +30,20 @@ list_contains() { case " $ALL_COMMANDS " in *" $2 "*) return 0 ;; *) return 1 ;;
 PROCD = r'''
 procd_lock() { :; }
 procd_open_service() { printf 'open\n' >> "$QELI_FIXTURE_ROOT/calls"; }
-procd_close_service() { printf 'close\n' >> "$QELI_FIXTURE_ROOT/calls"; }
-procd_kill() { printf 'kill\n' >> "$QELI_FIXTURE_ROOT/calls"; }
+procd_close_service() {
+    printf 'close\n' >> "$QELI_FIXTURE_ROOT/calls"
+    if [ -n "$QELI_FIXTURE_POLICY" ]; then
+        ubus call service set '{"name":"qeli-router"}'
+    fi
+}
+procd_kill() {
+    printf 'kill\n' >> "$QELI_FIXTURE_ROOT/calls"
+    if [ -n "$QELI_FIXTURE_POLICY" ]; then
+        ubus call service delete '{"name":"qeli-router"}'
+    else
+        QELI_PROCD_DELETE_CONFIRMED=1
+    fi
+}
 '''
 
 @unittest.skipUnless(SNAPSHOT and shutil.which(SHELL[0]), 'requires saved rc.common snapshot and POSIX shell')
@@ -48,9 +61,9 @@ class OpenWrtDispatchTests(unittest.TestCase):
         (folder/'procd.sh').write_text(PROCD)
         self.rc = self.root/'rc.common';self.rc.write_bytes(data)
         (self.root/'run').mkdir()
-        source = (ROOT/'qeli-openwrt/files/qeli.init').read_text()
+        source = (ROOT/'qeli-openwrt/files/qeli.init').read_text(encoding="utf-8")
         source = source.replace('RUNDIR=/var/run/qeli', 'RUNDIR='+shlex.quote(str(self.root/'run')))
-        self.init = self.root/'qeli';self.init.write_text(source)
+        self.init = self.root/'qeli';self.init.write_text(source, encoding='utf-8', newline='\n')
         self.env = dict(os.environ, IPKG_INSTROOT=str(self.root), QELI_FIXTURE_ROOT=str(self.root),
             QELI_FIXTURE_ENABLED='0', QELI_FIXTURE_LOAD_FAILURE='never')
 
@@ -83,12 +96,64 @@ class OpenWrtDispatchTests(unittest.TestCase):
         (self.root/'run/password').mkdir()
         self.assertNotEqual(self.invoke('clear_secrets','pass').returncode,0)
 
-    def test_restart_and_reload_do_not_admit_start_after_failed_stop_cleanup(self):
+    def test_restart_does_not_admit_start_after_failed_stop_cleanup(self):
         (self.root/'run/client.conf').mkdir()
-        for action in ('restart','reload'):
-            with self.subTest(action=action):
-                result=self.invoke(action);self.assertNotEqual(result.returncode,0)
-                self.assertNotIn('load:qeli',self.calls())
-                self.assertIn('kill',self.calls())
+        result = self.invoke('restart')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('load:qeli', self.calls())
+        self.assertIn('kill', self.calls())
+
+    def test_reload_uses_start_hook_without_stopping_the_current_instance(self):
+        self.assertEqual(self.invoke('reload').returncode, 0)
+        self.assertEqual(self.calls(), ['open', 'load:qeli', 'load:qeli', 'close'])
+
+    def select_router_service(self):
+        router = self.root / 'qeli-router'
+        source = (ROOT / 'qeli-openwrt/files/qeli.router.init').read_text(encoding='utf-8')
+        source = source.replace('. /etc/init.d/qeli', '. ' + shlex.quote(self.init.as_posix()))
+        source = source.replace(
+            'USE_PROCD=1', 'STATEDIR=' + shlex.quote((self.root / 'persistent').as_posix()) + '\nUSE_PROCD=1',
+        )
+        router.write_text(source, encoding='utf-8', newline='\n')
+        self.init = router
+        self.env['QELI_FIXTURE_POLICY'] = '1'
+        procd = self.root / 'lib/functions/procd.sh'
+        with procd.open('a', encoding='utf-8', newline='\n') as stream:
+            stream.write("""\nfixture_bin="$QELI_FIXTURE_ROOT"
+if command -v cygpath >/dev/null; then fixture_bin="$(cygpath -u "$fixture_bin")"; fi
+PATH="$fixture_bin:$PATH"
+""")
+        ubus = self.root / 'ubus'
+        ubus.write_text("""#!/bin/sh
+printf 'ubus %s %s\\n' "$3" "$4" >> "$QELI_FIXTURE_ROOT/calls"
+exit "${QELI_FIXTURE_UBUS_RESULT:-0}"
+""", encoding='utf-8', newline='\n')
+        ubus.chmod(0o700)
+
+    def test_policy_stop_preserves_client_runtime_ini(self):
+        self.select_router_service()
+        conf = self.root / 'run/client.conf'
+        conf.write_text('client config')
+        self.assertEqual(self.invoke('stop', QELI_FIXTURE_UBUS_RESULT='17').returncode, 17)
+        self.assertEqual(self.invoke('stop').returncode, 0)
+        self.assertIn('ubus delete {"name":"qeli-router"}', self.calls())
+        self.assertEqual(conf.read_text(), 'client config')
+
+    def test_policy_start_cannot_admit_or_rollback_client_config(self):
+        self.select_router_service()
+        conf = self.root / 'run/client.conf'
+        conf.write_text('unacknowledged client config')
+        transaction = self.root / 'run/config-transaction'
+        transaction.mkdir()
+        (transaction / 'client.conf').write_text('previous client config')
+        (transaction / 'firewall').write_text('\n\n\n')
+        (transaction / 'generation').write_text('abc123\n')
+        for result in ('17', '0'):
+            self.assertEqual(self.invoke('start', QELI_FIXTURE_UBUS_RESULT=result).returncode, int(result))
+            self.assertEqual(conf.read_text(), 'unacknowledged client config')
+            self.assertTrue((transaction / 'client.conf').is_file())
+            self.assertFalse((transaction / 'submitting').exists())
+            self.assertFalse((transaction / 'accepted').exists())
+        self.assertIn('ubus set {"name":"qeli-router"}', self.calls())
 
 if __name__ == '__main__': unittest.main()
