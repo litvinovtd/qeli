@@ -6,6 +6,7 @@ import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.util.Base64
 
 /** One durable diagnostic event. Secrets and complete profile text must never be written here. */
@@ -26,6 +27,7 @@ internal data class DiagnosticLogEntry(
  */
 internal object DiagnosticLogStore {
     internal const val FILE_NAME = "qeli-diagnostic.log"
+    private const val RETIRED_FILE_NAME = "$FILE_NAME.purging"
     internal const val MAX_ENTRIES = 1_000
     internal const val MAX_BYTES = 512L * 1024L
     private const val MAX_MESSAGE_CHARS = 4_096
@@ -126,14 +128,50 @@ internal object DiagnosticLogStore {
 
     internal fun clear(directory: File) {
         synchronized(lock) {
+            val active = runCatching { clearActive(directory) }
+            val temporary = runCatching { clearTemporary(directory) }
+            active.getOrThrow()
+            temporary.getOrThrow()
+        }
+    }
+
+    internal fun clearActive(directory: File) {
+        synchronized(lock) {
             val file = File(directory, FILE_NAME)
-            val temp = File(directory, "$FILE_NAME.tmp")
-            if (file.exists() && !file.delete()) {
-                throw IllegalStateException("cannot clear diagnostic log '${file.absolutePath}'")
-            }
-            if (temp.exists()) temp.delete()
+            Files.deleteIfExists(file.toPath())
             knownCounts.remove(file.absoluteFile.normalize().path)
         }
+    }
+
+    internal fun hasRetiredJournal(directory: File): Boolean = File(directory, RETIRED_FILE_NAME).isFile
+
+    internal fun retireActive(directory: File) {
+        synchronized(lock) {
+            val file = File(directory, FILE_NAME)
+            val retired = File(directory, RETIRED_FILE_NAME)
+            if (!retired.isFile) {
+                if (file.isFile) {
+                    Files.move(file.toPath(), retired.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                } else {
+                    // Retry can remove an empty directory left in place of the log.
+                    Files.deleteIfExists(file.toPath())
+                    Files.createFile(retired.toPath())
+                }
+                knownCounts.remove(file.absoluteFile.normalize().path)
+            }
+            // Keep the receipt even if the next cleanup phase cannot be recorded.
+            if (retired.length() != 0L) {
+                Files.newByteChannel(retired.toPath(), StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).close()
+            }
+        }
+    }
+
+    internal fun clearRetired(directory: File) {
+        synchronized(lock) { Files.deleteIfExists(File(directory, RETIRED_FILE_NAME).toPath()) }
+    }
+
+    internal fun clearTemporary(directory: File) {
+        synchronized(lock) { Files.deleteIfExists(File(directory, "$FILE_NAME.tmp").toPath()) }
     }
 
     private data class LoadResult(

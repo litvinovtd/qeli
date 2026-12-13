@@ -422,11 +422,20 @@ ipv6 = auto
         // Log tab toolbar
         binding.btnLogClear.setOnClickListener {
             invalidatePendingReport()
-            val completion = diagnosticJournal.clearAll()
-            resetLogEpoch(diagnosticJournal.epoch)
+            val clear = diagnosticJournal.clearAll()
+            val requestedEpoch = diagnosticJournal.epoch
             lifecycleScope.launch {
-                try { completion.await() }
-                catch (_: Exception) { Toast.makeText(this@MainActivity, R.string.report_clear_failed, Toast.LENGTH_LONG).show() }
+                var markerSaved = false
+                try {
+                    val epoch = clear.persisted.await()
+                    markerSaved = true
+                    if (epoch == diagnosticJournal.epoch) restoreDiagnosticLog()
+                    clear.completion.await()
+                } catch (_: Exception) {
+                    if (!isActive) return@launch
+                    if (!markerSaved && requestedEpoch == diagnosticJournal.epoch) restoreDiagnosticLog()
+                    Toast.makeText(this@MainActivity, R.string.report_clear_failed, Toast.LENGTH_LONG).show()
+                }
             }
         }
         binding.btnLogCopy.setOnClickListener {
@@ -905,7 +914,7 @@ ipv6 = auto
                     .apply()
                 if (!cbRetainReport.isChecked) invalidatePendingReport()
                 val reportPreference = diagnosticJournal.setRetainLastError(cbRetainReport.isChecked) { enabled ->
-                    statePrefs.edit().putBoolean(PREF_RETAIN_ERROR_REPORT, enabled).apply()
+                    prefs.edit().putBoolean(PREF_RETAIN_ERROR_REPORT, enabled).apply()
                 }
                 lifecycleScope.launch {
                     try { reportPreference.await() }
@@ -2651,8 +2660,8 @@ ipv6 = auto
     }
 
     private fun restoreDiagnosticLog() {
-        clearDisplayedLog()
-        displayedLogEpoch = diagnosticJournal.epoch
+        val restoreEpoch = diagnosticJournal.epoch
+        resetLogEpoch(restoreEpoch)
         restoringLog = true
         val completion = diagnosticJournal.read()
         logRestoreJob = lifecycleScope.launch {
@@ -2669,8 +2678,10 @@ ipv6 = auto
                 // Live broadcasts have already been displayed; a cancelled/failed restore must
                 // not replace them with an empty snapshot.
             } finally {
-                restoringLog = false
-                restoreLiveRecords.clear()
+                if (displayedLogEpoch == restoreEpoch) {
+                    restoringLog = false
+                    restoreLiveRecords.clear()
+                }
             }
         }
     }
@@ -2686,7 +2697,10 @@ ipv6 = auto
 
     private fun acceptLog(record: JournalRecord, updateConnectionStep: Boolean = true) {
         if (record.epoch != diagnosticJournal.epoch) return
-        if (displayedLogEpoch != record.epoch) resetLogEpoch(record.epoch)
+        if (displayedLogEpoch != record.epoch) {
+            if (diagnosticJournal.isClearAwaitingMarker) return
+            resetLogEpoch(record.epoch)
+        }
         if (record.sequence <= restoredThroughSequence) return
         if (restoringLog) {
             if (restoreLiveRecords.size >= MAX_LOG_LINES) restoreLiveRecords.removeFirst()
