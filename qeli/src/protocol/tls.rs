@@ -325,6 +325,34 @@ impl FakeTlsHandshake {
         Self::extract_key_share(Self::client_hello_extensions(data)?)
     }
 
+    /// Best-effort diagnostic on a complete outer REALITY ClientHello. It must
+    /// not tighten the separate, bounded peek parser used for admission.
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    pub(crate) fn client_hello_sni(data: &[u8]) -> Option<&str> {
+        let mut extensions = Self::client_hello_extensions(data)?;
+        while let Some(header) = extensions.get(..4) {
+            let len = u16::from_be_bytes([header[2], header[3]]) as usize;
+            let value = extensions.get(4..4 + len)?;
+            if header[..2] == [0, 0] {
+                // Qeli sends exactly one DNS host_name. Reject empty, truncated,
+                // or ambiguous lists for diagnostics only.
+                let [list_hi, list_lo, 0, name_hi, name_lo, name @ ..] = value else {
+                    return None;
+                };
+                if u16::from_be_bytes([*list_hi, *list_lo]) as usize != value.len() - 2
+                    || u16::from_be_bytes([*name_hi, *name_lo]) as usize != name.len()
+                    || name.is_empty()
+                    || name.len() > MAX_SNI_BYTES
+                {
+                    return None;
+                }
+                return std::str::from_utf8(name).ok();
+            }
+            extensions = &extensions[4 + len..];
+        }
+        None
+    }
+
     /// Like [`parse_client_hello`] but also returns the 32-byte legacy_session_id
     /// (the REALITY token) and is tolerant of a truncated tail, so it works on a
     /// bounded server-side peek. Returns `(session_id, key_share)`.

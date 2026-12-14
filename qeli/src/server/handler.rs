@@ -1902,6 +1902,13 @@ where
                 &username,
                 client_ip,
             );
+            // Only a committed primary AUTH may report the outer REALITY SNI.
+            // Rejected/rolled-back admissions and JOIN/Resume never reach this hook.
+            super::reality::warn_authenticated_sni_mismatch(
+                &profile.name,
+                addr,
+                session.session_id,
+            );
             (session, StreamAttach::Primary)
         }
         FirstMessage::Join {

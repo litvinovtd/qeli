@@ -2,6 +2,8 @@ use crate::crypto::{reality, PublicKey};
 use crate::protocol::FakeTlsHandshake;
 use crate::server::handler;
 use crate::server::{ProfileRuntime, ServerState, TunIngress};
+use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -20,6 +22,66 @@ pub(crate) const REALITY_WINDOW_SECS: u64 = 120;
 const BRIDGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const BRIDGE_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const BRIDGE_MAX_LIFETIME: Duration = Duration::from_secs(600);
+
+struct SniMismatch {
+    received: String,
+    target: String,
+}
+
+impl SniMismatch {
+    fn detect(client_hello: &[u8], target: &str) -> Option<Self> {
+        let received = FakeTlsHandshake::client_hello_sni(client_hello)?;
+        let dns_name = crate::config::share::valid_tls_hostname;
+        if !dns_name(received)
+            || !dns_name(target)
+            || received
+                .strip_suffix('.')
+                .unwrap_or(received)
+                .eq_ignore_ascii_case(target.strip_suffix('.').unwrap_or(target))
+        {
+            return None;
+        }
+        Some(Self {
+            received: received.to_string(),
+            target: target.to_string(),
+        })
+    }
+}
+
+tokio::task_local! {
+    // Keep diagnostics scoped to this REALITY transport across its H2 and
+    // legacy wrappers. Ordinary TCP has no pending value.
+    static PENDING_SNI_MISMATCH: std::cell::Cell<Option<SniMismatch>>;
+}
+
+async fn with_sni_mismatch<T>(pending: Option<SniMismatch>, handler: impl Future<Output = T>) -> T {
+    match pending {
+        Some(mismatch) => {
+            PENDING_SNI_MISMATCH
+                .scope(std::cell::Cell::new(Some(mismatch)), handler)
+                .await
+        }
+        None => handler.await,
+    }
+}
+
+fn take_authenticated_sni_mismatch() -> Option<SniMismatch> {
+    PENDING_SNI_MISMATCH
+        .try_with(std::cell::Cell::take)
+        .ok()
+        .flatten()
+}
+
+pub(super) fn warn_authenticated_sni_mismatch(profile: &str, peer: SocketAddr, session: u64) {
+    if let Some(mismatch) = take_authenticated_sni_mismatch() {
+        log::warn!(
+            "REALITY: authenticated client SNI does not match target profile={profile:?} \
+             peer={peer} session={session} sni={:?} target={:?}; connection accepted",
+            mismatch.received,
+            mismatch.target
+        );
+    }
+}
 
 /// The decoy bridges' own admission budget, separate from the handshake gate. (Р4)
 #[derive(Clone)]
@@ -236,6 +298,7 @@ pub(crate) async fn handle_connection(
             profile.name
         );
         let pname = profile.name.clone();
+        let pending_sni = SniMismatch::detect(&full, &pcfg.obfuscation.tls.reality_proxy.target);
         let r = if pcfg.obfuscation.tls.reality_proxy.real_tls {
             if pcfg.obfuscation.tls.reality_proxy.handrolled {
                 // Hand-rolled byte-grade TLS 1.3 (L3, borrowed-ServerHello path):
@@ -287,14 +350,17 @@ pub(crate) async fn handle_connection(
                     "REALITY: hand-rolled TLS established with {} — tunnel inside",
                     addr
                 );
-                handle_authenticated_tls(
-                    server_state,
-                    profile,
-                    tls,
-                    addr,
-                    tun_tx,
-                    pre_auth_permit,
-                    handshake_timeout,
+                with_sni_mismatch(
+                    pending_sni,
+                    handle_authenticated_tls(
+                        server_state,
+                        profile,
+                        tls,
+                        addr,
+                        tun_tx,
+                        pre_auth_permit,
+                        handshake_timeout,
+                    ),
                 )
                 .await
             } else {
@@ -329,20 +395,33 @@ pub(crate) async fn handle_connection(
                     "REALITY: real TLS established with {} — tunnel inside",
                     addr
                 );
-                handle_authenticated_tls(
-                    server_state,
-                    profile,
-                    tls,
-                    addr,
-                    tun_tx,
-                    pre_auth_permit,
-                    handshake_timeout,
+                with_sni_mismatch(
+                    pending_sni,
+                    handle_authenticated_tls(
+                        server_state,
+                        profile,
+                        tls,
+                        addr,
+                        tun_tx,
+                        pre_auth_permit,
+                        handshake_timeout,
+                    ),
                 )
                 .await
             }
         } else {
-            handler::handle_client(server_state, profile, stream, addr, tun_tx, pre_auth_permit)
-                .await
+            with_sni_mismatch(
+                pending_sni,
+                handler::handle_client(
+                    server_state,
+                    profile,
+                    stream,
+                    addr,
+                    tun_tx,
+                    pre_auth_permit,
+                ),
+            )
+            .await
         };
         // A client that passed the reality discriminator but then failed the INNER
         // qeli handshake/session is a real problem (config / version / native-core
@@ -559,6 +638,78 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn reality_sni_diagnostic_reads_real_and_legacy_outer_hellos() {
+        use crate::protocol::realtls::clienthello::{
+            build_client_hello, build_client_hello_compact,
+        };
+        let key = crate::crypto::Keypair::generate();
+        let sid = [7; 32];
+        let name = "Old.Example.com";
+        for hello in [
+            build_client_hello(key.public(), name, &sid).0,
+            build_client_hello_compact(key.public(), name, &sid).0,
+            FakeTlsHandshake::build_client_hello(key.public(), name, 0, Some(&sid)),
+        ] {
+            assert_eq!(FakeTlsHandshake::client_hello_sni(&hello), Some(name));
+            let mismatch = SniMismatch::detect(&hello, "new.example.com").unwrap();
+            assert_eq!(mismatch.received, name);
+            assert_eq!(mismatch.target, "new.example.com");
+            assert!(SniMismatch::detect(&hello, "old.example.COM.").is_none());
+            assert!(SniMismatch::detect(&hello, "192.0.2.1").is_none());
+            for end in 0..hello.len() {
+                assert!(FakeTlsHandshake::client_hello_sni(&hello[..end]).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn reality_sni_diagnostic_ignores_missing_or_invalid_names() {
+        let key = crate::crypto::Keypair::generate();
+        let sid = [7; 32];
+        for name in ["!", "~", "@", "bad\r\nexample.com", "192.0.2.1"] {
+            let hello = FakeTlsHandshake::build_client_hello(key.public(), name, 0, Some(&sid));
+            assert!(SniMismatch::detect(&hello, "target.example.com").is_none());
+        }
+        let name = b"old.example.com";
+        let mut malformed =
+            FakeTlsHandshake::build_client_hello(key.public(), "old.example.com", 0, Some(&sid));
+        let start = malformed
+            .windows(name.len())
+            .position(|window| window == name)
+            .unwrap();
+        malformed[start - 1] = 0xff; // The declared SNI hostname extends beyond its TLS extension.
+        assert!(FakeTlsHandshake::client_hello_sni(&malformed).is_none());
+        // The diagnostic must not turn a malformed SNI extension into a new admission rule.
+        assert!(FakeTlsHandshake::parse_client_hello_full(&malformed).is_some());
+    }
+
+    #[tokio::test]
+    async fn reality_sni_diagnostic_is_connection_local_and_consumed_only_on_auth_commit() {
+        let pending = |name: &str| SniMismatch {
+            received: name.into(),
+            target: "target.example.com".into(),
+        };
+        let accepted = with_sni_mismatch(Some(pending("accepted.example.com")), async {
+            tokio::task::yield_now().await;
+            let report = take_authenticated_sni_mismatch().unwrap();
+            assert_eq!(report.received, "accepted.example.com");
+            assert!(take_authenticated_sni_mismatch().is_none());
+        });
+        let rejected = with_sni_mismatch(Some(pending("rejected.example.com")), async {
+            tokio::task::yield_now().await;
+            // Return on an auth error without consuming or emitting the diagnostic.
+            Err::<(), _>("auth rejected")
+        });
+        let ordinary = with_sni_mismatch(None, async {
+            tokio::task::yield_now().await;
+            assert!(take_authenticated_sni_mismatch().is_none());
+        });
+        let (_, rejected, _) = tokio::join!(accepted, rejected, ordinary);
+        assert_eq!(rejected, Err("auth rejected"));
+        assert!(take_authenticated_sni_mismatch().is_none());
+    }
 
     /// `has_alpn_extension` walks attacker-controlled length fields and decides whether a peer
     /// is a qeli client or a probe to be bridged to the decoy site — and it had no test at all.
