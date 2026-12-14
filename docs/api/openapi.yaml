@@ -2042,13 +2042,13 @@ paths:
       summary: List VPN users and groups
       description: Reads the effective union of external users INI and inline server sections. An external entry
         wins when names match. `groups` is an object keyed by group name. The password hash and encrypted password
-        copy are excluded from responses. See the user schema below.
+        copy are excluded from responses. Each row includes a revision for edits and deletions.
          Supply `page` or `per_page` to page the results. Lists are sorted by username and include the full `groups` object.
       x-qeli-ru:
         summary: Список пользователей VPN и групп
         description: Читает эффективное объединение внешнего users INI и встроенных секций серверного файла. Внешняя
           запись имеет приоритет при совпадении имени. `groups` — объект, ключи которого имена групп. Хеш и зашифрованная
-          копия пароля из ответа исключены. Схема пользователя приведена ниже.
+          копия пароля из ответа исключены. Каждая запись содержит ревизию для изменений и удаления.
            Передайте `page` или `per_page`, чтобы получить страницу. Пользователи сортируются по имени, `groups` возвращается целиком.
       x-qeli-examples:
         requestEn: qapi GET '/users?page=1&per_page=50'
@@ -2059,6 +2059,7 @@ paths:
             "users": [
               {
                 "username": "alice",
+                "revision": "01b966acc0a0c33cdbc7f02a5bd6bc08a0dc49bcb4e87c2891eba4b52506de28",
                 "created_at": 1796724000,
                 "static_ip": "10.77.0.2",
                 "static_ipv6": null,
@@ -2109,14 +2110,14 @@ paths:
       tags:
       - Users and groups
       summary: Create a VPN user. JSON includes username and password
-      description: Creates an entry in users INI and requests a worker reload. `username` is 1–64 ASCII letters,
+      description: Creates an entry in users INI and waits for the worker to confirm it. `username` is 1–64 ASCII letters,
         digits, `.`, `_`, or `-`. Supply `password` or an Argon2 `password_hash`. With plaintext Qeli stores a hash
         and, if encryption is available, a recoverable copy for link issuance. A hash-only entry supports login
         and can require a password reset for link issuance. See the optional fields below. Duplicate names return
         an error.
       x-qeli-ru:
         summary: Создать пользователя VPN. В JSON передаются username и password
-        description: Создаёт учётную запись в users INI, запрашивает перечитывание воркером. `username` — 1–64 символа
+        description: Создаёт учётную запись в users INI и ожидает подтверждения от воркера. `username` — 1–64 символа
           ASCII из букв, цифр, `.`, `_`, `-`. Требуется `password` или готовый Argon2 `password_hash`. При обычном
           пароле Qeli сохраняет хеш и, если доступно шифрование, копию для повторной выдачи ссылки. Хеш без пароля
           позволяет войти, но для выдачи ссылки может понадобиться сброс. Необязательные поля и значения см. ниже.
@@ -2228,13 +2229,17 @@ paths:
       - Users and groups
       summary: Update the supplied attributes of a VPN user
       description: Partial update. Omitted fields are preserved. `null` or an empty string clears `static_ip`, `static_ipv6`,
-        or `group`. For arrays, `[]` replaces the existing list. `reload_requested` says whether a reload was queued.
+        or `group`. For arrays, `[]` replaces the existing list. Success confirms that the VPN worker loaded the
+        saved revision. If the file was saved but the worker could not confirm the change, HTTP 200 carries
+        `ok:false`, `saved:true` and the saved `revision`. Read the account before retrying.
         The method keeps `username` and `created_at` intact. `expected_revision` enables an atomic revision check. Quota and expiry use `/usage/{username}/limit`.
       x-qeli-ru:
         summary: Обновить переданные поля пользователя VPN
         description: Частичное обновление. Пропущенные поля сохраняются. Явный `null` или пустая строка очищает
-          `static_ip`, `static_ipv6`, `group`. Для массивов `[]` заменяет прежний список. `reload_requested` показывает,
-          поставлено ли перечитывание в очередь. `username` и `created_at` изменяются вне этого метода, квота и
+          `static_ip`, `static_ipv6`, `group`. Для массивов `[]` заменяет прежний список. Успех подтверждает, что воркер
+          загрузил сохранённую ревизию. Если запись сохранена на диске и воркер не подтвердил изменение, HTTP 200
+          содержит `ok:false`, `saved:true` и сохранённую `revision`. Перед повтором перечитайте учётную запись.
+          `username` и `created_at` изменяются вне этого метода, квота и
           срок меняются отдельным методом `/usage/{username}/limit`. Передайте `expected_revision` для атомарной проверки ревизии.
       x-qeli-examples:
         requestEn: |-
@@ -2261,6 +2266,10 @@ paths:
             "reload_requested": true
           }
         responseLanguage: json
+        additionalResponses:
+        - language: json
+          status: 200
+          value: '{"ok":false,"saved":true,"revision":"01b966acc0a0c33cdbc7f02a5bd6bc08a0dc49bcb4e87c2891eba4b52506de28","error":"User settings saved. VPN worker did not confirm the change."}'
       parameters:
       - name: username
         in: path
@@ -2306,11 +2315,13 @@ paths:
       - Users and groups
       summary: Delete a VPN user
       description: Deletes an external entry. If the name also exists in an inline server INI section, deletion
-        is refused. The removed account’s sessions end after the worker accepts the reload. Pass `X-Qeli-Revision` to make deletion conditional.
+        is refused. Success confirms that the worker loaded the deletion and revoked the account’s sessions.
+        A deletion saved without worker confirmation returns `saved:true`. Pass `X-Qeli-Revision` to make deletion conditional.
       x-qeli-ru:
         summary: Удалить пользователя VPN
         description: Удаляет внешнюю запись. Если имя определено также или только во встроенной секции серверного
-          INI, удаление отклоняется. После принятого воркером перечитывания сессии удалённой учётной записи завершаются. Для условного удаления передайте `X-Qeli-Revision`.
+          INI, удаление отклоняется. Успех подтверждает, что воркер загрузил изменение и завершил сессии.
+          Если удаление сохранено без подтверждения воркером, ответ содержит `saved:true`. Для условного удаления передайте `X-Qeli-Revision`.
       x-qeli-examples:
         requestEn: |-
           (
@@ -2365,11 +2376,11 @@ paths:
       tags:
       - Users and groups
       summary: Enable a VPN user
-      description: Persists `enabled=true` and requests a reload. Future logins still depend on profile access,
+      description: Persists `enabled=true` and waits for the worker to confirm it. Future logins still depend on profile access,
         quotas and other policy.
       x-qeli-ru:
         summary: Включить пользователя VPN
-        description: Сохраняет `enabled=true` и запрашивает перечитывание. Это разрешает дальнейшую авторизацию
+        description: Сохраняет `enabled=true` и ожидает подтверждения от воркера. Это разрешает дальнейшую авторизацию
           при соблюдении профиля, квот и других условий.
       x-qeli-examples:
         requestEn: qapi POST /users/alice/enable
@@ -2407,12 +2418,12 @@ paths:
       tags:
       - Users and groups
       summary: Disable a VPN user
-      description: Persists `enabled=false`, requests a reload and asks the worker to disconnect live sessions.
-        The file write can succeed while the worker is down.
+      description: Persists `enabled=false` and waits for the worker to confirm the new account state and revoke active sessions.
+        If the worker cannot confirm the change after the write, the response includes `saved:true`.
       x-qeli-ru:
         summary: Отключить пользователя VPN
-        description: Сохраняет `enabled=false`, запрашивает перечитывание и отключение открытых сессий. Успех записи
-          возможен даже при недоступном воркере.
+        description: Сохраняет `enabled=false` и ожидает подтверждения нового состояния и отключения активных сессий.
+          Если воркер не подтвердил изменение после записи, ответ содержит `saved:true`.
       x-qeli-examples:
         requestEn: qapi POST /users/alice/disable
         requestRu: qapi POST /users/alice/disable
@@ -2449,12 +2460,12 @@ paths:
       tags:
       - Users and groups
       summary: Save a user's bandwidth settings
-      description: Writes persistent parameters to users INI and requests a reload. Both fields are integers from
+      description: Writes persistent parameters to users INI and waits for worker confirmation. Both fields are integers from
         0 to 4,294,967,295. Omission or `null` resets the field to `0`, so send both when saving. `burst_mbps` is
         stored for compatibility. There is no separate burst enforcement.
       x-qeli-ru:
         summary: Сохранить настройки скорости пользователя
-        description: Меняет постоянные параметры в users INI и запрашивает перечитывание. Оба поля — целые 0–4 294
+        description: Меняет постоянные параметры в users INI и ожидает подтверждения от воркера. Оба поля — целые 0–4 294
           967 295. Пропуск или `null` сбрасывает соответствующее поле в `0`, поэтому при сохранении укажите оба.
           `burst_mbps` сохраняется для совместимости. Отдельный burst-лимит не применяется.
       x-qeli-examples:
@@ -2587,13 +2598,13 @@ paths:
       description: Creates or fully replaces a template. Name length is up to 128 bytes, without control characters
         or surrounding whitespace. `bandwidth_limit_mbps`, `max_sessions`, and `allowed_networks` are optional.
         Omission or `null` clears a value, while `[]` stores an explicit empty list. Limits are integers from 0
-        to 4,294,967,295. Networks are IPs or CIDRs.
+        to 4,294,967,295. Networks are IPs or CIDRs. Success confirms that the worker loaded the saved template.
       x-qeli-ru:
         summary: Создать или обновить шаблон группы VPN
         description: Создаёт или целиком заменяет шаблон. Имя до 128 байт, без управляющих символов и внешних пробелов.
           Необязательны `bandwidth_limit_mbps`, `max_sessions` и `allowed_networks`. Пропуск или `null` очищает
           значение, `[]` сохраняет явный пустой список. Лимиты — целые 0–4 294 967 295. Список состоит из IP или
-          CIDR.
+          CIDR. Успех подтверждает, что воркер загрузил сохранённый шаблон.
       x-qeli-examples:
         requestEn: |-
           qapi PUT /groups/vpn-gateways \
@@ -2648,13 +2659,12 @@ paths:
       tags:
       - Users and groups
       summary: Delete a VPN group template
-      description: Deletes an external group and requests a reload. Deletion is blocked if the name is also defined
-        in server INI. User records remain, so check the effective limits after removing the template.
+      description: Deletes an external group and waits for the worker to confirm its removal. The group must be
+        unused by accounts and absent from the inline server INI.
       x-qeli-ru:
         summary: Удалить шаблон группы VPN
-        description: Удаляет внешнюю группу и запрашивает перечитывание. Защита запрещает удалять имя, которое определено
-          также в серверном INI. Записи пользователей остаются, поэтому проверьте, какие ограничения будут действовать
-          после удаления шаблона.
+        description: Удаляет внешнюю группу и ожидает подтверждения от воркера. Группа должна быть свободна
+          от ссылок из учётных записей и отсутствовать во встроенных секциях server INI.
       x-qeli-examples:
         requestEn: qapi DELETE /groups/vpn-gateways
         requestRu: qapi DELETE /groups/vpn-gateways
@@ -7622,6 +7632,14 @@ components:
           - type: 'null'
         published:
           type: boolean
+        saved:
+          type: boolean
+          description: The account or group change was saved to disk and worker confirmation is pending or unavailable.
+          x-qeli-ru: Изменение пользователя или группы сохранено на диске, подтверждение от воркера не получено.
+        revision:
+          $ref: '#/components/schemas/UserRevision'
+          description: Saved account revision when a user update has saved true.
+          x-qeli-ru: Ревизия учётной записи после обновления с полем saved true.
         reload_requested:
           type: boolean
         needs_reset:
@@ -7705,6 +7723,10 @@ components:
       properties:
         username:
           type: string
+        revision:
+          $ref: '#/components/schemas/UserRevision'
+          description: Revision of the account in a user list response.
+          x-qeli-ru: Ревизия учётной записи в списке пользователей.
         created_at:
           anyOf:
           - type: integer

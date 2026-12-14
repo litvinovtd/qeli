@@ -1120,6 +1120,7 @@
       ', and it does': ', и это',
       'change the password.': 'меняет пароль.',
       'Reset password & issue config': 'Сбросить пароль и выдать конфиг',
+      'Resetting password…': 'Сбрасываем пароль…',
       'No stored password for this user — reset to issue a config?': 'Для этого пользователя нет сохранённого пароля — сбросить, чтобы выдать конфиг?',
       'Password was reset.': 'Пароль сброшен.',
       'New password:': 'Новый пароль:',

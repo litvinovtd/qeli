@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const templates = path.join(__dirname, '..', 'qeli', 'src', 'web', 'templates');
 let passed = 0;
+const userRevision = 'a'.repeat(64);
 function component(file, factory, overrides = {}) {
   let html = fs.readFileSync(path.join(templates, file), 'utf8');
   if (file === 'client.html') {
@@ -619,7 +620,7 @@ async function main() {
     model.openCreate();
     Object.assign(model.form, {username:'new-user', plainPassword:'fixture', bandwidth_limit:3});
     await model.create();
-    model.openEdit({username:'legacy',bandwidth:{limit_mbps:0,burst_mbps:99}});
+    model.openEdit({username:'legacy',revision:userRevision,bandwidth:{limit_mbps:0,burst_mbps:99}});
     model.form.bandwidth_limit = 2;
     await model.save();
     assert.deepEqual(sent, [
@@ -1127,7 +1128,7 @@ async function main() {
   for(const method of ['create','save','saveGroup','saveLimit','doReset']) for(const ok of [true,false]) await check('users '+method+' '+(ok?'success':'failure')+' preserves a newly opened modal',async()=>{
     const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});
     model.load=async()=>{};model.loadGroups=async()=>{};model.loadUsage=async()=>{};
-    if(method==='saveGroup')model.openGroup();else if(method==='saveLimit'||method==='doReset'){model.openUsage('A',{data_limit_gb:0,expire_at:null},method==='doReset'?'reset':'limit');model.usageForm.data_limit_gb=1;}else if(method==='save')model.openEdit({username:'A'});else model.openCreate();
+    if(method==='saveGroup')model.openGroup();else if(method==='saveLimit'||method==='doReset'){model.openUsage('A',{data_limit_gb:0,expire_at:null},method==='doReset'?'reset':'limit');model.usageForm.data_limit_gb=1;}else if(method==='save')model.openEdit({username:'A',revision:userRevision});else model.openCreate();
     model.form.username='A';model.form.plainPassword='fixture';model.groupForm.name='A';
     const save=model[method]();await model[method]();assert.equal(request.writes.length,1);
     model.openCreate();model.form.username='B';const next=model.form;request.finish({ok,error:'old failure',message:'saved A'});await save;
@@ -1140,6 +1141,68 @@ async function main() {
     assert.equal(typeof finish,'function','the selected profile must let the request start');
     model.openShare({username:'B'});finish({ok:true,uri:'qeli://A',qr_svg:'<svg></svg>',reset:true,new_password:'A-fixture'});await request;
     assert.equal(model.share.user,'B');assert.equal(model.share.uri,'');assert.equal(model.share.newPassword,'');
+  });
+  await check('editing and deleting users use the revision of the displayed snapshot', async () => {
+    const calls = [];
+    const freshRevision = 'b'.repeat(64);
+    const {model} = component('users.html', 'usersPage', {apiFetch: async (url, opts = {}) => {
+      if (url.endsWith('/peer-policy')) return {ok:true};
+      calls.push({url, ...opts});
+      return {ok:false, kind:'user_revision_conflict', current_revision:freshRevision, error:'Account changed'};
+    }});
+    const account = {username:'alice', revision:userRevision, group:'staff', max_sessions:2};
+    model.load = async () => { model.users = [{...account, revision:freshRevision, group:'guests'}]; };
+    model.openEdit(account);
+    await model.load();
+    model.form.max_sessions = 3;
+    await model.save();
+    assert.equal(JSON.parse(calls[0].body).expected_revision, userRevision);
+    assert.equal(model.form.revision, userRevision, 'a stale draft must not adopt a newer revision');
+    assert.equal(model.modalError, 'Account changed');
+    await model.del(account);
+    assert.equal(calls[1].headers['X-Qeli-Revision'], userRevision);
+    model.users = [account];
+    model.selected = ['alice'];
+    model.confirmDialog = async () => { await model.load(); return true; };
+    await model.bulkAction('delete');
+    assert.equal(calls[2].headers['X-Qeli-Revision'], userRevision);
+  });
+  await check('QR modal retains a password reset until the reply arrives', async () => {
+    let finish;
+    const {model, html} = component('users.html', 'usersPage', {apiFetch: () => new Promise(resolve => { finish = resolve; })});
+    model.profiles = [{name:'fixture-profile', enabled:true}];
+    model.openShare({username:'fixture'});
+    model.share.host = 'vpn.example.test';
+    const pending = model.generateShare(true);
+    assert.match(html, /modal-close" @click="closeModal\(\)" :disabled="share.resetting"/);
+    model.closeModal();
+    assert.equal(model.modal, 'share');
+    finish({ok:true, reset:true, new_password:'fixture-password', uri:'qeli://fixture'});
+    await pending;
+    assert.equal(model.share.newPassword, 'fixture-password');
+    assert.equal(model.share.uri, 'qeli://fixture');
+    model.closeModal();
+    assert.equal(model.modal, null);
+  });
+  await check('saved user and group changes refresh the list with a pending warning', async () => {
+    const {model, events} = component('users.html', 'usersPage', {apiFetch: async () => ({
+      ok:false, saved:true, error:'Worker confirmation unavailable',
+    })});
+    let userLoads = 0, groupLoads = 0;
+    model.load = async () => { userLoads++; };
+    model.loadGroups = async () => { groupLoads++; };
+    model.openCreate();
+    model.form.username = 'fixture';
+    model.form.plainPassword = 'fixture-password';
+    await model.create();
+    model.openGroup();
+    model.groupForm.name = 'staff';
+    await model.saveGroup();
+    await model.delGroup({name:'staff'});
+    assert.equal(model.modal, null);
+    assert.equal(userLoads, 1);
+    assert.equal(groupLoads, 2);
+    assert.deepEqual(events.map(([, event]) => event.type), ['warn', 'warn', 'warn']);
   });
   await check('remaining panel timers/listeners and delayed client-connect reload have cleanup',async()=>{
     for(const [file,factory] of [['dashboard.html','dashboard'],['users.html','usersPage'],['client.html','clientPage'],['layout.html','app']]){
@@ -1163,7 +1226,7 @@ async function main() {
   });
   for(const method of ['create','save','saveGroup','saveLimit'])await check('users '+method+' keeps edits made during a successful save',async()=>{
     const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});model.load=async()=>{};model.loadUsage=async()=>{};model.loadGroups=async()=>{};
-    let owner;if(method==='saveGroup'){model.openGroup();model.groupForm.name='A';owner=model.groupForm;}else if(method==='saveLimit'){model.openUsage('A',{data_limit_gb:0,expire_at:null},'limit');model.usageForm.data_limit_gb=1;owner=model.usageForm;}else{if(method==='save')model.openEdit({username:'A'});else model.openCreate();model.form.username='A';model.form.plainPassword='fixture';owner=model.form;}
+    let owner;if(method==='saveGroup'){model.openGroup();model.groupForm.name='A';owner=model.groupForm;}else if(method==='saveLimit'){model.openUsage('A',{data_limit_gb:0,expire_at:null},'limit');model.usageForm.data_limit_gb=1;owner=model.usageForm;}else{if(method==='save')model.openEdit({username:'A',revision:userRevision});else model.openCreate();model.form.username='A';model.form.plainPassword='fixture';owner=model.form;}
     const pending=model[method]();owner.later_edit='retained';assert.equal(request.writes.length,1);request.finish({ok:true});await pending;assert(model.modal);assert.equal(owner.later_edit,'retained');assert(!model.modalSaving);
   });
   await check('users usage errors are visible and an obsolete failure cannot clear newer addresses',async()=>{

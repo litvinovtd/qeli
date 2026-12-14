@@ -115,7 +115,7 @@ pub struct BandwidthLimit {
     pub burst_mbps: u32,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct GroupTemplate {
     pub bandwidth_limit_mbps: Option<u32>,
     pub max_sessions: Option<u32>,

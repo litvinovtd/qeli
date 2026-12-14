@@ -200,6 +200,15 @@ qapi() {
                     outcome = self.run_example(command, fixture, result, status)
                     self.assertEqual(outcome.returncode == 0, ready, outcome.stderr)
 
+    def test_user_update_documents_saved_revision_without_worker_confirmation(self):
+        operation = self.methods["put", "/api/v1/users/{username}"]
+        response = self.dereference(operation["responses"]["200"])
+        validator = self.validator(response["content"]["application/json"]["schema"])
+        pending = {"ok": False, "saved": True, "revision": REVISION, "error": "Worker unavailable"}
+        validator.validate(pending)
+        self.assertFalse(validator.is_valid({**pending, "saved": "true"}))
+        self.assertFalse(validator.is_valid({**pending, "revision": "invalid"}))
+
     def test_user_delete_and_office_apply_require_a_valid_revision(self):
         delete_fixture = """
 qapi() {

@@ -353,9 +353,9 @@ fn backup_preflight(config_path: &str, until: Instant) -> Result<BackupPlan, (St
     let critical_paths = critical_backup_paths(&config, config_path).map_err(conflict)?;
     let users_path =
         managed_archive_path(&config.auth.users_file, "users database").map_err(conflict)?;
-    let empty_users = ((!config.auth.users.is_empty() || !config.auth.groups.is_empty())
-        && file_is_missing(&config.auth.users_file))
-    .then_some(users_path);
+    // Both an empty first-run database and inline-only accounts can start
+    // without an external file. Include an empty external INI for restore.
+    let empty_users = file_is_missing(&config.auth.users_file).then_some(users_path);
     for item in &critical_paths {
         if empty_users.as_deref() != Some(&item.archive_path)
             || item.reason != "the active users database"
@@ -1919,21 +1919,23 @@ mod tests {
                 assert_eq!(std::fs::read_to_string("/etc/qeli/server.conf").unwrap(), raw);
 
                 let inline = format!("{raw}\n[user:inline]\npassword_hash=x\n");
-                std::fs::write("/etc/qeli/server.conf", &inline).unwrap();
-                std::fs::remove_file("/etc/qeli/users.conf").unwrap();
-                let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard).await.unwrap();
-                assert_eq!(response.status(), StatusCode::OK);
-                let bytes = axum::body::to_bytes(response.into_body(), PORTABLE_ARCHIVE_LIMIT).await.unwrap();
-                assert!(!Path::new("/etc/qeli/users.conf").exists());
-                let (_, users) = read_backup_member(bytes.to_vec(), "qeli/users.conf", Instant::now() + ARCHIVE_BUDGET).unwrap();
-                assert!(users.is_empty());
-                let response = restore_backup(axum::extract::State(state), auth::AuthGuard,
-                    axum::extract::Query(RestoreQuery { exact: Some(false) }), bytes).await.unwrap();
-                let status = response.status();
-                let result = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-                assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&result));
-                assert_eq!(std::fs::read_to_string("/etc/qeli/server.conf").unwrap(), inline);
-                assert_eq!(std::fs::read("/etc/qeli/users.conf").unwrap(), b"");
+                for source in [raw, inline.as_str()] {
+                    std::fs::write("/etc/qeli/server.conf", source).unwrap();
+                    std::fs::remove_file("/etc/qeli/users.conf").unwrap();
+                    let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard).await.unwrap();
+                    assert_eq!(response.status(), StatusCode::OK);
+                    let bytes = axum::body::to_bytes(response.into_body(), PORTABLE_ARCHIVE_LIMIT).await.unwrap();
+                    assert!(!Path::new("/etc/qeli/users.conf").exists());
+                    let (_, users) = read_backup_member(bytes.to_vec(), "qeli/users.conf", Instant::now() + ARCHIVE_BUDGET).unwrap();
+                    assert!(users.is_empty());
+                    let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
+                        axum::extract::Query(RestoreQuery { exact: Some(false) }), bytes).await.unwrap();
+                    let status = response.status();
+                    let result = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&result));
+                    assert_eq!(std::fs::read_to_string("/etc/qeli/server.conf").unwrap(), source);
+                    assert_eq!(std::fs::read("/etc/qeli/users.conf").unwrap(), b"");
+                }
             });
             let mut snapshots = 0;
             for entry in std::fs::read_dir("/etc/qeli").unwrap() {
@@ -1945,7 +1947,7 @@ mod tests {
                     assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o777, 0o600);
                 }
             }
-            assert_eq!(snapshots, 3);
+            assert_eq!(snapshots, 4);
         }).join().unwrap();
         let after = std::fs::metadata("/etc/qeli").unwrap();
         assert_eq!((original.dev(), original.ino()), (after.dev(), after.ino()));

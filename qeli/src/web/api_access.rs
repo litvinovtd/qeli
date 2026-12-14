@@ -376,6 +376,15 @@ mod tests {
         let (_, before) = request("GET", uri, None, None).await;
         assert!(before["user"].get("password_hash").is_none());
         let revision = before["revision"].as_str().unwrap();
+        assert_eq!(page["users"][0]["revision"], revision);
+        let listed = full["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["username"] == "alice")
+            .unwrap();
+        assert_eq!(listed["revision"], revision);
+        assert!(listed.get("password_enc").is_none());
         let edit = json!({"expected_revision": revision, "max_sessions": 2});
         let (_, saved) = request("PUT", uri, Some(edit.clone()), None).await;
         // This fixture has no VPN worker to confirm changes saved to disk.

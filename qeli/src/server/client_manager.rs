@@ -201,7 +201,13 @@ impl ClientManager {
         let (alive, attempt, reap) = match running.get(name) {
             Some(owned) => match owned.try_lock() {
                 Ok(mut process) => {
-                    let alive = !matches!(process.child.try_wait(), Ok(Some(_)));
+                    let alive = match process.child.try_wait() {
+                        Ok(Some(status)) => {
+                            self.remember_failed_exit(name, &process.device, status);
+                            false
+                        }
+                        _ => true,
+                    };
                     let reap = !alive
                         && !process.stopping
                         && process
@@ -262,11 +268,7 @@ impl ClientManager {
                         {
                             anyhow::bail!("client log capture is still draining");
                         }
-                        if process.stopping && !status.success() {
-                            self.remember_cleanup_failure(name, &process.device, format!(
-                                "client tunnel '{name}' exited with {status}; cleanup was not confirmed"
-                            ));
-                        }
+                        self.remember_failed_exit(name, &process.device, status);
                     }
                     None if process.stopping => anyhow::bail!("client tunnel '{name}' is stopping"),
                     None => return Ok(()),
@@ -327,6 +329,12 @@ impl ClientManager {
         };
         running.insert(name.to_string(), Arc::new(Mutex::new(client)));
         Ok(())
+    }
+
+    fn remember_failed_exit(&self, name: &str, device: &str, status: std::process::ExitStatus) {
+        if let Err(error) = check_client_exit(name, status) {
+            self.remember_cleanup_failure(name, device, error.to_string());
+        }
     }
 
     fn remember_cleanup_failure(&self, name: &str, device: &str, error: String) {
@@ -529,10 +537,16 @@ async fn stop_client(
             anyhow::bail!("client tunnel '{name}' exceeded shutdown grace; forced termination cannot confirm cleanup");
         }
     };
-    if !status.success() {
-        anyhow::bail!("client tunnel '{name}' exited with {status}; cleanup was not confirmed");
-    }
+    check_client_exit(name, status)?;
     log::info!("Client tunnel '{name}' stopped");
+    Ok(())
+}
+
+fn check_client_exit(name: &str, status: std::process::ExitStatus) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        status.success(),
+        "client tunnel '{name}' exited with {status}; cleanup was not confirmed"
+    );
     Ok(())
 }
 
@@ -594,6 +608,34 @@ mod tests {
             manager.disconnect("forced").await.unwrap_err().to_string(),
             first
         );
+    }
+
+    #[tokio::test]
+    async fn observation_preserves_an_unsolicited_exit_failure_before_reaping() {
+        let manager = ClientManager::new();
+        for (name, code) in [("failed", "23"), ("clean", "0")] {
+            let mut child = Command::new("sh")
+                .args(["-c", &format!("exit {code}")])
+                .spawn()
+                .unwrap();
+            child.wait().await.unwrap();
+            manager
+                .running
+                .lock()
+                .await
+                .insert(name.into(), fixture_child(child));
+        }
+        let failed = manager.observation("failed").await;
+        assert!(!failed.running);
+        assert!(!manager.running.lock().await.contains_key("failed"));
+        let error = failed.cleanup_error.unwrap();
+        assert!(error.contains("23"), "{error}");
+        assert_eq!(
+            manager.disconnect("failed").await.unwrap_err().to_string(),
+            error
+        );
+        assert!(manager.observation("clean").await.cleanup_error.is_none());
+        manager.disconnect("clean").await.unwrap();
     }
 
     #[tokio::test]

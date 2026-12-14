@@ -540,7 +540,7 @@
           <h3 class="text-base font-semibold text-white">Share connection (QR)</h3>
           <p class="text-xs text-slate-500 mt-0.5" x-text="'@' + share.user"></p>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :disabled="share.resetting" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -579,6 +579,7 @@
         </div>
 
         <div x-show="share.error" class="p-3 rounded-lg bg-red-900/30 border border-red-700 text-red-300 text-xs" x-text="share.error"></div>
+        <p x-show="share.resetting" class="text-xs text-amber-400" role="status">Resetting password…</p>
         <p x-show="share.warning" class="text-xs text-amber-400" x-text="share.warning"></p>
 
         <!-- After a reset, surface the new password. -->
@@ -640,7 +641,6 @@ function usersPage() {
     modalError: '',
     workerPeerPolicy: null,
     peerPolicySequence: 0,
-    originalPeerDirectDisabled: false,
     form: {},
     groupForm: {},
     share: {},
@@ -779,6 +779,7 @@ function usersPage() {
     async bulkAction(kind) {
       const names = [...this.selected];
       if (!names.length) return;
+      const revisions = new Map(this.users.map(user => [user.username, user.revision]));
       const verb = kind === 'delete' ? 'Delete' : (kind === 'enable' ? 'Enable' : 'Disable');
       if (!await this.confirmDialog(`${verb} users`,
             () => qeliTf('{} {} selected user(s)?', qeliT(verb), names.length)
@@ -786,9 +787,11 @@ function usersPage() {
             { danger: kind === 'delete', label: verb })) return;
       let ok = 0, pending = 0, fail = 0;
       for (const u of names) {
+        const revision = revisions.get(u);
+        if (kind === 'delete' && !revision) { fail++; continue; }
         try {
           const r = kind === 'delete'
-            ? await apiFetch('api/users/' + encodeURIComponent(u), { method: 'DELETE' })
+            ? await apiFetch('api/users/' + encodeURIComponent(u), { method: 'DELETE', headers: { 'X-Qeli-Revision': revision } })
             : await apiFetch('api/users/' + encodeURIComponent(u) + '/' + kind, { method: 'POST' });
           if (r.ok) ok++;
           else if (r.saved || r.published) pending++;
@@ -1017,6 +1020,7 @@ function usersPage() {
     },
 
     closeModal() {
+      if (this.modal === 'share' && this.share.resetting) return;
       this.modal = null;
       this.modalError = '';
       this.modalSaving = false;
@@ -1154,6 +1158,7 @@ function usersPage() {
     openEdit(u) {
       this.form = {
         username: u.username,
+        revision: u.revision,
         plainPassword: '',
         bandwidth_limit: u.bandwidth?.limit_mbps || 0,
         static_ip: u.static_ip || '',
@@ -1169,7 +1174,6 @@ function usersPage() {
       this.modalError = '';
       this.modalSaving = false;
       this.modal = 'edit';
-      this.originalPeerDirectDisabled = this.form.peer_direct_disabled;
       this.workerPeerPolicy = null;
       void this.readPeerPolicy(this.form);
     },
@@ -1234,12 +1238,15 @@ function usersPage() {
           }),
         });
         if (this.destroyed || this.form !== owner || this.modal !== 'create') return;
-        if (r.ok) {
+        if (r.ok || r.saved) {
           if (JSON.stringify(owner) === draft) this.closeModal();
-          this.$dispatch('notify', { msg: r.message || 'User created', type: 'success' });
+          this.$dispatch('notify', r.ok
+            ? { msg: r.message || 'User created', type: 'success' }
+            : { msg: r.error, type: 'warn' });
           await this.load();
         } else {
           this.modalError = r.error || 'Failed to create user';
+          if (r.published) await this.load();
         }
       } catch (e) {
         if (!this.destroyed && this.form === owner && this.modal === 'create') this.modalError = 'Network error: ' + e.message;
@@ -1253,9 +1260,14 @@ function usersPage() {
       const draft = JSON.stringify(owner);
       if (this.destroyed || this.modal !== 'edit' || this.modalSaving) return;
       this.modalError = '';
+      if (!owner.revision) {
+        this.modalError = qeliT('The user changed or was removed. Reload and review before retrying.');
+        return;
+      }
       this.modalSaving = true;
       try {
         const body = {
+          expected_revision: owner.revision,
           peer_direct_disabled: this.form.peer_direct_disabled,
           static_ip: this.form.static_ip.trim() || null,
           static_ipv6: this.form.static_ipv6.trim() || null,
@@ -1276,46 +1288,20 @@ function usersPage() {
           body: JSON.stringify(body),
         });
         if (this.destroyed || this.form !== owner || this.modal !== 'edit') return;
+        const unchanged = JSON.stringify(owner) === draft;
+        if ((r.ok || r.saved) && r.revision) {
+          owner.revision = r.revision;
+          if (owner.plainPassword === body.password) owner.plainPassword = '';
+        }
         if (r.ok) {
           this.$dispatch('notify', { msg: qeliT('User settings saved'), type: 'success' });
-          if (body.peer_direct_disabled === this.originalPeerDirectDisabled
-              && this.workerPeerPolicy?.effective_disabled !== !body.peer_direct_disabled) {
-            if (JSON.stringify(owner) === draft) this.closeModal();
-            await this.load();
-            return;
-          }
-          const current = () => !this.destroyed && this.form === owner && this.modal === 'edit';
-          let workerRejected = false;
-          let confirmed = false;
-          for (let attempt = 0; attempt < (r.reload_requested ? 5 : 1) && current(); attempt++) {
-            if (attempt) await new Promise(resolve => setTimeout(resolve, 750));
-            if (!current()) return;
-            const policy = await this.readPeerPolicy(owner);
-            if (!current()) return;
-            if (!policy) continue;
-            if (typeof policy.saved_disabled === 'boolean' && policy.saved_disabled !== body.peer_direct_disabled) {
-              this.modalError = 'Direct peer policy changed in another session';
-              return;
-            }
-            workerRejected = policy.last_reload_failed === true;
-            if (policy.saved_disabled === body.peer_direct_disabled && policy.effective_disabled === body.peer_direct_disabled) {
-              confirmed = true;
-              break;
-            }
-          }
-          if (!current()) return;
-          if (confirmed) {
-            if (JSON.stringify(owner) === draft) this.closeModal();
-            this.$dispatch('notify', { msg: qeliT('Worker direct peer policy confirmed'), type: 'success' });
-          } else {
-            this.modalError = qeliT(!r.reload_requested ? 'Saved, but worker reload could not be queued'
-              : workerRejected ? 'Saved, but the worker rejected its last reload'
-              : 'Saved, waiting for worker confirmation');
-          }
+          if (unchanged) this.closeModal();
+          else void this.readPeerPolicy(owner);
           await this.load();
         } else {
           this.modalError = r.error || 'Failed to save';
-          if (r.saved || r.published) await this.load();
+          if (r.saved) void this.readPeerPolicy(owner);
+          if (r.saved || r.published || r.kind === 'user_revision_conflict') await this.load();
         }
       } catch (e) {
         if (!this.destroyed && this.form === owner && this.modal === 'edit') this.modalError = 'Network error: ' + e.message;
@@ -1349,11 +1335,19 @@ function usersPage() {
     },
 
     async del(u) {
+      const revision = u.revision;
+      if (!revision) {
+        this.$dispatch('notify', { msg: 'The user changed or was removed. Reload and review before retrying.', type: 'error' });
+        await this.load();
+        return;
+      }
       if (!await this.confirmDialog('Delete user',
             () => qeliTf('Delete user "{}"?', u.username) + '\n' + qeliT('This cannot be undone.'),
             { danger: true, label: 'Delete' })) return;
       try {
-        const r = await apiFetch('api/users/' + encodeURIComponent(u.username), { method: 'DELETE' });
+        const r = await apiFetch('api/users/' + encodeURIComponent(u.username), {
+          method: 'DELETE', headers: { 'X-Qeli-Revision': revision },
+        });
         if (r.ok) {
           this.$dispatch('notify', { msg: r.message || 'User deleted', type: 'success' });
           await this.load();
@@ -1362,6 +1356,7 @@ function usersPage() {
           await this.load();
         } else {
           this.$dispatch('notify', { msg: r.error || 'Delete failed', type: 'error' });
+          if (r.kind === 'user_revision_conflict') await this.load();
         }
       } catch (e) {
         this.$dispatch('notify', { msg: qeliT('Network error: ') + e.message, type: 'error' });
@@ -1407,12 +1402,15 @@ function usersPage() {
           }),
         });
         if (this.destroyed || this.groupForm !== owner || this.modal !== 'group') return;
-        if (r.ok) {
+        if (r.ok || r.saved) {
           if (JSON.stringify(owner) === draft) this.closeModal();
-          this.$dispatch('notify', { msg: r.message || 'Group saved', type: 'success' });
+          this.$dispatch('notify', r.ok
+            ? { msg: r.message || 'Group saved', type: 'success' }
+            : { msg: r.error, type: 'warn' });
           await this.loadGroups();
         } else {
           this.modalError = r.error || 'Failed to save group';
+          if (r.published) await this.loadGroups();
         }
       } catch (e) {
         if (!this.destroyed && this.groupForm === owner && this.modal === 'group') this.modalError = 'Network error: ' + e.message;
@@ -1430,6 +1428,9 @@ function usersPage() {
         const r = await apiFetch('api/groups/' + encodeURIComponent(g.name), { method: 'DELETE' });
         if (r.ok) {
           this.$dispatch('notify', { msg: r.message || 'Group deleted', type: 'success' });
+          await this.loadGroups();
+        } else if (r.saved || r.published) {
+          this.$dispatch('notify', { msg: r.error, type: 'warn' });
           await this.loadGroups();
         } else {
           this.$dispatch('notify', { msg: r.error || 'Delete failed', type: 'error' });

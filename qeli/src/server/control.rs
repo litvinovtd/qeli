@@ -32,7 +32,7 @@ pub fn control_socket_path() -> String {
 
 /// Return a mutable external entry, materializing an inline user as a file override when
 /// a runtime control command needs to persist a change.
-pub(super) fn external_or_inline_user<'a>(
+pub(crate) fn external_or_inline_user<'a>(
     db: &'a mut UsersDb,
     config: &crate::config::server::ServerConfig,
     username: &str,
@@ -126,9 +126,19 @@ pub(crate) struct UserStateRequest {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum ExpectedUserState {
-    Enabled { enabled: bool },
-    Revision { revision: String },
-    Deleted { deleted: bool },
+    Enabled {
+        enabled: bool,
+    },
+    Revision {
+        revision: String,
+    },
+    Deleted {
+        deleted: bool,
+    },
+    Group {
+        group_name: String,
+        expected_group: Option<crate::config::users::GroupTemplate>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -1705,8 +1715,12 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                         live.is_some_and(|user| crate::web::api::user_revision(user) == revision)
                     }
                     ExpectedUserState::Deleted { deleted } => deleted && live.is_none(),
+                    ExpectedUserState::Group {
+                        group_name,
+                        expected_group,
+                    } => users.groups.get(&group_name) == expected_group.as_ref(),
                 };
-                anyhow::ensure!(applied, "VPN worker did not load the requested account state");
+                anyhow::ensure!(applied, "VPN worker did not load the requested user or group state");
                 Ok::<_, anyhow::Error>(())
             }.await;
             Response {
@@ -2331,6 +2345,32 @@ mod tests {
         let reply = dispatch(request(&users_file, deleted), &state).await;
         assert!(reply.ok, "{:?}", reply.error);
         assert!(state.users_db.read().await.users.is_empty());
+
+        let group = serde_json::json!({
+            "group_name": "staff",
+            "expected_group": {"bandwidth_limit_mbps": 25, "max_sessions": 2, "allowed_networks": []},
+        });
+        assert!(
+            !dispatch(request(&users_file, group.clone()), &state)
+                .await
+                .ok
+        );
+        std::fs::write(
+            &users_file,
+            "[group:staff]\nbandwidth_limit_mbps=25\nmax_sessions=2\nallowed_networks=\n",
+        )
+        .unwrap();
+        let reply = dispatch(request(&users_file, group), &state).await;
+        assert!(reply.ok, "{:?}", reply.error);
+        let absent = serde_json::json!({"group_name": "staff", "expected_group": null});
+        assert!(
+            !dispatch(request(&users_file, absent.clone()), &state)
+                .await
+                .ok
+        );
+        std::fs::write(&users_file, "").unwrap();
+        let reply = dispatch(request(&users_file, absent), &state).await;
+        assert!(reply.ok, "{:?}", reply.error);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

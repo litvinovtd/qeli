@@ -299,7 +299,7 @@ pub(super) async fn reload_worker(state: &Arc<ServerState>) -> bool {
     false
 }
 
-async fn confirm_worker_user(
+async fn confirm_worker_state(
     state: &Arc<ServerState>,
     username: &str,
     users_file: String,
@@ -315,6 +315,23 @@ async fn confirm_worker_user(
     )
     .await?;
     Ok(())
+}
+
+async fn confirm_saved_change(
+    state: &Arc<ServerState>,
+    username: &str,
+    users_file: String,
+    expected: ExpectedUserState,
+    message: String,
+) -> Json<Value> {
+    match confirm_worker_state(state, username, users_file, expected).await {
+        Ok(()) => Json(json!({"ok": true, "message": message})),
+        Err(error) => Json(json!({
+            "ok": false,
+            "saved": true,
+            "error": format!("{message} on disk. VPN worker did not confirm the change: {error}")
+        })),
+    }
 }
 
 /// Distinguish a pre-publication refusal from a published but unsynced INI.
@@ -433,6 +450,16 @@ fn check_user_revision(
     Ok(())
 }
 
+fn listed_users(rows: Vec<UserEntry>) -> Vec<Value> {
+    rows.into_iter()
+        .map(|user| {
+            let mut item = json!(user);
+            item["revision"] = json!(user_revision(&user));
+            item
+        })
+        .collect()
+}
+
 pub async fn list_users(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
@@ -450,11 +477,11 @@ pub async fn list_users(
         users.users.sort_by(|a, b| a.username.cmp(&b.username));
         let (rows, page) = pagination.apply(users.users);
         return Ok(Json(
-            json!({ "ok": true, "users": rows, "groups": users.groups, "pagination": page }),
+            json!({ "ok": true, "users": listed_users(rows), "groups": users.groups, "pagination": page }),
         ));
     }
     Ok(Json(
-        json!({ "ok": true, "users": users.users, "groups": users.groups }),
+        json!({ "ok": true, "users": listed_users(users.users), "groups": users.groups }),
     ))
 }
 
@@ -683,6 +710,7 @@ async fn create_user_transaction(
     // rewrites it on any control-socket change), and writing it back verbatim reverted
     // whatever it had missed. Re-check the name there too — it may have appeared since.
     let users_file = config.auth.users_file.clone();
+    let revision = user_revision(&new_user);
     let taken = match UsersDb::update_locked_checked(&users_file, |db| {
         let taken = db.users.iter().any(|u| u.username == new_user.username);
         if !taken {
@@ -710,10 +738,14 @@ async fn create_user_transaction(
         ))));
     }
     drop(users);
-    reload_worker(&state).await;
-    Ok(Json(
-        json!({"ok": true, "message": format!("user '{}' created", username)}),
-    ))
+    Ok(confirm_saved_change(
+        &state,
+        &username,
+        users_file,
+        ExpectedUserState::Revision { revision },
+        format!("user '{username}' created"),
+    )
+    .await)
 }
 
 /// Copy onto `slot` only the fields that differ between `before` (the entry as this
@@ -1034,7 +1066,7 @@ async fn update_user_transaction(
                     .expect("updated user is present"),
             );
             drop(users);
-            if let Err(error) = confirm_worker_user(
+            if let Err(error) = confirm_worker_state(
                 &state,
                 &username,
                 users_file,
@@ -1147,7 +1179,7 @@ async fn delete_user_transaction(
     };
     if removed {
         drop(users);
-        if let Err(error) = confirm_worker_user(
+        if let Err(error) = confirm_worker_state(
             &state,
             &username,
             users_file,
@@ -1241,7 +1273,7 @@ async fn set_user_enabled(
         true => {
             let status = if enabled { "enabled" } else { "disabled" };
             drop(users);
-            if let Err(error) = confirm_worker_user(
+            if let Err(error) = confirm_worker_state(
                 state,
                 username,
                 users_file,
@@ -1304,6 +1336,86 @@ async fn saved_revoke_is_pending_without_a_worker_confirmation() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn saved_account_and_group_changes_are_pending_without_worker_confirmation() {
+    let dir = crate::api_tokens::tests::TestDirectory::new();
+    let config_path = dir.path().join("server.conf");
+    let users_path = dir.path().join("users.conf");
+    let ini = format!(
+        "[auth]\nusers_file={}\n[profile:p]\nbind.port=443\n",
+        users_path.display()
+    );
+    std::fs::write(&config_path, &ini).unwrap();
+    let state = crate::server::test_api_state(
+        crate::config::parse_server_config(&ini).unwrap(),
+        &config_path,
+    );
+    let reply = create_user_transaction(
+        state.clone(),
+        json!({"username": "alice", "password": "test-fixture", "enabled": true}),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(
+        (reply["ok"].as_bool(), reply["saved"].as_bool()),
+        (Some(false), Some(true)),
+        "{reply}"
+    );
+    assert!(UsersDb::load(&users_path)
+        .unwrap()
+        .find_user("alice")
+        .is_some());
+
+    let reply = set_user_bandwidth_transaction(
+        state.clone(),
+        "alice".into(),
+        json!({"limit_mbps": 25, "burst_mbps": 30}),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(
+        (reply["ok"].as_bool(), reply["saved"].as_bool()),
+        (Some(false), Some(true)),
+        "{reply}"
+    );
+    let users = UsersDb::load(&users_path).unwrap();
+    let alice = users.find_user("alice").unwrap();
+    assert_eq!(
+        (alice.bandwidth.limit_mbps, alice.bandwidth.burst_mbps),
+        (25, 30)
+    );
+
+    let reply = upsert_group_transaction(state.clone(), "staff".into(), json!({"max_sessions": 2}))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(
+        (reply["ok"].as_bool(), reply["saved"].as_bool()),
+        (Some(false), Some(true)),
+        "{reply}"
+    );
+    assert_eq!(
+        UsersDb::load(&users_path).unwrap().groups["staff"].max_sessions,
+        Some(2)
+    );
+    let reply = delete_group_transaction(state, "staff".into())
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(
+        (reply["ok"].as_bool(), reply["saved"].as_bool()),
+        (Some(false), Some(true)),
+        "{reply}"
+    );
+    assert!(!UsersDb::load(&users_path)
+        .unwrap()
+        .groups
+        .contains_key("staff"));
+}
+
 pub async fn set_user_bandwidth(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
@@ -1341,61 +1453,42 @@ async fn set_user_bandwidth_transaction(
     let users_file = config.auth.users_file.clone();
     let mut users = state.users_db.write().await;
     // Apply on a freshly re-read copy (see create_user).
-    let outcome: Result<bool, String> = {
-        match UsersDb::update_locked_checked(&users_file, |db| {
-            let found = match db.users.iter_mut().find(|u| u.username == username) {
-                Some(user) => {
-                    user.bandwidth.limit_mbps = limit_mbps;
-                    user.bandwidth.burst_mbps = burst_mbps;
-                    true
-                }
-                None => match config.auth.users.iter().find(|u| u.username == username) {
-                    Some(inline) => {
-                        let mut entry = inline.clone();
-                        entry.bandwidth.limit_mbps = limit_mbps;
-                        entry.bandwidth.burst_mbps = burst_mbps;
-                        db.users.push(entry);
-                        true
-                    }
-                    None => false,
-                },
-            };
-            let effective = super::effective_users_from_external(&config, db.clone())?;
-            Ok((found, effective))
-        }) {
-            Ok((_fresh, (found, effective))) => {
-                *users = effective;
-                Ok(found)
-            }
-            Err(e) => {
-                log::error!("Failed to save users file after set-bandwidth: {}", e);
-                drop(users);
-                return Ok(Json(
-                    users_write_failure(&state, &config, &users_file, e).await,
-                ));
-            }
+    let revision = match UsersDb::update_locked_checked(&users_file, |db| {
+        let revision =
+            crate::server::control::external_or_inline_user(db, &config, &username).map(|user| {
+                user.bandwidth.limit_mbps = limit_mbps;
+                user.bandwidth.burst_mbps = burst_mbps;
+                user_revision(user)
+            });
+        let effective = super::effective_users_from_external(&config, db.clone())?;
+        Ok((revision, effective))
+    }) {
+        Ok((_fresh, (revision, effective))) => {
+            *users = effective;
+            revision
+        }
+        Err(e) => {
+            log::error!("Failed to save users file after set-bandwidth: {}", e);
+            drop(users);
+            return Ok(Json(
+                users_write_failure(&state, &config, &users_file, e).await,
+            ));
         }
     };
     drop(users);
-
-    match outcome {
-        Ok(true) => {}
-        Ok(false) => {
-            return Ok(Json(super::err_json(format!(
-                "user '{}' not found",
-                username
-            ))))
-        }
-        Err(msg) => return Ok(Json(super::err_json(msg))),
-    }
-
-    // Reload applies the persisted effective limit live. A second set-bandwidth
-    // writer used to overwrite an explicitly supplied burst with its CLI default.
-    reload_worker(&state).await;
-
-    Ok(Json(
-        json!({"ok": true, "message": format!("bandwidth for '{}' set to {} Mbps (burst {})", username, limit_mbps, burst_mbps)}),
-    ))
+    let Some(revision) = revision else {
+        return Ok(Json(super::err_json(format!(
+            "user '{username}' not found"
+        ))));
+    };
+    Ok(confirm_saved_change(
+        &state,
+        &username,
+        users_file,
+        ExpectedUserState::Revision { revision },
+        format!("bandwidth for '{username}' set to {limit_mbps} Mbps (burst {burst_mbps})"),
+    )
+    .await)
 }
 
 // ───────────────────────────── group templates ─────────────────────────────
@@ -1483,7 +1576,7 @@ async fn upsert_group_transaction(
     // when directory fsync leaves durability uncertain.
     let users_file = config.auth.users_file.clone();
     if let Err(e) = UsersDb::update_locked_checked(&users_file, |db| {
-        db.groups.insert(name.clone(), group);
+        db.groups.insert(name.clone(), group.clone());
         super::effective_users_from_external(&config, db.clone())
     })
     .map(|(_fresh, effective)| *users = effective)
@@ -1495,10 +1588,18 @@ async fn upsert_group_transaction(
         ));
     }
     drop(users);
-    reload_worker(&state).await;
-    Ok(Json(
-        json!({"ok": true, "message": format!("group '{}' saved", name)}),
-    ))
+    let message = format!("group '{name}' saved");
+    Ok(confirm_saved_change(
+        &state,
+        "",
+        users_file,
+        ExpectedUserState::Group {
+            group_name: name,
+            expected_group: Some(group),
+        },
+        message,
+    )
+    .await)
 }
 
 pub async fn delete_group(
@@ -1550,10 +1651,18 @@ async fn delete_group_transaction(
         return Ok(Json(super::err_json(format!("group '{}' not found", name))));
     }
     drop(users);
-    reload_worker(&state).await;
-    Ok(Json(
-        json!({"ok": true, "message": format!("group '{}' deleted", name)}),
-    ))
+    let message = format!("group '{name}' deleted");
+    Ok(confirm_saved_change(
+        &state,
+        "",
+        users_file,
+        ExpectedUserState::Group {
+            group_name: name,
+            expected_group: None,
+        },
+        message,
+    )
+    .await)
 }
 
 #[cfg(test)]
