@@ -346,6 +346,10 @@ fn parse(source: &str) -> anyhow::Result<Document> {
         set(&mut doc, "name", &json!(link.label))?;
         link.pass.zeroize();
         link.obfs_key.zeroize();
+        anyhow::ensure!(
+            doc.to_string().len() <= MAX_DOCUMENT,
+            "configuration exceeds 256 KiB after import"
+        );
         inspect(doc)
     } else {
         inspect(IniDoc::parse(text)?)
@@ -609,7 +613,7 @@ fn execute(req: &Value) -> anyhow::Result<Value> {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            Ok(json!({"text":cfg.to_link(label).to_uri()}))
+            Ok(json!({"text":cfg.to_link(label).to_importable_uri()?}))
         }
         _ => anyhow::bail!("unknown editor operation"),
     }
@@ -720,6 +724,18 @@ pub fn parse_runtime(source: &str) -> anyhow::Result<ClientConfig> {
     let d = parse(source)?;
     validate(&d)?;
     ClientConfig::from_ini(&materialize(&d)?)
+}
+
+#[cfg(test)]
+#[test]
+fn uri_export_checks_the_encoded_document_size() {
+    let source = format!(
+        "[qeli]\nserver=fixture.invalid:443\nuser=alice\npass=fixture-password\nname={}\n",
+        "!".repeat(90_000)
+    );
+    assert!(parse_runtime(&source).is_ok());
+    let error = execute(&json!({"version": 1, "op": "uri", "source": source})).unwrap_err();
+    assert!(error.to_string().contains("exceeds 256 KiB"));
 }
 
 #[cfg(test)]

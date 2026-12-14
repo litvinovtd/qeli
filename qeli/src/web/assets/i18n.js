@@ -1094,6 +1094,24 @@
       'Scan the QR with the qeli app, or paste the link to import the profile.':
         'Отсканируйте QR в приложении qeli или вставьте ссылку, чтобы импортировать профиль.',
       'Generate QR': 'Сгенерировать QR',
+      'QR code unavailable. Paste the link into the Qeli app to import the profile.':
+        'QR-код недоступен. Вставьте ссылку в приложение Qeli, чтобы импортировать профиль.',
+      'Select profile': 'Выберите профиль',
+      'Generate link': 'Создать ссылку',
+      'No allowed profiles are configured for this user.': 'Для этого пользователя нет доступных профилей.',
+      'This profile is disabled. Enable it and restart the VPN worker before using the link.':
+        'Профиль отключён. Включите его и перезапустите VPN-воркер перед использованием ссылки.',
+      'Links use the running profile. Saved profile changes take effect after a restart.':
+        'Ссылки используют действующие настройки профиля. Сохранённые изменения вступят в силу после перезапуска.',
+      'New password for future connections': 'Новый пароль для следующих подключений',
+      'VPN worker is unavailable. Try again when it is running.':
+        'VPN-воркер недоступен. Повторите запрос после его запуска.',
+      'auth.users_file has changed. Restart the VPN worker to apply the new users file.':
+        'Путь auth.users_file изменился. Перезапустите VPN-воркер, чтобы он прочитал новый файл пользователей.',
+      'Automatic copying failed. Copy the selected link manually.':
+        'Не удалось скопировать автоматически. Скопируйте выделенную ссылку вручную.',
+      'No recoverable password for this user. Reset to issue a new config. The previous password will stop working for new connections.':
+        'Пароль пользователя нельзя восстановить. Сбросьте его, чтобы выдать новую конфигурацию. При новых подключениях прежний пароль перестанет действовать.',
       '(plaintext)': '(открытым текстом)',
       'Issues a connection link/QR for an': 'Создаёт ссылку/QR подключения для',
       'user from the password stored on the server —': 'пользователя из сохранённого на сервере пароля —',

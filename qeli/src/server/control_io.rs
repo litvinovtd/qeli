@@ -3,7 +3,8 @@ use std::io;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
-pub(crate) const MAX_REQUEST: usize = 64 * 1024;
+// Sharing forwards a label up to the link format's limit plus the JSON envelope.
+pub(crate) const MAX_REQUEST: usize = crate::config::share::MAX_URI_BYTES + 16 * 1024;
 pub(crate) const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);

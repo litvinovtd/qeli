@@ -55,6 +55,16 @@ pub fn hash_password(password: &[u8]) -> Result<String, argon2::password_hash::E
     Ok(hash.to_string())
 }
 
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn verify_password(password: &str, hash: &str) -> bool {
+    use argon2::{Argon2, PasswordHash, PasswordVerifier};
+    PasswordHash::new(hash).is_ok_and(|parsed| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

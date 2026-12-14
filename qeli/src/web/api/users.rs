@@ -331,23 +331,13 @@ pub(super) async fn users_write_failure(
     json!({"ok": false, "error": message, "published": published, "reload_requested": reload_requested})
 }
 
-/// Send a command to the worker's control socket (for live effects on active
-/// sessions: kick / set-bandwidth). Best-effort — ignored if the worker is down.
-async fn worker_control(cmd: Value) {
-    let _ = crate::server::control::send_command(
-        &crate::server::control::control_socket_path(),
-        &cmd.to_string(),
-    )
-    .await;
-}
-
 #[derive(serde::Deserialize)]
 pub struct UserListQuery {
     page: Option<u32>,
     per_page: Option<u32>,
 }
 
-fn user_revision(user: &UserEntry) -> String {
+pub(crate) fn user_revision(user: &UserEntry) -> String {
     // Include password updates even though the public JSON deliberately omits
     // credentials. Canonicalize maps so a fresh parse has the same revision.
     let mut public = json!(user);
@@ -1146,19 +1136,9 @@ pub async fn disable_user(
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
 ) -> Result<Json<Value>, AuthError> {
-    super::user_transaction(async move {
-        // Disable in the authoritative users INI file.
-        let result = set_user_enabled(&state, &username, false).await?;
-
-        // also kick the user's active sessions in the worker if just disabled
-        if result["ok"].as_bool().unwrap_or(false) {
-            worker_control(json!({"cmd": "kick", "username": username})).await;
-        }
-
-        Ok(result)
-    })
-    .await
-    .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+    super::user_transaction(async move { set_user_enabled(&state, &username, false).await })
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
 }
 
 async fn set_user_enabled(
@@ -1210,7 +1190,19 @@ async fn set_user_enabled(
         true => {
             let status = if enabled { "enabled" } else { "disabled" };
             drop(users);
-            reload_worker(state).await;
+            let command = json!({
+                "cmd": "reload-user-state",
+                "username": username,
+                "user_state": {"users_file": users_file, "enabled": enabled},
+            });
+            if let Err(error) = crate::server::control::supervised_command(state, command).await {
+                return Ok(Json(json!({
+                    "ok": false,
+                    "saved": true,
+                    "enabled": enabled,
+                    "error": format!("Account status saved. VPN worker did not confirm the change: {error}")
+                })));
+            }
             Ok(Json(
                 json!({"ok": true, "message": format!("user '{}' {}", username, status), "enabled": enabled}),
             ))
@@ -1220,6 +1212,36 @@ async fn set_user_enabled(
             username
         )))),
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn saved_disable_is_pending_without_a_worker_confirmation() {
+    let dir = std::env::temp_dir().join(format!(
+        "qeli-panel-disable-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let config_path = dir.join("server.conf");
+    let users_path = dir.join("users.conf");
+    let ini = format!(
+        "[auth]\nusers_file={}\n[profile:p]\nbind.port=443\n",
+        users_path.display()
+    );
+    let config = crate::config::parse_server_config(&ini).unwrap();
+    std::fs::write(&config_path, ini).unwrap();
+    std::fs::write(
+        &users_path,
+        "[user:alice]\npassword_hash=original\nenabled=true\n",
+    )
+    .unwrap();
+    let state = crate::server::test_api_state(config, &config_path);
+    let reply = set_user_enabled(&state, "alice", false).await.unwrap().0;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["saved"], true);
+    assert!(!UsersDb::load(&users_path).unwrap().users[0].enabled);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 pub async fn set_user_bandwidth(

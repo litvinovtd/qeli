@@ -32,7 +32,7 @@ pub fn control_socket_path() -> String {
 
 /// Return a mutable external entry, materializing an inline user as a file override when
 /// a runtime control command needs to persist a change.
-fn external_or_inline_user<'a>(
+pub(super) fn external_or_inline_user<'a>(
     db: &'a mut UsersDb,
     config: &crate::config::server::ServerConfig,
     username: &str,
@@ -117,12 +117,20 @@ impl Pagination {
 }
 
 #[derive(Deserialize)]
+struct UserStateRequest {
+    users_file: String,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
 struct Request {
     cmd: String,
     #[serde(default)]
     username: String,
     #[serde(default)]
     profile: String,
+    share: Option<super::share::ShareRequest>,
+    user_state: Option<UserStateRequest>,
     client_profile: Option<String>,
     client_search: Option<String>,
     client_sort: Option<String>,
@@ -359,6 +367,8 @@ async fn handle_control(
                     | "patch-limit"
                     | "set-bandwidth"
                     | "reset-usage"
+                    | "share-link"
+                    | "reload-user-state"
             ) =>
         {
             static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
@@ -1644,6 +1654,54 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             }
         }
 
+        "share-link" => {
+            let result = match req.share {
+                Some(share) => super::share::issue(state, &req.username, &req.profile, share).await,
+                None => Err(anyhow::anyhow!("share parameters required")),
+            };
+            match result {
+                Ok(reply) => Response {
+                    ok: true,
+                    error: None,
+                    clients: None,
+                    message: Some(serde_json::json!(reply).to_string()),
+                },
+                Err(error) => Response {
+                    ok: false,
+                    error: Some(error.to_string()),
+                    clients: None,
+                    message: None,
+                },
+            }
+        }
+
+        "reload-user-state" => {
+            let result = async {
+                let expected = req.user_state.ok_or_else(|| anyhow::anyhow!("user state required"))?;
+                anyhow::ensure!(
+                    state.config.auth.users_file == expected.users_file,
+                    "auth.users_file has changed. Restart the VPN worker to apply the new users file."
+                );
+                anyhow::ensure!(
+                    super::reload_on_sighup(state).await,
+                    "VPN worker rejected the users reload. Check the server logs."
+                );
+                anyhow::ensure!(
+                    state.users_db.read().await.users.iter().any(|entry| {
+                        entry.username == req.username && entry.enabled == expected.enabled
+                    }),
+                    "VPN worker did not load the requested account state"
+                );
+                Ok::<_, anyhow::Error>(())
+            }.await;
+            Response {
+                ok: result.is_ok(),
+                error: result.err().map(|error| error.to_string()),
+                clients: None,
+                message: None,
+            }
+        }
+
         "disable-user" => {
             if req.username.is_empty() {
                 return Response {
@@ -2125,6 +2183,37 @@ pub async fn send_command(socket_path: &str, cmd_json: &str) -> anyhow::Result<S
     send_command_to(socket_path, cmd_json, None).await
 }
 
+pub(crate) async fn supervised_command(
+    state: &ServerState,
+    command: serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    use std::sync::atomic::Ordering;
+    let pid = state.metrics.worker_pid.load(Ordering::Relaxed);
+    anyhow::ensure!(
+        pid > 0,
+        "VPN worker is unavailable. Try again when it is running."
+    );
+    let command = command.to_string();
+    anyhow::ensure!(
+        command.len() <= MAX_REQUEST,
+        "request to VPN worker exceeds the maximum size"
+    );
+    let response = send_command_to(&control_socket_path(), &command, Some(pid)).await?;
+    anyhow::ensure!(
+        state.metrics.worker_pid.load(Ordering::Relaxed) == pid,
+        "VPN worker restarted during the request"
+    );
+    let response: serde_json::Value = serde_json::from_str(&response)?;
+    anyhow::ensure!(
+        response["ok"] == true,
+        "{}",
+        response["error"]
+            .as_str()
+            .unwrap_or("VPN worker rejected the request")
+    );
+    Ok(response)
+}
+
 pub(crate) async fn query_live_tuns(worker_pid: i32) -> Option<Vec<super::preflight::LiveTun>> {
     let reply = send_command_to(
         &control_socket_path(),
@@ -2140,7 +2229,7 @@ pub(crate) async fn query_live_tuns(worker_pid: i32) -> Option<Vec<super::prefli
     serde_json::from_str(response.get("message")?.as_str()?).ok()
 }
 
-async fn send_command_to(
+pub(crate) async fn send_command_to(
     socket_path: &str,
     cmd_json: &str,
     worker_pid: Option<i32>,
@@ -2174,6 +2263,47 @@ mod tests {
     //! parsing an untrusted command off the socket without panicking on malformed /
     //! unknown / wrong-typed input — is unit-testable and is what these lock in.
     use super::*;
+
+    #[tokio::test]
+    async fn worker_confirms_user_state_only_after_reloading_its_users_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "qeli-reload-state-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let users_file = dir.join("users.conf");
+        let config_path = dir.join("server.conf");
+        let raw = format!(
+            "[auth]\nusers_file={}\n[profile:p]\nbind.port=443\n",
+            users_file.display()
+        );
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        std::fs::write(&config_path, &raw).unwrap();
+        let state = super::super::test_api_state(config, &config_path);
+        std::fs::write(
+            &users_file,
+            "[user:alice]\npassword_hash=original\nenabled=false\n",
+        )
+        .unwrap();
+        let request = |path| {
+            serde_json::from_value(serde_json::json!({
+                "cmd":"reload-user-state", "username":"alice",
+                "user_state":{"enabled":false, "users_file":path},
+            }))
+            .unwrap()
+        };
+        let reply = dispatch(request(dir.join("pending.conf")), &state).await;
+        assert!(!reply.ok);
+        assert!(reply.error.unwrap().contains("auth.users_file"));
+        assert!(state.users_db.read().await.users.is_empty());
+        let reply = dispatch(request(users_file), &state).await;
+        assert!(reply.ok, "{:?}", reply.error);
+        let db = state.users_db.read().await;
+        assert_eq!(db.users[0].username, "alice");
+        assert!(!db.users[0].enabled);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn legacy_worker_retries_a_shifted_page_boundary() {

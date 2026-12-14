@@ -6,6 +6,7 @@ mod control_socket;
 pub mod dhcp;
 pub mod dns;
 mod network_lease;
+pub mod share;
 #[cfg(target_os = "linux")]
 mod tcp_slot;
 pub(crate) use crate::profile_tasks::{ProfileServices, ProfileTasks};
@@ -1545,6 +1546,8 @@ pub struct ServerState {
     /// Authorization derived from the descriptor supplying the immutable startup config.
     config_command_trust: crate::config_source::CommandTrust,
     pub users_db: Arc<RwLock<UsersDb>>,
+    // Serialize signal-driven and acknowledged reloads through session reconciliation.
+    users_reload_lock: Mutex<()>,
     last_users_reload_failed: std::sync::atomic::AtomicBool,
     /// Valid representative Argon2 hashes for unknown-user verification. Rebuilt only when
     /// the users database changes, so hostile unknown logins cannot scan and parse every PHC
@@ -1668,6 +1671,7 @@ pub(crate) fn test_api_state(
             "test config has no authorized source",
         ),
         users_db: Arc::new(RwLock::new(UsersDb::default())),
+        users_reload_lock: Mutex::new(()),
         last_users_reload_failed: Default::default(),
         dummy_password_hashes: Arc::new(RwLock::new(Vec::new())),
         config_path: Mutex::new(Some(config_path.to_string_lossy().into_owned())),
@@ -4297,6 +4301,7 @@ async fn run_worker_inner(
         config,
         config_command_trust,
         users_db,
+        users_reload_lock: Mutex::new(()),
         last_users_reload_failed: Default::default(),
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
@@ -5102,6 +5107,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         config,
         config_command_trust,
         users_db,
+        users_reload_lock: Mutex::new(()),
         last_users_reload_failed: Default::default(),
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
@@ -5401,11 +5407,13 @@ fn changed_live_profile_settings(
 /// that can be swapped without dropping live tunnels — the users database and
 /// the brute-force thresholds. Changes to profiles (bind/tun/transport) require
 /// a full restart and are reported, not silently ignored.
-async fn reload_on_sighup(state: &Arc<ServerState>) {
+async fn reload_on_sighup(state: &Arc<ServerState>) -> bool {
+    let _reload_guard = state.users_reload_lock.lock().await;
     let applied = reload_on_sighup_inner(state).await;
     state
         .last_users_reload_failed
         .store(!applied, std::sync::atomic::Ordering::Release);
+    applied
 }
 
 async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
@@ -5469,6 +5477,9 @@ async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
         log::error!("SIGHUP: {error} — keeping current auth state");
         return false;
     }
+    // Take the auth lease before reading the file. Otherwise a control-side
+    // password reset could commit between this read and publishing the snapshot.
+    let mut auth = state.live_auth_config.write().await;
     let db = match load_users_db_for_runtime(&new_config) {
         Ok(db) => db,
         Err(error) => {
@@ -5491,12 +5502,12 @@ async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
         // Same lock order as the control writers: auth lease, then users database.
         // A writer sees either the old accepted auth generation or the new one,
         // never the startup inline users merged into a newly reloaded database.
-        let mut auth = state.live_auth_config.write().await;
         let mut users = state.users_db.write().await;
         *auth = new_config.auth.clone();
         *users = db;
         *state.dummy_password_hashes.write().await = dummy_password_hashes;
     }
+    drop(auth);
     log::info!("SIGHUP: reloaded users database ({} users)", count);
     // The supervisor's failed_auth tracker protects panel login, not VPN auth.
     // Keep it intact and let the worker apply its own policy/session changes.
