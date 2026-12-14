@@ -96,7 +96,8 @@ final class DisconnectLogSettingsTests: XCTestCase {
         let manager = TunnelManager(sharedStore: journal)
         let invalid = Profile(name: "invalid", configText: "[qeli]\nunknown_log_fixture_option = true\n")
         do {
-            try await manager.connect(profile: invalid, settings: AppSettings())
+            try await manager.connect(
+                profile: invalid, settings: AppSettings(), managedProfile: false, checkIntent: {})
             XCTFail("invalid connection configuration was accepted")
         } catch {
             XCTAssertTrue(journal.logLines().contains { $0.message.hasPrefix("ERROR starting VPN:") })

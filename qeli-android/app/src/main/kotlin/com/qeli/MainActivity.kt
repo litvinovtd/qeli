@@ -459,10 +459,9 @@ ipv6 = auto
         if (!prefs.getBoolean("battery_opt_requested", false)) {
             requestBatteryOptimizationExclusion(); prefs.edit().putBoolean("battery_opt_requested", true).apply()
         }
-        handleEntryIntent(
-            intent, launchAutoConnect = savedInstanceState == null &&
-                prefs.getBoolean(PREF_AUTO_CONNECT_LAUNCH, false),
-        )
+        if (savedInstanceState == null) {
+            handleEntryIntent(intent, launchAutoConnect = prefs.getBoolean(PREF_AUTO_CONNECT_LAUNCH, false))
+        }
     }
 
     override fun onStart() {
@@ -2328,7 +2327,6 @@ ipv6 = auto
         val data = intent?.data ?: return
         if (!"qeli".equals(data.scheme, ignoreCase = true)) return
         val raw = data.toString()
-        intent.data = null  // consume so a recreation (rotation/theme) doesn't re-import
         val label = qeliLabel(raw) ?: "profile"
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.import_profile_title)

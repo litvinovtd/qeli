@@ -164,13 +164,19 @@ timeout = 30
   assertTrue(context.getSharedPreferences(MainActivity.PREFS_STATE, Context.MODE_PRIVATE).edit()
    .putBoolean(MainActivity.PREF_AUTO_CONNECT_LAUNCH, true).commit())
   StallPeer().use { peer ->
+   val link = Uri.parse("qeli://entry-regression-fixture")
    launch(peer) {
     action = Intent.ACTION_VIEW
-    data = Uri.parse("qeli://entry-regression-fixture")
+    data = link
    }.onActivity { activity ->
-    assertNull("the import entry was not consumed", activity.intent.data)
+    assertEquals(link, activity.intent.data)
     assertEquals(activity.getString(R.string.disconnected),
      activity.findViewById<TextView>(R.id.tvStatus).text.toString())
+   }
+   await("import confirmation did not open") {
+    val title = context.getString(R.string.import_profile_title)
+    instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(title)
+     ?.isNotEmpty() == true
    }
    assertFalse("a cold import started the old profile", peer.hello.await(1, TimeUnit.SECONDS))
   }

@@ -234,6 +234,7 @@
       "Failed to save group": "Не удалось сохранить группу",
       "Group deleted": "Группа удалена",
       "{}: {} completed, {} failed": "{}: выполнено — {}, с ошибками — {}",
+      "{}: {} completed, {} awaiting worker confirmation, {} failed": "{}: выполнено — {}, ждут подтверждения воркера — {}, с ошибками — {}",
       "Imported \"{}\"": "Импортирован профиль «{}»",
       "set the bot token and chat id first": "Сначала укажите токен бота и ID чата",
       "Telegram token/chat id exceeds 512/128 bytes": "Токен Telegram или ID чата превышает лимит в 512 или 128 байт соответственно",

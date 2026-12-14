@@ -784,17 +784,24 @@ function usersPage() {
             () => qeliTf('{} {} selected user(s)?', qeliT(verb), names.length)
               + (kind === 'delete' ? '\n' + qeliT('This cannot be undone.') : ''),
             { danger: kind === 'delete', label: verb })) return;
-      let ok = 0, fail = 0;
+      let ok = 0, pending = 0, fail = 0;
       for (const u of names) {
         try {
           const r = kind === 'delete'
             ? await apiFetch('api/users/' + encodeURIComponent(u), { method: 'DELETE' })
             : await apiFetch('api/users/' + encodeURIComponent(u) + '/' + kind, { method: 'POST' });
-          if (r.ok) ok++; else fail++;
+          if (r.ok) ok++;
+          else if (r.saved || r.published) pending++;
+          else fail++;
         } catch { fail++; }
       }
       this.selected = [];
-      this.$dispatch('notify', { msg: qeliTf('{}: {} completed, {} failed', qeliT(verb), ok, fail), type: fail ? 'warn' : 'success' });
+      this.$dispatch('notify', {
+        msg: pending
+          ? qeliTf('{}: {} completed, {} awaiting worker confirmation, {} failed', qeliT(verb), ok, pending, fail)
+          : qeliTf('{}: {} completed, {} failed', qeliT(verb), ok, fail),
+        type: fail || pending ? 'warn' : 'success',
+      });
       await this.load();
     },
 
@@ -1308,6 +1315,7 @@ function usersPage() {
           await this.load();
         } else {
           this.modalError = r.error || 'Failed to save';
+          if (r.saved || r.published) await this.load();
         }
       } catch (e) {
         if (!this.destroyed && this.form === owner && this.modal === 'edit') this.modalError = 'Network error: ' + e.message;
@@ -1348,6 +1356,9 @@ function usersPage() {
         const r = await apiFetch('api/users/' + encodeURIComponent(u.username), { method: 'DELETE' });
         if (r.ok) {
           this.$dispatch('notify', { msg: r.message || 'User deleted', type: 'success' });
+          await this.load();
+        } else if (r.saved || r.published) {
+          this.$dispatch('notify', { msg: r.error, type: 'warn' });
           await this.load();
         } else {
           this.$dispatch('notify', { msg: r.error || 'Delete failed', type: 'error' });

@@ -1482,7 +1482,7 @@ where
                     return Err(error);
                 }
             };
-            let reserved = if let Some(plan) = replacement.as_ref() {
+            let mut reserved = if let Some(plan) = replacement.as_ref() {
                 let packet = server_tx_codec.encrypt_packet(draft.as_bytes(), &[])?;
                 drop(admission_guard);
                 handshake_until(handshake_deadline, async {
@@ -1511,6 +1511,8 @@ where
                         &fixed_addresses,
                         negotiated_ip_mode,
                         plan,
+                        &src_subnets,
+                        handshake_deadline,
                     )
                     .await?,
                 )
@@ -1526,6 +1528,9 @@ where
             )
             .await;
             evicted_client_routes.extend(routes);
+            if let Some(admission) = &reserved {
+                admission.retain_routes(&mut evicted_client_routes);
+            }
             for old in evicted {
                 if old.device_key != dkey {
                     cap_evicted.push(old);
@@ -1582,6 +1587,8 @@ where
                     pool.release(&s.device_key);
                 }
                 let result = reserved
+                    .as_ref()
+                    .map(|admission| admission.assigned)
                     .map_or_else(
                         || pool.allocate_for_mode(&dkey, negotiated_ip_mode, fixed_ip, fixed_ipv6),
                         Ok,
@@ -1757,13 +1764,20 @@ where
                 let server_tun = configured_tun_addresses(pcfg);
                 programmed_client_routes.extend(register_client_subnets(
                     &mut sessions,
-                    &client_subnets,
+                    reserved
+                        .as_ref()
+                        .map_or(client_subnets.as_slice(), |admission| {
+                            admission.subnets.as_slice()
+                        }),
                     client_ip,
                     &session,
                     &server_tun,
                     &username,
                     &profile.name,
                 ));
+            }
+            if let Some(admission) = &reserved {
+                admission.retain_routes(&mut replaced_routes);
             }
             // Program the kernel routes now that the sessions write lock is released.
             let _ = program_client_subnet_routes(false, &replaced_routes, &pcfg.tun.name).await;
@@ -1774,7 +1788,9 @@ where
                 }
                 crate::server::notify::fire_disconnect(&old.username, &profile.name, old.peer);
             }
-            if let Err(error) =
+            if let Some(admission) = &mut reserved {
+                admission.registered(&programmed_client_routes);
+            } else if let Err(error) =
                 program_client_subnet_routes(true, &programmed_client_routes, &pcfg.tun.name).await
             {
                 // The session is not client-visible until AUTH OK. Roll back every part
@@ -2686,6 +2702,111 @@ pub(crate) struct AuthReplacement {
     owners: Vec<u64>,
 }
 
+pub(crate) struct ConfirmedAdmission {
+    pub(crate) assigned: crate::server::pool::AssignedAddresses,
+    pub(crate) subnets: Vec<String>,
+    profile: Arc<ProfileRuntime>,
+}
+
+impl ConfirmedAdmission {
+    /// Keep a host route when only its in-memory next hop is being replaced.
+    pub(crate) fn retain_routes(&self, retired: &mut Vec<String>) {
+        retired.retain(|route| !self.subnets.contains(route));
+    }
+
+    pub(crate) fn registered(&mut self, installed: &[String]) {
+        self.subnets.retain(|route| !installed.contains(route));
+    }
+}
+
+impl Drop for ConfirmedAdmission {
+    fn drop(&mut self) {
+        let mut routes = std::mem::take(&mut self.subnets);
+        routes.retain(|route| !route.ends_with("/0"));
+        if routes.is_empty() {
+            return;
+        }
+        let profile = self.profile.clone();
+        // A cancelled or failed admission can leave prepared routes on the TUN.
+        // Recheck ownership under admission because another session may have taken over.
+        tokio::spawn(async move {
+            let _guard = profile.admission.lock().await;
+            {
+                let sessions = profile.sessions.read().await;
+                routes.retain(|route| !sessions.client_routes.iter().any(|r| r.cidr == *route));
+            }
+            let _ = program_client_subnet_routes(false, &routes, &profile.config.tun.name).await;
+        });
+    }
+}
+
+fn replacement_subnets(
+    sessions: &super::SessionMap,
+    plan: &AuthReplacement,
+    client_subnets: &[String],
+    server_tun: &[IpAddr],
+) -> Vec<String> {
+    let remaining = sessions
+        .client_routes
+        .iter()
+        .filter(|route| !plan.owners.contains(&route.session.session_id))
+        .map(|route| route.cidr.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    client_subnets
+        .iter()
+        .filter_map(|cidr| super::ClientRoute::network(cidr))
+        .filter(|net| {
+            let active = match net {
+                ipnet::IpNet::V4(_) => plan.assigned.ipv4.is_some(),
+                ipnet::IpNet::V6(_) => plan.assigned.ipv6.is_some(),
+            };
+            active && (net.prefix_len() == 0 || !server_tun.iter().any(|ip| net.contains(ip)))
+        })
+        .map(|net| net.to_string())
+        .filter(|cidr| !remaining.contains(cidr.as_str()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn replacement_prepares_routes_without_removing_live_owners() {
+    use super::client_route_tests::{empty_map, session};
+    use super::ClientRoute;
+
+    let mut sessions = empty_map();
+    let current = session(1, "10.8.0.2".parse().unwrap());
+    let unrelated = session(2, "10.8.0.3".parse().unwrap());
+    for (cidr, owner) in [("192.0.2.0/24", &current), ("198.51.100.0/24", &unrelated)] {
+        sessions
+            .client_routes
+            .push(ClientRoute::parse(cidr, owner.client_ip, owner.clone()).unwrap());
+    }
+    let plan = AuthReplacement {
+        assigned: crate::server::pool::AssignedAddresses {
+            ipv4: current.client_ipv4,
+            ipv6: None,
+        },
+        owners: vec![current.session_id],
+    };
+    let requested = [
+        "192.0.2.5/24",
+        "192.0.2.0/24",
+        "198.51.100.1/24",
+        "203.0.113.0/24",
+        "10.8.0.0/24",
+        "fd00::/64",
+        "0.0.0.0/0",
+    ]
+    .map(str::to_owned);
+    let prepared =
+        replacement_subnets(&sessions, &plan, &requested, &["10.8.0.1".parse().unwrap()]);
+    assert_eq!(prepared, ["0.0.0.0/0", "192.0.2.0/24", "203.0.113.0/24"]);
+    assert_eq!(sessions.client_routes.len(), 2);
+    assert!(!current.revoked.load(Ordering::Acquire));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn plan_auth_replacement(
     profile: &ProfileRuntime,
@@ -2728,7 +2849,7 @@ pub(crate) async fn plan_auth_replacement(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn reserve_confirmed_replacement(
-    profile: &ProfileRuntime,
+    profile: &Arc<ProfileRuntime>,
     username: &str,
     device_key: &str,
     max_sessions: u32,
@@ -2736,7 +2857,9 @@ pub(crate) async fn reserve_confirmed_replacement(
     requested: &[IpAddr],
     mode: crate::config::server::IpMode,
     plan: &AuthReplacement,
-) -> anyhow::Result<crate::server::pool::AssignedAddresses> {
+    client_subnets: &[String],
+    deadline: tokio::time::Instant,
+) -> anyhow::Result<ConfirmedAdmission> {
     let sessions = profile.sessions.read().await;
     let victims = admission_victims(&sessions, username, device_key, max_sessions, requested);
     let mut owners: Vec<_> = victims.iter().map(|session| session.session_id).collect();
@@ -2750,8 +2873,25 @@ pub(crate) async fn reserve_confirmed_replacement(
             < profile.config.performance.connection.max_clients as usize,
         "profile reached max clients during AuthOK confirmation"
     );
+    let subnets = replacement_subnets(
+        &sessions,
+        plan,
+        client_subnets,
+        &configured_tun_addresses(&profile.config),
+    );
     drop(sessions);
-    let mut pool = profile.pool.lock().await;
+    let mut admission = ConfirmedAdmission {
+        assigned: plan.assigned,
+        subnets,
+        profile: profile.clone(),
+    };
+    // Install and verify every required host route while the old session and
+    // its routes are still authoritative. A route failure must not evict it.
+    let mut pool = handshake_until(deadline, async {
+        program_client_subnet_routes(true, &admission.subnets, &profile.config.tun.name).await?;
+        Ok(profile.pool.lock().await)
+    })
+    .await?;
     let mut projected = pool.clone();
     for victim in victims
         .iter()
@@ -2763,7 +2903,13 @@ pub(crate) async fn reserve_confirmed_replacement(
         projected.allocate_for_mode(device_key, mode, fixed.ipv4, fixed.ipv6)? == plan.assigned,
         "address allocation changed during AuthOK confirmation"
     );
-    Ok(pool.allocate_for_mode(device_key, mode, plan.assigned.ipv4, plan.assigned.ipv6)?)
+    anyhow::ensure!(
+        tokio::time::Instant::now() < deadline,
+        "handshake authentication deadline exceeded"
+    );
+    admission.assigned =
+        pool.allocate_for_mode(device_key, mode, plan.assigned.ipv4, plan.assigned.ipv6)?;
+    Ok(admission)
 }
 
 /// Tell supported clients that replacement is terminal before closing their carriers.

@@ -116,10 +116,19 @@ impl Pagination {
     }
 }
 
-#[derive(Deserialize)]
-struct UserStateRequest {
-    users_file: String,
-    enabled: bool,
+#[derive(Deserialize, Serialize)]
+pub(crate) struct UserStateRequest {
+    pub(crate) users_file: String,
+    #[serde(flatten)]
+    pub(crate) expected: ExpectedUserState,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub(crate) enum ExpectedUserState {
+    Enabled { enabled: bool },
+    Revision { revision: String },
+    Deleted { deleted: bool },
 }
 
 #[derive(Deserialize)]
@@ -1686,12 +1695,18 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     super::reload_on_sighup(state).await,
                     "VPN worker rejected the users reload. Check the server logs."
                 );
-                anyhow::ensure!(
-                    state.users_db.read().await.users.iter().any(|entry| {
-                        entry.username == req.username && entry.enabled == expected.enabled
-                    }),
-                    "VPN worker did not load the requested account state"
-                );
+                let users = state.users_db.read().await;
+                let live = users.users.iter().find(|user| user.username == req.username);
+                let applied = match expected.expected {
+                    ExpectedUserState::Enabled { enabled } => {
+                        live.is_some_and(|user| user.enabled == enabled)
+                    }
+                    ExpectedUserState::Revision { revision } => {
+                        live.is_some_and(|user| crate::web::api::user_revision(user) == revision)
+                    }
+                    ExpectedUserState::Deleted { deleted } => deleted && live.is_none(),
+                };
+                anyhow::ensure!(applied, "VPN worker did not load the requested account state");
                 Ok::<_, anyhow::Error>(())
             }.await;
             Response {
@@ -2286,22 +2301,36 @@ mod tests {
             "[user:alice]\npassword_hash=original\nenabled=false\n",
         )
         .unwrap();
-        let request = |path| {
+        let request = |path: &std::path::Path, mut expected: serde_json::Value| {
+            expected["users_file"] = serde_json::json!(path);
             serde_json::from_value(serde_json::json!({
                 "cmd":"reload-user-state", "username":"alice",
-                "user_state":{"enabled":false, "users_file":path},
+                "user_state":expected,
             }))
             .unwrap()
         };
-        let reply = dispatch(request(dir.join("pending.conf")), &state).await;
+        let disabled = serde_json::json!({"enabled":false});
+        let reply = dispatch(request(&dir.join("pending.conf"), disabled.clone()), &state).await;
         assert!(!reply.ok);
         assert!(reply.error.unwrap().contains("auth.users_file"));
         assert!(state.users_db.read().await.users.is_empty());
-        let reply = dispatch(request(users_file), &state).await;
+        let reply = dispatch(request(&users_file, disabled), &state).await;
         assert!(reply.ok, "{:?}", reply.error);
-        let db = state.users_db.read().await;
-        assert_eq!(db.users[0].username, "alice");
-        assert!(!db.users[0].enabled);
+        {
+            let db = state.users_db.read().await;
+            assert_eq!(db.users[0].username, "alice");
+            assert!(!db.users[0].enabled);
+        }
+        let deleted = serde_json::json!({"deleted":true});
+        assert!(
+            !dispatch(request(&users_file, deleted.clone()), &state)
+                .await
+                .ok
+        );
+        std::fs::write(&users_file, "").unwrap();
+        let reply = dispatch(request(&users_file, deleted), &state).await;
+        assert!(reply.ok, "{:?}", reply.error);
+        assert!(state.users_db.read().await.users.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

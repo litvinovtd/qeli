@@ -146,6 +146,32 @@ if ! dpkg -s qeli >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
   done
 fi
 if [ -n "$CONTAINER" ]; then
+  # PID 1 is Qeli in the shipped image. Support Compose init:true as well:
+  # in that case the Qeli supervisor is a direct child of the container init.
+  docker_service_ready() {
+    local container="$1" image="$2" worker previous="" attempt
+    for ((attempt=0; attempt<15; attempt++)); do
+      [ "$(docker inspect -f '{{ .State.Running }} {{ .Image }}' "$container")" = "true $image" ] || return 1
+      if worker="$(docker exec "$container" /bin/sh -ec '
+        for pid in 1 $(cat /proc/1/task/1/children); do
+          if [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = qeli ]; then
+            exec /usr/local/bin/qeli server-ready --supervisor-pid "$pid"
+          fi
+        done
+        exit 1
+      ' 2>/dev/null)" && [[ "$worker" =~ ^[1-9][0-9]*$ ]]; then
+        if [ "$worker" = "$previous" ]; then
+          return 0
+        fi
+        previous="$worker"
+      else
+        previous=""
+      fi
+      sleep 2
+    done
+    return 1
+  }
+
   # Pull the image the container ACTUALLY runs, not a hardcoded one. The bundled compose
   # references `qeli:latest`, built locally (release/docker/README.md) and present in no
   # registry — pulling ghcr.io/... and then recreating from the compose file made the pull
@@ -153,6 +179,9 @@ if [ -n "$CONTAINER" ]; then
   IMG="$(docker inspect -f '{{ .Config.Image }}' "$CONTAINER")" \
     || die "could not identify the image for '$CONTAINER'."
   [ -n "$IMG" ] || die "container '$CONTAINER' has no recorded image."
+  running_img="$(docker inspect -f '{{ .Image }}' "$CONTAINER")" \
+    || die "could not identify the running image for '$CONTAINER'."
+  [ -n "$running_img" ] || die "container '$CONTAINER' has no running image ID."
 
   # Docker treats the part before the first `/` as a registry only when it contains a dot
   # or a colon (or is localhost). A bare `qeli:latest` is not from a registry: pulling it
@@ -210,24 +239,39 @@ See release/docker/README.md."
     [ "$resolved_image" = "$IMG" ] || die "Compose no longer resolves '$compose_service' to '$IMG'."
 
     log "Compose deployment ($proj) — recreating $compose_service"
-    "${compose[@]}" up -d --no-deps --no-build --pull never "$compose_service" \
-      || die "Compose could not recreate '$compose_service'."
-    selected_id="$("${compose[@]}" ps -q "$compose_service")"
-    [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]] || die "Compose did not report one running Qeli container."
-    running="$(docker inspect -f '{{ .State.Running }} {{ .Image }}' "$selected_id")"
-    [ "$running" = "true $pulled_img" ] || die "Qeli is not running from the pulled image."
-    echo "Done — $compose_service is running $pulled_img."
-    exit 0
+    if "${compose[@]}" up -d --no-deps --no-build --pull never "$compose_service" \
+      && selected_id="$("${compose[@]}" ps -q "$compose_service")" \
+      && [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]] \
+      && docker_service_ready "$selected_id" "$pulled_img"; then
+      echo "Done — $compose_service is running $pulled_img and the VPN worker is ready."
+      exit 0
+    fi
+
+    echo "Qeli is not running from the pulled image with a ready VPN worker." >&2
+    [ "$running_img" != "$pulled_img" ] \
+      || die "VPN readiness failed on the existing image '$running_img'."
+    # Reuse the original Compose model and restore the old image under its local
+    # reference. The next pull can retry the update; the registry tag is untouched.
+    if docker image tag "$running_img" "$IMG" \
+      && "${compose[@]}" up -d --no-deps --no-build --pull never "$compose_service" \
+      && selected_id="$("${compose[@]}" ps -q "$compose_service")" \
+      && [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]]; then
+      if docker_service_ready "$selected_id" "$running_img"; then
+        die "Docker update failed — rolled back to '$running_img' and confirmed VPN readiness."
+      fi
+      die "Docker update failed — previous image selected, but VPN readiness could not be confirmed."
+    fi
+    die "Docker update failed — could not restore '$running_img' for '$compose_service'."
   fi
 
   # Non-compose: if the running container already IS the freshly pulled image, a restart
   # is all that's needed. Otherwise recreating requires the original `docker run` flags,
   # which cannot be reconstructed reliably — refuse to pretend a restart updated it. (S-09)
-  running_img="$(docker inspect -f '{{ .Image }}' "$CONTAINER" 2>/dev/null || true)"
   if [ -n "$running_img" ] && [ "$running_img" = "$pulled_img" ]; then
     log "Container already runs the latest image — restarting"
     docker restart "$CONTAINER"
-    echo "Done — already on the newest image."
+    docker_service_ready "$CONTAINER" "$pulled_img" || die "VPN worker did not report readiness after restart."
+    echo "Done — already on the newest image and the VPN worker is ready."
     exit 0
   fi
   die "pulled a newer image, but '$CONTAINER' was not started from compose, so this script

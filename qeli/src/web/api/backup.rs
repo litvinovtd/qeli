@@ -191,6 +191,7 @@ fn inspect_backup_archive(
     Ok((bytes, members))
 }
 
+#[cfg(test)]
 fn read_backup_member(
     bytes: Vec<u8>,
     member: &str,
@@ -210,6 +211,28 @@ fn read_backup_member(
     let raw = String::from_utf8(output.stdout)
         .map_err(|error| format!("archived configuration is not UTF-8: {error}"))?;
     Ok((bytes, raw))
+}
+
+fn extract_archive(
+    source: &str,
+    destination: &Path,
+    until: Instant,
+    input: Option<&[u8]>,
+) -> Result<(), String> {
+    let mut command = tar_command();
+    command
+        .args(["xzf", source, "--no-same-owner", "--xattrs", "-C"])
+        .arg(destination);
+    let output = crate::system_command::Command::from(command)
+        .output_bounded(until, ARCHIVE_TEXT_LIMIT, input)
+        .map_err(|error| format!("tar extract execution failed: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "extract failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -435,13 +458,6 @@ fn build_portable_backup(
 
     let (bytes, members) = inspect_backup_archive(output.stdout, until)
         .map_err(|error| incompatible(format!("backup cannot be restored: {error}")))?;
-    let (bytes, archived_raw) =
-        read_backup_member(bytes, &plan.config_member, until).map_err(internal)?;
-    if archived_raw != plan.raw {
-        return Err(incompatible(
-            "server config changed while creating backup; retry the download".into(),
-        ));
-    }
     if let Some(member) = plan.empty_users.as_ref() {
         if !file_is_missing(Path::new("/etc").join(member)) {
             return Err(incompatible(
@@ -461,6 +477,22 @@ fn build_portable_backup(
             tar_error.trim()
         )));
     }
+    let scratch = BackupScratch::new().map_err(|error| internal(error.to_string()))?;
+    extract_archive("-", &scratch.0, until, Some(&bytes)).map_err(incompatible)?;
+    let archived_raw = crate::server::read_config_text(scratch.0.join(&plan.config_member))
+        .map_err(|error| incompatible(format!("cannot read archived configuration: {error}")))?;
+    if archived_raw != plan.raw {
+        return Err(incompatible(
+            "server config changed while creating backup; retry the download".into(),
+        ));
+    }
+    vet_staged_tree_with_hooks(
+        &scratch.0.join("qeli").to_string_lossy(),
+        config_path,
+        retained_hooks,
+    )
+    .map_err(|error| incompatible(format!("backup cannot be restored: {error}")))?;
+    archive_budget(until).map_err(internal)?;
     Ok(bytes)
 }
 
@@ -881,25 +913,11 @@ fn restore_blocking(
     let stage_cleanup = || {
         let _ = std::fs::remove_dir_all(&staging);
     };
-    let mut command = tar_command();
-    // Archive ownership is not authorization: files must belong to this server user.
-    command.args(["xzf", tmp, "--no-same-owner", "--xattrs", "-C", &staging]);
-    let ex = crate::system_command::Command::from(command).output_bounded(
-        until,
-        ARCHIVE_TEXT_LIMIT,
-        None,
-    );
+    let extracted = extract_archive(tmp, Path::new(&staging), until, None);
     cleanup();
-    match ex {
-        Ok(o) if o.status.success() => {}
-        Ok(o) => {
-            stage_cleanup();
-            return Err(format!("extract failed: {}", String::from_utf8_lossy(&o.stderr)).into());
-        }
-        Err(e) => {
-            stage_cleanup();
-            return Err(format!("tar extract execution failed: {e}").into());
-        }
+    if let Err(error) = extracted {
+        stage_cleanup();
+        return Err(error.into());
     }
 
     let staged_root = format!("{staging}/qeli");
@@ -1868,6 +1886,12 @@ mod tests {
             std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o700)).unwrap();
             let state = crate::server::test_api_state(config, Path::new("/etc/qeli/server.conf"));
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                std::fs::write("/etc/qeli/test.key", [42u8; 31]).unwrap();
+                let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard).await.unwrap();
+                assert_eq!(response.status(), StatusCode::CONFLICT);
+                let result = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                assert!(String::from_utf8_lossy(&result).contains("32-byte file"));
+                std::fs::write("/etc/qeli/test.key", [42u8; 32]).unwrap();
                 let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard).await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
                 let bytes = axum::body::to_bytes(response.into_body(), PORTABLE_ARCHIVE_LIMIT).await.unwrap();

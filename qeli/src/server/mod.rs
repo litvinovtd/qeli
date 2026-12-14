@@ -425,13 +425,7 @@ enum RouteNetwork {
 }
 
 impl ClientRoute {
-    /// Parse `"10.20.0.0/24"` or a bare `"192.168.5.7"` (= /32) into a route for
-    /// `session`. Returns `None` on a malformed CIDR or an out-of-family prefix.
-    pub fn parse(
-        cidr: &str,
-        client_ip: std::net::IpAddr,
-        session: Arc<SessionShared>,
-    ) -> Option<ClientRoute> {
+    fn network(cidr: &str) -> Option<ipnet::IpNet> {
         let s = cidr.trim();
         let (addr, explicit_prefix) = match s.split_once('/') {
             Some((a, p)) => (a.trim(), Some(p.trim().parse::<u8>().ok()?)),
@@ -439,30 +433,28 @@ impl ClientRoute {
         };
         let ip: std::net::IpAddr = addr.parse().ok()?;
         let prefix = explicit_prefix.unwrap_or(if ip.is_ipv4() { 32 } else { 128 });
-        let (net, canonical_cidr) = match ip {
-            std::net::IpAddr::V4(ip) if prefix <= 32 => {
-                let network = route_masked_v4(u32::from(ip), prefix);
-                (
-                    RouteNetwork::V4(network),
-                    format!("{}/{}", std::net::Ipv4Addr::from(network), prefix),
-                )
-            }
-            std::net::IpAddr::V6(ip) if prefix <= 128 => {
-                let network = route_masked_v6(u128::from(ip), prefix);
-                (
-                    RouteNetwork::V6(network),
-                    format!("{}/{}", std::net::Ipv6Addr::from(network), prefix),
-                )
-            }
-            _ => return None,
+        Some(ipnet::IpNet::new(ip, prefix).ok()?.trunc())
+    }
+
+    /// Parse `"10.20.0.0/24"` or a bare `"192.168.5.7"` (= /32) into a route for
+    /// `session`. Returns `None` on a malformed CIDR or an out-of-family prefix.
+    pub fn parse(
+        cidr: &str,
+        client_ip: std::net::IpAddr,
+        session: Arc<SessionShared>,
+    ) -> Option<ClientRoute> {
+        let network = Self::network(cidr)?;
+        let net = match network.addr() {
+            std::net::IpAddr::V4(ip) => RouteNetwork::V4(u32::from(ip)),
+            std::net::IpAddr::V6(ip) => RouteNetwork::V6(u128::from(ip)),
         };
         Some(ClientRoute {
             net,
-            prefix,
+            prefix: network.prefix_len(),
             // Kernel route commands require a canonical network prefix on several iproute2
             // versions. Keeping host bits here also let two spellings of one subnet evade
             // the first-owner conflict check.
-            cidr: canonical_cidr,
+            cidr: network.to_string(),
             client_ip,
             session,
         })

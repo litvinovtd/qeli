@@ -1,4 +1,5 @@
 use crate::config::users::{GroupTemplate, UserEntry, UserRoute, UsersDb};
+use crate::server::control::{ExpectedUserState, UserStateRequest};
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
 use axum::extract::{Path, Query, State};
@@ -296,6 +297,24 @@ pub(super) async fn reload_worker(state: &Arc<ServerState>) -> bool {
         return tx.send(crate::server::WorkerCmd::ReloadUsers).await.is_ok();
     }
     false
+}
+
+async fn confirm_worker_user(
+    state: &Arc<ServerState>,
+    username: &str,
+    users_file: String,
+    expected: ExpectedUserState,
+) -> anyhow::Result<()> {
+    crate::server::control::supervised_command(
+        state,
+        json!({
+            "cmd": "reload-user-state",
+            "username": username,
+            "user_state": UserStateRequest { users_file, expected },
+        }),
+    )
+    .await?;
+    Ok(())
 }
 
 /// Distinguish a pre-publication refusal from a published but unsynced INI.
@@ -1007,21 +1026,40 @@ async fn update_user_transaction(
                     username
                 ))));
             }
-            let revision = users
-                .users
-                .iter()
-                .find(|u| u.username == username)
-                .map(user_revision);
+            let revision = user_revision(
+                users
+                    .users
+                    .iter()
+                    .find(|user| user.username == username)
+                    .expect("updated user is present"),
+            );
             drop(users);
-            // Reload applies live policy without rewriting the just-published INI.
-            let reload_queued = reload_worker(&state).await;
+            if let Err(error) = confirm_worker_user(
+                &state,
+                &username,
+                users_file,
+                ExpectedUserState::Revision {
+                    revision: revision.clone(),
+                },
+            )
+            .await
+            {
+                return Ok(Json(json!({
+                    "ok": false,
+                    "saved": true,
+                    "revision": revision,
+                    "error": format!("User settings saved. VPN worker did not confirm the change: {error}")
+                })));
+            }
             if let Some(disabled) = body["peer_direct_disabled"].as_bool() {
-                log::info!("Panel direct peer account policy saved: user='{}' disabled={disabled} worker_reload_queued={reload_queued}",
-                    crate::util::log_identity(&username));
+                log::info!(
+                    "Panel direct peer account policy applied: user='{}' disabled={disabled}",
+                    crate::util::log_identity(&username)
+                );
             }
             Ok(Json(
                 json!({"ok": true, "message": format!("user '{}' updated", username),
-                    "revision": revision, "reload_requested": reload_queued}),
+                    "revision": revision, "reload_requested": true}),
             ))
         }
         None => Ok(Json(super::err_json(format!(
@@ -1109,7 +1147,20 @@ async fn delete_user_transaction(
     };
     if removed {
         drop(users);
-        reload_worker(&state).await;
+        if let Err(error) = confirm_worker_user(
+            &state,
+            &username,
+            users_file,
+            ExpectedUserState::Deleted { deleted: true },
+        )
+        .await
+        {
+            return Ok(Json(json!({
+                "ok": false,
+                "saved": true,
+                "error": format!("Account removed from disk. VPN worker did not confirm the deletion: {error}")
+            })));
+        }
         Ok(Json(
             json!({"ok": true, "message": format!("user '{}' deleted", username)}),
         ))
@@ -1190,12 +1241,14 @@ async fn set_user_enabled(
         true => {
             let status = if enabled { "enabled" } else { "disabled" };
             drop(users);
-            let command = json!({
-                "cmd": "reload-user-state",
-                "username": username,
-                "user_state": {"users_file": users_file, "enabled": enabled},
-            });
-            if let Err(error) = crate::server::control::supervised_command(state, command).await {
+            if let Err(error) = confirm_worker_user(
+                state,
+                username,
+                users_file,
+                ExpectedUserState::Enabled { enabled },
+            )
+            .await
+            {
                 return Ok(Json(json!({
                     "ok": false,
                     "saved": true,
@@ -1216,7 +1269,7 @@ async fn set_user_enabled(
 
 #[cfg(test)]
 #[tokio::test]
-async fn saved_disable_is_pending_without_a_worker_confirmation() {
+async fn saved_revoke_is_pending_without_a_worker_confirmation() {
     let dir = std::env::temp_dir().join(format!(
         "qeli-panel-disable-{}-{}",
         std::process::id(),
@@ -1241,6 +1294,13 @@ async fn saved_disable_is_pending_without_a_worker_confirmation() {
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["saved"], true);
     assert!(!UsersDb::load(&users_path).unwrap().users[0].enabled);
+    let reply = delete_user_transaction(state, "alice".into(), HeaderMap::new())
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["saved"], true);
+    assert!(UsersDb::load(&users_path).unwrap().users.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

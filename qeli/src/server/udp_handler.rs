@@ -4588,12 +4588,15 @@ async fn handle_udp_auth(
     };
 
     let address_bound = handler::auth_reply_address_bound(negotiated_ip_mode);
-    let (routes_json, exit_access) = {
+    let (routes_json, exit_access, pending_subnets) = {
         let db = server_state.users_db.read().await;
         let raw_routes = handler::build_routes_json_pub(pcfg, &db, &username, address_bound);
         (
             handler::routes_without_exit_defaults(&raw_routes),
             handler::exit_access_from_routes_json(&raw_routes),
+            db.find_user(&username)
+                .map(|user| user.client_subnets.clone())
+                .unwrap_or_default(),
         )
     };
     #[cfg(feature = "experimental-roaming")]
@@ -4666,7 +4669,7 @@ async fn handle_udp_auth(
         }
     };
     let mut confirmed = None;
-    let reserved = if let Some(plan) = replacement.as_ref() {
+    let mut reserved = if let Some(plan) = replacement.as_ref() {
         let prepared = async {
             let (sender, received) = tokio::sync::oneshot::channel();
             let (packets, size) = {
@@ -4721,6 +4724,8 @@ async fn handle_udp_auth(
             &requested,
             negotiated_ip_mode,
             plan,
+            &pending_subnets,
+            deadline,
         )
         .await
         {
@@ -4739,6 +4744,9 @@ async fn handle_udp_auth(
         handler::supersede_admission_sessions(profile, &username, &dkey, max_sessions, &requested)
             .await;
     evicted_iroutes.extend(routes);
+    if let Some(admission) = &reserved {
+        admission.retain_routes(&mut evicted_iroutes);
+    }
     for old in removed {
         if old.device_key != dkey {
             deferred_release.push(old.device_key.clone());
@@ -4790,6 +4798,8 @@ async fn handle_udp_auth(
             pool.release(k);
         }
         let result = reserved
+            .as_ref()
+            .map(|admission| admission.assigned)
             .map_or_else(
                 || pool.allocate_for_mode(&dkey, negotiated_ip_mode, fixed_ip, fixed_ipv6),
                 Ok,
@@ -5308,7 +5318,7 @@ async fn handle_udp_auth(
     // client's inbound iroute subnets (#13) — the same helper as the TCP path, so a
     // UDP-profile user with client_subnets gets inbound routing too (previously a no-op).
     let server_tun = crate::server::handler::configured_tun_addresses(&profile.config);
-    let (old_to_evict, replaced_iroutes, programmed_iroutes) = {
+    let (old_to_evict, mut replaced_iroutes, programmed_iroutes) = {
         let mut sess_map = profile.sessions.write().await;
         let primary = client_ip;
         let old = sess_map.remove(primary);
@@ -5327,7 +5337,11 @@ async fn handle_udp_auth(
         }
         let programmed = crate::server::handler::register_client_subnets(
             &mut sess_map,
-            &client_subnets,
+            reserved
+                .as_ref()
+                .map_or(client_subnets.as_slice(), |admission| {
+                    admission.subnets.as_slice()
+                }),
             client_ip,
             &writer_session,
             &server_tun,
@@ -5336,6 +5350,9 @@ async fn handle_udp_auth(
         );
         (old, replaced_routes, programmed)
     };
+    if let Some(admission) = &reserved {
+        admission.retain_routes(&mut replaced_iroutes);
+    }
     let _ =
         handler::program_client_subnet_routes(false, &replaced_iroutes, &profile.config.tun.name)
             .await;
@@ -5349,7 +5366,9 @@ async fn handle_udp_auth(
             .await
             .remove_session_owner(old.session_id, old.peer);
     }
-    if let Err(error) =
+    if let Some(admission) = &mut reserved {
+        admission.registered(&programmed_iroutes);
+    } else if let Err(error) =
         handler::program_client_subnet_routes(true, &programmed_iroutes, &profile.config.tun.name)
             .await
     {

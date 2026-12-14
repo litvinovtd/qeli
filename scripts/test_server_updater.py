@@ -399,6 +399,7 @@ touch 'base qeli.yml' override.yml custom.env
 log() { printf '%s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 dpkg() { return 1; }
+sleep() { :; }
 docker() {
     case "$1" in
       ps) echo qeli-server ;;
@@ -413,13 +414,23 @@ docker() {
             if [[ "$MODE" = standalone ]]; then echo '<no value>'; else echo production; fi ;;
           *compose.service* ) echo vpn ;;
           *State.Running*)
-            if [[ "$MODE" = stale ]]; then echo 'true sha256:old'; else echo 'true sha256:new'; fi ;;
+            if [ -f rollback ] || [[ "$MODE" = stale ]]; then echo 'true sha256:old'; else echo 'true sha256:new'; fi ;;
           *Id*)
             if [[ "$4" = "$new_id" ]]; then echo "$new_id"; else echo "$old_id"; fi ;;
           *'.Image'*) echo sha256:old ;;
           *) return 2 ;;
         esac ;;
-      image) echo sha256:new ;;
+      image)
+        if [ "$2" = tag ]; then
+            [ "$3" = sha256:old ] && [ "$4" = registry.example.invalid/qeli:test ]
+            touch rollback
+        else
+            echo sha256:new
+        fi ;;
+      exec)
+        [[ "$*" == *server-ready* ]] || return 2
+        if [[ "$MODE" = unready ]] && [ ! -f rollback ]; then return 1; fi
+        echo 42 ;;
       restart) echo 'unexpected restart' ;;
       pull) : ;;
       compose)
@@ -473,6 +484,13 @@ docker() {
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('targeted compose up vpn', result.stdout)
         self.assertIn('not running from the pulled image', result.stderr)
+        self.assertNotIn('Done', result.stdout)
+
+    def test_running_container_with_unready_worker_rolls_back(self):
+        result = self.run_compose('unready')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.count('targeted compose up vpn'), 2)
+        self.assertIn("rolled back to 'sha256:old' and confirmed VPN readiness", result.stderr)
         self.assertNotIn('Done', result.stdout)
 
 
