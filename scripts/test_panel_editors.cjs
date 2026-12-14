@@ -839,7 +839,7 @@ async function main() {
   });
   await check('changing quota preserves exact expiry; editing or clearing date remains supported', async () => {
     let sent; const { model } = component('users.html', 'usersPage', { apiFetch: async (u, opts) => { sent = JSON.parse(opts.body); return { ok: true }; } });
-    model.loadUsage = () => {};
+    model.load = async () => {};
     const expiry = 1790847000;
     model.openUsage('alice', { expire_at: expiry, data_limit_gb: 10 }, 'limit'); model.usageForm.data_limit_gb = 20;
     await model.saveLimit(); assert(!Object.hasOwn(sent, 'expire_at')); assert.equal(sent.data_limit_gb, 20);
@@ -848,6 +848,37 @@ async function main() {
     assert.equal(sent.expire_at, Math.floor(new Date('2026-10-03T23:59:59').getTime() / 1000));
     model.openUsage('alice', { expire_at: expiry, data_limit_gb: 20 }, 'limit');
     model.usageForm.expire_date = ''; model.syncFromDate(); await model.saveLimit(); assert.equal(sent.expire_at, null);
+  });
+  await check('quota save refreshes the account and its revision together', async () => {
+    const newRevision = 'b'.repeat(64);
+    const account = { username:'alice', revision:userRevision, data_limit_gb:10, expire_at:null, group:'staff', max_sessions:2 };
+    const updated = { ...account, revision:newRevision, data_limit_gb:20, group:'ops' };
+    let update, startRead;
+    const reading = new Promise(resolve => { startRead = resolve; });
+    const { model } = component('users.html', 'usersPage', {apiFetch:async (url, opts) => {
+      if (url.endsWith('/limit')) return {ok:true};
+      if (url === 'api/users') return new Promise(resolve => { startRead(resolve); });
+      if (url.endsWith('/peer-policy')) return {ok:true};
+      update = JSON.parse(opts.body);
+      return {ok:false, error:'fixture'};
+    }});
+    model.loadGroups = model.loadProfiles = model.loadUsage = async () => {};
+    model.users = [{...account}];
+    model.openUsage('alice', account, 'limit');
+    model.usageForm.data_limit_gb = 20;
+    const pending = model.saveLimit();
+    model.closeModal();
+    const finishRead = await Promise.race([reading, pending.then(() => { throw new Error('Missing account refresh'); })]);
+    assert.equal(model.users[0].revision, null);
+    assert.equal(model.users[0].data_limit_gb, 10);
+    finishRead({ok:true, users:[updated]});
+    await pending;
+    assert.equal(model.users[0].data_limit_gb, 20);
+    model.openEdit(model.users[0]);
+    assert.equal(model.form.group, 'ops');
+    model.form.max_sessions = 3;
+    await model.save();
+    assert.equal(update.expected_revision, newRevision);
   });
   await check('shared Rust INI corpus reaches the serializer without password changes', async () => {
     const cases = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'conformance', 'panel-client-ini.json'), 'utf8'));
@@ -1166,6 +1197,25 @@ async function main() {
     model.confirmDialog = async () => { await model.load(); return true; };
     await model.bulkAction('delete');
     assert.equal(calls[2].headers['X-Qeli-Revision'], userRevision);
+  });
+  await check('live refresh deselects replaced users before a bulk delete', async () => {
+    const replaced = {username:'alice', revision:userRevision};
+    const stable = {username:'bob', revision:'c'.repeat(64)};
+    const current = [{...replaced, revision:'b'.repeat(64)}, stable];
+    const writes = [];
+    const {model} = component('users.html', 'usersPage', {apiFetch: async (url, opts) => {
+      if (url === 'api/users') return {ok:true, users:current};
+      if (opts?.method === 'DELETE') writes.push([url, opts.headers['X-Qeli-Revision']]);
+      return {ok:true};
+    }});
+    model.users = [replaced, stable];
+    model.selected = ['alice', 'bob'];
+    await model.refreshUsers();
+    assert.deepEqual(Array.from(model.selected), ['bob']);
+    model.confirmDialog = async () => true;
+    model.loadGroups = model.loadProfiles = model.loadUsage = async () => {};
+    await model.bulkAction('delete');
+    assert.deepEqual(writes, [['api/users/bob', stable.revision]]);
   });
   await check('QR modal retains a password reset until the reply arrives', async () => {
     let finish;

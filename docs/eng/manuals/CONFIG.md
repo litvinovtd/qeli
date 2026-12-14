@@ -3908,8 +3908,12 @@ for both DHCP and VPN, including fixed VPN assignment.
 
 The configured DHCP range can span the full validated window. The allocator
 stores only offers, active leases and quarantined addresses and processes their
-expiry in deadline order. Leases and quarantine are held in memory for the
-lifetime of the profile.
+expiry in deadline order. With DHCP enabled, the profile restores confirmed
+leases and quarantined addresses from `STATE_DIRECTORY` (default
+`/var/lib/qeli`) before allocating VPN or DHCP addresses. It saves each
+confirmed lease before sending DHCPACK. Offers stay in memory. An invalid
+lease journal prevents profile startup. A journal cannot recover leases
+issued before the first run with this storage.
 
 With `dhcp.enabled = true` and `dns.enabled = false`, at most **63 IPv4 entries**
 in `dns.push_servers` fit the supported single DNS option. A larger list is

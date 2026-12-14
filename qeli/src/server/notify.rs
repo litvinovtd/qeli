@@ -901,32 +901,48 @@ fn build_request(authority: &str, path: &str, content_type: &str, body: &[u8]) -
     req
 }
 
-/// Read just enough of the response to parse the status line.
+/// Skip complete informational responses and read the final status line.
+/// One byte budget covers every informational header and the final status.
 async fn read_status<S: tokio::io::AsyncRead + Unpin>(s: &mut S) -> Result<u16, String> {
     let mut out: Vec<u8> = Vec::with_capacity(512);
     let mut tmp = [0u8; 512];
-    while out.len() < 4096 {
+    let mut start = 0;
+    loop {
+        let response = &out[start..];
+        if let Some(line_end) = response.windows(2).position(|w| w == b"\r\n") {
+            let code = parse_status_line(&response[..line_end])?;
+            if (200..600).contains(&code) {
+                return Ok(code);
+            }
+            if !(100..200).contains(&code) || code == 101 {
+                return Err("unsupported HTTP response status".into());
+            }
+            if let Some(header_end) = response.windows(4).position(|w| w == b"\r\n\r\n") {
+                start += header_end + 4;
+                continue;
+            }
+        }
         let remaining = tmp.len().min(4096 - out.len());
+        if remaining == 0 {
+            return Err(
+                "HTTP response status or informational headers exceed the size limit".into(),
+            );
+        }
         let n = s
             .read(&mut tmp[..remaining])
             .await
             .map_err(|e| format!("read: {e}"))?;
         if n == 0 {
-            break;
+            return Err("invalid HTTP response status".into());
         }
         out.extend_from_slice(&tmp[..n]);
-        if out.windows(2).any(|w| w == b"\r\n") {
-            break;
-        }
     }
+}
+
+fn parse_status_line(line: &[u8]) -> Result<u16, String> {
     // Never reflect remote bytes: an endpoint can echo the URL token or body
     // into a malformed status line, which is then shown by the panel or logged.
-    let line_end = out
-        .windows(2)
-        .position(|w| w == b"\r\n")
-        .ok_or_else(|| "invalid HTTP response status".to_string())?;
-    let line = std::str::from_utf8(&out[..line_end])
-        .map_err(|_| "invalid HTTP response status".to_string())?;
+    let line = std::str::from_utf8(line).map_err(|_| "invalid HTTP response status".to_string())?;
     let mut fields = line.splitn(3, ' ');
     let version = fields.next().unwrap_or("");
     let code = fields.next().unwrap_or("");
@@ -937,13 +953,8 @@ async fn read_status<S: tokio::io::AsyncRead + Unpin>(s: &mut S) -> Result<u16, 
     {
         return Err("invalid HTTP response status".into());
     }
-    let code = code
-        .parse::<u16>()
-        .map_err(|_| "invalid HTTP response status".to_string())?;
-    if !(200..600).contains(&code) {
-        return Err("unsupported HTTP response status".into());
-    }
-    Ok(code)
+    code.parse::<u16>()
+        .map_err(|_| "invalid HTTP response status".to_string())
 }
 
 /// Split `scheme://host[:port][/path]` → (https?, host, port, path).
@@ -1168,6 +1179,8 @@ mod tests {
             b"HTTP/1.1 20 OK\r\n",
             b"HTTP/1.1 999 echoed-bot-secret\r\n",
             b"HTTP/1.1 100 Continue\r\n",
+            b"HTTP/1.1 103 Early Hints\r\n\r\n",
+            b"HTTP/1.1 101 Switching Protocols\r\n\r\nHTTP/1.1 200 OK\r\n",
             b"HTTP/1.1 200\r\n",
         ] {
             let error = read_status(&mut &response[..]).await.unwrap_err();
@@ -1185,13 +1198,19 @@ mod tests {
         }
         let (mut tx, mut rx) = tokio::io::duplex(32);
         let writer = tokio::spawn(async move {
-            for byte in b"HTTP/1.1 201 Created\r\n" {
+            for byte in b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </fixture>\r\n\r\nHTTP/1.1 201 Created\r\n" {
                 tx.write_all(&[*byte]).await.unwrap();
                 tokio::task::yield_now().await;
             }
         });
         assert_eq!(read_status(&mut rx).await.unwrap(), 201);
         writer.await.unwrap();
+
+        let oversized = format!(
+            "HTTP/1.1 103 Early Hints\r\nLink: {}\r\n\r\nHTTP/1.1 204 No Content\r\n",
+            "x".repeat(4096)
+        );
+        assert!(read_status(&mut oversized.as_bytes()).await.is_err());
     }
 
     #[test]

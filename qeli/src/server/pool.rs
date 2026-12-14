@@ -4,6 +4,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Instant;
 
 mod dhcp;
+pub(crate) use dhcp::DhcpJournal;
 
 enum Candidate<A> {
     Existing(A),

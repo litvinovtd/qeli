@@ -6703,7 +6703,7 @@ async fn run_profile_generation(
     } else {
         None
     };
-    let pool = if pcfg.tun.ip_mode == crate::config::server::IpMode::Ipv6 {
+    let mut pool = if pcfg.tun.ip_mode == crate::config::server::IpMode::Ipv6 {
         pool::IpPool::new_ipv6_only(
             &pcfg.pool.ipv6,
             tun_ipv6.expect("IPv6-only profile has a validated IPv6 TUN address"),
@@ -6719,6 +6719,18 @@ async fn run_profile_generation(
             pool.enable_ipv6(&pcfg.pool.ipv6, tun_ipv6)?;
         }
         pool
+    };
+
+    // Load reserved addresses before the profile serves either VPN or DHCP clients.
+    let dhcp_journal = if pcfg.dhcp.enabled {
+        Some(
+            pool::DhcpJournal::open(&crate::state_storage::default_state_dir(), &name, &mut pool)
+                .map_err(|error| {
+                anyhow::anyhow!("profile '{name}': opening DHCP lease journal: {error:#}")
+            })?,
+        )
+    } else {
+        None
     };
 
     // Per-profile server identity (its own static key, bound to this interface).
@@ -7736,7 +7748,7 @@ async fn run_profile_generation(
     }
 
     // DHCP server (per-profile)
-    if pcfg.dhcp.enabled {
+    if let Some(journal) = dhcp_journal {
         // Same helper `validate_profiles` uses, so the runtime cannot resolve a different
         // pool than the one that was validated. (Audit 2026-07-27, C9.)
         let server_ip: std::net::Ipv4Addr = pcfg
@@ -7763,7 +7775,7 @@ async fn run_profile_generation(
         };
         let dhcp_listen = dhcp_bind_spec(&pcfg)?;
 
-        let dhcp_server = Arc::new(dhcp::DhcpServer::new(
+        let dhcp_server = dhcp::DhcpServer::new(
             server_ip,
             subnet_mask,
             server_ip,
@@ -7773,7 +7785,8 @@ async fn run_profile_generation(
             pool_start,
             pool_end,
             profile.pool.clone(),
-        ));
+        )
+        .with_journal(journal);
         // BIND FIRST, before the profile is allowed to claim it serves DHCP. This used to be
         // spawn-and-forget with the bind inside the task, so a taken port, a bad address or a
         // refused `set_broadcast` left the profile "running" while every client connected and
@@ -7795,7 +7808,7 @@ async fn run_profile_generation(
         );
         let label = format!("profile '{name}' DHCP server on {dhcp_listen}");
         service_set.spawn(async move {
-            dhcp_server
+            Arc::new(dhcp_server)
                 .run(&dhcp_listen, dhcp_socket)
                 .await
                 .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))

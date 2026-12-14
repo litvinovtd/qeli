@@ -923,15 +923,19 @@ function usersPage() {
         }
         if (!Object.keys(body).length) { this.modal = null; return; }
         const r = await apiFetch(`api/usage/${encodeURIComponent(f.username)}/limit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        if (this.destroyed || this.usageForm !== owner || this.modal !== 'usage') return;
-        this.modalSaving = false;
+        if (this.destroyed) return;
+        const ownsModal = this.usageForm === owner && this.modal === 'usage';
+        if (ownsModal) this.modalSaving = false;
         if (r.ok) {
+          // The quota is part of the revision. Refresh the complete account
+          // record before offering another revision-protected mutation.
           const user = this.users.find(user => user.username === f.username);
-          if (user) Object.assign(user, body);
-          if (JSON.stringify(owner) === draft) this.modal = null;
-          this.$dispatch('notify', { msg: r.message, type: 'success' }); this.loadUsage();
+          if (user) user.revision = null;
+          if (ownsModal && JSON.stringify(owner) === draft) this.modal = null;
+          this.$dispatch('notify', { msg: r.message, type: 'success' });
+          await this.load();
         }
-        else this.modalError = r.error || 'Failed';
+        else if (ownsModal) this.modalError = r.error || 'Failed';
       } catch (e) {
         if (!this.destroyed && this.usageForm === owner && this.modal === 'usage') this.modalError = e.message;
       } finally {
@@ -974,6 +978,16 @@ function usersPage() {
       if (this.destroyed || this.loading) return;
       await Promise.all([this.refreshUsers(), this.loadUsage(true)]);
     },
+    applyUserList(rows) {
+      if (!Array.isArray(rows || [])) throw new Error(this.qeliT('Request failed'));
+      const previous = new Map(this.users.map(user => [user.username, user.revision]));
+      this.users = rows || [];
+      this.loaded = true;
+      const unchanged = new Set(this.users.filter(user => previous.has(user.username)
+        && previous.get(user.username) === user.revision).map(user => user.username));
+      this.selected = this.selected.filter(name => unchanged.has(name));
+      this.refreshUserView();
+    },
     async refreshUsers() {
       // Preserve the user's live refresh and keep the editor paired with its source row.
       if (this.destroyed || this.refreshingUsers || this.modal) return;
@@ -981,11 +995,7 @@ function usersPage() {
       try {
         await this.readSection('users', true, () => apiFetch('api/users', {cache:'no-store'}), d => {
           if (this.modal) return;
-          if (!Array.isArray(d.users || [])) throw new Error(this.qeliT('Request failed'));
-          this.users = d.users || []; this.loaded = true;
-          const liveNames = new Set(this.users.map(u => u.username));
-          this.selected = this.selected.filter(name => liveNames.has(name));
-          this.refreshUserView();
+          this.applyUserList(d.users);
         });
       } finally { this.refreshingUsers = false; }
     },
@@ -996,11 +1006,7 @@ function usersPage() {
       try {
         await Promise.all([
           this.readSection('users', false, () => apiFetch('api/users', {cache:'no-store'}), d => {
-            if (!Array.isArray(d.users || [])) throw new Error(this.qeliT('Request failed'));
-            this.users = d.users || []; this.loaded = true;
-            const names = new Set(this.users.map(u => u.username));
-            this.selected = this.selected.filter(name => names.has(name));
-            this.refreshUserView();
+            this.applyUserList(d.users);
           }), this.loadGroups(background), this.loadProfiles(background), this.loadUsage(background),
         ]);
       } finally { if (sequence === this.loadSequence) this.loading = false; }

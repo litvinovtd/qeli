@@ -165,6 +165,7 @@ struct Request {
     /// the users-file lock; explicit null expiry means remove the expiry.
     #[serde(default)]
     limit_patch: Option<serde_json::Value>,
+    limit_users_file: Option<String>,
     #[cfg(feature = "experimental-peer-control")]
     #[serde(default)]
     peer_user: String,
@@ -384,6 +385,7 @@ async fn handle_control(
                     | "enable-user"
                     | "set-limit"
                     | "patch-limit"
+                    | "patch-current-limit"
                     | "set-bandwidth"
                     | "reset-usage"
                     | "share-link"
@@ -1812,8 +1814,8 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             }
         }
 
-        "set-limit" | "patch-limit" => {
-            let patch = if req.cmd == "patch-limit" {
+        "set-limit" | "patch-limit" | "patch-current-limit" => {
+            let patch = if req.cmd != "set-limit" {
                 let patch = req.limit_patch.clone().unwrap_or(serde_json::Value::Null);
                 if let Err(error) = validate_limit_patch(&patch) {
                     return Response {
@@ -1837,6 +1839,19 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             }
             let (found, save_err) = {
                 let auth_config = state.live_auth_config.read().await;
+                if req.cmd == "patch-current-limit"
+                    && req.limit_users_file.as_deref() != Some(auth_config.users_file.as_str())
+                {
+                    return Response {
+                        ok: false,
+                        error: Some(
+                            "auth.users_file has changed. Restart the VPN worker to apply the new users file."
+                                .into(),
+                        ),
+                        clients: None,
+                        message: None,
+                    };
+                }
                 let mut config = state.config.clone();
                 config.auth = auth_config.clone();
                 let users_file = config.auth.users_file.clone();
@@ -2473,6 +2488,48 @@ mod tests {
             !effective.users[0].enabled,
             "external override must keep precedence over the inline entry"
         );
+    }
+
+    #[tokio::test]
+    async fn quota_patch_requires_the_worker_to_use_the_saved_auth_path() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let live = directory.path().join("live-users.conf");
+        let saved = directory.path().join("saved-users.conf");
+        let db = UsersDb {
+            users: vec![crate::config::users::UserEntry {
+                username: "alice".into(),
+                password_hash: "hash".into(),
+                enabled: true,
+                data_limit_gb: 10,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let original = db.to_ini_string();
+        std::fs::write(&live, &original).unwrap();
+        std::fs::write(&saved, &original).unwrap();
+        let mut config = crate::config::server::ServerConfig::default();
+        config.auth.users_file = live.to_str().unwrap().into();
+        let state = crate::server::test_api_state(config, &directory.path().join("server.conf"));
+        let request = |path: &std::path::Path| {
+            parse(
+                &serde_json::json!({
+                    "cmd": "patch-current-limit",
+                    "username": "alice",
+                    "limit_patch": { "data_limit_gb": 30 },
+                    "limit_users_file": path,
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+
+        assert!(!dispatch(request(&saved), &state).await.ok);
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), original);
+        assert!(dispatch(request(&live), &state).await.ok);
+        assert_eq!(UsersDb::load(&live).unwrap().users[0].data_limit_gb, 30);
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), original);
     }
 
     #[tokio::test]

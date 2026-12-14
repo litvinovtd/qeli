@@ -1708,12 +1708,16 @@ paths:
       summary: 'Change the traffic quota or expiry. JSON: data_limit_gb, expire_at (Unix seconds or null)'
       description: Patches quota or expiry. Supply at least one of the two keys. `data_limit_gb` is unsigned, with
         `0` unlimited. `expire_at` is positive Unix seconds or `null` for no expiry. Omitted keys are preserved
-        and unknown keys rejected. The worker performs the change and saves users INI.
+        and unknown keys rejected. The worker performs the change and saves users INI. If the saved
+        `auth.users_file` differs from the path active in the worker, the request fails until the worker
+        applies the new path after restart.
       x-qeli-ru:
         summary: 'Изменить квоту трафика или срок действия. JSON: data_limit_gb, expire_at (Unix-время или null)'
         description: Частично меняет квоту или срок действия. Передайте хотя бы один из двух ключей. `data_limit_gb`
           — целое без знака, `0` без квоты. `expire_at` — положительные Unix-секунды или `null` без срока. Пропущенный
           ключ сохраняется. Лишние ключи отклоняются. Операцию выполняет воркер и сохраняет users INI.
+          Если сохранённый путь `auth.users_file` отличается от действующего в воркере, запрос завершится
+          ошибкой до перезапуска воркера и применения нового пути.
       x-qeli-examples:
         requestEn: |-
           qapi POST /usage/alice/limit \

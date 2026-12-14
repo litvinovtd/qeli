@@ -106,7 +106,7 @@ pub async fn get_usage(
 /// never). Goes through the worker so it edits the authoritative users DB, saves
 /// the file, and the enforcement sees it immediately.
 pub async fn set_limit(
-    State(_state): State<Arc<ServerState>>,
+    State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
     Json(body): Json<Value>,
@@ -119,12 +119,28 @@ pub async fn set_limit(
     if let Err(error) = crate::server::control::validate_limit_patch(&body) {
         return Ok(Json(super::err_json(error)));
     }
-    let reply = control(json!({
-        "cmd": "patch-limit", "username": username, "limit_patch": body
-    }))
+    let reply = super::user_transaction(async move {
+        let _guard = state.config_write_lock.lock().await;
+        let config = super::current_server_config(&state)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        crate::server::control::supervised_command(
+            &state,
+            json!({
+                "cmd": "patch-current-limit",
+                "username": username,
+                "limit_patch": body,
+                "limit_users_file": config.auth.users_file,
+            }),
+        )
+        .await
+    })
     .await
-    .unwrap_or_else(|| super::err_json("data-plane worker unavailable"));
-    Ok(Json(reply))
+    .map_err(anyhow::Error::msg)
+    .and_then(|result| result);
+    Ok(Json(reply.unwrap_or_else(|error| {
+        super::err_json(error.to_string())
+    })))
 }
 
 /// Reset a user's lifetime usage counter to zero.

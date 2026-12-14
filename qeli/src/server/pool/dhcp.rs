@@ -1,14 +1,84 @@
 use super::IpPool;
+use crate::state_storage::{journal_file::Opened, state_dir::Directory};
+use crate::util::{atomic_write_was_published, write_atomic_private, FileLock};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::ops::RangeInclusive;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const JOURNAL_LIMIT: u64 = 64 * 1024 * 1024;
+
+pub(crate) struct DhcpJournal {
+    directory: Directory,
+    path: PathBuf,
+    _lock: FileLock,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedHold {
+    address: Ipv4Addr,
+    mac: Option<[u8; 6]>,
+    expires: Duration,
+}
+
+impl DhcpJournal {
+    pub(crate) fn open(root: &Path, profile_name: &str, pool: &mut IpPool) -> anyhow::Result<Self> {
+        let directory = Directory::open(root)?;
+        let digest = Sha256::digest(profile_name.as_bytes());
+        let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let name = format!("dhcp-{hash}.json");
+        let path = directory.journal_path(&name)?;
+        let lock =
+            FileLock::acquire_timeout_owned(&path, Duration::from_secs(5), directory.owner())?;
+        directory.verify()?;
+        if let Some(file) = Opened::open(&path, JOURNAL_LIMIT)? {
+            let entries = serde_json::from_slice::<Vec<SavedHold>>(&file.read()?)?;
+            pool.restore_dhcp(
+                entries,
+                SystemTime::now().duration_since(UNIX_EPOCH)?,
+                Instant::now(),
+            )?;
+        }
+        Ok(Self {
+            directory,
+            path,
+            _lock: lock,
+        })
+    }
+
+    fn save(&self, leases: &DhcpLeases) -> anyhow::Result<()> {
+        self.directory.verify()?;
+        let now = Instant::now();
+        let unix_now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+        let entries: Vec<_> = leases
+            .by_address
+            .iter()
+            .filter(|(_, hold)| hold.committed && hold.expires > now)
+            .map(|(&address, hold)| SavedHold {
+                address: address.into(),
+                mac: hold.mac,
+                expires: unix_now + hold.expires.duration_since(now),
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&entries)?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= JOURNAL_LIMIT,
+            "DHCP lease journal exceeds its size limit"
+        );
+        write_atomic_private(&self.path, &bytes)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Hold {
     // None represents an address in conflict quarantine.
     mac: Option<[u8; 6]>,
     expires: Instant,
+    committed: bool,
 }
 
 /// DHCP leases and quarantine share the VPN pool lock. Only occupied addresses
@@ -45,6 +115,64 @@ impl DhcpLeases {
 }
 
 impl IpPool {
+    fn restore_dhcp(
+        &mut self,
+        entries: Vec<SavedHold>,
+        unix_now: Duration,
+        now: Instant,
+    ) -> anyhow::Result<()> {
+        let mut leases = DhcpLeases::default();
+        for entry in entries {
+            let address = u32::from(entry.address);
+            if entry.expires <= unix_now || !(self.start_ip..=self.end_ip).contains(&address) {
+                continue;
+            }
+            anyhow::ensure!(
+                !leases.is_held(address),
+                "Duplicate address in DHCP lease journal"
+            );
+            if let Some(mac) = entry.mac {
+                anyhow::ensure!(
+                    leases.by_mac.insert(mac, address).is_none(),
+                    "Duplicate MAC in DHCP lease journal"
+                );
+            }
+            let expires = now
+                .checked_add(entry.expires - unix_now)
+                .ok_or_else(|| anyhow::anyhow!("DHCP lease expiry overflows the clock"))?;
+            leases.set_hold(
+                address,
+                Hold {
+                    mac: entry.mac,
+                    expires,
+                    committed: true,
+                },
+            );
+        }
+        self.dhcp = leases;
+        Ok(())
+    }
+
+    // Keep the pool locked through publication so DHCP and VPN allocation observe the
+    // same state. After a successful rename, keep the published holds even if fsync fails.
+    pub(crate) fn persist_dhcp_change<T>(
+        &mut self,
+        journal: &DhcpJournal,
+        change: impl FnOnce(&mut IpPool) -> Option<T>,
+    ) -> anyhow::Result<Option<T>> {
+        let previous = self.dhcp.clone();
+        let changed = change(self);
+        if changed.is_some() {
+            if let Err(error) = journal.save(&self.dhcp) {
+                if !atomic_write_was_published(&error) {
+                    self.dhcp = previous;
+                }
+                return Err(error.context("Persisting DHCP lease state"));
+            }
+        }
+        Ok(changed)
+    }
+
     pub(crate) fn reap_expired_dhcp(&mut self, now: Instant) -> usize {
         let mut leases = 0;
         while let Some(&(expires, address)) = self.dhcp.deadlines.first() {
@@ -79,14 +207,19 @@ impl IpPool {
             if !range.contains(&address) || (!offer && preferred != Some(address)) {
                 return None;
             }
-            if offer {
-                expires = expires.max(self.dhcp.by_address[&address].expires);
+            let previous = self.dhcp.by_address[&address];
+            if offer && previous.committed {
+                return Some(address.into());
+            }
+            if offer || previous.committed {
+                expires = expires.max(previous.expires);
             }
             self.dhcp.set_hold(
                 address,
                 Hold {
                     mac: Some(mac),
                     expires,
+                    committed: !offer,
                 },
             );
             return Some(Ipv4Addr::from(address));
@@ -116,6 +249,7 @@ impl IpPool {
             Hold {
                 mac: Some(mac),
                 expires,
+                committed: !offer,
             },
         );
         Some(Ipv4Addr::from(address))
@@ -140,6 +274,7 @@ impl IpPool {
                 Hold {
                     mac: None,
                     expires: now + duration,
+                    committed: true,
                 },
             );
         } else {
