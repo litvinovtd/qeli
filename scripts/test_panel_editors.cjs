@@ -56,6 +56,23 @@ function userMutationFixture() {
   return {apiFetch,writes,finish:response=>finish(response)};
 }
 async function main() {
+  await check('inline remove buttons share the DNS field size and an accessible name', () => {
+    for (const [file, count] of [['config.html', 14], ['users.html', 4]]) {
+      const html = fs.readFileSync(path.join(templates, file), 'utf8');
+      const buttons = [...html.matchAll(/<button\b([^>]*)>\s*×\s*<\/button>/g)];
+      assert.equal(buttons.length, count, file);
+      for (const [, attrs] of buttons) {
+        assert.match(attrs, /class="btn btn-danger btn-sm btn-remove-field"/, file);
+        assert.match(attrs, /type="button"/, file);
+        assert.match(attrs, /aria-label="Remove item"/, file);
+      }
+    }
+    const css = fs.readFileSync(path.join(templates, '../assets/app.css'), 'utf8');
+    const rule = css.match(/\.btn\.btn-remove-field\{([^}]+)\}/)?.[1];
+    assert.ok(rule, 'the served stylesheet must contain the shared button rule');
+    assert.match(rule, /(?:^|;)align-self:stretch(?:;|$)/);
+    assert.match(rule, /(?:^|;)min-height:2\.5rem(?:;|$)/);
+  });
   await check('transport status distinguishes loading, stale and unavailable snapshots', async () => {
     let response = {ok:true, worker_ok:true, generated_at_ms:1796745600000, profiles:[
       {name:'idle',status:'ready',alerts:[],direct_pairs:0},

@@ -388,7 +388,7 @@
               <div class="flex gap-2">
                 <input class="inp font-mono flex-1" type="text" :value="net" placeholder="10.0.0.0/8"
                   @input="form.allowed_networks[i] = $event.target.value">
-                <button class="btn btn-danger btn-sm px-2.5" @click="form.allowed_networks.splice(i,1)">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="form.allowed_networks.splice(i,1)" aria-label="Remove item">×</button>
               </div>
             </template>
             <button class="btn btn-ghost btn-sm" @click="form.allowed_networks.push('')">+ Add network</button>
@@ -407,7 +407,7 @@
                   @input="form.routes[i].gateway = $event.target.value">
                 <input class="inp" type="number" :value="r.metric" placeholder="metric"
                   @input="form.routes[i].metric = ($event.target.value===''?null:toInteger($event.target.value))">
-                <button class="btn btn-danger btn-sm px-2.5" @click="form.routes.splice(i,1)">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="form.routes.splice(i,1)" aria-label="Remove item">×</button>
               </div>
             </template>
             <button class="btn btn-ghost btn-sm" @click="form.routes.push({cidr:'', gateway:'', metric:null})">+ Add route</button>
@@ -423,7 +423,7 @@
               <div class="flex gap-2 items-center">
                 <input class="inp font-mono flex-1" type="text" :value="s" placeholder="192.168.50.0/24 or 2001:db8:50::/64"
                   @input="form.client_subnets[i] = $event.target.value">
-                <button class="btn btn-danger btn-sm px-2.5" @click="form.client_subnets.splice(i,1)">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="form.client_subnets.splice(i,1)" aria-label="Remove item">×</button>
               </div>
             </template>
             <button class="btn btn-ghost btn-sm" @click="(form.client_subnets = form.client_subnets || []).push('')">+ Add subnet</button>
@@ -473,7 +473,7 @@
               <div class="flex gap-2">
                 <input class="inp font-mono flex-1" type="text" :value="net" placeholder="10.0.0.0/8"
                   @input="groupForm.allowed_networks[i] = $event.target.value">
-                <button class="btn btn-danger btn-sm px-2.5" @click="groupForm.allowed_networks.splice(i,1)">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="groupForm.allowed_networks.splice(i,1)" aria-label="Remove item">×</button>
               </div>
             </template>
             <button class="btn btn-ghost btn-sm" @click="groupForm.allowed_networks.push('')">+ Add network</button>

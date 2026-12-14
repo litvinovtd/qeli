@@ -233,6 +233,7 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 .btn-success:hover:not(:disabled){ background:rgba(0,230,118,.2); }
 .btn-danger{ background:rgba(255,93,108,.12); border-color:rgba(255,93,108,.3); color:#ff8794; }
 .btn-danger:hover:not(:disabled){ background:rgba(255,93,108,.2); }
+.btn.btn-remove-field{ flex:none; align-self:stretch; justify-content:center; width:2rem; min-height:2.5rem; padding:0; }
 .btn-warn{ background:rgba(255,176,32,.12); border-color:rgba(255,176,32,.3); color:var(--amber); }
 .btn-warn:hover:not(:disabled){ background:rgba(255,176,32,.2); }
 .btn-ghost{ background:rgba(255,255,255,.03); color:var(--txt-mut); border:1px solid var(--line); }

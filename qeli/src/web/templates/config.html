@@ -277,7 +277,7 @@
                   <div class="flex gap-2">
                     <input aria-label="Allowed IP or CIDR" class="inp font-mono flex-1" type="text" :value="ip" placeholder="203.0.113.4 or 10.0.0.0/8"
                       @input="[cfg.web.allowed_ips[i] = $event.target.value, markDirty()]">
-                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.web.allowed_ips.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.web.allowed_ips.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm" @click="[(cfg.web.allowed_ips = cfg.web.allowed_ips || []).push(''), markDirty()]">+ Add IP / CIDR</button>
@@ -300,7 +300,7 @@
                   <div class="flex gap-2">
                     <input aria-label="Allowed browser origin" class="inp font-mono flex-1" type="text" :value="o" placeholder="panel.example.com or panel.example.com:8443"
                       @input="[cfg.web.allowed_origins[i] = $event.target.value, markDirty()]">
-                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.web.allowed_origins.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.web.allowed_origins.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm" @click="[(cfg.web.allowed_origins = cfg.web.allowed_origins || []).push(''), markDirty()]">+ Add origin</button>
@@ -343,7 +343,7 @@
                   <div class="flex gap-2">
                     <input aria-label="Trusted proxy address" class="inp font-mono flex-1" type="text" :value="p" placeholder="10.0.0.0/8 or 203.0.113.4"
                       @input="[cfg.web.trusted_proxies[i] = $event.target.value, markDirty()]">
-                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.web.trusted_proxies.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.web.trusted_proxies.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm" @click="[(cfg.web.trusted_proxies = cfg.web.trusted_proxies || []).push(''), markDirty()]">+ Add proxy</button>
@@ -572,7 +572,7 @@
                 <div class="flex gap-2">
                   <input aria-label="Extra listener" class="inp font-mono flex-1" type="text" :value="l" placeholder="0.0.0.0:8443"
                     @input="[cfg.profiles[activeTab].bind.listen[i] = $event.target.value, markDirty()]">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].bind.listen.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.profiles[activeTab].bind.listen.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].bind.listen = cfg.profiles[activeTab].bind.listen || []).push(''), markDirty()]">+ Add listener</button>
@@ -697,7 +697,7 @@
                 <div class="flex gap-2">
                   <input aria-label="Excluded IPv6 address" class="inp font-mono flex-1" type="text" :value="ip"
                     @input="[cfg.profiles[activeTab].pool.ipv6.exclude[i] = $event.target.value, markDirty()]">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].pool.ipv6.exclude.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.profiles[activeTab].pool.ipv6.exclude.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].pool.ipv6.exclude = cfg.profiles[activeTab].pool.ipv6.exclude || []).push(''), markDirty()]">
@@ -715,7 +715,7 @@
                 <div class="flex gap-2">
                   <input aria-label="Excluded IP" class="inp font-mono flex-1" type="text" :value="ip"
                     @input="[cfg.profiles[activeTab].pool.exclude[i] = $event.target.value, markDirty()]">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].pool.exclude.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.profiles[activeTab].pool.exclude.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].pool.exclude = cfg.profiles[activeTab].pool.exclude || []).push(''), markDirty()]">
@@ -736,7 +736,7 @@
                   <span class="text-slate-600 self-center">→</span>
                   <input aria-label="Reserved IPv4 address" class="inp font-mono flex-1" type="text" placeholder="10.8.0.X"
                     :value="ip" @change="updateReservation(activeTab, user, user, $event.target.value)">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="deleteReservation(activeTab, user)" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="deleteReservation(activeTab, user)" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="addReservation(activeTab)">+ Add reservation</button>
@@ -754,7 +754,7 @@
                   <span class="text-slate-600 self-center">→</span>
                   <input aria-label="Reserved IPv6 address" class="inp font-mono flex-1" type="text" placeholder="fd71:e1:1234:1::2"
                     :value="ip" @change="updateIpv6Reservation(activeTab, user, user, $event.target.value)">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="deleteIpv6Reservation(activeTab, user)" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="deleteIpv6Reservation(activeTab, user)" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="addIpv6Reservation(activeTab)">+ Add IPv6 reservation</button>
@@ -942,7 +942,7 @@
                   <input aria-label="Route description" class="inp flex-1 min-w-[10rem]" type="text" placeholder="description (optional)"
                     title="Free-text note for this route. Saved to the config; has no effect on routing."
                     :value="r.description" @input="[cfg.profiles[activeTab].routing.advertised_routes[i].description = ($event.target.value || null), markDirty()]">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].routing.advertised_routes.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.profiles[activeTab].routing.advertised_routes.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                 </div>
               </template>
               <!-- Spell out what an omitted gateway/metric actually becomes, with the profile's
@@ -988,7 +988,7 @@
                 <div class="flex gap-2">
                   <input aria-label="DNS server pushed to clients" class="inp font-mono flex-1" type="text" :value="srv" placeholder="1.1.1.1"
                     @input="[cfg.profiles[activeTab].dns.push_servers[i] = $event.target.value, markDirty()]">
-                  <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].dns.push_servers.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.profiles[activeTab].dns.push_servers.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].dns.push_servers = cfg.profiles[activeTab].dns.push_servers || []).push(''), markDirty()]">
@@ -1041,7 +1041,7 @@
                   <div class="flex gap-2">
                     <input aria-label="Upstream DNS server" class="inp font-mono flex-1" type="text" :value="srv"
                       @input="[cfg.profiles[activeTab].dns.upstream[i] = $event.target.value, markDirty()]">
-                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].dns.upstream.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.profiles[activeTab].dns.upstream.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].dns.upstream = cfg.profiles[activeTab].dns.upstream || []).push('1.1.1.1'), markDirty()]">
@@ -1058,7 +1058,7 @@
                   <div class="flex gap-2">
                     <input aria-label="Blocked domain" class="inp font-mono flex-1" type="text" :value="d" placeholder="ads.example.com"
                       @input="[cfg.profiles[activeTab].dns.blocklist[i] = $event.target.value, markDirty()]">
-                    <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].dns.blocklist.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.profiles[activeTab].dns.blocklist.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].dns.blocklist = cfg.profiles[activeTab].dns.blocklist || []).push(''), markDirty()]">
@@ -1275,7 +1275,7 @@
                       <div class="flex gap-2">
                         <input aria-label="Accepted short_id" class="inp font-mono flex-1" type="text" :value="sid" placeholder="0123456789abcdef"
                           @input="updateRealityShortId(i, $event.target.value)">
-                        <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                        <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                       </div>
                     </template>
                     <div class="flex flex-wrap gap-2">
@@ -1431,7 +1431,7 @@
                     <div class="flex gap-2">
                       <input aria-label="Round size (bytes)" class="inp w-40" type="number" min="1" :value="sz"
                         @input="[cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes[i] = toInteger($event.target.value)||0, markDirty()]">
-                      <button class="btn btn-danger btn-sm px-2.5" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                      <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
                     </div>
                   </template>
                   <button class="btn btn-ghost btn-sm" @click="[(cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes = cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes || []).push(1500), markDirty()]">+ Add round size</button>
