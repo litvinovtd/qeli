@@ -43,8 +43,14 @@ class NativeAuthTests(unittest.TestCase):
         session, client = instrument_sources(*original)
         self.assertEqual(session.count('audit_auth_barrier("go").await?;'), 2)
         self.assertEqual(client.count('session::audit_auth_barrier("go").await?;'), 1)
-        self.assertLess(client.index('parse_auth_ok(&response_str)?'), client.index('session::audit_auth_finish('))
-        self.assertLess(client.index('server negotiated UDP_ROAM_V1 but omitted'), client.index('session::audit_auth_finish('))
+        for framing, handshake in [('Raw', 'raw_x25519'), ('Tls', 'hybrid_mlkem_x25519')]:
+            with self.subTest(framing=framing):
+                confirmation = session.index(f'Framing::{framing}, &auth).await?;')
+                self.assertLess(confirmation, session.index(f'audit_auth_finish("tcp", "{handshake}"'))
+        udp_finish = client.index('session::audit_auth_finish(')
+        self.assertLess(client.index('parse_auth_ok(&response_str)?'), udp_finish)
+        self.assertLess(client.index("break 'confirm;"), udp_finish)
+        self.assertLess(client.index('server negotiated UDP_ROAM_V1 but omitted'), udp_finish)
         for before, after in zip(original, (session, client)):
             self.assertEqual(before.count('derive_keys_hybrid('), after.count('derive_keys_hybrid('))
             self.assertEqual(before.count('verify_server_identity('), after.count('verify_server_identity('))

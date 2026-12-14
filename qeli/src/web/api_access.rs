@@ -378,17 +378,28 @@ mod tests {
         let revision = before["revision"].as_str().unwrap();
         let edit = json!({"expected_revision": revision, "max_sessions": 2});
         let (_, saved) = request("PUT", uri, Some(edit.clone()), None).await;
-        assert_eq!(saved["ok"], true, "{saved}");
+        // This fixture has no VPN worker to confirm changes saved to disk.
+        let read_users = || crate::config::users::UsersDb::load(&users).unwrap();
+        assert_eq!(saved["ok"], false, "{saved}");
+        assert_eq!(saved["saved"], true, "{saved}");
         assert_ne!(saved["revision"], revision);
+        assert_eq!(read_users().find_user("alice").unwrap().max_sessions, 2);
         let (_, conflict) = request("PUT", uri, Some(edit), None).await;
         assert_eq!(conflict["kind"], "user_revision_conflict");
         assert_eq!(conflict["current_revision"], saved["revision"]);
         let (_, conflict) = request("DELETE", uri, None, Some(revision)).await;
         assert_eq!(conflict["kind"], "user_revision_conflict");
         let (_, legacy) = request("PUT", uri, Some(json!({"max_sessions": 3})), None).await;
-        assert_eq!(legacy["ok"], true, "{legacy}");
+        assert_eq!(legacy["ok"], false, "{legacy}");
+        assert_eq!(legacy["saved"], true, "{legacy}");
+        assert_ne!(legacy["revision"], saved["revision"]);
+        assert_eq!(read_users().find_user("alice").unwrap().max_sessions, 3);
         let (_, deleted) = request("DELETE", uri, None, legacy["revision"].as_str()).await;
-        assert_eq!(deleted["ok"], true, "{deleted}");
+        assert_eq!(deleted["ok"], false, "{deleted}");
+        assert_eq!(deleted["saved"], true, "{deleted}");
+        let remaining = read_users();
+        assert!(remaining.find_user("alice").is_none());
+        assert!(remaining.find_user("bob").is_some());
     }
 
     #[tokio::test]
