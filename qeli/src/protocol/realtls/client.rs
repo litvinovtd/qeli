@@ -688,7 +688,7 @@ mod tests {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(gen.signing_key.serialize_der()));
 
         // TLS 1.3 only, AES-128-GCM only (what our record layer implements).
-        let mut provider = rustls::crypto::ring::default_provider();
+        let mut provider = crate::crypto::tls_ring_provider();
         provider.cipher_suites = vec![rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256];
         let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&[&rustls::version::TLS13])

@@ -27,7 +27,7 @@ fn provider(cipher: PeerCipher) -> Arc<rustls::crypto::CryptoProvider> {
         PeerCipher::Aes256Gcm => Some(CipherSuite::TLS13_AES_256_GCM_SHA384),
         PeerCipher::ChaCha20Poly1305 => Some(CipherSuite::TLS13_CHACHA20_POLY1305_SHA256),
     };
-    let mut provider = ring::default_provider();
+    let mut provider = crate::crypto::tls_ring_provider();
     if let Some(suite) = suite {
         provider
             .cipher_suites
@@ -96,7 +96,7 @@ macro_rules! signature_verification {
                 msg,
                 &SubjectPublicKeyInfoDer::from(cert.as_ref()),
                 dss,
-                &ring::default_provider().signature_verification_algorithms,
+                &crate::crypto::tls_ring_provider().signature_verification_algorithms,
             )
         }
     };

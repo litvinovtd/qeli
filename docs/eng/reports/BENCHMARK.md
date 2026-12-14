@@ -10,6 +10,8 @@ they must not be mixed into the new snapshot or presented as current-artifact re
 
 The current published comparative report is [qeli 0.8.0 — 1 September 2026](benchmarks/vpn_protocol_benchmark_repeat_2026-09-01.md).
 
+Separate two-VPN Linux comparison: [Qeli 0.8.6 vs FPTN 0.4.6](benchmarks/qeli_086_vs_fptn_046_2026-12-13.md) — TCP P1/P4, UDP ceilings and CPU on one testbed.
+
 The historical methodology and earlier-version results below do not describe 0.8.2 performance.
 
 ## The rig

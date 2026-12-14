@@ -124,6 +124,7 @@
 | [Цепочка через INI-хуки, 30 октября 2026](reports/CHAINED-SERVERS-HOOKS-2026-10-30.md) | 17 сценариев: повторное применение без дублей, рестарты, обрыв связи и reboot A/B |
 | [Цепочка 0.8.4: reconnect и автозапуск панели](reports/CHAINED-SERVERS-084-2026-10-30.md) | Повтор post_up, один клиентский процесс, 9 сценариев и reboot A/B без отдельной клиентской службы |
 | [Qeli 0.8.0: 34 VPN-режима](reports/benchmarks/vpn_protocol_benchmark_repeat_2026-09-01.md) | Полный датированный сравнительный прогон, CPU/RSS и ограничения интерпретации |
+| [Qeli 0.8.6 и FPTN 0.4.6](reports/benchmarks/qeli_086_vs_fptn_046_2026-12-13.md) | TCP P1/P4, UDP-потолки и CPU на одном стенде |
 | [COMPARISON.md](reports/COMPARISON.md) | Сравнение с WireGuard, OpenVPN и V2Ray |
 
 ## Технологии и измерения

@@ -1135,7 +1135,9 @@ async function main() {
   });
   await check('late generated sharing credentials never enter another user modal',async()=>{
     let finish;const {model}=component('users.html','usersPage',{apiFetch:()=>new Promise(r=>finish=r)});
+    model.profiles=[{name:'fixture-profile',enabled:true}];
     model.openShare({username:'A'});model.share.host='fixture';const request=model.generateShare();
+    assert.equal(typeof finish,'function','the selected profile must let the request start');
     model.openShare({username:'B'});finish({ok:true,uri:'qeli://A',qr_svg:'<svg></svg>',reset:true,new_password:'A-fixture'});await request;
     assert.equal(model.share.user,'B');assert.equal(model.share.uri,'');assert.equal(model.share.newPassword,'');
   });
