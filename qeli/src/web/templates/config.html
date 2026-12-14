@@ -1783,12 +1783,14 @@
   <!-- Private, bounded pre-save config history. -->
   <div x-cloak x-show="historyOpen" class="modal-bg" @click.self="closeHistory()" @keydown.escape.window="closeHistory()">
     <div class="modal" @click.stop style="max-width:680px" role="dialog" aria-modal="true" aria-labelledby="config-history-title">
-      <div class="flex items-center justify-between px-6 pt-5 pb-4" style="border-bottom:1px solid var(--line)">
+      <div class="flex items-center justify-between gap-3 px-6 pt-5 pb-4" style="border-bottom:1px solid var(--line)">
         <div>
           <h3 id="config-history-title" class="text-base font-semibold text-white">Configuration history</h3>
           <p class="text-xs mt-1" style="color:var(--txt-dim)">Private snapshots created before panel writes; newest ten are retained.</p>
         </div>
-        <button class="btn btn-ghost btn-sm" @click="closeHistory()" :disabled="action" aria-label="Close">Close</button>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeHistory()" :disabled="action" :aria-label="qeliT('Close')">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
       </div>
       <div class="p-6 max-h-[70vh] overflow-y-auto">
         <div x-show="historyError" role="alert" class="text-sm text-red-300 mb-3" x-text="historyError"></div>

@@ -330,7 +330,9 @@
         <h2 id="tcp-details-title">TCP session diagnostics</h2>
         <p x-text="tcpLabel" data-i18n-skip></p>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" @click="closeTcpDetails()" autofocus>Close</button>
+      <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeTcpDetails()" :aria-label="qeliT('Close')" autofocus>
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+      </button>
     </header>
     <div class="transport-details-body transport-detail-stack">
       <div class="panel-toolbar">
@@ -359,11 +361,18 @@
   <!-- Bandwidth modal -->
   <div x-cloak x-show="bwModal.show" class="modal-bg" @click.self="bwModal.show = false">
     <div class="modal p-6" @click.stop>
-      <h3 class="text-base font-semibold text-white mb-1">Set Bandwidth</h3>
-      <p class="text-sm text-slate-400 mb-5">
-        User: <strong class="text-white" x-text="bwModal.username"></strong>
-        — Profile: <strong class="text-white" x-text="bwModal.profile"></strong>
-      </p>
+      <div class="flex items-start justify-between gap-3 mb-5">
+        <div class="min-w-0 break-words">
+          <h3 class="text-base font-semibold text-white mb-1">Set Bandwidth</h3>
+          <p class="text-sm text-slate-400">
+            User: <strong class="text-white" x-text="bwModal.username"></strong>
+            — Profile: <strong class="text-white" x-text="bwModal.profile"></strong>
+          </p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="bwModal.show = false" :aria-label="qeliT('Close')">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
       <div class="mb-4">
         <label class="block text-xs font-medium text-slate-400 mb-1.5">Limit (Mbps) — 0 = unlimited</label>
         <input class="inp" type="number" min="0" x-model.number="bwModal.mbps" @keyup.enter="saveBw()">

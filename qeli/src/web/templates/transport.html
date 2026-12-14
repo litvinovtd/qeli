@@ -119,7 +119,9 @@
               <code x-text="endpoint(selectedProfile)" data-i18n-skip></code>
             </div>
           </div>
-          <button type="button" class="btn btn-ghost btn-sm" @click="closeDetails()" autofocus>Close</button>
+          <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeDetails()" :aria-label="qeliT('Close')" autofocus>
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+          </button>
         </header>
         <div class="transport-detail-nav">
           <div class="segmented" role="group" aria-label="Profile details">

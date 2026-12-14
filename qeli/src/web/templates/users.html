@@ -495,8 +495,11 @@
   <!-- Data-usage modal: set cap / expiry, or reset the counter -->
   <div x-cloak x-show="modal === 'usage'" class="modal-bg" @click.self="closeModal()">
     <div class="modal" @click.stop style="max-width:440px">
-      <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
-        <h3 class="text-base font-semibold text-white" x-text="qeliT(usageForm.mode === 'reset' ? 'Reset usage' : 'Data cap & expiry') + ' — @' + usageForm.username"></h3>
+      <div class="flex items-center justify-between gap-3 px-6 pt-5 pb-4 border-b border-[#21314e]">
+        <h3 class="min-w-0 break-words text-base font-semibold text-white" x-text="qeliT(usageForm.mode === 'reset' ? 'Reset usage' : 'Data cap & expiry') + ' — @' + usageForm.username"></h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
       </div>
       <div class="px-6 py-5 space-y-4">
         <template x-if="usageForm.mode === 'limit'">
@@ -601,8 +604,7 @@
         </div>
       </div>
       <div class="px-6 pb-5 flex gap-2 justify-end border-t border-[#21314e] pt-4">
-        <button class="btn btn-ghost" @click="closeModal()">Close</button>
-        <button class="btn btn-primary" @click="generateShare()" :disabled="share.loading || !share.profile || !share.host?.trim()">
+        <button class="btn btn-primary" @click="generateShare()" :disabled="share.loading || !share.profile || !share.host || !share.host.trim()">
           <div x-show="share.loading" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           Generate link
         </button>

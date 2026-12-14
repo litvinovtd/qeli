@@ -71,7 +71,10 @@
           <svg x-show="doneValue('ok')" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2.4" stroke-linecap="round" d="M5 13l4 4L19 7"/></svg>
           <svg x-show="!doneValue('ok')" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
         </div>
-        <h3 class="text-base font-semibold text-white" x-text="doneValue('ok') ? qeliTf('{} server is live', doneValue('name')) : qeliTf('{} profile saved; restart unconfirmed', doneValue('name'))"></h3>
+        <h3 class="flex-1 text-base font-semibold text-white" x-text="doneValue('ok') ? qeliTf('{} server is live', doneValue('name')) : qeliTf('{} profile saved; restart unconfirmed', doneValue('name'))"></h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="qs.done=null" :aria-label="qeliT('Close')">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
       </div>
       <p x-show="doneValue('ok')" class="text-sm mb-4" style="color:var(--txt-mut)">Profile <strong class="text-white" x-text="doneValue('profile')"></strong> is running on <strong class="text-white font-mono" x-text="doneValue('endpoint')"></strong>.</p>
       <p x-show="!doneValue('ok')" class="text-sm mb-4" style="color:#f59e0b" x-text="qeliT('The profile was saved, but the panel could not confirm that the restarted server came back. Check `systemctl status qeli` before sharing the endpoint.')"></p>
@@ -108,7 +111,6 @@
       </div>
 
       <div class="flex flex-wrap gap-2 justify-end">
-        <button class="btn btn-ghost" @click="qs.done=null">Close</button>
         <a href="config" class="btn btn-ghost">Open config</a>
         <a href="users" class="btn btn-primary">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
@@ -125,11 +127,13 @@
         <div class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0" style="background:rgba(245,158,11,.14);color:#f59e0b">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
         </div>
-        <h3 class="text-base font-semibold text-white">Port already in use</h3>
+        <h3 class="flex-1 text-base font-semibold text-white">Port already in use</h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="portClash=null" :aria-label="qeliT('Close')">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
       </div>
       <p class="text-sm mb-5" style="color:var(--txt-mut)" x-text="portClashMsg()"></p>
       <div class="flex flex-wrap gap-2 justify-end">
-        <button class="btn btn-ghost" @click="portClash=null">Close</button>
         <a href="config" class="btn btn-primary">Open config</a>
       </div>
     </div>
