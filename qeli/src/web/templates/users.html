@@ -885,7 +885,7 @@ function usersPage() {
       }
       const exp = cur && cur.expire_at ? Math.max(0, Math.ceil((cur.expire_at * 1000 - Date.now()) / 86400000)) : 0;
       const date = cur && cur.expire_at ? this.tsToDateStr(cur.expire_at) : '';
-      this.usageForm = { username: name, data_limit_gb: cur?.data_limit_gb ?? 0, original_data_limit_gb: cur?.data_limit_gb ?? 0, expire_days: exp, expire_date: date, original_expire_at: cur?.expire_at ?? null, expiry_edited: false, expiry_input: null, mode };
+      this.usageForm = { username: name, revision: user?.revision ?? '', data_limit_gb: cur?.data_limit_gb ?? 0, original_data_limit_gb: cur?.data_limit_gb ?? 0, expire_days: exp, expire_date: date, original_expire_at: cur?.expire_at ?? null, expiry_edited: false, expiry_input: null, mode };
       this.modalError = ''; this.modalSaving = false; this.modal = 'usage';
     },
     // Local yyyy-mm-dd for a unix ts (used to prefill the date picker).
@@ -948,11 +948,19 @@ function usersPage() {
       if (this.destroyed || this.modal !== 'usage' || this.modalSaving) return;
       try {
         this.modalSaving = true;
-        const r = await apiFetch(`api/usage/${encodeURIComponent(this.usageForm.username)}/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        if (!owner.revision) throw new Error('The user changed or was removed. Reload and review before retrying.');
+        const r = await apiFetch(`api/usage/${encodeURIComponent(owner.username)}/reset`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Qeli-Revision': owner.revision },
+          body: '{}',
+        });
         if (this.destroyed || this.usageForm !== owner || this.modal !== 'usage') return;
         this.modalSaving = false;
         if (r.ok) { if (JSON.stringify(owner) === draft) this.modal = null; this.$dispatch('notify', { msg: r.message, type: 'success' }); this.loadUsage(); }
-        else this.modalError = r.error || 'Failed';
+        else {
+          this.modalError = r.error || 'Failed';
+          if (r.kind === 'user_revision_conflict') await this.load();
+        }
       } catch (e) {
         if (!this.destroyed && this.usageForm === owner && this.modal === 'usage') this.modalError = e.message;
       } finally {

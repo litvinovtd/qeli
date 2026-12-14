@@ -4418,16 +4418,19 @@ async fn handle_udp_auth(
         ),
     )
     .await;
-    if let Err(error) = verification {
-        log::debug!(
-            "UDP auth rejected for {} on profile '{}': {}",
-            addr,
-            profile.name,
-            error
-        );
-        sessions.write().await.remove(&addr);
-        return;
-    }
+    let verified = match verification {
+        Ok(verified) => verified,
+        Err(error) => {
+            log::debug!(
+                "UDP auth rejected for {} on profile '{}': {}",
+                addr,
+                profile.name,
+                error
+            );
+            sessions.write().await.remove(&addr);
+            return;
+        }
+    };
 
     let negotiation =
         crate::protocol::capabilities::negotiated_profile_ip_mode(pcfg.tun.ip_mode, capabilities)
@@ -4538,6 +4541,16 @@ async fn handle_udp_auth(
             return;
         }
     };
+    if let Err(error) = handler::handshake_until(
+        deadline,
+        verified.revalidate(server_state, &username, &profile.name),
+    )
+    .await
+    {
+        log::debug!("UDP admission rejected for {addr}: {error}");
+        sessions.write().await.remove(&addr);
+        return;
+    }
     // Addresses freed by an eviction, released ONLY under the same pool lock that allocates
     // ours. Releasing each one immediately — as this used to — put it on the pool's `freed`
     // stack and then dropped the lock, and `allocate` pops `freed` FIRST: a concurrent
@@ -4715,6 +4728,16 @@ async fn handle_udp_auth(
                     return;
                 }
             };
+        if let Err(error) = handler::handshake_until(
+            deadline,
+            verified.revalidate(server_state, &username, &profile.name),
+        )
+        .await
+        {
+            log::debug!("UDP admission rejected for {addr}: {error}");
+            sessions.write().await.remove(&addr);
+            return;
+        }
         match handler::reserve_confirmed_replacement(
             profile,
             &username,
@@ -5435,9 +5458,13 @@ async fn handle_udp_auth(
         client.amp_sent = client.amp_sent.saturating_add(sent_now);
     }
     let send_result = handler::handshake_until(deadline, async {
+        let users = verified
+            .revalidate(server_state, &writer_session.username, &profile.name)
+            .await?;
         for pkt in outgoing {
             socket.send_to(pkt, addr).await?;
         }
+        drop(users);
         Ok(())
     })
     .await;
@@ -5489,6 +5516,7 @@ async fn handle_udp_auth(
     // and its first client-visible AuthOK. UDP sends are bounded to the already-built
     // fragment list, so this does not place an unbounded operation under the admission lock.
     drop(admission_guard);
+    handler::log_committed_auth("UDP", addr, &writer_session.username, &profile.name);
     super::connection_log::ConnectionLog::new(
         "udp",
         addr,

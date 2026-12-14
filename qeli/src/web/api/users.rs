@@ -422,14 +422,25 @@ fn invalid_user_revision() -> Json<Value> {
     )
 }
 
+pub(super) fn user_revision_header(headers: &HeaderMap) -> Result<Option<&str>, Json<Value>> {
+    match headers.get("x-qeli-revision").map(|value| value.to_str()) {
+        None => Ok(None),
+        Some(Ok(revision)) if valid_user_revision(revision) => Ok(Some(revision)),
+        _ => Err(invalid_user_revision()),
+    }
+}
+
+pub(crate) const USER_REVISION_CONFLICT: &str =
+    "The user changed or was removed. Reload and review before retrying.";
+
 #[derive(Debug, thiserror::Error)]
-#[error("The user changed or was removed. Reload and review before retrying.")]
-struct UserRevisionConflict {
+#[error("{USER_REVISION_CONFLICT}")]
+pub(crate) struct UserRevisionConflict {
     current: Option<String>,
 }
 
 impl UserRevisionConflict {
-    fn response(&self) -> Json<Value> {
+    pub(super) fn response(&self) -> Json<Value> {
         Json(
             json!({"ok": false, "kind": "user_revision_conflict", "error": self.to_string(),
             "current_revision": self.current}),
@@ -437,7 +448,7 @@ impl UserRevisionConflict {
     }
 }
 
-fn check_user_revision(
+pub(crate) fn check_user_revision(
     expected: Option<&str>,
     current: Option<&UserEntry>,
 ) -> Result<(), UserRevisionConflict> {

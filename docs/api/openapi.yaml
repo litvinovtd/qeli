@@ -83,7 +83,7 @@ x-qeli-guide:
 
       During a rolling upgrade, a worker that supports pagination can supply session totals through multiple page reads. Pages are live and can change between reads. The panel retries once when it detects a duplicate session or a changed total. A 0.8.6 worker sends one full list over its 8 MiB control channel. Upgrade the worker before loading larger lists.
 
-      Get the user's `revision` from `GET /users/{username}`. Pass it as `expected_revision` on PUT or as the `X-Qeli-Revision` header on DELETE. A stale revision yields HTTP 200 with `ok:false`, `kind:"user_revision_conflict"` and `current_revision` (null when the account is gone). Fetch and reconcile the latest record before retrying. PUT returns the saved revision. Requests without the revision still work.
+      Get the user's `revision` from `GET /users/{username}`. Pass it as `expected_revision` on PUT or as the `X-Qeli-Revision` header on DELETE and usage resets. A stale revision yields HTTP 200 with `ok:false`, `kind:"user_revision_conflict"` and `current_revision` (null when the account is gone). Fetch and reconcile the latest record before retrying. PUT returns the saved revision. Requests without the revision still work.
 
       ## Running examples
 
@@ -345,7 +345,7 @@ x-qeli-guide:
 
       При поэтапном обновлении панель может собирать сводку из нескольких страниц, если VPN-обработчик поддерживает пагинацию. Состав страниц может меняться между запросами. При обнаружении повторяющейся сессии или изменения общего количества панель повторяет чтение один раз. Обработчик 0.8.6 передаёт полный список одним ответом через канал с лимитом 8 МиБ. Для более крупных списков обновите обработчик.
 
-      Возьмите `revision` из `GET /users/{username}`. Передайте её как `expected_revision` для PUT или в заголовке `X-Qeli-Revision` для DELETE. Устаревшая ревизия даёт HTTP 200 с `ok:false`, `kind:"user_revision_conflict"` и `current_revision` (null, если запись удалена). Прочитайте актуальную запись и сверяйте её перед повтором. PUT возвращает сохранённую ревизию. Запросы без ревизии продолжают работать.
+      Возьмите `revision` из `GET /users/{username}`. Передайте её как `expected_revision` для PUT или в заголовке `X-Qeli-Revision` при удалении и сбросе счётчика трафика. Устаревшая ревизия даёт HTTP 200 с `ok:false`, `kind:"user_revision_conflict"` и `current_revision` (null, если запись удалена). Прочитайте актуальную запись и сверяйте её перед повтором. PUT возвращает сохранённую ревизию. Запросы без ревизии продолжают работать.
 
       ## Запуск примеров
 
@@ -1772,11 +1772,13 @@ paths:
       - Sessions, traffic and quotas
       summary: Reset a user's lifetime traffic counter
       description: Resets lifetime traffic accounting. Quota and expiry remain in place. The worker persists the
-        accounting change. Check `/usage` before retrying after a failure.
+        accounting change. With `X-Qeli-Revision`, the worker checks the active account revision before resetting.
+        A stale revision returns `user_revision_conflict` in `kind`. Check `/usage` before retrying after a failure.
       x-qeli-ru:
         summary: Обнулить накопленный счётчик трафика пользователя
         description: Сбрасывает накопленный расход. Квота и срок действия сохраняются. Запрос выполняется на воркере,
-          который сохраняет состояние учёта. Перед повтором после сбоя проверьте `/usage`.
+          который сохраняет состояние учёта. При передаче `X-Qeli-Revision` воркер проверяет ревизию активной учётной записи.
+          Устаревшая ревизия даёт `user_revision_conflict` в поле `kind`. Перед повтором после сбоя проверьте `/usage`.
       x-qeli-examples:
         requestEn: qapi POST /usage/alice/reset
         requestRu: qapi POST /usage/alice/reset
@@ -1795,6 +1797,13 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+        description: Account revision from `GET /users/{username}`.
+        x-qeli-ru: Ревизия учётной записи из `GET /users/{username}`.
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1UsageUsernameReset'
@@ -5325,6 +5334,13 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+        description: Account revision from `GET /users/{username}`.
+        x-qeli-ru: Ревизия учётной записи из `GET /users/{username}`.
   /api/blocked:
     get:
       operationId: get-api-blocked

@@ -880,6 +880,22 @@ async function main() {
     await model.save();
     assert.equal(update.expected_revision, newRevision);
   });
+  await check('usage reset keeps its original revision after an account is replaced', async () => {
+    const account = {username:'alice', revision:userRevision};
+    const writes = [];
+    const {model} = component('users.html', 'usersPage', {apiFetch:async (url, opts) => {
+      writes.push([url, opts.headers['X-Qeli-Revision']]);
+      return {ok:false, kind:'user_revision_conflict', error:'This account changed'};
+    }});
+    model.load = async () => {};
+    model.users = [account];
+    model.openUsage('alice', {}, 'reset');
+    model.applyUserList([{...account, revision:'b'.repeat(64)}]);
+    await model.doReset();
+    assert.deepEqual(writes, [['api/usage/alice/reset', userRevision]]);
+    assert.equal(model.modal, 'usage');
+    assert.equal(model.modalError, 'This account changed');
+  });
   await check('shared Rust INI corpus reaches the serializer without password changes', async () => {
     const cases = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'conformance', 'panel-client-ini.json'), 'utf8'));
     let sent; const { model } = component('client.html', 'clientPage', {apiFetch:async(u,o)=>{sent=JSON.parse(o.body);return {ok:true,raw:'fixture response'};}});
@@ -1159,6 +1175,7 @@ async function main() {
   for(const method of ['create','save','saveGroup','saveLimit','doReset']) for(const ok of [true,false]) await check('users '+method+' '+(ok?'success':'failure')+' preserves a newly opened modal',async()=>{
     const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});
     model.load=async()=>{};model.loadGroups=async()=>{};model.loadUsage=async()=>{};
+    if(method==='doReset')model.users=[{username:'A',revision:userRevision}];
     if(method==='saveGroup')model.openGroup();else if(method==='saveLimit'||method==='doReset'){model.openUsage('A',{data_limit_gb:0,expire_at:null},method==='doReset'?'reset':'limit');model.usageForm.data_limit_gb=1;}else if(method==='save')model.openEdit({username:'A',revision:userRevision});else model.openCreate();
     model.form.username='A';model.form.plainPassword='fixture';model.groupForm.name='A';
     const save=model[method]();await model[method]();assert.equal(request.writes.length,1);

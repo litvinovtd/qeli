@@ -1271,7 +1271,7 @@ where
                 pcfg.name,
                 crate::util::log_identity(&username)
             );
-            handshake_until(
+            let verified = handshake_until(
                 handshake_deadline,
                 verify_client_auth(
                     &server_state,
@@ -1391,6 +1391,13 @@ where
                 Ok(profile.admission.lock().await)
             })
             .await?;
+            drop(
+                handshake_until(
+                    handshake_deadline,
+                    verified.revalidate(&server_state, &username, &profile.name),
+                )
+                .await?,
+            );
             let mut programmed_client_routes: Vec<String> = Vec::new();
             let mut evicted_client_routes: Vec<String> = Vec::new();
             // Devices evicted by the per-user session cap below whose pool IP must be
@@ -1501,6 +1508,13 @@ where
                     Ok(profile.admission.lock().await)
                 })
                 .await?;
+                drop(
+                    handshake_until(
+                        handshake_deadline,
+                        verified.revalidate(&server_state, &username, &profile.name),
+                    )
+                    .await?,
+                );
                 Some(
                     reserve_confirmed_replacement(
                         &profile,
@@ -1832,6 +1846,9 @@ where
             // default). Roll the whole thing back before propagating the error.
             // (Audit 2026-07-27, B5.)
             let send_result = handshake_until(handshake_deadline, async {
+                let users = verified
+                    .revalidate(&server_state, &username, &profile.name)
+                    .await?;
                 let msg;
                 let auth_payload = if reserved.is_some() {
                     crate::protocol::auth_routes::COMMIT
@@ -1850,6 +1867,7 @@ where
                 };
                 let auth_response = server_tx_codec.encrypt_packet(auth_payload, &[])?;
                 stream.write_all_flush(&auth_response).await?;
+                drop(users);
                 Ok::<(), anyhow::Error>(())
             })
             .await;
@@ -1889,6 +1907,7 @@ where
             // guard through this small write prevents a concurrent TCP/UDP reconnect from
             // superseding the session before the older handler has even acknowledged it.
             drop(admission_guard);
+            log_committed_auth("TCP", addr, &username, &profile.name);
             crate::server::notify::fire_connect(&username, &profile.name, addr);
 
             super::connection_log::authenticated_tcp(
@@ -4789,14 +4808,80 @@ pub(super) async fn handshake_until<T>(
         .map_err(|_| anyhow::anyhow!("handshake authentication deadline exceeded"))?
 }
 
-/// Verify a client's authentication (after the parsed `[key_proof][user:pass]`).
+/// Account policy bound to the credentials verified for this admission.
+pub(crate) struct VerifiedAuth {
+    pub(crate) usage_key: String,
+    revision: String,
+    group: Option<crate::config::users::GroupTemplate>,
+}
+
+impl VerifiedAuth {
+    fn new(user: &crate::config::users::UserEntry, db: &crate::config::users::UsersDb) -> Self {
+        Self {
+            usage_key: user.username.clone(),
+            revision: crate::web::api::user_revision(user),
+            group: user
+                .group
+                .as_ref()
+                .and_then(|name| db.groups.get(name))
+                .cloned(),
+        }
+    }
+
+    fn matches(&self, db: &crate::config::users::UsersDb, username: &str, profile: &str) -> bool {
+        db.find_user(username).is_some_and(|user| {
+            user.allowed_on_profile(profile)
+                && crate::web::api::user_revision(user) == self.revision
+                && user.group.as_ref().and_then(|name| db.groups.get(name)) == self.group.as_ref()
+                && user
+                    .expire_at
+                    .is_none_or(|expiry| crate::server::usage::now_unix() < expiry)
+        })
+    }
+
+    /// Keep the read guard until the bounded authorization reply is sent.
+    /// Policy publication and the client's admission then have a definite order.
+    pub(crate) async fn revalidate<'a>(
+        &self,
+        state: &'a ServerState,
+        username: &str,
+        profile: &str,
+    ) -> anyhow::Result<tokio::sync::RwLockReadGuard<'a, crate::config::users::UsersDb>> {
+        let db = state.users_db.read().await;
+        anyhow::ensure!(
+            self.matches(&db, username, profile),
+            "account policy changed during authentication"
+        );
+        let limit = db
+            .find_user(username)
+            .expect("matched account")
+            .data_limit_gb;
+        anyhow::ensure!(
+            limit == 0
+                || state.usage.used_down(&self.usage_key) < limit.saturating_mul(1_000_000_000),
+            "data quota exhausted"
+        );
+        Ok(db)
+    }
+}
+
+pub(crate) fn log_committed_auth(proto: &str, addr: SocketAddr, username: &str, profile: &str) {
+    log::info!(
+        "AUTH OK {} {}: user={} on profile '{}'",
+        proto,
+        addr,
+        crate::util::log_identity(username),
+        profile
+    );
+}
+
 /// Runs every check in the canonical order — server-key-proof (when required),
 /// brute-force lockout, user lookup, Argon2 password, per-profile authorisation
 /// — recording failures/success so both transports behave identically. Returns
-/// `Ok(())` only when fully authenticated; the caller then does its own
+/// the verified account snapshot; the caller then does its own
 /// (transport-specific) session setup. `proto` is just a log label ("TCP"/"UDP").
 #[allow(clippy::too_many_arguments)]
-pub async fn verify_client_auth(
+pub(crate) async fn verify_client_auth(
     server_state: &Arc<ServerState>,
     profile: &Arc<ProfileRuntime>,
     addr: SocketAddr,
@@ -4807,7 +4892,7 @@ pub async fn verify_client_auth(
     static_shared: &[u8; 32],
     ephemeral_shared: &[u8; 32],
     transcript_hash: &[u8; 32],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<VerifiedAuth> {
     // Server-key pinning: only a client that already had our static key can
     // produce a valid proof — rejects unpinned/TOFU clients (and scanners).
     if server_state.config.auth.require_client_key_proof {
@@ -4862,7 +4947,7 @@ pub async fn verify_client_auth(
         tokio::time::sleep(tarpit).await;
     }
 
-    let (password_hash, allowed_here, data_limit_gb, expire_at) = {
+    let (password_hash, allowed_here, data_limit_gb, expire_at, verified) = {
         let db = server_state.users_db.read().await;
         match db.find_user(username) {
             Some(user) => (
@@ -4870,6 +4955,7 @@ pub async fn verify_client_auth(
                 user.allowed_on_profile(&profile.name),
                 user.data_limit_gb,
                 user.expire_at,
+                VerifiedAuth::new(user, &db),
             ),
             None => {
                 log::warn!(
@@ -5015,7 +5101,7 @@ pub async fn verify_client_auth(
     }
     if data_limit_gb > 0 {
         // The cap applies to DOWNLOAD only (server→client); uploads are unmetered.
-        let used = server_state.usage.used_down(username);
+        let used = server_state.usage.used_down(&verified.usage_key);
         if used >= data_limit_gb.saturating_mul(1_000_000_000) {
             log::warn!(
                 "AUTH DENIED {} {}: user={} — download quota exhausted ({} / {} GB down)",
@@ -5029,14 +5115,7 @@ pub async fn verify_client_auth(
         }
     }
 
-    log::info!(
-        "AUTH OK {} {}: user={} on profile '{}'",
-        proto,
-        addr,
-        crate::util::log_identity(username),
-        profile.name
-    );
-    Ok(())
+    Ok(verified)
 }
 
 pub fn build_routes_json_pub(
@@ -6483,11 +6562,67 @@ mod downlink_mtu_tests {
 
 #[cfg(test)]
 mod handshake_deadline_tests {
-    use super::{handshake_until, parse_first_message, FirstMessage, JOIN_MAGIC, JOIN_TOKEN_LEN};
+    use super::{
+        handshake_until, parse_first_message, FirstMessage, VerifiedAuth, JOIN_MAGIC,
+        JOIN_TOKEN_LEN,
+    };
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
     use tokio::time::Instant;
+
+    #[tokio::test]
+    async fn final_authorization_rejects_reloaded_policy_and_pins_the_accepted_snapshot() {
+        use crate::config::server::ServerConfig;
+        use crate::config::users::{GroupTemplate, UserEntry, UsersDb};
+
+        let account = UserEntry {
+            username: "fixture".into(),
+            password_hash: "original".into(),
+            enabled: true,
+            group: Some("staff".into()),
+            ..Default::default()
+        };
+        let db = UsersDb {
+            users: vec![account.clone()],
+            groups: [("staff".into(), GroupTemplate::default())].into(),
+        };
+        let verified = VerifiedAuth::new(&account, &db);
+        let state = super::super::test_api_state(
+            ServerConfig::default(),
+            std::path::Path::new("/tmp/qeli-auth-policy-fixture.ini"),
+        );
+        *state.users_db.write().await = db.clone();
+        let guard = verified.revalidate(&state, "fixture", "vpn").await.unwrap();
+        assert!(state.users_db.try_write().is_err());
+        drop(guard);
+
+        for update in [
+            UserEntry {
+                enabled: false,
+                ..account.clone()
+            },
+            UserEntry {
+                profiles: vec!["other".into()],
+                ..account.clone()
+            },
+            UserEntry {
+                password_hash: "changed".into(),
+                ..account.clone()
+            },
+            UserEntry {
+                expire_at: Some(0),
+                ..account.clone()
+            },
+        ] {
+            state.users_db.write().await.users[0] = update;
+            assert!(verified.revalidate(&state, "fixture", "vpn").await.is_err());
+        }
+        let mut reloaded = db;
+        reloaded.groups.get_mut("staff").unwrap().max_sessions = Some(2);
+        *state.users_db.write().await = reloaded;
+        assert!(verified.revalidate(&state, "fixture", "vpn").await.is_err());
+    }
 
     #[tokio::test]
     async fn expired_deadline_rejects_even_immediately_ready_auth() {

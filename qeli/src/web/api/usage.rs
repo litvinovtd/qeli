@@ -143,16 +143,62 @@ pub async fn set_limit(
     })))
 }
 
+fn usage_mutation_reply(reply: anyhow::Result<Value>) -> Json<Value> {
+    Json(reply.unwrap_or_else(|error| {
+        if let Some(conflict) = error.downcast_ref::<super::users::UserRevisionConflict>() {
+            return conflict.response().0;
+        }
+        let message = error.to_string();
+        if message == super::users::USER_REVISION_CONFLICT {
+            json!({"ok": false, "kind": "user_revision_conflict", "error": message})
+        } else {
+            super::err_json(message)
+        }
+    }))
+}
+
 /// Reset a user's lifetime usage counter to zero.
 pub async fn reset_usage(
-    State(_state): State<Arc<ServerState>>,
+    State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
-    let reply = control(json!({ "cmd": "reset-usage", "username": username }))
+    let revision = match super::users::user_revision_header(&headers) {
+        Ok(Some(revision)) => revision.to_owned(),
+        Ok(None) => {
+            return Ok(Json(
+                control(json!({"cmd": "reset-usage", "username": username}))
+                    .await
+                    .unwrap_or_else(|| super::err_json("data-plane worker unavailable")),
+            ));
+        }
+        Err(reply) => return Ok(reply),
+    };
+    let reply = super::user_transaction(async move {
+        let _guard = state.config_write_lock.lock().await;
+        let (config, users) = super::current_config_and_users(&state)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        super::users::check_user_revision(
+            Some(&revision),
+            users.users.iter().find(|user| user.username == username),
+        )?;
+        crate::server::control::supervised_command(
+            &state,
+            json!({
+                "cmd": "reset-current-usage",
+                "username": username,
+                "expected_users_file": config.auth.users_file,
+                "expected_user_revision": revision,
+            }),
+        )
         .await
-        .unwrap_or_else(|| super::err_json("data-plane worker unavailable"));
-    Ok(Json(reply))
+    })
+    .await
+    .map_err(anyhow::Error::msg)
+    .and_then(|result| result);
+    Ok(usage_mutation_reply(reply))
 }
 
 #[cfg(test)]

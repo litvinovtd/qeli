@@ -165,7 +165,9 @@ struct Request {
     /// the users-file lock; explicit null expiry means remove the expiry.
     #[serde(default)]
     limit_patch: Option<serde_json::Value>,
-    limit_users_file: Option<String>,
+    #[serde(alias = "limit_users_file")]
+    expected_users_file: Option<String>,
+    expected_user_revision: Option<String>,
     #[cfg(feature = "experimental-peer-control")]
     #[serde(default)]
     peer_user: String,
@@ -388,6 +390,7 @@ async fn handle_control(
                     | "patch-current-limit"
                     | "set-bandwidth"
                     | "reset-usage"
+                    | "reset-current-usage"
                     | "share-link"
                     | "reload-user-state"
             ) =>
@@ -1840,7 +1843,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             let (found, save_err) = {
                 let auth_config = state.live_auth_config.read().await;
                 if req.cmd == "patch-current-limit"
-                    && req.limit_users_file.as_deref() != Some(auth_config.users_file.as_str())
+                    && req.expected_users_file.as_deref() != Some(auth_config.users_file.as_str())
                 {
                     return Response {
                         ok: false,
@@ -1909,7 +1912,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             }
         }
 
-        "reset-usage" => {
+        "reset-usage" | "reset-current-usage" => {
             if req.username.is_empty() {
                 return Response {
                     ok: false,
@@ -1918,11 +1921,50 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     message: None,
                 };
             }
-            match state
+            let auth = state.live_auth_config.read().await;
+            if req.cmd == "reset-current-usage"
+                && req.expected_users_file.as_deref() != Some(auth.users_file.as_str())
+            {
+                return Response {
+                    ok: false,
+                    error: Some(
+                        "auth.users_file has changed. Restart the VPN worker to apply the new users file."
+                            .into(),
+                    ),
+                    clients: None,
+                    message: None,
+                };
+            }
+            if req.cmd == "reset-current-usage" && req.expected_user_revision.is_none() {
+                return Response {
+                    ok: false,
+                    error: Some("user revision required".into()),
+                    clients: None,
+                    message: None,
+                };
+            }
+            let users = state.users_db.read().await;
+            let account = users
+                .users
+                .iter()
+                .find(|user| user.username == req.username);
+            if let Err(conflict) =
+                crate::web::api::check_user_revision(req.expected_user_revision.as_deref(), account)
+            {
+                return Response {
+                    ok: false,
+                    error: Some(conflict.to_string()),
+                    clients: None,
+                    message: None,
+                };
+            }
+            let result = state
                 .usage
                 .reset_and_flush_async(req.username.clone())
-                .await
-            {
+                .await;
+            drop(users);
+            drop(auth);
+            match result {
                 Ok(()) => Response {
                     ok: true,
                     error: None,
@@ -2488,6 +2530,59 @@ mod tests {
             !effective.users[0].enabled,
             "external override must keep precedence over the inline entry"
         );
+    }
+
+    #[tokio::test]
+    async fn guarded_usage_reset_preserves_counters_after_account_replacement() {
+        use crate::config::users::UserEntry;
+        use std::sync::atomic::AtomicU64;
+
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let mut state = crate::server::test_api_state(
+            crate::config::server::ServerConfig::default(),
+            &directory.path().join("server.conf"),
+        );
+        Arc::get_mut(&mut state).unwrap().usage = Arc::new(
+            crate::server::usage::UsageStore::load(
+                directory.path().join("usage.json").to_str().unwrap(),
+            )
+            .unwrap(),
+        );
+        let original = UserEntry {
+            username: "alice".into(),
+            enabled: true,
+            password_hash: "original-test-verifier".into(),
+            ..Default::default()
+        };
+        let replacement = UserEntry {
+            password_hash: "replacement-test-verifier".into(),
+            ..original.clone()
+        };
+        let key = &replacement.username;
+        state.usage.track(
+            1,
+            key,
+            Arc::new(AtomicU64::new(123)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        state.users_db.write().await.users = vec![replacement.clone()];
+        let command = |account: &UserEntry| {
+            parse(
+                &serde_json::json!({
+                    "cmd": "reset-current-usage",
+                    "username": "alice",
+                    "expected_users_file": state.config.auth.users_file,
+                    "expected_user_revision": crate::web::api::user_revision(account),
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+
+        assert!(!dispatch(command(&original), &state).await.ok);
+        assert_eq!(state.usage.used_down(key), 123);
+        assert!(dispatch(command(&replacement), &state).await.ok);
+        assert_eq!(state.usage.used_down(key), 0);
     }
 
     #[tokio::test]

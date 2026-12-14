@@ -6721,14 +6721,16 @@ async fn run_profile_generation(
         pool
     };
 
-    // Load reserved addresses before the profile serves either VPN or DHCP clients.
-    let dhcp_journal = if pcfg.dhcp.enabled {
-        Some(
-            pool::DhcpJournal::open(&crate::state_storage::default_state_dir(), &name, &mut pool)
-                .map_err(|error| {
-                anyhow::anyhow!("profile '{name}': opening DHCP lease journal: {error:#}")
-            })?,
+    // Disabling DHCP stops new grants. Existing holds must still constrain VPN allocation.
+    let dhcp_journal = if pcfg.tun.ip_mode != crate::config::server::IpMode::Ipv6 {
+        pool::DhcpJournal::restore_ipv4(
+            &crate::state_storage::default_state_dir(),
+            pcfg.dhcp.enabled,
+            &mut pool,
         )
+        .map_err(|error| {
+            anyhow::anyhow!("profile '{name}': opening DHCP lease journal: {error:#}")
+        })?
     } else {
         None
     };
@@ -7748,7 +7750,7 @@ async fn run_profile_generation(
     }
 
     // DHCP server (per-profile)
-    if let Some(journal) = dhcp_journal {
+    if let Some(journal) = dhcp_journal.filter(|_| pcfg.dhcp.enabled) {
         // Same helper `validate_profiles` uses, so the runtime cannot resolve a different
         // pool than the one that was validated. (Audit 2026-07-27, C9.)
         let server_ip: std::net::Ipv4Addr = pcfg
