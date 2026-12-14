@@ -1021,7 +1021,10 @@ function usersPage() {
     },
     async loadGroups(background = false) {
       await this.readSection('groups', background, () => apiFetch('api/groups'), d => {
-        this.groups = Object.entries(d.groups || {}).map(([name, g]) => ({ name, ...g }));
+        const revisions = d.revisions || {};
+        this.groups = Object.entries(d.groups || {}).map(([name, g]) => ({
+          name, ...g, revision: Object.hasOwn(revisions, name) ? revisions[name] : null,
+        }));
         this.groupsLoaded = true;
       });
     },
@@ -1066,6 +1069,7 @@ function usersPage() {
       try { host = host || localStorage.getItem('qeli_share_host') || ''; } catch (e) {}
       this.share = {
         user: u.username,
+        userRevision: u.revision || '',
         allowedProfiles: [...(u.profiles || [])],
         profile: '',
         host, label: '',
@@ -1097,7 +1101,12 @@ function usersPage() {
       };
       if (!payload.profile) return;
       if (!payload.host) { owner.error = this.qeliT('Public host is required'); return; }
+      if (allowReset && !owner.userRevision) {
+        owner.error = this.qeliT('Reload the user before authorizing a password reset.');
+        return;
+      }
       if (owner.label.trim()) payload.label = owner.label.trim();
+      if (owner.userRevision) payload.expected_user_revision = owner.userRevision;
       if (allowReset) payload.allow_reset = 'true';
       const isCurrent = () => !this.destroyed && this.share === owner
         && this.modal === 'share' && owner.revision === revision;
@@ -1120,6 +1129,7 @@ function usersPage() {
           // Remember this host for next time (per-browser fallback default).
           try { localStorage.setItem('qeli_share_host', payload.host); } catch (e) {}
         } else if (r.needs_reset) {
+          if (!owner.userRevision) owner.userRevision = r.user_revision || '';
           owner.needsReset = true;
           owner.resetMsg = this.qeliT('No recoverable password for this user. Reset to issue a new config. The previous password will stop working for new connections.');
         } else {
@@ -1381,7 +1391,7 @@ function usersPage() {
     openGroup(g) {
       if (g) {
         this.groupForm = {
-          isNew: false, name: g.name,
+          isNew: false, name: g.name, revision: g.revision,
           bandwidth_limit_mbps: g.bandwidth_limit_mbps != null ? g.bandwidth_limit_mbps : '',
           max_sessions: g.max_sessions != null ? g.max_sessions : '',
           allowed_networks: Array.isArray(g.allowed_networks) ? [...g.allowed_networks] : [],
@@ -1401,6 +1411,10 @@ function usersPage() {
       this.modalError = '';
       const name = (this.groupForm.name || '').trim();
       if (!name) { this.modalError = 'Group name is required'; return; }
+      if (!owner.isNew && !owner.revision) {
+        this.modalError = this.qeliT('Group revision unavailable. Reload before editing.');
+        return;
+      }
       // blank → null (field unset / inherits nothing)
       const num = v => (v === '' || v == null) ? null : Number(v);
       const nets = (this.groupForm.allowed_networks || []).map(s => s.trim()).filter(Boolean);
@@ -1410,6 +1424,7 @@ function usersPage() {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            expected_revision: owner.isNew ? null : owner.revision,
             bandwidth_limit_mbps: num(this.groupForm.bandwidth_limit_mbps),
             max_sessions: num(this.groupForm.max_sessions),
             allowed_networks: nets.length ? nets : null,
@@ -1424,7 +1439,7 @@ function usersPage() {
           await this.loadGroups();
         } else {
           this.modalError = r.error || 'Failed to save group';
-          if (r.published) await this.loadGroups();
+          if (r.published || r.kind === 'group_revision_conflict') await this.loadGroups();
         }
       } catch (e) {
         if (!this.destroyed && this.groupForm === owner && this.modal === 'group') this.modalError = 'Network error: ' + e.message;
@@ -1434,12 +1449,21 @@ function usersPage() {
     },
 
     async delGroup(g) {
+      const { name, revision } = g;
+      if (!revision) {
+        this.$dispatch('notify', {msg:this.qeliT('Group revision unavailable. Reload before editing.'), type:'error'});
+        await this.loadGroups();
+        return;
+      }
       if (!await this.confirmDialog('Delete group',
-            () => qeliTf('Delete group "{}"?', g.name) + '\n'
+            () => qeliTf('Delete group "{}"?', name) + '\n'
               + qeliT('Users referencing it will fall back to their own values.'),
             { danger: true, label: 'Delete' })) return;
       try {
-        const r = await apiFetch('api/groups/' + encodeURIComponent(g.name), { method: 'DELETE' });
+        const r = await apiFetch('api/groups/' + encodeURIComponent(name), {
+          method: 'DELETE',
+          headers: {'X-Qeli-Revision': revision},
+        });
         if (r.ok) {
           this.$dispatch('notify', { msg: r.message || 'Group deleted', type: 'success' });
           await this.loadGroups();
@@ -1448,6 +1472,7 @@ function usersPage() {
           await this.loadGroups();
         } else {
           this.$dispatch('notify', { msg: r.error || 'Delete failed', type: 'error' });
+          if (r.kind === 'group_revision_conflict') await this.loadGroups();
         }
       } catch (e) {
         this.$dispatch('notify', { msg: qeliT('Network error: ') + e.message, type: 'error' });

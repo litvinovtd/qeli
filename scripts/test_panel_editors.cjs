@@ -590,6 +590,15 @@ async function main() {
     assert.equal(model.parseLevel('{"message":"WARN"}'), '');
     assert.equal(model.parseLevel('{broken ERROR text'), '');
   });
+  await check('operation results retain partial publication status and support older entries', () => {
+    const {model, context} = component('logs.html', 'logsPage');
+    context.qeliT = value => value;
+    assert.equal(model.operationResult({accepted:false, status:200, outcome:'saved_unconfirmed'}),
+      'Saved without worker confirmation · 200');
+    assert.equal(model.operationResult({accepted:false, status:500, outcome:'partial_restore'}),
+      'Restore may be partially applied · 500');
+    assert.equal(model.operationResult({accepted:false, status:200}), 'Failed · 200');
+  });
   await check('every polling page reports failed reads to the shared backoff and still permits manual refresh', async () => {
     for (const [file, factory, read] of [
       ['layout.html','app','fetchStatus'], ['dashboard.html','dashboard','load'],
@@ -1253,11 +1262,17 @@ async function main() {
   });
   await check('QR modal retains a password reset until the reply arrives', async () => {
     let finish;
-    const {model, html} = component('users.html', 'usersPage', {apiFetch: () => new Promise(resolve => { finish = resolve; })});
+    let sent;
+    const {model, html} = component('users.html', 'usersPage', {apiFetch: (_url, request) => {
+      sent = JSON.parse(request.body);
+      return new Promise(resolve => { finish = resolve; });
+    }});
     model.profiles = [{name:'fixture-profile', enabled:true}];
-    model.openShare({username:'fixture'});
+    model.openShare({username:'fixture', revision:userRevision});
+    model.applyUserList([{username:'fixture', revision:'b'.repeat(64)}]);
     model.share.host = 'vpn.example.test';
     const pending = model.generateShare(true);
+    assert.equal(sent.expected_user_revision, userRevision);
     assert.match(html, /modal-close" @click="closeModal\(\)" :disabled="share.resetting"/);
     model.closeModal();
     assert.equal(model.modal, 'share');
@@ -1267,6 +1282,30 @@ async function main() {
     assert.equal(model.share.uri, 'qeli://fixture');
     model.closeModal();
     assert.equal(model.modal, null);
+  });
+  await check('group forms and confirmations keep the reviewed revision', async () => {
+    const requests = [];
+    const {model} = component('users.html', 'usersPage', {apiFetch: async (url, opts) => {
+      if (opts) {
+        requests.push({url, opts});
+        return {ok:false, kind:'group_revision_conflict', error:'This group changed'};
+      }
+      return {ok:true, groups:{office:{max_sessions:7}}, revisions:{office:'b'.repeat(64)}};
+    }});
+    const old = {name:'office', revision:userRevision, max_sessions:2};
+    model.openGroup(old);
+    await model.loadGroups();
+    await model.saveGroup();
+    assert.equal(JSON.parse(requests[0].opts.body).expected_revision, userRevision);
+    assert.equal(model.modal, 'group');
+    assert.equal(model.modalError, 'This group changed');
+    const target = {...old};
+    model.confirmDialog = async () => {
+      target.revision = 'b'.repeat(64);
+      return true;
+    };
+    await model.delGroup(target);
+    assert.equal(requests[1].opts.headers['X-Qeli-Revision'], userRevision);
   });
   await check('saved user and group changes refresh the list with a pending warning', async () => {
     const {model, events} = component('users.html', 'usersPage', {apiFetch: async () => ({
@@ -1282,7 +1321,7 @@ async function main() {
     model.openGroup();
     model.groupForm.name = 'staff';
     await model.saveGroup();
-    await model.delGroup({name:'staff'});
+    await model.delGroup({name:'staff', revision:userRevision});
     assert.equal(model.modal, null);
     assert.equal(userLoads, 1);
     assert.equal(groupLoads, 2);

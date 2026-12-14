@@ -232,10 +232,25 @@ pub(super) async fn current_server_config(
 pub(super) async fn current_server_config_with_revision(
     state: &Arc<ServerState>,
 ) -> Result<(crate::config::server::ServerConfig, String), String> {
+    current_server_config_snapshot(state)
+        .await
+        .map(|(config, revision, _)| (config, revision))
+}
+
+pub(super) async fn current_server_config_snapshot(
+    state: &Arc<ServerState>,
+) -> Result<
+    (
+        crate::config::server::ServerConfig,
+        String,
+        Option<crate::server::ConfigSourceSnapshot>,
+    ),
+    String,
+> {
     let path = state.config_path.lock().await.clone();
     let Some(path) = path else {
         let raw = state.config.to_ini_string();
-        return Ok((state.config.clone(), config::config_revision(&raw)));
+        return Ok((state.config.clone(), config::config_revision(&raw), None));
     };
     let source = crate::server::read_config_source(&path)
         .map_err(|error| format!("cannot read current server config '{}': {error}", path))?;
@@ -260,7 +275,7 @@ pub(super) async fn current_server_config_with_revision(
             .validate_identity_key_trust(profile)
             .map_err(|error| error.to_string())?;
     }
-    Ok((config, config::config_revision(source.text())))
+    Ok((config, config::config_revision(source.text()), Some(source)))
 }
 
 /// Load exactly the users union the data-plane will use for this config: the external

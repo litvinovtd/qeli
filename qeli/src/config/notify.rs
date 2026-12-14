@@ -228,6 +228,12 @@ pub fn load_path(path: &Path) -> anyhow::Result<NotifyConfig> {
     load_path_with_raw(path).map(|(config, _)| config)
 }
 
+/// Validate an archived INI with the trust and parser checks used at startup.
+pub(crate) fn validate_restore_path(path: &Path) -> anyhow::Result<()> {
+    let _guard = IO_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    load_path_unlocked(path).map(|_| ())
+}
+
 fn bounded_ini(config: &NotifyConfig) -> anyhow::Result<String> {
     let raw = config.to_ini_string()?;
     anyhow::ensure!(

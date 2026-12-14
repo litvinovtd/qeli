@@ -15,11 +15,14 @@ pub async fn share_link(
     Json(params): Json<HashMap<String, String>>,
 ) -> Json<Value> {
     super::user_transaction(async move {
-        Json(
-            share_link_transaction(state, params)
-                .await
-                .unwrap_or_else(|error| super::err_json(error.to_string())),
-        )
+        let reply = match share_link_transaction(state, params).await {
+            Ok(reply) => reply,
+            Err(error) => match error.downcast_ref::<super::users::UserRevisionConflict>() {
+                Some(conflict) => conflict.response().0,
+                None => super::err_json(error.to_string()),
+            },
+        };
+        Json(reply)
     })
     .await
     .unwrap_or_else(|error| Json(super::err_json(error)))
@@ -37,6 +40,18 @@ async fn share_link_transaction(
         .get("user")
         .filter(|user| !user.is_empty())
         .ok_or_else(|| anyhow::anyhow!("user query param required"))?;
+    let allow_reset = params.get("allow_reset").map(String::as_str) == Some("true");
+    let expected = params.get("expected_user_revision").map(String::as_str);
+    if expected.is_some_and(|revision| !super::users::valid_user_revision(revision)) {
+        return Ok(super::users::invalid_user_revision().0);
+    }
+    if allow_reset && expected.is_none() {
+        return Ok(json!({
+            "ok": false,
+            "kind": "user_revision_required",
+            "error": "Reload the user before authorizing a password reset."
+        }));
+    }
     let _config_write_guard = state.config_write_lock.lock().await;
     let config = super::current_server_config(&state)
         .await
@@ -47,12 +62,11 @@ async fn share_link_transaction(
         .find(|profile| profile.name == profile_name)
         .ok_or_else(|| anyhow::anyhow!("profile '{profile_name}' is not configured"))?;
     let users = super::effective_users(&config).map_err(anyhow::Error::msg)?;
-    let user = users
-        .users
-        .iter()
-        .find(|user| user.username == *username)
-        .ok_or_else(|| anyhow::anyhow!("user '{username}' not found"))?;
+    let user = users.users.iter().find(|user| user.username == *username);
+    super::users::check_user_revision(expected, user)?;
+    let user = user.ok_or_else(|| anyhow::anyhow!("user '{username}' not found"))?;
     share::check_access(user, profile_name)?;
+    let user_revision = super::user_revision(user);
 
     let default_host = state.live_web.read().await.public_host.clone();
     let host = params
@@ -78,9 +92,9 @@ async fn share_link_transaction(
             "share": ShareRequest {
                 host: host.trim().to_owned(),
                 label,
-                allow_reset: params.get("allow_reset").map(String::as_str) == Some("true"),
+                allow_reset,
                 users_file: config.auth.users_file.clone(),
-                user_revision: super::user_revision(user),
+                user_revision: user_revision.clone(),
             },
         });
         let response = control::supervised_command(&state, request).await?;
@@ -114,6 +128,7 @@ async fn share_link_transaction(
         return Ok(json!({
             "ok": false,
             "needs_reset": true,
+            "user_revision": user_revision,
             "error": "No recoverable password for this user. Reset to issue a new config. The previous password will stop working for new connections.",
         }));
     };
@@ -155,6 +170,7 @@ fn render_qr_svg(data: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::render_qr_svg;
+    use std::collections::HashMap;
 
     #[cfg(unix)]
     #[tokio::test]
@@ -178,6 +194,7 @@ mod tests {
             ("host".into(), "fixture.invalid".into()),
             ("user".into(), "alice".into()),
             ("allow_reset".into(), "true".into()),
+            ("expected_user_revision".into(), "a".repeat(64)),
         ]);
         let response = super::share_link(
             axum::extract::State(state),
@@ -210,6 +227,12 @@ mod tests {
         .unwrap();
         config.auth.users_file = users.to_string_lossy().into_owned();
         std::fs::write(&config_path, config.to_ini_string()).unwrap();
+        let revision = crate::web::api::user_revision(
+            super::super::effective_users(&config)
+                .unwrap()
+                .find_user("alice")
+                .unwrap(),
+        );
         let state = crate::server::test_api_state(config, &config_path);
         for (profile, expected) in [("p", "not allowed"), ("allowed", "worker is unavailable")] {
             let params = std::collections::HashMap::from([
@@ -217,6 +240,7 @@ mod tests {
                 ("host".into(), "fixture.invalid".into()),
                 ("user".into(), "alice".into()),
                 ("allow_reset".into(), "true".into()),
+                ("expected_user_revision".into(), revision.clone()),
             ]);
             let response = super::share_link(
                 axum::extract::State(state.clone()),
@@ -231,6 +255,28 @@ mod tests {
                 "{response}"
             );
         }
+        assert_eq!(std::fs::read_to_string(&users).unwrap(), original);
+        let request = |expected: Option<String>| {
+            let mut params = HashMap::from([
+                ("profile".into(), "allowed".into()),
+                ("host".into(), "fixture.invalid".into()),
+                ("user".into(), "alice".into()),
+                ("allow_reset".into(), "true".into()),
+            ]);
+            if let Some(expected) = expected {
+                params.insert("expected_user_revision".into(), expected);
+            }
+            super::share_link(
+                axum::extract::State(state.clone()),
+                crate::server::web::auth::AuthGuard,
+                axum::Json(params),
+            )
+        };
+        assert_eq!(request(None).await.0["kind"], "user_revision_required");
+        assert_eq!(
+            request(Some("a".repeat(64))).await.0["kind"],
+            "user_revision_conflict"
+        );
         assert_eq!(std::fs::read_to_string(&users).unwrap(), original);
         std::fs::remove_dir_all(dir).unwrap();
     }

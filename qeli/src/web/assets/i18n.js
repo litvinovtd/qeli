@@ -23,7 +23,7 @@
   // Regex fallbacks for strings with embedded values (tried after exact match).
   const PATTERNS = {
     ru: [
-      [/^mbps must be a whole number between 0 and (\d+) \(got (.+)\); 0 = unlimited$/, "Укажите целое число от 0 до $1 в поле mbps. Получено: $2. Значение 0 снимает ограничение скорости."],
+      [/^mbps must be a whole number between 0 and (\d+) \(got (.+)\)\. Use 0 to inherit the group limit\.$/, "Укажите целое число от 0 до $1 в поле mbps. Получено: $2. Значение 0 включает лимит группы."],
       [/^IP (.+) unblocked(?: \(panel\))?$/, "IP-адрес $1 разблокирован"],
       [/^IP (.+) was not blocked(?: \(panel\))?$/, "IP-адрес $1 отсутствует в списке блокировки"],
       [/^'(.+)' is not a valid IP address$/, "Недопустимый IP-адрес «$1»"],
@@ -289,6 +289,12 @@
       "API token {}": "Токен API {}",
       "Panel administrator": "Администратор панели",
       "Response received": "Ответ получен",
+      "Saved without worker confirmation": "Сохранено без подтверждения воркером",
+      "Published, durability unconfirmed": "Файлы заменены, сохранность после сбоя не подтверждена",
+      "Restore may be partially applied": "Архив мог быть применён частично",
+      "Group revision unavailable. Reload before editing.": "Ревизия группы недоступна. Обновите список перед изменением.",
+      "The group changed or was removed. Reload and review before retrying.": "Группа изменена или удалена. Обновите список и проверьте запись перед повтором.",
+      "Reload the user before authorizing a password reset.": "Обновите запись пользователя перед подтверждением сброса пароля.",
       "Operation journal unavailable": "Журнал действий недоступен",
       "Update user": "Изменение пользователя",
       "Save group": "Сохранение группы",
@@ -847,6 +853,7 @@
       'Kick': 'Отключить',
       'Set Bandwidth': 'Ограничение полосы',
       'Limit (Mbps) — 0 = unlimited': 'Лимит (Мбит/с) — 0 = без лимита',
+      'Limit (Mbps) — 0 = inherit group or unlimited': 'Лимит (Мбит/с) — 0 = из группы или без лимита',
       'Apply': 'Применить',
       'Cancel': 'Отмена',
       'clients': 'клиентов',

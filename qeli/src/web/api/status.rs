@@ -659,7 +659,7 @@ pub async fn kick_client(
 }
 
 pub(in crate::web) async fn set_bandwidth(
-    State(_state): State<Arc<ServerState>>,
+    State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
     bearer: Option<axum::Extension<crate::web::api_access::BearerAdmin>>,
@@ -667,12 +667,10 @@ pub(in crate::web) async fn set_bandwidth(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
     let profile = match command_profile(&body) {
-        Ok(profile) => profile,
+        Ok(profile) => profile.to_owned(),
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    // Reject an invalid/oversized number rather than coercing to 0 (= unlimited); the
-    // worker's control `Request.mbps` is a u32, so an out-of-range value would also be
-    // dropped there as "invalid JSON" while the panel reported success.
+    // The worker accepts a u32. Only a valid zero clears the personal limit.
     let mbps = match body.get("mbps") {
         None | Some(Value::Null) if bearer.is_none() && operator.is_none() => 0,
         None | Some(Value::Null) => {
@@ -684,18 +682,32 @@ pub(in crate::web) async fn set_bandwidth(
             Some(n) if n <= u32::MAX as u64 => n,
             _ => {
                 return Ok(Json(super::err_json(format!(
-                    "mbps must be a whole number between 0 and {} (got {v}); 0 = unlimited",
+                    "mbps must be a whole number between 0 and {} (got {v}). Use 0 to inherit the group limit.",
                     u32::MAX
                 ))));
             }
         },
     };
-    let reply = control(
-        json!({"cmd": "set-bandwidth", "username": username, "mbps": mbps, "profile": profile}),
-    )
+    let reply = super::user_transaction(async move {
+        let _guard = state.config_write_lock.lock().await;
+        let config = super::current_server_config(&state)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        crate::server::control::supervised_command(
+            &state,
+            json!({
+                "cmd": "set-bandwidth", "username": username, "mbps": mbps, "profile": profile,
+                "expected_users_file": config.auth.users_file,
+            }),
+        )
+        .await
+    })
     .await
-    .unwrap_or_else(|| super::err_json("data-plane worker unavailable"));
-    Ok(Json(reply))
+    .map_err(anyhow::Error::msg)
+    .and_then(|result| result);
+    Ok(Json(reply.unwrap_or_else(|error| {
+        super::err_json(error.to_string())
+    })))
 }
 
 /// Which brute-force surface a blocked-IP request targets: the VPN-auth journal

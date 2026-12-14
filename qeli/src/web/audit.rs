@@ -29,6 +29,28 @@ struct Entry {
     target: Option<String>,
     status: u16,
     accepted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outcome: Option<PartialOutcome>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PartialOutcome {
+    SavedUnconfirmed,
+    PublishedUnconfirmed,
+    PartialRestore,
+}
+
+fn partial_outcome(body: &Value) -> Option<PartialOutcome> {
+    if body["publication_started"] == true {
+        Some(PartialOutcome::PartialRestore)
+    } else if body["published"] == true {
+        Some(PartialOutcome::PublishedUnconfirmed)
+    } else if body["saved"] == true {
+        Some(PartialOutcome::SavedUnconfirmed)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -166,9 +188,7 @@ pub(super) async fn record(req: Request, next: Next) -> Response {
     if matches!(status.as_u16(), 401 | 403 | 404 | 405 | 429) {
         return response;
     }
-    let accepted = if !status.is_success() {
-        Some(false)
-    } else if response
+    let (reported_ok, outcome) = if response
         .body()
         .size_hint()
         .exact()
@@ -179,19 +199,23 @@ pub(super) async fn record(req: Request, next: Next) -> Response {
             .is_some_and(|kind| {
                 kind.to_str()
                     .is_ok_and(|value| value.starts_with("application/json"))
-            })
-    {
+            }) {
         let (parts, body) = response.into_parts();
         let Ok(bytes) = to_bytes(body, MAX_RESPONSE as usize).await else {
             return Response::from_parts(parts, Body::empty());
         };
-        let accepted = serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|json| json.get("ok")?.as_bool());
+        let body = serde_json::from_slice::<Value>(&bytes).ok();
+        let reported_ok = body.as_ref().and_then(|json| json.get("ok")?.as_bool());
+        let outcome = body.as_ref().and_then(partial_outcome);
         response = Response::from_parts(parts, Body::from(bytes));
-        accepted
+        (reported_ok, outcome)
     } else {
-        None
+        (None, None)
+    };
+    let accepted = if status.is_success() {
+        reported_ok
+    } else {
+        Some(false)
     };
     let target = response
         .extensions_mut()
@@ -208,6 +232,7 @@ pub(super) async fn record(req: Request, next: Next) -> Response {
         target,
         status: status.as_u16(),
         accepted,
+        outcome,
     };
     let result = tokio::task::spawn_blocking(move || append(&journal, entry)).await;
     if !matches!(result, Ok(Ok(()))) {
@@ -234,7 +259,11 @@ pub(super) async fn list(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{middleware, routing::put, Router};
+    use axum::{
+        middleware,
+        routing::{post, put},
+        Router,
+    };
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -273,5 +302,62 @@ mod tests {
         for value in ["fixture secret", "skip-me", "ignore this body"] {
             assert!(!stored.contains(value));
         }
+    }
+
+    #[tokio::test]
+    async fn journal_preserves_partial_outcomes_for_success_and_error_http_statuses() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let store = super::super::api_access::TokenStore(directory.path().join("tokens.json"));
+        let journal = path(&store);
+        let app = Router::new()
+            .route("/api/users/{username}", put(|| async {
+                Json(json!({"ok":false, "saved":true}))
+            }))
+            .route("/api/config", put(|| async {
+                (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false, "published":true})))
+            }))
+            .route("/api/restore", post(|| async {
+                (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                    "ok":false, "publication_started":true, "rollback_snapshot":"private-file-name"
+                })))
+            }))
+            .route_layer(middleware::from_fn(record))
+            .layer(Extension(store));
+        for (method, uri) in [
+            ("PUT", "/api/users/alice"),
+            ("PUT", "/api/config"),
+            ("POST", "/api/restore"),
+        ] {
+            app.clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        let entries = read(&journal).unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.outcome)
+                .collect::<Vec<_>>(),
+            vec![
+                Some(PartialOutcome::SavedUnconfirmed),
+                Some(PartialOutcome::PublishedUnconfirmed),
+                Some(PartialOutcome::PartialRestore),
+            ]
+        );
+        assert!(entries.iter().all(|entry| entry.accepted == Some(false)));
+        assert!(!std::fs::read_to_string(journal)
+            .unwrap()
+            .contains("private-file-name"));
+        let old: Entry = serde_json::from_value(json!({
+            "at":10, "actor":null, "action":"Update user", "target":"alice", "status":200, "accepted":false
+        })).unwrap();
+        assert_eq!(old.outcome, None);
     }
 }

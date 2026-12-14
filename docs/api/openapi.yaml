@@ -194,6 +194,8 @@ x-qeli-guide:
       | `config_conflict` | 200, revision-protected server, notification, lockout and outgoing profile settings, and revision-checked restarts | The checked state changed. Read the current object, reconcile changes and submit its fresh revision. `current_revision` can be null for a deleted outgoing profile. |
       | `invalid_user_revision` | 200, PUT or DELETE of `/users/{username}` | The supplied revision is malformed. Use the opaque `revision` from the account's GET. |
       | `user_revision_conflict` | 200, PUT or DELETE of `/users/{username}` | The account changed or was removed. Read it again before retrying. `current_revision:null` indicates that the account is absent. |
+      | `user_revision_required` | 200, POST `/share` | A password reset requires the account revision from GET or the preceding share response. |
+      | `group_revision_conflict` | 200, PUT or DELETE of `/groups/{name}` | The group changed, was removed, or already exists. Read `/groups` before retrying. |
       | `full_restart_required` | 200, `POST /server/restart` | A setting read only at startup changed. Apply it with a full Qeli process restart. |
       | `polkit_missing` | 200, `POST /server/full-restart` | Polkit denied the panel process permission to restart the unit. Have an administrator check the policy for the service user and unit. |
       | `no_systemd` | 200, `POST /server/full-restart` | Qeli is outside a supported systemd environment. Restart using the process manager for the installation. |
@@ -456,6 +458,8 @@ x-qeli-guide:
       | `config_conflict` | 200, запись настроек сервера, уведомлений, блокировки входа или исходящих профилей и перезапуск с проверкой ревизии | Состояние изменилось. Перечитайте объект, сверьте правки и отправьте актуальную ревизию. Для удалённого исходящего профиля `current_revision` может быть null. |
       | `invalid_user_revision` | 200, PUT или DELETE для `/users/{username}` | Передана некорректная ревизия. Возьмите поле `revision` из GET этой учётной записи. |
       | `user_revision_conflict` | 200, PUT или DELETE для `/users/{username}` | Учётная запись изменилась или была удалена. Перечитайте её перед повтором. `current_revision:null` означает, что записи уже нет. |
+      | `user_revision_required` | 200, POST `/share` | Для сброса пароля нужна ревизия записи из GET или предыдущего ответа на запрос ссылки. |
+      | `group_revision_conflict` | 200, PUT или DELETE для `/groups/{name}` | Группа изменилась, была удалена или уже существует. Прочитайте `/groups` перед повтором. |
       | `full_restart_required` | 200, `POST /server/restart` | Изменились настройки, которые Qeli читает при запуске. Примените их полным перезапуском процесса. |
       | `polkit_missing` | 200, `POST /server/full-restart` | Polkit запретил панели перезапуск службы. Администратору следует проверить правило для пользователя и службы Qeli. |
       | `no_systemd` | 200, `POST /server/full-restart` | Qeli работает вне поддерживаемой среды systemd. Перезапустите процесс средствами этой установки. |
@@ -1593,20 +1597,19 @@ paths:
       operationId: post-api-v1-clients-username-bandwidth
       tags:
       - Sessions, traffic and quotas
-      summary: Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the cap. Optional
+      summary: Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the personal override. Optional
         profile filters the live update
-      description: Changes the live session limit and persists the account-wide limit in users INI. Optional `profile`
-        only narrows the immediate change to live sessions. v1 requires integer `mbps` from 0 to 4,294,967,295.
-        Zero clears the per-user cap, and group policy can apply when recalculated. A write failure can leave the
-        live limit changed. The older panel path treats omitted or `null` `mbps` as zero.
+      description: Saves the account-wide limit in users INI before updating the selected live sessions. Optional
+        `profile` limits the immediate update to that profile. v1 requires an integer `mbps` from 0 to 4,294,967,295.
+        Zero removes the personal override and immediately applies any inherited group limit.
+        The panel route treats omitted or `null` `mbps` as zero.
       x-qeli-ru:
         summary: Сохранить лимит скорости учётной записи и применить его к активным сессиям. Передайте mbps или
-          0, чтобы снять лимит. Параметр profile ограничивает применение к активным сессиям
-        description: Меняет лимит живых сессий и сохраняет лимит учётной записи глобально в users INI. Необязательный
-          `profile` ограничивает только немедленное применение к живым сессиям. `mbps` обязателен для v1, целое
-          от 0 до 4 294 967 295. Ноль снимает индивидуальное ограничение, при последующем расчёте может применяться
-          политика группы. При ошибке сохранения живой лимит уже может быть изменён. В старом пути панели пропуск
-          `mbps` или `null` трактуется как ноль.
+          0, чтобы снять индивидуальное ограничение. Параметр profile ограничивает применение к активным сессиям
+        description: Сохраняет лимит учётной записи в users INI перед применением к выбранным активным сессиям.
+          Необязательный `profile` ограничивает немедленное применение этим профилем. Для v1 требуется целое
+          `mbps` от 0 до 4 294 967 295. Ноль снимает индивидуальное ограничение и сразу применяет лимит группы,
+          если он задан. Маршрут панели трактует пропуск `mbps` или `null` как ноль.
       x-qeli-examples:
         requestEn: |-
           qapi POST /clients/alice/bandwidth \
@@ -2579,11 +2582,12 @@ paths:
       - Users and groups
       summary: List VPN group templates
       description: Reads effective group templates. Unset group fields are `null`. Groups provide inherited limits
-        and ACLs. Account membership is set separately.
+        and ACLs. Account membership is set separately. The `revisions` object maps group names to revisions.
       x-qeli-ru:
         summary: Список шаблонов групп VPN
         description: Читает эффективные шаблоны групп. Поля группы, которым не задано значение, имеют `null`. Группа
-          задаёт наследуемые лимиты и ACL. Учётные записи назначаются в группу отдельно.
+          задаёт наследуемые лимиты и ACL. Учётные записи назначаются в группу отдельно. Объект `revisions`
+          содержит ревизии по именам групп.
       x-qeli-examples:
         requestEn: qapi GET /groups
         requestRu: qapi GET /groups
@@ -2611,13 +2615,15 @@ paths:
       description: Creates or fully replaces a template. Name length is up to 128 bytes, without control characters
         or surrounding whitespace. `bandwidth_limit_mbps`, `max_sessions`, and `allowed_networks` are optional.
         Omission or `null` clears a value, while `[]` stores an explicit empty list. Limits are integers from 0
-        to 4,294,967,295. Networks are IPs or CIDRs. Success confirms that the worker loaded the saved template.
+        to 4,294,967,295. Networks are IPs or CIDRs. Pass the group's `expected_revision` to replace that
+        version, or explicit null to require creation. Success confirms that the worker loaded the saved template.
       x-qeli-ru:
         summary: Создать или обновить шаблон группы VPN
         description: Создаёт или целиком заменяет шаблон. Имя до 128 байт, без управляющих символов и внешних пробелов.
           Необязательны `bandwidth_limit_mbps`, `max_sessions` и `allowed_networks`. Пропуск или `null` очищает
           значение, `[]` сохраняет явный пустой список. Лимиты — целые 0–4 294 967 295. Список состоит из IP или
-          CIDR. Успех подтверждает, что воркер загрузил сохранённый шаблон.
+          CIDR. Передайте ревизию группы в `expected_revision` для обновления этой версии или явный null для
+          создания новой группы. Успех подтверждает, что воркер загрузил сохранённый шаблон.
       x-qeli-examples:
         requestEn: |-
           qapi PUT /groups/vpn-gateways \
@@ -2645,7 +2651,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/GroupTemplate'
+              $ref: '#/components/schemas/GroupTemplateWrite'
             example:
               bandwidth_limit_mbps: 25
               max_sessions: 1
@@ -2673,11 +2679,12 @@ paths:
       - Users and groups
       summary: Delete a VPN group template
       description: Deletes an external group and waits for the worker to confirm its removal. The group must be
-        unused by accounts and absent from the inline server INI.
+        unused by accounts and absent from the inline server INI. Pass `X-Qeli-Revision` to delete the reviewed version.
       x-qeli-ru:
         summary: Удалить шаблон группы VPN
         description: Удаляет внешнюю группу и ожидает подтверждения от воркера. Группа должна быть свободна
-          от ссылок из учётных записей и отсутствовать во встроенных секциях server INI.
+          от ссылок из учётных записей и отсутствовать во встроенных секциях server INI. Передайте
+          `X-Qeli-Revision` для условного удаления просмотренной версии.
       x-qeli-examples:
         requestEn: qapi DELETE /groups/vpn-gateways
         requestRu: qapi DELETE /groups/vpn-gateways
@@ -2696,6 +2703,13 @@ paths:
         description: Group name.
         x-qeli-ru: Имя группы.
         example: vpn-gateways
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          $ref: '#/components/schemas/UserRevision'
+        description: Group revision from `GET /groups`.
+        x-qeli-ru: Ревизия группы из `GET /groups`.
       responses:
         '200':
           $ref: '#/components/responses/DeleteApiV1GroupsName'
@@ -3272,7 +3286,8 @@ paths:
         up while VPN sessions reconnect. The acknowledgment includes the previous `worker_pid` (0 if absent)
         and `supervisor_instance`. Poll `/ready` for a different worker PID from the same supervisor. A startup-only
         change returns `kind: full_restart_required`. A stale `expected_revision` returns `kind: config_conflict`.
-        Compare the replacement worker’s `config_revision` with the revision from the acknowledgment.'
+        The replacement uses the checked configuration snapshot. Compare its `config_revision` with the
+        revision from the acknowledgment.'
       x-qeli-ru:
         summary: Запросить перезапуск VPN-процесса. Проверить готовность через GET /ready
         description: 'Проверяет конфигурацию на диске и ставит перезапуск VPN-воркера в очередь. Супервизор и панель
@@ -3280,7 +3295,7 @@ paths:
           `supervisor_instance`. Через `/ready` проверьте, что у того же супервизора появился новый PID обработчика.
           При изменении настроек, читаемых только при запуске супервизора, ответ содержит `kind: full_restart_required`.
           Устаревший `expected_revision` возвращает `kind: config_conflict`. Сверьте `config_revision` нового обработчика
-          с ревизией из ответа на запрос.'
+          с ревизией из ответа на запрос. Новый воркер запускается с проверенным снимком конфигурации.'
       x-qeli-examples:
         requestEn: qapi POST /server/restart
         requestRu: qapi POST /server/restart
@@ -3451,7 +3466,8 @@ paths:
       description: Issues a `qeli://` URI and QR SVG (`null` when SVG is unavailable). All input values are strings.
         `user` is required; `profile` defaults to `default`. `host` is a hostname/IP with an optional port; use
         `[address]:port` for IPv6 with a port. Omitting host uses `web.public_host`. `label` is optional. An unrecoverable
-        password returns `needs_reset:true`. Pass the string `"allow_reset":"true"` for an explicit reset. A successful
+        password returns `needs_reset:true` and `user_revision`. For an explicit reset, send `"allow_reset":"true"`
+        and that revision in `expected_user_revision`. A successful
         reset returns `reset:true` and `new_password`, and old credentials stop working for new logins. URI, QR
         and password are credentials.
       x-qeli-ru:
@@ -3459,7 +3475,8 @@ paths:
         description: Выпускает `qeli://` и SVG QR-кода (`null`, когда SVG недоступен). Все входные значения — строки.
           Обязателен `user`; `profile` по умолчанию `default`. `host` — имя/IP, можно указать порт, для IPv6 с портом
           используйте `[адрес]:порт`. Если `host` пропущен, берётся `web.public_host`. `label` необязателен. При
-          невосстанавливаемом пароле `needs_reset:true`. Для явного сброса передайте строку `"allow_reset":"true"`.
+          невосстанавливаемом пароле ответ содержит `needs_reset:true` и `user_revision`. Для явного сброса
+          передайте строку `"allow_reset":"true"` и эту ревизию в `expected_user_revision`.
           Успешный сброс вернёт `reset:true` и `new_password`, прежние реквизиты перестанут действовать для новых
           входов. URI, QR и пароль являются данными доступа.
       x-qeli-examples:
@@ -5182,13 +5199,13 @@ paths:
       operationId: post-api-clients-username-bandwidth
       tags:
       - Sessions, traffic and quotas
-      summary: Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the cap. Optional
+      summary: Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the personal override. Optional
         profile filters the live update
       description: Panel route for the operation documented at `POST /api/v1/clients/{username}/bandwidth`. Omitted
         or null mbps is treated as zero by the panel route.
       x-qeli-ru:
         summary: Сохранить лимит скорости учётной записи и применить его к активным сессиям. Передайте mbps или
-          0, чтобы снять лимит. Параметр profile ограничивает применение к активным сессиям
+          0, чтобы снять индивидуальное ограничение. Параметр profile ограничивает применение к активным сессиям
         description: Маршрут панели для операции `POST /api/v1/clients/{username}/bandwidth`. В маршруте панели
           отсутствующий mbps или null трактуется как ноль.
       x-qeli-alias-for: /api/v1/clients/{username}/bandwidth
@@ -5935,7 +5952,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/GroupTemplate'
+              $ref: '#/components/schemas/GroupTemplateWrite'
             example:
               bandwidth_limit_mbps: 25
               max_sessions: 1
@@ -5975,6 +5992,13 @@ paths:
         description: Group name.
         x-qeli-ru: Имя группы.
         example: vpn-gateways
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          $ref: '#/components/schemas/UserRevision'
+        description: Group revision from `GET /groups`.
+        x-qeli-ru: Ревизия группы из `GET /groups`.
   /api/config:
     get:
       operationId: get-api-config
@@ -7618,6 +7642,11 @@ components:
               target: {type: [string, 'null']}
               status: {type: integer, minimum: 100, maximum: 999}
               accepted: {type: [boolean, 'null']}
+              outcome:
+                type: string
+                enum: [saved_unconfirmed, published_unconfirmed, partial_restore]
+                description: A change reached disk or publication began before an error.
+                x-qeli-ru: Изменение попало на диск или началась публикация до ошибки.
     UserRevision:
       type: string
       pattern: '^[a-f0-9]{64}$'
@@ -7664,6 +7693,8 @@ components:
           type: boolean
         needs_reset:
           type: boolean
+        user_revision:
+          $ref: '#/components/schemas/UserRevision'
         publication_started:
           type: boolean
         rollback_snapshot:
@@ -7723,6 +7754,15 @@ components:
             items:
               type: string
           - type: 'null'
+    GroupTemplateWrite:
+      allOf:
+      - $ref: '#/components/schemas/GroupTemplate'
+      - type: object
+        properties:
+          expected_revision:
+            anyOf:
+            - $ref: '#/components/schemas/UserRevision'
+            - type: 'null'
     BandwidthLimit:
       type: object
       properties:
@@ -8277,7 +8317,9 @@ components:
           type: string
         allow_reset:
           type: string
-          description: Only the string "true" opts in to rotation.
+          description: The string "true" opts in to rotation and requires expected_user_revision.
+        expected_user_revision:
+          $ref: '#/components/schemas/UserRevision'
       required:
       - user
       additionalProperties:
@@ -11404,6 +11446,10 @@ components:
                   type: object
                   additionalProperties:
                     $ref: '#/components/schemas/GroupTemplate'
+                revisions:
+                  type: object
+                  additionalProperties:
+                    $ref: '#/components/schemas/UserRevision'
               required:
               - ok
               - groups

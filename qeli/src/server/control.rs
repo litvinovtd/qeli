@@ -1,7 +1,7 @@
 use super::control_socket::ControlSocket;
 use crate::config::users::UsersDb;
 use crate::control_io::{self, IO_TIMEOUT, MAX_REQUEST, MAX_RESPONSE, RESPONSE_TIMEOUT};
-use crate::server::{ProfileRuntime, ServerState};
+use crate::server::{ProfileRuntime, ServerState, SessionMap};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -47,6 +47,22 @@ pub(crate) fn external_or_inline_user<'a>(
         db.users.push(inline);
     }
     db.users.iter_mut().find(|user| user.username == username)
+}
+
+fn apply_account_bandwidth(sessions: &SessionMap, users: &UsersDb, username: &str) {
+    let Some(user) = users.find_user(username) else {
+        return;
+    };
+    let limit = user.effective_bandwidth_limit(&users.groups);
+    for session in sessions
+        .by_ip
+        .values()
+        .filter(|session| session.username == username && !session.is_revoked())
+    {
+        session
+            .bandwidth_limit_mbps
+            .store(limit, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 fn usage_reset_failure(error: &anyhow::Error) -> String {
@@ -2054,11 +2070,11 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 };
             }
             let profiles = state.profiles.read().await;
-            let target_profiles: Vec<&Arc<ProfileRuntime>> = if req.profile.is_empty() {
-                profiles.values().collect()
+            let target_profiles: Vec<Arc<ProfileRuntime>> = if req.profile.is_empty() {
+                profiles.values().cloned().collect()
             } else {
                 match profiles.get(&req.profile) {
-                    Some(p) => vec![p],
+                    Some(p) => vec![p.clone()],
                     None => {
                         return Response {
                             ok: false,
@@ -2069,21 +2085,22 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     }
                 }
             };
-            for profile in target_profiles {
-                let sessions = profile.sessions.read().await;
-                for s in sessions
-                    .by_ip
-                    .values()
-                    .filter(|s| s.username == req.username)
-                {
-                    s.bandwidth_limit_mbps
-                        .store(req.mbps, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
             drop(profiles);
 
-            let (found, save_err) = {
+            let (found, save_err, published) = {
                 let auth_config = state.live_auth_config.read().await;
+                if req
+                    .expected_users_file
+                    .as_deref()
+                    .is_some_and(|expected| expected != auth_config.users_file)
+                {
+                    return Response {
+                        ok: false,
+                        error: Some("auth.users_file has changed. Restart the VPN worker to apply the new users file.".into()),
+                        clients: None,
+                        message: None,
+                    };
+                }
                 let mut config = state.config.clone();
                 config.auth = auth_config.clone();
                 let users_file = config.auth.users_file.clone();
@@ -2103,16 +2120,29 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 }) {
                     Ok((_fresh, (found, effective))) => {
                         *users = effective;
-                        (found, None)
+                        (found, None, found)
                     }
                     Err(e) => {
                         log::error!("Failed to save users file after set-bandwidth: {}", e);
-                        (true, Some(users_write_failure(&config, &mut users, &e)))
+                        let published = crate::util::atomic_write_was_published(&e);
+                        (
+                            true,
+                            Some(users_write_failure(&config, &mut users, &e)),
+                            published,
+                        )
                     }
                 }
             };
-            #[cfg(feature = "experimental-peer-control")]
-            reconcile_peer_policies(state).await;
+            if published {
+                for profile in target_profiles {
+                    let _admission = profile.admission.lock().await;
+                    let users = state.users_db.read().await;
+                    let sessions = profile.sessions.read().await;
+                    apply_account_bandwidth(&sessions, &users, &req.username);
+                }
+                #[cfg(feature = "experimental-peer-control")]
+                reconcile_peer_policies(state).await;
+            }
 
             if !found {
                 return Response {
@@ -2127,7 +2157,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 Some(e) => Response {
                     ok: false,
                     error: Some(format!(
-                        "bandwidth for {} set to {} Mbps on live session(s); users file update could not be confirmed ({})",
+                        "bandwidth update for {} to {} Mbps could not be confirmed ({})",
                         req.username, req.mbps, e
                     )),
                     clients: None,
@@ -2137,10 +2167,11 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     ok: true,
                     error: None,
                     clients: None,
-                    message: Some(format!(
-                        "bandwidth for {} set to {} Mbps",
-                        req.username, req.mbps
-                    )),
+                    message: Some(if req.mbps == 0 {
+                        format!("personal bandwidth override cleared for {}", req.username)
+                    } else {
+                        format!("bandwidth for {} set to {} Mbps", req.username, req.mbps)
+                    }),
                 },
             }
         }
@@ -2349,6 +2380,44 @@ mod tests {
     //! parsing an untrusted command off the socket without panicking on malformed /
     //! unknown / wrong-typed input — is unit-testable and is what these lock in.
     use super::*;
+
+    #[test]
+    fn clearing_the_personal_rate_applies_group_policy_to_the_active_account_only() {
+        use crate::config::users::{GroupTemplate, UserEntry};
+        use std::sync::atomic::Ordering::Relaxed;
+        let current = crate::server::client_route_tests::session(1, "10.8.0.2".parse().unwrap());
+        let mut retired =
+            crate::server::client_route_tests::session(2, "10.8.0.3".parse().unwrap());
+        Arc::get_mut(&mut retired)
+            .unwrap()
+            .username
+            .clone_from(&current.username);
+        retired.mark_revoked();
+        current.bandwidth_limit_mbps.store(4, Relaxed);
+        retired.bandwidth_limit_mbps.store(7, Relaxed);
+        let mut sessions = crate::server::client_route_tests::empty_map();
+        sessions.insert(current.clone());
+        sessions.insert(retired.clone());
+        let users = UsersDb {
+            users: vec![UserEntry {
+                username: current.username.clone(),
+                enabled: true,
+                group: Some("staff".into()),
+                ..Default::default()
+            }],
+            groups: [(
+                "staff".into(),
+                GroupTemplate {
+                    bandwidth_limit_mbps: Some(19),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        };
+        apply_account_bandwidth(&sessions, &users, &current.username);
+        assert_eq!(current.bandwidth_limit_mbps.load(Relaxed), 19);
+        assert_eq!(retired.bandwidth_limit_mbps.load(Relaxed), 7);
+    }
 
     #[tokio::test]
     async fn worker_confirms_user_state_only_after_reloading_its_users_file() {

@@ -2380,12 +2380,16 @@ impl LinuxCoreAdapter {
     /// All startup file work and capability probes run on the admitted worker.
     fn load_startup(
         config_path: &str,
+        startup: Option<(crate::config_source::ConfigSnapshot, u32)>,
     ) -> anyhow::Result<(
         Self,
         crate::config::client::ClientConfig,
         crate::config_source::CommandTrust,
     )> {
-        let (snapshot, mode) = crate::config_source::load_client(config_path)?;
+        let (snapshot, mode) = match startup {
+            Some(startup) => startup,
+            None => crate::config_source::load_client(config_path)?,
+        };
         let (contents, trust) = snapshot.into_parts();
         let (mut adapter, config) = Self::new(&contents)?;
         adapter.hook_context = Some(ClientHookContext::new(&config, config_path));
@@ -3118,11 +3122,28 @@ async fn wait_for_shutdown(shutdown: &AtomicBool, wakeup: &tokio::sync::Notify) 
 /// are not governed by this Linux runtime entry point.
 #[cfg(target_os = "linux")]
 pub async fn run_client(config_path: &str) -> anyhow::Result<()> {
+    run_client_with_config(config_path, None).await
+}
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub async fn run_client_from_startup(
+    config_path: &str,
+    startup: crate::StartupConfig,
+) -> anyhow::Result<()> {
+    run_client_with_config(config_path, Some((startup.snapshot, startup.mode))).await
+}
+
+#[cfg(target_os = "linux")]
+async fn run_client_with_config(
+    config_path: &str,
+    startup: Option<(crate::config_source::ConfigSnapshot, u32)>,
+) -> anyhow::Result<()> {
     let mut client_tasks = crate::client_tasks::Owner::acquire()?;
     reset_carrier_candidates(0);
     DELIBERATE_CYCLE.store(false, Ordering::Release);
     let mut final_report = None;
-    let mut result = run_client_inner(config_path, &mut client_tasks, &mut final_report).await;
+    let mut result =
+        run_client_inner(config_path, startup, &mut client_tasks, &mut final_report).await;
     if let Some(report) = final_report.as_mut() {
         if let Some(worker) = report.identity_worker.as_mut() {
             result = crate::client_cleanup::with_cleanup_error(result, worker.finish().await);
@@ -3155,6 +3176,7 @@ struct ClientFinalReport {
 #[cfg(target_os = "linux")]
 async fn run_client_inner(
     config_path: &str,
+    startup: Option<(crate::config_source::ConfigSnapshot, u32)>,
     client_tasks: &mut crate::client_tasks::Owner,
     final_report: &mut Option<ClientFinalReport>,
 ) -> anyhow::Result<()> {
@@ -3183,7 +3205,7 @@ async fn run_client_inner(
     let _network_lease;
     let startup_path = config_path.to_string();
     let loaded = network_task::prepared(
-        async move { Ok(move || LinuxCoreAdapter::load_startup(&startup_path)) },
+        async move { Ok(move || LinuxCoreAdapter::load_startup(&startup_path, startup)) },
         wait_for_shutdown(&shutdown_requested, &shutdown_wakeup),
     )
     .await?;
@@ -16801,6 +16823,8 @@ mod compact_pq_secondary_tests {
 // Keep Linux-only CLI wiring after shared code to preserve other targets' source locations.
 #[cfg(target_os = "linux")]
 mod logging_bootstrap;
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub use logging_bootstrap::peek_startup_logging;
 #[cfg(target_os = "linux")]
 pub use logging_bootstrap::{peek_logging, read_config_text};
 

@@ -1516,7 +1516,7 @@ impl FailedAuthTracker {
     }
 }
 
-pub use crate::server_supervisor::WorkerCmd;
+pub(crate) type WorkerCmd = crate::server_supervisor::WorkerCmd<std::fs::File>;
 
 /// Shared server state (auth, users, identity key, profile registry).
 ///
@@ -1562,7 +1562,7 @@ pub struct ServerState {
     deferred_profiles: crate::profile_teardown::Deferred<ProfileResources>,
     pub failed_auth: Arc<Mutex<FailedAuthTracker>>,
     /// Supervisor → worker control channel. `Some` only in the supervisor.
-    pub worker_tx: Option<tokio::sync::mpsc::Sender<WorkerCmd>>,
+    pub(crate) worker_tx: Option<tokio::sync::mpsc::Sender<WorkerCmd>>,
     /// Outbound client tunnels the web panel can dial to other servers (lives in
     /// the supervisor, which serves the panel and has CAP_NET_ADMIN for the TUN).
     pub client_manager: Arc<client_manager::ClientManager>,
@@ -1853,6 +1853,10 @@ pub struct ConfigSourceSnapshot {
 impl ConfigSourceSnapshot {
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) fn seal_startup(&self) -> std::io::Result<std::fs::File> {
+        crate::config_source::seal_startup(&self.text, &self.trust, 0o600)
     }
 
     pub fn validate_identity_key_trust(&self, profile: &ProfileConfig) -> anyhow::Result<()> {
@@ -4176,18 +4180,26 @@ fn reject_bad_config_values(bad: &[String]) -> anyhow::Result<()> {
 }
 
 pub async fn run_worker(cfg_path: &str) -> anyhow::Result<()> {
-    run_worker_inner(cfg_path, None).await
+    run_worker_inner(cfg_path, None, None).await
 }
 
 /// CLI process boundary: this entry point installs the process shutdown monitor.
 /// Library callers retain their existing signal/cleanup and quarantine contracts.
 pub async fn run_worker_process(cfg_path: &str) -> anyhow::Result<()> {
+    run_worker_process_with_startup(cfg_path, None).await
+}
+
+pub async fn run_worker_process_with_startup(
+    cfg_path: &str,
+    startup: Option<crate::StartupConfig>,
+) -> anyhow::Result<()> {
     let mut budget = crate::server_shutdown_budget::Budget::for_worker()?;
-    run_worker_inner(cfg_path, Some(&mut budget)).await
+    run_worker_inner(cfg_path, startup, Some(&mut budget)).await
 }
 
 async fn run_worker_inner(
     cfg_path: &str,
+    startup: Option<crate::StartupConfig>,
     process_budget: Option<&mut crate::server_shutdown_budget::Budget>,
 ) -> anyhow::Result<()> {
     // Install handlers before creating control/profile tasks or changing host networking.
@@ -4198,7 +4210,11 @@ async fn run_worker_inner(
         .map_err(|e| anyhow::anyhow!("failed to install SIGTERM handler: {}", e))?;
     let mut sigint = signal(SignalKind::interrupt())
         .map_err(|e| anyhow::anyhow!("failed to install SIGINT handler: {}", e))?;
-    let (config_content, config_command_trust) = crate::config_source::load(cfg_path)?.into_parts();
+    let (config_content, config_command_trust) = match startup {
+        Some(startup) => startup.snapshot,
+        None => crate::config_source::load(cfg_path)?,
+    }
+    .into_parts();
     let (config, bad_values): (ServerConfig, Vec<String>) =
         crate::config::parse_server_config_reporting(&config_content)?;
     reject_bad_config_values(&bad_values)?;
@@ -5234,21 +5250,41 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     }
 
     // Supervise the data-plane worker child process.
-    let spawn_worker = || {
+    let spawn_worker = |startup: Option<&std::fs::File>| {
         // Remember before spawning, including configurations introduced by a local
         // administrator between worker generations. Never release these references on
         // worker exit: a concurrently stopping generation can still execute post_down.
-        if let Ok(text) = read_config_text(cfg_path) {
-            if let Ok(config) = crate::config::parse_server_config(&text) {
+        let pinned = startup
+            .map(|file| {
+                use std::os::fd::AsFd;
+                crate::config_source::read_sealed_startup(file.as_fd(), MAX_SERVER_INI_BYTES)
+            })
+            .transpose()?;
+        let disk = pinned
+            .is_none()
+            .then(|| read_config_text(cfg_path).ok())
+            .flatten();
+        if let Some(text) = pinned
+            .as_ref()
+            .map(crate::StartupConfig::text)
+            .or(disk.as_deref())
+        {
+            if let Ok(config) = crate::config::parse_server_config(text) {
                 state.remember_restore_hooks(&config);
             }
         }
-        tokio::process::Command::new(&exe)
+        let mut command = tokio::process::Command::new(&exe);
+        command
             .arg("_worker")
             .arg("-c")
             .arg(cfg_path)
-            .kill_on_drop(true) // safety net: don't orphan the worker if we drop it
-            .spawn()
+            .kill_on_drop(true);
+        if let Some(file) = startup {
+            command
+                .arg("--startup-snapshot")
+                .stdin(std::process::Stdio::from(file.try_clone()?));
+        }
+        command.spawn()
     };
 
     // Stop outbound clients concurrently with the worker. Admission closes in the
@@ -10502,9 +10538,12 @@ pool.cidr = 10.{net}.0.0/24
         assert_eq!(state.users_db.read().await.users[0].username, "alice");
         assert_eq!(state.failed_auth.lock().await.thresholds(), before);
         assert!(state.failed_auth.lock().await.user_tarpit("admin") > Duration::ZERO);
-        tx.try_send(WorkerCmd::Restart).unwrap();
+        tx.try_send(WorkerCmd::Restart(
+            read_config_source(&path).unwrap().seal_startup().unwrap(),
+        ))
+        .unwrap();
         reload_on_sighup(&state).await;
-        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::Restart)));
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::Restart(_))));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

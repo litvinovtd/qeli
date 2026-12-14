@@ -276,11 +276,10 @@ impl ClientManager {
             }
             running.remove(name);
         }
-        let snapshot = crate::config_source::load_bounded(
-            &path,
-            crate::transport_core::MAX_CONFIG_BYTES as u64,
-        )?;
-        let config = crate::config::parse_client_config_strict(&snapshot.into_parts().0)?;
+        let (snapshot, mode) = crate::config_source::load_client(&path)?;
+        let (raw, trust) = snapshot.into_parts();
+        let raw = zeroize::Zeroizing::new(raw);
+        let config = crate::config::parse_client_config_strict(&raw)?;
         if let Some(previous) = self.cleanup_failure(name) {
             anyhow::ensure!(
                 previous.device == config.tun.name && !config.tun.attach_existing,
@@ -289,6 +288,7 @@ impl ClientManager {
             );
         }
         let device = config.tun.name.clone();
+        let startup = crate::config_source::seal_startup(&raw, &trust, mode)?;
         let exe = std::env::current_exe()
             .map_err(|e| anyhow::anyhow!("cannot resolve current_exe: {e}"))?;
         let log = Self::log_path(name);
@@ -310,10 +310,11 @@ impl ClientManager {
             .arg("client")
             .arg("-c")
             .arg(&path)
+            .arg("--startup-snapshot")
             .env("QELI_CLIENT_STATUS", status)
             .env("QELI_CLIENT_PROFILE", name)
             .env("QELI_CLIENT_ATTEMPT", &attempt)
-            .stdin(Stdio::null())
+            .stdin(Stdio::from(startup))
             .kill_on_drop(true);
         let capture = LogCapture::start(&mut command, Path::new(&log))?;
         let child = command

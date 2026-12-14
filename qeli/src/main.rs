@@ -75,6 +75,8 @@ enum Commands {
     Worker {
         #[arg(short, long, default_value = "/etc/qeli/server.conf")]
         config: PathBuf,
+        #[arg(long, hide = true)]
+        startup_snapshot: bool,
     },
     /// Validate a config file and exit — no listeners, no TUN, no service.
     ///
@@ -93,6 +95,8 @@ enum Commands {
     Client {
         #[arg(short, long, default_value = "/etc/qeli/client.conf")]
         config: PathBuf,
+        #[arg(long, hide = true)]
+        startup_snapshot: bool,
     },
     /// List currently connected clients
     #[command(name = "list-clients")]
@@ -371,31 +375,36 @@ fn manage_api_token(action: ApiTokenCommand) -> anyhow::Result<()> {
 /// any error — the real parse later will surface config problems.
 fn peek_logging(path: &PathBuf) -> (String, Option<String>, String, String) {
     if let Ok(source) = server::read_config_source(path) {
-        // The only config format is flat INI: read its `[logging]` section.
-        if let Ok(doc) = config::format::IniDoc::parse(source.text()) {
-            if let Some(log) = doc.section("logging") {
-                let level = log.get_or("level", "info").to_string();
-                let file = log
-                    .get("file")
-                    .filter(|f| !f.is_empty())
-                    .map(str::to_string)
-                    .and_then(
-                        |path| match source.require_trusted_file_output("logging.file") {
-                            Ok(()) => Some(path),
-                            Err(error) => {
-                                eprintln!("qeli: ignoring logging.file — {error}");
-                                None
-                            }
-                        },
-                    );
-                let time_format = log.get_or("time_format", "datetime").to_string();
-                return (
-                    level,
-                    file,
-                    time_format,
-                    log.get_or("format", "plain").to_string(),
-                );
-            }
+        return peek_config_logging(source.text(), || {
+            source.require_trusted_file_output("logging.file")
+        });
+    }
+    peek_config_logging("", || Ok(()))
+}
+
+fn peek_config_logging(
+    text: &str,
+    trust_file: impl FnOnce() -> anyhow::Result<()>,
+) -> (String, Option<String>, String, String) {
+    if let Ok(doc) = config::format::IniDoc::parse(text) {
+        if let Some(log) = doc.section("logging") {
+            let level = log.get_or("level", "info").to_string();
+            let file = log
+                .get("file")
+                .filter(|file| !file.is_empty())
+                .and_then(|path| match trust_file() {
+                    Ok(()) => Some(path.to_owned()),
+                    Err(error) => {
+                        eprintln!("qeli: ignoring logging.file — {error}");
+                        None
+                    }
+                });
+            return (
+                level,
+                file,
+                log.get_or("time_format", "datetime").to_string(),
+                log.get_or("format", "plain").to_string(),
+            );
         }
     }
     (
@@ -410,15 +419,29 @@ fn main() -> anyhow::Result<()> {
     #[cfg(all(feature = "jemalloc", not(debug_assertions)))]
     std::hint::black_box(&RELEASE_ALLOCATOR);
     let cli = Cli::parse();
+    let startup = match &cli.command {
+        Commands::Worker {
+            startup_snapshot: true,
+            ..
+        } => Some(qeli::StartupConfig::from_stdin(false)?),
+        Commands::Client {
+            startup_snapshot: true,
+            ..
+        } => Some(qeli::StartupConfig::from_stdin(true)?),
+        _ => None,
+    };
     let mut builder = if matches!(&cli.command, Commands::Client { .. }) {
         tokio::runtime::Builder::new_current_thread()
     } else {
         tokio::runtime::Builder::new_multi_thread()
     };
-    builder.enable_all().build()?.block_on(run_cli(cli))
+    builder
+        .enable_all()
+        .build()?
+        .block_on(run_cli(cli, startup))
 }
 
-async fn run_cli(cli: Cli) -> anyhow::Result<()> {
+async fn run_cli(cli: Cli, startup: Option<qeli::StartupConfig>) -> anyhow::Result<()> {
     // Legal inspection must not read configs, initialize tracing or change network state.
     if let Commands::Licenses { file, export, list } = &cli.command {
         embedded_licenses::run(file.as_deref(), export.as_deref(), *list)?;
@@ -428,9 +451,19 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
     // Configure logging from the config's `logging` section (level + optional
     // file) so server/client logs land where the operator expects.
     let (level, log_file, time_format, log_format) = match &cli.command {
-        Commands::Server { config } | Commands::Worker { config } => peek_logging(config),
-        Commands::Client { config } => {
-            let (level, file, time) = qeli::client::peek_logging(config);
+        Commands::Server { config } | Commands::Worker { config, .. } => match &startup {
+            Some(startup) => peek_config_logging(startup.text(), || {
+                startup
+                    .command_trust()
+                    .map_err(|reason| anyhow::anyhow!("{reason}"))
+            }),
+            None => peek_logging(config),
+        },
+        Commands::Client { config, .. } => {
+            let (level, file, time) = match &startup {
+                Some(startup) => client::peek_startup_logging(startup),
+                None => client::peek_logging(config),
+            };
             (level, file, time, "plain".to_string())
         }
         _ => (
@@ -462,7 +495,7 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
             }
         }
 
-        Commands::Worker { config } => {
+        Commands::Worker { config, .. } => {
             log::info!(
                 "Starting data-plane worker with config: {}",
                 config.display()
@@ -472,11 +505,11 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                 let config_str = config.to_str().ok_or_else(|| {
                     anyhow::anyhow!("config path is not valid UTF-8: {}", config.display())
                 })?;
-                server::run_worker_process(config_str).await?;
+                server::run_worker_process_with_startup(config_str, startup).await?;
             }
         }
 
-        Commands::Client { config } => {
+        Commands::Client { config, .. } => {
             log::info!("Qeli client version={}", env!("CARGO_PKG_VERSION"));
             log::info!("Starting client with config: {}", config.display());
             #[cfg(target_os = "linux")]
@@ -484,7 +517,10 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                 let config_str = config.to_str().ok_or_else(|| {
                     anyhow::anyhow!("config path is not valid UTF-8: {}", config.display())
                 })?;
-                client::run_client(config_str).await?;
+                match startup {
+                    Some(startup) => client::run_client_from_startup(config_str, startup).await?,
+                    None => client::run_client(config_str).await?,
+                }
             }
         }
 

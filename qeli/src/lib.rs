@@ -262,6 +262,8 @@ mod secret_buffer;
 // Linux additionally binds command authorization to that exact descriptor.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod config_source;
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub use config_source::StartupConfig;
 
 // Lifecycle hooks (post_up/post_down); used by both the client and server, Linux-only.
 // Command trust is supplied by config_source above.

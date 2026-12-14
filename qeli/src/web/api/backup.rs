@@ -1316,8 +1316,9 @@ fn vet_staged_tree_with_hooks(
                 .into(),
         );
     }
-    // Validate notification settings before publishing the staged tree.
-    crate::config::notify::load_path(&std::path::Path::new(root).join("notify.ini"))
+    // Keep the same trust and INI checks as runtime. Invalid log filters remain
+    // editable and pause only the affected channel's log forwarding.
+    crate::config::notify::validate_restore_path(&std::path::Path::new(root).join("notify.ini"))
         .map_err(|error| format!("refused: restored notification config is invalid: {error}"))?;
     let hook_files = hook_referenced_files(config_path, retained_hooks);
     vet_staged_dir(
@@ -1710,6 +1711,12 @@ mod tests {
         std::fs::write(dir.join("notify.json"), "{}").unwrap();
         let error = vet_staged_tree(dir.to_str().unwrap(), "/etc/qeli/server.ini").unwrap_err();
         assert!(error.contains("archive contains notify.json"), "{error}");
+        std::fs::remove_file(dir.join("notify.json")).unwrap();
+        std::fs::write(dir.join("notify.ini"), "[webhook]\nenabled=true\n").unwrap();
+        vet_staged_tree(dir.to_str().unwrap(), "/etc/qeli/server.ini").unwrap();
+        std::fs::write(dir.join("notify.ini"), "[webhook]\nenabled=invalid\n").unwrap();
+        let error = vet_staged_tree(dir.to_str().unwrap(), "/etc/qeli/server.ini").unwrap_err();
+        assert!(error.contains("invalid"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

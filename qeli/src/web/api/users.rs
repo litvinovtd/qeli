@@ -383,7 +383,7 @@ pub(crate) fn user_revision(user: &UserEntry) -> String {
     )
 }
 
-fn valid_user_revision(revision: &str) -> bool {
+pub(super) fn valid_user_revision(revision: &str) -> bool {
     revision.len() == 64
         && revision
             .bytes()
@@ -416,7 +416,7 @@ fn user_revision_is_stable_and_checks_credential_changes() {
     assert!(check_user_revision(None, Some(&entry)).is_ok());
 }
 
-fn invalid_user_revision() -> Json<Value> {
+pub(super) fn invalid_user_revision() -> Json<Value> {
     Json(
         json!({"ok": false, "kind": "invalid_user_revision", "error": "Expected a valid user revision"}),
     )
@@ -1412,7 +1412,28 @@ async fn saved_account_and_group_changes_are_pending_without_worker_confirmation
         UsersDb::load(&users_path).unwrap().groups["staff"].max_sessions,
         Some(2)
     );
-    let reply = delete_group_transaction(state, "staff".into())
+    let revision = group_revision(&UsersDb::load(&users_path).unwrap().groups["staff"]);
+    let before = std::fs::read(&users_path).unwrap();
+    for precondition in [Value::Null, json!("a".repeat(64))] {
+        let reply = upsert_group_transaction(
+            state.clone(),
+            "staff".into(),
+            json!({"expected_revision": precondition, "max_sessions": 10}),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(reply["kind"], "group_revision_conflict");
+        assert_eq!(reply["current_revision"], revision);
+        assert_eq!(std::fs::read(&users_path).unwrap(), before);
+    }
+    let refused = delete_group_transaction(state.clone(), "staff".into(), Some("a".repeat(64)))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(refused["kind"], "group_revision_conflict");
+    assert_eq!(std::fs::read(&users_path).unwrap(), before);
+    let reply = delete_group_transaction(state, "staff".into(), Some(revision))
         .await
         .unwrap()
         .0;
@@ -1515,7 +1536,49 @@ pub async fn list_groups(
         Ok(current) => current,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    Ok(Json(json!({ "ok": true, "groups": users.groups })))
+    let revisions: std::collections::BTreeMap<_, _> = users
+        .groups
+        .iter()
+        .map(|(name, group)| (name, group_revision(group)))
+        .collect();
+    Ok(Json(
+        json!({ "ok": true, "groups": users.groups, "revisions": revisions }),
+    ))
+}
+
+fn group_revision(group: &GroupTemplate) -> String {
+    super::config::config_revision(&json!(group).to_string())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The group changed or was removed. Reload and review before retrying.")]
+struct GroupRevisionConflict {
+    current: Option<String>,
+}
+
+impl GroupRevisionConflict {
+    fn response(&self) -> Json<Value> {
+        Json(json!({
+            "ok": false,
+            "kind": "group_revision_conflict",
+            "error": self.to_string(),
+            "current_revision": self.current,
+        }))
+    }
+}
+
+/// Omitted preconditions preserve compatibility. Explicit null requires a new group.
+fn check_group_revision(
+    expected: Option<Option<&str>>,
+    current: Option<&GroupTemplate>,
+) -> Result<(), GroupRevisionConflict> {
+    if let Some(expected) = expected {
+        let current = current.map(group_revision);
+        if current.as_deref() != expected {
+            return Err(GroupRevisionConflict { current });
+        }
+    }
+    Ok(())
 }
 
 /// Create or update a group template by name.
@@ -1538,6 +1601,14 @@ async fn upsert_group_transaction(
     if let Err(error) = super::require_json_object(&body) {
         return Ok(Json(super::err_json(error)));
     }
+    let expected = match body.get("expected_revision") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(revision)) if valid_user_revision(revision) => {
+            Some(Some(revision.as_str()))
+        }
+        _ => return Ok(Json(super::err_json("Expected a valid group revision"))),
+    };
     if name.trim().is_empty() {
         return Ok(Json(super::err_json("group name required")));
     }
@@ -1587,11 +1658,20 @@ async fn upsert_group_transaction(
     // when directory fsync leaves durability uncertain.
     let users_file = config.auth.users_file.clone();
     if let Err(e) = UsersDb::update_locked_checked(&users_file, |db| {
+        check_group_revision(
+            expected,
+            db.groups
+                .get(&name)
+                .or_else(|| config.auth.groups.get(&name)),
+        )?;
         db.groups.insert(name.clone(), group.clone());
         super::effective_users_from_external(&config, db.clone())
     })
     .map(|(_fresh, effective)| *users = effective)
     {
+        if let Some(conflict) = e.downcast_ref::<GroupRevisionConflict>() {
+            return Ok(conflict.response());
+        }
         log::error!("Failed to save users file after group upsert: {}", e);
         drop(users);
         return Ok(Json(
@@ -1617,8 +1697,14 @@ pub async fn delete_group(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(name): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
-    super::user_transaction(delete_group_transaction(state, name))
+    let expected = match headers.get("x-qeli-revision").map(|value| value.to_str()) {
+        None => None,
+        Some(Ok(revision)) if valid_user_revision(revision) => Some(revision.to_owned()),
+        _ => return Ok(Json(super::err_json("Expected a valid group revision"))),
+    };
+    super::user_transaction(delete_group_transaction(state, name, expected))
         .await
         .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
 }
@@ -1626,6 +1712,7 @@ pub async fn delete_group(
 async fn delete_group_transaction(
     state: Arc<ServerState>,
     name: String,
+    expected: Option<String>,
 ) -> Result<Json<Value>, AuthError> {
     let _config_write_guard = state.config_write_lock.lock().await;
     let config = match super::current_server_config(&state).await {
@@ -1636,6 +1723,12 @@ async fn delete_group_transaction(
     // Snapshot before mutating so a failed write can be undone (see create_user).
     let users_file = config.auth.users_file.clone();
     let existed = match UsersDb::update_locked_checked(&users_file, |db| {
+        check_group_revision(
+            expected.as_deref().map(Some),
+            db.groups
+                .get(&name)
+                .or_else(|| config.auth.groups.get(&name)),
+        )?;
         if config.auth.groups.contains_key(&name) {
             anyhow::bail!(
                 "group '{}' is defined inline in server.conf; remove that [group:*] section there",
@@ -1651,6 +1744,9 @@ async fn delete_group_transaction(
             existed
         }
         Err(e) => {
+            if let Some(conflict) = e.downcast_ref::<GroupRevisionConflict>() {
+                return Ok(conflict.response());
+            }
             log::error!("Failed to save users file after group delete: {}", e);
             drop(users);
             return Ok(Json(

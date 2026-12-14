@@ -96,7 +96,7 @@ pub async fn restart(
         Ok(value) => value,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    let (config, revision) = match super::current_server_config_with_revision(&state).await {
+    let (config, revision, source) = match super::current_server_config_snapshot(&state).await {
         Ok(config) => config,
         Err(error) => return Ok(Json(super::err_json(format!("restart refused: {error}")))),
     };
@@ -115,11 +115,24 @@ pub async fn restart(
     }
     match &state.worker_tx {
         Some(tx) => {
+            let Some(source) = source else {
+                return Ok(Json(super::err_json(
+                    "server has no on-disk configuration to restart",
+                )));
+            };
+            let startup = match source.seal_startup() {
+                Ok(startup) => startup,
+                Err(error) => {
+                    return Ok(Json(super::err_json(format!(
+                        "restart refused: cannot preserve the checked configuration: {error}"
+                    ))))
+                }
+            };
             let worker_pid = state
                 .metrics
                 .worker_pid
                 .load(std::sync::atomic::Ordering::Relaxed);
-            if tx.try_send(WorkerCmd::Restart).is_err() {
+            if tx.try_send(WorkerCmd::Restart(startup)).is_err() {
                 return Ok(Json(super::err_json(
                     "supervisor command queue is busy or closed; retry the restart",
                 )));

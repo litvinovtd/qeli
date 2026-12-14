@@ -22,7 +22,7 @@
           <strong x-text="operationLabel(entry)"></strong>
           <span class="font-mono break-all" x-text="entry.target" data-i18n-skip></span>
           <span class="text-slate-400" x-text="operationActor(entry)" data-i18n-skip></span>
-          <span class="badge" :class="entry.accepted === true ? 'badge-on' : 'badge-off'" x-text="operationResult(entry)"></span>
+          <span class="badge" :class="entry.outcome ? 'badge-blue' : entry.accepted === true ? 'badge-on' : 'badge-off'" x-text="operationResult(entry)"></span>
         </li>
       </template>
     </ul>
@@ -142,7 +142,12 @@ function logsPage() {
     operationTime(entry) { return new Date(entry.at * 1000).toLocaleString(window.qeliLang?.()); },
     operationActor(entry) { return entry.actor ? qeliTf('API token {}', entry.actor) : qeliT('Panel administrator'); },
     operationResult(entry) {
-      return qeliT(entry.accepted === true ? 'Accepted' : entry.accepted === false ? 'Failed' : 'Response received') + ' · ' + entry.status;
+      const partial = {
+        saved_unconfirmed: 'Saved without worker confirmation',
+        published_unconfirmed: 'Published, durability unconfirmed',
+        partial_restore: 'Restore may be partially applied',
+      }[entry.outcome];
+      return qeliT(partial || (entry.accepted === true ? 'Accepted' : entry.accepted === false ? 'Failed' : 'Response received')) + ' · ' + entry.status;
     },
     async loadOperations() {
       if (this.operationsLoading || this.destroyed) return;

@@ -14,17 +14,25 @@ pub fn read_config_text(path: &Path) -> std::io::Result<Zeroizing<String>> {
 /// Invalid/unreadable profiles keep diagnostics on stderr and are rejected by
 /// the normal runtime loader. A symlink or untrusted file cannot select a sink.
 pub fn peek_logging(path: &Path) -> (String, Option<String>, String) {
-    let fallback = || ("info".to_string(), None, "datetime".to_string());
     let Ok((snapshot, _)) = crate::config_source::load_client(path) else {
-        return fallback();
+        return ("info".to_string(), None, "datetime".to_string());
     };
     let (contents, trust) = snapshot.into_parts();
     let contents = Zeroizing::new(contents);
-    let Ok(config) = crate::config::parse_client_config_strict(&contents) else {
-        return fallback();
+    peek_snapshot(&contents, trust.check())
+}
+
+#[cfg(feature = "server")]
+pub fn peek_startup_logging(startup: &crate::StartupConfig) -> (String, Option<String>, String) {
+    peek_snapshot(startup.text(), startup.command_trust())
+}
+
+fn peek_snapshot(contents: &str, trust: Result<(), &str>) -> (String, Option<String>, String) {
+    let Ok(config) = crate::config::parse_client_config_strict(contents) else {
+        return ("info".to_string(), None, "datetime".to_string());
     };
     let logging = config.logging.clone();
-    let file = logging.file.and_then(|path| match trust.check() {
+    let file = logging.file.and_then(|path| match trust {
         Ok(()) => Some(path),
         Err(reason) => {
             eprintln!("qeli: ignoring logging.file — {reason}");
