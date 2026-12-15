@@ -140,6 +140,44 @@ async function main() {
     assert.equal(model.reservationEdits().length,0);
     assert.equal(model.form.allowed_networks[0],'192.168.10.0/24');
   });
+  await check('reservation reload refreshes both revisions and permissions without rebasing account drafts', async () => {
+    const profiles = ['old','new'].map(name => ({name,pool:{cidr:'10.9.0.0/24'}}));
+    const writes = [];
+    let account = {username:'alice', revision:'user-new', profiles:['new']};
+    const {model} = component('users.html','usersPage',{apiFetch:async (url, opts) => {
+      if (url === 'api/config') return {ok:true,revision:'config-new',config:{profiles}};
+      if (url === 'api/users') return {ok:true,users:account ? [account] : []};
+      if (url.endsWith('peer-policy')) return {ok:false};
+      const body = JSON.parse(opts.body);
+      writes.push(body);
+      if (body.expected_user_revision !== account.revision) return {ok:false,error:'stale account'};
+      return {ok:true,revision:'config-saved',requires_restart:true};
+    }});
+    model.reservationConfig = {revision:'config-old',profiles};
+    model.openEdit({username:'alice',revision:'user-old',profiles:['old'],allowed_networks:['192.168.0.0/24']});
+    model.form.allowed_networks[0] = '192.168.2.0/24';
+    const generalDraft = model.form;
+    model.reservationForm.rows[0].ipv4 = '10.9.0.9';
+    await model.saveReservations();
+    assert.equal(model.reservationForm.error,'stale account');
+    await model.reloadReservations();
+    assert.equal(model.reservationForm.revision,'config-new');
+    assert.equal(model.reservationForm.userRevision,'user-new');
+    assert.deepEqual(Array.from(model.reservationForm.rows, row => row.profile), ['new']);
+    assert.equal(model.form,generalDraft);
+    assert.equal(model.form.revision,'user-old');
+    assert.equal(model.form.allowed_networks[0],'192.168.2.0/24');
+    assert.deepEqual(Array.from(model.form.profiles),['old']);
+    model.reservationForm.rows[0].ipv4 = '10.9.0.10';
+    await model.saveReservations();
+    assert.equal(writes.length,2);
+    assert.deepEqual(writes.at(-1),{expected_revision:'config-new',expected_user_revision:'user-new',
+      edits:[{profile:'new',family:'ipv4',address:'10.9.0.10'}]});
+    account = null;
+    await model.reloadReservations();
+    assert.equal(model.reservationForm.userRevision,'');
+    assert.match(model.reservationForm.error,/changed or was removed/);
+  });
   await check('profile form groups IPv4 and IPv6 by login without overwriting another owner', () => {
     const {model} = component('config.html','configPage');
     model.cfg = {profiles:[{name:'reality',tun:{ip_mode:'dual'},pool:{
@@ -156,10 +194,39 @@ async function main() {
     assert.equal(model.reservationValue(0,'ipv6','router'),'fd42:1::10');
     model.removeProfileReservation(0,'router');
     assert.deepEqual(Array.from(model.reservationUsers(0)), ['bob']);
-    model.reservationDraft = {profile:'reality',user:'edge',ipv4:'10.9.0.41',ipv6:'fd42:1::41'};
+    model.openReservationDraft(0);
+    Object.assign(model.reservationDraft,{user:'edge',ipv4:'10.9.0.41',ipv6:'fd42:1::41'});
     model.commitReservationDraft(0);
     assert.equal(model.reservationValue(0,'ipv4','edge'),'10.9.0.41');
     assert.equal(model.reservationValue(0,'ipv6','edge'),'fd42:1::41');
+  });
+  await check('reservation draft follows the profile through rename and is cleared by confirmed deletion', async () => {
+    let description, accept = false;
+    const {model} = component('config.html','configPage',{qeliConfirm:async (_title,message) => {
+      description = message();
+      return accept;
+    }});
+    model.cfg = {profiles:[{name:'a',tun:{ip_mode:'dual'},pool:{}},{name:'b',tun:{ip_mode:'ipv4'},pool:{}}]};
+    model.openReservationDraft(0);
+    Object.assign(model.reservationDraft,{user:'alice',ipv4:'10.9.0.5',ipv6:'fd42:1::5'});
+    model.cfg.profiles[0].name = 'new-a';
+    assert.equal(model.isReservationDraftFor(0),true);
+    assert.equal(model.isReservationDraftFor(1),false);
+    model.commitReservationDraft(1);
+    assert.equal(model.hasReservationDraft(),true);
+    assert.equal(await model.removeProfile(0),false);
+    assert.match(description,/Discard unsaved reservation changes/);
+    assert.equal(model.isReservationDraftFor(0),true);
+    model.commitReservationDraft(0);
+    assert.equal(model.reservationValue(0,'ipv4','alice'),'10.9.0.5');
+    assert.equal(model.reservationValue(0,'ipv6','alice'),'fd42:1::5');
+    assert.equal(model.hasReservationDraft(),false);
+    model.openReservationDraft(0);
+    model.reservationDraft.user = 'bob';
+    accept = true;
+    assert.equal(await model.removeProfile(0),true);
+    assert.equal(model.hasReservationDraft(),false);
+    assert.equal(model.isReservationDraftFor(0),false);
   });
   await check('transport status distinguishes loading, stale and unavailable snapshots', async () => {
     let response = {ok:true, worker_ok:true, generated_at_ms:1796745600000, profiles:[
@@ -208,6 +275,95 @@ async function main() {
     assert.equal(model.metric(0),'—');
     assert.equal(model.queueWait({delivered_packets:0,wait_p95_upper_us:0}),'—');
     assert.equal(model.queueWait({delivered_packets:2,wait_p95_upper_us:2500}),'≤ 2.5 ms');
+  });
+  await check('transport attention expires with recent drops and keeps critical errors', async () => {
+    const recentAlert = {severity:'warning', code:'recent_session_drops', message:'3 drops in the last 60 s'};
+    const critical = {severity:'critical', message:'Worker unavailable'};
+    const bufferNote = {severity:'info', message:'Using the OS default receive buffer'};
+    const profile = {name:'udp-quic', status:'active', dropped:81, dropped_last_60s:3, alerts:[recentAlert, bufferNote]};
+    const broken = {name:'broken', status:'unavailable', alerts:[recentAlert, critical]};
+    let response = {ok:true, worker_ok:true, profiles:[profile, broken], summary:{dropped:81, dropped_last_60s:3}};
+    const {model, html} = component('transport.html','transportHealthPage',{apiFetch:async()=>response});
+    const lossCard = () => model.summaryCards.find(card => card.label === 'Packets dropped by server in the last 60 s');
+    const attention = () => model.summaryCards.find(card => card.label === 'Profiles needing attention').value;
+    await model.refresh();
+    model.statusFilter = 'attention';
+    assert.deepEqual(Array.from(model.visibleProfiles, p => p.name), ['broken', 'udp-quic']);
+    assert.equal(attention(), '2');
+    assert.equal(lossCard().value, '3');
+    assert.equal(lossCard().highlight, true);
+    assert.equal(model.priorityAlert(broken), critical);
+    assert.equal(model.attentionAlerts(profile).length, 1);
+    assert.match(html, /sessionMetric\(selectedProfile\.dropped\)/);
+    model.selectedName = profile.name;
+
+    response = {...response, profiles:[
+      {...profile, dropped_last_60s:0, alerts:[bufferNote]}, {...broken, alerts:[critical]},
+    ], summary:{dropped:81, dropped_last_60s:0}};
+    await model.refresh();
+    assert.deepEqual(Array.from(model.visibleProfiles, p => p.name), ['broken']);
+    assert.equal(attention(), '1');
+    assert.equal(lossCard().value, '0');
+    assert.equal(lossCard().highlight, false);
+    assert.equal(model.sessionMetric(model.selectedProfile.dropped), '81');
+    assert.deepEqual(Array.from(model.displayAlerts(model.selectedProfile)), [bufferNote]);
+
+    response = {...response, session_totals_available:false, profiles:[profile, broken],
+      summary:{dropped_last_60s:3}};
+    await model.refresh();
+    assert.equal(lossCard().value, '3');
+    response = {ok:false, error:'unavailable'};
+    await model.refresh();
+    assert.equal(lossCard().value, '—');
+    assert.deepEqual(Array.from(model.visibleProfiles, p => p.name), ['broken']);
+    assert.equal(model.priorityAlert(broken), critical);
+    assert.deepEqual(Array.from(model.displayAlerts(profile)), [bufferNote]);
+
+    response = {ok:true, worker_ok:true, profiles:[{...profile, alerts:[]}], summary:{dropped:81}};
+    await model.refresh();
+    assert.equal(lossCard().value, '—');
+    assert.equal(model.visibleProfiles.length, 0);
+  });
+  await check('transport clears sampled drops on expiry or polling pause without hiding an unready profile', async () => {
+    let now = 100000, id = 0;
+    const timers = new Map(), listeners = new Map();
+    const recent = {severity:'warning',code:'recent_session_drops',message:'old drops'};
+    const critical = {severity:'critical',message:"This profile's listeners are not ready. Check the server log."};
+    const response = {ok:true,worker_ok:true, profiles:[
+      {name:'up',status:'active',listeners_ready:true,alerts:[recent]},
+      {name:'down',status:'unavailable',listeners_ready:false,alerts:[critical]},
+    ],summary:{dropped_last_60s:81}};
+    const {model,context,html} = component('transport.html','transportHealthPage',{
+      apiFetch:async()=>response, Date:{now:()=>now},
+      setTimeout(fn,delay){timers.set(++id,{fn,delay}); return id;},
+      clearTimeout(timer){timers.delete(timer);},
+      CustomEvent:function(type, options) {this.type=type; this.detail=options.detail;},
+      window:{dispatchEvent(event){listeners.get(event.type)?.(event);}},
+    });
+    const names = () => Array.from(model.visibleProfiles,p=>p.name);
+    const value = () => model.summaryCards.at(-1).value;
+    assert.match(html, /@qeli-polling-change.window="\$event.detail.paused && clearRecentSnapshot\(\)"/);
+    listeners.set('qeli-polling-change',event=>event.detail.paused && model.clearRecentSnapshot());
+    model.statusFilter = 'attention';
+    await model.refresh();
+    assert.deepEqual(names(),['down','up']);
+    assert.equal(value(),'81');
+    const expiry = timers.get(model.recentExpiryTimer);
+    assert.equal(expiry.delay,60000);
+    now += 60000;
+    expiry.fn();
+    assert.deepEqual(names(),['down']);
+    assert.equal(value(),'—');
+    await model.refresh();
+    assert.equal(value(),'81');
+    context.qeliPausePolling();
+    assert.deepEqual(names(),['down']);
+    assert.equal(value(),'—');
+    assert.equal(model.priorityAlert(model.profiles[1]),critical);
+    await model.refresh(); // Manual refresh still works while the poll is paused.
+    assert.equal(value(),'81');
+    model.destroy();
+    assert.equal(timers.size,0);
   });
   await check('direct-peer refusals identify the pair and translate LAN pacing', () => {
     const {model, html} = component('transport.html', 'transportHealthPage', {

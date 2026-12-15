@@ -139,6 +139,48 @@ class ApiDocsTests(unittest.TestCase):
                 documented = re.findall(r"^\| `([^\x60]+)` \| \d{3}\b", guide["usage"], re.M)
                 self.assertCountEqual(documented, runtime)
 
+    def test_transport_health_distinguishes_recent_drops_from_current_session_totals(self):
+        for path in ("/api/v1/transport/health", "/api/transport/health"):
+            with self.subTest(path=path):
+                op = self.methods["get", path]
+                response = self.dereference(op["responses"]["200"])
+                validator = self.validator(response["content"]["application/json"]["schema"])
+                examples, _ = self.operation_example("get", path)
+                sample = json.loads(examples["response"])
+                for entry in (sample["summary"], sample["profiles"][0]):
+                    self.assertIn("dropped_last_60s", entry)
+                    entry["dropped"] = 81
+                    for count in (None, 0, 3):
+                        entry["dropped_last_60s"] = count
+                        validator.validate(sample)
+                    for invalid in (-1, "3"):
+                        entry["dropped_last_60s"] = invalid
+                        self.assertFalse(validator.is_valid(sample))
+                    entry["dropped_last_60s"] = 0
+
+    def test_ip_reservation_write_contract_requires_both_revisions(self):
+        route = self.methods["put", "/api/users/{username}/ip-reservations"]
+        self.assertNotIn(("put", "/api/v1/users/{username}/ip-reservations"), self.methods)
+        schema = route["requestBody"]["content"]["application/json"]["schema"]
+        validator = self.validator(schema)
+        body = {
+            "expected_revision": REVISION,
+            "expected_user_revision": "a" * 64,
+            "edits": [
+                {"profile": "main", "family": "ipv4", "address": "10.77.0.5"},
+                {"profile": "main", "family": "ipv6", "address": None},
+            ],
+        }
+        validator.validate(body)
+        for field in ("expected_revision", "expected_user_revision", "edits"):
+            self.assertFalse(validator.is_valid({key: value for key, value in body.items() if key != field}))
+        self.assertFalse(validator.is_valid({**body, "edits": []}))
+        self.assertFalse(validator.is_valid({**body, "edits": [{"profile": "main", "family": "ipv6"}]}))
+        response = self.dereference(route["responses"]["200"])
+        reply = self.validator(response["content"]["application/json"]["schema"])
+        reply.validate({"ok": True, "requires_restart": False, "revision": REVISION})
+        reply.validate({"ok": False, "kind": "config_conflict", "error": "Configuration changed"})
+
     def test_transport_routes_document_session_ids_and_typed_request_errors(self):
         response = self.dereference(self.methods["get", "/api/clients"]["responses"]["200"])
         schema = response["content"]["application/json"]["schema"]["oneOf"][0]

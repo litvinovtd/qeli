@@ -277,10 +277,15 @@ retransmissions and the latest candidate outcome. The bitrate is measured on the
 TCP carrier.
 
 **Status** shows worker availability, the last update, active sessions,
-profiles needing attention and packets dropped by the server. Find a profile by
+profiles needing attention and packets dropped by the server in the last 60 seconds. Find a profile by
 name, address, port or protocol. Select **Needs attention** to show profiles with
-warnings and enabled profiles whose worker is unavailable. Traffic and drops
-cover the current sessions. **No active sessions** describes the session count.
+warnings and enabled profiles whose worker is unavailable. The loss warning clears
+when there are no drops in the 60-second window, even if sessions are still open.
+The window includes drops from closed sessions. Critical errors do not expire on
+a timer; the running total for current sessions remains in the profile overview.
+**No active sessions** describes the session count.
+An enabled profile whose listeners are not ready appears as unavailable even if
+the worker is serving other profiles.
 The address and port come from the saved configuration. **Direct pairs** counts
 each pair of active client sessions once if at least one direction has a fresh
 report of a direct UDP or TCP path. A dash means the metric is unavailable.
@@ -293,6 +298,8 @@ can inspect effective policy, paths and grants and pause or resume a pair.
 
 The page polls every five seconds and suspends background polling in a hidden
 browser tab. On a read error, the page marks the retained snapshot as stale.
+When polling is paused or the loss snapshot expires, the last-60-seconds card
+shows a dash and old losses no longer put a profile in **Needs attention**.
 While the worker is unavailable, live counters show a dash.
 
 The status API and the Status page share asynchronous iptables discovery. If the tool is

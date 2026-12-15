@@ -153,6 +153,7 @@
       [/^● Online ×(\d+)$/, '● В сети ×$1'],
       [/^(\d+) outbound packet\(s\) were dropped by server backpressure\.$/, '$1 исходящих пакетов потеряно из-за backpressure сервера.'],
       [/^The server dropped (\d+) packet\(s\) in current sessions\.$/, 'Сервер отбросил пакеты в текущих сессиях ($1).'],
+      [/^The server dropped (\d+) packet\(s\) in the last 60 s\.$/, 'Сервер отбросил пакеты за последние 60 секунд ($1).'],
     ],
   };
 
@@ -454,6 +455,8 @@
       "Profile details": "Подробности профиля",
       "Overview": "Обзор",
       "Packets dropped by server": "Пакеты отброшены сервером",
+      "Packets dropped by server in the last 60 s": "Отброшено сервером за 60 с",
+      "Warnings and notes": "Предупреждения и примечания",
       "Traffic and drops cover currently connected sessions.": "Трафик и отброшенные пакеты учитываются по текущим сессиям.",
       "UDP receive queue": "Очередь приёма UDP",
       "Peak queue depth": "Пиковая глубина очереди",
@@ -735,6 +738,8 @@
       'Failed to load transport health: ': 'Не удалось загрузить состояние транспорта: ',
       'The data-plane worker is unavailable; this profile cannot accept tunnels.':
         'Рабочий процесс data plane недоступен; профиль не может принимать туннели.',
+      "This profile's listeners are not ready. Check the server log.":
+        'Слушатели этого профиля не готовы. Проверьте журнал сервера.',
       'NAT is enabled but iptables is unavailable; full-tunnel internet egress will fail.':
         'NAT включён, но iptables недоступен; выход в интернет через full-tunnel не заработает.',
       'UDP receive buffering is automatic but starts from the OS default; verify kernel buffer ceilings under load.':

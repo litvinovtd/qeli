@@ -1,4 +1,6 @@
-<div class="transport-page" x-data="transportHealthPage" @change.window="languageChanged()" x-cloak>
+<div class="transport-page" x-data="transportHealthPage" @change.window="languageChanged()"
+     @qeli-polling-change.window="$event.detail.paused && clearRecentSnapshot()"
+     @visibilitychange.document="expireRecentSnapshot()" x-cloak>
   <div class="transport-overview">
     <div class="transport-update" x-show="generatedAt">
       <span>Last update</span>
@@ -99,7 +101,7 @@
               <circle cx="12" cy="12" r="9" stroke-width="1.7"/><path d="M12 7v5m0 4h.01" stroke-width="2" stroke-linecap="round"/>
             </svg>
             <span x-text="rowAlertText(profile)" data-i18n-skip></span>
-            <span class="transport-more-alerts" x-show="profile.alerts.length > 1"
+            <span class="transport-more-alerts" x-show="attentionAlerts(profile).length > 1"
                   x-text="extraAlerts(profile)" data-i18n-skip></span>
           </div>
         </li>
@@ -148,11 +150,11 @@
               </dl>
               <p class="transport-detail-note">Traffic and drops cover currently connected sessions.</p>
             </section>
-            <section class="transport-detail-section" x-show="selectedProfile.alerts.length">
-              <h3>Warnings</h3>
+            <section class="transport-detail-section" x-show="displayAlerts(selectedProfile).length">
+              <h3>Warnings and notes</h3>
               <ul class="transport-alert-list" role="list">
-                <template x-for="(alert, index) in selectedProfile.alerts" :key="index">
-                  <li class="transport-row-alert" :data-severity="alert.severity"
+                <template x-for="(alert, index) in displayAlerts(selectedProfile)" :key="index">
+                  <li :class="alert.severity === 'info' ? 'transport-detail-note' : 'transport-row-alert'" :data-severity="alert.severity"
                       x-text="translate(alert.message)" data-i18n-skip></li>
                 </template>
               </ul>
@@ -446,6 +448,7 @@ function transportHealthPage() {
     language: typeof qeliLang === 'function' ? qeliLang() : 'en',
     loadSequence: 0, pendingLoads: 0, destroyed: false,
     query: '', statusFilter: 'all', selectedName: null, generatedAt: 0, timer: null,
+    recentDeadline: 0, recentExpiryTimer: null,
     detailView: 'overview', detailSequence: 0,
     officeAccounts: [], officeSelected: [], officePlan: null, officeError: '', officeMessage: '',
     officeLoading: false, officeBusy: false, officeRequest: 0,
@@ -470,6 +473,7 @@ function transportHealthPage() {
       this.closeDetails();
       qeliStopPoll(this.timer);
       this.timer = null;
+      this.clearRecentSnapshot();
     },
     async refresh(background = false) {
       if (this.destroyed || (background && this.pendingLoads)) return;
@@ -477,7 +481,7 @@ function transportHealthPage() {
       this.pendingLoads++;
       if (!background) this.loading = true;
       try {
-        const response = await apiFetch('api/transport/health');
+        const response = await apiFetch('api/transport/health', {cache:'no-store'});
         if (this.destroyed || sequence !== this.loadSequence) return;
         if (!response?.ok || !Array.isArray(response.profiles) ||
             response.profiles.some(profile => !profile || typeof profile.name !== 'string' || !Array.isArray(profile.alerts))) {
@@ -493,8 +497,12 @@ function transportHealthPage() {
           response.generated_at_ms <= 8.64e15 ? response.generated_at_ms : 0;
         this.loaded = true;
         this.error = '';
+        this.keepRecentSnapshot();
       } catch (error) {
-        if (!this.destroyed && sequence === this.loadSequence) this.error = error.message || 'Transport health is unavailable';
+        if (!this.destroyed && sequence === this.loadSequence) {
+          this.error = error.message || 'Transport health is unavailable';
+          this.clearRecentSnapshot();
+        }
       } finally {
         this.pendingLoads--;
         if (sequence === this.loadSequence) this.loading = false;
@@ -512,17 +520,40 @@ function transportHealthPage() {
     number(value) { return Number.isFinite(value) ? value.toLocaleString(this.language) : '—'; },
     metric(value, bytes = false) { return this.workerOk && Number.isFinite(value) ? (bytes ? this.fmt(value) : this.number(value)) : '—'; },
     sessionMetric(value, bytes = false) { return this.sessionTotalsAvailable ? this.metric(value, bytes) : '—'; },
+    clearRecentSnapshot() {
+      if (this.recentExpiryTimer !== null) clearTimeout(this.recentExpiryTimer);
+      this.recentExpiryTimer = null;
+      this.recentDeadline = 0;
+    },
+    keepRecentSnapshot() {
+      this.clearRecentSnapshot();
+      // Use the time of this successful read on the browser's clock, not the
+      // server's wall clock, which can be skewed or adjusted independently.
+      this.recentDeadline = Date.now() + 60000;
+      this.recentExpiryTimer = setTimeout(() => this.clearRecentSnapshot(), 60000);
+    },
+    expireRecentSnapshot() {
+      if (this.recentDeadline && !this.recentSnapshotFresh()) this.clearRecentSnapshot();
+    },
+    recentSnapshotFresh() { return !this.error && this.recentDeadline > Date.now(); },
     profileState(profile) {
       return this.workerOk && !this.sessionTotalsAvailable && profile.status === 'ready'
         ? 'session_totals_unavailable' : profile.status;
     },
+    displayAlerts(profile) {
+      return (profile.alerts || []).filter(alert => alert.code !== 'recent_session_drops' || this.recentSnapshotFresh());
+    },
+    attentionAlerts(profile) {
+      if (profile.status === 'disabled') return [];
+      return this.displayAlerts(profile).filter(alert => alert.severity === 'critical' || alert.severity === 'warning');
+    },
     priorityAlert(profile) {
-      if (profile.status === 'disabled') return null;
-      return profile.alerts?.find(alert => alert.severity === 'critical') || profile.alerts?.[0] || null;
+      const alerts = this.attentionAlerts(profile);
+      return alerts.find(alert => alert.severity === 'critical') || alerts[0] || null;
     },
     rowAlertSeverity(profile) { return this.priorityAlert(profile)?.severity || ''; },
     rowAlertText(profile) { return this.translate(this.priorityAlert(profile)?.message); },
-    extraAlerts(profile) { return '+' + this.number(profile.alerts.length - 1); },
+    extraAlerts(profile) { return '+' + this.number(Math.max(0, this.attentionAlerts(profile).length - 1)); },
     priority(profile) {
       const alert = this.priorityAlert(profile);
       if (alert?.severity === 'critical' || profile.status === 'unavailable') return 3;
@@ -546,12 +577,13 @@ function transportHealthPage() {
     },
     get summaryCards() {
       const attention = this.profiles.filter(profile => this.priority(profile) >= 2).length;
+      const recentDrops = this.recentSnapshotFresh() ? this.summary.dropped_last_60s : null;
       return [
         {label:'Total profiles', value:this.number(this.profiles.length)},
         {label:'Active sessions', value:this.sessionMetric(this.summary.sessions)},
         {label:'Profiles needing attention', value:this.number(attention), highlight:attention > 0},
-        {label:'Packets dropped by server', value:this.sessionMetric(this.summary.dropped),
-          highlight:this.sessionTotalsAvailable && this.workerOk && this.summary.dropped > 0},
+        {label:'Packets dropped by server in the last 60 s', value:this.metric(recentDrops),
+          highlight:this.workerOk && Number.isFinite(recentDrops) && recentDrops > 0},
       ];
     },
     queueDepth(queue) { return this.number(queue.queued_packets) + ' / ' + this.number(queue.limit_packets); },

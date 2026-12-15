@@ -933,8 +933,12 @@ paths:
       - Transport and Direct Peer
       summary: Read transport health and diagnostics
       description: Combines on-disk settings with current session state. `status` is `disabled`, `unavailable`,
-        `ready`, or `active`. `active_profiles` counts profiles with sessions. `dropped` aggregates several causes
-        across current sessions. `generated_at_ms` is Unix milliseconds. `advertised_routes` is a route count. `udp_receive_queue`
+        `ready`, or `active`. `listeners_ready` reflects the worker's per-profile readiness and is `null`
+        when it cannot be verified or the profile is disabled. `active_profiles` counts profiles with sessions.
+        `dropped` aggregates several causes
+        across current sessions. `dropped_last_60s` counts new drops for enabled profiles, including closed
+        sessions. It is `null` if unavailable; the summary is `null` if any enabled profile's count is unavailable.
+        `generated_at_ms` is Unix milliseconds. `advertised_routes` is a route count. `udp_receive_queue`
         can be `null` when metrics are unavailable. If `session_totals_available` is false, the session totals
         and zero values are unknown. Treat `ready` as no active sessions only when totals are available.
         `direct_pairs` counts unique pairs of active client sessions with a live grant and a fresh direct
@@ -942,8 +946,13 @@ paths:
       x-qeli-ru:
         summary: Состояние и диагностика транспортов
         description: Соединяет настройки на диске с состоянием текущих сессий. `status` принимает `disabled`, `unavailable`,
-          `ready`, `active`. `active_profiles` считает профили с сессиями. `dropped` относится к текущим сессиям
-          и включает несколько причин. `generated_at_ms` — Unix-миллисекунды. `advertised_routes` здесь число маршрутов.
+          `ready`, `active`. `listeners_ready` отражает готовность профиля в воркере; если её нельзя
+          проверить или профиль выключен, возвращается `null`. `active_profiles` считает профили с сессиями.
+          `dropped` относится к текущим сессиям
+          и включает несколько причин. `dropped_last_60s` считает новые отбрасывания в активированных
+          профилях, в том числе из завершившихся сессий. При недоступной метрике возвращается `null`;
+          сводка тоже возвращает `null`, если счётчик недоступен хотя бы для одного активированного профиля.
+          `generated_at_ms` — Unix-миллисекунды. `advertised_routes` здесь число маршрутов.
           `udp_receive_queue` может быть `null` при недоступности метрик. При `session_totals_available:false`
           сводные значения неизвестны. Статус `ready` означает отсутствие активных сессий только при доступной сводке.
           `direct_pairs` считает уникальные пары активных клиентских сессий
@@ -965,18 +974,21 @@ paths:
               "alerts": 0,
               "bytes_sent": 420000,
               "bytes_recv": 180000,
-              "dropped": 0
+              "dropped": 0,
+              "dropped_last_60s": 0
             },
             "profiles": [
               {
                 "name": "main",
                 "status": "active",
+                "listeners_ready": true,
                 "sessions": 2,
                 "direct_pairs": 1,
                 "streams": 2,
                 "bytes_sent": 420000,
                 "bytes_recv": 180000,
                 "dropped": 0,
+                "dropped_last_60s": 0,
                 "udp_receive_queue": null,
                 "alerts": [],
                 "endpoint": {"transport":"udp","address":"0.0.0.0","port":8448,"additional_listeners":[]},
@@ -5886,6 +5898,100 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+  /api/users/{username}/ip-reservations:
+    put:
+      operationId: put-api-users-username-ip-reservations
+      tags:
+      - Users and groups
+      summary: Save a user's per-profile IP reservations
+      description: Requires the current configuration revision from `GET /api/config` and the account revision
+        from `GET /api/users`. Set an IPv4 or IPv6 address, or use `null` to remove that reservation.
+        Each profile and family pair may appear only once. The profile must be enabled and allowed for the account.
+        A successful change is saved to disk without restarting the server. If either revision has changed, reload both
+        and review before retrying. Validation and revision errors use HTTP 200 with `ok:false`.
+      x-qeli-ru:
+        summary: Сохранить резервации IP пользователя по профилям
+        description: Нужны текущая ревизия конфигурации из `GET /api/config` и ревизия пользователя из `GET /api/users`.
+          Укажите IPv4, IPv6 либо `null` для удаления резервации. Каждую пару «профиль и семейство» указывайте только один раз.
+          Профиль должен быть включён и разрешён пользователю. Изменения сохраняются на диск без перезапуска.
+          Если ревизия изменилась, перечитайте обе перед повторной записью. Ошибки проверки и конфликты ревизий возвращаются как HTTP 200 с `ok:false`.
+      x-qeli-examples:
+        requestEn: |-
+          qpanel PUT /users/alice/ip-reservations \
+            --json '{"expected_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_user_revision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","edits":[{"profile":"main","family":"ipv4","address":"10.77.0.5"},{"profile":"main","family":"ipv6","address":null}]}'
+        requestRu: |-
+          qpanel PUT /users/alice/ip-reservations \
+            --json '{"expected_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_user_revision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","edits":[{"profile":"main","family":"ipv4","address":"10.77.0.5"},{"profile":"main","family":"ipv6","address":null}]}'
+        response: |-
+          {
+            "ok": true,
+            "requires_restart": true,
+            "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "snapshot": "1796724000-aaaaaaaaaaaa.conf"
+          }
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: username
+        in: path
+        required: true
+        schema: {type: string}
+        description: VPN account name.
+        x-qeli-ru: Имя учётной записи VPN.
+        example: alice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_revision, expected_user_revision, edits]
+              properties:
+                expected_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                expected_user_revision:
+                  $ref: '#/components/schemas/UserRevision'
+                edits:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [profile, family, address]
+                    properties:
+                      profile: {type: string, minLength: 1}
+                      family: {type: string, enum: [ipv4, ipv6]}
+                      address: {type: [string, 'null']}
+      responses:
+        '200':
+          description: Reservations saved, unchanged, or refused by validation.
+          x-qeli-ru: Резервации сохранены, не изменились или отклонены при проверке.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  required: [ok, requires_restart, revision]
+                  properties:
+                    ok: {const: true}
+                    requires_restart: {type: boolean}
+                    revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                    snapshot: {type: [string, 'null']}
+                - $ref: '#/components/schemas/ApiFailure'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/MediaType'
+        '429':
+          $ref: '#/components/responses/LockedOut'
+      x-qeli-body-limit-bytes: 16777216
   /api/groups:
     get:
       operationId: get-api-groups
@@ -10314,6 +10420,9 @@ components:
                     dropped:
                       type: integer
                       minimum: 0
+                    dropped_last_60s:
+                      type: [integer, 'null']
+                      minimum: 0
                 profiles:
                   type: array
                   items:
@@ -10328,6 +10437,8 @@ components:
                         - unavailable
                         - ready
                         - active
+                      listeners_ready:
+                        type: [boolean, 'null']
                       sessions:
                         type: integer
                         minimum: 0
@@ -10346,6 +10457,9 @@ components:
                       dropped:
                         type: integer
                         minimum: 0
+                      dropped_last_60s:
+                        type: [integer, 'null']
+                        minimum: 0
                       udp_receive_queue:
                         anyOf:
                         - $ref: '#/components/schemas/QueueSnapshot'
@@ -10361,6 +10475,8 @@ components:
                               - info
                               - warning
                               - critical
+                            code:
+                              type: string
                             message:
                               type: string
                           required:
@@ -10541,15 +10657,18 @@ components:
               bytes_sent: 420000
               bytes_recv: 180000
               dropped: 0
+              dropped_last_60s: 0
             profiles:
             - name: main
               status: active
+              listeners_ready: true
               sessions: 2
               direct_pairs: 1
               streams: 2
               bytes_sent: 420000
               bytes_recv: 180000
               dropped: 0
+              dropped_last_60s: 0
               udp_receive_queue: null
               alerts: []
               endpoint:

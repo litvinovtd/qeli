@@ -1181,7 +1181,7 @@ async fn forward_udp_uplink_packet(
     bandwidth_limit: &Option<Arc<std::sync::atomic::AtomicU32>>,
     upload_tx: &Option<mpsc::Sender<ServerTunPacket>>,
     recv_ctr: &Arc<std::sync::atomic::AtomicU64>,
-    client_dropped: &Arc<std::sync::atomic::AtomicU64>,
+    client_dropped: &super::session_drops::SessionDropCounter,
 ) {
     #[cfg(feature = "experimental-peer-control")]
     if super::peer_control::handle_frame(profile, session_id, addr.ip(), &packet).await {
@@ -1307,7 +1307,7 @@ async fn forward_udp_uplink_packet(
         .as_ref()
         .is_none_or(|tx| tx.try_send(packet).is_err())
     {
-        client_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        client_dropped.record(1);
         profile
             .udp_buffer_counters
             .note_internal_drop(InternalDrop::QueueFull);
@@ -1605,7 +1605,7 @@ struct UdpClient {
     upload_tx: Option<mpsc::Sender<ServerTunPacket>>,
     /// Shared with `SessionShared::dropped`, so local ingress-pool pressure is visible in
     /// `list-clients` instead of becoming an unexplained wire loss.
-    dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    dropped: Arc<super::session_drops::SessionDropCounter>,
     /// When the client first appeared — used to evict stale AwaitingAuth entries
     created_at: std::time::Instant,
     connection_id: [u8; 4],
@@ -2810,7 +2810,7 @@ struct UdpPreparedUplink {
     bandwidth_limit: Option<Arc<std::sync::atomic::AtomicU32>>,
     upload_tx: Option<mpsc::Sender<ServerTunPacket>>,
     recv_ctr: Arc<std::sync::atomic::AtomicU64>,
-    client_dropped: Arc<std::sync::atomic::AtomicU64>,
+    client_dropped: Arc<super::session_drops::SessionDropCounter>,
 }
 
 /// Convert one authenticated plaintext record into the same bounded uplink work used by the
@@ -2864,9 +2864,7 @@ fn prepare_udp_roaming_uplink(
                 }
             });
         let total_drops = pool_exhausted_drops.saturating_add(oversize_drops);
-        client
-            .dropped
-            .fetch_add(total_drops, std::sync::atomic::Ordering::Relaxed);
+        client.dropped.record(total_drops);
         for _ in 0..pool_exhausted_drops {
             profile
                 .udp_buffer_counters
@@ -3188,9 +3186,7 @@ async fn handle_udp_roaming_ingress(
                     error,
                     UdpRoamingControlError::PoolExhausted | UdpRoamingControlError::Oversize
                 ) {
-                    client
-                        .dropped
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    client.dropped.record(1);
                 }
                 match error {
                     UdpRoamingControlError::PoolExhausted => profile
@@ -3879,9 +3875,7 @@ async fn handle_udp_datagram(
                 payload
             };
             let Some(mut plaintext) = tun_tx.pool.try_acquire() else {
-                client
-                    .dropped
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                client.dropped.record(1);
                 profile
                     .udp_buffer_counters
                     .note_internal_drop(InternalDrop::PoolExhausted);
@@ -3893,9 +3887,7 @@ async fn handle_udp_datagram(
                 return;
             };
             if payload.len() > plaintext.capacity() {
-                client
-                    .dropped
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                client.dropped.record(1);
                 profile
                     .udp_buffer_counters
                     .note_internal_drop(InternalDrop::Oversize);
@@ -3959,9 +3951,7 @@ async fn handle_udp_datagram(
                             }
                         });
                 let total_drops = pool_exhausted_drops.saturating_add(oversize_drops);
-                client
-                    .dropped
-                    .fetch_add(total_drops, std::sync::atomic::Ordering::Relaxed);
+                client.dropped.record(total_drops);
                 for _ in 0..pool_exhausted_drops {
                     profile
                         .udp_buffer_counters
@@ -4166,7 +4156,7 @@ async fn handle_udp_datagram(
                 {
                     // Never await a full per-client pacing queue in this shared receive loop:
                     // one capped peer must not head-of-line block every UDP session.
-                    client_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    client_dropped.record(1);
                     profile
                         .udp_buffer_counters
                         .note_internal_drop(InternalDrop::QueueFull);
@@ -5005,7 +4995,9 @@ async fn handle_udp_auth(
     // (read by list-clients) point at the SAME AtomicU64, so UDP receives are
     // accounted (RECV used to be stuck at 0 — never incremented on UDP).
     let bytes_recv = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let dropped = Arc::new(super::session_drops::SessionDropCounter::new(
+        profile.recent_session_drops.clone(),
+    ));
 
     // Reserve the packet numbers the AuthOK just consumed.
     //
@@ -5718,9 +5710,7 @@ async fn handle_udp_auth(
                                             log::debug!(
                                                 "server UDP recordizer dropped a packet: {error}"
                                             );
-                                            writer_session
-                                                .dropped
-                                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                            writer_session.dropped.record(1);
                                         }
                                     }
                                 } else {
@@ -5757,9 +5747,7 @@ async fn handle_udp_auth(
                     &mut encrypted_record,
                     &mut padding,
                 ) {
-                    writer_session
-                        .dropped
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    writer_session.dropped.record(1);
                     continue;
                 }
                 encrypted_records.push(encrypted_record.clone());
@@ -5867,9 +5855,7 @@ async fn handle_udp_auth(
                                         "UDP writer for {} could not fragment a data record: {}",
                                         egress.peer, error
                                     );
-                                    writer_session
-                                        .dropped
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    writer_session.dropped.record(1);
                                     break 'budget_attempt;
                                 }
                             };
@@ -5898,7 +5884,7 @@ async fn handle_udp_auth(
                             if !writer_egress.snapshot_is_current(&egress) {
                                 budget_restarts += 1;
                                 if budget_restarts > 2 {
-                                    writer_session.dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    writer_session.dropped.record(1);
                                     break 'budget_attempt;
                                 }
                                 continue 'budget_attempt;
@@ -5972,9 +5958,7 @@ async fn handle_udp_auth(
                                     );
                                     continue 'budget_attempt;
                                 }
-                                writer_session
-                                    .dropped
-                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                writer_session.dropped.record(1);
                                 log::warn!(
                                     "UDP writer for {} dropped a fragmented record after send failure: {}",
                                     egress.peer, error
@@ -6008,7 +5992,7 @@ async fn handle_udp_auth(
                         if !writer_egress.snapshot_is_current(&egress) {
                             budget_restarts += 1;
                             if budget_restarts > 2 {
-                                writer_session.dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                writer_session.dropped.record(1);
                                 break 'budget_attempt;
                             }
                             continue 'budget_attempt;
@@ -6035,9 +6019,7 @@ async fn handle_udp_auth(
                                 continue 'budget_attempt;
                             }
                             Err(error) => {
-                                writer_session
-                                    .dropped
-                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                writer_session.dropped.record(1);
                                 log::warn!(
                                     "UDP writer for {} dropped a record after send failure: {}",
                                     egress.peer, error
@@ -6217,7 +6199,7 @@ async fn handle_new_udp_client(
             bytes_recv: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             bandwidth_limit_mbps: None,
             upload_tx: None,
-            dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            dropped: Default::default(),
             created_at: now,
             connection_id,
             quic_enabled: quic_detected,

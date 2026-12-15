@@ -24,6 +24,7 @@ pub mod pool;
 pub mod preflight;
 pub mod reality;
 mod roaming_metrics;
+mod session_drops;
 mod tun_dispatch;
 mod tun_metrics;
 pub mod udp_handler;
@@ -721,7 +722,7 @@ mod client_route_tests {
             connected_at: std::time::Instant::now(),
             bytes_sent: Arc::new(AtomicU64::new(0)),
             bytes_recv: Arc::new(AtomicU64::new(0)),
-            dropped: Arc::new(AtomicU64::new(0)),
+            dropped: Default::default(),
             bandwidth_limit_mbps: Arc::new(AtomicU32::new(0)),
             rates: DirectionalRateBuckets::new(),
             cover_budget: crate::protocol::Shaper::shared_budget(
@@ -1137,6 +1138,7 @@ pub struct ProfileRuntime {
     /// Aggregate local UDP diagnostics across this profile's SO_REUSEPORT workers.
     tun_metrics: Arc<tun_metrics::TunMetrics>,
     pub(crate) udp_buffer_counters: Arc<crate::transport_core::udp_buffer::UdpBufferCounters>,
+    pub(crate) recent_session_drops: Arc<session_drops::RecentSessionDrops>,
     /// Worker-lifetime TCP outcomes; UDP outcomes live in the shared registry itself.
     pub(crate) tcp_roaming_metrics: roaming_metrics::TcpRoamingMetrics,
     /// Generation-safe CID/session ownership shared by every UDP listener and worker.
@@ -6967,6 +6969,7 @@ async fn run_profile_generation(
         udp_buffer_counters: Arc::new(
             crate::transport_core::udp_buffer::UdpBufferCounters::default(),
         ),
+        recent_session_drops: Default::default(),
         tun_metrics: Arc::new(tun_metrics::TunMetrics::default()),
         tcp_roaming_metrics: roaming_metrics::TcpRoamingMetrics::default(),
         #[cfg(feature = "experimental-roaming")]
@@ -7413,9 +7416,7 @@ async fn run_profile_generation(
                                     );
                                 }
                                 if fragmented.is_none() {
-                                    session
-                                        .dropped
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    session.dropped.record(1);
                                     continue;
                                 }
                             }
@@ -7441,15 +7442,11 @@ async fn run_profile_generation(
                                 // bounded plaintext so boundaries can be changed without
                                 // crossing bonded streams.
                                 let Some(mut queued) = wire_pool.try_acquire() else {
-                                    session
-                                        .dropped
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    session.dropped.record(1);
                                     continue;
                                 };
                                 if packet.len() > queued.capacity() {
-                                    session
-                                        .dropped
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    session.dropped.record(1);
                                     continue;
                                 }
                                 queued.as_vec_mut().extend_from_slice(packet);

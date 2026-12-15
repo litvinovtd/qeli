@@ -1346,11 +1346,24 @@ function usersPage() {
       draft.loading = true;
       draft.error = '';
       try {
-        const d = await apiFetch('api/config');
+        const [d, accounts] = await Promise.all([
+          apiFetch('api/config', {cache:'no-store'}),
+          apiFetch('api/users', {cache:'no-store'}),
+        ]);
         if (!current()) return;
-        if (!d.ok || !d.revision || !Array.isArray(d.config?.profiles)) throw new Error(d.error || this.qeliT('Request failed'));
+        if (!d.ok || typeof d.revision !== 'string' || !d.revision.trim() || !Array.isArray(d.config?.profiles)) {
+          throw new Error(d.error || this.qeliT('Request failed'));
+        }
+        if (!accounts.ok || !Array.isArray(accounts.users)) throw new Error(accounts.error || this.qeliT('Request failed'));
+        const user = accounts.users.find(user => user.username === owner.username);
+        if (typeof user?.revision !== 'string' || !user.revision.trim()) {
+          draft.userRevision = '';
+          throw new Error('The user changed or was removed. Reload and review before retrying.');
+        }
         this.reservationConfig = {revision:d.revision, profiles:d.config.profiles};
-        this.reservationForm = this.makeReservationForm(owner.username, draft.allowed, draft.userRevision);
+        // Refresh the reservation editor only. Advancing the revision of the
+        // existing General/Networks draft would let it overwrite newer account data.
+        this.reservationForm = this.makeReservationForm(owner.username, user.profiles, user.revision);
       } catch (e) {
         if (current()) draft.error = this.qeliT(e.message);
       } finally {

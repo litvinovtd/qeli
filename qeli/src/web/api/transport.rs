@@ -114,6 +114,7 @@ pub async fn health(
     let mut total_sent = 0u64;
     let mut total_recv = 0u64;
     let mut total_dropped = 0u64;
+    let mut total_dropped_last_60s = worker_ok.then_some(0u64);
     let mut active_profiles = 0usize;
 
     for profile in &config.profiles {
@@ -122,28 +123,40 @@ pub async fn health(
         let sent = stats.bytes_sent;
         let recv = stats.bytes_recv;
         let dropped = stats.dropped;
+        let listeners_ready = if profile.enabled && worker_ok {
+            profile_listener_readiness(packet_path.as_ref(), &profile.name)
+        } else {
+            None
+        };
+        let dropped_last_60s = if profile.enabled && worker_ok {
+            recent_session_drops(packet_path.as_ref(), &profile.name)
+        } else {
+            None
+        };
         let streams = stats.streams;
 
         total_sent = total_sent.saturating_add(sent);
         total_recv = total_recv.saturating_add(recv);
         total_dropped = total_dropped.saturating_add(dropped);
+        if profile.enabled {
+            total_dropped_last_60s = total_dropped_last_60s
+                .zip(dropped_last_60s)
+                .map(|(total, count)| total.saturating_add(count));
+        }
         if sessions > 0 {
             active_profiles += 1;
         }
 
+        let (status, critical) =
+            profile_status(profile.enabled, worker_ok, listeners_ready, sessions);
         let mut alerts = Vec::new();
-        if profile.enabled && !worker_ok {
+        if let Some(message) = critical {
             alerts.push(json!({
                 "severity": "critical",
-                "message": "The data-plane worker is unavailable; this profile cannot accept tunnels.",
+                "message": message,
             }));
         }
-        if dropped > 0 {
-            alerts.push(json!({
-                "severity": "warning",
-                "message": format!("The server dropped {dropped} packet(s) in current sessions."),
-            }));
-        }
+        alerts.extend(recent_drop_alert(dropped_last_60s));
         if profile.routing.nat.enabled {
             if let Some(warning) = &nat_warning {
                 alerts.push(json!({
@@ -157,7 +170,7 @@ pub async fn health(
             && profile.performance.udp.recv_buffer_size == 0
         {
             alerts.push(json!({
-                "severity": "warning",
+                "severity": "info",
                 "message": "UDP receive buffering is automatic but starts from the OS default; verify kernel buffer ceilings under load.",
             }));
         }
@@ -171,19 +184,10 @@ pub async fn health(
             }));
         }
 
-        let status = if !profile.enabled {
-            "disabled"
-        } else if !worker_ok {
-            "unavailable"
-        } else if sessions == 0 {
-            "ready"
-        } else {
-            "active"
-        };
-
         profiles.push(json!({
             "name": profile.name,
             "status": status,
+            "listeners_ready": listeners_ready,
             "sessions": sessions,
             "direct_pairs": packet_path.as_ref().filter(|_| worker_ok)
                 .and_then(|message| diagnostic::<u64>(message, "direct_pairs", &profile.name)),
@@ -191,6 +195,7 @@ pub async fn health(
             "bytes_sent": sent,
             "bytes_recv": recv,
             "dropped": dropped,
+            "dropped_last_60s": dropped_last_60s,
             "udp_receive_queue": queue_profiles.get(&profile.name),
             "packet_path": packet_path.as_ref().map(|message| json!({
                 "worker_pid": message.get("worker_pid").and_then(Value::as_u64),
@@ -274,13 +279,11 @@ pub async fn health(
 
     let alert_count = profiles
         .iter()
-        .map(|profile| {
-            profile
-                .get("alerts")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len)
-        })
-        .sum::<usize>();
+        .filter(|profile| profile["status"] != "disabled")
+        .filter_map(|profile| profile["alerts"].as_array())
+        .flatten()
+        .filter(|alert| matches!(alert["severity"].as_str(), Some("critical" | "warning")))
+        .count();
     Ok(Json(json!({
         "ok": true,
         "worker_ok": worker_ok,
@@ -297,6 +300,7 @@ pub async fn health(
             "bytes_sent": total_sent,
             "bytes_recv": total_recv,
             "dropped": total_dropped,
+            "dropped_last_60s": total_dropped_last_60s,
         },
         "profiles": profiles,
     })))
@@ -350,6 +354,51 @@ fn diagnostic<T: serde::de::DeserializeOwned>(
     serde_json::from_value(message.get(key)?.get(profile)?.clone()).ok()
 }
 
+fn recent_session_drops(message: Option<&Value>, profile: &str) -> Option<u64> {
+    message?.get("session_drops_60s")?.get(profile)?.as_u64()
+}
+
+fn profile_listener_readiness(message: Option<&Value>, profile: &str) -> Option<bool> {
+    let readiness = message?.get("profile_readiness")?.as_object()?;
+    // A worker reporting its registry knows that an omitted profile is not live.
+    // Older workers without this field cannot report individual readiness.
+    readiness.get(profile).map_or(Some(false), Value::as_bool)
+}
+
+fn profile_status(
+    enabled: bool,
+    worker_ok: bool,
+    listeners_ready: Option<bool>,
+    sessions: usize,
+) -> (&'static str, Option<&'static str>) {
+    if !enabled {
+        ("disabled", None)
+    } else if !worker_ok {
+        (
+            "unavailable",
+            Some("The data-plane worker is unavailable; this profile cannot accept tunnels."),
+        )
+    } else if listeners_ready == Some(false) {
+        (
+            "unavailable",
+            Some("This profile's listeners are not ready. Check the server log."),
+        )
+    } else if sessions == 0 {
+        ("ready", None)
+    } else {
+        ("active", None)
+    }
+}
+
+fn recent_drop_alert(dropped_last_60s: Option<u64>) -> Option<Value> {
+    let count = dropped_last_60s.filter(|&count| count > 0)?;
+    Some(json!({
+        "severity": "warning",
+        "code": "recent_session_drops",
+        "message": format!("The server dropped {count} packet(s) in the last 60 s."),
+    }))
+}
+
 fn receive_queue_profiles(live: Option<&Value>) -> BTreeMap<String, QueueSnapshot> {
     let parsed = live
         .filter(|value| value.get("ok").and_then(Value::as_bool) == Some(true))
@@ -393,6 +442,53 @@ mod tests {
         ] {
             assert!(receive_queue_profiles(Some(&live)).is_empty());
         }
+    }
+
+    #[test]
+    fn recent_alert_uses_worker_window_and_not_the_active_session_total() {
+        let packet_path = json!({
+            "session_drops_60s": {"recent": 3, "quiet": 0, "invalid": "81"},
+            "losses": {"quiet": {"queue": 81}, "legacy": {"queue": 81}},
+        });
+        let recent = recent_session_drops(Some(&packet_path), "recent");
+        let alert = recent_drop_alert(recent).unwrap();
+        assert_eq!(alert["code"], "recent_session_drops");
+        assert_eq!(
+            alert["message"],
+            "The server dropped 3 packet(s) in the last 60 s."
+        );
+        assert_eq!(recent_session_drops(Some(&packet_path), "quiet"), Some(0));
+        assert!(recent_drop_alert(Some(0)).is_none());
+        for profile in ["invalid", "legacy", "unknown"] {
+            assert_eq!(recent_session_drops(Some(&packet_path), profile), None);
+        }
+        assert!(recent_drop_alert(None).is_none());
+    }
+
+    #[test]
+    fn healthy_worker_does_not_mask_a_missing_or_unready_profile() {
+        let worker = json!({"profile_readiness": {"ready": true, "starting": false}});
+        let status = |profile, sessions| {
+            profile_status(
+                true,
+                true,
+                profile_listener_readiness(Some(&worker), profile),
+                sessions,
+            )
+        };
+        assert_eq!(status("ready", 0), ("ready", None));
+        assert_eq!(status("ready", 1), ("active", None));
+        for profile in ["starting", "missing"] {
+            let (state, critical) = status(profile, 1);
+            assert_eq!(state, "unavailable");
+            assert!(critical.unwrap().contains("listeners"));
+        }
+        assert_eq!(
+            profile_status(false, false, Some(false), 0),
+            ("disabled", None)
+        );
+        assert_eq!(profile_listener_readiness(Some(&json!({})), "legacy"), None);
+        assert_eq!(profile_status(true, true, None, 0), ("ready", None));
     }
 
     #[test]

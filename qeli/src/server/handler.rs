@@ -564,7 +564,7 @@ pub struct SessionShared {
     /// Outbound packets dropped because the client writer channel was full — i.e.
     /// rate-limit / slow-client backpressure. Surfaced in `list-clients` so the
     /// loss is observable instead of silent.
-    pub dropped: Arc<AtomicU64>,
+    pub(crate) dropped: Arc<super::session_drops::SessionDropCounter>,
     pub bandwidth_limit_mbps: Arc<AtomicU32>,
     /// Independent aggregate (all-streams) upload/download token buckets. Each
     /// direction enforces `bandwidth_limit_mbps` across the whole session, not
@@ -731,7 +731,7 @@ impl SessionShared {
         if writer.try_send(packet).is_ok() {
             self.bytes_sent.fetch_add(len, Ordering::Relaxed);
         } else {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+            self.dropped.record(1);
         }
     }
 
@@ -1721,7 +1721,9 @@ where
                 connected_at: Instant::now(),
                 bytes_sent: Arc::new(AtomicU64::new(0)),
                 bytes_recv: Arc::new(AtomicU64::new(0)),
-                dropped: Arc::new(AtomicU64::new(0)),
+                dropped: Arc::new(super::session_drops::SessionDropCounter::new(
+                    profile.recent_session_drops.clone(),
+                )),
                 bandwidth_limit_mbps: Arc::new(AtomicU32::new(initial_bandwidth_mbps)),
                 rates: DirectionalRateBuckets::new(),
                 cover_budget: crate::protocol::Shaper::shared_budget(

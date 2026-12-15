@@ -749,16 +749,16 @@
                   <button type="button" class="btn btn-danger btn-sm" @click="removeProfileReservation(activeTab, user)">Remove reservation</button>
                 </div>
               </template>
-              <div x-show="reservationDraft.profile === cfg.profiles[activeTab].name" class="grid grid-cols-1 md:grid-cols-3 gap-3 px-3 py-2 rounded-lg border" style="border-color:var(--line)">
+              <div x-show="isReservationDraftFor(activeTab)" class="grid grid-cols-1 md:grid-cols-3 gap-3 px-3 py-2 rounded-lg border" style="border-color:var(--line)">
                 <label><span class="field-label">Username</span><input type="text" class="inp font-mono" x-model="reservationDraft.user"></label>
                 <label x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'"><span class="field-label">IPv4</span><input type="text" class="inp font-mono" x-model="reservationDraft.ipv4"></label>
                 <label x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'"><span class="field-label">IPv6</span><input type="text" class="inp font-mono" x-model="reservationDraft.ipv6"></label>
                 <div class="flex flex-wrap gap-2">
                   <button type="button" class="btn btn-ghost btn-sm" @click="commitReservationDraft(activeTab)">Add reservation</button>
-                  <button type="button" class="btn btn-ghost btn-sm" @click="reservationDraft = {}">Cancel</button>
+                  <button type="button" class="btn btn-ghost btn-sm" @click="clearReservationDraft()">Cancel</button>
                 </div>
               </div>
-              <button type="button" class="btn btn-ghost btn-sm" x-show="reservationDraft.profile !== cfg.profiles[activeTab].name"
+              <button type="button" class="btn btn-ghost btn-sm" x-show="!isReservationDraftFor(activeTab)"
                 @click="openReservationDraft(activeTab)">+ Add reservation</button>
             </div>
           </div>
@@ -1962,7 +1962,7 @@ function configPage() {
           if (def?.ok === true && def.profile && typeof def.profile === 'object' && !Array.isArray(def.profile)) this.defaultProfile = JSON.parse(JSON.stringify(def.profile));
           else this.defaultsError = 'New profile defaults were not loaded. Reload before adding a profile.';
         }
-        this.reservationDraft = {};
+        this.clearReservationDraft();
         this.view = kind; this.revision = d.revision; this.needsFullRestart = !!d.needs_full_restart;
         this.loaded = true; this.dirty = false; success = true;
       } catch (e) {
@@ -2506,24 +2506,40 @@ function configPage() {
       const cfg = this.cfg, profile = cfg.profiles[i];
       if (!profile || !this.beginAction('remove')) return false;
       const snapshot = JSON.stringify(profile);
+      const draftStamp = () => this.reservationDraftOwner === profile ? JSON.stringify(this.reservationDraft) : null;
+      const reservation = draftStamp();
+      const discardDraft = reservation !== null && this.hasReservationDraft();
       try {
-        if (!await qeliConfirm('Remove profile', () => qeliTf('Remove profile "{}"?',profile.name || i),{danger:true,label:'Remove'})) return false;
-        if (this.destroyed || this.cfg !== cfg || JSON.stringify(profile) !== snapshot) return false;
+        if (!await qeliConfirm('Remove profile', () => qeliTf('Remove profile "{}"?',profile.name || i)
+          + (discardDraft ? '\n' + this.qeliT('Discard unsaved reservation changes?') : ''),{danger:true,label:'Remove'})) return false;
+        if (this.destroyed || this.cfg !== cfg || JSON.stringify(profile) !== snapshot || draftStamp() !== reservation) return false;
         const index = cfg.profiles.indexOf(profile); if (index < 0) return false;
+        if (this.reservationDraftOwner === profile) this.clearReservationDraft();
         cfg.profiles.splice(index,1); this.activeTab = cfg.profiles.length ? 0 : '__global'; this.markDirty(); return true;
       } finally { this.action = null; }
     },
 
     reservationDraft: {},
+    reservationDraftOwner: null,
+    isReservationDraftFor(pi) {
+      return this.reservationDraftOwner !== null && this.reservationDraftOwner === this.cfg?.profiles?.[pi];
+    },
+    clearReservationDraft() {
+      this.reservationDraft = {};
+      this.reservationDraftOwner = null;
+    },
     hasReservationDraft() {
       return ['user','ipv4','ipv6'].some(field => (this.reservationDraft[field] || '').trim());
     },
     openReservationDraft(pi) {
+      const profile = this.cfg?.profiles?.[pi];
+      if (!profile || this.isReservationDraftFor(pi)) return;
       if (this.hasReservationDraft()) {
         this.$dispatch('notify', {msg:this.qeliT('Finish or cancel the reservation draft in its profile first.'),type:'error'});
         return;
       }
-      this.reservationDraft = {profile:this.cfg.profiles[pi].name,user:'',ipv4:'',ipv6:''};
+      this.reservationDraftOwner = profile;
+      this.reservationDraft = {user:'',ipv4:'',ipv6:''};
     },
     reservationMap(pi, family) {
       const pool = this.cfg?.profiles?.[pi]?.pool;
@@ -2571,8 +2587,8 @@ function configPage() {
     },
     commitReservationDraft(pi) {
       const draft = this.reservationDraft;
+      if (!this.isReservationDraftFor(pi)) return;
       const profile = this.cfg.profiles[pi];
-      if (!profile || profile.name !== draft.profile) return;
       const user = draft.user.trim();
       if (!this.validReservationUser(pi, user)) return;
       const ipv4 = profile.tun.ip_mode === 'ipv6' ? '' : draft.ipv4.trim();
@@ -2583,7 +2599,7 @@ function configPage() {
       }
       if (ipv4) this.setProfileReservation(pi, 'ipv4', user, ipv4);
       if (ipv6) this.setProfileReservation(pi, 'ipv6', user, ipv6);
-      this.reservationDraft = {};
+      this.clearReservationDraft();
     },
 
     parseIpv6Cidr(value) {

@@ -1504,6 +1504,15 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
         }
         "queue-stats" => {
             let profiles = state.profiles.read().await;
+            let profile_readiness: std::collections::BTreeMap<_, _> = profiles
+                .iter()
+                .map(|(name, profile)| {
+                    (
+                        name.clone(),
+                        profile.ready.load(std::sync::atomic::Ordering::Acquire),
+                    )
+                })
+                .collect();
             let buffers: std::collections::BTreeMap<_, _> = profiles
                 .iter()
                 .map(|(name, profile)| {
@@ -1520,6 +1529,10 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             let tun_pipeline: std::collections::BTreeMap<_, _> = profiles
                 .iter()
                 .map(|(name, profile)| (name.clone(), profile.tun_metrics.snapshot()))
+                .collect();
+            let session_drops_60s: std::collections::BTreeMap<_, _> = profiles
+                .iter()
+                .map(|(name, profile)| (name.clone(), profile.recent_session_drops.last_minute()))
                 .collect();
             let losses: std::collections::BTreeMap<_, _> = profiles
                 .iter()
@@ -1562,7 +1575,9 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 clients: None,
                 message: Some(
                     serde_json::json!({"profiles": queues, "scope": "udp_batch_handoff", "data_fragmentation": fragmentation, "udp_socket_buffers": buffers,
-                        "losses": losses, "tun_pipeline": tun_pipeline, "direct_pairs": direct_pairs, "worker_pid": std::process::id()})
+                        "losses": losses, "tun_pipeline": tun_pipeline, "direct_pairs": direct_pairs,
+                        "profile_readiness": profile_readiness, "session_drops_60s": session_drops_60s,
+                        "worker_pid": std::process::id()})
                         .to_string(),
                 ),
             }
