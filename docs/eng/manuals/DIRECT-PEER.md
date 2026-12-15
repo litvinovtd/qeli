@@ -291,6 +291,17 @@ regardless of `peer_direct_idle`.
 
 `peer_direct = true` enables direct connections. Set `peer_direct_transport` in the `[qeli]` section to choose a policy for that device.
 
+Direct UDP starts by verifying that the path can carry a 1280-byte **inner
+IP packet** in one datagram. The test includes Qeli's record overhead, so it
+uses a 1323-byte UDP payload at the usual TUN MTU. After the baseline check,
+each sender automatically probes for the largest useful payload up to its
+TUN packet size plus framing and the peer's receive limit. A new or older
+peer uses a 1200-byte UDP payload until larger datagrams are confirmed.
+
+Set `peer_direct_udp_pmtu = false` in the `[qeli]` section to stop searching
+above the 1280-byte inner baseline. Direct UDP still verifies that baseline.
+The TUN MTU and main server connection use their existing settings.
+
 | Value | Preference order |
 |---|---|
 | `auto` (default) | Verified UDP → verified TCP → server |

@@ -96,12 +96,12 @@ ABI 1.16 native libraries; local C#/JVM checks do not replace Apple/device or re
 A/B verification. See the [migration status](../plans/CLIENT-CONFIG-CORE.md).
 
 <!-- generated-model-coverage -->
-## Model coverage: all 93 fields
+## Model coverage: all 94 fields
 
 This block is generated from `editor/schema.rs`: M is a typed model property;
 S is preserved in the core source document and/or `carriedKeys`.
 This is not a form-control inventory: fields without a dedicated UI remain available through INI.
-A build without direct peer support recognizes 86 `[qeli]` keys and 3 `[logging]` keys. Enabling `experimental-peer-client` also recognizes `peer_direct`, `peer_direct_idle`, `peer_direct_transport`, `peer_direct_cipher`.
+A build without direct peer support recognizes 86 `[qeli]` keys and 3 `[logging]` keys. Enabling `experimental-peer-client` also recognizes `peer_direct`, `peer_direct_idle`, `peer_direct_udp_pmtu`, `peer_direct_transport`, `peer_direct_cipher`.
 
 Keys mapped to typed properties: C# 66, Kotlin 60, Swift 59; remaining fields are preserved as S.
 
@@ -109,7 +109,7 @@ Keys mapped to typed properties: C# 66, Kotlin 60, Swift 59; remaining fields ar
 |---|:-:|:-:|:-:|
 | `server` `proto` `user` `pass` `key` `bind_static` `allow_unpinned_tofu` `mode` `obfs_key` `front` `sni` `reality_sid` `quic` `awg` `jc` `jmin` `jmax` `mtu` `mtu_probe` `udp_payload_size` `gateway` `pull_routes` `ipv6` `roaming` `route_local` `allow_ipv4_leak` `allow_ipv6_leak` `include` `exclude` `dns` `dns_servers` `apps_mode` `apps` `route_file` `reconnect` `reconnect_retries` `reconnect_base_delay` `reconnect_max_delay` `timeout` `padding` `padding_min` `padding_max` `heartbeat` `heartbeat_interval` `heartbeat_size` `heartbeat_jitter` `shaping` `shaping_gap_mean` `shaping_gap_min` `shaping_gap_max` `shaping_budget` `shaping_min_size` `shaping_max_size` `shaping_stealth` `shaping_stealth_mbps` `logging.level` | M | M | M |
 | `name` `persist_tun` `windows_disable_sharing` `windows_persistent_adapter` `forward` `local` `lport` `metric` `dev_node` | M | S | S |
-| `peer_direct` `peer_direct_idle` `peer_direct_transport` `peer_direct_cipher` `dev` `device_type` `dev_attach` `tun.tx_queue_len` `autostart` `exit_node` `gateway_nat` `lan_subnet` `lan_subnet_ipv6` `post_up` `post_down` `password_file` `password_command` `keepalive` `tcp_nodelay` `recv_buffer_size` `send_buffer_size` `reality_compact` `reality_split` `reality_split_delay` | S | S | S |
+| `peer_direct` `peer_direct_idle` `peer_direct_udp_pmtu` `peer_direct_transport` `peer_direct_cipher` `dev` `device_type` `dev_attach` `tun.tx_queue_len` `autostart` `exit_node` `gateway_nat` `lan_subnet` `lan_subnet_ipv6` `post_up` `post_down` `password_file` `password_command` `keepalive` `tcp_nodelay` `recv_buffer_size` `send_buffer_size` `reality_compact` `reality_split` `reality_split_delay` | S | S | S |
 | `kill_switch` | M | M | S |
 | `allow_lan` `logging.file` `logging.time_format` | S | M | M |
 <!-- /generated-model-coverage -->

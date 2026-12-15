@@ -7385,7 +7385,7 @@ where
         negotiated_family_mode,
         tun_mtu as usize,
         runtime_counters.clone(),
-        config.routing.peer_direct_transport,
+        &config.routing,
     );
     let cancel = core.cancel_token();
     // Keep one timer across select iterations. Recreating `sleep(100ms)` inside the loop
@@ -12904,7 +12904,7 @@ pub(crate) async fn run_udp_tunnel(
         negotiated_family_mode,
         tun_mtu as usize,
         runtime_counters.clone(),
-        config.routing.peer_direct_transport,
+        &config.routing,
     );
     let cancel = core.cancel_token();
     // Persistent for the same reason as the TCP cancellation tick: high packet rates must

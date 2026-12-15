@@ -6,7 +6,10 @@ use super::peer_control::{
 };
 use super::peer_socket::{PeerSockets, PeerUnderlay, Reservation};
 use super::{peer_wire, TunWriter};
-use crate::config::{client::PeerDirectTransport, peer_cipher::PeerCipher};
+use crate::config::{
+    client::{ClientRoutingConfig, PeerDirectTransport},
+    peer_cipher::PeerCipher,
+};
 use crate::protocol::control_v2::peer::{Addresses, LanScope, Message, PeerReport, ReportPath};
 use crate::protocol::ip::parse_ip_packet;
 use crate::transport_core::peer_metrics::PeerMetrics as Counts;
@@ -397,6 +400,7 @@ struct Sink {
     activity: AtomicU64,
     recovery: mpsc::Sender<Vec<u8>>,
     transport: PeerDirectTransport,
+    udp_pmtu: bool,
 }
 
 struct Pair {
@@ -789,7 +793,7 @@ impl DirectPaths {
         family: NetworkFamilyMode,
         mtu: usize,
         counters: Arc<RuntimeCounters>,
-        transport: PeerDirectTransport,
+        routing: &ClientRoutingConfig,
     ) -> Self {
         *lock_or_recover(&counters.auto_peers, "peer diagnostics") = None;
         let (Some(consent), Some(underlay)) = (consent, underlay) else {
@@ -803,7 +807,8 @@ impl DirectPaths {
             counters,
             activity: AtomicU64::new(0),
             recovery: recover,
-            transport,
+            transport: routing.peer_direct_transport,
+            udp_pmtu: routing.peer_direct_udp_pmtu,
         });
         let telemetry = lock_or_recover(&consent, "peer::session").telemetry;
         Self(Some(PathSession {
@@ -1474,6 +1479,13 @@ async fn pump(
         queue: data,
         pair,
     };
+    peer_wire::configure_udp_pmtu(
+        &mut send,
+        &mut recv,
+        pair.sink.mtu.min(peer_wire::MAX_BODY - SHORT_PROBE),
+        SHORT_PROBE,
+        pair.sink.udp_pmtu,
+    );
     let (respond, mut responses) = mpsc::channel::<Vec<u8>>(16);
     let read = async {
         loop {
@@ -1558,11 +1570,13 @@ async fn pump(
             enum Work {
                 Probe,
                 Response(Vec<u8>),
+                Pmtu(peer_wire::PmtuMessage),
                 Data(Vec<u8>),
             }
             let work = tokio::select! {
                 _ = tick.tick() => Work::Probe,
                 Some(response) = responses.recv() => Work::Response(response),
+                Some(message) = send.next_udp_pmtu_message() => Work::Pmtu(message),
                 Some(packet) = unsent.queue.recv() => Work::Data(packet),
             };
             if !pair.live() {
@@ -1573,7 +1587,7 @@ async fn pump(
             }
             match work {
                 Work::Probe => {
-                    let (probe, check) = {
+                    let (probe, check, probe_mtu) = {
                         let now = Instant::now();
                         let mut proof = lock_or_recover(&out.proof, "peer::proof");
                         ensure!(
@@ -1593,6 +1607,7 @@ async fn pump(
                         (
                             control_frame(PING, nonce, SHORT_PROBE),
                             proof.size_probe(now),
+                            !idle && proof.ready(now),
                         )
                     };
                     tokio::time::timeout(WRITE_TIMEOUT, send.send(&probe)).await??;
@@ -1606,6 +1621,17 @@ async fn pump(
                             }
                         }
                     }
+                    if probe_mtu && pair.live() {
+                        let _ = tokio::time::timeout(
+                            WRITE_TIMEOUT,
+                            send.probe_udp_pmtu(Instant::now()),
+                        )
+                        .await;
+                    }
+                }
+                Work::Pmtu(message) => {
+                    let _ =
+                        tokio::time::timeout(WRITE_TIMEOUT, send.handle_udp_pmtu(message)).await;
                 }
                 Work::Response(response) => {
                     if let Err(error) =
@@ -1723,6 +1749,7 @@ mod tests {
                 activity: AtomicU64::new(0),
                 recovery,
                 transport: PeerDirectTransport::Auto,
+                udp_pmtu: false,
             }),
         };
         let (write, queue) = mpsc::channel(2);

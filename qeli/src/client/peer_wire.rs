@@ -1,6 +1,8 @@
 //! Direct carriers operate on connected platform-owned sockets. They prove possession
 //! of the two session keys pinned by the rendezvous grant before yielding packet I/O.
 //! Grant expiry and the exact inner address pair are checked by the session forwarding code.
+mod df;
+mod pmtu;
 mod tls;
 mod udp;
 
@@ -108,7 +110,41 @@ pub(super) enum Receiver {
     Udp(Box<udp::DatagramReceiver>),
 }
 
+pub(super) fn configure_udp_pmtu(
+    send: &mut Sender,
+    recv: &mut Receiver,
+    packet_mtu: usize,
+    sample_prefix: usize,
+    adaptive: bool,
+) {
+    if let (Sender::Udp(send), Receiver::Udp(recv)) = (send, recv) {
+        udp::configure_pmtu(send, recv, packet_mtu, sample_prefix, adaptive);
+    }
+}
+
+pub(super) use pmtu::Message as PmtuMessage;
+
 impl Sender {
+    pub(super) async fn next_udp_pmtu_message(&mut self) -> Option<PmtuMessage> {
+        match self {
+            Self::Udp(sender) => sender.next_pmtu_message().await,
+            _ => std::future::pending().await,
+        }
+    }
+
+    pub(super) async fn probe_udp_pmtu(&mut self, now: std::time::Instant) {
+        if let Self::Udp(sender) = self {
+            sender.probe_pmtu(now).await;
+        }
+    }
+
+    pub(super) async fn handle_udp_pmtu(&mut self, message: PmtuMessage) -> Result<()> {
+        match self {
+            Self::Udp(sender) => sender.handle_pmtu(message).await,
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn cipher(&self) -> PeerCipher {
         match self {
             Self::Tcp(_, cipher, ..) => *cipher,

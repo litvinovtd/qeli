@@ -98,12 +98,12 @@ CLI применяет `level`, `file`, `time_format`. Windows/macOS испол�
 локальным C#/JVM прогоном. См. [статус переноса](../plans/CLIENT-CONFIG-CORE.md).
 
 <!-- generated-model-coverage -->
-## Покрытие моделей: все 93 полей
+## Покрытие моделей: все 94 полей
 
 Этот блок генерируется из `editor/schema.rs`; M — типизированное свойство модели,
 S — значение сохраняется в исходном документе ядра и/или `carriedKeys`.
 Это не перечень контролов формы: поле без отдельного UI остаётся доступно через INI.
-В сборке без поддержки прямой связи доступны 86 ключей `[qeli]` и 3 ключа `[logging]`. Сборка с `experimental-peer-client` дополнительно распознаёт `peer_direct`, `peer_direct_idle`, `peer_direct_transport`, `peer_direct_cipher`.
+В сборке без поддержки прямой связи доступны 86 ключей `[qeli]` и 3 ключа `[logging]`. Сборка с `experimental-peer-client` дополнительно распознаёт `peer_direct`, `peer_direct_idle`, `peer_direct_udp_pmtu`, `peer_direct_transport`, `peer_direct_cipher`.
 
 Ключей с типизированным представлением: C# 66, Kotlin 60, Swift 59; остальные поля сохраняются как S.
 
@@ -111,7 +111,7 @@ S — значение сохраняется в исходном докумен
 |---|:-:|:-:|:-:|
 | `server` `proto` `user` `pass` `key` `bind_static` `allow_unpinned_tofu` `mode` `obfs_key` `front` `sni` `reality_sid` `quic` `awg` `jc` `jmin` `jmax` `mtu` `mtu_probe` `udp_payload_size` `gateway` `pull_routes` `ipv6` `roaming` `route_local` `allow_ipv4_leak` `allow_ipv6_leak` `include` `exclude` `dns` `dns_servers` `apps_mode` `apps` `route_file` `reconnect` `reconnect_retries` `reconnect_base_delay` `reconnect_max_delay` `timeout` `padding` `padding_min` `padding_max` `heartbeat` `heartbeat_interval` `heartbeat_size` `heartbeat_jitter` `shaping` `shaping_gap_mean` `shaping_gap_min` `shaping_gap_max` `shaping_budget` `shaping_min_size` `shaping_max_size` `shaping_stealth` `shaping_stealth_mbps` `logging.level` | M | M | M |
 | `name` `persist_tun` `windows_disable_sharing` `windows_persistent_adapter` `forward` `local` `lport` `metric` `dev_node` | M | S | S |
-| `peer_direct` `peer_direct_idle` `peer_direct_transport` `peer_direct_cipher` `dev` `device_type` `dev_attach` `tun.tx_queue_len` `autostart` `exit_node` `gateway_nat` `lan_subnet` `lan_subnet_ipv6` `post_up` `post_down` `password_file` `password_command` `keepalive` `tcp_nodelay` `recv_buffer_size` `send_buffer_size` `reality_compact` `reality_split` `reality_split_delay` | S | S | S |
+| `peer_direct` `peer_direct_idle` `peer_direct_udp_pmtu` `peer_direct_transport` `peer_direct_cipher` `dev` `device_type` `dev_attach` `tun.tx_queue_len` `autostart` `exit_node` `gateway_nat` `lan_subnet` `lan_subnet_ipv6` `post_up` `post_down` `password_file` `password_command` `keepalive` `tcp_nodelay` `recv_buffer_size` `send_buffer_size` `reality_compact` `reality_split` `reality_split_delay` | S | S | S |
 | `kill_switch` | M | M | S |
 | `allow_lan` `logging.file` `logging.time_format` | S | M | M |
 <!-- /generated-model-coverage -->

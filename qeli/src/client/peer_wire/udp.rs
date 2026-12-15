@@ -1,6 +1,7 @@
 //! Only the small mutual-TLS handshake is retransmitted here. After the handshake,
 //! ordinary datagrams use fresh directional exporter keys, PacketCodec replay windows
 //! and the same authenticated fragment envelopes as the client/server UDP carrier.
+use super::{df::DontFragment, pmtu};
 use super::{tls, Credentials, Receiver, Sender, CONFIRMATION_LEN, HANDSHAKE_BUDGET};
 use crate::crypto::derive_data_frag_key;
 use crate::protocol::{data_frag, PacketCodec};
@@ -12,10 +13,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 use zeroize::Zeroizing;
 
-const UDP_BUDGET: usize = 1200;
+const UDP_BUDGET: usize = pmtu::BASE;
 const MAGIC: &[u8; 4] = b"QPH1";
 const HEADER: usize = 4 + 12 + 3;
 const TAG: usize = 16;
@@ -300,6 +302,7 @@ impl Handshake {
             },
             codec: PacketCodec::new_peer(tx, auth.cipher),
             next_id: 0,
+            pmtu: None,
         };
         let receiver = DatagramReceiver {
             socket,
@@ -307,6 +310,8 @@ impl Handshake {
             frag: Zeroizing::new(derive_data_frag_key(rx)),
             codec: PacketCodec::new_peer(rx, auth.cipher),
             reassembler: data_frag::DataReassembler::new(),
+            buffer: vec![0; UDP_BUDGET + 1],
+            pmtu: None,
         };
         Ok((
             Sender::Udp(Box::new(sender)),
@@ -415,12 +420,67 @@ struct LastFlight {
     until: Instant,
 }
 
+struct TxPmtu {
+    discovery: pmtu::Discovery,
+    df: DontFragment,
+    messages: mpsc::Receiver<pmtu::Message>,
+    receive_limit: usize,
+}
+
+struct RxPmtu {
+    messages: mpsc::Sender<pmtu::Message>,
+}
+
+pub(super) fn configure_pmtu(
+    send: &mut DatagramSender,
+    recv: &mut DatagramReceiver,
+    packet_mtu: usize,
+    sample_prefix: usize,
+    adaptive: bool,
+) {
+    let Ok(peer) = send.socket.peer_addr() else {
+        return;
+    };
+    let ipv6 = peer.is_ipv6();
+    let Ok(preferred) = send
+        .codec
+        .encrypted_record_len(packet_mtu.min(pmtu::BASE_INNER_MTU), 0)
+    else {
+        return;
+    };
+    let ceiling = if adaptive {
+        let Ok(payload) = send
+            .codec
+            .encrypted_record_len(packet_mtu + sample_prefix, 0)
+        else {
+            return;
+        };
+        payload
+    } else {
+        preferred
+    };
+    let ceiling = ceiling.max(UDP_BUDGET);
+    let Ok(df) = DontFragment::new(send.socket.clone(), ipv6) else {
+        return;
+    };
+    let (tx, rx) = mpsc::channel(8);
+    send.pmtu = Some(TxPmtu {
+        discovery: pmtu::Discovery::new(ceiling, preferred, adaptive, std::time::Instant::now()),
+        df,
+        messages: rx,
+        receive_limit: ceiling,
+    });
+    recv.buffer.resize(ceiling + 1, 0);
+    recv.pmtu = Some(RxPmtu { messages: tx });
+}
+
 pub(in super::super) struct DatagramSender {
     socket: Arc<UdpSocket>,
     codec: PacketCodec,
     cipher: super::PeerCipher,
     frag: Zeroizing<[u8; 32]>,
     next_id: u64,
+    pmtu: Option<TxPmtu>,
 }
 
 impl DatagramSender {
@@ -428,28 +488,100 @@ impl DatagramSender {
         self.cipher
     }
 
+    pub(super) async fn next_pmtu_message(&mut self) -> Option<pmtu::Message> {
+        match &mut self.pmtu {
+            Some(state) => state.messages.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    pub(super) async fn probe_pmtu(&mut self, now: std::time::Instant) {
+        let Some(state) = &mut self.pmtu else { return };
+        let Some(probe) = state.discovery.probe(now) else {
+            return;
+        };
+        let Ok(overhead) = self.codec.encrypted_record_len(0, 0) else {
+            return;
+        };
+        let Ok(record) = self.codec.encrypt_packet(&probe.encode(overhead), &[]) else {
+            return;
+        };
+        let failed = self.send_datagram(&record).await.is_err();
+        if let Some(state) = &mut self.pmtu {
+            // When expanded data is not in use, restore ordinary socket behavior.
+            if state.discovery.budget(now) == UDP_BUDGET {
+                let _ = state.df.set(false);
+            }
+            if failed {
+                state.discovery.failed(now);
+            }
+        }
+    }
+
+    pub(super) async fn handle_pmtu(&mut self, message: pmtu::Message) -> Result<()> {
+        let Some(state) = &mut self.pmtu else {
+            return Ok(());
+        };
+        if message.acknowledgment {
+            let now = std::time::Instant::now();
+            let previous = state.discovery.budget(now);
+            state.discovery.acknowledge(message, now);
+            let budget = state.discovery.budget(now);
+            if previous != budget {
+                log::debug!(
+                    "Direct UDP peer {:?} confirmed TX UDP payload budget {budget}",
+                    self.socket.peer_addr().ok()
+                );
+            }
+        } else {
+            let overhead = self.codec.encrypted_record_len(0, 0)?;
+            let ack = message.ack(state.receive_limit).encode(overhead);
+            self.send(&ack).await?;
+        }
+        Ok(())
+    }
+
+    async fn send_datagram(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        let expanded = bytes.len() > UDP_BUDGET;
+        if let Some(state) = &mut self.pmtu {
+            state.df.set(expanded)?;
+        }
+        match self.socket.send(bytes).await {
+            Ok(len) if len == bytes.len() => Ok(()),
+            Ok(_) => Err(std::io::ErrorKind::WriteZero.into()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) async fn send(&mut self, body: &[u8]) -> Result<()> {
+        let budget = self.pmtu.as_mut().map_or(UDP_BUDGET, |state| {
+            state.discovery.budget(std::time::Instant::now())
+        });
         let record = self.codec.encrypt_packet(body, &[])?;
-        if record.len() <= UDP_BUDGET {
-            ensure!(
-                self.socket.send(&record).await? == record.len(),
-                "short UDP record send"
-            );
+        let result = self.send_record(&record, budget).await;
+        if result.is_err() && budget > UDP_BUDGET {
+            if let Some(state) = &mut self.pmtu {
+                state.discovery.downshift(std::time::Instant::now());
+            }
+        }
+        result
+    }
+
+    async fn send_record(&mut self, record: &[u8], budget: usize) -> Result<()> {
+        if record.len() <= budget {
+            self.send_datagram(record).await?;
         } else {
             self.next_id = self
                 .next_id
                 .checked_add(1)
                 .ok_or_else(|| anyhow::anyhow!("peer record ID exhausted"))?;
             for part in data_frag::fragment_record(
-                &record,
+                record,
                 &self.frag,
                 self.next_id,
-                UDP_BUDGET - data_frag::HEADER_LEN,
+                budget - data_frag::HEADER_LEN,
             )? {
-                ensure!(
-                    self.socket.send(&part).await? == part.len(),
-                    "short UDP fragment send"
-                );
+                self.send_datagram(&part).await?;
             }
         }
         Ok(())
@@ -461,18 +593,24 @@ pub(in super::super) struct DatagramReceiver {
     codec: PacketCodec,
     frag: Zeroizing<[u8; 32]>,
     reassembler: data_frag::DataReassembler,
+    buffer: Vec<u8>,
     last: Option<LastFlight>,
+    pmtu: Option<RxPmtu>,
 }
 
 impl DatagramReceiver {
     pub(super) async fn recv(&mut self) -> Result<Vec<u8>> {
-        let mut buf = [0; UDP_BUDGET + 1];
         loop {
-            let n = self.socket.recv(&mut buf).await?;
-            if n > UDP_BUDGET {
+            let n = match self.socket.recv(&mut self.buffer).await {
+                #[cfg(target_os = "windows")]
+                Err(error) if error.raw_os_error() == Some(10040) => continue,
+                result => result?,
+            };
+            // Unix truncates excess bytes; the extra buffer byte detects that case.
+            if n == self.buffer.len() {
                 continue;
             }
-            let bytes = &buf[..n];
+            let bytes = &self.buffer[..n];
             let now = Instant::now();
             if self.last.as_ref().is_some_and(|last| now >= last.until) {
                 self.last = None;
@@ -491,7 +629,8 @@ impl DatagramReceiver {
                 continue;
             }
             let assembled;
-            let record = if data_frag::is_data_fragment(bytes) {
+            let fragmented = data_frag::is_data_fragment(bytes);
+            let record = if fragmented {
                 let Ok(Some(value)) = self.reassembler.push(bytes, &self.frag) else {
                     continue;
                 };
@@ -501,6 +640,17 @@ impl DatagramReceiver {
                 bytes
             };
             if let Ok(plain) = self.codec.decrypt_packet(record) {
+                if pmtu::Message::is_control(&plain) {
+                    if !fragmented {
+                        if let Some(state) = &self.pmtu {
+                            let overhead = self.codec.encrypted_record_len(0, 0)?;
+                            if let Some(message) = pmtu::Message::decode(&plain, n, overhead) {
+                                let _ = state.messages.try_send(message);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if !plain.is_empty() {
                     self.last = None;
                     return Ok(plain);

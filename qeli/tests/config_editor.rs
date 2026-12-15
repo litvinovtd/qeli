@@ -26,10 +26,11 @@ fn native_schema_exposes_exactly_the_enabled_profile_fields() {
             .count(),
         3
     );
-    assert_eq!(keys.len(), if enabled { 93 } else { 89 });
+    assert_eq!(keys.len(), if enabled { 94 } else { 89 });
     for key in [
         "peer_direct",
         "peer_direct_idle",
+        "peer_direct_udp_pmtu",
         "peer_direct_transport",
         "peer_direct_cipher",
     ] {
@@ -40,7 +41,7 @@ fn native_schema_exposes_exactly_the_enabled_profile_fields() {
 #[test]
 fn peer_direct_roundtrips_through_native_editor_and_stays_local() {
     let source = format!(
-        "{BASE}key = {}\npeer_direct = true\npeer_direct_idle = true\n",
+        "{BASE}key = {}\npeer_direct = true\npeer_direct_idle = true\npeer_direct_udp_pmtu = false\n",
         "ab".repeat(32)
     );
     let imported = ok(json!({"op":"import","source":source}));
@@ -50,21 +51,27 @@ fn peer_direct_roundtrips_through_native_editor_and_stays_local() {
     assert!(text.lines().any(|line| line == "user = bob"));
     assert!(text.lines().any(|line| line == "peer_direct = true"));
     assert!(text.lines().any(|line| line == "peer_direct_idle = true"));
+    assert!(text
+        .lines()
+        .any(|line| line == "peer_direct_udp_pmtu = false"));
     if cfg!(feature = "experimental-peer-client") {
         assert!(imported["diagnostics"].as_array().unwrap().is_empty());
         assert_eq!(imported["values"]["peer_direct"], true);
         assert_eq!(imported["values"]["peer_direct_idle"], true);
+        assert_eq!(imported["values"]["peer_direct_udp_pmtu"], false);
         ok(json!({"op":"runtime","source":text}));
         let edited = ok(json!({"op":"export","source":text,"patch":{"peer_direct":false}}));
         let reopened = ok(json!({"op":"import","source":edited["text"]}));
         assert_eq!(reopened["values"]["peer_direct"], false);
         assert_eq!(reopened["values"]["peer_direct_idle"], true);
+        assert_eq!(reopened["values"]["peer_direct_udp_pmtu"], false);
         assert_eq!(reopened["values"]["user"], "bob");
         let uri = ok(json!({"op":"uri","source":text}));
         let shared = ok(json!({"op":"import","source":uri["text"]}));
         assert_eq!(shared["values"]["peer_direct"], false);
         assert_eq!(shared["values"]["peer_direct_idle"], false);
-        for key in ["peer_direct", "peer_direct_idle"] {
+        assert_eq!(shared["values"]["peer_direct_udp_pmtu"], true);
+        for key in ["peer_direct", "peer_direct_idle", "peer_direct_udp_pmtu"] {
             assert_eq!(
                 call(json!({"op":"runtime","source":text,"patch":{(key):"auto"}}))["ok"],
                 false
@@ -78,7 +85,10 @@ fn peer_direct_roundtrips_through_native_editor_and_stays_local() {
             .filter(|v| v["code"] == "unknown")
             .map(|v| v["key"].as_str().unwrap())
             .collect();
-        assert_eq!(unknown, ["peer_direct", "peer_direct_idle"]);
+        assert_eq!(
+            unknown,
+            ["peer_direct", "peer_direct_idle", "peer_direct_udp_pmtu"]
+        );
         assert_eq!(call(json!({"op":"runtime","source":text}))["ok"], false);
     }
 }
@@ -892,7 +902,7 @@ fn every_schema_field_survives_runtime_projection() {
             "reality_sid" => "0123456789abcdef".to_string(),
             "mtu" => "1400".to_string(),
             "udp_payload_size" => "1472".to_string(),
-            "peer_direct" | "peer_direct_idle" => "true".to_string(),
+            "peer_direct" | "peer_direct_idle" | "peer_direct_udp_pmtu" => "true".to_string(),
             "peer_direct_transport" => "prefer_tcp".to_string(),
             "peer_direct_cipher" => "aes_256_gcm".to_string(),
             "dns" => "system".to_string(),
