@@ -330,19 +330,6 @@
           </div>
         </div>
 
-        <div x-show="modal === 'edit' && form.hasLegacyAddresses">
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <label for="user-form-ipv4" class="block text-xs font-medium text-slate-400 mb-1.5">Legacy account IPv4</label>
-              <input id="user-form-ipv4" class="inp font-mono" type="text" x-model="form.static_ip" placeholder="10.8.0.X" aria-describedby="user-form-address-hint">
-            </div>
-            <div>
-              <label for="user-form-ipv6" class="block text-xs font-medium text-slate-400 mb-1.5">Legacy account IPv6</label>
-              <input id="user-form-ipv6" class="inp font-mono" type="text" x-model="form.static_ipv6" placeholder="fd71:e1:1234:1::2" aria-describedby="user-form-address-hint">
-            </div>
-          </div>
-          <p id="user-form-address-hint" class="mt-1 text-xs text-slate-500">To migrate without changing the address, save the same reservation in the profile, apply the server configuration, then clear the legacy field.</p>
-        </div>
         <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
             <label for="user-form-group" class="block text-xs font-medium text-slate-400 mb-1.5">Group</label>
@@ -1293,9 +1280,6 @@ function usersPage() {
         revision: u.revision,
         plainPassword: '',
         bandwidth_limit: u.bandwidth?.limit_mbps || 0,
-        static_ip: u.static_ip || '',
-        static_ipv6: u.static_ipv6 || '',
-        hasLegacyAddresses: !!(u.static_ip || u.static_ipv6),
         group: u.group || '',
         max_sessions: u.max_sessions || 0,
         profiles: Array.isArray(u.profiles) ? [...u.profiles] : [],
@@ -1529,10 +1513,6 @@ function usersPage() {
           // "Client subnets" (iroute #13) field — the backend only writes it when present.
           client_subnets: this.cleanClientSubnets(),
         };
-        if (owner.hasLegacyAddresses) {
-          body.static_ip = owner.static_ip.trim() || null;
-          body.static_ipv6 = owner.static_ipv6.trim() || null;
-        }
         if (this.form.plainPassword) body.password = this.form.plainPassword;
         const r = await apiFetch('api/users/' + encodeURIComponent(this.form.username), {
           method: 'PUT',

@@ -73,6 +73,25 @@ async function main() {
     assert.match(rule, /(?:^|;)align-self:stretch(?:;|$)/);
     assert.match(rule, /(?:^|;)min-height:2\.5rem(?:;|$)/);
   });
+  await check('editing an account preserves legacy addresses and shows them in the list', async () => {
+    let update;
+    const {model,html} = component('users.html','usersPage', {
+      apiFetch: async (url, opts) => {
+        if (url === 'api/users/alice' && opts?.method === 'PUT') update = JSON.parse(opts.body);
+        return {ok:true};
+      },
+    });
+    const user = {username:'alice', revision:userRevision, static_ip:'10.8.0.5', static_ipv6:'fd71:e1:1234:1::2'};
+    assert.doesNotMatch(html, /user-form-ipv[46]|hasLegacyAddresses/);
+    assert.deepEqual(Array.from(model.addressRows(user), row => row.address), [user.static_ip, user.static_ipv6]);
+    model.load = async () => {};
+    model.openEdit(user);
+    model.form.group = 'office';
+    await model.save();
+    assert.equal(update.group, 'office');
+    assert.equal(Object.hasOwn(update, 'static_ip'), false);
+    assert.equal(Object.hasOwn(update, 'static_ipv6'), false);
+  });
   await check('user editor uses the shared segmented tabs and keeps drafts when switching', () => {
     const {model,html} = component('users.html','usersPage');
     assert.match(html, /class="transport-detail-nav shrink-0">\s*<div class="segmented" role="group"/);

@@ -769,11 +769,11 @@ direct subnet routing and configure both gateways using the
   (argon2id) and stores a reversibly-encrypted copy (for config re-issue, below).
   Fields: bandwidth limit and read-only legacy burst, group, max sessions,
   **allowed profiles** (interface isolation), allowed networks and **per-user routes**.
-  Clearing either static-address field or the group really removes the stored value; the API
-  distinguishes an omitted field (leave unchanged) from `null`/blank (clear it).
-  Legacy static IPv4 and IPv6 fields appear only for accounts already using them.
-  To migrate, save matching reservations in the relevant profiles, apply the
-  configuration, then clear the legacy fields and save the account.
+  Clearing the group removes the stored value. The editor preserves legacy
+  account addresses. To migrate them, save matching reservations in the relevant
+  profiles and restart the server to apply them. Then clear the old address through
+  `PUT /api/users/{username}` with the current `expected_revision` and `null` for
+  the corresponding `static_ip` or `static_ipv6` field.
 - **Groups** (`/api/groups`) — named templates kept in the same users file next to the
   users (a `[group:<name>]` section) carrying three fields: `bandwidth_limit_mbps`,
   `max_sessions`, `allowed_networks`. A member inherits whichever field it does not set

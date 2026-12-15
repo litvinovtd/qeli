@@ -615,6 +615,7 @@ tr:hover .tbl-td{ background:rgba(74,158,255,.04); }
 .modal.users-form-modal{
   display:flex;
   flex-direction:column;
+  overflow:clip;
   max-width:min(45rem,100%);
   max-height:calc(100dvh - 2rem);
 }
