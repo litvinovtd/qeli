@@ -1756,21 +1756,30 @@ whole eviction batch; revocation and address transfer complete even without ACK.
 Clients without management support receive transport closure and may retry.
 The server device cap still applies to them.
 
-> **`static_ip` (a user's fixed tun IP).** Set in `[user:<name>]` (`static_ip = 10.9.0.50`,
-> or via `qeli add-client --static-ip` / the web UI. It must be a usable host inside the
-> profile's `pool.cidr`, must not equal `tun.address` / `pool.exclude`, and must be unique
-> among enabled users allowed on that profile. `static_ipv6` has the same contract relative to
-> `pool.ipv6.cidr`, `tun.ipv6_address`, and `pool.ipv6.exclude`. `check-config`, the panel and
-> `add-client` reject violations before startup/write; runtime never substitutes a dynamic
-> lease for an invalid fixed address. A valid address **always wins**: a new connection/device
-> takes it, **evicting** whoever holds it — so a fixed-address user effectively has **one**
-> active session, and a reconnect from a new source IP lands on the same tunnel address
-> (effectively `max_sessions = 1`). Profile `pool.reservation.<user>` and
-> `pool.ipv6.reservation.<user>` entries use the same strict contract. Values are read from
-> the LIVE user database at authentication time,
-> so a panel edit + reload applies at once.
+> **Legacy account fields `static_ip` and `static_ipv6`.** These can be set in
+> `[user:<name>]` or through `qeli add-client --static-ip` / `--static-ipv6`.
+> The panel shows legacy fields only for accounts already using them. An address
+> must be usable in the matching pool and must not match the gateway, an excluded
+> address, or another user's assignment. An invalid fixed address is not replaced
+> with a dynamic lease. A newly admitted connection with the same fixed address can
+> replace the previous VPN session holding it on that profile. Account fields are
+> read from the loaded users database at authentication time. **Pool reservations**
+> are read from the profile configuration and applied after a restart.
 
 ## Users & groups (`[user:*]` / `[group:*]`)
+
+For new assignments, use `pool.reservation.<user>` and
+`pool.ipv6.reservation.<user>`. A profile reservation keeps the address out of
+that pool's dynamic allocation even when the owner is offline. The user editor
+and the pool editor show one record per profile and login in `[profile:<name>]`.
+A reservation is not copied into the users database. Save it from either editor.
+In contrast, the legacy account
+fields `static_ip` and `static_ipv6` select an address at connection time
+without keeping it out of dynamic allocation while the user is offline.
+An account address is validated against all allowed, enabled profiles of its family.
+The same address for the same login may appear in both places during migration;
+different addresses for that login in one profile, or another login's reservation,
+are rejected.
 
 Click a data column header to toggle ascending/descending user sorting; the selector
 reflects the same direction. Filters and selection are retained and pagination returns

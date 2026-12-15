@@ -32,6 +32,8 @@ In the existing server profile:
 routing.client_to_client = true
 routing.forward_private = true
 routing.nat.enabled = false
+pool.reservation.branch-a = 10.9.0.2
+pool.reservation.branch-b = 10.9.0.3
 ```
 
 Create `branch-a` and `branch-b` through CLI/the panel. Then extend their
@@ -40,14 +42,12 @@ Create `branch-a` and `branch-b` through CLI/the panel. Then extend their
 ```ini
 [user:branch-a]
 profiles = main
-static_ip = 10.9.0.2
 client_subnet = 192.168.50.0/24
 route = 192.168.60.0/24 gateway=10.9.0.1
 allowed_networks = 192.168.60.0/24, 10.9.0.0/24
 
 [user:branch-b]
 profiles = main
-static_ip = 10.9.0.3
 client_subnet = 192.168.60.0/24
 route = 192.168.50.0/24 gateway=10.9.0.1
 allowed_networks = 192.168.50.0/24, 10.9.0.0/24
@@ -55,8 +55,8 @@ allowed_networks = 192.168.50.0/24, 10.9.0.0/24
 
 `client_subnet` registers a LAN **behind** a client; `route` tells it how to reach
 the other LAN; `allowed_networks` permits destinations. Use a separate identity
-for each gateway: reconnecting with the same `static_ip` can replace the previous
-session. Do not NAT between LANs when original source addresses are required.
+for each gateway: a new connection using the same reserved IP can replace the
+previous session. Do not NAT between LANs when original source addresses are required.
 
 ## Linux gateways and LAN routers
 

@@ -287,19 +287,31 @@
 
 
   <!-- ── Create / Edit Modal (shared body) ── -->
-  <div x-cloak x-show="modal === 'create' || modal === 'edit'" class="modal-bg" @click.self="closeModal()">
+  <div x-cloak x-show="modal === 'create' || modal === 'edit'" class="modal-bg" @click.self="closeUserModal()">
     <div class="modal users-form-modal" @click.stop>
-      <div class="flex shrink-0 items-center justify-between px-4 sm:px-6 pt-5 pb-4 border-b border-[#21314e]">
+      <div class="transport-details-header shrink-0">
         <div>
           <h3 class="text-base font-semibold text-white" x-text="modal === 'create' ? 'New User' : 'Edit User'"></h3>
           <p class="text-xs text-slate-500 mt-0.5" x-show="modal === 'edit'" x-text="'@' + form.username"></p>
           <p class="text-xs text-slate-400 mt-1" x-show="modal === 'edit'" x-text="lastActivity(form.username)"></p>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
+        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeUserModal()" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="users-form-body p-4 sm:p-6 space-y-4">
+      <div class="transport-detail-nav shrink-0">
+        <div class="segmented" role="group" :aria-label="qeliT('User settings sections')">
+          <button type="button" aria-controls="user-editor-general" :aria-pressed="userEditorView === 'general'"
+                  @click="setUserEditorView('general')">General</button>
+          <button type="button" aria-controls="user-editor-reservations" x-show="modal === 'edit'"
+                  :aria-pressed="userEditorView === 'reservations'" @click="setUserEditorView('reservations')">IP reservations</button>
+          <button type="button" aria-controls="user-editor-networks" :aria-pressed="userEditorView === 'networks'"
+                  @click="setUserEditorView('networks')">Networks and routes</button>
+        </div>
+      </div>
+      <div class="users-form-body p-4 sm:p-6 space-y-4" x-ref="userEditorBody">
+        <section id="user-editor-general" x-show="userEditorView === 'general'" class="space-y-4"
+                 :aria-label="qeliT('General')">
 
         <div class="grid grid-cols-1 gap-3" :class="modal === 'create' ? 'md:grid-cols-2' : ''">
           <div x-show="modal === 'create'">
@@ -318,18 +330,18 @@
           </div>
         </div>
 
-        <div>
+        <div x-show="modal === 'edit' && form.hasLegacyAddresses">
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <label for="user-form-ipv4" class="block text-xs font-medium text-slate-400 mb-1.5">Static IPv4</label>
+              <label for="user-form-ipv4" class="block text-xs font-medium text-slate-400 mb-1.5">Legacy account IPv4</label>
               <input id="user-form-ipv4" class="inp font-mono" type="text" x-model="form.static_ip" placeholder="10.8.0.X" aria-describedby="user-form-address-hint">
             </div>
             <div>
-              <label for="user-form-ipv6" class="block text-xs font-medium text-slate-400 mb-1.5">Static IPv6</label>
+              <label for="user-form-ipv6" class="block text-xs font-medium text-slate-400 mb-1.5">Legacy account IPv6</label>
               <input id="user-form-ipv6" class="inp font-mono" type="text" x-model="form.static_ipv6" placeholder="fd71:e1:1234:1::2" aria-describedby="user-form-address-hint">
             </div>
           </div>
-          <p id="user-form-address-hint" class="mt-1 text-xs text-slate-500">IP addresses are optional.</p>
+          <p id="user-form-address-hint" class="mt-1 text-xs text-slate-500">To migrate without changing the address, save the same reservation in the profile, apply the server configuration, then clear the legacy field.</p>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
@@ -379,6 +391,52 @@
           </div>
         </div>
 
+        <p x-show="modal === 'create'" class="text-xs text-slate-500">Add IP reservations in the user's editor after creating the account.</p>
+        </section>
+
+        <section id="user-editor-reservations" x-show="modal === 'edit' && userEditorView === 'reservations'"
+                 aria-labelledby="user-reservations-heading" class="space-y-2">
+          <div class="flex flex-wrap gap-2 justify-between items-center">
+            <h4 id="user-reservations-heading" class="text-sm font-semibold text-slate-300">IP reservations by profile</h4>
+            <button type="button" class="btn btn-ghost btn-sm" @click="reloadReservations()" :disabled="reservationForm.loading || modalSaving">Reload reservations</button>
+          </div>
+          <p class="text-xs text-slate-500">These addresses are saved in the selected profiles' IP pools. Empty fields use dynamic assignment unless a legacy account address is set.</p>
+          <p x-show="reservationForm.loading" class="text-xs text-slate-500">Loading reservations…</p>
+          <p x-show="!reservationForm.loading && !reservationForm.revision" class="text-xs text-slate-500">Reload reservations to read the current profile configuration.</p>
+          <p x-show="reservationForm.revision && !reservationForm.rows.length" class="text-xs text-slate-500">No profiles available for this user.</p>
+          <template x-for="row in (reservationForm.rows || [])" :key="row.profile">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 px-3 py-2 rounded-lg border" style="border-color:var(--line)">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="badge" :class="row.transport === 'udp' ? 'badge-udp' : 'badge-tcp'" x-text="row.transport"></span>
+                  <span class="break-words text-sm text-slate-300" x-text="row.profile"></span>
+                </div>
+                <p x-show="!row.editable" class="text-xs text-slate-500" x-text="qeliT(row.allowed ? 'Disabled' : 'Profile not allowed')"></p>
+                <p x-show="row.ipv4Pool" class="font-mono break-words text-xs text-slate-500" x-text="row.ipv4Pool"></p>
+                <p x-show="row.ipv6Pool" class="font-mono break-words text-xs text-slate-500" x-text="row.ipv6Pool"></p>
+              </div>
+              <label class="min-w-0">
+                <span class="block text-xs text-slate-400 mb-1">IPv4</span>
+                <input x-show="row.ipv4Pool || row.ipv4" type="text" class="inp font-mono" autocomplete="off" spellcheck="false"
+                  :aria-label="'IPv4 · ' + row.profile" :placeholder="qeliT('Dynamic IP')" x-model="row.ipv4"
+                  :disabled="!row.editable || !row.ipv4Pool || modalSaving || reservationForm.loading">
+                <span x-show="!row.ipv4Pool && !row.ipv4" class="text-xs text-slate-500">Not enabled</span>
+              </label>
+              <label class="min-w-0">
+                <span class="block text-xs text-slate-400 mb-1">IPv6</span>
+                <input x-show="row.ipv6Pool || row.ipv6" type="text" class="inp font-mono" autocomplete="off" spellcheck="false"
+                  :aria-label="'IPv6 · ' + row.profile" :placeholder="qeliT('Dynamic IP')" x-model="row.ipv6"
+                  :disabled="!row.editable || !row.ipv6Pool || modalSaving || reservationForm.loading">
+                <span x-show="!row.ipv6Pool && !row.ipv6" class="text-xs text-slate-500">Not enabled</span>
+              </label>
+            </div>
+          </template>
+          <p class="text-xs text-slate-500" aria-live="polite" x-text="reservationForm.message || qeliT('Changes take effect after a server restart.')"></p>
+          <p x-show="reservationForm.error" role="alert" class="text-xs text-red-400" x-text="reservationForm.error"></p>
+        </section>
+
+        <section id="user-editor-networks" x-show="userEditorView === 'networks'" class="space-y-4"
+                 :aria-label="qeliT('Networks and routes')">
         <!-- Allowed networks -->
         <div>
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Allowed networks</label>
@@ -430,13 +488,20 @@
           </div>
         </div>
 
-        <div x-show="modalError" class="p-3 rounded-lg bg-red-900/30 border border-red-700 text-red-300 text-xs" x-text="modalError"></div>
+        </section>
+        <div x-show="modalError" role="alert" class="p-3 rounded-lg bg-red-900/30 border border-red-700 text-red-300 text-xs" x-text="modalError"></div>
       </div>
       <div class="px-4 sm:px-6 pb-5 flex shrink-0 flex-wrap gap-2 justify-end border-t border-[#21314e] pt-4">
-        <button class="btn btn-ghost" @click="closeModal()">Cancel</button>
-        <button class="btn btn-primary" @click="modal === 'create' ? create() : save()" :disabled="modalSaving">
+        <button class="btn btn-ghost" @click="closeUserModal()">Cancel</button>
+        <button type="button" class="btn btn-primary" x-show="userEditorView !== 'reservations'"
+                @click="modal === 'create' ? create() : save()" :disabled="modalSaving">
           <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           <span x-text="modal === 'create' ? 'Create User' : 'Save Changes'"></span>
+        </button>
+        <button type="button" class="btn btn-primary" x-show="userEditorView === 'reservations'"
+                @click="saveReservations()" :disabled="modalSaving || reservationForm.loading || !reservationForm.revision || !reservationForm.userRevision || !reservationEdits().length">
+          <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
+          <span>Save reservations</span>
         </button>
       </div>
     </div>
@@ -637,11 +702,14 @@ function usersPage() {
     readErrors: { users: '', groups: '', profiles: '', usage: '' },
     saving: null,  // username of user being enabled/disabled
     modal: null,   // 'create' | 'edit' | 'group' | 'share' | null
+    userEditorView: 'general',
     modalSaving: false,
     modalError: '',
     workerPeerPolicy: null,
     peerPolicySequence: 0,
     form: {},
+    reservationConfig: null,
+    reservationForm: {},
     groupForm: {},
     share: {},
     selected: [],
@@ -679,6 +747,11 @@ function usersPage() {
       for (const address of this.activeAddressesByUser[user.username] || []) add(address, 'active');
       add(user.static_ip, 'fixed');
       add(user.static_ipv6, 'fixed');
+      for (const row of this.reservationRows(user.username, user.profiles)) {
+        if (!row.editable) continue;
+        if (row.ipv4Pool) add(row.ipv4, 'fixed');
+        if (row.ipv6Pool) add(row.ipv6, 'fixed');
+      }
       return [...rows.values()];
     },
     sortState(key) {
@@ -1031,6 +1104,7 @@ function usersPage() {
     async loadProfiles(background = false) {
       await this.readSection('profiles', background, () => apiFetch('api/config'), d => {
         if (!d.config || !Array.isArray(d.config.profiles)) throw new Error(this.qeliT('Request failed'));
+        this.reservationConfig = { revision: d.revision || '', profiles: d.config.profiles };
         this.profiles = d.config.profiles.map(p => ({ name: p.name, enabled: p.enabled !== false, transport: p.bind?.transport || 'tcp', port: p.bind?.port || 443 }));
         this.publicHost = d.config.web?.public_host || '';
       });
@@ -1039,11 +1113,31 @@ function usersPage() {
     closeModal() {
       if (this.modal === 'share' && this.share.resetting) return;
       this.modal = null;
+      this.userEditorView = 'general';
       this.modalError = '';
       this.modalSaving = false;
       this.form = {};
+      this.reservationForm = {};
       this.groupForm = {};
       this.share = {};
+    },
+
+    async closeUserModal() {
+      if (this.modalSaving) return;
+      const owner = this.form;
+      if (this.modal === 'edit' && this.reservationEdits().length && !await this.confirmDialog(
+        this.qeliT('Close'), this.qeliT('Discard unsaved reservation changes?')
+      )) return;
+      if (this.form === owner && !this.modalSaving) this.closeModal();
+    },
+
+    setUserEditorView(view) {
+      if (this.modal !== 'create' && this.modal !== 'edit') return;
+      if (!['general', 'reservations', 'networks'].includes(view)) return;
+      if (view === 'reservations' && this.modal !== 'edit') return;
+      if (view === this.userEditorView) return;
+      this.userEditorView = view;
+      if (this.$refs?.userEditorBody) this.$refs.userEditorBody.scrollTop = 0;
     },
 
     profileLabel(profile) {
@@ -1168,10 +1262,11 @@ function usersPage() {
     },
 
     openCreate() {
+      this.userEditorView = 'general';
       this.form = {
         username: '', plainPassword: '',
         bandwidth_limit: 0,
-        static_ip: '', static_ipv6: '', group: '', max_sessions: 0,
+        group: '', max_sessions: 0,
         profiles: [], allowed_networks: [], routes: [], client_subnets: [], peer_direct_disabled: false,
       };
       this.modalError = '';
@@ -1180,6 +1275,7 @@ function usersPage() {
     },
 
     openEdit(u) {
+      this.userEditorView = 'general';
       this.form = {
         username: u.username,
         revision: u.revision,
@@ -1187,6 +1283,7 @@ function usersPage() {
         bandwidth_limit: u.bandwidth?.limit_mbps || 0,
         static_ip: u.static_ip || '',
         static_ipv6: u.static_ipv6 || '',
+        hasLegacyAddresses: !!(u.static_ip || u.static_ipv6),
         group: u.group || '',
         max_sessions: u.max_sessions || 0,
         profiles: Array.isArray(u.profiles) ? [...u.profiles] : [],
@@ -1198,8 +1295,103 @@ function usersPage() {
       this.modalError = '';
       this.modalSaving = false;
       this.modal = 'edit';
+      this.reservationForm = this.makeReservationForm(u.username, u.profiles, u.revision);
       this.workerPeerPolicy = null;
       void this.readPeerPolicy(this.form);
+    },
+
+    reservationRows(username, allowed, source = this.reservationConfig) {
+      const readOwn = map => map && Object.hasOwn(map, username) ? map[username] : '';
+      return (source?.profiles || []).map(p => {
+        const ipv4 = readOwn(p.pool?.static_reservations);
+        const ipv6 = readOwn(p.pool?.ipv6?.static_reservations);
+        const hasAccess = !allowed?.length || allowed.includes(p.name);
+        return {
+          profile: p.name, transport: p.bind?.transport || 'tcp',
+          allowed: hasAccess, editable: hasAccess && p.enabled !== false,
+          ipv4Pool: p.tun?.ip_mode === 'ipv6' ? '' : p.pool?.cidr || '',
+          ipv6Pool: p.tun?.ip_mode === 'dual' || p.tun?.ip_mode === 'ipv6' ? p.pool?.ipv6?.cidr || '' : '',
+          ipv4, ipv6, initialIpv4: ipv4, initialIpv6: ipv6,
+        };
+      }).filter(row => row.allowed || row.ipv4 || row.ipv6);
+    },
+
+    makeReservationForm(username, allowed, userRevision, source = this.reservationConfig) {
+      return {
+        allowed: [...(allowed || [])], userRevision: userRevision || '',
+        revision: source?.revision || '', rows: this.reservationRows(username, allowed, source),
+        loading: false, error: '', message: '',
+      };
+    },
+
+    reservationEdits() {
+      const edits = [];
+      for (const row of this.reservationForm.rows || []) {
+        if (!row.editable) continue;
+        if (row.ipv4Pool && row.ipv4.trim() !== row.initialIpv4) edits.push({profile:row.profile,family:'ipv4',address:row.ipv4.trim() || null});
+        if (row.ipv6Pool && row.ipv6.trim() !== row.initialIpv6) edits.push({profile:row.profile,family:'ipv6',address:row.ipv6.trim() || null});
+      }
+      return edits;
+    },
+
+    async reloadReservations() {
+      const owner = this.form;
+      const draft = this.reservationForm;
+      const current = () => !this.destroyed && this.modal === 'edit' && this.form === owner && this.reservationForm === draft;
+      if (!current() || draft.loading || this.modalSaving) return;
+      if (this.reservationEdits().length && !await this.confirmDialog(
+        this.qeliT('Reload reservations'), this.qeliT('Discard unsaved reservation changes?')
+      )) return;
+      if (!current() || draft.loading || this.modalSaving) return;
+      draft.loading = true;
+      draft.error = '';
+      try {
+        const d = await apiFetch('api/config');
+        if (!current()) return;
+        if (!d.ok || !d.revision || !Array.isArray(d.config?.profiles)) throw new Error(d.error || this.qeliT('Request failed'));
+        this.reservationConfig = {revision:d.revision, profiles:d.config.profiles};
+        this.reservationForm = this.makeReservationForm(owner.username, draft.allowed, draft.userRevision);
+      } catch (e) {
+        if (current()) draft.error = this.qeliT(e.message);
+      } finally {
+        if (current()) draft.loading = false;
+      }
+    },
+
+    async saveReservations() {
+      const owner = this.form;
+      const draft = this.reservationForm;
+      const current = () => !this.destroyed && this.modal === 'edit' && this.form === owner && this.reservationForm === draft;
+      if (!current() || this.modalSaving || draft.loading || !draft.revision || !draft.userRevision) return;
+      const edits = this.reservationEdits();
+      if (!edits.length) return;
+      draft.error = '';
+      draft.message = '';
+      this.modalSaving = true;
+      try {
+        const r = await apiFetch('api/users/' + encodeURIComponent(owner.username) + '/ip-reservations', {
+          method:'PUT', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({expected_revision:draft.revision, expected_user_revision:draft.userRevision, edits}),
+        });
+        if (!current()) return;
+        if (!r.ok) {
+          draft.error = this.qeliT(r.error || 'Failed to save');
+          return;
+        }
+        draft.revision = r.revision;
+        for (const edit of edits) {
+          const row = draft.rows.find(row => row.profile === edit.profile);
+          if (edit.family === 'ipv4') row.ipv4 = row.initialIpv4 = edit.address || '';
+          else row.ipv6 = row.initialIpv6 = edit.address || '';
+        }
+        draft.message = this.qeliT('Reservations saved. Restart the server to apply.');
+        if (this.modalError === this.qeliT('Save or discard the reservation changes separately first.')) this.modalError = '';
+        await this.loadProfiles();
+      } catch (e) {
+        if (current()) draft.error = this.qeliT(e.message);
+      } finally {
+        if (current()) this.modalSaving = false;
+      }
     },
 
     peerPolicyLabel(field) {
@@ -1250,8 +1442,6 @@ function usersPage() {
             password: this.form.plainPassword,
             enabled: true,
             peer_direct_disabled: this.form.peer_direct_disabled,
-            static_ip: this.form.static_ip.trim() || null,
-            static_ipv6: this.form.static_ipv6.trim() || null,
             group: this.form.group.trim() || null,
             max_sessions: this.form.max_sessions || 0,
             bandwidth: { limit_mbps: this.form.bandwidth_limit || 0 },
@@ -1284,6 +1474,10 @@ function usersPage() {
       const draft = JSON.stringify(owner);
       if (this.destroyed || this.modal !== 'edit' || this.modalSaving) return;
       this.modalError = '';
+      if (this.reservationEdits().length) {
+        this.modalError = this.qeliT('Save or discard the reservation changes separately first.');
+        return;
+      }
       if (!owner.revision) {
         this.modalError = qeliT('The user changed or was removed. Reload and review before retrying.');
         return;
@@ -1293,8 +1487,6 @@ function usersPage() {
         const body = {
           expected_revision: owner.revision,
           peer_direct_disabled: this.form.peer_direct_disabled,
-          static_ip: this.form.static_ip.trim() || null,
-          static_ipv6: this.form.static_ipv6.trim() || null,
           group: this.form.group.trim() || null,
           max_sessions: this.form.max_sessions || 0,
           bandwidth: { limit_mbps: this.form.bandwidth_limit || 0 },
@@ -1305,6 +1497,10 @@ function usersPage() {
           // "Client subnets" (iroute #13) field — the backend only writes it when present.
           client_subnets: this.cleanClientSubnets(),
         };
+        if (owner.hasLegacyAddresses) {
+          body.static_ip = owner.static_ip.trim() || null;
+          body.static_ipv6 = owner.static_ipv6.trim() || null;
+        }
         if (this.form.plainPassword) body.password = this.form.plainPassword;
         const r = await apiFetch('api/users/' + encodeURIComponent(this.form.username), {
           method: 'PUT',

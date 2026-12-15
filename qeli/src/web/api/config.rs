@@ -1988,11 +1988,173 @@ pub async fn put_config_raw(
     _guard: auth::AuthGuard,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
-    let raw = match body.get("raw").and_then(|v| v.as_str()) {
-        Some(s) => s.to_string(),
-        None => return Ok(Json(super::err_json("raw field required"))),
-    };
+    if !body.get("raw").is_some_and(Value::is_string) {
+        return Ok(Json(super::err_json("raw field required")));
+    }
+    save_raw_config(state, body, None).await
+}
 
+pub async fn put_user_ip_reservations(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::AuthGuard,
+    Path(username): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, AuthError> {
+    save_raw_config(state, body, Some(username)).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReservationFamily {
+    Ipv4,
+    Ipv6,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserReservationEdit {
+    profile: String,
+    family: ReservationFamily,
+    address: Value,
+}
+
+fn reservation_user<'a>(
+    db: &'a crate::config::users::UsersDb,
+    username: &str,
+    body: &Value,
+) -> anyhow::Result<&'a crate::config::users::UserEntry> {
+    let revision = body
+        .get("expected_user_revision")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("A current user revision is required. Reopen the user."))?;
+    db.find_user(username)
+        .filter(|user| super::users::user_revision(user) == revision)
+        .ok_or_else(|| {
+            anyhow::anyhow!("The user changed or was removed. Reload and review before retrying.")
+        })
+}
+
+/// Edit only this login's reservation keys; leave accounts, comments and other INI
+/// bytes alone. The shared raw writer reparses, validates and snapshots the result.
+fn patch_user_reservations(
+    raw: &str,
+    config: &crate::config::server::ServerConfig,
+    user: &crate::config::users::UserEntry,
+    edits: Vec<UserReservationEdit>,
+) -> anyhow::Result<String> {
+    use crate::config::server::IpMode;
+    use std::collections::BTreeMap;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    type Changes = BTreeMap<String, BTreeMap<String, Option<String>>>;
+    anyhow::ensure!(
+        crate::util::is_valid_ident(&user.username) && !user.username.contains('='),
+        "Username cannot be used in a reservation key"
+    );
+    anyhow::ensure!(!edits.is_empty(), "No reservation changes");
+    let mut changes = Changes::new();
+    for edit in edits {
+        let profile = config
+            .profiles
+            .iter()
+            .find(|p| p.name == edit.profile)
+            .ok_or_else(|| anyhow::anyhow!("Unknown server profile {:?}", edit.profile))?;
+        anyhow::ensure!(
+            profile.enabled && user.allowed_on_profile(&profile.name),
+            "User cannot edit reservations on profile {:?}",
+            profile.name
+        );
+        let requested = match &edit.address {
+            Value::Null => None,
+            Value::String(value) => Some(value.trim()),
+            _ => anyhow::bail!("Reservation address must be an IP address or null"),
+        };
+        let (prefix, ip) = match edit.family {
+            ReservationFamily::Ipv4 => {
+                anyhow::ensure!(
+                    profile.tun.ip_mode != IpMode::Ipv6,
+                    "IPv4 is disabled on profile {:?}",
+                    profile.name
+                );
+                let ip = requested
+                    .map(str::parse::<Ipv4Addr>)
+                    .transpose()
+                    .map_err(|_| {
+                        anyhow::anyhow!("Invalid IPv4 reservation on profile {:?}", profile.name)
+                    })?;
+                ("pool.reservation.", ip.map(|ip| ip.to_string()))
+            }
+            ReservationFamily::Ipv6 => {
+                anyhow::ensure!(
+                    profile.tun.ip_mode != IpMode::Ipv4,
+                    "IPv6 is disabled on profile {:?}",
+                    profile.name
+                );
+                let ip = requested
+                    .map(str::parse::<Ipv6Addr>)
+                    .transpose()
+                    .map_err(|_| {
+                        anyhow::anyhow!("Invalid IPv6 reservation on profile {:?}", profile.name)
+                    })?;
+                ("pool.ipv6.reservation.", ip.map(|ip| ip.to_string()))
+            }
+        };
+        let previous = changes
+            .entry(format!("[profile:{}]", profile.name))
+            .or_default()
+            .insert(format!("{prefix}{}", user.username), ip);
+        anyhow::ensure!(previous.is_none(), "Duplicate reservation edit");
+    }
+
+    // Replace existing assignments in place. Insert missing ones before leaving the
+    // section, without reserializing unrelated fields or exposing the raw INI.
+    fn finish_section(changes: &mut Changes, section: &str, out: &mut String, eol: &str) {
+        if let Some(keys) = changes.remove(section) {
+            for (key, value) in keys {
+                if let Some(value) = value {
+                    if !out.ends_with('\n') {
+                        out.push_str(eol);
+                    }
+                    out.push_str(&format!("{key} = {value}{eol}"));
+                }
+            }
+        }
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut section = String::new();
+    let default_eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    for line in raw.split_inclusive('\n') {
+        let t = line.trim();
+        if t.starts_with('[') {
+            finish_section(&mut changes, &section, &mut out, default_eol);
+            section = canonical_secret_section(t).map_err(anyhow::Error::msg)?;
+        } else if let Some((key, _)) = ini_kv(line) {
+            if let Some(value) = changes.get_mut(&section).and_then(|keys| keys.remove(key)) {
+                if let Some(value) = value {
+                    let body = line.trim_end_matches(['\r', '\n']);
+                    let eol = &line[body.len()..];
+                    let key_and_space = body.split_once('=').expect("parsed assignment").0;
+                    out.push_str(&format!("{key_and_space}= {value}{eol}"));
+                }
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    finish_section(&mut changes, &section, &mut out, default_eol);
+    anyhow::ensure!(
+        changes.is_empty(),
+        "Reservation profile section not found in INI"
+    );
+    Ok(out)
+}
+
+async fn save_raw_config(
+    state: Arc<ServerState>,
+    body: Value,
+    reservation_username: Option<String>,
+) -> Result<Json<Value>, AuthError> {
     let (_config_write_guard, observed) = match super::preflight::lock(&state, false).await {
         Ok(value) => value,
         Err(error) => return Ok(Json(super::err_json(error))),
@@ -2029,12 +2191,29 @@ pub async fn put_config_raw(
     // placeholder would be validated as an argon2 hash and the save would either fail or
     // (worse) persist the placeholder and lock the operator out. Restoration is keyed by
     // (section, key), so hashes cannot be swapped between users. (Audit 2026-07-27, P1.)
-    let raw = {
+    let raw = if let Some(username) = &reservation_username {
+        let patch = (|| -> anyhow::Result<String> {
+            let (config, findings) =
+                crate::config::parse_server_config_reporting(&current_raw_for_revision)?;
+            anyhow::ensure!(
+                findings.is_empty(),
+                "Resolve invalid INI values in Configuration first"
+            );
+            let db = super::effective_users(&config).map_err(anyhow::Error::msg)?;
+            let user = reservation_user(&db, username, &body)?;
+            let edits = serde_json::from_value(body.get("edits").cloned().unwrap_or(Value::Null))?;
+            patch_user_reservations(&current_raw_for_revision, &config, user, edits)
+        })();
+        match patch {
+            Ok(raw) => raw,
+            Err(error) => return Ok(Json(super::err_json(error.to_string()))),
+        }
+    } else {
         let on_disk = match read_trusted_config_text(&locked_config_path, "panel config save") {
             Ok(raw) => raw,
             Err(error) => return Ok(Json(super::err_json(error))),
         };
-        match unmask_raw_secrets(&raw, &on_disk) {
+        match unmask_raw_secrets(body["raw"].as_str().expect("checked raw body"), &on_disk) {
             Ok(raw) => raw,
             Err(error) => return Ok(Json(super::err_json(error))),
         }
@@ -2164,7 +2343,13 @@ pub async fn put_config_raw(
             e
         ))));
     }
-    if let Err(error) = super::effective_users(&parsed) {
+    let users_check = super::effective_users(&parsed).and_then(|db| {
+        if let Some(username) = &reservation_username {
+            reservation_user(&db, username, &body).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    });
+    if let Err(error) = users_check {
         return Ok(Json(super::err_json(format!(
             "refusing raw config with profile reservations that conflict with existing users: {error}"
         ))));
@@ -2182,6 +2367,11 @@ pub async fn put_config_raw(
         Ok(None) => {}
         Err(error) => return Ok(Json(super::err_json(error))),
     }
+    if reservation_username.is_some() && raw == current_raw_for_revision {
+        return Ok(Json(json!({
+            "ok": true, "requires_restart": false, "revision": config_revision(&raw)
+        })));
+    }
     let snapshot = match snapshot_before_changed_write(&canon, &current_raw_for_revision, &raw) {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -2192,6 +2382,16 @@ pub async fn put_config_raw(
     };
     if let Err(e) = write_server_config(&canon, &raw) {
         return Ok(Json(super::err_json(format!("write error: {}", e))));
+    }
+
+    // Saving a reservation must not apply other already-staged panel settings.
+    if reservation_username.is_some() {
+        return Ok(Json(json!({
+            "ok": true,
+            "requires_restart": true,
+            "revision": config_revision(&raw),
+            "snapshot": snapshot,
+        })));
     }
 
     // Apply the panel's own settings live (see put_config); restart still needed
@@ -2220,6 +2420,154 @@ pub async fn put_config_raw(
         "revision": config_revision(&raw),
         "snapshot": snapshot,
     })))
+}
+
+#[cfg(test)]
+mod user_reservation_tests {
+    use super::*;
+    use crate::config::users::{UserEntry, UsersDb};
+
+    fn fixture() -> String {
+        [
+            "# keep this comment",
+            "[profile: edge ]",
+            "tun.ip_mode = dual",
+            "tun.address = 10.9.0.1",
+            "tun.ipv6_address = fd71:e1:1234:1::1",
+            "pool.cidr = 10.9.0.0/24",
+            "pool.ipv6.cidr = fd71:e1:1234:1::/64",
+            "pool.reservation.alice = 10.9.0.5",
+            "pool.reservation.bob = 10.9.0.6",
+            "[profile:udp]",
+            "tun.address = 10.9.1.1",
+            "pool.cidr = 10.9.1.0/24",
+            "pool.reservation.alice = 10.9.1.20",
+        ]
+        .join("\r\n")
+    }
+
+    fn alice(profiles: &[&str]) -> UserEntry {
+        UserEntry {
+            username: "alice".into(),
+            enabled: true,
+            profiles: profiles.iter().map(|name| (*name).into()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn edit(
+        profile: &str,
+        family: ReservationFamily,
+        address: Option<&str>,
+    ) -> UserReservationEdit {
+        UserReservationEdit {
+            profile: profile.into(),
+            family,
+            address: json!(address),
+        }
+    }
+
+    #[test]
+    fn user_reservations_edit_both_families_and_preserve_unrelated_ini() {
+        let raw = fixture();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let user = alice(&[]);
+        let candidate = patch_user_reservations(
+            &raw,
+            &config,
+            &user,
+            vec![
+                edit("edge", ReservationFamily::Ipv4, Some("10.9.0.10")),
+                edit("edge", ReservationFamily::Ipv6, Some("fd71:e1:1234:1::10")),
+                edit("udp", ReservationFamily::Ipv4, None),
+            ],
+        )
+        .unwrap();
+        assert!(candidate.starts_with("# keep this comment\r\n[profile: edge ]\r\n"));
+        assert!(candidate
+            .contains("pool.reservation.alice = 10.9.0.10\r\npool.reservation.bob = 10.9.0.6\r\n"));
+        assert!(
+            candidate.contains("pool.ipv6.reservation.alice = fd71:e1:1234:1::10\r\n[profile:udp]")
+        );
+        assert!(!candidate.contains("10.9.1.20"));
+        let config = crate::config::parse_server_config(&candidate).unwrap();
+        let db = UsersDb {
+            users: vec![user],
+            ..Default::default()
+        };
+        crate::server::validate_static_address_sources(&config, &db).unwrap();
+        assert_eq!(
+            config.profiles[0].pool.static_reservations["alice"],
+            "10.9.0.10"
+        );
+        assert_eq!(
+            config.profiles[0].pool.ipv6.static_reservations["alice"],
+            "fd71:e1:1234:1::10"
+        );
+        assert!(!config.profiles[1]
+            .pool
+            .static_reservations
+            .contains_key("alice"));
+    }
+
+    #[test]
+    fn user_reservations_refuse_wrong_family_permissions_duplicates_and_outside_pool() {
+        let raw = fixture();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let user = alice(&["edge"]);
+        assert!(patch_user_reservations(
+            &raw,
+            &config,
+            &user,
+            vec![edit("udp", ReservationFamily::Ipv4, None)]
+        )
+        .is_err());
+        assert!(patch_user_reservations(
+            &raw,
+            &config,
+            &alice(&[]),
+            vec![edit("udp", ReservationFamily::Ipv6, None)]
+        )
+        .is_err());
+        assert!(patch_user_reservations(
+            &raw,
+            &config,
+            &user,
+            vec![
+                edit("edge", ReservationFamily::Ipv4, None),
+                edit("edge", ReservationFamily::Ipv4, Some("10.9.0.10")),
+            ]
+        )
+        .is_err());
+        let wrong_pool = patch_user_reservations(
+            &raw,
+            &config,
+            &user,
+            vec![edit("edge", ReservationFamily::Ipv4, Some("10.9.1.10"))],
+        )
+        .unwrap();
+        let wrong_pool = crate::config::parse_server_config(&wrong_pool).unwrap();
+        let db = UsersDb {
+            users: vec![user],
+            ..Default::default()
+        };
+        assert!(crate::server::validate_static_address_sources(&wrong_pool, &db).is_err());
+    }
+
+    #[test]
+    fn user_reservation_revision_checks_account_changes() {
+        let user = alice(&["edge"]);
+        let revision = super::super::users::user_revision(&user);
+        let mut db = UsersDb {
+            users: vec![user],
+            ..Default::default()
+        };
+        let body = json!({"expected_user_revision":revision});
+        assert!(reservation_user(&db, "alice", &body).is_ok());
+        db.users[0].profiles = vec!["udp".into()];
+        assert!(reservation_user(&db, "alice", &body).is_err());
+        assert!(reservation_user(&db, "alice", &json!({})).is_err());
+    }
 }
 
 fn valid_history_id(id: &str) -> bool {

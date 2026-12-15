@@ -743,12 +743,30 @@ direct subnet routing and configure both gateways using the
 [Direct Peer guide](DIRECT-PEER.md#direct-routing-between-ipv4-networks-behind-linux-gateways).
 
 ### Users & groups
+
+- **IP reservations.** Create the account, then open its **IP reservations** tab. Set
+  an IPv4 and/or IPv6 address from each server profile's pool. An empty field uses
+  dynamic assignment for that family unless a legacy account address is set.
+  A `dual` profile can reserve both. **Save reservations** writes the same
+  `pool.reservation.<user>` and `pool.ipv6.reservation.<user>` entries as
+  **Configuration → IP address pool**, without restarting the server or saving
+  other account settings. The two editors show one record per **server profile + login**,
+  not two independent reservations. Add, change, or remove an address in either editor.
+  If the other editor is already open, use **Reload reservations** in the user editor
+  or **Reload** in Configuration to see the saved values. A stale editor cannot
+  overwrite the new INI. Restart the server to apply the saved addresses.
+- On the **Networks and routes** tab, allowed networks restrict access, per-user
+  routes override advertised profile routes, and `iroute` points to networks
+  behind the client. A tunnel-address reservation does not create or change them.
 - **Create/edit:** enter the password in **plaintext** — the server hashes it
   (argon2id) and stores a reversibly-encrypted copy (for config re-issue, below).
-  Fields: bandwidth limit and read-only legacy burst, optional static IPv4 and IPv6 addresses, group, max sessions,
+  Fields: bandwidth limit and read-only legacy burst, group, max sessions,
   **allowed profiles** (interface isolation), allowed networks and **per-user routes**.
   Clearing either static-address field or the group really removes the stored value; the API
   distinguishes an omitted field (leave unchanged) from `null`/blank (clear it).
+  Legacy static IPv4 and IPv6 fields appear only for accounts already using them.
+  To migrate, save matching reservations in the relevant profiles, apply the
+  configuration, then clear the legacy fields and save the account.
 - **Groups** (`/api/groups`) — named templates kept in the same users file next to the
   users (a `[group:<name>]` section) carrying three fields: `bandwidth_limit_mbps`,
   `max_sessions`, `allowed_networks`. A member inherits whichever field it does not set

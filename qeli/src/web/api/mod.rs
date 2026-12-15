@@ -133,6 +133,10 @@ pub fn routes() -> Router<Arc<ServerState>> {
         .route("/users", post(users::create_user))
         .route("/users/{username}", get(users::get_user))
         .route("/users/{username}/peer-policy", get(users::peer_policy))
+        .route(
+            "/users/{username}/ip-reservations",
+            put(config::put_user_ip_reservations),
+        )
         .route("/users/{username}", put(users::update_user))
         .route("/users/{username}", delete(users::delete_user))
         .route("/users/{username}/enable", post(users::enable_user))

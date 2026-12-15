@@ -110,6 +110,7 @@ fn operation(method: &Method, route: &str) -> Option<&'static str> {
     match (method.as_str(), route) {
         ("POST", "users") => Some("Create user"),
         ("PUT", "users/{username}") => Some("Update user"),
+        ("PUT", "users/{username}/ip-reservations") => Some("Save user IP reservations"),
         ("DELETE", "users/{username}") => Some("Delete user"),
         ("POST", "users/{username}/enable") => Some("Enable user"),
         ("POST", "users/{username}/disable") => Some("Disable user"),

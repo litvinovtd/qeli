@@ -447,19 +447,19 @@ routing.ipv6.interface = ens3
 In a dual-stack profile, `routing.nat.enabled = true` may independently keep NAT44 enabled
 for IPv4. That key does not enable NAT66 or alter routed IPv6.
 
-Dynamic addresses are allocated from the complete `pool.ipv6.cidr`. Assign a fixed address
-for stable public reachability, DNS records, or inbound services in `users.conf`:
+Dynamic addresses come from the available part of `pool.ipv6.cidr`. Reserve an IPv6
+address in the server profile for a stable address, DNS record, or inbound service:
 
 ```ini
-[user:alice]
-static_ipv6 = 2001:db8:1200:10::100
+[profile:main]
+pool.ipv6.reservation.alice = 2001:db8:1200:10::100
 ```
 
-The same value can be set under **Users / Static IPv6**, with
-`qeli add-client --static-ipv6 2001:db8:1200:10::100`, or through
-`pool.ipv6.reservation.alice`. It must be a unique address inside `pool.ipv6.cidr`. A fixed
-address is effectively single-session: a new session for that user evicts the previous
-holder.
+The same record can be edited in **Users → IP reservations** or
+**Configuration → IP address pool**. It applies to the selected profile, keeps
+the address out of dynamic allocation even when the owner is offline, and takes
+effect after a server restart. It must be unique and inside `pool.ipv6.cidr`.
+A newly admitted session using it can replace the previous holder on that profile.
 
 For a strict IPv6 full tunnel on the client:
 
@@ -587,7 +587,9 @@ pool.reservation.alice = 10.19.0.100
 pool.ipv6.reservation.alice = fd71:e1:8000:102::100
 ```
 
-Or in the user database:
+In `dual` mode, set both keys for the same login to assign both addresses in
+one session when IPv6 is negotiated. The legacy user database fields still work,
+but do not keep the addresses out of dynamic allocation on their own:
 
 ```ini
 [user:alice]

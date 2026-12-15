@@ -724,40 +724,42 @@
             </div>
           </div>
 
-          <!-- Static reservations -->
-          <div x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
+          <div>
             <label class="field-label">Static reservations</label>
-            <p class="field-desc">Always assign a specific IP to a specific username</p>
+            <p class="field-desc">One reservation per user in this profile. Set IPv4, IPv6 or both; empty fields use dynamic assignment unless a legacy account address is set.</p>
             <div class="space-y-2 mt-1.5">
-              <template x-for="([user, ip], i) in entries(cfg.profiles[activeTab].pool.static_reservations)" :key="i">
-                <div class="config-reservation">
-                  <input aria-label="Reservation username" class="inp font-mono config-reservation-user" type="text" placeholder="username"
-                    :value="user" @change="updateReservation(activeTab, user, $event.target.value, ip)">
-                  <span class="text-slate-600 self-center">→</span>
-                  <input aria-label="Reserved IPv4 address" class="inp font-mono flex-1" type="text" placeholder="10.8.0.X"
-                    :value="ip" @change="updateReservation(activeTab, user, user, $event.target.value)">
-                  <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="deleteReservation(activeTab, user)" aria-label="Remove item">×</button>
+              <template x-for="user in reservationUsers(activeTab)" :key="user">
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3 px-3 py-2 rounded-lg border" style="border-color:var(--line)">
+                  <label><span class="field-label">Username</span>
+                    <input class="inp font-mono" type="text" :value="user"
+                      @change="renameReservationInput(activeTab, user, $event.target)">
+                  </label>
+                  <label x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6' || reservationValue(activeTab, 'ipv4', user)">
+                    <span class="field-label">IPv4</span>
+                    <input class="inp font-mono" type="text" :placeholder="qeliT('Dynamic IP')" :value="reservationValue(activeTab, 'ipv4', user)"
+                      :disabled="cfg.profiles[activeTab].tun.ip_mode === 'ipv6'"
+                      @change="setProfileReservation(activeTab, 'ipv4', user, $event.target.value)">
+                  </label>
+                  <label x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4' || reservationValue(activeTab, 'ipv6', user)">
+                    <span class="field-label">IPv6</span>
+                    <input class="inp font-mono" type="text" :placeholder="qeliT('Dynamic IP')" :value="reservationValue(activeTab, 'ipv6', user)"
+                      :disabled="cfg.profiles[activeTab].tun.ip_mode === 'ipv4'"
+                      @change="setProfileReservation(activeTab, 'ipv6', user, $event.target.value)">
+                  </label>
+                  <button type="button" class="btn btn-danger btn-sm" @click="removeProfileReservation(activeTab, user)">Remove reservation</button>
                 </div>
               </template>
-              <button class="btn btn-ghost btn-sm" @click="addReservation(activeTab)">+ Add reservation</button>
-            </div>
-          </div>
-
-          <div x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'">
-            <label class="field-label">Static IPv6 reservations</label>
-            <p class="field-desc">Always assign a specific IPv6 address to a username</p>
-            <div class="space-y-2 mt-1.5">
-              <template x-for="([user, ip], i) in entries(cfg.profiles[activeTab].pool.ipv6.static_reservations)" :key="i">
-                <div class="config-reservation">
-                  <input aria-label="Reservation username" class="inp font-mono config-reservation-user" type="text" placeholder="username"
-                    :value="user" @change="updateIpv6Reservation(activeTab, user, $event.target.value, ip)">
-                  <span class="text-slate-600 self-center">→</span>
-                  <input aria-label="Reserved IPv6 address" class="inp font-mono flex-1" type="text" placeholder="fd71:e1:1234:1::2"
-                    :value="ip" @change="updateIpv6Reservation(activeTab, user, user, $event.target.value)">
-                  <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="deleteIpv6Reservation(activeTab, user)" aria-label="Remove item">×</button>
+              <div x-show="reservationDraft.profile === cfg.profiles[activeTab].name" class="grid grid-cols-1 md:grid-cols-3 gap-3 px-3 py-2 rounded-lg border" style="border-color:var(--line)">
+                <label><span class="field-label">Username</span><input type="text" class="inp font-mono" x-model="reservationDraft.user"></label>
+                <label x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'"><span class="field-label">IPv4</span><input type="text" class="inp font-mono" x-model="reservationDraft.ipv4"></label>
+                <label x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv4'"><span class="field-label">IPv6</span><input type="text" class="inp font-mono" x-model="reservationDraft.ipv6"></label>
+                <div class="flex flex-wrap gap-2">
+                  <button type="button" class="btn btn-ghost btn-sm" @click="commitReservationDraft(activeTab)">Add reservation</button>
+                  <button type="button" class="btn btn-ghost btn-sm" @click="reservationDraft = {}">Cancel</button>
                 </div>
-              </template>
-              <button class="btn btn-ghost btn-sm" @click="addIpv6Reservation(activeTab)">+ Add IPv6 reservation</button>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" x-show="reservationDraft.profile !== cfg.profiles[activeTab].name"
+                @click="openReservationDraft(activeTab)">+ Add reservation</button>
             </div>
           </div>
         </div>
@@ -1893,7 +1895,7 @@ function configPage() {
 
     init() {
       this._beforeUnload = (event) => {
-        if (!this.dirty) return;
+        if (!this.dirty && !this.hasReservationDraft()) return;
         event.preventDefault();
         event.returnValue = '';
       };
@@ -1910,12 +1912,12 @@ function configPage() {
       if (this.destroyed || this.action || this.loading || this.saving || this.restarting) return false;
       this.action = name; return true;
     },
-    editorStamp() { return JSON.stringify([this.view, this.revision, this.cfg, this.rawText, this.dirty]); },
+    editorStamp() { return JSON.stringify([this.view, this.revision, this.cfg, this.rawText, this.dirty, this.reservationDraft]); },
     async changeEditor(next, reload = false) {
       if (!['form', 'raw'].includes(next) || (!reload && next === this.view) || !this.beginAction('view')) return false;
       const stamp = this.editorStamp();
       try {
-        if (this.dirty && !await qeliConfirm('Discard unsaved changes', reload
+        if ((this.dirty || this.hasReservationDraft()) && !await qeliConfirm('Discard unsaved changes', reload
             ? 'Reload the configuration from disk and discard every unsaved edit?'
             : 'Switching between the structured and raw editors reloads the configuration from disk. Discard the unsaved edits?',
             { danger: true, label: reload ? 'Discard and reload' : 'Discard and switch' })) return false;
@@ -1960,6 +1962,7 @@ function configPage() {
           if (def?.ok === true && def.profile && typeof def.profile === 'object' && !Array.isArray(def.profile)) this.defaultProfile = JSON.parse(JSON.stringify(def.profile));
           else this.defaultsError = 'New profile defaults were not loaded. Reload before adding a profile.';
         }
+        this.reservationDraft = {};
         this.view = kind; this.revision = d.revision; this.needsFullRestart = !!d.needs_full_restart;
         this.loaded = true; this.dirty = false; success = true;
       } catch (e) {
@@ -2214,6 +2217,10 @@ function configPage() {
     saveRaw() { return this.writeConfig('raw'); },
     async writeConfig(kind, forRestart = false) {
       if (!this.loaded || this.destroyed || this.loading || this.saving || kind !== this.view) return false;
+      if (kind === 'form' && this.hasReservationDraft()) {
+        this.$dispatch('notify', {msg:this.qeliT('Add or cancel the new reservation before saving configuration.'),type:'error'});
+        return false;
+      }
       if (forRestart ? this.action !== 'restart' : !this.beginAction('save')) return false;
       const revision = this.revision, owner = this.cfg;
       const submitted = kind === 'raw' ? this.rawText : JSON.stringify(owner);
@@ -2339,7 +2346,7 @@ function configPage() {
     async applyRestart() {
       if (!this.loaded || !this.beginAction('restart')) return false;
       try {
-        if (this.dirty && !await this.writeConfig(this.view,true)) return false;
+        if ((this.dirty || this.hasReservationDraft()) && !await this.writeConfig(this.view,true)) return false;
         if (this.destroyed || this.dirty || !this.loaded) return false;
         this.restarting = true;
         const res = await fullRestartServer(undefined, this.revision);
@@ -2507,49 +2514,76 @@ function configPage() {
       } finally { this.action = null; }
     },
 
-    updateReservation(pi, oldUser, newUser, ip) {
-      const res = this.cfg.profiles[pi].pool.static_reservations;
-      delete res[oldUser];
-      if (newUser) res[newUser] = ip;
+    reservationDraft: {},
+    hasReservationDraft() {
+      return ['user','ipv4','ipv6'].some(field => (this.reservationDraft[field] || '').trim());
+    },
+    openReservationDraft(pi) {
+      if (this.hasReservationDraft()) {
+        this.$dispatch('notify', {msg:this.qeliT('Finish or cancel the reservation draft in its profile first.'),type:'error'});
+        return;
+      }
+      this.reservationDraft = {profile:this.cfg.profiles[pi].name,user:'',ipv4:'',ipv6:''};
+    },
+    reservationMap(pi, family) {
+      const pool = this.cfg?.profiles?.[pi]?.pool;
+      return (family === 'ipv6' ? pool?.ipv6 : pool)?.static_reservations || {};
+    },
+    reservationUsers(pi) {
+      return [...new Set([...Object.keys(this.reservationMap(pi, 'ipv4')), ...Object.keys(this.reservationMap(pi, 'ipv6'))])].sort();
+    },
+    reservationValue(pi, family, user) {
+      const map = this.reservationMap(pi, family);
+      return Object.hasOwn(map, user) ? map[user] : '';
+    },
+    setProfileReservation(pi, family, user, value) {
+      const pool = this.cfg.profiles[pi].pool;
+      const ip = String(value || '').trim();
+      const target = family === 'ipv6' ? pool.ipv6 : pool;
+      if (!ip && !Object.hasOwn(target?.static_reservations || {}, user)) return;
+      const dest = target || (pool.ipv6 = {});
+      const map = {...dest.static_reservations};
+      if (ip) dest.static_reservations = {...map, [user]: ip};
+      else { delete map[user]; dest.static_reservations = map; }
       this.markDirty();
     },
-
-    deleteReservation(pi, user) {
-      delete this.cfg.profiles[pi].pool.static_reservations[user];
-      this.markDirty();
+    validReservationUser(pi, user) {
+      if (user && !/[=\x00-\x1f\x7f]/.test(user) && !this.reservationUsers(pi).includes(user)) return true;
+      this.$dispatch('notify', {msg:this.qeliT('Use a valid username without an existing reservation.'),type:'error'});
+      return false;
     },
-
-    addReservation(pi) {
-      const res = this.cfg.profiles[pi].pool.static_reservations;
-      let key = 'new_user';
-      let n = 1;
-      while (res[key]) key = 'new_user_' + n++;
-      res[key] = '';
-      this.markDirty();
+    renameReservationInput(pi, user, input) {
+      input.value = this.renameProfileReservation(pi, user, input.value) ? input.value.trim() : user;
     },
-
-    updateIpv6Reservation(pi, oldUser, newUser, ip) {
-      const pool = (this.cfg.profiles[pi].pool.ipv6 = this.cfg.profiles[pi].pool.ipv6 || {});
-      const res = (pool.static_reservations = pool.static_reservations || {});
-      delete res[oldUser];
-      if (newUser) res[newUser] = ip;
-      this.markDirty();
+    renameProfileReservation(pi, oldUser, newUser) {
+      const user = newUser.trim();
+      if (oldUser === user) return true;
+      if (!this.validReservationUser(pi, user)) return false;
+      for (const family of ['ipv4','ipv6']) {
+        const value = this.reservationValue(pi, family, oldUser);
+        if (value) this.setProfileReservation(pi, family, user, value);
+        this.setProfileReservation(pi, family, oldUser, '');
+      }
+      return true;
     },
-
-    deleteIpv6Reservation(pi, user) {
-      const pool = (this.cfg.profiles[pi].pool.ipv6 = this.cfg.profiles[pi].pool.ipv6 || {});
-      const res = (pool.static_reservations = pool.static_reservations || {});
-      delete res[user];
-      this.markDirty();
+    removeProfileReservation(pi, user) {
+      for (const family of ['ipv4','ipv6']) this.setProfileReservation(pi, family, user, '');
     },
-
-    addIpv6Reservation(pi) {
-      const pool = (this.cfg.profiles[pi].pool.ipv6 = this.cfg.profiles[pi].pool.ipv6 || {});
-      const res = (pool.static_reservations = pool.static_reservations || {});
-      let key = 'new_user', n = 1;
-      while (res[key]) key = 'new_user_' + n++;
-      res[key] = '';
-      this.markDirty();
+    commitReservationDraft(pi) {
+      const draft = this.reservationDraft;
+      const profile = this.cfg.profiles[pi];
+      if (!profile || profile.name !== draft.profile) return;
+      const user = draft.user.trim();
+      if (!this.validReservationUser(pi, user)) return;
+      const ipv4 = profile.tun.ip_mode === 'ipv6' ? '' : draft.ipv4.trim();
+      const ipv6 = profile.tun.ip_mode === 'ipv4' ? '' : draft.ipv6.trim();
+      if (!ipv4 && !ipv6) {
+        this.$dispatch('notify', {msg:this.qeliT('Enter at least one IP address.'),type:'error'});
+        return;
+      }
+      if (ipv4) this.setProfileReservation(pi, 'ipv4', user, ipv4);
+      if (ipv6) this.setProfileReservation(pi, 'ipv6', user, ipv6);
+      this.reservationDraft = {};
     },
 
     parseIpv6Cidr(value) {

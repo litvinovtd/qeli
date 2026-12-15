@@ -57,7 +57,7 @@ function userMutationFixture() {
 }
 async function main() {
   await check('inline remove buttons share the DNS field size and an accessible name', () => {
-    for (const [file, count] of [['config.html', 14], ['users.html', 4]]) {
+    for (const [file, count] of [['config.html', 12], ['users.html', 4]]) {
       const html = fs.readFileSync(path.join(templates, file), 'utf8');
       const buttons = [...html.matchAll(/<button\b([^>]*)>\s*×\s*<\/button>/g)];
       assert.equal(buttons.length, count, file);
@@ -72,6 +72,94 @@ async function main() {
     assert.ok(rule, 'the served stylesheet must contain the shared button rule');
     assert.match(rule, /(?:^|;)align-self:stretch(?:;|$)/);
     assert.match(rule, /(?:^|;)min-height:2\.5rem(?:;|$)/);
+  });
+  await check('user editor uses the shared segmented tabs and keeps drafts when switching', () => {
+    const {model,html} = component('users.html','usersPage');
+    assert.match(html, /class="transport-detail-nav shrink-0">\s*<div class="segmented" role="group"/);
+    for (const [view, label] of [['general','General'],['reservations','IP reservations'],['networks','Networks and routes']]) {
+      assert.match(html, new RegExp('aria-controls="user-editor-' + view + '"[\\s\\S]*?@click="setUserEditorView\\(\\x27' + view + '\\x27\\)">' + label));
+    }
+    model.openCreate();
+    assert.equal(model.userEditorView,'general');
+    model.setUserEditorView('networks');
+    model.form.allowed_networks.push('192.168.10.0/24');
+    model.setUserEditorView('reservations');
+    assert.equal(model.userEditorView,'networks','account must exist before editing reservations');
+    model.setUserEditorView('general');
+    assert.equal(model.form.allowed_networks[0],'192.168.10.0/24');
+    model.openEdit({username:'alice', revision:userRevision, client_subnets:['fd42:10::/64']});
+    const form = model.form;
+    const draft = model.reservationForm;
+    model.$refs = {userEditorBody:{scrollTop:900}};
+    model.setUserEditorView('reservations');
+    assert.equal(model.userEditorView,'reservations');
+    assert.equal(model.$refs.userEditorBody.scrollTop,0);
+    model.setUserEditorView('networks');
+    assert.equal(model.form,form);
+    assert.equal(model.reservationForm,draft);
+    assert.equal(model.form.client_subnets[0],'fd42:10::/64');
+    model.closeModal();
+    assert.equal(model.userEditorView,'general');
+  });
+  await check('user IP reservations share profile data and save separately with both revisions', async () => {
+    const snapshot = {ok:true, revision:'config-a', config:{profiles:[
+      {name:'reality',enabled:true,tun:{ip_mode:'dual'},pool:{cidr:'10.9.0.0/24',static_reservations:{alice:'10.9.0.5'},ipv6:{cidr:'fd42:1::/64'}}},
+      {name:'quic',enabled:true,tun:{ip_mode:'ipv4'},pool:{cidr:'10.9.7.0/24',static_reservations:{alice:'10.9.7.5'}}},
+      {name:'other',enabled:true,tun:{ip_mode:'ipv4'},pool:{cidr:'10.9.9.0/24'}},
+    ]}};
+    let payload;
+    const {model,html} = component('users.html','usersPage',{apiFetch:async (url, opts) => {
+      if (url === 'api/config') return snapshot;
+      if (url.endsWith('peer-policy')) return {ok:false};
+      assert.equal(url,'api/users/alice/ip-reservations');
+      assert.equal(opts.method,'PUT');
+      payload = JSON.parse(opts.body);
+      return {ok:true, revision:'config-b', requires_restart:true};
+    }});
+    assert.match(html,/IP reservations by profile/);
+    assert.match(html,/Networks and routes/);
+    await model.loadProfiles();
+    model.openEdit({username:'alice', revision:userRevision, profiles:['reality'], allowed_networks:['192.168.10.0/24']});
+    const [dual, denied] = model.reservationForm.rows;
+    assert.equal(model.reservationForm.rows.length,2);
+    assert.equal(denied.editable,false);
+    dual.ipv4 = '';
+    dual.ipv6 = ' fd42:1::10 ';
+    denied.ipv4 = '10.9.7.8';
+    await model.save();
+    assert.equal(payload,undefined,'account save must not silently save or discard reservations');
+    await model.saveReservations();
+    assert.deepEqual(payload,{
+      expected_revision:'config-a', expected_user_revision:userRevision,
+      edits:[
+        {profile:'reality',family:'ipv4',address:null},
+        {profile:'reality',family:'ipv6',address:'fd42:1::10'},
+      ],
+    });
+    assert.equal(model.reservationForm.revision,'config-b');
+    assert.equal(model.reservationEdits().length,0);
+    assert.equal(model.form.allowed_networks[0],'192.168.10.0/24');
+  });
+  await check('profile form groups IPv4 and IPv6 by login without overwriting another owner', () => {
+    const {model} = component('config.html','configPage');
+    model.cfg = {profiles:[{name:'reality',tun:{ip_mode:'dual'},pool:{
+      static_reservations:{alice:'10.9.0.10'},
+      ipv6:{static_reservations:{alice:'fd42:1::10',bob:'fd42:1::11'}},
+    }}]};
+    assert.deepEqual(Array.from(model.reservationUsers(0)), ['alice','bob']);
+    assert.equal(model.renameProfileReservation(0,'alice','bob'),false);
+    assert.equal(model.renameProfileReservation(0,'alice','router'),true);
+    assert.equal(model.reservationValue(0,'ipv4','router'),'10.9.0.10');
+    assert.equal(model.reservationValue(0,'ipv6','router'),'fd42:1::10');
+    model.setProfileReservation(0,'ipv4','router','');
+    assert.equal(model.reservationValue(0,'ipv4','router'),'');
+    assert.equal(model.reservationValue(0,'ipv6','router'),'fd42:1::10');
+    model.removeProfileReservation(0,'router');
+    assert.deepEqual(Array.from(model.reservationUsers(0)), ['bob']);
+    model.reservationDraft = {profile:'reality',user:'edge',ipv4:'10.9.0.41',ipv6:'fd42:1::41'};
+    model.commitReservationDraft(0);
+    assert.equal(model.reservationValue(0,'ipv4','edge'),'10.9.0.41');
+    assert.equal(model.reservationValue(0,'ipv6','edge'),'fd42:1::41');
   });
   await check('transport status distinguishes loading, stale and unavailable snapshots', async () => {
     let response = {ok:true, worker_ok:true, generated_at_ms:1796745600000, profiles:[

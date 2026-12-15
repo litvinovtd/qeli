@@ -724,9 +724,12 @@ allowed_networks = 10.9.0.0/24, 192.168.1.0/24
 # in [profile:tcp]
 # let clients see each other inside the tunnel
 routing.client_to_client = true
-# pin an IP to a user (alternative to user.static_ip)
+# reserve an IP for this login on this profile
 pool.reservation.alice = 10.9.0.100
 ```
+
+Edit the same record from **Users → IP reservations** or
+**Configuration → IP address pool**. There is no need to enter it twice.
 
 ### 7.7. DNS over the tunnel
 

@@ -32,6 +32,8 @@
 routing.client_to_client = true
 routing.forward_private = true
 routing.nat.enabled = false
+pool.reservation.branch-a = 10.9.0.2
+pool.reservation.branch-b = 10.9.0.3
 ```
 
 Создайте `branch-a` и `branch-b` через CLI/панель. Затем дополните **существующие**
@@ -40,14 +42,12 @@ routing.nat.enabled = false
 ```ini
 [user:branch-a]
 profiles = main
-static_ip = 10.9.0.2
 client_subnet = 192.168.50.0/24
 route = 192.168.60.0/24 gateway=10.9.0.1
 allowed_networks = 192.168.60.0/24, 10.9.0.0/24
 
 [user:branch-b]
 profiles = main
-static_ip = 10.9.0.3
 client_subnet = 192.168.60.0/24
 route = 192.168.50.0/24 gateway=10.9.0.1
 allowed_networks = 192.168.50.0/24, 10.9.0.0/24
@@ -55,8 +55,8 @@ allowed_networks = 192.168.50.0/24, 10.9.0.0/24
 
 `client_subnet` регистрирует сеть **за** клиентом; `route` сообщает ему путь к
 другой сети; `allowed_networks` разрешает назначения. Используйте отдельного
-пользователя для каждого шлюза: повторное подключение с тем же `static_ip` может
-заменить предыдущую сессию. Не включайте NAT между LAN, если нужны исходные адреса.
+пользователя для каждого шлюза: новое подключение с тем же зарезервированным IP
+может заменить предыдущую сессию. Не включайте NAT между LAN, если нужны исходные адреса.
 
 ## Linux-шлюзы и локальные роутеры
 
