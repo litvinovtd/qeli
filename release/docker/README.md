@@ -372,6 +372,52 @@ through the tunnel, add `gateway_nat = true` under `[qeli]`. Drop the file in th
 > instead — the same image, `network_mode: host` on Linux. Treat MikroTik as
 > best-effort; Linux is the fully-supported target.
 
+### Startup diagnostics and log collection
+
+[Инструкция на русском](../../docs/ru/manuals/TROUBLESHOOTING.md#mikrotik-routeros-диагностика-запуска-и-сбор-логов)
+
+1. In the server configuration used by the container (usually
+   `/etc/qeli/server.conf` inside the container), set `level = debug` in the
+   existing `[logging]` section. Do not add a second section:
+
+   ```ini
+   [logging]
+   level = debug
+   ```
+
+   If the container sets `RUST_LOG`, set it to `debug` for this run or remove
+   the override. If `[logging] file` is set, collect that file, or temporarily
+   comment out the `file` line to send Qeli logs to the container's stderr.
+2. Restart only the Qeli container, not the router. Run `/container/print`
+   to find its number and replace `<id>` below with that number. If it is
+   running, run `/container/stop <id>` and check `/container/print` until it
+   shows `status=stopped`. Then enable output capture and start it:
+
+   ```text
+   /container/set <id> logging=yes
+   /container/start <id>
+   ```
+
+3. After reproducing the error, read the
+   [RouterOS container log](https://manual.mikrotik.com/docs/containers/):
+
+   ```text
+   /log/print where topics~"container"
+   ```
+
+   Share only the Qeli entries for one attempt: from container startup
+   (normally `[qeli] starting role=server`) through the first failure and
+   worker or container exit. Keep the lines immediately before and after the
+   error, including any `Error:` / `Caused by:` lines. If Qeli writes to a file,
+   include the matching excerpt from that file too. The
+   `network namespace reservation retained until process exit` line alone
+   does not identify the cause. Include the RouterOS version, the device
+   model (or CHR), and the Qeli version or image tag. Redact passwords,
+   tokens, and private keys; do not attach the full configuration.
+
+After collecting the log, restore the previous logging settings (normally
+`level = info`) and restart the Qeli container again.
+
 ---
 
 ## 4. Host prerequisites

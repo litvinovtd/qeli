@@ -56,6 +56,9 @@ journalctl -u qeli -f
 `systemctl restart qeli`. Ключи секции: `level` (`error`/`warn`/`info`/`debug`/`trace`),
 `file` (путь к лог-файлу; по умолчанию stderr → journald), `time_format`, `format`.
 
+Для контейнера на MikroTik вместо `systemctl` используйте
+[инструкцию для RouterOS](#mikrotik-routeros-диагностика-запуска-и-сбор-логов).
+
 **Метка времени — `time_format`.** Строка лога всегда `<метка> LEVEL target: сообщение`,
 ключ задаёт форму метки: `datetime` (дефолт, локальное время) / `rfc3339` (UTC) / `time`
 (без даты) / `epoch` / `none`. Два практических случая:
@@ -81,6 +84,54 @@ journalctl -u qeli -f
 systemctl stop qeli
 RUST_LOG=debug /usr/bin/qeli server --config /etc/qeli/server.conf   # .deb ставит в /usr/bin
 ```
+
+#### MikroTik RouterOS: диагностика запуска и сбор логов
+
+[English instructions](../../../release/docker/README.md#startup-diagnostics-and-log-collection)
+
+1. В серверном конфиге, который читает контейнер (обычно
+   `/etc/qeli/server.conf` внутри контейнера), поставьте `level = debug`
+   в существующей секции `[logging]`. Не создавайте вторую секцию:
+
+   ```ini
+   [logging]
+   level = debug
+   ```
+
+   Если контейнеру задана переменная `RUST_LOG`, на время проверки установите
+   для неё `debug` или уберите её: она перекрывает уровень из конфига. Если
+   в `[logging]` задан `file`, заберите этот файл или временно закомментируйте
+   строку `file`, чтобы Qeli писал в stderr контейнера.
+2. Перезапустите только контейнер Qeli, не сам роутер. Узнайте его номер
+   командой `/container/print` и подставьте его вместо `<id>`. Если контейнер
+   работает, выполните `/container/stop <id>` и проверяйте `/container/print`,
+   пока состояние не станет `status=stopped`. Затем включите сбор вывода
+   и запустите контейнер:
+
+   ```text
+   /container/set <id> logging=yes
+   /container/start <id>
+   ```
+
+3. После воспроизведения ошибки откройте
+   [журнал контейнеров RouterOS](https://manual.mikrotik.com/docs/containers/):
+
+   ```text
+   /log/print where topics~"container"
+   ```
+
+   Пришлите только строки Qeli за одну попытку: от запуска контейнера
+   (обычно `[qeli] starting role=server`) до первого сбоя и выхода воркера
+   или контейнера. Оставьте строки до и после ошибки, включая `Error:` и
+   `Caused by:`, если они есть. Если Qeli пишет в файл, приложите отрывок
+   за то же время и из этого файла. Одна строка
+   `network namespace reservation retained until process exit` не объясняет
+   причину сбоя. Укажите версию RouterOS, модель устройства (или CHR) и
+   версию Qeli либо тег образа. Скрывайте пароли, токены и приватные ключи;
+   полный конфиг присылать не нужно.
+
+После сбора лога верните прежние настройки журналирования (обычно
+`level = info`) и снова перезапустите контейнер Qeli.
 
 ### 1.2 Клиенты (Windows / macOS)
 

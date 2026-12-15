@@ -55,6 +55,10 @@ journalctl -u qeli -f
 `systemctl restart qeli`. Section keys: `level` (`error`/`warn`/`info`/`debug`/`trace`),
 `file` (log-file path; default is stderr → journald), `time_format`, `format`.
 
+For a Qeli container on MikroTik, follow the
+[RouterOS startup diagnostics and log collection guide](../../../release/docker/README.md#startup-diagnostics-and-log-collection)
+instead of using `systemctl`.
+
 **The timestamp — `time_format`.** A log line is always
 `<timestamp> LEVEL target: message`; this key sets the shape of the timestamp:
 `datetime` (default, local time) / `rfc3339` (UTC) / `time` (no date) / `epoch` / `none`.
