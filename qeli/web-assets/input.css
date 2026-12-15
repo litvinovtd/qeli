@@ -239,6 +239,15 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 .btn-ghost{ background:rgba(255,255,255,.03); color:var(--txt-mut); border:1px solid var(--line); }
 .btn-ghost:hover:not(:disabled){ background:rgba(255,255,255,.07); color:var(--txt); border-color:rgba(120,150,210,.3); }
 .btn-sm{ padding:5px 11px; font-size:.75rem; border-radius:8px; }
+.btn.btn-copy{ flex:none; justify-content:center; width:2rem; height:2rem; padding:0; }
+.btn.btn-copy-field{ width:2.5rem; height:auto; align-self:stretch; }
+.btn-copy::before{
+  content:"";
+  width:1rem;
+  height:1rem;
+  background:currentColor;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M8 16H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2m-6 12h8a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2z'/%3E%3C/svg%3E") center/contain no-repeat;
+}
 
 /* Shared toolbar primitives. Pages should compose these instead of restyling native
    buttons/selects ad hoc; this keeps dark/light, focus and compact density consistent. */
@@ -601,6 +610,7 @@ tr:hover .tbl-td{ background:rgba(74,158,255,.04); }
 .modal-bg{ position:fixed; inset:0; background:rgba(4,7,14,.72); backdrop-filter:blur(4px); z-index:50; display:flex; align-items:center; justify-content:center; padding:16px; }
 .modal{ background:var(--bg-card); border:1px solid var(--line); border-radius:var(--radius); width:100%; max-width:480px; box-shadow:0 30px 80px -24px rgba(0,0,0,.7); }
 .modal-close.btn{ flex:none; justify-content:center; width:2rem; height:2rem; padding:0; }
+.share-fields .inp{ height:2.5rem; min-width:0; }
 
 .modal.users-form-modal{
   display:flex;
@@ -898,10 +908,9 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
 
 }
 
-/* Keep the log search/line selector readable before wrapping the actions. */
-.logs-inputs{flex:1 1 16rem}
-.logs-search{min-width:6rem}
-@media (max-width:639px){.logs-inputs{flex-basis:100%}}
+/* Use one search width in both log tabs, reserving room for the line selector. */
+.logs-inputs{ flex:1 0 min(100%,29rem); }
+.logs-search.inp{ width:clamp(0px,100% - 9rem,20rem); min-width:0; flex:none; }
 
 /* Preserve the shipped date editor height after the v4 native-control reset. */
 .inp[type="date"]::-webkit-datetime-edit { padding-block: 1px; }
@@ -1249,6 +1258,18 @@ html[data-theme=light] .notify-event input{ color-scheme:light; }
 .notify-event-info{ min-width:0; display:grid; gap:.1rem; overflow-wrap:anywhere; }
 .notify-event-info strong{ color:var(--txt); font-size:.875rem; font-weight:600; }
 .notify-event-info span{ color:var(--txt-mut); font-size:.8125rem; }
+.notify-log-rule{
+  display:grid; grid-template-columns:minmax(0,8rem) minmax(0,1fr) auto;
+  align-items:end; gap:.55rem .75rem; min-width:0;
+}
+.notify-log-rule .notify-field > span{ color:var(--txt); font-size:.8125rem; font-weight:600; }
+.notify-log-rule .inp,.notify-log-rule .btn{ height:2.5rem; min-width:0; }
+@media(max-width:549px){
+  .notify-log-rule{ grid-template-columns:minmax(0,1fr) auto; }
+  .notify-log-expression{ grid-column:1; }
+  .notify-log-rule .btn{ grid-column:2; grid-row:2; }
+}
+
 .notify-save{
   display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:.35rem .65rem;
   background:var(--bg-card); color:var(--txt-mut); font-size:.8125rem; overflow-wrap:anywhere;

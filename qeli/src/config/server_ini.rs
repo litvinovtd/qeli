@@ -1424,6 +1424,9 @@ fn user_to(u: &UserEntry) -> Section {
     if let Some(created_at) = u.created_at {
         put(&mut s, "created_at", created_at);
     }
+    if let Some(id) = &u.usage_id {
+        put(&mut s, "usage_id", id);
+    }
     if let Some(exp) = u.expire_at {
         put(&mut s, "expire_at", exp);
     }
@@ -1467,6 +1470,7 @@ fn user_from(s: &Section) -> UserEntry {
     UserEntry {
         username: s.instance.clone().unwrap_or_default(),
         created_at: opt_parse(s, "created_at"),
+        usage_id: s.get("usage_id").map(str::to_owned),
         password_hash: s.str_or("password_hash", "").to_string(),
         password_enc: s
             .get("password_enc")

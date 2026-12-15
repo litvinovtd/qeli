@@ -206,7 +206,7 @@
         <section class="transport-detail-section" x-show="diagView === 'log'">
           <h3>Recent client log</h3>
           <div class="panel-toolbar client-log-actions">
-            <button type="button" class="btn btn-ghost btn-sm" @click="copyClientLog()" :disabled="logLoading || logCopying || !!logError || !logText">Copy shown log</button>
+            <button type="button" class="btn btn-ghost btn-copy" @click="copyClientLog()" :disabled="logLoading || logCopying || !!logError || !logText" title="Copy shown log" aria-label="Copy shown log"></button>
             <button type="button" class="btn btn-ghost btn-sm" @click="downloadFullLog()" :disabled="logDownloading" x-text="logDownloading ? qeliT('Downloading log…') : qeliT('Download full log')"></button>
             <button type="button" class="btn btn-ghost btn-sm" @click="loadClientLog()" :disabled="logLoading">Refresh log</button>
           </div>

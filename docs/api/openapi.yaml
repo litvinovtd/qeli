@@ -83,7 +83,7 @@ x-qeli-guide:
 
       During a rolling upgrade, a worker that supports pagination can supply session totals through multiple page reads. Pages are live and can change between reads. The panel retries once when it detects a duplicate session or a changed total. A 0.8.6 worker sends one full list over its 8 MiB control channel. Upgrade the worker before loading larger lists.
 
-      Get the user's `revision` from `GET /users/{username}`. Pass it as `expected_revision` on PUT or as the `X-Qeli-Revision` header on DELETE and usage resets. A stale revision yields HTTP 200 with `ok:false`, `kind:"user_revision_conflict"` and `current_revision` (null when the account is gone). Fetch and reconcile the latest record before retrying. PUT returns the saved revision. Requests without the revision still work.
+      Get the user's `revision` from `GET /users/{username}`. Pass it as `expected_revision` on PUT or as the `X-Qeli-Revision` header on DELETE, enable, disable, quota changes and usage resets. A stale revision yields HTTP 200 with `ok:false` and `kind:"user_revision_conflict"`. Fetch and reconcile the latest record before retrying. PUT and quota changes return the saved revision. Requests without the revision still work.
 
       ## Running examples
 
@@ -287,7 +287,7 @@ x-qeli-guide:
 
       ### Outgoing webhook events
 
-      An enabled webhook receives a POST with `Content-Type: application/json`. Normal events contain `event`, `server`, `detail`, `text`, and `ts`. The timestamp is Unix seconds. IDs `server_start`, `quota_breach`, `access_revoked`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable`, and `worker_recovered` correspond to the `on_*` switches. `quota_breach` covers traffic limits and expiry. The opt-in `access_revoked` event reports removal of a live session after account access to its profile was revoked. Worker alerts also work with the panel disabled. A test sends `event:"test"` without `detail`. A receiver HTTP 2xx indicates a successful test. The destination must be reachable and redirects are not followed. Destination validation blocks private, loopback and link-local addresses. Before sending the POST, Qeli tries up to four validated public addresses within the delivery deadline.
+      An enabled webhook receives a POST with `Content-Type: application/json`. Normal events contain `event`, `server`, `detail`, `text`, and `ts`. The timestamp is Unix seconds. IDs `server_start`, `quota_breach`, `access_revoked`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable`, and `worker_recovered` correspond to the `on_*` switches. `quota_breach` covers traffic limits and expiry. The opt-in `access_revoked` event reports removal of a live session after account access to its profile was revoked. Worker alerts also work with the panel disabled. Per-channel server log rules emit `log_entry` with additional `level` and `target` fields. A test sends `event:"test"` without `detail`. A receiver HTTP 2xx indicates a successful test. The destination must be reachable and redirects are not followed. Destination validation blocks private, loopback and link-local addresses. Before sending the POST, Qeli tries up to four validated public addresses within the delivery deadline.
 
       ```json
       {
@@ -347,7 +347,7 @@ x-qeli-guide:
 
       При поэтапном обновлении панель может собирать сводку из нескольких страниц, если VPN-обработчик поддерживает пагинацию. Состав страниц может меняться между запросами. При обнаружении повторяющейся сессии или изменения общего количества панель повторяет чтение один раз. Обработчик 0.8.6 передаёт полный список одним ответом через канал с лимитом 8 МиБ. Для более крупных списков обновите обработчик.
 
-      Возьмите `revision` из `GET /users/{username}`. Передайте её как `expected_revision` для PUT или в заголовке `X-Qeli-Revision` при удалении и сбросе счётчика трафика. Устаревшая ревизия даёт HTTP 200 с `ok:false`, `kind:"user_revision_conflict"` и `current_revision` (null, если запись удалена). Прочитайте актуальную запись и сверяйте её перед повтором. PUT возвращает сохранённую ревизию. Запросы без ревизии продолжают работать.
+      Возьмите `revision` из `GET /users/{username}`. Передайте её как `expected_revision` для PUT или в заголовке `X-Qeli-Revision` при удалении, включении, отключении, изменении квоты и сбросе счётчика трафика. Устаревшая ревизия даёт HTTP 200 с `ok:false` и `kind:"user_revision_conflict"`. Перед повтором перечитайте актуальную запись. PUT и изменение квоты возвращают сохранённую ревизию. Запросы без ревизии продолжают работать.
 
       ## Запуск примеров
 
@@ -551,7 +551,7 @@ x-qeli-guide:
 
       ### Исходящие события Webhook
 
-      Включённый Webhook получает POST с `Content-Type: application/json`. Поля обычного события — `event`, `server`, `detail`, `text`, `ts`. `ts` в Unix-секундах. Идентификаторы `server_start`, `quota_breach`, `access_revoked`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable` и `worker_recovered` соответствуют переключателям `on_*`. `quota_breach` относится к лимиту трафика и сроку подписки. Событие `access_revoked` включается отдельно и сообщает о завершении активной сессии после отзыва доступа к её профилю. Уведомления о состоянии обработчика работают при выключенной панели. Тест отправляет `event:"test"` без `detail`. HTTP 2xx получателя означает успех теста. Требуется доступный адрес получателя, перенаправления не выполняются. Приватные, loopback и link-local назначения блокируются проверкой назначения. До отправки POST Qeli пробует до четырёх проверенных публичных адресов в пределах таймаута доставки.
+      Включённый Webhook получает POST с `Content-Type: application/json`. Поля обычного события — `event`, `server`, `detail`, `text`, `ts`. `ts` в Unix-секундах. Идентификаторы `server_start`, `quota_breach`, `access_revoked`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable` и `worker_recovered` соответствуют переключателям `on_*`. `quota_breach` относится к лимиту трафика и сроку подписки. Событие `access_revoked` включается отдельно и сообщает о завершении активной сессии после отзыва доступа к её профилю. Уведомления о состоянии обработчика работают при выключенной панели. Правила журнала сервера отправляют `log_entry` с дополнительными полями `level` и `target`. Тест отправляет `event:"test"` без `detail`. HTTP 2xx получателя означает успех теста. Требуется доступный адрес получателя, перенаправления не выполняются. Приватные, loopback и link-local назначения блокируются проверкой назначения. До отправки POST Qeli пробует до четырёх проверенных публичных адресов в пределах таймаута доставки.
 
       ```json
       {
@@ -834,13 +834,16 @@ paths:
       summary: Read recent server log entries
       description: '`lines` is an unsigned integer, defaults to 200, and is capped at 2,000 returned lines. `filter`
         is a case-insensitive substring with a 1,024-byte limit. Matching is restricted to up to 4 MiB at the end
-        of the file and results are chronological. If `logging.file` is unset, the response explains how to view
-        the system journal.'
+        of the file and results are chronological. The panel reads the file opened by the running supervisor.
+        A saved `logging.file` change takes effect after a full restart. If the supervisor logs to stderr,
+        the response explains how to view the system journal.'
       x-qeli-ru:
         summary: Последние записи журнала сервера
         description: '`lines` — целое без знака, по умолчанию 200, максимум возвращается 2 000. `filter` — подстрока
           без учёта регистра, до 1 024 байт. Сервер ищет в хвосте файла до 4 МиБ и возвращает строки в хронологическом
-          порядке. Если `logging.file` отсутствует, ответ содержит пояснение об использовании системного журнала.'
+          порядке. Панель читает файл, открытый запущенным супервизором. Изменение `logging.file` вступает в
+          силу после полного перезапуска. Если супервизор пишет в stderr, ответ поясняет, как открыть
+          системный журнал.'
       x-qeli-examples:
         requestEn: qapi GET '/logs?lines=50&filter=started'
         requestRu: qapi GET '/logs?lines=50&filter=started'
@@ -1743,7 +1746,8 @@ paths:
         response: |-
           {
             "ok": true,
-            "message": "limits for 'alice' updated"
+            "message": "limits for 'alice' updated",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           }
         responseLanguage: json
       parameters:
@@ -1755,6 +1759,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
       requestBody:
         required: true
         content:
@@ -2429,6 +2441,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1UsersUsernameEnable'
@@ -2471,6 +2491,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1UsersUsernameDisable'
@@ -3481,7 +3509,7 @@ paths:
         password returns `needs_reset:true` and `user_revision`. For an explicit reset, send `"allow_reset":"true"`
         and that revision in `expected_user_revision`. A successful
         reset returns `reset:true` and `new_password`, and old credentials stop working for new logins. URI, QR
-        and password are credentials.
+        and password are credentials. The operation journal records the actor, user and outcome of issuance or reset.
       x-qeli-ru:
         summary: Создать ссылку подключения для пользователя и профиля. Ответ содержит данные доступа к VPN
         description: Выпускает `qeli://` и SVG QR-кода (`null`, когда SVG недоступен). Все входные значения — строки.
@@ -3490,7 +3518,8 @@ paths:
           невосстанавливаемом пароле ответ содержит `needs_reset:true` и `user_revision`. Для явного сброса
           передайте строку `"allow_reset":"true"` и эту ревизию в `expected_user_revision`.
           Успешный сброс вернёт `reset:true` и `new_password`, прежние реквизиты перестанут действовать для новых
-          входов. URI, QR и пароль являются данными доступа.
+          входов. URI, QR и пароль являются данными доступа. Журнал действий фиксирует инициатора, пользователя
+          и результат выдачи ссылки или сброса пароля.
       x-qeli-examples:
         requestEn: |-
           qapi POST /share \
@@ -3656,7 +3685,8 @@ paths:
         `webhook_events`, and `clear_token`. An empty token keeps the previous value while Telegram remains enabled.
         `clear_token:true` clears it, as does saving Telegram disabled. Enabled Telegram requires token and chat
         ID, up to 512 and 128 bytes respectively. An enabled webhook needs an allowed URL up to 4,096 bytes. Event
-        objects are boolean patches with the keys shown in GET.
+        objects are boolean patches with the keys shown in GET. Each supplied `telegram_log_filters` or `webhook_log_filters`
+        array replaces that channel's rules. Omit the field to keep its rules or send an empty array to clear them.
       x-qeli-ru:
         summary: Сохранить настройки уведомлений с expected_revision
         description: Частично обновляет настройки. Возьмите `rev` из GET `/notify`. Передаются `server_name`, `telegram_enabled`,
@@ -3664,14 +3694,15 @@ paths:
           `clear_token` по необходимости. Пустая строка токена сохраняет старое значение при включённом Telegram.
           `clear_token:true` очищает токен, выключение Telegram при сохранении тоже его удаляет. Для включённого
           Telegram нужны токен и chat ID до 512 и 128 байт. Для включённого Webhook нужен допустимый URL до 4 096
-          байт. Поля событий — частично обновляемые булевы объекты из примера GET.
+          байт. Поля событий — частично обновляемые булевы объекты из примера GET. Массив `telegram_log_filters`
+          или `webhook_log_filters` заменяет список правил канала. Пропущенное поле сохраняет список, пустой массив очищает.
       x-qeli-examples:
         requestEn: |-
           qapi PUT /notify \
-            --json "$(jq -cn --arg revision "$rev" '{expected_revision:$revision,webhook_enabled:true,webhook_url:"https://hooks.example.com/qeli"}')"
+            --json "$(jq -cn --arg revision "$rev" '{expected_revision:$revision,webhook_enabled:true,webhook_url:"https://hooks.example.com/qeli",webhook_log_filters:[{level:"error"},{level:"warn",pattern:"(?i)timeout"}]}')"
         requestRu: |-
           qapi PUT /notify \
-            --json "$(jq -cn --arg revision "$rev" '{expected_revision:$revision,webhook_enabled:true,webhook_url:"https://hooks.example.com/qeli"}')"
+            --json "$(jq -cn --arg revision "$rev" '{expected_revision:$revision,webhook_enabled:true,webhook_url:"https://hooks.example.com/qeli",webhook_log_filters:[{level:"error"},{level:"warn",pattern:"(?i)timeout"}]}')"
         response: |-
           {
             "ok": true,
@@ -3717,6 +3748,10 @@ paths:
               expected_revision: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
               webhook_enabled: true
               webhook_url: https://hooks.example.com/qeli
+              webhook_log_filters:
+              - level: error
+              - level: warn
+                pattern: '(?i)timeout'
       responses:
         '200':
           $ref: '#/components/responses/PutApiV1Notify'
@@ -3907,6 +3942,7 @@ paths:
         The server validates the archive and takes a local snapshot first. Restart after success. HTTP 400 covers
         rejected archive or input, 409 covers conflicts or contention, and 500 covers server faults. If `publication_started:true`,
         some files may be on disk. Check `rollback_snapshot` and current state before retrying.
+        The five-snapshot retention limit also applies to failed publications and preserves the snapshot in the response.
       x-qeli-ru:
         summary: Восстановить конфигурацию из tar.gz. Параметр exact=true также удаляет файлы, которых нет в архиве
         description: Передайте байты tar.gz как тело. До 16 МиБ сжатых данных, до 64 МиБ после распаковки и не более
@@ -3916,7 +3952,8 @@ paths:
           и зависимости хуков маршрутизации. Перед записью сервер проверяет архив и сохраняет локальный снимок.
           После успеха требуется перезапуск. HTTP 400 означает отклонённый архив или запрос, 409 — конфликт или
           занятость, 500 — серверную ошибку. Если вернулся `publication_started:true`, часть изменений могла попасть
-          на диск. Проверьте `rollback_snapshot` и текущее состояние до повтора.
+          на диск. Проверьте `rollback_snapshot` и текущее состояние до повтора. При ошибке публикации также действует
+          лимит в пять снимков. Снимок из текущего ответа сохраняется.
       x-qeli-examples:
         requestEn: |-
           qapi POST /restore \
@@ -5319,6 +5356,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
       requestBody:
         required: true
         content:
@@ -5782,6 +5827,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
   /api/users/{username}/disable:
     post:
       operationId: post-api-users-username-disable
@@ -5816,6 +5869,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
   /api/users/{username}/bandwidth:
     post:
       operationId: post-api-users-username-bandwidth
@@ -7704,6 +7765,11 @@ components:
       type: object
       required: [telegram, webhook]
       properties:
+        log_discarded:
+          type: integer
+          minimum: 0
+          description: Log messages dropped by the process before filtering when its capture queue was full.
+          x-qeli-ru: Записи журнала, отброшенные до фильтрации из-за переполнения очереди.
         telegram:
           $ref: '#/components/schemas/DeliveryChannel'
         webhook:
@@ -8154,6 +8220,21 @@ components:
         on_worker_recovered:
           type: boolean
           default: false
+    NotificationLogFilter:
+      type: object
+      additionalProperties: false
+      required: [level]
+      properties:
+        level:
+          type: string
+          enum: [any, error, warn, info, debug, trace]
+          description: A specific server log level or all emitted levels.
+          x-qeli-ru: Точный уровень журнала сервера или все записываемые уровни.
+        pattern:
+          type: string
+          default: ''
+          description: Rust regular expression matched against the log message. Empty matches every message.
+          x-qeli-ru: Регулярное выражение Rust для текста сообщения. Пустое соответствует любому сообщению.
     NotificationSettings:
       type: object
       properties:
@@ -8165,12 +8246,20 @@ components:
           type: string
         telegram_events:
           $ref: '#/components/schemas/NotificationEvents'
+        telegram_log_filters:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationLogFilter'
         webhook_enabled:
           type: boolean
         webhook_url:
           type: string
         webhook_events:
           $ref: '#/components/schemas/NotificationEvents'
+        webhook_log_filters:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationLogFilter'
         telegram_token_set:
           type: boolean
         telegram_token_hint:
@@ -8186,12 +8275,20 @@ components:
           type: string
         telegram_events:
           $ref: '#/components/schemas/NotificationEvents'
+        telegram_log_filters:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationLogFilter'
         webhook_enabled:
           type: boolean
         webhook_url:
           type: string
         webhook_events:
           $ref: '#/components/schemas/NotificationEvents'
+        webhook_log_filters:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationLogFilter'
         telegram_token:
           type: string
           writeOnly: true
@@ -8260,12 +8357,18 @@ components:
           - client_disconnect
           - worker_unavailable
           - worker_recovered
+          - log_entry
           - test
         server:
           type: string
         detail:
           type: string
         text:
+          type: string
+        level:
+          type: string
+          enum: [ERROR, WARN, INFO, DEBUG, TRACE]
+        target:
           type: string
         ts:
           type: integer
@@ -8275,13 +8378,19 @@ components:
       - server
       - text
       - ts
-      if:
-        properties:
-          event:
-            const: test
-      else:
-        required:
-        - detail
+      allOf:
+      - if:
+          properties:
+            event:
+              const: test
+        else:
+          required: [detail]
+      - if:
+          properties:
+            event:
+              const: log_entry
+        then:
+          required: [level, target]
     TokenName:
       type: object
       properties:
@@ -11028,13 +11137,18 @@ components:
                   const: true
                 message:
                   type: string
+                revision:
+                  type: string
+                  pattern: '^[a-f0-9]{64}$'
               required:
               - ok
               - message
+              - revision
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
             message: limits for 'alice' updated
+            revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     PostApiV1UsageUsernameReset:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.

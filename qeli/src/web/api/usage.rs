@@ -83,7 +83,7 @@ pub async fn get_usage(
     };
     let mut out: Vec<Value> = Vec::new();
     for u in &db.users {
-        let us = snap.get(&u.username);
+        let us = snap.get(u.usage_account_key().as_ref());
         let active = accounts.get(&u.username);
         out.push(json!({
             "username": u.username,
@@ -109,8 +109,13 @@ pub async fn set_limit(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, AuthError> {
+    let expected_revision = match super::users::user_revision_header(&headers) {
+        Ok(expected) => expected.map(str::to_owned),
+        Err(reply) => return Ok(reply),
+    };
     if let Err(error) = super::require_json_object(&body) {
         return Ok(Json(super::err_json(error)));
     }
@@ -124,23 +129,39 @@ pub async fn set_limit(
         let config = super::current_server_config(&state)
             .await
             .map_err(anyhow::Error::msg)?;
-        crate::server::control::supervised_command(
+        if expected_revision.is_some() {
+            // Validate against saved inline accounts too, before the worker can
+            // create an external override from its currently loaded settings.
+            let saved = super::effective_users(&config).map_err(anyhow::Error::msg)?;
+            super::users::check_user_revision(
+                expected_revision.as_deref(),
+                saved.users.iter().find(|user| user.username == username),
+            )?;
+        }
+        let reply = crate::server::control::supervised_command(
             &state,
             json!({
                 "cmd": "patch-current-limit",
                 "username": username,
                 "limit_patch": body,
                 "limit_users_file": config.auth.users_file,
+                "expected_user_revision": expected_revision,
             }),
         )
-        .await
+        .await?;
+        let revision = reply["message"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("VPN worker omitted the updated user revision"))?;
+        Ok(json!({
+            "ok": true,
+            "message": format!("limits for '{username}' updated"),
+            "revision": revision,
+        }))
     })
     .await
     .map_err(anyhow::Error::msg)
     .and_then(|result| result);
-    Ok(Json(reply.unwrap_or_else(|error| {
-        super::err_json(error.to_string())
-    })))
+    Ok(usage_mutation_reply(reply))
 }
 
 fn usage_mutation_reply(reply: anyhow::Result<Value>) -> Json<Value> {
@@ -204,6 +225,40 @@ pub async fn reset_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stale_quota_edit_checks_the_saved_inline_account_before_contacting_the_worker() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let config_path = directory.path().join("server.conf");
+        let users_path = directory.path().join("users.conf");
+        let raw = format!(
+            "[auth]\nusers_file={}\n[user:alice]\npassword_hash=original\n[profile:test]\nbind.port=443\n",
+            users_path.display()
+        );
+        std::fs::write(&users_path, "").unwrap();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let revision = crate::web::api::user_revision(&config.auth.users[0]);
+        std::fs::write(
+            &config_path,
+            raw.replace("password_hash=original", "password_hash=replacement"),
+        )
+        .unwrap();
+        let state = crate::server::test_api_state(config, &config_path);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-qeli-revision", revision.parse().unwrap());
+        let Json(reply) = set_limit(
+            State(state),
+            auth::AuthGuard,
+            Path("alice".to_owned()),
+            headers,
+            Json(json!({"data_limit_gb": 10})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["kind"], "user_revision_conflict");
+        assert_ne!(reply["current_revision"], revision);
+        assert_eq!(std::fs::read_to_string(users_path).unwrap(), "");
+    }
 
     #[test]
     fn legacy_accounts_merge_duplicate_sessions_and_preserve_both_families() {

@@ -1330,6 +1330,7 @@ dependencies = [
  "qrcode",
  "rand",
  "rcgen",
+ "regex",
  "rustls",
  "serde",
  "serde_ignored",

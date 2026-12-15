@@ -201,7 +201,7 @@ class ApiDocsTests(unittest.TestCase):
         webhook = self.spec["webhooks"]["notification"]["post"]["requestBody"]["content"]["application/json"]
         self.check_content_examples({"application/json": webhook})
         declared = self.dereference(webhook["schema"])["properties"]["event"]["enum"]
-        self.assertCountEqual(declared, events | {"test"})
+        self.assertCountEqual(declared, events | {"test", "log_entry"})
         event_settings = self.spec["components"]["schemas"]["NotificationEvents"]["properties"]
         self.assertEqual(set(event_settings), {f"on_{event}" for event in events})
         self.assertIs(event_settings["on_access_revoked"]["default"], False)
@@ -212,6 +212,9 @@ class ApiDocsTests(unittest.TestCase):
                 validator.validate({**payload, "event": event, "detail": "fixture"})
                 self.assertFalse(validator.is_valid({**payload, "event": event}))
         validator.validate({**payload, "event": "test"})
+        entry = {**payload, "event": "log_entry", "detail": "timeout", "level": "WARN", "target": "qeli::fixture"}
+        validator.validate(entry)
+        self.assertFalse(validator.is_valid({key: value for key, value in entry.items() if key != "level"}))
         for guide in self.spec["x-qeli-guide"].values():
             webhook_text = next(line for line in guide["models"].splitlines() if 'event:"test"' in line)
             self.assertTrue(all(f"`{event}`" in webhook_text for event in events))

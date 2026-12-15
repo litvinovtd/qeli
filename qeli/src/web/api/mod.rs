@@ -18,7 +18,7 @@ mod transport;
 mod usage;
 mod users;
 pub(crate) use hash::bounded_hash;
-pub(crate) use users::{check_user_revision, gen_password, user_revision};
+pub(crate) use users::{check_user_revision, gen_password, user_revision, UserRevisionConflict};
 pub(in crate::web) mod v1;
 
 use crate::server::ServerState;

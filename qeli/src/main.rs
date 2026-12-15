@@ -1283,6 +1283,7 @@ fn add_client(
     let mut entry = UserEntry {
         username: username.clone(),
         created_at: UserEntry::creation_time_now(),
+        usage_id: Some(UserEntry::new_usage_id()),
         static_ip,
         static_ipv6,
         enabled: true,

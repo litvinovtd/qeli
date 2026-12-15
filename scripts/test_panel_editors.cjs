@@ -834,6 +834,19 @@ async function main() {
     assert.equal(model.parseLevel('{"message":"WARN"}'), '');
     assert.equal(model.parseLevel('{broken ERROR text'), '');
   });
+  await check('operation search includes the displayed actor and the API token name', () => {
+    const {model, context} = component('logs.html', 'logsPage');
+    context.qeliT = value => value === 'Panel administrator' ? 'Администратор панели' : value;
+    context.qeliTf = (pattern, name) => pattern === 'API token {}' ? `Токен API ${name}` : pattern;
+    const panel = {target:'alice', action:'Update user', actor:null};
+    const token = {target:'bob', action:'Issue connection link', actor:'automation'};
+    model.operations = [panel, token];
+    for (const [query, expected] of [['администратор панели', panel], ['токен api', token], ['automation', token], ['alice', panel]]) {
+      model.operationFilter = query;
+      assert.equal(model.filteredOperations.length, 1);
+      assert.equal(model.filteredOperations[0], expected);
+    }
+  });
   await check('operation results retain partial publication status and support older entries', () => {
     const {model, context} = component('logs.html', 'logsPage');
     context.qeliT = value => value;
@@ -1111,12 +1124,12 @@ async function main() {
     let sent; const { model } = component('users.html', 'usersPage', { apiFetch: async (u, opts) => { sent = JSON.parse(opts.body); return { ok: true }; } });
     model.load = async () => {};
     const expiry = 1790847000;
-    model.openUsage('alice', { expire_at: expiry, data_limit_gb: 10 }, 'limit'); model.usageForm.data_limit_gb = 20;
+    model.openUsage('alice', { revision:userRevision, expire_at: expiry, data_limit_gb: 10 }, 'limit'); model.usageForm.data_limit_gb = 20;
     await model.saveLimit(); assert(!Object.hasOwn(sent, 'expire_at')); assert.equal(sent.data_limit_gb, 20);
-    model.openUsage('alice', { expire_at: expiry, data_limit_gb: 20 }, 'limit');
+    model.openUsage('alice', { revision:userRevision, expire_at: expiry, data_limit_gb: 20 }, 'limit');
     model.usageForm.expire_date = '2026-10-03'; model.syncFromDate(); await model.saveLimit();
     assert.equal(sent.expire_at, Math.floor(new Date('2026-10-03T23:59:59').getTime() / 1000));
-    model.openUsage('alice', { expire_at: expiry, data_limit_gb: 20 }, 'limit');
+    model.openUsage('alice', { revision:userRevision, expire_at: expiry, data_limit_gb: 20 }, 'limit');
     model.usageForm.expire_date = ''; model.syncFromDate(); await model.saveLimit(); assert.equal(sent.expire_at, null);
   });
   await check('quota save refreshes the account and its revision together', async () => {
@@ -1149,6 +1162,36 @@ async function main() {
     model.form.max_sessions = 3;
     await model.save();
     assert.equal(update.expected_revision, newRevision);
+  });
+  await check('quota edits entered during a save use the revision and values returned by that save', async () => {
+    const account = {username:'alice', revision:userRevision, data_limit_gb:10, expire_at:null};
+    const savedRevision = 'b'.repeat(64);
+    const requests = [];
+    let finish;
+    const {model} = component('users.html', 'usersPage', {apiFetch:async (url, opts) => {
+      requests.push([opts.headers['X-Qeli-Revision'], JSON.parse(opts.body)]);
+      if (requests.length === 1) return new Promise(resolve => {finish = resolve;});
+      return {ok:false, kind:'user_revision_conflict', error:'Changed by another administrator'};
+    }});
+    model.users = [{...account}];
+    model.load = async () => model.applyUserList([{...account, revision:'c'.repeat(64), data_limit_gb:30}]);
+    model.openUsage('alice', account, 'limit');
+    model.usageForm.data_limit_gb = 20;
+    model.usageForm.expire_date = '2029-01-03';
+    model.syncFromDate();
+    const pending = model.saveLimit();
+    model.usageForm.data_limit_gb = 10;
+    model.usageForm.expire_date = '';
+    model.syncFromDate();
+    finish({ok:true, revision:savedRevision});
+    await pending;
+    await model.saveLimit();
+    assert.deepEqual(requests, [
+      [userRevision, {data_limit_gb:20, expire_at:Math.floor(new Date('2029-01-03T23:59:59').getTime()/1000)}],
+      [savedRevision, {data_limit_gb:10, expire_at:null}],
+    ]);
+    assert.equal(model.modal, 'usage');
+    assert.equal(model.modalError, 'Changed by another administrator');
   });
   await check('usage reset keeps its original revision after an account is replaced', async () => {
     const account = {username:'alice', revision:userRevision};
@@ -1445,8 +1488,7 @@ async function main() {
   for(const method of ['create','save','saveGroup','saveLimit','doReset']) for(const ok of [true,false]) await check('users '+method+' '+(ok?'success':'failure')+' preserves a newly opened modal',async()=>{
     const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});
     model.load=async()=>{};model.loadGroups=async()=>{};model.loadUsage=async()=>{};
-    if(method==='doReset')model.users=[{username:'A',revision:userRevision}];
-    if(method==='saveGroup')model.openGroup();else if(method==='saveLimit'||method==='doReset'){model.openUsage('A',{data_limit_gb:0,expire_at:null},method==='doReset'?'reset':'limit');model.usageForm.data_limit_gb=1;}else if(method==='save')model.openEdit({username:'A',revision:userRevision});else model.openCreate();
+    if(method==='saveGroup')model.openGroup();else if(method==='saveLimit'||method==='doReset'){model.openUsage('A',{revision:userRevision,data_limit_gb:0,expire_at:null},method==='doReset'?'reset':'limit');model.usageForm.data_limit_gb=1;}else if(method==='save')model.openEdit({username:'A',revision:userRevision});else model.openCreate();
     model.form.username='A';model.form.plainPassword='fixture';model.groupForm.name='A';
     const save=model[method]();await model[method]();assert.equal(request.writes.length,1);
     model.openCreate();model.form.username='B';const next=model.form;request.finish({ok,error:'old failure',message:'saved A'});await save;
@@ -1503,6 +1545,25 @@ async function main() {
     model.loadGroups = model.loadProfiles = model.loadUsage = async () => {};
     await model.bulkAction('delete');
     assert.deepEqual(writes, [['api/users/bob', stable.revision]]);
+  });
+  await check('account status changes keep the revision shown before confirmation', async () => {
+    const calls = [];
+    const account = {username:'alice', revision:userRevision};
+    const changed = {...account, revision:'b'.repeat(64)};
+    const {model} = component('users.html', 'usersPage', {apiFetch:async (url, opts) => {
+      calls.push([url, opts.headers['X-Qeli-Revision']]);
+      return {ok:false, kind:'user_revision_conflict'};
+    }});
+    model.load = async () => model.applyUserList([changed]);
+    model.confirmDialog = async () => { await model.load(); return true; };
+    model.users = [account];
+    model.selected = ['alice'];
+    await model.bulkAction('disable');
+    await model.setEnabled(account, false);
+    assert.deepEqual(calls, [
+      ['api/users/alice/disable', userRevision],
+      ['api/users/alice/disable', userRevision],
+    ]);
   });
   await check('QR modal retains a password reset until the reply arrives', async () => {
     let finish;
@@ -1593,7 +1654,7 @@ async function main() {
   });
   for(const method of ['create','save','saveGroup','saveLimit'])await check('users '+method+' keeps edits made during a successful save',async()=>{
     const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});model.load=async()=>{};model.loadUsage=async()=>{};model.loadGroups=async()=>{};
-    let owner;if(method==='saveGroup'){model.openGroup();model.groupForm.name='A';owner=model.groupForm;}else if(method==='saveLimit'){model.openUsage('A',{data_limit_gb:0,expire_at:null},'limit');model.usageForm.data_limit_gb=1;owner=model.usageForm;}else{if(method==='save')model.openEdit({username:'A',revision:userRevision});else model.openCreate();model.form.username='A';model.form.plainPassword='fixture';owner=model.form;}
+    let owner;if(method==='saveGroup'){model.openGroup();model.groupForm.name='A';owner=model.groupForm;}else if(method==='saveLimit'){model.openUsage('A',{revision:userRevision,data_limit_gb:0,expire_at:null},'limit');model.usageForm.data_limit_gb=1;owner=model.usageForm;}else{if(method==='save')model.openEdit({username:'A',revision:userRevision});else model.openCreate();model.form.username='A';model.form.plainPassword='fixture';owner=model.form;}
     const pending=model[method]();owner.later_edit='retained';assert.equal(request.writes.length,1);request.finish({ok:true});await pending;assert(model.modal);assert.equal(owner.later_edit,'retained');assert(!model.modalSaving);
   });
   await check('users usage errors are visible and an obsolete failure cannot clear newer addresses',async()=>{

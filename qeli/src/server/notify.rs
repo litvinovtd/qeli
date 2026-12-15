@@ -18,6 +18,11 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "notify/log_forward.rs"]
+mod log_forward;
+#[cfg(target_os = "linux")]
+pub(crate) use log_forward::capture as capture_log;
+
 /// Sidecar config file (qeli-owned, beside the main config).
 pub const NOTIFY_PATH: &str = "/etc/qeli/notify.ini";
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -25,6 +30,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CONNECT_ATTEMPTS: usize = 4;
 const MAX_DELIVERIES: usize = 128; // Includes waiting and active requests, across both channels.
 const MAX_ACTIVE: usize = 8;
+const MAX_LOG_DELIVERIES: usize = 64;
+const MAX_ACTIVE_LOG_DELIVERIES: usize = 2;
 const MAX_DETAIL: usize = 2048;
 const MAX_SERVER_NAME: usize = 256;
 const MAX_PAYLOAD: usize = 32 * 1024;
@@ -34,19 +41,25 @@ static DELIVERY: OnceLock<Mutex<Weak<DeliveryQueue>>> = OnceLock::new();
 /// normal shutdown joins them, and a later generation can register a fresh service.
 pub struct Runtime {
     queue: Arc<DeliveryQueue>,
+    log_queue: Arc<DeliveryQueue>,
+    logs: log_forward::LogForwarder,
 }
 impl Runtime {
     pub fn request_shutdown(&self) {
+        self.logs.stop();
         self.queue.request_shutdown();
+        self.log_queue.request_shutdown();
     }
 
     pub async fn shutdown(&self) {
-        self.queue.shutdown().await;
+        self.request_shutdown();
+        tokio::join!(self.queue.shutdown(), self.log_queue.shutdown());
     }
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.queue.abort();
+        self.log_queue.abort();
     }
 }
 pub fn start() -> anyhow::Result<Runtime> {
@@ -60,7 +73,18 @@ pub fn start() -> anyhow::Result<Runtime> {
     );
     let queue = Arc::new(DeliveryQueue::new(MAX_DELIVERIES, MAX_ACTIVE, SEND_TIMEOUT));
     *slot = Arc::downgrade(&queue);
-    Ok(Runtime { queue })
+    drop(slot);
+    let log_queue = Arc::new(DeliveryQueue::new(
+        MAX_LOG_DELIVERIES,
+        MAX_ACTIVE_LOG_DELIVERIES,
+        SEND_TIMEOUT,
+    ));
+    let logs = log_forward::LogForwarder::start(Arc::downgrade(&log_queue));
+    Ok(Runtime {
+        queue,
+        log_queue,
+        logs,
+    })
 }
 fn delivery_queue() -> Option<Arc<DeliveryQueue>> {
     DELIVERY
@@ -130,10 +154,16 @@ impl Delivery {
     }
 
     async fn send(self) -> Result<u16, String> {
-        match self {
-            Self::Telegram { token, chat, text } => send_telegram(&token, &chat, &text).await,
-            Self::Webhook { url, body } => send_webhook(&url, &body).await,
-        }
+        log_forward::SENDING_NOTIFICATION
+            .scope((), async move {
+                match self {
+                    Self::Telegram { token, chat, text } => {
+                        send_telegram(&token, &chat, &text).await
+                    }
+                    Self::Webhook { url, body } => send_webhook(&url, &body).await,
+                }
+            })
+            .await
     }
 }
 fn telegram_delivery(cfg: &NotifyConfig, text: String) -> Result<Delivery, String> {
@@ -181,6 +211,39 @@ fn event_deliveries(
     }
     deliveries
 }
+fn log_deliveries(
+    cfg: &NotifyConfig,
+    entry: &log_forward::LogEntry,
+    telegram: bool,
+    webhook: bool,
+) -> Vec<Result<Delivery, String>> {
+    let name = bounded_text(&cfg.server_name, MAX_SERVER_NAME);
+    let detail = bounded_text(&entry.message, MAX_DETAIL);
+    let level = entry.level.as_str();
+    let text = format!(
+        "{}{} {}: {}",
+        server_prefix(name),
+        level,
+        entry.target,
+        detail
+    );
+    let mut deliveries = Vec::with_capacity(2);
+    if telegram {
+        deliveries.push(telegram_delivery(cfg, text.clone()));
+    }
+    if webhook {
+        deliveries.push(webhook_delivery(
+            cfg,
+            serde_json::json!({
+                "event": "log_entry", "server": name, "detail": detail, "text": text,
+                "ts": entry.timestamp, "level": level, "target": entry.target,
+            })
+            .to_string(),
+        ));
+    }
+    deliveries
+}
+
 /// Metadata that changes on content replacement and, on Unix, chmod/chown/inode changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStampValue {
@@ -202,7 +265,7 @@ struct FileStampValue {
     inode: u64,
 }
 type FileStamp = Option<FileStampValue>;
-type NotifyCache = OnceLock<Mutex<Option<(FileStamp, NotifyConfig)>>>;
+type NotifyCache = OnceLock<Mutex<Option<(FileStamp, Arc<NotifyConfig>)>>>;
 static NOTIFY_CACHE: NotifyCache = OnceLock::new();
 
 #[derive(Clone, Copy)]
@@ -372,7 +435,7 @@ pub(super) async fn monitor_worker(mut shutdown: tokio::sync::watch::Receiver<bo
 /// Read the sidecar without hiding an I/O or parse failure. The panel uses this path so a
 /// failed GET can never be followed by a PUT layered over empty defaults that erases secrets.
 pub fn load_checked_with_raw() -> Result<(NotifyConfig, String), String> {
-    crate::config::notify::load_path_with_raw(std::path::Path::new(NOTIFY_PATH))
+    crate::config::notify::load_editable_path_with_raw(std::path::Path::new(NOTIFY_PATH))
         .map_err(|error| format!("cannot load {NOTIFY_PATH}: {error}"))
 }
 
@@ -439,7 +502,7 @@ fn file_stamp() -> FileStamp {
 /// session hot path. Stat-and-maybe-read is far cheaper than read-and-parse, and an
 /// operator editing `notify.ini` (or the panel saving it) still takes effect within one
 /// event because the metadata changes. (Audit 2026-07-27, S2.)
-pub fn load_cached() -> NotifyConfig {
+fn load_cached() -> Arc<NotifyConfig> {
     let stamp = file_stamp();
     let cell = NOTIFY_CACHE.get_or_init(|| Mutex::new(None));
     let mut g = cell.lock().unwrap_or_else(|p| p.into_inner());
@@ -448,7 +511,7 @@ pub fn load_cached() -> NotifyConfig {
             return cfg.clone();
         }
     }
-    let cfg = load();
+    let cfg = Arc::new(load());
     *g = Some((stamp, cfg.clone()));
     cfg
 }
@@ -579,7 +642,9 @@ fn record_delivery(
 
 pub(crate) fn delivery_history() -> serde_json::Value {
     let channels = crate::util::lock_or_recover(&DELIVERY_HISTORY, "notify::snapshot");
-    serde_json::json!({"telegram": &channels[0], "webhook": &channels[1]})
+    serde_json::json!({
+        "telegram": &channels[0], "webhook": &channels[1], "log_discarded": log_forward::discarded(),
+    })
 }
 
 /// Collect worker history without allowing a stuck control socket to hide the supervisor.
@@ -617,7 +682,15 @@ pub fn fire(event: Event, detail: &str) {
     let Some(queue) = delivery_queue() else {
         return;
     };
-    for delivery in event_deliveries(&load_cached(), event, detail) {
+    enqueue(
+        &queue,
+        event.id(),
+        event_deliveries(&load_cached(), event, detail),
+    );
+}
+
+fn enqueue(queue: &DeliveryQueue, event: &'static str, deliveries: Vec<Result<Delivery, String>>) {
+    for delivery in deliveries {
         match delivery {
             Ok(delivery) => {
                 let (channel, recipient) = delivery.history_destination();
@@ -625,7 +698,7 @@ pub fn fire(event: Event, detail: &str) {
                 if queue
                     .try_spawn(async move {
                         let outcome = delivery.send().await;
-                        record_send_result(channel, event.id(), queued_recipient, &outcome);
+                        record_send_result(channel, event, queued_recipient, &outcome);
                         match outcome {
                             Ok(code) if !(200..300).contains(&code) => {
                                 log::warn!("notify {channel}: delivery rejected with HTTP {code}");
@@ -636,7 +709,7 @@ pub fn fire(event: Event, detail: &str) {
                     })
                     .is_err()
                 {
-                    record_delivery(channel, event.id(), recipient, "discarded", None);
+                    record_delivery(channel, event, recipient, "discarded", None);
                 }
             }
             Err(error) => log::warn!("notify: invalid delivery: {error}"),
@@ -901,15 +974,16 @@ fn build_request(authority: &str, path: &str, content_type: &str, body: &[u8]) -
     req
 }
 
-/// Skip complete informational responses and read the final status line.
-/// One byte budget covers every informational header and the final status.
+/// Skip informational responses and read through the final response headers.
+/// One byte budget covers all response heads.
 async fn read_status<S: tokio::io::AsyncRead + Unpin>(s: &mut S) -> Result<u16, String> {
     let mut out: Vec<u8> = Vec::with_capacity(512);
     let mut tmp = [0u8; 512];
     let mut start = 0;
     loop {
         let response = &out[start..];
-        if let Some(line_end) = response.windows(2).position(|w| w == b"\r\n") {
+        if let Some(header_end) = response.windows(4).position(|w| w == b"\r\n\r\n") {
+            let line_end = response.windows(2).position(|w| w == b"\r\n").unwrap();
             let code = parse_status_line(&response[..line_end])?;
             if (200..600).contains(&code) {
                 return Ok(code);
@@ -917,23 +991,19 @@ async fn read_status<S: tokio::io::AsyncRead + Unpin>(s: &mut S) -> Result<u16, 
             if !(100..200).contains(&code) || code == 101 {
                 return Err("unsupported HTTP response status".into());
             }
-            if let Some(header_end) = response.windows(4).position(|w| w == b"\r\n\r\n") {
-                start += header_end + 4;
-                continue;
-            }
+            start += header_end + 4;
+            continue;
         }
         let remaining = tmp.len().min(4096 - out.len());
         if remaining == 0 {
-            return Err(
-                "HTTP response status or informational headers exceed the size limit".into(),
-            );
+            return Err("HTTP response headers exceed the size limit".into());
         }
         let n = s
             .read(&mut tmp[..remaining])
             .await
             .map_err(|e| format!("read: {e}"))?;
         if n == 0 {
-            return Err("invalid HTTP response status".into());
+            return Err("incomplete HTTP response headers".into());
         }
         out.extend_from_slice(&tmp[..n]);
     }
@@ -1042,6 +1112,32 @@ mod tests {
         }))))
         .await;
         assert_eq!(reply["worker"], worker);
+    }
+
+    #[test]
+    fn journal_webhook_carries_structured_level_and_target() {
+        let cfg = NotifyConfig {
+            webhook_enabled: true,
+            webhook_url: "https://fixture.invalid/hook".into(),
+            ..NotifyConfig::default()
+        };
+        let entry = log_forward::LogEntry {
+            generation: 0,
+            level: log::Level::Warn,
+            target: "qeli::fixture".into(),
+            message: "VPN reconnect".into(),
+            timestamp: 123,
+        };
+        let mut jobs = log_deliveries(&cfg, &entry, false, true);
+        let Delivery::Webhook { body, .. } = jobs.remove(0).unwrap() else {
+            panic!("expected webhook")
+        };
+        let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["event"], "log_entry");
+        assert_eq!(payload["level"], "WARN");
+        assert_eq!(payload["target"], "qeli::fixture");
+        assert_eq!(payload["detail"], "VPN reconnect");
+        assert_eq!(payload["ts"], 123);
     }
 
     #[test]
@@ -1176,6 +1272,8 @@ mod tests {
             b"malformed echoed-bot-secret\r\n".as_slice(),
             b"anything 200 echoed-bot-secret\r\n",
             b"HTTP/1.1 200 OK",
+            b"HTTP/1.1 204 No Content\r\n",
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n",
             b"HTTP/1.1 20 OK\r\n",
             b"HTTP/1.1 999 echoed-bot-secret\r\n",
             b"HTTP/1.1 100 Continue\r\n",
@@ -1187,9 +1285,9 @@ mod tests {
             assert!(!error.contains("echoed-bot-secret"), "{error}");
         }
         for (response, expected) in [
-            ("HTTP/1.1 204 \r\n", 204),
-            ("HTTP/1.0 503 Unavailable\r\n", 503),
-            ("HTTP/1.1 302 Found\r\n", 302),
+            ("HTTP/1.1 204 \r\n\r\n", 204),
+            ("HTTP/1.0 503 Unavailable\r\nConnection: close\r\n\r\n", 503),
+            ("HTTP/1.1 302 Found\r\n\r\n", 302),
         ] {
             assert_eq!(
                 read_status(&mut response.as_bytes()).await.unwrap(),
@@ -1198,7 +1296,7 @@ mod tests {
         }
         let (mut tx, mut rx) = tokio::io::duplex(32);
         let writer = tokio::spawn(async move {
-            for byte in b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </fixture>\r\n\r\nHTTP/1.1 201 Created\r\n" {
+            for byte in b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </fixture>\r\n\r\nHTTP/1.1 201 Created\r\n\r\n" {
                 tx.write_all(&[*byte]).await.unwrap();
                 tokio::task::yield_now().await;
             }
@@ -1419,6 +1517,19 @@ mod tests {
     async fn process_owner_bounds_panel_probes_closes_and_can_restart() {
         let runtime = start().unwrap();
         assert!(start().is_err(), "only one process owner");
+        for _ in 0..MAX_LOG_DELIVERIES {
+            runtime.log_queue.try_spawn(std::future::pending()).unwrap();
+        }
+        assert!(runtime.log_queue.try_spawn(std::future::pending()).is_err());
+        assert_eq!(
+            runtime
+                .queue
+                .request(async { Ok(204) }, SEND_TIMEOUT)
+                .await
+                .unwrap(),
+            204,
+        );
+        runtime.log_queue.abort();
         // Fill admission with fake pending jobs. The probe must be rejected before send.
         // Even if admission regresses, the existing SSRF guard rejects this numeric
         // loopback destination, so this test cannot contact an external service.

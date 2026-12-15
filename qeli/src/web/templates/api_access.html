@@ -7,7 +7,7 @@
     <div class="api-base">
       <span>Base URL</span>
       <code class="api-path" x-text="baseUrl()" data-i18n-skip></code>
-      <button type="button" class="btn btn-ghost btn-sm" @click="copyBaseUrl()">Copy URL</button>
+      <button type="button" class="btn btn-ghost btn-copy" @click="copyBaseUrl()" title="Copy URL" aria-label="Copy URL"></button>
     </div>
   </div>
 
@@ -59,7 +59,7 @@
         <code x-text="secret" data-i18n-skip></code>
       </div>
       <div class="api-actions">
-        <button type="button" class="btn btn-primary btn-sm" @click="copyToken()">Copy token</button>
+        <button type="button" class="btn btn-primary btn-copy" @click="copyToken()" title="Copy token" aria-label="Copy token"></button>
         <button type="button" class="btn btn-ghost btn-sm" @click="clearSecret()">Done</button>
       </div>
     </div>
@@ -136,7 +136,7 @@
       <div class="api-endpoint">
         <span class="api-verb" :data-method="activeVerb()" x-text="activeVerb()" data-i18n-skip></span>
         <h2 x-ref="endpointTitle" tabindex="-1"><code class="api-path" x-text="endpointPath()" data-i18n-skip></code></h2>
-        <button type="button" class="btn btn-ghost btn-sm" @click="copyEndpoint()">Copy endpoint</button>
+        <button type="button" class="btn btn-ghost btn-copy" @click="copyEndpoint()" title="Copy endpoint" aria-label="Copy endpoint"></button>
       </div>
       <p class="api-summary" x-text="methodDescription(activeMethod)" data-i18n-skip></p>
       <div class="api-command">
@@ -145,7 +145,7 @@
             <h3>Example request</h3>
             <span data-i18n-skip="">Bash · curl · jq</span>
           </div>
-          <button type="button" class="btn btn-ghost btn-sm" @click="copyRequest()">Copy request</button>
+          <button type="button" class="btn btn-ghost btn-copy" @click="copyRequest()" title="Copy request" aria-label="Copy request"></button>
         </header>
         <pre tabindex="0" aria-label="Bash command" data-i18n-skip><code x-text="curlExample(activeMethod)"></code></pre>
       </div>
@@ -153,7 +153,7 @@
       <p class="api-request-hint" x-show="isConfigExample(activeMethod)">This example changes the selected profile's MTU and requests a worker restart.</p>
       <div class="api-setup">
         <p>Set QELI_API_TOKEN in the same shell before running the request.</p>
-        <button type="button" class="btn btn-ghost btn-sm" @click="copyTokenSetup()">Copy token setup</button>
+        <button type="button" class="btn btn-ghost btn-copy" @click="copyTokenSetup()" title="Copy token setup" aria-label="Copy token setup"></button>
       </div>
     </div>
   </section>

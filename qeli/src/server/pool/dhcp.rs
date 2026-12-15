@@ -2,6 +2,7 @@ use super::IpPool;
 use crate::state_storage::{journal_file::Opened, state_dir::Directory};
 use crate::util::{atomic_write_was_published, write_atomic_private, FileLock};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::ops::RangeInclusive;
@@ -56,19 +57,26 @@ fn scoped_bounds(name: &str) -> Option<RangeInclusive<u32>> {
     (start <= end).then_some(start..=end)
 }
 
+fn legacy_journal_name(profile_name: &str) -> String {
+    let digest = Sha256::digest(profile_name.as_bytes());
+    let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("dhcp-{hash}.json")
+}
+
 impl DhcpJournal {
     pub(crate) fn restore_ipv4(
         root: &Path,
+        profile_name: &str,
         dhcp_enabled: bool,
         pool: &mut IpPool,
     ) -> anyhow::Result<Option<Self>> {
         if !dhcp_enabled && !root.try_exists()? {
             return Ok(None);
         }
-        Self::open(root, pool).map(Some)
+        Self::open(root, profile_name, pool).map(Some)
     }
 
-    pub(crate) fn open(root: &Path, pool: &mut IpPool) -> anyhow::Result<Self> {
+    pub(crate) fn open(root: &Path, profile_name: &str, pool: &mut IpPool) -> anyhow::Result<Self> {
         let directory = Directory::open(root)?;
         let name = format!("dhcp-v4-{:08x}-{:08x}.json", pool.start_ip, pool.end_ip);
         let path = directory.journal_path(&name)?;
@@ -82,7 +90,7 @@ impl DhcpJournal {
             generation: AtomicU64::new(0),
         };
         let bounds = pool.start_ip..=pool.end_ip;
-        let (scopes, legacy) = journal.read_journals(&bounds)?;
+        let (scopes, legacy) = journal.read_journals(&bounds, profile_name)?;
         let generation = scopes
             .iter()
             .map(|scope| scope.generation)
@@ -111,6 +119,7 @@ impl DhcpJournal {
     fn read_journals(
         &self,
         pool: &RangeInclusive<u32>,
+        profile_name: &str,
     ) -> anyhow::Result<(Vec<ScopedHolds>, Vec<SavedHold>)> {
         let mut scopes = Vec::new();
         let mut legacy_paths = Vec::new();
@@ -160,6 +169,7 @@ impl DhcpJournal {
             .iter()
             .any(|scope| scope.bounds.contains(pool.start()) && scope.bounds.contains(pool.end()))
         {
+            let own_legacy_name = legacy_journal_name(profile_name);
             for name in legacy_paths {
                 let load = || -> anyhow::Result<Vec<SavedHold>> {
                     let Some(file) =
@@ -171,6 +181,9 @@ impl DhcpJournal {
                 };
                 match load() {
                     Ok(holds) => legacy.extend(holds),
+                    Err(error) if name == own_legacy_name => {
+                        anyhow::bail!("cannot restore legacy DHCP journal {name} for '{profile_name}': {error:#}");
+                    }
                     // Legacy filenames identify a former profile, not a network.
                     // Report unreadable files without stopping unrelated pools.
                     Err(error) => {
@@ -522,7 +535,7 @@ mod tests {
             ..Default::default()
         };
         let mut pool = IpPool::new_with_tun(&wide, gateway).unwrap();
-        let journal = DhcpJournal::open(directory.path(), &mut pool).unwrap();
+        let journal = DhcpJournal::open(directory.path(), "before-resize", &mut pool).unwrap();
         let range = pool.start_ip..=pool.end_ip;
         for (address, mac) in [(low, mac), (high, [2, 0, 0, 0, 0, 2])] {
             assert_eq!(
@@ -543,7 +556,7 @@ mod tests {
         drop(journal);
 
         let mut pool = IpPool::new_with_tun(&narrow, gateway).unwrap();
-        let journal = DhcpJournal::restore_ipv4(directory.path(), false, &mut pool)
+        let journal = DhcpJournal::restore_ipv4(directory.path(), "narrow", false, &mut pool)
             .unwrap()
             .unwrap();
         assert!(pool
@@ -559,7 +572,7 @@ mod tests {
         drop(journal);
 
         let mut pool = IpPool::new_with_tun(&wide, gateway).unwrap();
-        let _journal = DhcpJournal::open(directory.path(), &mut pool).unwrap();
+        let _journal = DhcpJournal::open(directory.path(), "after-resize", &mut pool).unwrap();
         assert!(pool
             .allocate_for_mode("vpn", IpMode::Ipv4, Some(high), None)
             .is_err());
@@ -582,13 +595,45 @@ mod tests {
             ..Default::default()
         };
         let mut pool = IpPool::new_with_tun(&config, Ipv4Addr::new(10, 96, 0, 1)).unwrap();
-        assert!(DhcpJournal::restore_ipv4(directory.path(), false, &mut pool).is_ok());
+        assert!(DhcpJournal::restore_ipv4(directory.path(), "fixture", false, &mut pool).is_ok());
         std::fs::write(
             directory.path().join("dhcp-v4-0a600001-0a60007e.json"),
             "{ damaged",
         )
         .unwrap();
-        assert!(DhcpJournal::restore_ipv4(directory.path(), false, &mut pool).is_err());
+        assert!(DhcpJournal::restore_ipv4(directory.path(), "fixture", false, &mut pool).is_err());
+    }
+
+    #[test]
+    fn corrupt_own_legacy_journal_stops_allocation_until_a_trusted_scope_exists() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let own = directory.path().join(legacy_journal_name("fixture"));
+        std::fs::write(&own, "{ damaged").unwrap();
+        let config = PoolConfig {
+            cidr: "10.96.0.0/24".into(),
+            ..Default::default()
+        };
+        let gateway = Ipv4Addr::new(10, 96, 0, 1);
+        for enabled in [true, false] {
+            let mut pool = IpPool::new_with_tun(&config, gateway).unwrap();
+            let Err(error) =
+                DhcpJournal::restore_ipv4(directory.path(), "fixture", enabled, &mut pool)
+            else {
+                panic!("unreadable leases for the current profile must refuse startup");
+            };
+            assert!(error
+                .to_string()
+                .contains("cannot restore legacy DHCP journal"));
+            assert!(
+                DhcpJournal::restore_ipv4(directory.path(), "other", enabled, &mut pool).is_ok()
+            );
+        }
+
+        // A trusted IPv4-scoped journal is authoritative even when it records no holds.
+        let entry = directory.path().join("dhcp-v4-0a600001-0a6000fe.json");
+        std::fs::write(entry, r#"{"generation":1,"holds":[]}"#).unwrap();
+        let mut pool = IpPool::new_with_tun(&config, gateway).unwrap();
+        assert!(DhcpJournal::restore_ipv4(directory.path(), "fixture", false, &mut pool).is_ok());
     }
 
     #[test]
@@ -601,7 +646,7 @@ mod tests {
         let gateway = Ipv4Addr::new(10, 96, 0, 1);
         let address = Ipv4Addr::new(10, 96, 0, 2);
         let mac = [2, 0, 0, 0, 0, 0];
-        let old_name = format!("dhcp-{}.json", "a".repeat(64));
+        let old_name = legacy_journal_name("old-profile");
         let legacy = vec![SavedHold {
             address,
             mac: Some(mac),
@@ -615,7 +660,7 @@ mod tests {
         .unwrap();
 
         let mut pool = IpPool::new_with_tun(&config, gateway).unwrap();
-        let journal = DhcpJournal::restore_ipv4(directory.path(), false, &mut pool)
+        let journal = DhcpJournal::restore_ipv4(directory.path(), "new-profile", false, &mut pool)
             .unwrap()
             .unwrap();
         assert_eq!(pool.dhcp_lease(mac).unwrap().0, address);
@@ -633,7 +678,7 @@ mod tests {
 
         // The current pool journal takes precedence over the migrated snapshot.
         let mut pool = IpPool::new_with_tun(&config, gateway).unwrap();
-        let _journal = DhcpJournal::restore_ipv4(directory.path(), true, &mut pool)
+        let _journal = DhcpJournal::restore_ipv4(directory.path(), "new-profile", true, &mut pool)
             .unwrap()
             .unwrap();
         assert!(pool

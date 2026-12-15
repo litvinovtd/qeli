@@ -1559,8 +1559,9 @@ pub async fn put_config(
             // each inline user's hash/enc from disk (matched by username) so a structured
             // save can't silently wipe them and lock the user out.
             for u in &mut parsed.auth.users {
-                if u.password_hash.is_empty() {
-                    if let Some(cur_u) = cur.auth.users.iter().find(|c| c.username == u.username) {
+                if let Some(cur_u) = cur.auth.users.iter().find(|c| c.username == u.username) {
+                    u.usage_id = cur_u.usage_id.clone();
+                    if u.password_hash.is_empty() {
                         u.password_hash = cur_u.password_hash.clone();
                         u.password_enc = cur_u.password_enc.clone();
                     }

@@ -930,7 +930,8 @@ mod tests {
 
     async fn journaled_test_server(state_dir: &std::path::Path) -> anyhow::Result<DhcpServer> {
         let server = test_server(3_600);
-        let journal = DhcpJournal::open(state_dir, &mut *server.shared_pool.lock().await)?;
+        let journal =
+            DhcpJournal::open(state_dir, "fixture", &mut *server.shared_pool.lock().await)?;
         Ok(server.with_journal(journal))
     }
 

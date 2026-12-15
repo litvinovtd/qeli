@@ -19,7 +19,7 @@ pub fn check_access(user: &UserEntry, profile: &str) -> anyhow::Result<()> {
 
 fn check_usage(user: &UserEntry, profile: &str, usage: &usage::UsageStore) -> anyhow::Result<()> {
     let used = if user.data_limit_gb > 0 {
-        usage.used_down(&user.username)
+        usage.used_down(&user.usage_account_key())
     } else {
         0
     };

@@ -977,7 +977,7 @@ fn restore_blocking(
     // Snapshot the current state so a bad restore is reversible. If this fails there is
     // no way back, so refuse the restore rather than proceed unprotected — the whole
     // point of the snapshot is that the operator can undo a bad archive.
-    let bak = format!("/etc/qeli/.pre-restore-{uniq}.tgz");
+    let bak = live_path.join(format!(".pre-restore-{uniq}.tgz"));
     let snapshot = {
         let command = create_archive_command(Path::new("/etc"), false);
         crate::system_command::Command::from(command).output_bounded(until, SNAPSHOT_LIMIT, None)
@@ -1003,6 +1003,9 @@ fn restore_blocking(
         }
     };
     if let Err(error) = crate::util::write_atomic_private(&bak, &snapshot.stdout) {
+        if crate::util::atomic_write_was_published(&error) {
+            discard_unused_restore_snapshot(&bak);
+        }
         cleanup();
         stage_cleanup();
         return Err(format!(
@@ -1013,6 +1016,7 @@ fn restore_blocking(
     drop(snapshot);
 
     if let Err(error) = archive_budget(until) {
+        discard_unused_restore_snapshot(&bak);
         stage_cleanup();
         return Err(error.into());
     }
@@ -1021,38 +1025,64 @@ fn restore_blocking(
     // Vetted — publish. Same filesystem, so each rename is atomic; a failure part-way
     // may leave a mix of old and new files. The snapshot supports manual recovery;
     // extracting it alone does not remove newly introduced files.
-    if let Err(e) = publish_staged_tree(&staged_root, "/etc/qeli") {
-        stage_cleanup();
-        return Err(RestoreFailure {
-            error: format!("publishing the restored files failed: {e}; live files may be partially restored. Recover from {bak} before restarting"),
-            publication_started: true, rollback_snapshot: Some(bak),
+    let publication = publish_staged_tree(&staged_root, MANAGED_BACKUP_ROOT)
+        .map_err(|error| format!("{error}; live files may be partially restored"))
+        .and_then(|()| {
+            if !exact {
+                return Ok(String::new());
+            }
+            // Only remove absent files after the staged files have been published.
+            let (removed, errors) = prune_absent(prune_plan);
+            if errors.is_empty() {
+                Ok(format!(
+                    " Removed {removed} item(s) not present in the archive."
+                ))
+            } else {
+                Err(format!(
+                    "exact cleanup could not remove {} item(s): {}",
+                    errors.len(),
+                    errors.join("; ")
+                ))
+            }
         });
-    }
-    // Exact mode: drop what the archive did not carry. Done AFTER publish, so a failure
-    // during publish avoids pruning old extras, but may still replace some live files. (Р1)
-    let mut pruned = String::new();
-    if exact {
-        let (removed, errors) = prune_absent(prune_plan);
-        pruned = format!(" Removed {removed} item(s) not present in the archive.");
-        if !errors.is_empty() {
-            stage_cleanup();
-            return Err(RestoreFailure {
-                error: format!("publishing the restored files failed: exact cleanup could not remove {} item(s): {}; recover from {bak} before restarting", errors.len(), errors.join("; ")),
-                publication_started: true, rollback_snapshot: Some(bak),
-            });
-        }
-    }
     stage_cleanup();
-    prune_pre_restore_snapshots(5, Path::new(&bak));
+    let pruned = finish_restore_publication(publication, &bak)?;
     let mode = if exact {
         "EXACT restore — files absent from the archive were removed except local operational state and routing hook dependencies."
     } else {
         "OVERLAY restore — files in the archive replaced their live copies. Files absent from the archive were kept. User records are not merged."
     };
     Ok(format!(
-        "restored {count} file(s) into /etc/qeli (pre-restore backup saved to {bak}).{pruned} \
-         {mode} Restart the server to apply."
+        "restored {count} file(s) into /etc/qeli (pre-restore backup saved to {}).{pruned} \
+         {mode} Restart the server to apply.",
+        bak.display()
     ))
+}
+
+fn discard_unused_restore_snapshot(snapshot: &Path) {
+    if let Err(error) = std::fs::remove_file(snapshot) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            log::warn!(
+                "cannot remove unused restore snapshot {}: {error}",
+                snapshot.display()
+            );
+        }
+    }
+}
+
+fn finish_restore_publication(
+    result: Result<String, String>,
+    snapshot: &Path,
+) -> Result<String, RestoreFailure> {
+    prune_pre_restore_snapshots(5, snapshot);
+    result.map_err(|error| RestoreFailure {
+        error: format!(
+            "publishing the restored files failed: {error}; recover from {} before restarting",
+            snapshot.display()
+        ),
+        publication_started: true,
+        rollback_snapshot: Some(snapshot.to_string_lossy().into_owned()),
+    })
 }
 
 /// Reject a staged tree whose CONTENT would be unsafe to publish.
@@ -1318,8 +1348,10 @@ fn vet_staged_tree_with_hooks(
     }
     // Keep the same trust and INI checks as runtime. Invalid log filters remain
     // editable and pause only the affected channel's log forwarding.
-    crate::config::notify::validate_restore_path(&std::path::Path::new(root).join("notify.ini"))
-        .map_err(|error| format!("refused: restored notification config is invalid: {error}"))?;
+    crate::config::notify::load_editable_path_with_raw(
+        &std::path::Path::new(root).join("notify.ini"),
+    )
+    .map_err(|error| format!("refused: restored notification config is invalid: {error}"))?;
     let hook_files = hook_referenced_files(config_path, retained_hooks);
     vet_staged_dir(
         std::path::Path::new(root),
@@ -1647,11 +1679,14 @@ fn publish_staged_tree(root: &str, dest: &str) -> std::io::Result<()> {
 /// Keep only the `keep` newest `.pre-restore-*.tgz` snapshots in /etc/qeli so
 /// repeated restores don't grow the config dir without bound. The timestamp is
 /// measured from file modification time. Sequence digits and PID are not chronology;
-/// never rotate the snapshot referenced by the current successful response.
+/// never rotate the snapshot referenced by the current response.
 fn prune_pre_restore_snapshots(keep: usize, preserve: &Path) {
+    let Some(directory) = preserve.parent() else {
+        return;
+    };
     let scan = (|| -> std::io::Result<Vec<_>> {
         let mut snaps = Vec::new();
-        for entry in std::fs::read_dir("/etc/qeli")? {
+        for entry in std::fs::read_dir(directory)? {
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
@@ -1690,6 +1725,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_publication_prunes_old_snapshots_and_preserves_its_rollback_file() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let snapshot = directory.path().join(".pre-restore-current.tgz");
+        let write_snapshot = |path: &Path, time| {
+            let file = std::fs::File::create(path).unwrap();
+            file.set_times(
+                std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(time)),
+            )
+            .unwrap();
+        };
+        // Preserve the returned snapshot even if clock changes make it look oldest.
+        write_snapshot(&snapshot, 10);
+        for time in 20..26 {
+            write_snapshot(
+                &directory.path().join(format!(".pre-restore-{time}.tgz")),
+                time,
+            );
+        }
+        let unrelated = directory.path().join("manual-backup.tgz");
+        std::fs::write(&unrelated, b"keep").unwrap();
+
+        let error =
+            finish_restore_publication(Err("fixture write failure".into()), &snapshot).unwrap_err();
+        assert!(error.publication_started);
+        assert!(error.error.contains("fixture write failure"));
+        assert_eq!(error.rollback_snapshot.as_deref(), snapshot.to_str());
+        assert!(snapshot.is_file());
+        assert!(unrelated.is_file());
+        assert!(!directory.path().join(".pre-restore-20.tgz").exists());
+        assert!(!directory.path().join(".pre-restore-21.tgz").exists());
+        for time in 22..26 {
+            assert!(directory
+                .path()
+                .join(format!(".pre-restore-{time}.tgz"))
+                .is_file());
+        }
+
+        discard_unused_restore_snapshot(&snapshot);
+        assert!(!snapshot.exists());
+        assert!(unrelated.is_file());
+    }
+
+    #[test]
     fn oversized_server_ini_is_rejected_before_restore_publication() {
         let oversized = "#".repeat(crate::server::MAX_SERVER_INI_BYTES as usize + 1);
         let error = vet_server_config("server.conf", &oversized, "").unwrap_err();
@@ -1712,7 +1790,11 @@ mod tests {
         let error = vet_staged_tree(dir.to_str().unwrap(), "/etc/qeli/server.ini").unwrap_err();
         assert!(error.contains("archive contains notify.json"), "{error}");
         std::fs::remove_file(dir.join("notify.json")).unwrap();
-        std::fs::write(dir.join("notify.ini"), "[webhook]\nenabled=true\n").unwrap();
+        std::fs::write(
+            dir.join("notify.ini"),
+            "[webhook]\nenabled=true\nlog_filter=warn:[\n",
+        )
+        .unwrap();
         vet_staged_tree(dir.to_str().unwrap(), "/etc/qeli/server.ini").unwrap();
         std::fs::write(dir.join("notify.ini"), "[webhook]\nenabled=invalid\n").unwrap();
         let error = vet_staged_tree(dir.to_str().unwrap(), "/etc/qeli/server.ini").unwrap_err();

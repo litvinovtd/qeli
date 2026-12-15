@@ -97,7 +97,7 @@
           <h3 id="notify-events-title">Notify on</h3>
           <span class="notify-event-count" x-text="eventCount()" data-i18n-skip></span>
         </div>
-        <p class="notify-event-warning" x-show="channelEnabled(activeChannel) && !hasEvents(activeChannel)">Select at least one event for automatic delivery.</p>
+        <p class="notify-event-warning" x-show="channelEnabled(activeChannel) && !hasEvents(activeChannel)">Select an event or add a log rule for automatic delivery.</p>
         <div class="notify-event-list">
           <template x-for="ev in eventDefs" :key="ev.key">
             <label class="notify-event">
@@ -110,6 +110,38 @@
             </label>
           </template>
         </div>
+      </fieldset>
+      <fieldset class="notify-events" :disabled="!canEdit()" aria-labelledby="notify-log-rules-title">
+        <div class="notify-events-head">
+          <h3 id="notify-log-rules-title">Server log rules</h3>
+          <button type="button" class="btn btn-ghost btn-sm" @click="addLogRule(activeChannel)">+ Add rule</button>
+        </div>
+        <p class="notify-help" id="notify-log-rule-help">Leave the expression empty to forward every message at the selected level.</p>
+        <p class="notify-help" x-show="!logRules(activeChannel).length">No log rules configured for this channel.</p>
+        <template x-for="(rule, index) in logRules(activeChannel)" :key="activeChannel + '-' + index">
+          <div class="notify-log-rule">
+            <label class="notify-field">
+              <span>Log level</span>
+              <select class="inp" x-model="rule.level">
+                <option value="any">Any level</option>
+                <option value="error" data-i18n-skip>ERROR</option>
+                <option value="warn" data-i18n-skip>WARN</option>
+                <option value="info" data-i18n-skip>INFO</option>
+                <option value="debug" data-i18n-skip>DEBUG</option>
+                <option value="trace" data-i18n-skip>TRACE</option>
+              </select>
+            </label>
+            <label class="notify-field notify-log-expression">
+              <span>Regular expression</span>
+              <input class="inp notify-tech" type="text" x-model="rule.pattern" spellcheck="false"
+                     autocapitalize="off" autocomplete="off" aria-describedby="notify-log-rule-help" placeholder="(?i)timeout|reconnect">
+            </label>
+            <button type="button" class="btn btn-danger btn-sm" @click="removeLogRule(activeChannel, index)"
+                    aria-label="Remove log rule" title="Remove log rule">
+              <svg class="w-4 h-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16m-10 4v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+            </button>
+          </div>
+        </template>
       </fieldset>
     </section>
 
@@ -153,6 +185,9 @@
         <div><dt>Last successful delivery</dt><dd x-text="latestDelivery()" data-i18n-skip></dd></div>
         <div><dt>Discarded deliveries</dt><dd x-text="discardedDeliveries()" data-i18n-skip></dd></div>
       </dl>
+      <p x-show="discardedLogMessages()">
+        <span>Dropped log messages</span> <strong x-text="discardedLogMessages()" data-i18n-skip></strong>
+      </p>
       <p x-show="deliveryHistory && !deliveryLoading && !deliveryRows.length">No deliveries recorded for this selection.</p>
     </div>
     <table class="notify-history-table responsive-table" role="table" aria-labelledby="delivery-status-title" x-show="deliveryRows.length">
@@ -188,6 +223,7 @@ function notificationsPage() {
       telegram_enabled: false, telegram_token: '', telegram_chat_id: '',
       telegram_events: { on_server_start: true, on_quota_breach: true, on_access_revoked: false, on_login_lockout: true, on_auth_lockout: true, on_restore: true, on_client_connect: false, on_client_disconnect: false, on_worker_unavailable: false, on_worker_recovered: false },
       webhook_enabled: false, webhook_url: '',
+      telegram_log_filters: [], webhook_log_filters: [],
       webhook_events: { on_server_start: true, on_quota_breach: true, on_access_revoked: false, on_login_lockout: true, on_auth_lockout: true, on_restore: true, on_client_connect: false, on_client_disconnect: false, on_worker_unavailable: false, on_worker_recovered: false },
     },
     activeChannel: 'telegram',
@@ -253,7 +289,12 @@ function notificationsPage() {
     discardedDeliveries() {
       return this.channelHistories.reduce((count, { history }) => count + (history.discarded || 0), 0);
     },
+    discardedLogMessages() {
+      return (this.deliveryHistory?.supervisor?.log_discarded || 0) +
+        (this.deliveryHistory?.worker?.log_discarded || 0);
+    },
     deliveryEvent(event) {
+      if (event === 'log_entry') return this.translate('Log entry');
       if (event === 'test') return this.translate('Test notification');
       return this.translate(this.eventDefs.find(item => item.key === 'on_' + event)?.label || 'Notification');
     },
@@ -311,7 +352,19 @@ function notificationsPage() {
     },
     eventEnabled(key) { return this.cfg[this.activeChannel + '_events'][key]; },
     eventDescriptionId(key) { return 'notify-description-' + key; },
-    hasEvents(channel) { return this.eventDefs.some(event => this.cfg[channel + '_events'][event.key]); },
+    logRules(channel) { return this.cfg[channel + '_log_filters']; },
+    addLogRule(channel) {
+      if (this.canEdit()) this.logRules(channel).push({level: 'error', pattern: ''});
+    },
+    removeLogRule(channel, index) {
+      if (this.canEdit()) this.logRules(channel).splice(index, 1);
+    },
+    copyLogRules(rules) {
+      return Array.isArray(rules) ? rules.map(({level, pattern}) => ({level, pattern: pattern || ''})) : [];
+    },
+    hasEvents(channel) {
+      return this.logRules(channel).length > 0 || this.eventDefs.some(event => this.cfg[channel + '_events'][event.key]);
+    },
     eventCount() {
       return this.eventDefs.filter(event => this.eventEnabled(event.key)).length + ' / ' + this.eventDefs.length;
     },
@@ -320,8 +373,10 @@ function notificationsPage() {
         server_name: config.server_name.trim(),
         telegram_enabled: config.telegram_enabled, telegram_chat_id: config.telegram_chat_id.trim(),
         telegram_events: { ...config.telegram_events },
+        telegram_log_filters: this.copyLogRules(config.telegram_log_filters),
         webhook_enabled: config.webhook_enabled, webhook_url: config.webhook_url.trim(),
         webhook_events: { ...config.webhook_events },
+        webhook_log_filters: this.copyLogRules(config.webhook_log_filters),
       };
     },
     get dirty() {
@@ -380,6 +435,8 @@ function notificationsPage() {
           server_name: c.server_name || '', telegram_enabled: c.telegram_enabled === true,
           telegram_chat_id: c.telegram_chat_id || '', webhook_enabled: c.webhook_enabled === true,
           webhook_url: c.webhook_url || '',
+          telegram_log_filters: this.copyLogRules(c.telegram_log_filters),
+          webhook_log_filters: this.copyLogRules(c.webhook_log_filters),
           telegram_events: Object.assign({}, this.cfg.telegram_events, c.telegram_events || {}),
           webhook_events: Object.assign({}, this.cfg.webhook_events, c.webhook_events || {}),
         });

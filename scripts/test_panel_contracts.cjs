@@ -116,6 +116,32 @@ async function main() {
     }
     assert.equal(ru('unrecognized server detail: fixture'), 'unrecognized server detail: fixture');
   });
+  await check('journal rules are independent, keep regex text and use the settings revision', async () => {
+    const {model, context} = component('notifications.html', 'notificationsPage');
+    let body;
+    context.apiFetch = async (url, opts) => {
+      assert.equal(url, 'api/notify');
+      if (opts.method !== 'PUT') return {ok:true, revision:'old', config:{
+        telegram_log_filters:[{level:'warn', pattern:'timeout'}], webhook_log_filters:[],
+      }};
+      body = JSON.parse(opts.body);
+      return {ok:true, revision:'new', config:{...body}};
+    };
+    await model.init();
+    assert.equal(model.logRules('telegram')[0].pattern,'timeout');
+    model.addLogRule('webhook');
+    model.logRules('webhook')[0].pattern = ' (?i:VPN) ';
+    for (let i=0;i<80;i++) model.addLogRule('webhook');
+    model.removeLogRule('webhook',3);
+    assert(model.dirty);
+    await model.save();
+    assert.equal(body.expected_revision,'old');
+    assert.equal(body.webhook_log_filters.length,80);
+    assert.equal(body.webhook_log_filters[0].pattern,' (?i:VPN) ');
+    assert.equal(body.telegram_log_filters.length,1);
+    assert.equal(model.revision,'new');
+    assert.equal(model.dirty,false);
+  });
   await check('test delivery queues one fresh history read behind an in-flight refresh', async () => {
     const {model, context} = component('notifications.html', 'notificationsPage');
     const before = {ok: true, supervisor: {webhook: {recent: []}}, worker: null};
@@ -235,15 +261,16 @@ async function main() {
   });
   await check('limits use the user record even with unavailable or stale accounting', async () => {
     const bodies=[];const {model}=component('users.html','usersPage',{apiFetch:async(u,o)=>{bodies.push(JSON.parse(o.body));return {ok:true};}});
-    model.loadUsage=()=>{}; model.users=[{username:'alice',data_limit_gb:50,expire_at:1800000000}];model.readErrors.usage='unavailable';
+    model.load=async()=>{}; model.users=[{username:'alice',revision:'a'.repeat(64),data_limit_gb:50,expire_at:1800000000}];model.readErrors.usage='unavailable';
     model.openUsage('alice',{},'limit'); assert.equal(model.usageForm.data_limit_gb,50);
     model.usageForm.data_limit_gb=60; await model.saveLimit(); assert.deepEqual(bodies[0],{data_limit_gb:60});
+    model.users[0].revision='b'.repeat(64);
     model.openUsage('alice',{},'limit'); model.usageForm.expire_date='';model.syncFromDate();await model.saveLimit();assert.deepEqual(bodies[1],{expire_at:null});
   });
   await check('days mean 24 hours; calendar input means local end of day; latest input wins', async () => {
     let body;const {model,context}=component('users.html','usersPage',{apiFetch:async(u,o)=>{body=JSON.parse(o.body);return {ok:true};}});
-    model.loadUsage=()=>{};context.Date=class extends Date {static now(){return 1793790900000;}};
-    const open=()=>model.openUsage('alice',{data_limit_gb:10,expire_at:1800000000},'limit');
+    model.load=async()=>{};context.Date=class extends Date {static now(){return 1793790900000;}};
+    const open=()=>model.openUsage('alice',{revision:'a'.repeat(64),data_limit_gb:10,expire_at:1800000000},'limit');
     open();model.usageForm.expire_days=1;model.syncFromDays();await model.saveLimit();assert.deepEqual(body,{expire_at:1793790900+86400});
     open();model.usageForm.expire_days=2;model.syncFromDays();model.usageForm.expire_date='2026-12-01';model.syncFromDate();await model.saveLimit();
     assert.deepEqual(body,{expire_at:Math.floor(new Date('2026-12-01T23:59:59').getTime()/1000)});

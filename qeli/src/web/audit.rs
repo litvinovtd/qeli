@@ -56,6 +56,43 @@ fn partial_outcome(body: &Value) -> Option<PartialOutcome> {
 #[derive(Clone)]
 pub(super) struct Target(pub String);
 
+/// The share transaction owns its audit entry, including after HTTP cancellation.
+#[derive(Clone)]
+pub(super) struct ShareJournal {
+    journal: PathBuf,
+    actor: Option<String>,
+}
+
+impl ShareJournal {
+    pub(super) async fn record(
+        self,
+        username: Option<String>,
+        accepted: bool,
+        reset: bool,
+        warning: bool,
+    ) {
+        let action = if accepted && reset {
+            "Reset password and issue connection link"
+        } else {
+            "Issue connection link"
+        };
+        append_entry(
+            self.journal,
+            Entry {
+                at: now_unix(),
+                actor: self.actor,
+                action: action.to_owned(),
+                target: username,
+                status: 200,
+                accepted: Some(accepted),
+                outcome: (accepted && reset && warning)
+                    .then_some(PartialOutcome::PublishedUnconfirmed),
+            },
+        )
+        .await;
+    }
+}
+
 fn path(store: &super::api_access::TokenStore) -> PathBuf {
     store.0.with_file_name("panel-actions.json")
 }
@@ -99,6 +136,20 @@ fn append(path: &Path, entry: Entry) -> anyhow::Result<()> {
     crate::util::write_atomic_private(path, &serde_json::to_vec(&entries)?)
 }
 
+async fn append_entry(journal: PathBuf, entry: Entry) {
+    let result = tokio::task::spawn_blocking(move || append(&journal, entry)).await;
+    if !matches!(result, Ok(Ok(()))) {
+        log::warn!("Could not record a panel operation: {result:?}");
+    }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 fn route_suffix(path: &str) -> &str {
     let parts = path
         .rsplit_once("/api/")
@@ -120,6 +171,7 @@ fn operation(method: &Method, route: &str) -> Option<&'static str> {
         }
         ("POST", "usage/{username}/limit") => Some("Set data cap / expiry"),
         ("POST", "usage/{username}/reset") => Some("Reset usage counter"),
+        ("POST", "share") => Some("Issue connection link"),
         ("PUT", "groups/{name}") => Some("Save group"),
         ("DELETE", "groups/{name}") => Some("Delete group"),
         ("PUT", "config" | "config/raw") => Some("Save configuration"),
@@ -146,7 +198,7 @@ fn operation(method: &Method, route: &str) -> Option<&'static str> {
     }
 }
 
-fn sanitize(value: &str) -> String {
+pub(super) fn sanitize(value: &str) -> String {
     value
         .chars()
         .filter(|ch| !ch.is_control())
@@ -154,7 +206,7 @@ fn sanitize(value: &str) -> String {
         .collect()
 }
 
-pub(super) async fn record(req: Request, next: Next) -> Response {
+pub(super) async fn record(mut req: Request, next: Next) -> Response {
     let route = req
         .extensions()
         .get::<MatchedPath>()
@@ -177,6 +229,7 @@ pub(super) async fn record(req: Request, next: Next) -> Response {
         .extensions()
         .get::<super::api_access::TokenActor>()
         .map(|actor| sanitize(&actor.0));
+    let sharing = route == "share";
     let Some(journal) = req
         .extensions()
         .get::<super::api_access::TokenStore>()
@@ -184,6 +237,10 @@ pub(super) async fn record(req: Request, next: Next) -> Response {
     else {
         return next.run(req).await;
     };
+    if sharing {
+        req.extensions_mut().insert(ShareJournal { journal, actor });
+        return next.run(req).await;
+    }
     let mut response = next.run(req).await;
     let status = response.status();
     if matches!(status.as_u16(), 401 | 403 | 404 | 405 | 429) {
@@ -224,10 +281,7 @@ pub(super) async fn record(req: Request, next: Next) -> Response {
         .map(|target| sanitize(&target.0))
         .or(target);
     let entry = Entry {
-        at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
+        at: now_unix(),
         actor,
         action: action.to_string(),
         target,
@@ -235,10 +289,7 @@ pub(super) async fn record(req: Request, next: Next) -> Response {
         accepted,
         outcome,
     };
-    let result = tokio::task::spawn_blocking(move || append(&journal, entry)).await;
-    if !matches!(result, Ok(Ok(()))) {
-        log::warn!("Could not record a panel operation: {result:?}");
-    }
+    append_entry(journal, entry).await;
     response
 }
 
@@ -303,6 +354,111 @@ mod tests {
         for value in ["fixture secret", "skip-me", "ignore this body"] {
             assert!(!stored.contains(value));
         }
+    }
+
+    #[tokio::test]
+    async fn journal_distinguishes_issuing_a_link_from_a_confirmed_password_reset() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let store = super::super::api_access::TokenStore(directory.path().join("tokens.json"));
+        let journal = path(&store);
+        let app = Router::new()
+            .route(
+                "/api/share",
+                post(|Extension(journal): Extension<ShareJournal>| async move {
+                    journal
+                        .record(Some("alice".into()), true, false, false)
+                        .await;
+                    Json(json!({
+                        "ok": true, "reset": false, "uri": "fixture secret link"
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/share",
+                post(|Extension(journal): Extension<ShareJournal>| async move {
+                    journal.record(Some("bob".into()), true, true, true).await;
+                    Json(json!({
+                        "ok": true, "reset": true, "uri": "fixture secret link",
+                        "qr_svg": "fixture secret image", "new_password": "fixture secret password"
+                    }))
+                }),
+            )
+            .route_layer(middleware::from_fn(record))
+            .layer(Extension(store));
+        for uri in ["/api/share", "/api/v1/share"] {
+            let reply = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let bytes = to_bytes(reply.into_body(), 4096).await.unwrap();
+            assert!(String::from_utf8_lossy(&bytes).contains("fixture secret link"));
+        }
+        let entries = read(&journal).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].action, "Issue connection link");
+        assert_eq!(entries[0].target.as_deref(), Some("alice"));
+        assert_eq!(
+            entries[1].action,
+            "Reset password and issue connection link"
+        );
+        assert_eq!(entries[1].target.as_deref(), Some("bob"));
+        assert_eq!(
+            entries[1].outcome,
+            Some(PartialOutcome::PublishedUnconfirmed)
+        );
+        assert!(entries.iter().all(|entry| entry.accepted == Some(true)));
+        assert!(!std::fs::read_to_string(journal)
+            .unwrap()
+            .contains("fixture secret"));
+    }
+
+    #[tokio::test]
+    async fn share_journal_outlives_the_http_waiter() {
+        use tokio::sync::{oneshot, Semaphore};
+        static WRITES: Semaphore = Semaphore::const_new(1);
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let journal = directory.path().join("panel-actions.json");
+        let context = ShareJournal {
+            journal: journal.clone(),
+            actor: Some("automation".into()),
+        };
+        let (started, ready) = oneshot::channel();
+        let (resume, waiting) = oneshot::channel();
+        let (done, recorded) = oneshot::channel();
+        let caller = tokio::spawn(crate::server::control::run_user_transaction(
+            &WRITES,
+            async move {
+                let _ = started.send(());
+                waiting.await.unwrap();
+                context
+                    .record(Some("alice".into()), true, true, false)
+                    .await;
+                let _ = done.send(());
+            },
+        ));
+        ready.await.unwrap();
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        resume.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), recorded)
+            .await
+            .unwrap()
+            .unwrap();
+        let entries = read(&journal).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].actor.as_deref(), Some("automation"));
+        assert_eq!(entries[0].target.as_deref(), Some("alice"));
+        assert_eq!(
+            entries[0].action,
+            "Reset password and issue connection link"
+        );
     }
 
     #[tokio::test]

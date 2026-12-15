@@ -94,6 +94,8 @@
       [/^inspect config snapshot (.+): (.+)$/, "Не удалось проверить снимок конфигурации $1: $2"],
       [/^Restart did NOT take effect: ([\s\S]+)$/, detailNotice("Перезапуск не выполнен")],
       [/^Restart outcome is unconfirmed: ([\s\S]+)$/, detailNotice("Результат перезапуска пока не подтверждён")],
+      [/^Invalid (Telegram|Webhook) log filters: ([\\s\\S]+)$/, "Некорректные правила журнала для $1: $2"],
+      [/^Invalid log filter list: (.+)$/, "Некорректный список правил журнала: $1"],
       [/^Could not load config: ([\s\S]+)$/, detailNotice("Не удалось загрузить конфигурацию")],
       [/^Logout failed: ([\s\S]+)$/, detailNotice("Не удалось выйти из панели")],
       [/^Client log unavailable: ([\s\S]+)$/, detailNotice("Журнал клиента недоступен")],
@@ -298,6 +300,8 @@
       "Reload the user before authorizing a password reset.": "Обновите запись пользователя перед подтверждением сброса пароля.",
       "Operation journal unavailable": "Журнал действий недоступен",
       "Update user": "Изменение пользователя",
+      "Issue connection link": "Выдача ссылки подключения",
+      "Reset password and issue connection link": "Сброс пароля и выдача ссылки подключения",
       "Save group": "Сохранение группы",
       "Save configuration": "Сохранение конфигурации",
       "Apply Quick Start": "Применение быстрого старта",
@@ -593,6 +597,9 @@
       'Dismiss': 'Скрыть',
       'Copy': 'Копировать',
       'Copy command': 'Копировать команду',
+      'Copy link': 'Скопировать ссылку',
+      'Copy short ID': 'Скопировать Short ID',
+      'Copy obfuscation key': 'Скопировать ключ обфускации',
       'Command copied': 'Команда скопирована',
       'Run from the updater directory on the Linux host.':
         'Запустите из папки со скриптом на Linux-хосте.',
@@ -1144,8 +1151,6 @@
       'No allowed profiles are configured for this user.': 'Для этого пользователя нет доступных профилей.',
       'This profile is disabled. Enable it and restart the VPN worker before using the link.':
         'Профиль отключён. Включите его и перезапустите VPN-воркер перед использованием ссылки.',
-      'Links use the running profile. Saved profile changes take effect after a restart.':
-        'Ссылки используют действующие настройки профиля. Сохранённые изменения вступят в силу после перезапуска.',
       'New password for future connections': 'Новый пароль для следующих подключений',
       'VPN worker is unavailable. Try again when it is running.':
         'VPN-воркер недоступен. Повторите запрос после его запуска.',
@@ -1358,7 +1363,7 @@
       'Obfuscation': 'Обфускация',
 
       // ── config: logging ──
-      'Log level': 'Уровень логов',
+      'Log level': 'Уровень журнала',
       'Minimum severity level to record': 'Минимальный уровень для записи',
       'error — only errors': 'error — только ошибки',
       'warn — errors and warnings': 'warn — ошибки и предупреждения',
@@ -1900,7 +1905,17 @@
       'Test delivery failed': 'Доставить пробное уведомление не удалось',
       'Saving…': 'Сохраняем…',
       'No events selected': 'События не выбраны',
-      'Select at least one event for automatic delivery.': 'Выберите хотя бы одно событие для автоматической отправки.',
+      'Select an event or add a log rule for automatic delivery.': 'Выберите событие или добавьте правило журнала для автоматической отправки.',
+      'Server log rules': 'Правила журнала сервера',
+      '+ Add rule': '+ Добавить правило',
+      'Leave the expression empty to forward every message at the selected level.':
+        'Оставьте выражение пустым, чтобы отправлять все сообщения выбранного уровня.',
+      'No log rules configured for this channel.': 'Для этого канала правила журнала не настроены.',
+      'Any level': 'Все уровни',
+      'Regular expression': 'Регулярное выражение',
+      'Remove log rule': 'Удалить правило журнала',
+      'Dropped log messages': 'Пропущено сообщений журнала',
+      'Log entry': 'Запись журнала',
       'Notification settings changed while saving; reload and retry': 'Настройки уведомлений изменились. Обновите их и повторите сохранение.',
       'Webhook is enabled but its URL is empty': 'Автоотправка через webhook включена. Укажите URL.',
       'Bot token': 'Токен бота',

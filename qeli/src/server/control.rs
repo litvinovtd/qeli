@@ -1,8 +1,10 @@
 use super::control_socket::ControlSocket;
 use crate::config::users::UsersDb;
 use crate::control_io::{self, IO_TIMEOUT, MAX_REQUEST, MAX_RESPONSE, RESPONSE_TIMEOUT};
+use crate::server::handler::SessionShared;
 use crate::server::{ProfileRuntime, ServerState, SessionMap};
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 /// Default control-socket path. Override with `QELI_CONTROL_SOCKET` — see
@@ -53,11 +55,12 @@ fn apply_account_bandwidth(sessions: &SessionMap, users: &UsersDb, username: &st
     let Some(user) = users.find_user(username) else {
         return;
     };
+    let key = user.usage_account_key();
     let limit = user.effective_bandwidth_limit(&users.groups);
     for session in sessions
         .by_ip
         .values()
-        .filter(|session| session.username == username && !session.is_revoked())
+        .filter(|session| session.usage_key == key)
     {
         session
             .bandwidth_limit_mbps
@@ -434,91 +437,107 @@ async fn handle_control(
     Ok(())
 }
 
-/// Forcefully kick every session of `username` on one profile.
-///
-/// Drops the session(s) from the registry FIRST (so `list-clients` / the panel
-/// reflect the kick immediately even when a stream task is blocked writing to a
-/// half-dead client) and frees their pool IPs, THEN signals the tasks to exit.
-/// Without the up-front removal a cooperative kick signal alone leaves a stuck
-/// session lingering in the panel and its IP held — the reported "kicked user
-/// stays connected and can't reconnect". The stuck task's own later cleanup is a
-/// no-op (its `by_ip` guard no longer matches). Returns the number kicked.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionKick {
     Administrative,
     AccessRevoked,
 }
 
-async fn kick_user_on_profile(
-    profile: &Arc<ProfileRuntime>,
+type KickedSession = (Arc<SessionShared>, SessionKick);
+type ProfileKicks = (String, Vec<KickedSession>);
+
+async fn kick_user_on_profiles(
+    profiles: &[Arc<ProfileRuntime>],
     username: &str,
     reason: SessionKick,
 ) -> usize {
-    kick_matching_sessions_on_profile(profile, |session| {
-        (session.username == username).then_some(reason)
-    })
-    .await
+    let mut batch = Vec::new();
+    for profile in profiles {
+        let _admission = profile.admission.lock().await;
+        let (kicked, iroutes) = {
+            let mut sessions = profile.sessions.write().await;
+            let targets = sessions
+                .by_ip
+                .iter()
+                .filter_map(|(ip, session)| (session.username == username).then_some((*ip, reason)))
+                .collect();
+            detach_kicks(&mut sessions, targets)
+        };
+        if !kicked.is_empty() {
+            release_kicked_leases(profile, &kicked, &iroutes).await;
+            batch.push((profile.name.clone(), kicked));
+        }
+    }
+    finish_kicks(batch).await
 }
 
-async fn kick_matching_sessions_on_profile(
-    profile: &Arc<ProfileRuntime>,
-    kick_reason: impl Fn(&crate::server::handler::SessionShared) -> Option<SessionKick>,
-) -> usize {
-    // Kicking is an authoritative session/lease transition, just like authentication.
-    // Hold admission until every removed session has released its device lease so a
-    // same-device reconnect cannot reclaim the lease in the removal->release gap.
-    let _admission_guard = profile.admission.lock().await;
-    let (kicked, iroutes) = {
-        let mut sessions = profile.sessions.write().await;
-        let ips: Vec<_> = sessions
-            .by_ip
-            .iter()
-            .filter_map(|(ip, session)| kick_reason(session).map(|reason| (*ip, reason)))
-            .collect();
-        let mut out = Vec::with_capacity(ips.len());
-        let mut iroutes: Vec<String> = Vec::new();
-        for (ip, reason) in ips {
-            if let Some(s) = sessions.remove(ip) {
-                iroutes.extend(sessions.take_client_routes(ip));
-                out.push((s, reason));
-            }
+fn detach_kicks(
+    sessions: &mut SessionMap,
+    targets: Vec<(IpAddr, SessionKick)>,
+) -> (Vec<KickedSession>, Vec<String>) {
+    let mut kicked = Vec::with_capacity(targets.len());
+    let mut iroutes = Vec::new();
+    for (ip, reason) in targets {
+        if let Some(session) = sessions.remove(ip) {
+            session.mark_revoked();
+            iroutes.extend(sessions.take_client_routes(ip));
+            kicked.push((session, reason));
         }
-        (out, iroutes)
-    };
-    // Tear down the kicked sessions' inbound iroutes now the sessions lock is gone, but
-    // before admission is released. A detached delete can otherwise run after a reconnect
-    // has installed the same CIDR and remove the new session's route.
+    }
+    (kicked, iroutes)
+}
+
+/// The caller holds admission until the old routes and leases are released.
+async fn release_kicked_leases(
+    profile: &ProfileRuntime,
+    kicked: &[KickedSession],
+    iroutes: &[String],
+) {
     let _ = crate::server::handler::program_client_subnet_routes(
         false,
-        &iroutes,
+        iroutes,
         &profile.config.tun.name,
     )
     .await;
-    #[cfg(feature = "experimental-roaming")]
-    for (session, _) in &kicked {
-        let event =
-            crate::protocol::control_v2::ManagementEvent::Kick(crate::protocol::control_v2::Kick {
-                reason: crate::protocol::control_v2::KickReason::Administrative,
-                message: "Disconnected by the server administrator".to_string(),
-                reconnect_allowed: false,
-            });
-        let _ = session.send_management(&event).await;
+    let mut pool = profile.pool.lock().await;
+    for (session, _) in kicked {
+        pool.release(&session.device_key);
     }
-    for (s, reason) in &kicked {
-        s.kick_all();
-        profile.pool.lock().await.release(&s.device_key);
-        // Notify (opt-in): admin-kicked. Per-user throttle coalesces a multi-session
-        // kick into one alert; already out of by_ip so no teardown double-fire.
-        crate::server::notify::fire_disconnect(&s.username, &profile.name, s.peer);
-        if *reason == SessionKick::AccessRevoked {
-            super::notify::fire_enforced_disconnect(
-                &s.username,
-                &profile.name,
-                super::notify::AccountDisconnect::AccessRevoked,
-            );
+}
+
+/// Deliver terminal messages with one deadline for the batch, after every profile
+/// has released admission. A stalled client cannot delay another client's admission.
+async fn finish_kicks(batch: Vec<ProfileKicks>) -> usize {
+    #[cfg(feature = "experimental-roaming")]
+    {
+        let mut deliveries = tokio::task::JoinSet::new();
+        for (_, kicked) in &batch {
+            for (session, _) in kicked {
+                let session = session.clone();
+                deliveries.spawn(async move { session.send_administrative_kick().await });
+            }
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while deliveries.join_next().await.is_some() {}
+        })
+        .await;
+    }
+    let mut count = 0;
+    for (profile, kicked) in batch {
+        count += kicked.len();
+        for (session, reason) in kicked {
+            session.kick_all();
+            super::notify::fire_disconnect(&session.username, &profile, session.peer);
+            if reason == SessionKick::AccessRevoked {
+                super::notify::fire_enforced_disconnect(
+                    &session.username,
+                    &profile,
+                    super::notify::AccountDisconnect::AccessRevoked,
+                );
+            }
         }
     }
-    kicked.len()
+    count
 }
 
 /// Apply current access policy, per-profile device caps and bandwidth to open sessions.
@@ -526,23 +545,22 @@ async fn kick_matching_sessions_on_profile(
 /// path owns admission, iroutes, ingress revocation and pool release.
 pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> usize {
     let profiles: Vec<_> = state.profiles.read().await.values().cloned().collect();
-    let mut count = 0;
-    for profile in profiles {
-        let denied = {
-            // Admission takes the users lock too. Acquire admission FIRST so a
-            // queued users writer cannot deadlock this scan against authentication.
-            let _admission_guard = profile.admission.lock().await;
+    let mut batch = Vec::new();
+    for profile in &profiles {
+        let _admission = profile.admission.lock().await;
+        let (kicked, iroutes) = {
+            // Same lock order as admission. Keep the policy current until detachment.
             let users = state.users_db.read().await;
-            let sessions = profile.sessions.read().await;
-            let mut denied = std::collections::HashMap::new();
+            let mut sessions = profile.sessions.write().await;
+            let mut denied = Vec::new();
             let mut by_user: std::collections::HashMap<&str, Vec<_>> =
                 std::collections::HashMap::new();
-            for session in sessions.by_ip.values() {
+            for (&ip, session) in &sessions.by_ip {
                 let Some(user) = users
                     .find_user(&session.username)
                     .filter(|user| user.allowed_on_profile(&profile.name))
                 else {
-                    denied.insert(session.session_id, SessionKick::AccessRevoked);
+                    denied.push((ip, SessionKick::AccessRevoked));
                     continue;
                 };
                 session.bandwidth_limit_mbps.store(
@@ -554,10 +572,13 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
                     &users,
                     session,
                 ) {
-                    denied.insert(session.session_id, SessionKick::Administrative);
+                    denied.push((ip, SessionKick::Administrative));
                     continue;
                 }
-                by_user.entry(&session.username).or_default().push(session);
+                by_user
+                    .entry(&session.username)
+                    .or_default()
+                    .push((ip, session));
             }
             for (username, mut live) in by_user {
                 let cap = users
@@ -566,29 +587,28 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
                     .effective_max_sessions(&users.groups);
                 if cap > 0 && live.len() > cap as usize {
                     // Match admission: newest devices win. IDs break equal-time ties.
-                    live.sort_unstable_by_key(|session| {
+                    live.sort_unstable_by_key(|(_, session)| {
                         std::cmp::Reverse((session.connected_at, session.session_id))
                     });
                     denied.extend(
                         live.into_iter()
                             .skip(cap as usize)
-                            .map(|session| (session.session_id, SessionKick::Administrative)),
+                            .map(|(ip, _)| (ip, SessionKick::Administrative)),
                     );
                 }
             }
-            denied
+            detach_kicks(&mut sessions, denied)
         };
-        if !denied.is_empty() {
-            // The snapshot cannot kick a replacement session admitted in this gap.
-            count += kick_matching_sessions_on_profile(&profile, |session| {
-                denied.get(&session.session_id).copied()
-            })
-            .await;
+        if !kicked.is_empty() {
+            release_kicked_leases(profile, &kicked, &iroutes).await;
+            batch.push((profile.name.clone(), kicked));
         }
-        #[cfg(feature = "experimental-peer-control")]
-        super::peer_control::reconcile(&profile).await;
     }
-    count
+    #[cfg(feature = "experimental-peer-control")]
+    for profile in &profiles {
+        super::peer_control::reconcile(profile).await;
+    }
+    finish_kicks(batch).await
 }
 
 #[cfg(feature = "experimental-peer-control")]
@@ -1683,11 +1703,9 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     }
                 }
             };
-            let mut total_kicked = 0;
-            for profile in &target_profiles {
-                total_kicked +=
-                    kick_user_on_profile(profile, &req.username, SessionKick::Administrative).await;
-            }
+            let total_kicked =
+                kick_user_on_profiles(&target_profiles, &req.username, SessionKick::Administrative)
+                    .await;
 
             if total_kicked == 0 {
                 Response {
@@ -1817,14 +1835,12 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 };
             }
 
-            // Kick from all profiles (authoritative removal — see kick_user_on_profile).
+            // Revoke every affected session before delivering terminal messages.
             let target_profiles: Vec<Arc<ProfileRuntime>> =
                 state.profiles.read().await.values().cloned().collect();
-            let mut total_kicked = 0;
-            for profile in &target_profiles {
-                total_kicked +=
-                    kick_user_on_profile(profile, &req.username, SessionKick::AccessRevoked).await;
-            }
+            let total_kicked =
+                kick_user_on_profiles(&target_profiles, &req.username, SessionKick::AccessRevoked)
+                    .await;
 
             match save_err {
                 Some(e) => Response {
@@ -1871,7 +1887,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     message: None,
                 };
             }
-            let (found, save_err) = {
+            let (revision, save_err) = {
                 let auth_config = state.live_auth_config.read().await;
                 if req.cmd == "patch-current-limit"
                     && req.expected_users_file.as_deref() != Some(auth_config.users_file.as_str())
@@ -1891,54 +1907,66 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 let users_file = config.auth.users_file.clone();
                 let mut users = state.users_db.write().await;
                 match UsersDb::update_locked_checked(&users_file, |db| {
-                    let found = match external_or_inline_user(db, &config, &req.username) {
-                        Some(u) => {
-                            if let Some(patch) = &patch {
-                                apply_limit_patch(u, patch);
-                            } else {
-                                u.data_limit_gb = req.data_limit_gb;
-                                u.expire_at = req.expire_at;
-                            }
-                            true
+                    let user = external_or_inline_user(db, &config, &req.username);
+                    crate::web::api::check_user_revision(
+                        req.expected_user_revision.as_deref(),
+                        user.as_deref(),
+                    )?;
+                    let revision = user.map(|user| {
+                        if let Some(patch) = &patch {
+                            apply_limit_patch(user, patch);
+                        } else {
+                            user.data_limit_gb = req.data_limit_gb;
+                            user.expire_at = req.expire_at;
                         }
-                        None => false,
-                    };
+                        crate::web::api::user_revision(user)
+                    });
                     let effective =
                         crate::server::effective_users_from_external(&config, db.clone())?;
-                    Ok((found, effective))
+                    Ok((revision, effective))
                 }) {
-                    Ok((_fresh, (found, effective))) => {
+                    Ok((_fresh, (revision, effective))) => {
                         *users = effective;
-                        (found, None)
+                        (revision, None)
+                    }
+                    Err(error) if error.is::<crate::web::api::UserRevisionConflict>() => {
+                        return Response {
+                            ok: false,
+                            error: Some(error.to_string()),
+                            clients: None,
+                            message: None,
+                        };
                     }
                     Err(e) => {
                         log::error!("Failed to save users file after set-limit: {}", e);
-                        (true, Some(users_write_failure(&config, &mut users, &e)))
+                        (None, Some(users_write_failure(&config, &mut users, &e)))
                     }
                 }
             };
             #[cfg(feature = "experimental-peer-control")]
             reconcile_peer_policies(state).await;
-            if !found {
-                return Response {
-                    ok: false,
-                    error: Some(format!("user '{}' not found in users file", req.username)),
-                    clients: None,
-                    message: None,
-                };
-            }
-            match save_err {
-                Some(e) => Response {
+            match (revision, save_err) {
+                (_, Some(e)) => Response {
                     ok: false,
                     error: Some(format!("limit update could not be confirmed ({})", e)),
                     clients: None,
                     message: None,
                 },
-                None => Response {
+                (Some(revision), None) => Response {
                     ok: true,
                     error: None,
                     clients: None,
-                    message: Some(format!("limits for '{}' updated", req.username)),
+                    message: Some(if req.cmd == "patch-current-limit" {
+                        revision
+                    } else {
+                        format!("limits for '{}' updated", req.username)
+                    }),
+                },
+                (None, None) => Response {
+                    ok: false,
+                    error: Some(format!("user '{}' not found in users file", req.username)),
+                    clients: None,
+                    message: None,
                 },
             }
         }
@@ -1989,10 +2017,11 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     message: None,
                 };
             }
-            let result = state
-                .usage
-                .reset_and_flush_async(req.username.clone())
-                .await;
+            let key = account.map_or_else(
+                || req.username.clone(),
+                |user| user.usage_account_key().into_owned(),
+            );
+            let result = state.usage.reset_and_flush_async(key).await;
             drop(users);
             drop(auth);
             match result {
@@ -2397,7 +2426,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clearing_the_personal_rate_applies_group_policy_to_the_active_account_only() {
+    fn clearing_the_personal_rate_applies_group_policy_to_the_current_account_only() {
         use crate::config::users::{GroupTemplate, UserEntry};
         use std::sync::atomic::Ordering::Relaxed;
         let current = crate::server::client_route_tests::session(1, "10.8.0.2".parse().unwrap());
@@ -2407,7 +2436,6 @@ mod tests {
             .unwrap()
             .username
             .clone_from(&current.username);
-        retired.mark_revoked();
         current.bandwidth_limit_mbps.store(4, Relaxed);
         retired.bandwidth_limit_mbps.store(7, Relaxed);
         let mut sessions = crate::server::client_route_tests::empty_map();
@@ -2432,6 +2460,82 @@ mod tests {
         apply_account_bandwidth(&sessions, &users, &current.username);
         assert_eq!(current.bandwidth_limit_mbps.load(Relaxed), 19);
         assert_eq!(retired.bandwidth_limit_mbps.load(Relaxed), 7);
+    }
+
+    #[test]
+    fn detaching_a_session_revokes_it_and_unpublishes_routes_before_delivery() {
+        let address: IpAddr = "10.8.0.2".parse().unwrap();
+        let session = crate::server::client_route_tests::session(1, address);
+        let mut sessions = crate::server::client_route_tests::empty_map();
+        sessions.insert(session.clone());
+        sessions.client_routes.push(
+            crate::server::ClientRoute::parse("192.0.2.0/24", address, session.clone()).unwrap(),
+        );
+
+        let (retired, iroutes) =
+            detach_kicks(&mut sessions, vec![(address, SessionKick::Administrative)]);
+        assert_eq!(retired.len(), 1);
+        assert!(session.is_revoked());
+        assert_eq!(iroutes, ["192.0.2.0/24"]);
+        assert!(sessions.get_by_address(address).is_none());
+        assert!(sessions
+            .route_lookup("192.0.2.1".parse().unwrap())
+            .is_none());
+
+        let replacement = crate::server::client_route_tests::session(2, address);
+        assert!(sessions.insert(replacement.clone()).is_none());
+        retired[0].0.kick_all();
+        assert!(!replacement.is_revoked());
+        assert_eq!(sessions.get_by_address(address).unwrap().session_id, 2);
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    #[tokio::test(start_paused = true)]
+    async fn terminal_kicks_share_one_deadline_across_profiles() {
+        use crate::protocol::packet::PacketCodec;
+        use crate::server::handler::StreamHandle;
+        use std::{sync::Mutex, time::Duration};
+        use tokio::sync::{mpsc, watch};
+
+        let mut receivers = Vec::new();
+        let mut batch = Vec::new();
+        for id in 1..=3 {
+            let mut session =
+                crate::server::client_route_tests::session(id, "10.8.0.2".parse().unwrap());
+            Arc::get_mut(&mut session).unwrap().management_v1 = true;
+            let (writer, _) = mpsc::channel(1);
+            let (terminal_management, terminal_rx) = mpsc::channel(1);
+            let (kick_tx, kick_rx) = mpsc::channel(1);
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            session.streams.lock().unwrap().push(StreamHandle {
+                logical_slot_id: 0,
+                ready: true,
+                stream_id: 0,
+                tcp_sample: None,
+                codec: Arc::new(Mutex::new(PacketCodec::new([0; 32]))),
+                writer,
+                terminal_management,
+                kick_tx,
+                retire_tx: watch::channel(false).0,
+                shutdown_tx,
+            });
+            session.mark_revoked();
+            receivers.push((terminal_rx, kick_rx, shutdown_rx));
+            batch.push((
+                format!("profile-{id}"),
+                vec![(session, SessionKick::Administrative)],
+            ));
+        }
+
+        let start = tokio::time::Instant::now();
+        // All writers accept the request but leave its delivery receipt pending.
+        assert_eq!(finish_kicks(batch).await, 3);
+        assert!((Duration::from_secs(2)..Duration::from_secs(3)).contains(&start.elapsed()));
+        for (mut terminal, mut kick, shutdown) in receivers {
+            assert!(!terminal.try_recv().unwrap().frames.is_empty());
+            assert!(kick.try_recv().is_ok());
+            assert!(*shutdown.borrow());
+        }
     }
 
     #[tokio::test]
@@ -2635,17 +2739,17 @@ mod tests {
         let original = UserEntry {
             username: "alice".into(),
             enabled: true,
-            password_hash: "original-test-verifier".into(),
+            usage_id: Some(UserEntry::new_usage_id()),
             ..Default::default()
         };
         let replacement = UserEntry {
-            password_hash: "replacement-test-verifier".into(),
+            usage_id: Some(UserEntry::new_usage_id()),
             ..original.clone()
         };
-        let key = &replacement.username;
+        let key = replacement.usage_account_key();
         state.usage.track(
             1,
-            key,
+            &key,
             Arc::new(AtomicU64::new(123)),
             Arc::new(AtomicU64::new(0)),
         );
@@ -2664,9 +2768,9 @@ mod tests {
         };
 
         assert!(!dispatch(command(&original), &state).await.ok);
-        assert_eq!(state.usage.used_down(key), 123);
+        assert_eq!(state.usage.used_down(&key), 123);
         assert!(dispatch(command(&replacement), &state).await.ok);
-        assert_eq!(state.usage.used_down(key), 0);
+        assert_eq!(state.usage.used_down(&key), 0);
     }
 
     #[tokio::test]
@@ -2690,24 +2794,33 @@ mod tests {
         let mut config = crate::config::server::ServerConfig::default();
         config.auth.users_file = live.to_str().unwrap().into();
         let state = crate::server::test_api_state(config, &directory.path().join("server.conf"));
-        let request = |path: &std::path::Path| {
+        let request = |path: &std::path::Path, revision: &str| {
             parse(
                 &serde_json::json!({
                     "cmd": "patch-current-limit",
                     "username": "alice",
                     "limit_patch": { "data_limit_gb": 30 },
                     "limit_users_file": path,
+                    "expected_user_revision": revision,
                 })
                 .to_string(),
             )
             .unwrap()
         };
 
-        assert!(!dispatch(request(&saved), &state).await.ok);
+        let revision = crate::web::api::user_revision(&db.users[0]);
+        assert!(!dispatch(request(&saved, &revision), &state).await.ok);
+        assert!(!dispatch(request(&live, &"a".repeat(64)), &state).await.ok);
         assert_eq!(std::fs::read_to_string(&live).unwrap(), original);
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), original);
-        assert!(dispatch(request(&live), &state).await.ok);
-        assert_eq!(UsersDb::load(&live).unwrap().users[0].data_limit_gb, 30);
+        let response = dispatch(request(&live, &revision), &state).await;
+        assert!(response.ok);
+        let db = UsersDb::load(&live).unwrap();
+        assert_eq!(db.users[0].data_limit_gb, 30);
+        assert_eq!(
+            response.message.unwrap(),
+            crate::web::api::user_revision(&db.users[0])
+        );
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), original);
     }
 

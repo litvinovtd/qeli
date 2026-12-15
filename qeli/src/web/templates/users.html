@@ -614,24 +614,23 @@
           <svg class="w-3.5 h-3.5 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           <span>Issues a connection link/QR for an <strong class="text-white">existing</strong> user from the password stored on the server — <strong class="text-white">no password entry needed</strong>, and it does <strong class="text-white">NOT</strong> change the password.</span>
         </div>
-        <div class="grid grid-cols-2 gap-3">
+        <div class="share-fields grid grid-cols-2 gap-3">
           <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Profile</label>
-            <select class="inp" x-model="share.profile" @change="invalidateShare()" :disabled="share.resetting">
+            <label for="share-profile" class="block text-xs font-medium text-slate-400 mb-1.5">Profile</label>
+            <select id="share-profile" class="inp" x-model="share.profile" @change="invalidateShare()" :disabled="share.resetting">
               <option value="" x-show="!share.profile" disabled>Select profile</option>
               <template x-for="p in shareProfiles" :key="p.name">
                 <option data-i18n-skip :value="p.name" x-text="p.name + (p.enabled ? '' : ' — ' + qeliT('Disabled'))"></option>
               </template>
             </select>
-            <p x-show="!shareProfiles.length" class="text-xs text-amber-400 mt-2">No allowed profiles are configured for this user.</p>
-            <p x-show="shareProfileDisabled" class="text-xs text-amber-400 mt-2">This profile is disabled. Enable it and restart the VPN worker before using the link.</p>
-            <p x-show="share.profile && !shareProfileDisabled" class="text-xs text-slate-500 mt-2">Links use the running profile. Saved profile changes take effect after a restart.</p>
           </div>
           <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">Public host <span class="text-red-400">*</span></label>
-            <input class="inp font-mono" type="text" x-model="share.host" @input="invalidateShare()" :disabled="share.resetting" placeholder="vpn.example.com">
+            <label for="share-host" class="block text-xs font-medium text-slate-400 mb-1.5">Public host <span class="text-red-400">*</span></label>
+            <input id="share-host" class="inp font-mono" type="text" x-model="share.host" @input="invalidateShare()" :disabled="share.resetting" placeholder="vpn.example.com">
           </div>
         </div>
+        <p x-show="!shareProfiles.length" class="text-xs text-amber-400">No allowed profiles are configured for this user.</p>
+        <p x-show="shareProfileDisabled" class="text-xs text-amber-400">This profile is disabled. Enable it and restart the VPN worker before using the link.</p>
         <div>
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Label <span class="text-slate-600">(optional, shown in the app)</span></label>
           <input class="inp" type="text" x-model="share.label" @input="invalidateShare()" :disabled="share.resetting" placeholder="My VPN">
@@ -657,12 +656,10 @@
         <div x-show="share.uri" class="space-y-3">
           <div x-show="share.qr" class="flex justify-center p-4 rounded-lg bg-white"><img :src="share.qr || null" alt="Qeli client configuration QR code" width="256" height="256"></div>
           <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1.5">qeli:// link</label>
+            <label for="share-uri" class="block text-xs font-medium text-slate-400 mb-1.5">qeli:// link</label>
             <div class="flex gap-2">
-              <input class="inp flex-1 font-mono text-xs" type="text" readonly x-ref="shareUri" :value="share.uri" @focus="$event.target.select()">
-              <button class="btn btn-ghost flex-shrink-0" @click="copyUri()" title="Copy">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
-              </button>
+              <input id="share-uri" class="inp flex-1 min-w-0 font-mono text-xs" type="text" readonly x-ref="shareUri" :value="share.uri" @focus="$event.target.select()">
+              <button type="button" class="btn btn-ghost btn-copy btn-copy-field" @click="copyUri()" title="Copy link" aria-label="Copy link"></button>
             </div>
             <p x-show="share.qr" class="text-xs text-slate-500 mt-1.5">Scan the QR with the qeli app, or paste the link to import the profile.</p>
             <p x-show="!share.qr" class="text-xs text-slate-500 mt-1.5">QR code unavailable. Paste the link into the Qeli app to import the profile.</p>
@@ -861,11 +858,13 @@ function usersPage() {
       let ok = 0, pending = 0, fail = 0;
       for (const u of names) {
         const revision = revisions.get(u);
-        if (kind === 'delete' && !revision) { fail++; continue; }
+        if (!revision) { fail++; continue; }
         try {
-          const r = kind === 'delete'
-            ? await apiFetch('api/users/' + encodeURIComponent(u), { method: 'DELETE', headers: { 'X-Qeli-Revision': revision } })
-            : await apiFetch('api/users/' + encodeURIComponent(u) + '/' + kind, { method: 'POST' });
+          const path = 'api/users/' + encodeURIComponent(u);
+          const r = await apiFetch(kind === 'delete' ? path : path + '/' + kind, {
+            method: kind === 'delete' ? 'DELETE' : 'POST',
+            headers: { 'X-Qeli-Revision': revision },
+          });
           if (r.ok) ok++;
           else if (r.saved || r.published) pending++;
           else fail++;
@@ -958,7 +957,7 @@ function usersPage() {
       }
       const exp = cur && cur.expire_at ? Math.max(0, Math.ceil((cur.expire_at * 1000 - Date.now()) / 86400000)) : 0;
       const date = cur && cur.expire_at ? this.tsToDateStr(cur.expire_at) : '';
-      this.usageForm = { username: name, revision: user?.revision ?? '', data_limit_gb: cur?.data_limit_gb ?? 0, original_data_limit_gb: cur?.data_limit_gb ?? 0, expire_days: exp, expire_date: date, original_expire_at: cur?.expire_at ?? null, expiry_edited: false, expiry_input: null, mode };
+      this.usageForm = { username: name, revision: user?.revision ?? cur?.revision, data_limit_gb: cur?.data_limit_gb ?? 0, original_data_limit_gb: cur?.data_limit_gb ?? 0, expire_days: exp, expire_date: date, expiry_edited: false, expiry_input: null, expiry_edit_version: 0, mode };
       this.modalError = ''; this.modalSaving = false; this.modal = 'usage';
     },
     // Local yyyy-mm-dd for a unix ts (used to prefill the date picker).
@@ -969,11 +968,12 @@ function usersPage() {
     },
     tsToDateStr(ts) { const d = new Date(ts * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; },
     // Keep the two inputs in sync: typing days fills the date; picking a date fills days.
-    syncFromDays() { this.usageForm.expiry_edited = true; this.usageForm.expiry_input = 'days'; const n = Number(this.usageForm.expire_days) || 0; this.usageForm.expire_date = n > 0 ? this.tsToDateStr(Math.floor(Date.now() / 1000) + n * 86400) : ''; },
-    syncFromDate() { this.usageForm.expiry_edited = true; this.usageForm.expiry_input = 'date'; const s = this.usageForm.expire_date; if (!s) { this.usageForm.expire_days = 0; return; } const ms = new Date(s + 'T23:59:59').getTime() - Date.now(); this.usageForm.expire_days = ms > 0 ? Math.ceil(ms / 86400000) : 0; },
+    syncFromDays() { this.usageForm.expiry_edit_version++; this.usageForm.expiry_edited = true; this.usageForm.expiry_input = 'days'; const n = Number(this.usageForm.expire_days) || 0; this.usageForm.expire_date = n > 0 ? this.tsToDateStr(Math.floor(Date.now() / 1000) + n * 86400) : ''; },
+    syncFromDate() { this.usageForm.expiry_edit_version++; this.usageForm.expiry_edited = true; this.usageForm.expiry_input = 'date'; const s = this.usageForm.expire_date; if (!s) { this.usageForm.expire_days = 0; return; } const ms = new Date(s + 'T23:59:59').getTime() - Date.now(); this.usageForm.expire_days = ms > 0 ? Math.ceil(ms / 86400000) : 0; },
     async saveLimit() {
       const owner = this.usageForm;
       const draft = JSON.stringify(owner);
+      const expiryEdit = owner.expiry_edit_version;
       if (this.destroyed || this.modal !== 'usage' || this.modalSaving) return;
       try {
         this.modalSaving = true;
@@ -995,7 +995,12 @@ function usersPage() {
           }
         }
         if (!Object.keys(body).length) { this.modal = null; return; }
-        const r = await apiFetch(`api/usage/${encodeURIComponent(f.username)}/limit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        if (!f.revision) throw new Error('The user changed or was removed. Reload and review before retrying.');
+        const r = await apiFetch(`api/usage/${encodeURIComponent(f.username)}/limit`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Qeli-Revision': f.revision },
+          body: JSON.stringify(body),
+        });
         if (this.destroyed) return;
         const ownsModal = this.usageForm === owner && this.modal === 'usage';
         if (ownsModal) this.modalSaving = false;
@@ -1004,11 +1009,22 @@ function usersPage() {
           // record before offering another revision-protected mutation.
           const user = this.users.find(user => user.username === f.username);
           if (user) user.revision = null;
-          if (ownsModal && JSON.stringify(owner) === draft) this.modal = null;
+          if (ownsModal) {
+            if (JSON.stringify(owner) === draft) this.modal = null;
+            else {
+              // Rebase the open draft on this write, even if a later GET sees another edit.
+              owner.revision = r.revision;
+              if (Object.hasOwn(body, 'data_limit_gb')) owner.original_data_limit_gb = body.data_limit_gb;
+              if (owner.expiry_edit_version === expiryEdit) owner.expiry_edited = false;
+            }
+          }
           this.$dispatch('notify', { msg: r.message, type: 'success' });
           await this.load();
         }
-        else if (ownsModal) this.modalError = r.error || 'Failed';
+        else if (ownsModal) {
+          this.modalError = r.error || 'Failed';
+          if (r.kind === 'user_revision_conflict') await this.load();
+        }
       } catch (e) {
         if (!this.destroyed && this.usageForm === owner && this.modal === 'usage') this.modalError = e.message;
       } finally {
@@ -1544,13 +1560,21 @@ function usersPage() {
     },
 
     async setEnabled(u, enabled) {
+      const revision = u.revision;
+      if (!revision) {
+        this.$dispatch('notify', { msg: 'The user changed or was removed. Reload and review before retrying.', type: 'error' });
+        await this.load();
+        return;
+      }
       const action = enabled ? 'enable' : 'disable';
       if (!enabled && !await this.confirmDialog('Disable user',
             () => qeliTf('Disable "{}"?', u.username) + '\n' + qeliT('Active sessions will be kicked.'),
             { danger: true, label: 'Disable' })) return;
       this.saving = u.username;
       try {
-        const r = await apiFetch('api/users/' + encodeURIComponent(u.username) + '/' + action, { method: 'POST' });
+        const r = await apiFetch('api/users/' + encodeURIComponent(u.username) + '/' + action, {
+          method: 'POST', headers: { 'X-Qeli-Revision': revision },
+        });
         if (r.ok) {
           this.$dispatch('notify', { msg: r.message || (enabled ? 'User enabled' : 'User disabled'), type: 'success' });
           await this.load();
@@ -1559,6 +1583,7 @@ function usersPage() {
           await this.load();
         } else {
           this.$dispatch('notify', { msg: r.error || 'Action failed', type: 'error' });
+          if (r.kind === 'user_revision_conflict') await this.load();
         }
       } catch (e) {
         this.$dispatch('notify', { msg: qeliT('Network error: ') + e.message, type: 'error' });

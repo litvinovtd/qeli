@@ -1,20 +1,25 @@
 use crate::server::share::{self, ShareReply, ShareRequest};
-use crate::server::web::auth;
 use crate::server::{control, ServerState};
+use crate::web::{audit, auth};
 use axum::extract::State;
-use axum::Json;
+use axum::{Extension, Json};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Issue a QR/link using the profile and credentials currently served by the VPN worker.
 /// A disabled profile can be prepared from disk with an existing recoverable password.
-pub async fn share_link(
+pub(super) async fn share_link(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
+    journal: Option<Extension<audit::ShareJournal>>,
     Json(params): Json<HashMap<String, String>>,
 ) -> Json<Value> {
     super::user_transaction(async move {
+        let username = params
+            .get("user")
+            .filter(|user| !user.is_empty())
+            .map(|user| audit::sanitize(user));
         let reply = match share_link_transaction(state, params).await {
             Ok(reply) => reply,
             Err(error) => match error.downcast_ref::<super::users::UserRevisionConflict>() {
@@ -22,6 +27,16 @@ pub async fn share_link(
                 None => super::err_json(error.to_string()),
             },
         };
+        if let Some(Extension(journal)) = journal {
+            journal
+                .record(
+                    username,
+                    reply["ok"] == true,
+                    reply["reset"] == true,
+                    reply["warning"].is_string(),
+                )
+                .await;
+        }
         Json(reply)
     })
     .await
@@ -196,13 +211,13 @@ mod tests {
             ("allow_reset".into(), "true".into()),
             ("expected_user_revision".into(), "a".repeat(64)),
         ]);
-        let response = super::share_link(
+        let axum::Json(response) = super::share_link(
             axum::extract::State(state),
             crate::server::web::auth::AuthGuard,
+            None,
             axum::Json(params),
         )
-        .await
-        .0;
+        .await;
         assert_eq!(response["ok"], false);
         assert!(response["error"].as_str().unwrap().contains("identity_key"));
         assert!(!key.exists());
@@ -242,13 +257,13 @@ mod tests {
                 ("allow_reset".into(), "true".into()),
                 ("expected_user_revision".into(), revision.clone()),
             ]);
-            let response = super::share_link(
+            let axum::Json(response) = super::share_link(
                 axum::extract::State(state.clone()),
                 crate::server::web::auth::AuthGuard,
+                None,
                 axum::Json(params),
             )
-            .await
-            .0;
+            .await;
             assert_eq!(response["ok"], false);
             assert!(
                 response["error"].as_str().unwrap().contains(expected),
@@ -269,6 +284,7 @@ mod tests {
             super::share_link(
                 axum::extract::State(state.clone()),
                 crate::server::web::auth::AuthGuard,
+                None,
                 axum::Json(params),
             )
         };

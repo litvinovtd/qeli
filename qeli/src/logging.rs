@@ -13,6 +13,15 @@ use std::{
 pub const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 pub const ARCHIVE_COUNT: usize = 3;
 
+#[cfg(feature = "server")]
+static ACTIVE_FILE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// File opened by this process's logger at startup. A fallback to stderr has no file.
+#[cfg(feature = "server")]
+pub(crate) fn active_file() -> Option<&'static str> {
+    ACTIVE_FILE.get().map(String::as_str)
+}
+
 fn open_regular(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .create(true)
@@ -223,11 +232,18 @@ pub fn init(level: &str, file: Option<&str>, time: &str, format: &str) {
         "plain"
     }
     .to_string();
-    builder.format(move |out, record| format_record(out, record, &time, &format));
+    builder.format(move |out, record| {
+        format_record(out, record, &time, &format)?;
+        #[cfg(feature = "server")]
+        crate::server::notify::capture_log(record);
+        Ok(())
+    });
     if let Some(path) = file {
         match RotatingLog::open(Path::new(path)) {
             Ok(writer) => {
                 builder.target(env_logger::Target::Pipe(Box::new(writer)));
+                #[cfg(feature = "server")]
+                let _ = ACTIVE_FILE.set(path.to_owned());
             }
             Err(error) => {
                 eprintln!("qeli: cannot open log file {path}: {error} — logging to stderr")

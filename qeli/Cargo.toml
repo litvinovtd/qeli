@@ -55,7 +55,7 @@ default = ["server", "client"]
 # the web stack. A client-only build (`--no-default-features --features client-bin`)
 # excludes all of these and cross-compiles to mipsel/aarch64.
 # Every server build includes session roaming: shipped profiles and Quick Start enable it.
-server = ["dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:rcgen", "dep:axum", "dep:axum-server", "dep:qrcode", "dep:tokio-util", "tokio/fs", "experimental-roaming"]
+server = ["dep:regex", "dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:rcgen", "dep:axum", "dep:axum-server", "dep:qrcode", "dep:tokio-util", "tokio/fs", "experimental-roaming"]
 client = []
 # Standard standalone and FFI clients carry the same roaming state machine. Runtime
 # capability negotiation still falls back safely on unsupported platforms and peers.
@@ -126,6 +126,7 @@ zeroize = { version = "1", features = ["derive"] }
 subtle = "2"
 log = "0.4"
 env_logger = "0.11"
+regex = { version = "1", optional = true }
 anyhow = "1"
 thiserror = "2"
 bytes = "1"

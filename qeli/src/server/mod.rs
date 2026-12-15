@@ -700,6 +700,7 @@ mod client_route_tests {
             peer_discovery: None,
             session_id: id,
             username: format!("test-{id}"),
+            usage_key: format!("test-{id}"),
             device_key: format!("device-{id}"),
             client_ip: address,
             client_ipv4,
@@ -1529,6 +1530,7 @@ pub(crate) type WorkerCmd = crate::server_supervisor::WorkerCmd<std::fs::File>;
 pub struct ServerState {
     pub config: ServerConfig,
     pub(crate) startup_config_revision: String,
+    pub(crate) active_log_file: Option<String>,
     /// Keep a SIGHUP revocation across subsequent worker-local profile generations.
     #[cfg(feature = "experimental-peer-control")]
     peer_direct_policy: HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
@@ -1653,6 +1655,7 @@ pub(crate) fn test_api_state(
 ) -> Arc<ServerState> {
     Arc::new(ServerState {
         startup_config_revision: config_revision(&config.to_ini_string()),
+        active_log_file: config.logging.file.clone(),
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
         #[cfg(feature = "experimental-peer-control")]
@@ -4303,6 +4306,7 @@ async fn run_worker_inner(
     let live_web = Arc::new(RwLock::new(config.web.clone()));
     let state = Arc::new(ServerState {
         startup_config_revision: config_revision(&config_content),
+        active_log_file: crate::logging::active_file().map(str::to_owned),
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
         #[cfg(feature = "experimental-peer-control")]
@@ -4702,10 +4706,11 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
             let mut l = HashMap::new();
             let mut e = HashMap::new();
             for u in &db.users {
-                l.insert(u.username.clone(), u.data_limit_gb);
-                e.insert(u.username.clone(), u.expire_at);
+                let key = u.usage_account_key().into_owned();
+                l.insert(key.clone(), u.data_limit_gb);
+                e.insert(key.clone(), u.expire_at);
                 if u.enabled {
-                    authorized_profiles.insert(u.username.clone(), u.profiles.clone());
+                    authorized_profiles.insert(key, u.profiles.clone());
                 }
             }
             (l, e)
@@ -4729,16 +4734,18 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                     live.insert(s.session_id);
 
                     let access_revoked =
-                        !authorized_profiles.get(&s.username).is_some_and(|allowed| {
-                            allowed.is_empty() || allowed.iter().any(|name| name == pname)
-                        });
-                    let gb = limit_gb.get(&s.username).copied().unwrap_or(0);
+                        !authorized_profiles
+                            .get(&s.usage_key)
+                            .is_some_and(|allowed| {
+                                allowed.is_empty() || allowed.iter().any(|name| name == pname)
+                            });
+                    let gb = limit_gb.get(&s.usage_key).copied().unwrap_or(0);
                     let used_down = usage_snapshot
-                        .get(&s.username)
+                        .get(&s.usage_key)
                         .map_or(0, |usage| usage.used_down);
                     let over = gb > 0 && used_down >= gb.saturating_mul(1_000_000_000);
                     let expired = expire
-                        .get(&s.username)
+                        .get(&s.usage_key)
                         .copied()
                         .flatten()
                         .map(|x| now >= x)
@@ -4774,7 +4781,7 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                     }
                     #[cfg(feature = "experimental-roaming")]
                     if !expired {
-                        if let Some(deadline) = expire.get(&s.username).copied().flatten() {
+                        if let Some(deadline) = expire.get(&s.usage_key).copied().flatten() {
                             let remaining = deadline.saturating_sub(now);
                             let (bit, days) = if remaining <= 86_400 {
                                 (8, 1)
@@ -4876,9 +4883,11 @@ async fn enforce_usage_disconnects(state: &ServerState, candidates: UsageKickCan
                 else {
                     continue;
                 };
-                state.usage.with_download(&session.username, |used| {
+                state.usage.with_download(&session.usage_key, |used| {
                     let Some(reason) = usage_disconnect_reason(
-                        users.find_user(&session.username),
+                        users
+                            .find_user(&session.username)
+                            .filter(|user| user.usage_account_key() == session.usage_key.as_str()),
                         &name,
                         used,
                         usage::now_unix(),
@@ -5109,6 +5118,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     let udp_buffer_budget = server_udp_buffer_budget(&config)?;
     let state = Arc::new(ServerState {
         startup_config_revision: config_revision(&config_content),
+        active_log_file: crate::logging::active_file().map(str::to_owned),
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
         #[cfg(feature = "experimental-peer-control")]
@@ -6763,6 +6773,7 @@ async fn run_profile_generation(
     let dhcp_journal = if pcfg.tun.ip_mode != crate::config::server::IpMode::Ipv6 {
         pool::DhcpJournal::restore_ipv4(
             &crate::state_storage::default_state_dir(),
+            &name,
             pcfg.dhcp.enabled,
             &mut pool,
         )
@@ -7783,7 +7794,8 @@ async fn run_profile_generation(
     }
 
     // DHCP server (per-profile)
-    if let Some(journal) = dhcp_journal.filter(|_| pcfg.dhcp.enabled) {
+    if pcfg.dhcp.enabled {
+        let journal = dhcp_journal.expect("an enabled DHCP server has an IPv4 lease journal");
         // Same helper `validate_profiles` uses, so the runtime cannot resolve a different
         // pool than the one that was validated. (Audit 2026-07-27, C9.)
         let server_ip: std::net::Ipv4Addr = pcfg

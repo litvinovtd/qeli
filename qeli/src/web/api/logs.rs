@@ -136,11 +136,7 @@ pub async fn get_logs(
     {
         return Json(json!({"ok": false, "error": "log filter exceeds 1024 bytes", "lines": []}));
     }
-    let config = match super::current_server_config(&state).await {
-        Ok(config) => config,
-        Err(error) => return Json(super::err_json(error)),
-    };
-    let log_path = config.logging.file.clone();
+    let log_path = state.active_log_file.clone();
     let filter = q.filter;
     let max_lines = q.lines.min(2000);
 
@@ -151,7 +147,7 @@ pub async fn get_logs(
             Some(p) if !p.is_empty() => p.clone(),
             _ => {
                 return Ok(vec![
-                    "[logging.file not configured — logs go to stderr/journald]".to_string(),
+                    "[No active log file — logs go to stderr/journald]".to_string(),
                     "[Use: journalctl -u qeli -n 200 --no-pager]".to_string(),
                 ])
             }
@@ -341,7 +337,7 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn actual_log_route_auth_filter_limit_and_current_ini_errors() {
+    async fn actual_log_route_auth_filter_limit_and_startup_destination() {
         use axum::{
             body::{to_bytes, Body},
             http::{Request, StatusCode},
@@ -395,11 +391,37 @@ mod tests {
             ),
         )
         .unwrap();
+        let response = app.clone().oneshot(request("/logs".into())).await.unwrap();
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["path"], "");
+        assert_eq!(value["count"], 2);
+        assert!(!String::from_utf8_lossy(&body).contains("private-marker"));
+
+        fs::remove_file(&path).unwrap();
         let response = app.oneshot(request("/logs".into())).await.unwrap();
         let body = to_bytes(response.into_body(), 4096).await.unwrap();
         let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["path"], "");
+
+        let mut config = crate::config::server::ServerConfig::default();
+        config.logging.file = Some(outside.to_string_lossy().into_owned());
+        let state = crate::server::test_api_state(config, &path);
+        state.live_web.write().await.insecure_no_auth = true;
+        let response = get_logs(
+            State(state),
+            auth::AuthGuard,
+            Query(LogsQuery {
+                lines: 200,
+                filter: None,
+            }),
+        )
+        .await;
+        let value = response.0;
         assert_eq!(value["ok"], false);
         assert!(value["error"].as_str().unwrap().contains("outside allowed"));
-        assert!(!String::from_utf8_lossy(&body).contains("private-marker"));
+        assert!(!value.to_string().contains("private-marker"));
     }
 }

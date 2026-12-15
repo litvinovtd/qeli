@@ -1052,6 +1052,30 @@ next to the button and refreshes the delivery history. If a history read is
 already in progress, the panel reads it again when that request completes.
 **Save changes** applies the settings of both channels.
 
+Under **Server log rules**, add rules for the selected channel. Choose an exact
+level (`ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE`) or **Any level**.
+Leave the regular expression empty to forward every message of that level.
+For example, `(?i)timeout|reconnect` matches either word regardless of case.
+Rules match the first 8 KiB of the message body, and each record is sent at most once per
+channel even if several rules match. The log level set for Qeli still applies.
+Rules forward new server log records from the supervisor and VPN worker as they
+are written. Each delivered message includes up to 2 KiB of log text. Notification
+delivery logs are excluded to avoid repeated alerts.
+
+You can add rules up to the existing 64 KiB size limit of `notify.ini`.
+An invalid expression prevents saving. If you enter one in the settings file
+manually, Qeli pauses log forwarding for the affected channel until you fix it.
+Ordinary notifications use a separate delivery queue and continue to work.
+The history labels these notifications **Log entry**. **Dropped log messages**
+counts records skipped before filtering when the queue fills or when their rules
+or destination changed while they were waiting.
+
+For manual setup add one repeatable `log_filter = level:pattern` line per rule
+under `[telegram]` or `[webhook]`. For example, `log_filter = error:` forwards
+all errors and `log_filter = "warn:(?i)timeout|reconnect"` filters warnings.
+Webhook receives `event: "log_entry"` with `level` and `target` in addition
+to the usual fields.
+
 Settings live in `/etc/qeli/notify.ini`. Both channels are off by default. Delivery is
 best-effort and does not block the VPN data plane. Outbound TLS certificates are verified.
 

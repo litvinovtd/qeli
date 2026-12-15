@@ -1816,6 +1816,7 @@ The file is flat-INI, written atomically by `add-client` and the web panel. Full
 | `bandwidth.limit_mbps` | `0` | per-user rate cap in Mbit/s (`0` = unlimited or from the group), applied independently to concurrent upload and download; multipath streams share their direction's cap |
 | `bandwidth.burst_mbps` | `0` | legacy compatibility field: stored in INI; no separate burst limit is enforced |
 | `data_limit_gb` | `0` | lifetime download cap in decimal GB. The server counts the inner bytes it queues for the client and checks fresh totals at login and during periodic enforcement. See [Usage & quotas](PANEL.md#usage--quotas) |
+| `usage_id` | — | stable accounting ID, generated for new accounts by the panel and `add-client`. Keep it for edits and password rotations. Give a new manually created account a distinct 32-digit hexadecimal ID. Existing entries with no ID continue using their username-keyed totals. |
 | `expire_at` | — | account expiry as a Unix timestamp (seconds); absent = never expires. Past it the user is rejected at auth and disconnected by the sweep |
 | `metadata.<key>` | — | free-form string annotations (repeatable, one per `<key>`); stored as-is, not interpreted by the server |
 | `peer_direct_disabled` | `false` | Keeps an account on server forwarding while preserving its VPN access. A user reload withdraws any live direct grants. |
@@ -3923,9 +3924,10 @@ before allocating VPN or DHCP addresses. Reservations survive profile renames
 and pool changes for addresses shared by the old and new ranges. Disabling DHCP
 keeps restored reservations until expiry. The profile saves each confirmed
 lease before sending DHCPACK. Offers stay in memory. An unreadable journal with
-a recorded pool blocks startup for overlapping profiles. An unreadable journal
-from an older Qeli version that identified pools only by profile name is logged
-and skipped. A journal can recover leases issued after it was introduced.
+a recorded pool blocks startup for overlapping profiles. If no scoped journal
+covers the pool, an unreadable legacy journal for the current profile also
+blocks startup. Qeli logs and skips unreadable legacy journals with other names.
+A journal can recover leases issued after it was introduced.
 
 With `dhcp.enabled = true` and `dns.enabled = false`, at most **63 IPv4 entries**
 in `dns.push_servers` fit the supported single DNS option. A larger list is

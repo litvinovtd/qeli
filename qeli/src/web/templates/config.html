@@ -470,14 +470,14 @@
                   <div class="identity-card-label">Listen endpoint</div>
                   <div class="identity-card-value-row">
                     <code class="identity-card-endpoint" x-text="id.bind || '—'" :title="id.bind || ''"></code>
-                    <button class="btn btn-ghost btn-sm flex-shrink-0" @click="copyText(id.bind)" x-show="id.bind">Copy address</button>
+                    <button type="button" class="btn btn-ghost btn-copy" @click="copyText(id.bind)" x-show="id.bind" title="Copy address" aria-label="Copy address"></button>
                   </div>
                 </div>
                 <div class="identity-card-field">
                   <div class="identity-card-label">Public key</div>
                   <div class="identity-card-value-row">
                     <input aria-label="Public key" class="inp font-mono text-xs identity-card-key" readonly :value="id.public_key || id.error || ''" @focus="$event.target.select()">
-                    <button class="btn btn-ghost btn-sm flex-shrink-0" @click="copyText(id.public_key)" x-show="id.public_key">Copy key</button>
+                    <button type="button" class="btn btn-ghost btn-copy" @click="copyText(id.public_key)" x-show="id.public_key" title="Copy key" aria-label="Copy key"></button>
                   </div>
                 </div>
               </div>

@@ -115,17 +115,19 @@ def reference_defaults(text):
 class ServerCollectionDocumentationTests(unittest.TestCase):
     def test_complete_reader_key_inventory_has_reference_defaults(self):
         keys = {root + "." + key for root, values in reader_keys().items() for key in values}
-        self.assertEqual(len(keys), 187, "review coverage when reader keys change")
+        self.assertEqual(len(keys), 188, "review coverage when reader keys change")
         self.assertIn("profile.routing.peer_direct", keys)
         self.assertIn("profile.routing.peer_direct_lan", keys)
         self.assertIn("profile.routing.peer_direct_cipher", keys)
         self.assertIn("user.peer_direct_disabled", keys)
         self.assertIn("user.created_at", keys)
+        self.assertIn("user.usage_id", keys)
         defaults = remaining_defaults()
         # The sole consumed obsolete setting warns and has no operational default.
         self.assertEqual(set(scalar.inventory) | set(defaults) | {"profile.tun.netmask"}, keys)
-        self.assertEqual(len(defaults), 45)
+        self.assertEqual(len(defaults), 46)
         self.assertEqual(defaults["user.created_at"], "")
+        self.assertEqual(defaults["user.usage_id"], "")
         self.assertEqual(defaults["user.peer_direct_disabled"], "false")
         self.assertEqual(defaults["profile.obf.recordizer.batch.mode"], "opportunistic")
         for lang in ("ru", "eng"):

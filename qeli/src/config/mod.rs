@@ -4,6 +4,7 @@ pub mod server;
 #[allow(dead_code)]
 pub mod client;
 pub mod format;
+#[cfg(feature = "server")]
 pub mod notify;
 mod server_ini;
 #[allow(dead_code)]

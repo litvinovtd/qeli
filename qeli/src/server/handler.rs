@@ -521,6 +521,7 @@ pub struct SessionShared {
     pub(crate) peer_discovery: Option<super::peer_control::Discovery>,
     pub session_id: u64,
     pub username: String,
+    pub(crate) usage_key: String,
     /// Per-device key (`username:hex(device_id)` or just `username`). Sessions are
     /// superseded by this, so multiple devices of one login coexist while the same
     /// device cleanly replaces its own old session on reconnect.
@@ -752,7 +753,7 @@ impl SessionShared {
     /// UDP no longer processes client acknowledgements for a revoked session.
     #[cfg(feature = "experimental-roaming")]
     pub(super) async fn send_enforced_kick(&self, reason: super::notify::AccountDisconnect) {
-        use crate::protocol::control_v2::{Kick, KickReason, ManagementEvent};
+        use crate::protocol::control_v2::KickReason;
         let (reason, message) = match reason {
             super::notify::AccountDisconnect::OverQuota => {
                 (KickReason::QuotaExceeded, "Data quota exceeded")
@@ -764,6 +765,25 @@ impl SessionShared {
                 (KickReason::Administrative, "Session revoked")
             }
         };
+        self.send_revoked_kick(reason, message).await;
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    pub(super) async fn send_administrative_kick(&self) {
+        self.send_revoked_kick(
+            crate::protocol::control_v2::KickReason::Administrative,
+            "Disconnected by the server administrator",
+        )
+        .await;
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    async fn send_revoked_kick(
+        &self,
+        reason: crate::protocol::control_v2::KickReason,
+        message: &str,
+    ) {
+        use crate::protocol::control_v2::{Kick, ManagementEvent};
         let event = ManagementEvent::Kick(Kick {
             reason,
             message: message.to_string(),
@@ -1677,6 +1697,7 @@ where
                 ),
                 session_id,
                 username: username.clone(),
+                usage_key: verified.usage_key.clone(),
                 device_key: dkey.clone(),
                 client_ip,
                 client_ipv4: assigned.ipv4,
@@ -1900,7 +1921,7 @@ where
 
             server_state.usage.track(
                 session.session_id,
-                &session.username,
+                &session.usage_key,
                 session.bytes_sent.clone(),
                 session.bytes_recv.clone(),
             );
@@ -4820,7 +4841,7 @@ pub(crate) struct VerifiedAuth {
 impl VerifiedAuth {
     fn new(user: &crate::config::users::UserEntry, db: &crate::config::users::UsersDb) -> Self {
         Self {
-            usage_key: user.username.clone(),
+            usage_key: user.usage_account_key().into_owned(),
             revision: crate::web::api::user_revision(user),
             group: user
                 .group
@@ -6266,6 +6287,9 @@ pub(crate) fn session_access_policy_matches(
     let Some(user) = users_db.find_user(&session.username) else {
         return false;
     };
+    if user.usage_account_key() != session.usage_key.as_str() {
+        return false;
+    }
     let who = crate::util::log_identity(&session.username);
     let acl = crate::server::acl::DstAcl::compile(
         &crate::server::acl::effective_allowed_networks(user, &users_db.groups),
@@ -6610,6 +6634,10 @@ mod handshake_deadline_tests {
             },
             UserEntry {
                 password_hash: "changed".into(),
+                ..account.clone()
+            },
+            UserEntry {
+                usage_id: Some(UserEntry::new_usage_id()),
                 ..account.clone()
             },
             UserEntry {

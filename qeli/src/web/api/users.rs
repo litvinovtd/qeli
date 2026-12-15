@@ -378,9 +378,11 @@ pub(crate) fn user_revision(user: &UserEntry) -> String {
     // credentials. Canonicalize maps so a fresh parse has the same revision.
     let mut public = json!(user);
     public.sort_all_objects();
-    super::config::config_revision(
-        &json!([public, &user.password_hash, &user.password_enc]).to_string(),
-    )
+    let mut revision = vec![public, json!(user.password_hash), json!(user.password_enc)];
+    if let Some(id) = &user.usage_id {
+        revision.push(json!(id));
+    }
+    super::config::config_revision(&json!(revision).to_string())
 }
 
 pub(super) fn valid_user_revision(revision: &str) -> bool {
@@ -692,6 +694,7 @@ async fn create_user_transaction(
         username: username.clone(),
         // Read-only API metadata: do not accept a caller-supplied creation date.
         created_at: UserEntry::creation_time_now(),
+        usage_id: Some(UserEntry::new_usage_id()),
         password_hash,
         password_enc,
         enabled: body["enabled"].as_bool().unwrap_or(true),
@@ -1128,10 +1131,9 @@ async fn delete_user_transaction(
     username: String,
     headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
-    let expected_revision = match headers.get("x-qeli-revision").map(|value| value.to_str()) {
-        None => None,
-        Some(Ok(revision)) if valid_user_revision(revision) => Some(revision),
-        Some(_) => return Ok(invalid_user_revision()),
+    let expected_revision = match user_revision_header(&headers) {
+        Ok(expected) => expected,
+        Err(reply) => return Ok(reply),
     };
     let _config_write_guard = state.config_write_lock.lock().await;
     let config = match super::current_server_config(&state).await {
@@ -1219,8 +1221,9 @@ pub async fn enable_user(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
-    super::user_transaction(async move { set_user_enabled(&state, &username, true).await })
+    super::user_transaction(async move { set_user_enabled(&state, &username, true, headers).await })
         .await
         .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
 }
@@ -1229,17 +1232,25 @@ pub async fn disable_user(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
-    super::user_transaction(async move { set_user_enabled(&state, &username, false).await })
-        .await
-        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+    super::user_transaction(
+        async move { set_user_enabled(&state, &username, false, headers).await },
+    )
+    .await
+    .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
 }
 
 async fn set_user_enabled(
     state: &Arc<ServerState>,
     username: &str,
     enabled: bool,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
+    let expected = match user_revision_header(&headers) {
+        Ok(expected) => expected,
+        Err(reply) => return Ok(reply),
+    };
     let _config_write_guard = state.config_write_lock.lock().await;
     let config = match super::current_server_config(state).await {
         Ok(config) => config,
@@ -1249,30 +1260,24 @@ async fn set_user_enabled(
     let mut users = state.users_db.write().await;
     // Flip the flag on a freshly re-read copy (see delete_user).
     let outcome = UsersDb::update_locked_checked(&users_file, |db| {
-        let found = match db.users.iter_mut().find(|u| u.username == username) {
-            Some(u) => {
-                u.enabled = enabled;
-                true
-            }
-            None => match config.auth.users.iter().find(|u| u.username == username) {
-                Some(inline) => {
-                    let mut entry = inline.clone();
-                    entry.enabled = enabled;
-                    db.users.push(entry);
-                    true
-                }
-                None => false,
-            },
-        };
+        let user = crate::server::control::external_or_inline_user(db, &config, username);
+        check_user_revision(expected, user.as_deref())?;
+        let revision = user.map(|user| {
+            user.enabled = enabled;
+            user_revision(user)
+        });
         let effective = super::effective_users_from_external(&config, db.clone())?;
-        Ok((found, effective))
+        Ok((revision, effective))
     });
-    let found = match outcome {
-        Ok((_fresh, (found, effective))) => {
+    let revision = match outcome {
+        Ok((_fresh, (revision, effective))) => {
             *users = effective;
-            found
+            revision
         }
         Err(e) => {
+            if let Some(conflict) = e.downcast_ref::<UserRevisionConflict>() {
+                return Ok(conflict.response());
+            }
             log::error!("Failed to save users file after set_enabled: {}", e);
             drop(users);
             return Ok(Json(
@@ -1280,15 +1285,15 @@ async fn set_user_enabled(
             ));
         }
     };
-    match found {
-        true => {
+    match revision {
+        Some(revision) => {
             let status = if enabled { "enabled" } else { "disabled" };
             drop(users);
             if let Err(error) = confirm_worker_state(
                 state,
                 username,
                 users_file,
-                ExpectedUserState::Enabled { enabled },
+                ExpectedUserState::Revision { revision },
             )
             .await
             {
@@ -1303,7 +1308,7 @@ async fn set_user_enabled(
                 json!({"ok": true, "message": format!("user '{}' {}", username, status), "enabled": enabled}),
             ))
         }
-        false => Ok(Json(super::err_json(format!(
+        None => Ok(Json(super::err_json(format!(
             "user '{}' not found",
             username
         )))),
@@ -1333,7 +1338,19 @@ async fn saved_revoke_is_pending_without_a_worker_confirmation() {
     )
     .unwrap();
     let state = crate::server::test_api_state(config, &config_path);
-    let reply = set_user_enabled(&state, "alice", false).await.unwrap().0;
+    let mut stale = HeaderMap::new();
+    stale.insert("x-qeli-revision", "a".repeat(64).parse().unwrap());
+    let reply = set_user_enabled(&state, "alice", false, stale)
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(reply["kind"], "user_revision_conflict");
+    assert!(UsersDb::load(&users_path).unwrap().users[0].enabled);
+
+    let reply = set_user_enabled(&state, "alice", false, HeaderMap::new())
+        .await
+        .unwrap()
+        .0;
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["saved"], true);
     assert!(!UsersDb::load(&users_path).unwrap().users[0].enabled);

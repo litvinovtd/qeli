@@ -338,7 +338,7 @@ async function apiFetch(url, opts = {}) {
       <div class="flex items-start gap-2">
         <pre class="flex-1 min-w-0 overflow-x-auto text-xs rounded-lg px-3 py-2"
              x-text="update.cmd" data-i18n-skip></pre>
-        <button @click="copyCmd()" class="btn btn-ghost btn-sm flex-shrink-0" title="Copy command">Copy</button>
+        <button type="button" @click="copyCmd()" class="btn btn-ghost btn-copy" title="Copy command" aria-label="Copy command"></button>
       </div>
       <div class="text-[11px] mt-1" style="color:var(--txt-dim)">Run from the updater directory on the Linux host. <a class="underline" href="https://github.com/litvinovtd/qeli/blob/main/docs/eng/manuals/OPERATIONS.md#3-upgrades-and-rollback" target="_blank" rel="noopener noreferrer">Update instructions</a></div>
     </div>

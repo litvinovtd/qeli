@@ -1081,4 +1081,37 @@ mod tests {
         drop(store);
         std::fs::remove_file(&path).unwrap();
     }
+
+    #[test]
+    fn recreated_account_has_independent_usage_even_with_old_live_counters() {
+        let path = empty_store_path("recreated-account");
+        let store = UsageStore::load(&path).unwrap();
+        let legacy = crate::config::users::UserEntry {
+            username: "alice".into(),
+            ..Default::default()
+        };
+        let mut first = legacy.clone();
+        first.usage_id = Some(crate::config::users::UserEntry::new_usage_id());
+        let mut second = first.clone();
+        second.usage_id = Some(crate::config::users::UserEntry::new_usage_id());
+
+        store.fold(1, &legacy.usage_account_key(), 40, 0);
+        let old_counter = Arc::new(AtomicU64::new(0));
+        store.track(
+            2,
+            &first.usage_account_key(),
+            old_counter.clone(),
+            Arc::new(AtomicU64::new(0)),
+        );
+        old_counter.store(100, Ordering::Relaxed);
+        assert_eq!(store.used_down(&second.usage_account_key()), 0);
+        store.fold(3, &second.usage_account_key(), 20, 0);
+        store.reset_and_flush(&second.usage_account_key()).unwrap();
+
+        let reloaded = UsageStore::load_read_only(&path);
+        assert_eq!(reloaded.used_down(&legacy.usage_account_key()), 40);
+        assert_eq!(reloaded.used_down(&first.usage_account_key()), 100);
+        assert_eq!(reloaded.used_down(&second.usage_account_key()), 0);
+        std::fs::remove_file(path).unwrap();
+    }
 }

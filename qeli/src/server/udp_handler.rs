@@ -5260,6 +5260,7 @@ async fn handle_udp_auth(
         ),
         session_id,
         username,
+        usage_key: verified.usage_key.clone(),
         device_key: dkey,
         client_ip,
         client_ipv4: assigned.ipv4,
@@ -5489,7 +5490,7 @@ async fn handle_udp_auth(
     }
     server_state.usage.track(
         writer_session.session_id,
-        &writer_session.username,
+        &writer_session.usage_key,
         writer_session.bytes_sent.clone(),
         writer_session.bytes_recv.clone(),
     );
