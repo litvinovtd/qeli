@@ -309,7 +309,7 @@
                   @click="setUserEditorView('networks')">Networks and routes</button>
         </div>
       </div>
-      <div class="users-form-body p-4 sm:p-6 space-y-4" x-ref="userEditorBody">
+      <div class="users-form-body p-4 sm:p-6" x-ref="userEditorBody">
         <section id="user-editor-general" x-show="userEditorView === 'general'" class="space-y-4"
                  :aria-label="qeliT('General')">
 
@@ -391,35 +391,31 @@
           <p x-show="reservationForm.loading" class="text-xs text-slate-500">Loading reservations…</p>
           <p x-show="!reservationForm.loading && !reservationForm.revision" class="text-xs text-slate-500">Reload reservations to read the current profile configuration.</p>
           <p x-show="reservationForm.revision && !reservationForm.rows.length" class="text-xs text-slate-500">No profiles available for this user.</p>
-          <template x-for="row in (reservationForm.rows || [])" :key="row.profile">
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 px-3 py-2 rounded-lg border" style="border-color:var(--line)">
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-1.5">
+          <div class="user-address-list" @input="clearReservationFeedback()">
+            <template x-for="row in (reservationForm.rows || [])" :key="row.profile">
+              <div class="user-address-row">
+                <div class="user-address-profile">
+                  <span class="text-sm font-semibold text-slate-300" data-i18n-skip x-text="row.profile"></span>
                   <span class="badge" :class="row.transport === 'udp' ? 'badge-udp' : 'badge-tcp'" x-text="row.transport"></span>
-                  <span class="break-words text-sm text-slate-300" x-text="row.profile"></span>
+                  <span x-show="!row.editable" class="text-xs text-slate-500" x-text="qeliT(row.allowed ? 'Disabled' : 'Profile not allowed')"></span>
                 </div>
-                <p x-show="!row.editable" class="text-xs text-slate-500" x-text="qeliT(row.allowed ? 'Disabled' : 'Profile not allowed')"></p>
-                <p x-show="row.ipv4Pool" class="font-mono break-words text-xs text-slate-500" x-text="row.ipv4Pool"></p>
-                <p x-show="row.ipv6Pool" class="font-mono break-words text-xs text-slate-500" x-text="row.ipv6Pool"></p>
+                <label class="min-w-0">
+                  <span class="block text-xs text-slate-400 mb-1">IPv4</span>
+                  <input type="text" class="inp font-mono" autocomplete="off" spellcheck="false"
+                    :aria-label="'IPv4 · ' + row.profile" :placeholder="qeliT(row.ipv4Pool ? 'Dynamic IP' : 'Not enabled')" x-model="row.ipv4"
+                    :disabled="!row.editable || !row.ipv4Pool || modalSaving || reservationForm.loading">
+                  <span class="text-xs text-slate-500 font-mono" data-i18n-skip x-text="row.ipv4Pool"></span>
+                </label>
+                <label class="min-w-0">
+                  <span class="block text-xs text-slate-400 mb-1">IPv6</span>
+                  <input type="text" class="inp font-mono" autocomplete="off" spellcheck="false"
+                    :aria-label="'IPv6 · ' + row.profile" :placeholder="qeliT(row.ipv6Pool ? 'Dynamic IP' : 'Not enabled')" x-model="row.ipv6"
+                    :disabled="!row.editable || !row.ipv6Pool || modalSaving || reservationForm.loading">
+                  <span class="text-xs text-slate-500 font-mono" data-i18n-skip x-text="row.ipv6Pool"></span>
+                </label>
               </div>
-              <label class="min-w-0">
-                <span class="block text-xs text-slate-400 mb-1">IPv4</span>
-                <input x-show="row.ipv4Pool || row.ipv4" type="text" class="inp font-mono" autocomplete="off" spellcheck="false"
-                  :aria-label="'IPv4 · ' + row.profile" :placeholder="qeliT('Dynamic IP')" x-model="row.ipv4"
-                  :disabled="!row.editable || !row.ipv4Pool || modalSaving || reservationForm.loading">
-                <span x-show="!row.ipv4Pool && !row.ipv4" class="text-xs text-slate-500">Not enabled</span>
-              </label>
-              <label class="min-w-0">
-                <span class="block text-xs text-slate-400 mb-1">IPv6</span>
-                <input x-show="row.ipv6Pool || row.ipv6" type="text" class="inp font-mono" autocomplete="off" spellcheck="false"
-                  :aria-label="'IPv6 · ' + row.profile" :placeholder="qeliT('Dynamic IP')" x-model="row.ipv6"
-                  :disabled="!row.editable || !row.ipv6Pool || modalSaving || reservationForm.loading">
-                <span x-show="!row.ipv6Pool && !row.ipv6" class="text-xs text-slate-500">Not enabled</span>
-              </label>
-            </div>
-          </template>
-          <p class="text-xs text-slate-500" aria-live="polite" x-text="reservationForm.message || qeliT('Changes take effect after a server restart.')"></p>
-          <p x-show="reservationForm.error" role="alert" class="text-xs text-red-400" x-text="reservationForm.error"></p>
+            </template>
+          </div>
         </section>
 
         <section id="user-editor-networks" x-show="userEditorView === 'networks'" class="space-y-4"
@@ -476,9 +472,14 @@
         </div>
 
         </section>
-        <div x-show="modalError" role="alert" class="p-3 rounded-lg bg-red-900/30 border border-red-700 text-red-300 text-xs" x-text="modalError"></div>
+        <div x-show="modalError" role="alert" class="mt-4 p-3 rounded-lg bg-red-900/30 border border-red-700 text-red-300 text-xs" x-text="modalError"></div>
       </div>
       <div class="px-4 sm:px-6 pb-5 flex shrink-0 flex-wrap gap-2 justify-end border-t border-[#21314e] pt-4">
+        <div class="user-address-feedback" x-show="userEditorView === 'reservations'">
+          <p class="text-xs text-slate-500" x-show="!reservationForm.message && !reservationForm.error">Changes take effect after a server restart.</p>
+          <p role="status" class="text-xs font-medium" data-i18n-skip x-text="reservationForm.message"></p>
+          <p role="alert" class="text-xs font-medium text-red-400" data-i18n-skip x-text="reservationForm.error"></p>
+        </div>
         <button class="btn btn-ghost" @click="closeUserModal()">Cancel</button>
         <button type="button" class="btn btn-primary" x-show="userEditorView !== 'reservations'"
                 @click="modal === 'create' ? create() : save()" :disabled="modalSaving">
@@ -488,7 +489,7 @@
         <button type="button" class="btn btn-primary" x-show="userEditorView === 'reservations'"
                 @click="saveReservations()" :disabled="modalSaving || reservationForm.loading || !reservationForm.revision || !reservationForm.userRevision || !reservationEdits().length">
           <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
-          <span>Save reservations</span>
+          <span x-text="qeliT(modalSaving ? 'Saving…' : 'Save reservations')"></span>
         </button>
       </div>
     </div>
@@ -1330,6 +1331,11 @@ function usersPage() {
       return edits;
     },
 
+    clearReservationFeedback() {
+      this.reservationForm.message = '';
+      this.reservationForm.error = '';
+    },
+
     async reloadReservations() {
       const owner = this.form;
       const draft = this.reservationForm;
@@ -1340,7 +1346,7 @@ function usersPage() {
       )) return;
       if (!current() || draft.loading || this.modalSaving) return;
       draft.loading = true;
-      draft.error = '';
+      this.clearReservationFeedback();
       try {
         const [d, accounts] = await Promise.all([
           apiFetch('api/config', {cache:'no-store'}),
@@ -1374,23 +1380,25 @@ function usersPage() {
       if (!current() || this.modalSaving || draft.loading || !draft.revision || !draft.userRevision) return;
       const edits = this.reservationEdits();
       if (!edits.length) return;
-      draft.error = '';
-      draft.message = '';
+      this.clearReservationFeedback();
       this.modalSaving = true;
       try {
+        const signal = AbortSignal.timeout(30000);
         const r = await apiFetch('api/users/' + encodeURIComponent(owner.username) + '/ip-reservations', {
-          method:'PUT', headers:{'Content-Type':'application/json'},
+          method:'PUT', headers:{'Content-Type':'application/json'}, signal,
           body:JSON.stringify({expected_revision:draft.revision, expected_user_revision:draft.userRevision, edits}),
         });
         if (!current()) return;
+        if (signal.aborted) {
+          draft.revision = '';
+          throw new Error('Save was not confirmed. Reload the addresses to check the result.');
+        }
         if (!r.ok) {
-          draft.error = this.qeliT(r.error || 'Failed to save');
-          return;
+          throw new Error(r.error || 'Failed to save');
         }
         if (typeof r.revision !== 'string' || !r.revision) {
           draft.revision = '';
-          draft.error = this.qeliT('Settings revision unavailable. Reload before saving.');
-          return;
+          throw new Error('Settings revision unavailable. Reload before saving.');
         }
         draft.revision = r.revision;
         for (const edit of edits) {
@@ -1402,9 +1410,13 @@ function usersPage() {
           ? 'No reservation changes were needed.'
           : 'Reservations saved. Restart the server to apply.');
         if (this.modalError === this.qeliT('Save or discard the reservation changes separately first.')) this.modalError = '';
-        await this.loadProfiles();
+        this.$dispatch('notify', {msg:draft.message, type:'success'});
+        void this.loadProfiles();
       } catch (e) {
-        if (current()) draft.error = this.qeliT(e.message);
+        if (current()) {
+          draft.error = this.qeliT(e.message);
+          this.$dispatch('notify', {msg:draft.error, type:'error'});
+        }
       } finally {
         if (current()) this.modalSaving = false;
       }

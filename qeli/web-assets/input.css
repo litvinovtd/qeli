@@ -626,6 +626,22 @@ tr:hover .tbl-td{ background:rgba(74,158,255,.04); }
   scrollbar-gutter:stable;
 }
 .users-form-body .inp{ min-width:0; }
+.user-address-list{ display:grid; gap:.5rem; }
+.user-address-row{
+  display:grid; grid-template-columns:minmax(0,.95fr) minmax(0,1fr) minmax(0,1.3fr);
+  gap:.75rem; align-items:start; padding:.75rem; border:1px solid var(--line); border-radius:10px;
+  overflow-wrap:anywhere;
+}
+.user-address-profile{ display:flex; flex-direction:column; align-items:flex-start; gap:.25rem; min-width:0; }
+.user-address-row .inp{ height:2.5rem; }
+.user-address-feedback{ align-self:center; flex:1 1 13rem; min-width:0; min-height:2rem; max-height:5rem; align-content:center; overflow:auto; overflow-wrap:anywhere; }
+.user-address-feedback [role=status]{ color:var(--green-2); }
+@media(max-width:639px){
+  .user-address-row{ grid-template-columns:minmax(0,1fr); gap:.5rem; }
+  .user-address-profile{ flex-direction:row; flex-wrap:wrap; align-items:center; }
+  .users-form-modal .segmented button{ white-space:normal; }
+  .user-address-feedback{ flex-basis:100%; }
+}
 .users-form-body .grid > div > p:last-child{ margin-top:.25rem; }
 .users-form-route{
   display:grid;

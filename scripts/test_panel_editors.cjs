@@ -17,7 +17,7 @@ function component(file, factory, overrides = {}) {
   const events = [];
   const context = {
     clearInterval() {}, clearTimeout() {}, setTimeout() { return 0; },
-    console, URLSearchParams, document: { readyState: 'loading', hidden: false, addEventListener() {}, removeEventListener() {}, getElementById() { return null; } }, window: {},
+    console, URLSearchParams, AbortSignal, document: { readyState: 'loading', hidden: false, addEventListener() {}, removeEventListener() {}, getElementById() { return null; } }, window: {},
     qeliT: s => s, qeliTf: s => s, qeliConfirm: async () => true,
     apiFetch: async () => ({ ok: true }), fetch: async () => ({ json: async () => ({ ok: false }) }),
     ...overrides,
@@ -127,7 +127,7 @@ async function main() {
       {name:'other',enabled:true,tun:{ip_mode:'ipv4'},pool:{cidr:'10.9.9.0/24'}},
     ]}};
     let payload;
-    const {model,html} = component('users.html','usersPage',{apiFetch:async (url, opts) => {
+    const {model,html,events} = component('users.html','usersPage',{apiFetch:async (url, opts) => {
       if (url === 'api/config') return snapshot;
       if (url.endsWith('peer-policy')) return {ok:false};
       assert.equal(url,'api/users/alice/ip-reservations');
@@ -156,8 +156,36 @@ async function main() {
       ],
     });
     assert.equal(model.reservationForm.revision,'config-b');
+    assert.equal(model.modalSaving,false);
+    assert.equal(events.at(-1)[0], 'notify');
+    assert.equal(events.at(-1)[1].type, 'success');
+    assert.match(events.at(-1)[1].msg,/saved.*restart/i);
     assert.equal(model.reservationEdits().length,0);
     assert.equal(model.form.allowed_networks[0],'192.168.10.0/24');
+  });
+  await check('an unconfirmed address save keeps its draft and requires a fresh revision', async () => {
+    let writes = 0;
+    const deadline = new AbortController();
+    const {model,events} = component('users.html','usersPage',{
+      AbortSignal:{timeout:() => deadline.signal},
+      apiFetch:async (url, opts) => {
+        if (opts?.method !== 'PUT') return {ok:false};
+        assert.equal(opts.signal, deadline.signal);
+        writes++;
+        deadline.abort();
+        return {ok:false,error:'Network error'};
+      },
+    });
+    model.reservationConfig = {revision:'old',profiles:[{name:'office',pool:{cidr:'10.0.0.0/24'}}]};
+    model.openEdit({username:'alice',revision:userRevision});
+    model.reservationForm.rows[0].ipv4 = '10.0.0.3';
+    await model.saveReservations();
+    assert.equal(model.modalSaving,false);
+    assert.equal(model.reservationForm.rows[0].ipv4,'10.0.0.3');
+    assert.match(model.reservationForm.error,/not confirmed.*reload/i);
+    assert.equal(events.at(-1)[1].type,'error');
+    await model.saveReservations();
+    assert.equal(writes,1);
   });
   await check('reservation reload refreshes both revisions and permissions without rebasing account drafts', async () => {
     const profiles = ['old','new'].map(name => ({name,pool:{cidr:'10.9.0.0/24'}}));
