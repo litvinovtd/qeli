@@ -15,7 +15,7 @@
     </div>
     <div class="flex flex-wrap items-center gap-2">
       <button class="btn btn-ghost" @click="reloadCurrent()" :disabled="action || loading || saving || restarting" title="Reload the config from disk (discards unsaved edits)">Reload</button>
-      <button class="btn btn-ghost" @click="openHistory()" :disabled="action || dirty || loading || saving || restarting" title="Restore a private snapshot created before a panel save">History</button>
+      <button class="btn btn-ghost" @click="openHistory()" :disabled="action || dirty || hasReservationDraft() || loading || saving || restarting" title="Restore a private snapshot created before a panel save">History</button>
       <button class="btn btn-ghost" @click="view==='raw' ? saveRaw() : save()" :disabled="action || !loaded || loading || !dirty || saving || restarting">
         <div x-show="saving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
         <svg x-show="!saving" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/></svg>
@@ -104,11 +104,11 @@
 
           <!-- Require pinned server key -->
           <div class="field-toggle pt-3 border-t border-[#21314e]">
-            <div :aria-checked="(cfg.auth.require_client_key_proof) ? 'true' : 'false'" aria-labelledby="config-auth-require-client-key-proof-label" class="toggle-wrap" @click="[cfg.auth.require_client_key_proof = !cfg.auth.require_client_key_proof, markDirty()]">
-              <div class="toggle" :class="cfg.auth.require_client_key_proof ? 'bg-blue-600' : 'bg-slate-700'">
-                <div class="toggle-dot" :class="cfg.auth.require_client_key_proof ? 'translate-x-4' : 'translate-x-0.5'"></div>
-              </div>
-            </div>
+            <button type="button" role="switch" :aria-checked="(cfg.auth.require_client_key_proof) ? 'true' : 'false'" aria-labelledby="config-auth-require-client-key-proof-label" class="toggle-wrap" @click="[cfg.auth.require_client_key_proof = !cfg.auth.require_client_key_proof, markDirty()]">
+              <span class="toggle block" :class="cfg.auth.require_client_key_proof ? 'bg-blue-600' : 'bg-slate-700'">
+                <span class="toggle-dot" :class="cfg.auth.require_client_key_proof ? 'translate-x-4' : 'translate-x-0.5'"></span>
+              </span>
+            </button>
             <div>
               <div id="config-auth-require-client-key-proof-label" class="text-sm font-medium text-white">Require pinned server key</div>
               <div class="text-xs text-slate-500">Reject clients that have not pinned this server's public key; also hides the key from scanners. Use <span class="font-mono">qeli show-identity</span> (or the Dashboard) to get the key for clients.</div>
@@ -117,11 +117,11 @@
 
           <!-- Bind static key to session (H-1) -->
           <div class="field-toggle">
-            <div :aria-checked="(cfg.auth.bind_static_to_session) ? 'true' : 'false'" aria-labelledby="config-auth-bind-static-to-session-label" class="toggle-wrap" @click="[cfg.auth.bind_static_to_session = !cfg.auth.bind_static_to_session, markDirty()]">
-              <div class="toggle" :class="cfg.auth.bind_static_to_session ? 'bg-blue-600' : 'bg-slate-700'">
-                <div class="toggle-dot" :class="cfg.auth.bind_static_to_session ? 'translate-x-4' : 'translate-x-0.5'"></div>
-              </div>
-            </div>
+            <button type="button" role="switch" :aria-checked="(cfg.auth.bind_static_to_session) ? 'true' : 'false'" aria-labelledby="config-auth-bind-static-to-session-label" class="toggle-wrap" @click="[cfg.auth.bind_static_to_session = !cfg.auth.bind_static_to_session, markDirty()]">
+              <span class="toggle block" :class="cfg.auth.bind_static_to_session ? 'bg-blue-600' : 'bg-slate-700'">
+                <span class="toggle-dot" :class="cfg.auth.bind_static_to_session ? 'translate-x-4' : 'translate-x-0.5'"></span>
+              </span>
+            </button>
             <div>
               <div id="config-auth-bind-static-to-session-label" class="text-sm font-medium text-white">Bind identity to session keys <span class="badge badge-on ml-1.5">H-1 · default on</span></div>
               <div class="text-xs text-slate-500"><strong class="text-amber-400">Wire-breaking.</strong> Folds the static-ephemeral DH into the session KDF (Noise-IK), so a failed ephemeral RNG alone can't expose the tunnel. ON (default since 0.7.1) admits only H-1 clients that pin the key. Turn <strong>off</strong> only to interoperate with a legacy 0.7.0 / TOFU fleet until all clients are upgraded.</div>
@@ -132,11 +132,11 @@
             <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Brute-force protection — VPN authentication</div>
             <p class="field-desc mb-3">Locks out source IPs after repeated failed VPN logins. Independent of the web-panel login policy (set in the Web UI card below).</p>
             <div class="field-toggle mb-3">
-              <div :aria-checked="(cfg.auth.brute_force.enabled) ? 'true' : 'false'" aria-labelledby="config-auth-brute-force-enabled-label" class="toggle-wrap" @click="[cfg.auth.brute_force.enabled = !cfg.auth.brute_force.enabled, markDirty()]">
-                <div class="toggle" :class="cfg.auth.brute_force.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.auth.brute_force.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.auth.brute_force.enabled) ? 'true' : 'false'" aria-labelledby="config-auth-brute-force-enabled-label" class="toggle-wrap" @click="[cfg.auth.brute_force.enabled = !cfg.auth.brute_force.enabled, markDirty()]">
+                <span class="toggle block" :class="cfg.auth.brute_force.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.auth.brute_force.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-auth-brute-force-enabled-label" class="text-sm font-medium text-white">Enable VPN-auth lockout</div>
                 <div class="text-xs text-slate-500">Off = no rate-limiting on VPN authentication (e.g. behind an external limiter).</div>
@@ -171,11 +171,11 @@
         </h3>
         <div class="space-y-4">
           <div class="flex items-center gap-3">
-            <div :aria-checked="(cfg.web.enabled) ? 'true' : 'false'" aria-labelledby="config-web-enabled-label" class="toggle-wrap" @click="[cfg.web.enabled = !cfg.web.enabled, markDirty()]">
-              <div class="toggle" :class="cfg.web.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                <div class="toggle-dot" :class="cfg.web.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-              </div>
-            </div>
+            <button type="button" role="switch" :aria-checked="(cfg.web.enabled) ? 'true' : 'false'" aria-labelledby="config-web-enabled-label" class="toggle-wrap" @click="[cfg.web.enabled = !cfg.web.enabled, markDirty()]">
+              <span class="toggle block" :class="cfg.web.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                <span class="toggle-dot" :class="cfg.web.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+              </span>
+            </button>
             <div>
               <div id="config-web-enabled-label" class="text-sm font-medium text-white">Enable Web UI</div>
               <div class="text-xs text-slate-500">HTTP management interface</div>
@@ -203,11 +203,11 @@
               <input id="config-web-password-hash" class="inp font-mono text-xs" type="text" x-model="cfg.web.password_hash" @input="markDirty()" placeholder="$argon2id$… (empty = keep current password)">
             </div>
             <div class="col-span-3 field-toggle pt-1">
-              <div :aria-checked="(cfg.web.secure_cookie) ? 'true' : 'false'" aria-labelledby="config-web-secure-cookie-label" class="toggle-wrap" @click="[cfg.web.secure_cookie = !cfg.web.secure_cookie, markDirty()]">
-                <div class="toggle" :class="cfg.web.secure_cookie ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.web.secure_cookie ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.web.secure_cookie) ? 'true' : 'false'" aria-labelledby="config-web-secure-cookie-label" class="toggle-wrap" @click="[cfg.web.secure_cookie = !cfg.web.secure_cookie, markDirty()]">
+                <span class="toggle block" :class="cfg.web.secure_cookie ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.web.secure_cookie ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-web-secure-cookie-label" class="text-sm font-medium text-white">Secure session cookie</div>
                 <div class="text-xs text-slate-500">Add the <span class="font-mono">Secure</span> attribute — auto-on when Native HTTPS is enabled; enable manually only behind a TLS reverse proxy. Leave OFF for plain-HTTP localhost / SSH-tunnel access, or a Secure cookie locks you out.</div>
@@ -215,11 +215,11 @@
             </div>
 
             <div class="col-span-3 field-toggle pt-1">
-              <div :aria-checked="(cfg.web.persist_session_key) ? 'true' : 'false'" aria-labelledby="config-web-persist-session-key-label" class="toggle-wrap" @click="[cfg.web.persist_session_key = !cfg.web.persist_session_key, markDirty()]">
-                <div class="toggle" :class="cfg.web.persist_session_key ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.web.persist_session_key ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.web.persist_session_key) ? 'true' : 'false'" aria-labelledby="config-web-persist-session-key-label" class="toggle-wrap" @click="[cfg.web.persist_session_key = !cfg.web.persist_session_key, markDirty()]">
+                <span class="toggle block" :class="cfg.web.persist_session_key ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.web.persist_session_key ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-web-persist-session-key-label" class="text-sm font-medium text-white">Persist session key across restarts</div>
                 <div class="text-xs text-slate-500">ON (default): sessions survive a restart. Turn OFF for stricter security — the session-signing key is regenerated on every start, so every open session is invalidated when the server restarts (you will have to log in again).</div>
@@ -243,11 +243,11 @@
 
             <!-- Native TLS -->
             <div class="col-span-3 field-toggle pt-1">
-              <div :aria-checked="(cfg.web.tls) ? 'true' : 'false'" aria-labelledby="config-web-tls-label" class="toggle-wrap" @click="[cfg.web.tls = !cfg.web.tls, markDirty()]">
-                <div class="toggle" :class="cfg.web.tls ? 'bg-emerald-500' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.web.tls ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.web.tls) ? 'true' : 'false'" aria-labelledby="config-web-tls-label" class="toggle-wrap" @click="[cfg.web.tls = !cfg.web.tls, markDirty()]">
+                <span class="toggle block" :class="cfg.web.tls ? 'bg-emerald-500' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.web.tls ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-web-tls-label" class="text-sm font-medium text-white">Native HTTPS (TLS) <span class="badge badge-on ml-1.5">for public bind</span></div>
                 <div class="text-xs text-slate-500">Serve the panel over HTTPS directly (rustls) so it can be exposed on a public IP without a reverse proxy. Empty cert/key = auto self-signed (browser warns once; traffic encrypted). Auto-enables the Secure cookie.</div>
@@ -309,11 +309,11 @@
 
             <!-- CSRF same-origin protection (default ON) -->
             <div class="col-span-3 field-toggle pt-1">
-              <div :aria-checked="((cfg.web.csrf !== false)) ? 'true' : 'false'" aria-labelledby="config-web-csrf-label" class="toggle-wrap" @click="[cfg.web.csrf = !(cfg.web.csrf !== false), markDirty()]">
-                <div class="toggle" :class="(cfg.web.csrf !== false) ? 'bg-emerald-500' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="(cfg.web.csrf !== false) ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="((cfg.web.csrf !== false)) ? 'true' : 'false'" aria-labelledby="config-web-csrf-label" class="toggle-wrap" @click="[cfg.web.csrf = !(cfg.web.csrf !== false), markDirty()]">
+                <span class="toggle block" :class="(cfg.web.csrf !== false) ? 'bg-emerald-500' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="(cfg.web.csrf !== false) ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-web-csrf-label" class="text-sm font-medium text-white">CSRF same-origin protection <span class="badge badge-on ml-1.5">recommended</span></div>
                 <div class="text-xs text-slate-500">Reject mutating requests whose browser origin isn't the bind, loopback, public host, or an allowed origin above. <strong class="text-amber-400">Leave ON.</strong> Turn OFF only for a trusted private setup where an upstream strips the Origin header — otherwise any website could drive the panel.</div>
@@ -352,11 +352,11 @@
 
             <!-- Update check -->
             <div class="col-span-3 field-toggle pt-1">
-              <div :aria-checked="(cfg.web.update_check) ? 'true' : 'false'" aria-labelledby="config-web-update-check-label" class="toggle-wrap" @click="[cfg.web.update_check = !cfg.web.update_check, markDirty()]">
-                <div class="toggle" :class="cfg.web.update_check ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.web.update_check ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.web.update_check) ? 'true' : 'false'" aria-labelledby="config-web-update-check-label" class="toggle-wrap" @click="[cfg.web.update_check = !cfg.web.update_check, markDirty()]">
+                <span class="toggle block" :class="cfg.web.update_check ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.web.update_check ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-web-update-check-label" class="text-sm font-medium text-white">Check for updates</div>
                 <div class="text-xs text-slate-500">Let the panel query GitHub Releases for a newer qeli version and show a notice. Off by default; notify-only (never auto-installs).</div>
@@ -368,11 +368,11 @@
               <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Brute-force protection — panel login</div>
               <p class="field-desc mb-3">Locks out source IPs after repeated failed admin logins to this panel. Separate from the VPN-auth policy (Authentication card).</p>
               <div class="field-toggle mb-3">
-                <div :aria-checked="(cfg.web.brute_force.enabled) ? 'true' : 'false'" aria-labelledby="config-web-brute-force-enabled-label" class="toggle-wrap" @click="[cfg.web.brute_force.enabled = !cfg.web.brute_force.enabled, markDirty()]">
-                  <div class="toggle" :class="cfg.web.brute_force.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                    <div class="toggle-dot" :class="cfg.web.brute_force.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                  </div>
-                </div>
+                <button type="button" role="switch" :aria-checked="(cfg.web.brute_force.enabled) ? 'true' : 'false'" aria-labelledby="config-web-brute-force-enabled-label" class="toggle-wrap" @click="[cfg.web.brute_force.enabled = !cfg.web.brute_force.enabled, markDirty()]">
+                  <span class="toggle block" :class="cfg.web.brute_force.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                    <span class="toggle-dot" :class="cfg.web.brute_force.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                  </span>
+                </button>
                 <div>
                   <div id="config-web-brute-force-enabled-label" class="text-sm font-medium text-white">Enable panel-login lockout</div>
                   <div class="text-xs text-slate-500">Off = no rate-limiting on panel logins (only safe on a trusted / loopback bind).</div>
@@ -769,11 +769,11 @@
           <div class="section-hdr">Routing</div>
           <div class="space-y-3">
             <div class="field-toggle">
-              <div :aria-checked="(cfg.profiles[activeTab].routing.client_to_client) ? 'true' : 'false'" aria-labelledby="config-profile-routing-client-to-client-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.client_to_client = !cfg.profiles[activeTab].routing.client_to_client, onPeerRoutingChange(activeTab)]">
-                <div class="toggle" :class="cfg.profiles[activeTab].routing.client_to_client ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].routing.client_to_client ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].routing.client_to_client) ? 'true' : 'false'" aria-labelledby="config-profile-routing-client-to-client-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.client_to_client = !cfg.profiles[activeTab].routing.client_to_client, onPeerRoutingChange(activeTab)]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].routing.client_to_client ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.client_to_client ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-routing-client-to-client-label" class="text-sm font-medium text-white">Client-to-client routing</div>
                 <div class="text-xs text-slate-500">Allow connected clients to communicate with each other</div>
@@ -897,22 +897,22 @@
               <p class="field-desc">Expert settings: leave both flags off unless required by your upstream. Override may replace an existing neighbor entry; solicited proxy replies and DAD replies never set it.</p>
             </div>
             <div class="field-toggle">
-              <div :aria-checked="(cfg.profiles[activeTab].routing.forward_private) ? 'true' : 'false'" aria-labelledby="config-profile-routing-forward-private-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.forward_private = !cfg.profiles[activeTab].routing.forward_private, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].routing.forward_private ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].routing.forward_private ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].routing.forward_private) ? 'true' : 'false'" aria-labelledby="config-profile-routing-forward-private-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.forward_private = !cfg.profiles[activeTab].routing.forward_private, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].routing.forward_private ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.forward_private ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-routing-forward-private-label" class="text-sm font-medium text-white">Server IPv4 transit without NAT</div>
                 <div class="text-xs text-slate-500">Enable IPv4 forwarding between the tunnel and other networks, preserving source addresses. This does not add routes on clients.</div>
               </div>
             </div>
             <div class="field-toggle" x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
-              <div :aria-checked="(cfg.profiles[activeTab].routing.nat.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-routing-nat-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.nat = cfg.profiles[activeTab].routing.nat || {}, cfg.profiles[activeTab].routing.nat.enabled = !cfg.profiles[activeTab].routing.nat.enabled, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].routing.nat.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].routing.nat.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].routing.nat.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-routing-nat-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.nat = cfg.profiles[activeTab].routing.nat || {}, cfg.profiles[activeTab].routing.nat.enabled = !cfg.profiles[activeTab].routing.nat.enabled, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].routing.nat.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].routing.nat.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div class="flex-1">
                 <div id="config-profile-routing-nat-label" class="text-sm font-medium text-white">NAT masquerade</div>
                 <div class="text-xs text-slate-500">MASQUERADE client traffic through the server's internet interface</div>
@@ -969,11 +969,11 @@
         <div id="sec-dns" class="card p-5 space-y-4 cfg-anchor">
           <div class="section-hdr">DNS Proxy</div>
           <div class="field-toggle mb-2">
-            <div :aria-checked="(cfg.profiles[activeTab].dns.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-dns-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].dns.enabled = !cfg.profiles[activeTab].dns.enabled, markDirty()]">
-              <div class="toggle" :class="cfg.profiles[activeTab].dns.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                <div class="toggle-dot" :class="cfg.profiles[activeTab].dns.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-              </div>
-            </div>
+            <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].dns.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-dns-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].dns.enabled = !cfg.profiles[activeTab].dns.enabled, markDirty()]">
+              <span class="toggle block" :class="cfg.profiles[activeTab].dns.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                <span class="toggle-dot" :class="cfg.profiles[activeTab].dns.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+              </span>
+            </button>
             <div>
               <div id="config-profile-dns-enabled-label" class="text-sm font-medium text-white">Enable DNS proxy</div>
               <div class="text-xs text-slate-500">Forward client DNS queries through the server, prevents DNS leaks</div>
@@ -1079,11 +1079,11 @@
             <span>qeli sessions receive their authenticated addresses from the built-in <strong class="text-white">IP pool</strong> (the <span class="font-mono">Pool</span> section above — <span class="font-mono">VPN subnet (CIDR)</span> / static reservations), <strong>not</strong> from DHCP. Enable this DHCPv4 server only for other devices on a local server-side TAP segment. It does not turn qeli into a transparent Ethernet bridge between sessions. Leave it off for normal TUN and qeli-client TAP profiles.</span>
           </div>
           <div class="field-toggle mb-2">
-            <div :aria-checked="(cfg.profiles[activeTab].dhcp.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-dhcp-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].dhcp.enabled = !cfg.profiles[activeTab].dhcp.enabled, markDirty()]">
-              <div class="toggle" :class="cfg.profiles[activeTab].dhcp.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                <div class="toggle-dot" :class="cfg.profiles[activeTab].dhcp.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-              </div>
-            </div>
+            <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].dhcp.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-dhcp-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].dhcp.enabled = !cfg.profiles[activeTab].dhcp.enabled, markDirty()]">
+              <span class="toggle block" :class="cfg.profiles[activeTab].dhcp.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                <span class="toggle-dot" :class="cfg.profiles[activeTab].dhcp.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+              </span>
+            </button>
             <div>
               <div id="config-profile-dhcp-enabled-label" class="text-sm font-medium text-white">Enable DHCP server</div>
               <div class="text-xs text-slate-500">Automatically assign IPs via DHCP (mainly useful for TAP mode)</div>
@@ -1165,11 +1165,11 @@
             <!-- AmneziaWG junk: TCP obfs, or any UDP wire mode -->
             <div x-show="cfg.profiles[activeTab].obfuscation.mode === 'obfs' || cfg.profiles[activeTab].bind.transport === 'udp'" class="mt-4 pt-3 border-t border-[#21314e]">
               <div class="field-toggle">
-                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.awg.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-awg-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.awg.enabled = !cfg.profiles[activeTab].obfuscation.awg.enabled, markDirty()]">
-                  <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.awg.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                    <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.awg.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                  </div>
-                </div>
+                <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.awg.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-awg-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.awg.enabled = !cfg.profiles[activeTab].obfuscation.awg.enabled, markDirty()]">
+                  <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.awg.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                    <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.awg.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                  </span>
+                </button>
                 <div>
                   <div id="config-profile-obfuscation-awg-enabled-label" class="text-sm font-medium text-white">AmneziaWG junk</div>
                   <div class="text-xs text-slate-500">Prepend <span class="font-mono">jc</span> junk packets of random length (<span class="font-mono">jmin</span>…<span class="font-mono">jmax</span> bytes) before the handshake, mimicking AmneziaWG. TCP obfs requires the same <strong>jc</strong> on both ends; on UDP jc is sender-only and does not need to match.</div>
@@ -1213,11 +1213,11 @@
             <!-- REALITY — TCP-only TLS-shaped outer transport; hidden on UDP profiles (#11) -->
             <div class="mt-4 p-3.5 rounded-lg" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') === 'tcp' && ['fake-tls', 'reality-tls'].includes(cfg.profiles[activeTab].obfuscation.mode)" style="background:linear-gradient(180deg,rgba(0,230,118,.05),transparent),var(--bg-2);border:1px solid rgba(0,230,118,.22)">
               <div class="field-toggle mb-2">
-                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled) ? 'true' : 'false'" aria-labelledby="config-reality-flagship-label" class="toggle-wrap" @click="toggleReality(activeTab)">
-                  <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled ? 'bg-emerald-500' : 'bg-slate-700'">
-                    <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                  </div>
-                </div>
+                <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled) ? 'true' : 'false'" aria-labelledby="config-reality-flagship-label" class="toggle-wrap" @click="toggleReality(activeTab)">
+                  <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled ? 'bg-emerald-500' : 'bg-slate-700'">
+                    <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                  </span>
+                </button>
                 <div>
                   <div id="config-reality-flagship-label" class="text-sm font-medium text-white">REALITY <span class="badge badge-on ml-1.5">flagship</span></div>
                   <div class="text-xs text-slate-500">Browser-shaped TLS 1.3 on the wire. "Foreign"/prober traffic is transparently proxied to a real HTTPS site; qeli clients are authenticated by short_id, the inner identity proof and the pinned server key.</div>
@@ -1244,11 +1244,11 @@
 
                 <!-- real_tls: genuine TLS termination -->
                 <div class="field-toggle pt-1">
-                  <div :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-tls-reality-proxy-real-tls-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls = !cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls, markDirty()]">
-                    <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls ? 'bg-emerald-500' : 'bg-slate-700'">
-                      <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                    </div>
-                  </div>
+                  <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-tls-reality-proxy-real-tls-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls = !cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls, markDirty()]">
+                    <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls ? 'bg-emerald-500' : 'bg-slate-700'">
+                      <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                    </span>
+                  </button>
                   <div>
                     <div id="config-profile-obfuscation-tls-reality-proxy-real-tls-label" class="text-sm font-medium text-white">TLS 1.3 outer transport <span class="text-emerald-400 text-xs">(full REALITY)</span></div>
                     <div class="text-xs text-slate-500">Run the qeli tunnel inside a TLS 1.3-compatible encrypted session. The borrowed public certificate is camouflage, not a PKI trust anchor: server authentication comes from qeli identity proof plus the pinned server key. Off = fake-TLS directly on the socket. <strong class="text-amber-400">Requires static session binding and at least one short_id.</strong></div>
@@ -1257,11 +1257,11 @@
 
                 <!-- handrolled TLS stack -->
                 <div class="field-toggle" x-show="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.real_tls">
-                  <div :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-tls-reality-proxy-handrolled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled = !cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled, markDirty()]">
-                    <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled ? 'bg-emerald-500' : 'bg-slate-700'">
-                      <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                    </div>
-                  </div>
+                  <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-tls-reality-proxy-handrolled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled = !cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled, markDirty()]">
+                    <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled ? 'bg-emerald-500' : 'bg-slate-700'">
+                      <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.tls.reality_proxy.handrolled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                    </span>
+                  </button>
                   <div>
                     <div id="config-profile-obfuscation-tls-reality-proxy-handrolled-label" class="text-sm font-medium text-white">Hand-rolled TLS stack <span class="badge badge-on ml-1.5">recommended</span></div>
                     <div class="text-xs text-slate-500">Borrow the target's real certificate chain and mirror its ServerHello JA3S (Xray-REALITY parity). OFF falls back to rustls (self-signed cert + rustls JA3S — weaker camouflage).</div>
@@ -1296,11 +1296,11 @@
           <!-- Padding -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.padding.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-padding-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.padding.enabled = !cfg.profiles[activeTab].obfuscation.padding.enabled, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.padding.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.padding.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.padding.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-padding-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.padding.enabled = !cfg.profiles[activeTab].obfuscation.padding.enabled, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.padding.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.padding.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-obfuscation-padding-enabled-label" class="text-sm font-medium text-white">Random padding</div>
                 <div class="text-xs text-slate-500">Add random bytes to each packet to disguise payload size patterns</div>
@@ -1321,11 +1321,11 @@
                 <input id="config-profile-obfuscation-padding-probability" class="inp" type="number" min="0" max="1" step="0.05" x-model.number="cfg.profiles[activeTab].obfuscation.padding.probability" @input="markDirty()">
               </div>
               <div class="flex items-start gap-3 pt-1">
-                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.padding.randomize) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-padding-randomize-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.padding.randomize = !cfg.profiles[activeTab].obfuscation.padding.randomize, markDirty()]">
-                  <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.padding.randomize ? 'bg-blue-600' : 'bg-slate-700'">
-                    <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.padding.randomize ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                  </div>
-                </div>
+                <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.padding.randomize) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-padding-randomize-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.padding.randomize = !cfg.profiles[activeTab].obfuscation.padding.randomize, markDirty()]">
+                  <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.padding.randomize ? 'bg-blue-600' : 'bg-slate-700'">
+                    <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.padding.randomize ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                  </span>
+                </button>
                 <div>
                   <div id="config-profile-obfuscation-padding-randomize-label" class="text-sm font-medium text-white">Randomize length</div>
                   <div class="text-xs text-slate-500">Random length in [min,max]; off = fixed min</div>
@@ -1337,11 +1337,11 @@
           <!-- Heartbeat -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.heartbeat.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-heartbeat-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.heartbeat.enabled = !cfg.profiles[activeTab].obfuscation.heartbeat.enabled, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.heartbeat.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.heartbeat.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.heartbeat.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-heartbeat-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.heartbeat.enabled = !cfg.profiles[activeTab].obfuscation.heartbeat.enabled, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.heartbeat.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.heartbeat.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-obfuscation-heartbeat-enabled-label" class="text-sm font-medium text-white">Heartbeat / keep-alive</div>
                 <div class="text-xs text-slate-500">Send dummy packets in non-Reality modes. Reality/H2 forces qeli heartbeat off; other modes re-roll interval ± jitter after each activity/send.</div>
@@ -1369,11 +1369,11 @@
           <!-- Fragmentation -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.fragmentation.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-fragmentation-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.fragmentation.enabled = !cfg.profiles[activeTab].obfuscation.fragmentation.enabled, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.fragmentation.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.fragmentation.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.fragmentation.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-fragmentation-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.fragmentation.enabled = !cfg.profiles[activeTab].obfuscation.fragmentation.enabled, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.fragmentation.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.fragmentation.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-obfuscation-fragmentation-enabled-label" class="text-sm font-medium text-white">TLS record fragmentation</div>
                 <div class="text-xs text-slate-500">Split handshake records into multiple TCP segments — defeats DPI that looks for full records</div>
@@ -1408,11 +1408,11 @@
           <!-- Traffic normalization -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-normalization-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled = !cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-normalization-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled = !cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-obfuscation-traffic-normalization-enabled-label" class="text-sm font-medium text-white">Traffic normalization</div>
                 <div class="text-xs text-slate-500">Pad packets up to fixed "round" sizes so payload lengths leak no information</div>
@@ -1445,11 +1445,11 @@
           <!-- Traffic shaping (idle cover traffic) -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-shaping-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled = !cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-shaping-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled = !cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-obfuscation-traffic-shaping-enabled-label" class="text-sm font-medium text-white">Traffic shaping (idle cover)</div>
                 <div class="text-xs text-slate-500">Fill idle gaps with cover traffic at non-periodic (exponential) intervals; replaces the heartbeat beacon. Real packets are not delayed.</div>
@@ -1483,11 +1483,11 @@
                 <input id="config-profile-obfuscation-traffic-shaping-max-size" class="inp" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.max_size" @input="markDirty()">
               </div>
               <div class="col-span-2 flex items-start gap-3 pt-2 border-t border-[#21314e]">
-                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-shaping-stealth-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth = !cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth, markDirty()]">
-                  <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth ? 'bg-blue-600' : 'bg-slate-700'">
-                    <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                  </div>
-                </div>
+                <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-shaping-stealth-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth = !cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth, markDirty()]">
+                  <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth ? 'bg-blue-600' : 'bg-slate-700'">
+                    <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                  </span>
+                </button>
                 <div>
                   <div id="config-profile-obfuscation-traffic-shaping-stealth-label" class="text-sm font-medium text-white">Stealth — trade speed for DPI cover</div>
                   <div class="text-xs text-slate-500">Rate-caps the data plane and runs cover under load, breaking the bulk-download size + timing tell. Sacrifices throughput.</div>
@@ -1568,11 +1568,11 @@
               </div>
               <div class="config-tuning-group space-y-3">
                 <div class="field-toggle">
-                  <div :aria-checked="(cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-recordizer-fragment-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled = !cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled, markDirty()]">
-                    <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                      <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                    </div>
-                  </div>
+                  <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-recordizer-fragment-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled = !cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled, markDirty()]">
+                    <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                      <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                    </span>
+                  </button>
                   <div>
                     <div id="config-profile-obfuscation-recordizer-fragment-enabled-label" class="text-sm font-medium text-white">Inner packet fragmentation</div>
                     <div class="text-xs text-slate-500">Allow one IP packet to cross encrypted-record boundaries. This is different from carrier/handshake fragmentation.</div>
@@ -1604,11 +1604,11 @@
           <!-- Anti-fingerprinting -->
           <div class="pt-3 border-t border-[#21314e]">
             <div class="field-toggle mb-3">
-              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-anti-fingerprinting-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled = !cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-anti-fingerprinting-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled = !cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-obfuscation-anti-fingerprinting-enabled-label" class="text-sm font-medium text-white">
                   Anti-fingerprinting
@@ -1618,11 +1618,11 @@
             </div>
             <div x-show="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled" class="grid grid-cols-2 gap-4">
               <div class="flex items-start gap-3 pt-1">
-                <div :aria-checked="(cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-anti-fingerprinting-add-jitter-to-handshake-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake = !cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake, markDirty()]">
-                  <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake ? 'bg-blue-600' : 'bg-slate-700'">
-                    <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                  </div>
-                </div>
+                <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-anti-fingerprinting-add-jitter-to-handshake-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake = !cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake, markDirty()]">
+                  <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake ? 'bg-blue-600' : 'bg-slate-700'">
+                    <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.anti_fingerprinting.add_jitter_to_handshake ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                  </span>
+                </button>
                 <div>
                   <div id="config-profile-obfuscation-anti-fingerprinting-add-jitter-to-handshake-label" class="text-sm font-medium text-white">Add handshake jitter</div>
                   <div class="text-xs text-slate-500">Randomize server handshake response timing — applied at runtime</div>
@@ -1634,11 +1634,11 @@
           <!-- QUIC (UDP-only masking — hidden on TCP profiles, #11) -->
           <div class="pt-3 border-t border-[#21314e]" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') === 'udp'">
             <div class="field-toggle">
-              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.quic.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-quic-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.quic.enabled = !cfg.profiles[activeTab].obfuscation.quic.enabled, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.quic.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.quic.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.quic.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-quic-enabled-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.quic.enabled = !cfg.profiles[activeTab].obfuscation.quic.enabled, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.quic.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.quic.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-obfuscation-quic-enabled-label" class="text-sm font-medium text-white">QUIC masking <span class="badge badge-udp ml-1.5">UDP only</span></div>
                 <div class="text-xs text-slate-500">Wrap UDP packets in shallow QUIC-shaped compatibility headers; this is not genuine QUIC or HTTP/3</div>
@@ -1651,11 +1651,11 @@
           <!-- Multipath (stream bonding) — TCP-only, hidden on UDP profiles (#11) -->
           <section class="config-tuning-panel" aria-labelledby="config-profile-obfuscation-multipath-label" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') !== 'udp'">
             <div class="field-toggle">
-              <div :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-multipath-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.multipath = cfg.profiles[activeTab].obfuscation.multipath || {}, cfg.profiles[activeTab].obfuscation.multipath.enabled = !cfg.profiles[activeTab].obfuscation.multipath.enabled, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.multipath.enabled ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.multipath.enabled ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-multipath-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.multipath = cfg.profiles[activeTab].obfuscation.multipath || {}, cfg.profiles[activeTab].obfuscation.multipath.enabled = !cfg.profiles[activeTab].obfuscation.multipath.enabled, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.multipath.enabled ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.multipath.enabled ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-obfuscation-multipath-label" class="text-sm font-medium text-white">Stream bonding (multipath) <span class="badge badge-tcp ml-1.5">TCP</span></div>
                 <p class="config-tuning-help">Uses several parallel TCP connections in one tunnel session.</p>
@@ -1669,13 +1669,13 @@
               <div>
                 <div id="config-profile-obfuscation-multipath-adaptive-label" class="field-label">Adaptive ramp</div>
                 <div class="field-toggle config-multipath-ramp">
-                  <div :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.adaptive) ? 'true' : 'false'"
+                  <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.adaptive) ? 'true' : 'false'"
                        aria-labelledby="config-profile-obfuscation-multipath-adaptive-label" aria-describedby="config-multipath-ramp-help"
                        class="toggle-wrap" @click="[cfg.profiles[activeTab].obfuscation.multipath.adaptive = !cfg.profiles[activeTab].obfuscation.multipath.adaptive, markDirty()]">
-                    <div class="toggle" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'bg-blue-600' : 'bg-slate-700'">
-                      <div class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                    </div>
-                  </div>
+                    <span class="toggle block" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'bg-blue-600' : 'bg-slate-700'">
+                      <span class="toggle-dot" :class="cfg.profiles[activeTab].obfuscation.multipath.adaptive ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                    </span>
+                  </button>
                   <p id="config-multipath-ramp-help" class="config-tuning-help">Starts with one stream and scales up to the limit. When off, opens the configured number immediately.</p>
                 </div>
               </div>
@@ -1721,11 +1721,11 @@
           <section class="config-tuning-panel" aria-labelledby="config-tcp-settings-title">
             <h3 id="config-tcp-settings-title" class="config-tuning-title">TCP Settings</h3>
             <div class="field-toggle">
-              <div :aria-checked="(cfg.profiles[activeTab].performance.tcp.nodelay) ? 'true' : 'false'" aria-labelledby="config-profile-performance-tcp-nodelay-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].performance.tcp.nodelay = !cfg.profiles[activeTab].performance.tcp.nodelay, markDirty()]">
-                <div class="toggle" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'bg-blue-600' : 'bg-slate-700'">
-                  <div class="toggle-dot" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'translate-x-4' : 'translate-x-0.5'"></div>
-                </div>
-              </div>
+              <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].performance.tcp.nodelay) ? 'true' : 'false'" aria-labelledby="config-profile-performance-tcp-nodelay-label" class="toggle-wrap mt-0.5" @click="[cfg.profiles[activeTab].performance.tcp.nodelay = !cfg.profiles[activeTab].performance.tcp.nodelay, markDirty()]">
+                <span class="toggle block" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'bg-blue-600' : 'bg-slate-700'">
+                  <span class="toggle-dot" :class="cfg.profiles[activeTab].performance.tcp.nodelay ? 'translate-x-4' : 'translate-x-0.5'"></span>
+                </span>
+              </button>
               <div>
                 <div id="config-profile-performance-tcp-nodelay-label" class="text-sm font-medium text-white">TCP_NODELAY</div>
                 <div class="text-xs text-slate-500">Disable Nagle's algorithm — lower latency, less throughput</div>
@@ -1806,7 +1806,7 @@
                 <div class="text-sm text-white" x-text="historyTime(entry.created)"></div>
                 <div class="text-[11px] font-mono truncate" style="color:var(--txt-dim)" x-text="entry.revision.slice(0,12) + ' · ' + fmt(entry.bytes)"></div>
               </div>
-              <button class="btn btn-warn btn-sm" @click="restoreHistory(entry)" :disabled="action || historyRestoring===entry.id">
+              <button class="btn btn-warn btn-sm" @click="restoreHistory(entry)" :disabled="action || dirty || hasReservationDraft() || historyRestoring===entry.id">
                 <span x-text="qeliT(historyRestoring===entry.id ? 'Restoring…' : 'Restore')"></span>
               </button>
             </div>
@@ -1929,7 +1929,6 @@ function configPage() {
     reloadCurrent() { return this.changeEditor(this.view, true); },
     switchView(next) { return this.changeEditor(next); },
     load() { return this.readConfig('form'); },
-    loadRaw() { return this.readConfig('raw'); },
 
     async readConfig(kind, internal = false) {
       if (this.destroyed || this.loading || this.saving || this.restarting || (!internal && (this.action || this.dirty))) return false;
@@ -2015,11 +2014,8 @@ function configPage() {
     },
 
     async copyText(text) {
-      try {
-        if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-        await navigator.clipboard.writeText(text);
-        if (!this.destroyed) this.$dispatch('notify', {msg:'Copied',type:'success'});
-      } catch { if (!this.destroyed) this.$dispatch('notify', {msg:'Copy failed',type:'error'}); }
+      const copied = await qeliCopyText(text);
+      if (!this.destroyed) this.$dispatch('notify', {msg:copied ? 'Copied' : 'Copy failed',type:copied ? 'success' : 'error'});
     },
 
     async hashAdminPw() {
@@ -2296,7 +2292,7 @@ function configPage() {
     },
 
     async openHistory() {
-      if (this.destroyed || !this.loaded || this.dirty || this.action || this.loading || this.historyLoading) return false;
+      if (this.destroyed || !this.loaded || this.dirty || this.hasReservationDraft() || this.action || this.loading || this.historyLoading) return false;
       const sequence = ++this.historySequence;
       this.historyOpen = true; this.historyLoading = true;
       try {
@@ -2319,7 +2315,7 @@ function configPage() {
       return new Date(seconds*1000).toLocaleString(window.qeliLang?.()==='ru' ? 'ru-RU' : 'en-US');
     },
     async restoreHistory(entry) {
-      if (!this.loaded || this.dirty || this.historyError || !this.historyOpen || !this.history.includes(entry) || !this.beginAction('restore')) return false;
+      if (!this.loaded || this.dirty || this.hasReservationDraft() || this.historyError || !this.historyOpen || !this.history.includes(entry) || !this.beginAction('restore')) return false;
       const stamp = this.editorStamp(), revision = this.revision, sequence = this.historySequence, id = entry.id;
       try {
         if (typeof revision !== 'string' || !revision.trim()) throw new Error('Settings revision unavailable. Reload before saving.');

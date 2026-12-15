@@ -1156,10 +1156,6 @@ function usersPage() {
       if (this.$refs?.userEditorBody) this.$refs.userEditorBody.scrollTop = 0;
     },
 
-    profileLabel(profile) {
-      return profile.name + ' (' + profile.transport + '/' + profile.port + ')'
-        + (profile.enabled === false ? ' — ' + this.qeliT('Disabled') : '');
-    },
     get shareProfiles() {
       const allowed = this.share.allowedProfiles || [];
       return this.profiles.filter(p => !allowed.length || allowed.includes(p.name));
@@ -1407,13 +1403,20 @@ function usersPage() {
           draft.error = this.qeliT(r.error || 'Failed to save');
           return;
         }
+        if (typeof r.revision !== 'string' || !r.revision) {
+          draft.revision = '';
+          draft.error = this.qeliT('Settings revision unavailable. Reload before saving.');
+          return;
+        }
         draft.revision = r.revision;
         for (const edit of edits) {
           const row = draft.rows.find(row => row.profile === edit.profile);
           if (edit.family === 'ipv4') row.ipv4 = row.initialIpv4 = edit.address || '';
           else row.ipv6 = row.initialIpv6 = edit.address || '';
         }
-        draft.message = this.qeliT('Reservations saved. Restart the server to apply.');
+        draft.message = this.qeliT(r.requires_restart === false
+          ? 'No reservation changes were needed.'
+          : 'Reservations saved. Restart the server to apply.');
         if (this.modalError === this.qeliT('Save or discard the reservation changes separately first.')) this.modalError = '';
         await this.loadProfiles();
       } catch (e) {

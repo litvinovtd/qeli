@@ -201,6 +201,7 @@ pub(super) async fn list(Extension(TokenStore(path)): Extension<TokenStore>) -> 
 #[derive(Deserialize)]
 pub(super) struct TokenName {
     name: String,
+    expected_revision: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -229,26 +230,47 @@ pub(super) async fn issue(store: Extension<TokenStore>, Json(input): Json<TokenI
             valid_for_days,
         },
     };
-    change(store.0, input.name, action).await
+    change(store.0, input.name, action, None).await
 }
 
 pub(super) async fn rotate(store: Extension<TokenStore>, Json(input): Json<TokenName>) -> Response {
-    change(store.0, input.name, api_tokens::Change::Rotate).await
+    change(
+        store.0,
+        input.name,
+        api_tokens::Change::Rotate,
+        input.expected_revision,
+    )
+    .await
 }
 
 pub(super) async fn revoke(store: Extension<TokenStore>, Json(input): Json<TokenName>) -> Response {
-    change(store.0, input.name, api_tokens::Change::Revoke).await
+    change(
+        store.0,
+        input.name,
+        api_tokens::Change::Revoke,
+        input.expected_revision,
+    )
+    .await
 }
 
-async fn change(store: TokenStore, name: String, action: api_tokens::Change) -> Response {
+async fn change(
+    store: TokenStore,
+    name: String,
+    action: api_tokens::Change,
+    expected_revision: Option<String>,
+) -> Response {
     let target = super::audit::Target(name.clone());
     let mut response = match tokio::task::spawn_blocking(move || {
-        api_tokens::change(&store.0, &name, action)
+        api_tokens::change_if_revision(&store.0, &name, action, expected_revision.as_deref())
     })
     .await
     {
         Ok(Ok(Some(token))) => Json(json!({"ok": true, "token": token})).into_response(),
         Ok(Ok(None)) => Json(json!({"ok": true})).into_response(),
+        Ok(Err(failure)) if failure.is::<api_tokens::TokenRevisionConflict>() => (
+            StatusCode::CONFLICT,
+            Json(json!({"ok": false, "kind": "token_revision_conflict", "error": failure.to_string()})),
+        ).into_response(),
         Ok(Err(failure)) => error(StatusCode::BAD_REQUEST, format!("{failure:#}")),
         Err(_) => error(
             StatusCode::SERVICE_UNAVAILABLE,

@@ -117,7 +117,7 @@
 <!-- Language picker (populated by i18n.js). -->
 <select id="qeli-lang" data-select-fit aria-label="Language" style="position:fixed;top:16px;right:16px;z-index:2"></select>
 
-<form class="card" id="loginForm" autocomplete="on">
+<form class="card" id="loginForm" method="post" action="api/login" autocomplete="on">
   <div class="brand">
     <svg width="48" height="48" viewBox="0 0 120 120" fill="none">
       <circle cx="54" cy="54" r="30" stroke="#4a9eff" stroke-width="11" fill="none"/>
@@ -132,6 +132,7 @@
   </div>
 
   <div class="err" id="err" role="alert"></div>
+  <noscript><p>JavaScript is required to sign in to the panel.</p></noscript>
 
   <div class="field">
     <label for="username">Username</label>
@@ -142,7 +143,7 @@
     <input id="password" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required>
   </div>
 
-  <button type="submit" id="btn">
+  <button type="submit" id="btn" disabled>
     <span id="btnText">Sign in</span>
     <span class="spin" id="btnSpin" style="display:none"></span>
   </button>
@@ -194,6 +195,8 @@ form.addEventListener('submit', async (e) => {
     if (!signedIn) { pendingLogin = false; busy(false); }
   }
 });
+// Do not enable native submission before the JSON-only handler is attached.
+btn.disabled = false;
 </script>
 </body>
 </html>

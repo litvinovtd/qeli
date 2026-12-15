@@ -249,6 +249,7 @@ int32_t qeli_client_run(uint64_t handle, const uint8_t *input, size_t input_len)
  * ABI 1.7 packet seam for iOS packetFlow and compatibility adapters. `lengths` partitions one
  * contiguous packet buffer. Push may accept only a prefix and returns NO_EVENT so the
  * caller can retry it; pull returns NO_EVENT when no downlink packet is queued.
+ * Push consumes and drops packets above the session's slot size before copying.
  */
 int32_t qeli_client_tun_push(uint64_t handle,
                              uint64_t generation,

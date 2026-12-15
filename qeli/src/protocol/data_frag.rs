@@ -249,6 +249,7 @@ fn parse_and_authenticate<'a>(
 pub struct DataReassembler {
     entries: HashMap<u64, PendingRecord>,
     buffered_bytes: usize,
+    evicted_records: u64,
 }
 
 impl DataReassembler {
@@ -273,7 +274,7 @@ impl DataReassembler {
         let fragment = parse_and_authenticate(datagram, key)?;
         self.expire(now);
 
-        if let Some(existing) = self.entries.get(&fragment.record_id) {
+        let is_new = if let Some(existing) = self.entries.get(&fragment.record_id) {
             if existing.total_len != fragment.total_len || existing.count != fragment.count {
                 self.remove(fragment.record_id);
                 return Err(DataFragError::Conflict);
@@ -296,10 +297,33 @@ impl DataReassembler {
                 self.remove(fragment.record_id);
                 return Err(DataFragError::Conflict);
             }
+            false
         } else {
-            if self.entries.len() >= MAX_REASSEMBLY_RECORDS {
+            true
+        };
+        while (is_new && self.entries.len() >= MAX_REASSEMBLY_RECORDS)
+            || self.buffered_bytes + fragment.payload.len() > MAX_REASSEMBLY_BYTES
+        {
+            // Free the oldest incomplete record without discarding the record this
+            // authenticated fragment is advancing. Keep both caps before allocation.
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(id, _)| **id != fragment.record_id)
+                .min_by_key(|(id, entry)| (entry.created_at, **id));
+            let Some((&id, _)) = oldest else {
                 return Err(DataFragError::ResourceLimit);
+            };
+            self.remove(id);
+            self.evicted_records = self.evicted_records.saturating_add(1);
+            if self.evicted_records.is_power_of_two() {
+                log::debug!(
+                    "UDP data reassembly evicted {} incomplete records at capacity",
+                    self.evicted_records
+                );
             }
+        }
+        if is_new {
             self.entries.insert(
                 fragment.record_id,
                 PendingRecord {
@@ -313,10 +337,6 @@ impl DataReassembler {
             );
         }
 
-        if self.buffered_bytes.saturating_add(fragment.payload.len()) > MAX_REASSEMBLY_BYTES {
-            self.remove(fragment.record_id);
-            return Err(DataFragError::ResourceLimit);
-        }
         let entry = self
             .entries
             .get_mut(&fragment.record_id)
@@ -503,6 +523,62 @@ mod tests {
             Some(replacement_record)
         );
         assert_eq!(reassembler.pending(), (0, 0));
+    }
+
+    #[test]
+    fn new_record_can_complete_when_all_reassembly_slots_are_busy() {
+        let start = Instant::now();
+        let mut reassembler = DataReassembler::new();
+        let record = vec![3; 1000];
+        for id in 0..MAX_REASSEMBLY_RECORDS as u64 {
+            let fragments = fragment_record(&record, &KEY, id, 500).unwrap();
+            let received = start + Duration::from_millis(id);
+            assert_eq!(reassembler.push_at(&fragments[0], &KEY, received), Ok(None));
+        }
+        let fragments = fragment_record(&record, &KEY, 100, 500).unwrap();
+        let received = start + Duration::from_secs(1);
+        assert_eq!(
+            reassembler.push_at(&fragments[1], &[0; 32], received),
+            Err(DataFragError::Authentication)
+        );
+        assert_eq!(reassembler.evicted_records, 0);
+
+        assert_eq!(reassembler.push_at(&fragments[1], &KEY, received), Ok(None));
+        assert_eq!(
+            reassembler.pending(),
+            (MAX_REASSEMBLY_RECORDS, 500 * MAX_REASSEMBLY_RECORDS)
+        );
+        assert_eq!(reassembler.evicted_records, 1);
+        assert!(!reassembler.entries.contains_key(&0));
+        assert_eq!(
+            reassembler.push_at(&fragments[0], &KEY, received),
+            Ok(Some(record))
+        );
+    }
+
+    #[test]
+    fn reassembly_byte_pressure_preserves_the_record_that_can_complete() {
+        let chunk = MAX_REASSEMBLY_BYTES / MAX_REASSEMBLY_RECORDS;
+        let record = vec![9; MAX_REASSEMBLED_RECORD];
+        let start = Instant::now();
+        let mut reassembler = DataReassembler::new();
+        for id in 0..MAX_REASSEMBLY_RECORDS as u64 {
+            let fragments = fragment_record(&record, &KEY, id, chunk).unwrap();
+            let received = start + Duration::from_millis(id);
+            assert_eq!(reassembler.push_at(&fragments[0], &KEY, received), Ok(None));
+        }
+        assert_eq!(reassembler.pending().1, MAX_REASSEMBLY_BYTES);
+        let fragments = fragment_record(&record, &KEY, 0, chunk).unwrap();
+        assert_eq!(
+            reassembler.push_at(&fragments[1], &KEY, start + Duration::from_secs(1)),
+            Ok(Some(record))
+        );
+        assert_eq!(
+            reassembler.pending(),
+            (MAX_REASSEMBLY_RECORDS - 2, MAX_REASSEMBLY_BYTES - 2 * chunk)
+        );
+        assert_eq!(reassembler.evicted_records, 1);
+        assert!(!reassembler.entries.contains_key(&1));
     }
 
     #[test]

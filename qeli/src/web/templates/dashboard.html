@@ -1,5 +1,13 @@
 <div x-data="dashboard">
   <div x-show="loadError" role="alert" class="card p-3 mb-4 text-xs text-red-400" x-text="loadError"></div>
+  <div x-show="restoreIssue" role="alert" class="card p-3 mb-4 text-sm text-red-400">
+    <strong>Restore may be partially applied. Check the current files before retrying or restarting.</strong>
+    <p x-text="restoreIssueMessage"></p>
+    <div x-show="restoreIssueSnapshot" class="mt-2 flex flex-wrap gap-2 items-center">
+      <code class="break-all" x-text="restoreIssueSnapshot"></code>
+      <button type="button" class="btn btn-ghost btn-sm" @click="copyRestoreSnapshot()">Copy snapshot path</button>
+    </div>
+  </div>
 
   <!-- ═══ OPERATIONAL WARNINGS (e.g. NAT enabled but iptables missing) ═══ -->
   <template x-for="w in warnings" :key="w">
@@ -402,7 +410,9 @@ function dashboard() {
     warnings: [],          // server-side operational warnings (e.g. iptables missing)
     loading: false, loaded: false, loadError: '',
     loadSequence: 0, pendingLoads: 0, metricsSequence: 0, metricsPending: 0,
-    restoreBusy: false,
+    restoreBusy: false, restoreIssue: null,
+    get restoreIssueMessage() { return this.restoreIssue?.message || ''; },
+    get restoreIssueSnapshot() { return this.restoreIssue?.snapshot || ''; },
     destroyed: false, refreshTimer: null, metricsTimer: null, visibilityHandler: null,
     filterProfile: '',
     search: '',
@@ -641,13 +651,23 @@ function dashboard() {
         const r = await apiFetch('api/restore' + (mode === true ? '?exact=1' : ''), {
           method: 'POST', headers: { 'Content-Type': 'application/gzip' }, body: buf,
         });
-        if (!this.destroyed) this.$dispatch('notify', { msg: r.ok ? (r.message || 'restored') : (r.error || 'restore failed'), type: r.ok ? 'success' : 'error' });
+        if (this.destroyed) return;
+        if (r.ok) this.restoreIssue = null;
+        else if (r.publication_started) {
+          this.restoreIssue = {message:r.error || 'Restore failed', snapshot:r.rollback_snapshot || ''};
+        }
+        this.$dispatch('notify', { msg: r.ok ? (r.message || 'restored') : (r.error || 'restore failed'), type: r.ok ? 'success' : 'error' });
       } catch (e) {
         if (!this.destroyed) this.$dispatch('notify', { msg: qeliT('restore failed: ') + e.message, type: 'error' });
       } finally {
         this.restoreBusy = false;
         ev.target.value = '';
       }
+    },
+    async copyRestoreSnapshot() {
+      if (!this.restoreIssue?.snapshot) return;
+      const copied = await qeliCopyText(this.restoreIssue.snapshot);
+      if (!this.destroyed) this.$dispatch('notify', {msg:copied ? 'Copied' : 'Copy failed',type:copied ? 'success' : 'error'});
     },
 
     // Host + tunnel metrics for the dashboard (host load card + throughput chart).
@@ -720,28 +740,40 @@ function dashboard() {
           }
           return reply;
         };
-        let [st, cl] = await Promise.all([apiFetch('api/status'), fetchPage()]);
-        if (this.destroyed || sequence !== this.loadSequence) return;
-        if (!st.ok || !Array.isArray(st.profiles || [])) throw new Error(st.error || qeliT('Request failed'));
-        for (const useFirstPage of [false, true]) {
-          const last = Math.max(1, cl.pagination.pages);
-          if (!cl.pagination.total || cl.pagination.page <= last) break;
-          query.set('page', useFirstPage ? 1 : last);
-          cl = await fetchPage();
+        // A dead worker can make the table fail while the supervisor still
+        // reports the reason, warnings and unknown totals.
+        const statusRead = Promise.resolve(apiFetch('api/status')).then(st => {
           if (this.destroyed || sequence !== this.loadSequence) return;
-        }
-        this.page = cl.pagination.total ? cl.pagination.page : 1;
-        this.requestedPage = this.page;
-        this.loadedPageSize = cl.pagination.per_page;
-        this.profiles = st.profiles || [];
-        this.warnings = st.warnings || [];
-        this.sessionTotalsAvailable = st.session_totals_available ?? (st.worker_ok !== false);
-        this.clientCount = st.client_count || 0;
-        this.sentBytes = st.bytes_sent || 0;
-        this.recvBytes = st.bytes_recv || 0;
-        this.matchingCount = cl.pagination.total;
-        this.clients = cl.clients;
-        this.loaded = true; this.loadError = '';
+          if (!st.ok || !Array.isArray(st.profiles || [])) throw new Error(st.error || qeliT('Request failed'));
+          this.profiles = st.profiles || [];
+          this.warnings = st.warnings || [];
+          this.sessionTotalsAvailable = st.session_totals_available ?? (st.worker_ok !== false);
+          this.clientCount = st.client_count || 0;
+          this.sentBytes = st.bytes_sent || 0;
+          this.recvBytes = st.bytes_recv || 0;
+        });
+        const clientRead = (async () => {
+          let cl = await fetchPage();
+          for (const useFirstPage of [false, true]) {
+            if (this.destroyed || sequence !== this.loadSequence) return;
+            const last = Math.max(1, cl.pagination.pages);
+            if (!cl.pagination.total || cl.pagination.page <= last) break;
+            query.set('page', useFirstPage ? 1 : last);
+            cl = await fetchPage();
+          }
+          if (this.destroyed || sequence !== this.loadSequence) return;
+          this.page = cl.pagination.total ? cl.pagination.page : 1;
+          this.requestedPage = this.page;
+          this.loadedPageSize = cl.pagination.per_page;
+          this.matchingCount = cl.pagination.total;
+          this.clients = cl.clients;
+          this.loaded = true;
+        })();
+        const updates = await Promise.allSettled([statusRead, clientRead]);
+        if (this.destroyed || sequence !== this.loadSequence) return;
+        const errors = updates.filter(result => result.status === 'rejected')
+          .map(result => result.reason?.message || qeliT('Request failed'));
+        this.loadError = [...new Set(errors)].join(' · ');
       } catch (e) {
         if (!this.destroyed && sequence === this.loadSequence) this.loadError = e.message;
       } finally {

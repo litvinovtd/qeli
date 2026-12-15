@@ -1,7 +1,7 @@
 <div x-data="logsPage">
   <div class="panel-toolbar mb-4">
     <div class="segmented" role="group" aria-label="Log contents">
-      <button type="button" :aria-pressed="logView === 'logs'" @click="logView = 'logs'">Server log</button>
+      <button type="button" :aria-pressed="logView === 'logs'" @click="showLogs()">Server log</button>
       <button type="button" :aria-pressed="logView === 'operations'" @click="showOperations()">Administrative actions</button>
     </div>
   </div>
@@ -49,12 +49,12 @@
     </div>
     <div class="flex items-center gap-2">
       <label class="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer select-none">
-        <div class="toggle-wrap" aria-label="Auto-refresh"
+        <button type="button" role="switch" :aria-checked="autoRefresh" class="toggle-wrap" aria-label="Auto-refresh"
           @click="[autoRefresh = !autoRefresh, handleAutoRefresh()]">
-          <div class="toggle toggle-sm" :class="autoRefresh ? 'bg-blue-600' : 'bg-slate-700'">
-            <div class="toggle-dot" :class="autoRefresh ? 'translate-x-4' : 'translate-x-0.5'"></div>
-          </div>
-        </div>
+          <span class="toggle block toggle-sm" :class="autoRefresh ? 'bg-blue-600' : 'bg-slate-700'">
+            <span class="toggle-dot" :class="autoRefresh ? 'translate-x-4' : 'translate-x-0.5'"></span>
+          </span>
+        </button>
         Auto-refresh
       </label>
       <button class="btn btn-ghost btn-sm" @click="load()" :disabled="loading">
@@ -135,7 +135,12 @@ function logsPage() {
 
     showOperations() {
       this.logView = 'operations';
+      this.handleAutoRefresh();
       return this.loadOperations();
+    },
+    showLogs() {
+      this.logView = 'logs';
+      this.handleAutoRefresh();
     },
     get filteredOperations() {
       const filter = this.operationFilter.trim().toLowerCase();
@@ -245,7 +250,8 @@ function logsPage() {
           return ['ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE'].includes(level) ? level : '';
         } catch { return ''; }
       }
-      const match = line.match(/(?:^|\s)(ERROR|WARN|INFO|DEBUG|TRACE)(?=\s)/);
+      // Only a formatter prefix can declare a severity, not message content.
+      const match = line.match(/^(?:(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+|\d+\.\d{3}\s+)?(ERROR|WARN|INFO|DEBUG|TRACE)\s+\S+:/);
       return match ? match[1] : '';
     },
 
@@ -272,10 +278,10 @@ function logsPage() {
     handleAutoRefresh() {
       qeliStopPoll(this.autoRefreshTimer);
       this.autoRefreshTimer = null;
-      if (this.autoRefresh && !this.destroyed) {
+      if (this.autoRefresh && this.logView === 'logs' && !this.destroyed) {
         this.autoRefreshTimer = qeliPoll(async () => {
           await this.load(true);
-          if (this.autoRefresh && !this.destroyed) this.scrollBottom();
+          if (this.autoRefresh && this.logView === 'logs' && !this.destroyed) this.scrollBottom();
           return !this.error;
         }, 5000);
       }

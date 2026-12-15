@@ -95,6 +95,7 @@
                    @toggle="updateRowMenuState($event)" @keydown="handleRowMenuKeys($event)">
                 <button type="button" role="menuitem" tabindex="-1"
                         :class="p.connected ? 'row-menu-warn' : 'row-menu-enable'"
+                        :disabled="connectionPending.includes(p.name)"
                         @click="runClientMenuAction(p, 'connection', $event)"
                         x-text="p.connected ? qeliT('Disconnect') : qeliT('Connect')"></button>
                 <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger"
@@ -397,6 +398,7 @@ function clientPage() {
     ...qeliRowMenu(),
     profiles: [], loading: false, loaded: false, loadError: '', timer: null,
     loadSequence: 0, pendingLoads: 0, destroyed: false, editorSequence: 0, connectTimers: [],
+    connectionPending: [],
     importSequence: 0, importSaving: false,
     init() {
       this.load();
@@ -626,22 +628,46 @@ function clientPage() {
     runClientMenuAction(profile, action, event) {
       this.closeRowMenu(event.currentTarget.closest('.row-action-menu'));
       if (action === 'delete') return this.del(profile);
-      return profile.connected ? this.disconnect(profile.name) : this.connect(profile.name);
+      return this.changeConnection(profile);
     },
-    async connect(n) {
-      const r = await apiFetch(`api/client/profiles/${encodeURIComponent(n)}/connect`, {method:'POST'});
-      this.notify(r.ok ? r.message : r.error, r.ok ? 'success' : 'error');
-      if (this.destroyed) return;
-      const timer = setTimeout(() => {
-        this.connectTimers = this.connectTimers.filter(value => value !== timer);
-        if (!this.destroyed) this.refresh();
-      }, 1500);
-      this.connectTimers.push(timer);
-    },
-    async disconnect(n) {
-      const r = await apiFetch(`api/client/profiles/${encodeURIComponent(n)}/disconnect`, {method:'POST'});
-      this.notify(r.ok ? r.message : r.error, r.ok ? 'success' : 'error');
-      await this.refresh();
+    async changeConnection(profile) {
+      const { name, revision, connected, gateway } = profile;
+      if (this.destroyed || this.connectionPending.includes(name)) return;
+      if (!connected && !revision) {
+        this.notify(this.qeliT('Profile revision unavailable. Reload before connecting.'), 'error');
+        return;
+      }
+      this.connectionPending.push(name);
+      let deferred = false;
+      try {
+        if (!connected && gateway && !await qeliConfirm('Connect full tunnel',
+          'All traffic from this host will use the VPN. Connecting can interrupt SSH and access to this panel.',
+          { danger: true, label: 'Connect' })) return;
+        if (this.destroyed) return;
+        const action = connected ? 'disconnect' : 'connect';
+        const r = await apiFetch(`api/client/profiles/${encodeURIComponent(name)}/${action}`, {
+          method:'POST', ...(connected ? {} : {headers:{'X-Qeli-Revision':revision}}),
+        });
+        if (this.destroyed) return;
+        this.notify(r.ok ? r.message : r.error, r.ok ? 'success' : 'error');
+        if (connected || !r.ok) {
+          await this.refresh();
+        } else {
+          // Keep the action disabled until the first status refresh after launch.
+          const timer = setTimeout(async () => {
+            this.connectTimers = this.connectTimers.filter(value => value !== timer);
+            if (this.destroyed) return;
+            try { await this.refresh(); }
+            finally { this.connectionPending = this.connectionPending.filter(value => value !== name); }
+          }, 1500);
+          this.connectTimers.push(timer);
+          deferred = true;
+        }
+      } finally {
+        if (!this.destroyed && !deferred) {
+          this.connectionPending = this.connectionPending.filter(value => value !== name);
+        }
+      }
     },
     async del(profile) {
       const n = profile.name;
@@ -682,10 +708,6 @@ function clientPage() {
       const text = value.trim();
       return text.length >= 2 && text.startsWith('"') && text.endsWith('"')
         ? text.slice(1, -1).replace(/\\"/g, '"') : text;
-    },
-    iniQuote(value) {
-      const text = String(value ?? '');
-      return !text || /^\s|\s$|[;#"]/.test(text) ? '"' + text.replace(/"/g, '\\"') + '"' : text;
     },
     parseIni(raw, f) {
       const next = this.blankForm();

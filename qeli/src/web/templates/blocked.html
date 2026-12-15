@@ -186,6 +186,7 @@ function blockedPage() {
     policy: { vpn: defPolicy(), panel: defPolicy() },
     policyRevision: '',
     policyLoaded: false,
+    policyConflict: false,
     policyLoading: false,
     savingPolicy: false,
     policyMsg: '',
@@ -256,15 +257,19 @@ function blockedPage() {
     async loadPolicy() {
       if (this.destroyed || this.policyLoading || this.savingPolicy) return;
       this.policyLoading = true;
-      this.policyLoaded = false;
-      this.policyRevision = '';
-      this.policyMsg = '';
       try {
+        if (this.policyConflict && !await qeliConfirm('Reload',
+          'Discard unsaved lockout policy changes and reload the current settings?')) return;
+        if (this.destroyed) return;
+        this.policyLoaded = false;
+        this.policyRevision = '';
+        this.policyMsg = '';
         const d = await apiFetch('api/blocked/settings');
         if (this.destroyed) return;
         if (d.ok && d.settings && d.revision) {
           this.policyRevision = d.revision;
           this.policyLoaded = true;
+          this.policyConflict = false;
           this.policy = {
             vpn: Object.assign(defPolicy(), d.settings.vpn || {}),
             panel: Object.assign(defPolicy(), d.settings.panel || {}),
@@ -288,7 +293,16 @@ function blockedPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ vpn: this.policy.vpn, panel: this.policy.panel, expected_revision: this.policyRevision }),
         });
-        if (r.ok) this.policyRevision = r.revision || this.policyRevision;
+        if (this.destroyed) return;
+        if (r.kind === 'config_conflict' || (r.ok && !r.revision)) {
+          this.policyConflict = true;
+          this.policyLoaded = false;
+          this.policyRevision = '';
+          this.policyOk = false;
+          this.policyMsg = r.error || this.t('Settings revision unavailable. Reload before saving.');
+          return;
+        }
+        if (r.ok) this.policyRevision = r.revision;
         this.policyOk = !!r.ok && r.panel_applied !== false && r.vpn_reload_requested !== false;
         this.policyMsg = !r.ok ? (r.error || this.t('Save failed'))
           : r.panel_applied === false && r.vpn_reload_requested === false
@@ -298,7 +312,7 @@ function blockedPage() {
           : r.vpn_reload_requested === true ? this.t('Saved — VPN reload requested')
           : this.t('Saved — applied live');
       } catch (e) { this.policyOk = false; this.policyMsg = this.t('Request failed'); }
-      this.savingPolicy = false;
+      finally { this.savingPolicy = false; }
     },
 
     notify(msg, type) { this.$dispatch('notify', { msg, type: type || 'success' }); },

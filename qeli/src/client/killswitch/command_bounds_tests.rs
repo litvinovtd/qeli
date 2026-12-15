@@ -194,6 +194,10 @@ fn teardown_preserves_chain_if_hook_inventory_is_unknown_even_when_chain_is_read
 
 #[test]
 fn owner_retries_only_explicit_xtables_lock_contention() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
     use std::process::{ExitStatus, Output};
 
     for (diagnostic, expected_calls, successful) in [
@@ -211,9 +215,12 @@ fn owner_retries_only_explicit_xtables_lock_contention() {
                 } else {
                     (0, "")
                 };
-                use std::os::unix::process::ExitStatusExt;
+                #[cfg(unix)]
+                let status = ExitStatus::from_raw(code << 8);
+                #[cfg(windows)]
+                let status = ExitStatus::from_raw(code);
                 Action::Reply(Ok(Output {
-                    status: ExitStatus::from_raw(code << 8),
+                    status,
                     stdout: Vec::new(),
                     stderr: stderr.as_bytes().to_vec(),
                 }))

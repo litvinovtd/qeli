@@ -369,8 +369,7 @@ async function main() {
     const calls = [];
     const menu = {};
     model.closeRowMenu = target => { assert.equal(target,menu); calls.push('close'); };
-    model.connect = name => calls.push(['connect',name]);
-    model.disconnect = name => calls.push(['disconnect',name]);
+    model.changeConnection = profile => calls.push([profile.connected ? 'disconnect' : 'connect', profile.name]);
     model.del = profile => calls.push(['delete',profile.name]);
     const event = {currentTarget:{closest:selector => selector === '.row-action-menu' ? menu : null}};
     const profile = {name:'fixture',connected:false};

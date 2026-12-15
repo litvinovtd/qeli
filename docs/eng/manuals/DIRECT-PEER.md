@@ -387,7 +387,10 @@ On Linux, use the client log at `info` level or run the client with `QELI_CLIENT
 | `peer payload path=udp` or `path=tcp` | The preferred verified path. Compare `*_tx_bytes` on the sender with `*_rx_bytes` on the receiver. They count direct socket sends and TUN queue admission, without an application acknowledgement. |
 | `peer payload path=server reason=no_live_grant` | Check consent on both sides, the VPN addresses, the pin, build support and both account policies. |
 | `peer payload path=server reason=no_verified_direct_path` | Check the peer port, firewalls, NAT, TCP reachability and outer IP family on the physical network. For cipher conflicts compare the two clients' policies with the worker's active policy. |
-| `relay_admitted_bytes` | Eligible bytes directed to the ordinary path, counted before queue admission. This does not confirm delivery at the server or peer. |
+| `last_routed_path` | The latest direct queue to accept a packet, or `server` when a packet was handed to the ordinary path. |
+| `last_direct_tx_path` | The direct UDP or TCP socket that most recently completed a local payload send. |
+| `relay_admitted_bytes` | Bytes handed to the ordinary path, including packets accepted by the queue that recovers unsent direct traffic. |
+| `recovery_queue_full_drops` | Unsent direct packets dropped because the queue feeding the ordinary path was full. |
 
 On Android and iOS, open **Connection properties**. **Direct Peer** appears
 when the connected profile has `peer_direct = true`. It shows recent direct

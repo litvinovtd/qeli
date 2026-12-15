@@ -31,8 +31,8 @@
      NB: never write a placeholder name in a comment — the Rust side substitutes with
      str::replace, which rewrites EVERY occurrence, including ones inside comments. -->
 <script>
-// Shared circuit breaker: three consecutive failed cycles in any poll pause ALL
-// background polls on this page. No focus/visibility event silently resumes them.
+// Only the primary status poll can pause every background read. Independent
+// endpoint failures back off locally. No focus/visibility event silently resumes them.
 // Manual reads remain possible. Only the explicit resume control resets the breaker.
 var qeliPolling = { paused: false, epoch: 0, polls: new Set() };
 function qeliPollingChanged() {
@@ -52,7 +52,7 @@ function qeliResumePolling() {
   qeliPollingChanged();
   for (const poll of qeliPolling.polls) poll.resume();
 }
-function qeliPoll(read, interval) {
+function qeliPoll(read, interval, canPausePage = false) {
   let stopped = false, busy = false, timer = null, delay = interval, failures = 0;
   const clear = () => { clearTimeout(timer); timer = null; };
   const schedule = () => {
@@ -69,7 +69,7 @@ function qeliPoll(read, interval) {
       if (!stopped && epoch === qeliPolling.epoch) {
         failures = ok ? 0 : failures + 1;
         delay = ok ? interval : Math.min(60000, delay * 2);
-        if (failures >= 3) qeliPausePolling();
+        if (canPausePage && failures >= 3) qeliPausePolling();
       }
     }
     schedule();
@@ -84,6 +84,34 @@ function qeliPoll(read, interval) {
   return poll;
 }
 function qeliStopPoll(poll) { if (poll) poll.stop(); }
+
+async function qeliCopyText(text) {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* Try the local fallback, for example on HTTP. */ }
+  let field = null;
+  const origin = document.activeElement;
+  try {
+    field = document.createElement('textarea');
+    field.value = text;
+    field.readOnly = true;
+    field.style.position = 'fixed';
+    field.style.opacity = '0';
+    document.body.appendChild(field);
+    field.focus({preventScroll:true});
+    field.select();
+    return document.execCommand('copy') === true;
+  } catch {
+    return false;
+  } finally {
+    if (field?.parentNode) field.parentNode.removeChild(field);
+    try { origin?.focus?.({preventScroll:true}); } catch {}
+  }
+}
 
 function qeliRowMenu() {
   return {
@@ -271,8 +299,8 @@ async function apiFetch(url, opts = {}) {
       </select>
     </div>
     <div class="flex items-center gap-2 px-2 py-1.5">
-      <div class="w-2 h-2 rounded-full flex-shrink-0" :style="!statusLoaded ? 'background:var(--txt-dim)' : serverOk ? 'background:#00e676;box-shadow:0 0 8px #00e676' : 'background:#ff5d6c'"></div>
-      <span class="text-xs" style="color:var(--txt-dim)" x-text="!statusLoaded ? 'Loading…' : statusError ? 'Unavailable' : serverOk ? 'Server online' : 'Server offline'"></span>
+      <div class="w-2 h-2 rounded-full flex-shrink-0" :style="!statusLoaded ? 'background:var(--txt-dim)' : !serverOk ? 'background:#ff5d6c' : workerOk === false ? 'background:var(--amber)' : 'background:#00e676;box-shadow:0 0 8px #00e676'"></div>
+      <span class="text-xs" style="color:var(--txt-dim)" x-text="qeliT(!statusLoaded ? 'Loading…' : statusError ? 'Unavailable' : workerOk === false ? 'Panel online; VPN worker unavailable' : serverOk ? 'Server online' : 'Server offline')" data-i18n-skip></span>
     </div>
     <button @click="logout()" class="nav-link w-full" style="cursor:pointer;background:none;border:none;font:inherit">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
@@ -438,7 +466,7 @@ function app() {
     version: '—',
     hostname: '',
     page: '{{page}}',
-    serverOk: false, statusLoaded: false, statusError: '',
+    serverOk: false, workerOk: null, statusLoaded: false, statusError: '',
     pollPaused: qeliPolling.paused,
     destroyed: false, statusSequence: 0, statusPending: 0, statusTimer: null,
     activeInboundSessions: '—',
@@ -460,7 +488,7 @@ function app() {
 
     init() {
       this.fetchStatus();
-      this.statusTimer = qeliPoll(async () => { await this.fetchStatus(true); return !this.statusError; }, 10000);
+      this.statusTimer = qeliPoll(async () => { await this.fetchStatus(true); return !this.statusError; }, 10000, true);
     },
     resumePolling() {
       if (!this.destroyed) qeliResumePolling();
@@ -481,6 +509,7 @@ function app() {
         if (this.destroyed || sequence !== this.statusSequence) return;
         if (!d.ok) throw new Error(d.error || qeliT('Request failed'));
         this.serverOk = true; this.statusError = ''; this.statusLoaded = true;
+        this.workerOk = typeof d.worker_ok === 'boolean' ? d.worker_ok : null;
         const sessionTotalsAvailable = d.session_totals_available ?? (d.worker_ok !== false);
         this.activeInboundSessions = sessionTotalsAvailable && Number.isSafeInteger(d.client_count) ? d.client_count : '—';
         this.version = d.version || '—';
@@ -538,23 +567,9 @@ function app() {
       return kind === 'deb' || kind === 'docker' ? 'sudo ./update-qeli-server.sh' : '';
     },
 
-    copyCmd() {
-      const text = this.update.cmd;
-      const done = () => this.notify(window.qeliT ? qeliT('Command copied') : 'Command copied', 'success');
-      if (navigator.clipboard && window.isSecureContext) {
-        navigator.clipboard.writeText(text).then(done).catch(() => this.fallbackCopy(text, done));
-      } else {
-        this.fallbackCopy(text, done);
-      }
-    },
-
-    fallbackCopy(text, done) {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.focus(); ta.select();
-        document.execCommand('copy'); document.body.removeChild(ta); done();
-      } catch { this.notify('Copy failed', 'error'); }
+    async copyCmd() {
+      const copied = await qeliCopyText(this.update.cmd);
+      this.notify(copied ? 'Command copied' : 'Copy failed', copied ? 'success' : 'error');
     },
 
     notify(msg, type = 'success', timeout) {
@@ -767,63 +782,6 @@ async function fullRestartServer(maxWaitMs = 75000, expectedRevision = null) {
   return { ok: true, cameBack: false };
 }
 
-// ── Accessibility: make the custom toggles keyboard-operable ────────────────────
-// The switches are plain `<div class="toggle-wrap" @click=…>` — no role, no tabindex,
-// no key handler — so a keyboard-only operator could not reach or flip ANY of them,
-// including security-relevant ones (require_client_key_proof, brute_force). Rather
-// than edit 30+ identical call sites, upgrade them in one place: expose each as a
-// switch, make it focusable, let Enter/Space activate it, and mirror the on/off state
-// into aria-checked so a screen reader announces it. A MutationObserver catches the
-// ones Alpine renders later (x-for / x-show / tab switches).
-(function () {
-  const isOn = (el) => {
-    const t = el.querySelector('.toggle');
-    return !!t && t.className.includes('bg-blue-600');
-  };
-  const syncChecked = (el) => {
-    if (!el.hasAttribute(':aria-checked') && !el.hasAttribute('x-bind:aria-checked')) {
-      el.setAttribute('aria-checked', isOn(el) ? 'true' : 'false');
-    }
-  };
-
-  function upgrade(root) {
-    const scope = root instanceof Element ? root : document;
-    const switches = Array.from(scope.querySelectorAll('.toggle-wrap:not([data-a11y])'));
-    if (root instanceof Element && root.matches('.toggle-wrap:not([data-a11y])')) switches.unshift(root);
-    switches.forEach((el) => {
-        el.setAttribute('data-a11y', '1');
-        el.setAttribute('role', 'switch');
-        if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
-        syncChecked(el);
-        el.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
-            e.preventDefault();      // Space must not scroll the page
-            el.click();              // reuse the existing Alpine @click handler
-          }
-        });
-        // Alpine repaints the class after the click; read it back on the next frame.
-        el.addEventListener('click', () => requestAnimationFrame(() => syncChecked(el)));
-      });
-  }
-
-  const start = () => {
-    upgrade(document);
-    // Initial API loads and programmatic edits also repaint toggles. Watch only
-    // class mutations on their .toggle child; aria updates cannot retrigger this observer.
-    new MutationObserver((muts) => {
-      for (const m of muts) {
-        if (m.type === 'attributes' && m.target.matches('.toggle')) {
-          const el = m.target.closest('.toggle-wrap');
-          if (el) syncChecked(el);
-        } else if (m.type === 'childList') {
-          m.addedNodes.forEach((n) => { if (n.nodeType === 1) upgrade(n); });
-        }
-      }
-    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
-  else start();
-})();
 </script>
 </body>
 </html>

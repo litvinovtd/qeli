@@ -120,24 +120,6 @@
     </div>
   </div>
 
-  <!-- Port-in-use popup -->
-  <div x-cloak x-show="portClash" class="modal-bg" @click.self="portClash=null">
-    <div class="modal p-6" @click.stop style="max-width:440px">
-      <div class="flex items-center gap-2.5 mb-2">
-        <div class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0" style="background:rgba(245,158,11,.14);color:#f59e0b">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
-        </div>
-        <h3 class="flex-1 text-base font-semibold text-white">Port already in use</h3>
-        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="portClash=null" :aria-label="qeliT('Close')">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <p class="text-sm mb-5" style="color:var(--txt-mut)" x-text="portClashMsg()"></p>
-      <div class="flex flex-wrap gap-2 justify-end">
-        <a href="config" class="btn btn-primary">Open config</a>
-      </div>
-    </div>
-  </div>
 
 </div>
 
@@ -148,7 +130,6 @@ function quickstartPage() {
     ipMode: 'auto',
     destroyed: false,
     destroy() { this.destroyed = true; },
-    portClash: null,       // {port, profile} when Launch hits a port already in use
     // Display and collision-check metadata only; Rust builds and validates the profiles.
     modes: [
       { id: 'reality-tls', name: 'reality-tls', transport: 'tcp', port: 443, tag: 'TCP · 443', flag: true,
@@ -176,12 +157,12 @@ function quickstartPage() {
     doneValue(field) { return this.qs.done ? this.qs.done[field] : null; },
     endpointFor(profile) {
       const bind = profile?.bind || {};
+      const isLoopback = host => ['localhost', '::1'].includes(host.toLowerCase().replace(/^\[|\]$/g, ''))
+        || /^127(?:\.\d{1,3}){3}$/.test(host);
       let host = String(bind.address || '').trim();
       if (!host || host === '0.0.0.0' || host === '::' || host === '[::]') {
         const browserHost = String(window.location.hostname || '').trim();
-        host = ['localhost', '127.0.0.1', '::1'].includes(browserHost)
-          ? 'SERVER_ADDRESS'
-          : browserHost || 'SERVER_ADDRESS';
+        host = browserHost && !isLoopback(browserHost) ? browserHost : 'SERVER_ADDRESS';
       }
       if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`;
       const transport = String(bind.transport || 'tcp').toUpperCase();
@@ -189,20 +170,8 @@ function quickstartPage() {
     },
 
     async copy(text) {
-      try {
-        if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-        await navigator.clipboard.writeText(text);
-        if (!this.destroyed) this.$dispatch('notify', { msg: 'Copied', type: 'success' });
-      } catch {
-        if (!this.destroyed) this.$dispatch('notify', { msg: 'Copy failed', type: 'error' });
-      }
-    },
-
-    portClashMsg() {
-      const t = window.qeliT || (s => s);
-      return t('Port {port} is already used by profile {name}. Change its port in Configuration first, then launch again.')
-        .replace('{port}', this.portClash?.port ?? '')
-        .replace('{name}', this.portClash?.profile ?? '');
+      const copied = await qeliCopyText(text);
+      if (!this.destroyed) this.$dispatch('notify', {msg:copied ? 'Copied' : 'Copy failed',type:copied ? 'success' : 'error'});
     },
 
     async quickStart(m) {
@@ -211,7 +180,7 @@ function quickstartPage() {
       const ipMode = this.ipMode;
       if (!m || !this.modes.some(mode => mode.id === m.id) || !['auto', 'ipv4', 'dual', 'ipv6'].includes(ipMode)) return;
       this.qs.busy = m.id; this.qs.step = 'Checking…';
-      this.qs.done = null; this.portClash = null;
+      this.qs.done = null;
       try {
         const cur = await apiFetch('api/config', { cache: 'no-store' });
         if (this.destroyed) return;

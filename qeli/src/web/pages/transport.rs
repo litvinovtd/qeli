@@ -18,7 +18,15 @@ pub async fn transport_page(State(state): State<Arc<ServerState>>, headers: Head
         .replace("{{assetver}}", &crate::server::web::assets::asset_ver())
         .replace("{{page}}", "transport")
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
-        .replace("{{content}}", TRANSPORT);
+        .replace("{{content}}", TRANSPORT)
+        .replace(
+            "{{transportPeerSupported}}",
+            if cfg!(feature = "experimental-peer-control") {
+                "true"
+            } else {
+                "false"
+            },
+        );
 
     Html(html).into_response()
 }

@@ -194,6 +194,7 @@ x-qeli-guide:
       | `config_conflict` | 200, revision-protected server, notification, lockout and outgoing profile settings, and revision-checked restarts | The checked state changed. Read the current object, reconcile changes and submit its fresh revision. `current_revision` can be null for a deleted outgoing profile. |
       | `invalid_user_revision` | 200, PUT or DELETE of `/users/{username}` | The supplied revision is malformed. Use the opaque `revision` from the account's GET. |
       | `user_revision_conflict` | 200, PUT or DELETE of `/users/{username}` | The account changed or was removed. Read it again before retrying. `current_revision:null` indicates that the account is absent. |
+      | `token_revision_conflict` | 409, PUT or DELETE of `/api/tokens` | The selected token changed or was revoked. Reload the list and review the current token before retrying. |
       | `user_revision_required` | 200, POST `/share` | A password reset requires the account revision from GET or the preceding share response. |
       | `group_revision_conflict` | 200, PUT or DELETE of `/groups/{name}` | The group changed, was removed, or already exists. Read `/groups` before retrying. |
       | `full_restart_required` | 200, `POST /server/restart` | A setting read only at startup changed. Apply it with a full Qeli process restart. |
@@ -458,6 +459,7 @@ x-qeli-guide:
       | `config_conflict` | 200, запись настроек сервера, уведомлений, блокировки входа или исходящих профилей и перезапуск с проверкой ревизии | Состояние изменилось. Перечитайте объект, сверьте правки и отправьте актуальную ревизию. Для удалённого исходящего профиля `current_revision` может быть null. |
       | `invalid_user_revision` | 200, PUT или DELETE для `/users/{username}` | Передана некорректная ревизия. Возьмите поле `revision` из GET этой учётной записи. |
       | `user_revision_conflict` | 200, PUT или DELETE для `/users/{username}` | Учётная запись изменилась или была удалена. Перечитайте её перед повтором. `current_revision:null` означает, что записи уже нет. |
+      | `token_revision_conflict` | 409, PUT или DELETE для `/api/tokens` | Выбранный токен заменён или отозван. Обновите список и проверьте актуальный токен перед повтором. |
       | `user_revision_required` | 200, POST `/share` | Для сброса пароля нужна ревизия записи из GET или предыдущего ответа на запрос ссылки. |
       | `group_revision_conflict` | 200, PUT или DELETE для `/groups/{name}` | Группа изменилась, была удалена или уже существует. Прочитайте `/groups` перед повтором. |
       | `full_restart_required` | 200, `POST /server/restart` | Изменились настройки, которые Qeli читает при запуске. Примените их полным перезапуском процесса. |
@@ -4356,11 +4358,13 @@ paths:
       - Server-side outgoing tunnels
       summary: Start an outgoing tunnel profile
       description: Starts the outgoing tunnel process. Poll `/client/profiles` for `state:"up"` to confirm readiness.
-        Connection errors appear in diagnostics and logs.
+        Connection errors appear in diagnostics and logs. Send the reviewed profile's revision in
+        `X-Qeli-Revision` to refuse a launch if its saved configuration changed.
       x-qeli-ru:
         summary: Подключить исходящий туннель
         description: Запускает процесс исходящего туннеля. Для подтверждения готовности опрашивайте `/client/profiles`
-          до `state:"up"`. Ошибки подключения доступны в диагностике и журнале.
+          до `state:"up"`. Ошибки подключения доступны в диагностике и журнале. Заголовок
+          `X-Qeli-Revision` позволяет отклонить запуск, если сохранённая конфигурация изменилась.
       x-qeli-examples:
         requestEn: qapi POST /client/profiles/branch/connect
         requestRu: qapi POST /client/profiles/branch/connect
@@ -4379,6 +4383,12 @@ paths:
         description: Outgoing profile name.
         x-qeli-ru: Имя исходящего профиля.
         example: branch
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+        description: Revision of the outgoing profile reviewed before connecting.
+        x-qeli-ru: Ревизия исходящего профиля, проверенная перед подключением.
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ClientProfilesNameConnect'
@@ -4762,11 +4772,13 @@ paths:
       - Panel-only methods
       summary: Rotate a token
       description: Rotates the named token. Once saved, the previous token fails new authentication checks and the
-        response contains the only copy of the new token. An unknown name returns 400.
+        response contains the only copy of the new token. Use `expected_revision` from the token list to
+        refuse a stale operation (409). An unknown name without a revision returns 400.
       x-qeli-ru:
         summary: Перевыпустить токен
         description: Перевыпускает токен указанного имени. С момента записи старый токен перестаёт проходить новые
-          проверки, ответ содержит единственную копию нового значения. Для несуществующего имени возвращается 400.
+          проверки, ответ содержит единственную копию нового значения. Передайте `expected_revision`
+          из списка токенов, чтобы устаревшие операции отклонялись с 409. Без ревизии для несуществующего имени возвращается 400.
       x-qeli-examples:
         requestEn: |-
           qpanel PUT /tokens \
@@ -4787,12 +4799,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TokenName'
+              $ref: '#/components/schemas/TokenMutation'
             example:
               name: vpn-monitoring
       responses:
         '200':
           $ref: '#/components/responses/PutApiTokens'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -4814,11 +4828,13 @@ paths:
       - Panel-only methods
       summary: Revoke a token
       description: Revokes the named token. Send `name` in the DELETE JSON body. Subsequent requests with the old
-        token are rejected. Revoking a missing name returns 400.
+        token are rejected. Use `expected_revision` from the token list to refuse a stale operation (409).
+        Revoking a missing name without a revision returns 400.
       x-qeli-ru:
         summary: Отозвать токен
         description: Отзывает указанный токен. `name` передаётся в JSON-теле DELETE. Последующие запросы со старым
-          токеном отклоняются. Отзыв отсутствующего имени возвращает 400.
+          токеном отклоняются. Передайте `expected_revision` из списка токенов, чтобы устаревшие операции
+          отклонялись с 409. Отзыв отсутствующего имени без ревизии возвращает 400.
       x-qeli-examples:
         requestEn: |-
           qpanel DELETE /tokens \
@@ -4838,12 +4854,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TokenName'
+              $ref: '#/components/schemas/TokenMutation'
             example:
               name: vpn-monitoring
       responses:
         '200':
           $ref: '#/components/responses/DeleteApiTokens'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -7179,6 +7197,12 @@ paths:
         description: Outgoing profile name.
         x-qeli-ru: Имя исходящего профиля.
         example: branch
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+        description: Revision of the outgoing profile reviewed before connecting.
+        x-qeli-ru: Ревизия исходящего профиля, проверенная перед подключением.
   /api/client/profiles/{name}/disconnect:
     post:
       operationId: post-api-client-profiles-name-disconnect
@@ -8400,6 +8424,14 @@ components:
           maxLength: 64
       required:
       - name
+    TokenMutation:
+      allOf:
+      - $ref: '#/components/schemas/TokenName'
+      - type: object
+        properties:
+          expected_revision:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{43}$'
     TokenIssue:
       allOf:
       - $ref: '#/components/schemas/TokenName'
@@ -12898,6 +12930,9 @@ components:
                     issued_at:
                       type: integer
                       minimum: 0
+                    revision:
+                      type: string
+                      pattern: '^[A-Za-z0-9_-]{43}$'
             required:
             - ok
             - tokens

@@ -247,6 +247,14 @@ impl ClientManager {
 
     /// Bring up the tunnel for `name`. No-op if already connected.
     pub async fn connect(&self, name: &str) -> anyhow::Result<()> {
+        self.connect_if_revision(name, None).await
+    }
+
+    pub(crate) async fn connect_if_revision(
+        &self,
+        name: &str,
+        expected_revision: Option<&str>,
+    ) -> anyhow::Result<()> {
         self.check_admission()?;
         if !Self::valid_name(name) {
             anyhow::bail!("invalid client profile name");
@@ -279,6 +287,10 @@ impl ClientManager {
         let (snapshot, mode) = crate::config_source::load_client(&path)?;
         let (raw, trust) = snapshot.into_parts();
         let raw = zeroize::Zeroizing::new(raw);
+        anyhow::ensure!(
+            expected_revision.is_none_or(|revision| super::config_revision(&raw) == revision),
+            "The client profile changed. Reload and review it before connecting."
+        );
         let config = crate::config::parse_client_config_strict(&raw)?;
         if let Some(previous) = self.cleanup_failure(name) {
             anyhow::ensure!(

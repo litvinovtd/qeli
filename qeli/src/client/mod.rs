@@ -8338,7 +8338,7 @@ where
                     runtime_counters.tx_packets.fetch_add(1, Ordering::Relaxed);
                     runtime_counters.tx_bytes.fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
                     #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
-                    if direct_paths.try_send(ip_packet.as_ref()) { continue; }
+                    if direct_paths.try_send(ip_packet.as_ref(), true) { continue; }
                 }
                 // Pin by flow hash, lazily dropping any dead stream (closed channel)
                 // and re-pinning onto a live one. Resume-capable sessions hash over the
@@ -13852,22 +13852,22 @@ pub(crate) async fn run_udp_tunnel(
                     break;
                 };
                 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-                if udp_handover_enabled {
+                let server_path_pending = if udp_handover_enabled {
                     let active_epoch = udp_roaming
                         .as_ref()
                         .expect("enabled UDP handover retains roaming state")
                         .active_epoch();
                     let now = std::time::Instant::now();
-                    if same_network_nat_recovery.recovery_pending(active_epoch, now) {
-                        // The old carrier is known dead. Bound memory/CPU by dropping current
-                        // uplink while PATH_INIT/COMMIT establishes the replacement socket.
-                        continue;
-                    }
                     if same_network_nat_recovery.recovery_expired(active_epoch, now) {
                         log::warn!("UDP replacement-path grace expired; reconnecting");
                         break;
                     }
-                }
+                    same_network_nat_recovery.recovery_pending(active_epoch, now)
+                } else {
+                    false
+                };
+                #[cfg(not(all(feature = "experimental-roaming", any(unix, windows))))]
+                let server_path_pending = false;
                 if !is_supported_inner_packet(ip_packet.as_ref(), negotiated_family_mode) {
                     unsupported_inner_drops = unsupported_inner_drops.saturating_add(1);
                     udp_buffer.note_internal_drop(InternalDrop::Unsupported);
@@ -13896,7 +13896,12 @@ pub(crate) async fn run_udp_tunnel(
                     runtime_counters.tx_packets.fetch_add(1, Ordering::Relaxed);
                     runtime_counters.tx_bytes.fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
                     #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
-                    if direct_paths.try_send(ip_packet.as_ref()) { continue; }
+                    if direct_paths.try_send(ip_packet.as_ref(), !server_path_pending) { continue; }
+                }
+                if server_path_pending {
+                    // The old server path is unusable until PATH_INIT/COMMIT completes.
+                    // Packets accepted by an authorized direct peer have already left this loop.
+                    continue;
                 }
                 last_activity = tokio::time::Instant::now();
                 last_tx_inst = last_activity;
@@ -13964,7 +13969,7 @@ pub(crate) async fn run_udp_tunnel(
                             .tx_bytes
                             .fetch_add(next_packet.len() as u64, Ordering::Relaxed);
                         #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
-                        if direct_paths.try_send(next_packet.as_ref()) { continue; }
+                        if direct_paths.try_send(next_packet.as_ref(), true) { continue; }
                         last_activity = tokio::time::Instant::now();
                         last_tx_inst = last_activity;
                         heartbeat_deadline = tokio::time::Instant::now()

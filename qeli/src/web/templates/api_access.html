@@ -88,9 +88,9 @@
             </div>
             <div class="api-actions">
               <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || !!secret"
-                      @click="mutate('PUT', entry.name)" x-show="!tokenExpired(entry)" aria-label="Rotate token">Reissue</button>
+                      @click="mutate('PUT', entry.name, entry.revision)" x-show="!tokenExpired(entry)" aria-label="Rotate token">Reissue</button>
               <button type="button" class="btn btn-ghost btn-sm api-danger" :disabled="busy || !!secret"
-                      @click="mutate('DELETE', entry.name)" aria-label="Revoke token">Revoke</button>
+                      @click="mutate('DELETE', entry.name, entry.revision)" aria-label="Revoke token">Revoke</button>
             </div>
           </li>
         </template>
@@ -195,14 +195,34 @@ if jq -e '.needs_full_restart == true' <<< "$saved" > /dev/null; then
   printf '%s\n' ${apiShellQuote(t('Review the saved settings and use the panel to restart Qeli.'))} >&2
   exit 1
 fi
-qeli_api -X POST "$QELI_API_URL/server/restart" | qeli_ok`,
+applied=$(jq -e '{expected_revision: (.revision | select(type == "string" and length > 0))}' <<< "$saved")
+qeli_api -X POST -H 'Content-Type: application/json' \
+  --data-binary "$applied" "$QELI_API_URL/server/restart" | qeli_ok`,
+  'GET /api/v1/backup': () => String.raw`umask 077
+set -o noclobber
+qeli_api "$QELI_API_URL/backup" > qeli-backup.tar.gz`,
+  'GET /api/v1/client/profiles/{name}/log/download': () => String.raw`name=$(jq -rn --arg name "${'${QELI_NAME:?}'}" '$name | @uri')
+umask 077
+set -o noclobber
+qeli_api "$QELI_API_URL/client/profiles/$name/log/download" > qeli-client.log`,
+  'POST /api/v1/restore': () => String.raw`qeli_api -X POST -H 'Content-Type: application/gzip' \
+  --data-binary "@${'${QELI_BACKUP_FILE:?}'}" "$QELI_API_URL/restore" | qeli_ok`,
+  'GET /api/v1/transport/tcp': () => String.raw`qeli_api --get --data-urlencode "profile=${'${QELI_PROFILE:?}'}" \
+  --data-urlencode "session=${'${QELI_SESSION_ID:?}'}" "$QELI_API_URL/transport/tcp" | qeli_ok`,
+  'PUT /api/v1/users/{username}': () => String.raw`user=$(jq -rn --arg name "${'${QELI_USERNAME:?}'}" '$name | @uri')
+snapshot=$(qeli_api "$QELI_API_URL/users/$user" | qeli_ok)
+patch=$(jq -e '{expected_revision: (.revision | select(type == "string" and length > 0)), max_sessions: 3}' <<< "$snapshot")
+qeli_api -X PUT -H 'Content-Type: application/json' --data-binary "$patch" "$QELI_API_URL/users/$user" | qeli_ok`,
+  'DELETE /api/v1/users/{username}': () => String.raw`user=$(jq -rn --arg name "${'${QELI_USERNAME:?}'}" '$name | @uri')
+snapshot=$(qeli_api "$QELI_API_URL/users/$user" | qeli_ok)
+revision=$(jq -er '.revision | select(type == "string" and length > 0)' <<< "$snapshot")
+qeli_api -X DELETE -H "X-Qeli-Revision: $revision" "$QELI_API_URL/users/$user" | qeli_ok`,
 };
 
 const qeliRequestBodies = {
   'POST /api/v1/clients/{username}/kick': { profile: 'main' },
   'POST /api/v1/clients/{username}/bandwidth': { mbps: 25, profile: 'main' },
-  'PUT /api/v1/users/{username}': { max_sessions: 3 },
-  'POST /api/v1/users/{username}/bandwidth': { limit_mbps: 25, burst_mbps: 40 },
+  'POST /api/v1/users/{username}/bandwidth': { limit_mbps: 25 },
   'PUT /api/v1/groups/{name}': { bandwidth_limit_mbps: 25, max_sessions: 3 },
 };
 
@@ -327,11 +347,8 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
     ].join('\n');
   },
   async copyValue(value, label) {
-    const copied = () => this.notify(qeliT(label), 'success');
-    try {
-      await navigator.clipboard.writeText(value);
-      copied();
-    } catch { this.fallbackCopy(value, copied); }
+    const copied = await qeliCopyText(value);
+    this.notify(copied ? label : 'Copy failed', copied ? 'success' : 'error');
   },
   copyBaseUrl() { return this.copyValue(this.baseUrl(), 'URL copied'); },
   copyEndpoint() {
@@ -398,8 +415,12 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
       }
     } finally { this.loadingMethods = false; }
   },
-  async mutate(method, name) {
+  async mutate(method, name, revision) {
     if (!name || this.busy || this.secret || !this.loaded || (method === 'POST' && !this.canIssue)) return;
+    if (method !== 'POST' && (typeof revision !== 'string' || !revision)) {
+      this.tokenError = 'Token revision unavailable. Reload the list before continuing.';
+      return;
+    }
     this.busy = true;
     try {
       const label = method === 'DELETE' ? 'Revoke token' : 'Rotate token';
@@ -408,9 +429,10 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
           {danger: true, label})) return;
       const result = await apiFetch('api/tokens', {
         method, headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(method === 'POST' ? {name, scope:this.scope, expires_at:this.expiresAt} : {name}),
+        body: JSON.stringify(method === 'POST' ? {name, scope:this.scope, expires_at:this.expiresAt} : {name, expected_revision:revision}),
       });
       if (!result.ok || (method !== 'DELETE' && typeof result.token !== 'string')) {
+        if (result.kind === 'token_revision_conflict') await this.refreshTokens();
         this.tokenError = result.error || 'Invalid API token response';
         return;
       }

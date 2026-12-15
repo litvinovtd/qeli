@@ -389,6 +389,22 @@ pub async fn status(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn lockout_journal_query_rejects_unknown_surfaces() {
+        use super::{is_panel_surface, SurfaceQuery};
+        for (uri, panel) in [
+            ("/blocked/clear", false),
+            ("/blocked/clear?surface=vpn", false),
+            ("/blocked/clear?surface=panel", true),
+        ] {
+            let parsed =
+                axum::extract::Query::<SurfaceQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+            assert_eq!(is_panel_surface(&parsed.0), panel);
+        }
+        let uri = "/blocked/clear?surface=unknown".parse().unwrap();
+        assert!(axum::extract::Query::<SurfaceQuery>::try_from_uri(&uri).is_err());
+    }
+
+    #[test]
     fn live_lists_distinguish_missing_worker_from_empty_success() {
         for reply in [
             None,
@@ -715,11 +731,18 @@ pub(in crate::web) async fn set_bandwidth(
 /// supervisor process). Two independent policies → two independent journals.
 #[derive(Deserialize)]
 pub struct SurfaceQuery {
-    surface: Option<String>,
+    surface: Option<BlockSurface>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum BlockSurface {
+    Vpn,
+    Panel,
 }
 
 fn is_panel_surface(q: &SurfaceQuery) -> bool {
-    q.surface.as_deref() == Some("panel")
+    matches!(q.surface, Some(BlockSurface::Panel))
 }
 
 /// Serialize the supervisor's own (panel-login) blocked list to the same JSON
@@ -756,8 +779,7 @@ pub async fn blocked(
 }
 
 /// POST /api/blocked/{ip}/unblock — release one IP from brute-force lockout.
-/// `?surface=panel` targets the panel-login journal (this process); anything else
-/// (default) targets the VPN-auth journal on the worker.
+/// `?surface=panel` targets the panel-login journal; `vpn` or omission targets VPN.
 pub async fn unblock(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
@@ -787,7 +809,7 @@ pub async fn unblock(
 }
 
 /// POST /api/blocked/clear — release every currently-blocked IP on the selected
-/// journal (`?surface=panel` for panel-login, else the VPN-auth journal).
+/// journal (`?surface=panel` for panel-login, `vpn` or omission for VPN-auth).
 pub async fn unblock_all(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,

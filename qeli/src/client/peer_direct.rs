@@ -12,7 +12,7 @@ use crate::config::{
 };
 use crate::protocol::control_v2::peer::{Addresses, LanScope, Message, PeerReport, ReportPath};
 use crate::protocol::ip::parse_ip_packet;
-use crate::transport_core::peer_metrics::PeerMetrics as Counts;
+use crate::transport_core::peer_metrics::{PeerMetrics as Counts, PeerRoute, PreferredPath};
 use crate::transport_core::{NetworkFamilyMode, RuntimeCounters};
 use crate::util::lock_or_recover;
 use anyhow::{ensure, Context, Result};
@@ -81,20 +81,45 @@ impl Carrier {
             Self::Tcp => "tcp",
         }
     }
+
+    fn route(self) -> PeerRoute {
+        match self {
+            Self::Udp => PeerRoute::Udp,
+            Self::Tcp => PeerRoute::Tcp,
+        }
+    }
 }
 
 impl Counts {
-    fn note_preferred(&self, carrier: Option<Carrier>, authorized: bool) {
-        let next = carrier.map_or(if authorized { 3 } else { 4 }, |c| 1 + c.index() as u8);
-        self.previous.store(next, Ordering::Relaxed);
+    fn note_preferred(
+        &self,
+        carrier: Option<Carrier>,
+        authorized: bool,
+        transport: PeerDirectTransport,
+    ) {
+        use Carrier::{Tcp, Udp};
+        use PeerDirectTransport::{PreferTcp, TcpOnly, UdpOnly};
+        let next = match (carrier, transport) {
+            (Some(Tcp), PreferTcp) => PreferredPath::TcpPreferred,
+            (Some(Tcp), TcpOnly) => PreferredPath::TcpOnly,
+            (Some(Tcp), _) => PreferredPath::TcpFallback,
+            (Some(Udp), PreferTcp) => PreferredPath::UdpFallback,
+            (Some(Udp), UdpOnly) => PreferredPath::UdpOnly,
+            (Some(Udp), _) => PreferredPath::Udp,
+            (None, _) if authorized => PreferredPath::Server,
+            (None, _) => PreferredPath::NoGrant,
+        };
+        self.set_preferred(next);
     }
 
     fn report(&self) {
         let (path, reason) = self.path();
-        log::info!("peer payload path={path} reason={reason} peer_id={} udp_tx_bytes={} udp_rx_bytes={} tcp_tx_bytes={} tcp_rx_bytes={} relay_admitted_bytes={}",
+        log::info!("peer payload path={path} reason={reason} peer_id={} udp_tx_bytes={} udp_rx_bytes={} tcp_tx_bytes={} tcp_rx_bytes={} relay_admitted_bytes={} last_routed_path={} last_direct_tx_path={} recovery_queue_full_drops={}",
             self.peer_id, self.tx[0].load(Ordering::Relaxed), self.rx[0].load(Ordering::Relaxed),
             self.tx[1].load(Ordering::Relaxed), self.rx[1].load(Ordering::Relaxed),
-            self.relay.load(Ordering::Relaxed));
+            self.relay.load(Ordering::Relaxed), self.last_routed_path().unwrap_or("none"),
+            self.last_direct_tx_path().unwrap_or("none"),
+            self.recovery_queue_full_drops.load(Ordering::Relaxed));
     }
 }
 
@@ -372,8 +397,9 @@ fn admit(
     transport: PeerDirectTransport,
     packet: &[u8],
     now: Instant,
-) -> (Option<Carrier>, bool) {
+) -> (Option<Carrier>, Option<Carrier>) {
     let mut preferred = None;
+    let mut admitted = None;
     for &carrier in preferred_carriers(transport) {
         let slot = lock_or_recover(&outlets[carrier.index()], "peer::outlet");
         if let Some(out) = slot.as_ref().filter(|out| !out.queue.is_closed()) {
@@ -383,13 +409,18 @@ fn admit(
             } else if !proof.trial_ready(packet.len(), now) {
                 continue;
             }
-            if let Ok(permit) = out.queue.try_reserve() {
-                permit.send(packet.to_vec());
-                return (preferred, true);
+            if admitted.is_none() {
+                if let Ok(permit) = out.queue.try_reserve() {
+                    permit.send(packet.to_vec());
+                    admitted = Some(carrier);
+                }
+            }
+            if preferred.is_some() && admitted.is_some() {
+                break;
             }
         }
     }
-    (preferred, false)
+    (preferred, admitted)
 }
 
 struct Sink {
@@ -418,8 +449,14 @@ impl Pair {
     fn recover_unsent(&self, packet: Vec<u8>) {
         let len = packet.len();
         // The recovery queue belongs to the primary session, independent of this grant.
-        if self.sink.recovery.try_send(packet).is_ok() {
-            self.stats.relay.fetch_add(len as u64, Ordering::Relaxed);
+        match self.sink.recovery.try_send(packet) {
+            Ok(()) => self.stats.note_relay(len),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.stats
+                    .recovery_queue_full_drops
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
         }
     }
 
@@ -633,7 +670,7 @@ impl Controller {
         }
     }
 
-    fn try_send(&self, packet: &[u8]) -> bool {
+    fn try_send(&self, packet: &[u8], relay_available: bool) -> bool {
         let c = self;
         let mut consent = lock_or_recover(&c.consent, "peer::consent");
         let now = Instant::now();
@@ -642,20 +679,21 @@ impl Controller {
             .current
             .as_ref()
             .filter(|pair| pair.authorized(&consent, now));
-        let (preferred, admitted) = authorized.map_or((None, false), |pair| {
+        let (preferred, admitted) = authorized.map_or((None, None), |pair| {
             pair.last_tx_len.store(packet.len(), Ordering::Relaxed);
             admit(&pair.outlets, c.sink.transport, packet, now)
         });
         drop(consent);
-        if !admitted {
-            c.stats
-                .relay
-                .fetch_add(packet.len() as u64, Ordering::Relaxed);
+        if let Some(carrier) = admitted {
+            c.stats.note_route(carrier.route());
+        } else if relay_available {
+            c.stats.note_relay(packet.len());
         }
         // Packet sizes and queues can favor different paths within one flow.
         // The supervisor logs the latest decision at a bounded rate.
-        c.stats.note_preferred(preferred, authorized.is_some());
-        admitted
+        c.stats
+            .note_preferred(preferred, authorized.is_some(), c.sink.transport);
+        admitted.is_some()
     }
 
     fn holds_unusable_slot(&mut self, now: Instant, lifecycle: bool) -> bool {
@@ -681,7 +719,7 @@ impl Controller {
     }
 
     fn retire(&mut self) {
-        self.stats.previous.store(5, Ordering::Relaxed);
+        self.stats.set_preferred(PreferredPath::Shutdown);
         if let Some(old) = self.current.take() {
             old.retired.store(true, Ordering::Release);
         }
@@ -849,7 +887,7 @@ impl DirectPaths {
         }
     }
 
-    pub(super) fn try_send(&self, packet: &[u8]) -> bool {
+    pub(super) fn try_send(&self, packet: &[u8], relay_available: bool) -> bool {
         let Some(s) = &self.0 else {
             return false;
         };
@@ -870,7 +908,7 @@ impl DirectPaths {
                     .and_then(|pair| pair.grant.lan.as_ref());
                 addresses_allowed(controller.pair, lan, ip.source, ip.destination)
             })
-            .is_some_and(|index| s.controllers[index].try_send(packet))
+            .is_some_and(|index| s.controllers[index].try_send(packet, relay_available))
     }
 
     pub(super) async fn recv_fallback(&mut self) -> Vec<u8> {
@@ -1455,15 +1493,10 @@ impl Drop for Unsent<'_> {
 }
 
 fn is_udp_size_error(which: Carrier, error: &anyhow::Error) -> bool {
-    #[cfg(target_os = "windows")]
-    const MESSAGE_TOO_LARGE: i32 = 10040; // WSAEMSGSIZE
-    #[cfg(not(target_os = "windows"))]
-    const MESSAGE_TOO_LARGE: i32 = libc::EMSGSIZE;
     which == Carrier::Udp
         && error
             .downcast_ref::<std::io::Error>()
-            .and_then(std::io::Error::raw_os_error)
-            == Some(MESSAGE_TOO_LARGE)
+            .is_some_and(super::udp_message_too_large)
 }
 
 async fn pump(
@@ -1647,6 +1680,9 @@ async fn pump(
                     let now = Instant::now();
                     let framed = {
                         let mut proof = lock_or_recover(&out.proof, "peer::proof");
+                        if which == Carrier::Udp && (proof.slow_probe || proof.idle(now)) {
+                            tick.reset_immediately();
+                        }
                         proof.note_payload(now);
                         if proof.ready_for(packet.len(), now) {
                             proof.sample(&packet, now)
@@ -1675,6 +1711,7 @@ async fn pump(
                         continue;
                     }
                     pair.stats.tx[which.index()].fetch_add(packet.len() as u64, Ordering::Relaxed);
+                    pair.stats.note_direct_tx(which.route());
                     pair.sink
                         .activity
                         .fetch_add(packet.len() as u64, Ordering::Relaxed);
@@ -1762,10 +1799,19 @@ mod tests {
         });
         assert_eq!(relay.try_recv().unwrap(), [1, 2, 3]);
         assert_eq!(pair.stats.relay.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            pair.stats.recovery_queue_full_drops.load(Ordering::Relaxed),
+            1
+        );
+        assert_eq!(pair.stats.last_routed_path(), Some("server"));
         relay.close();
         pair.recover_unsent(vec![6]);
         assert!(relay.try_recv().is_err());
         assert_eq!(pair.stats.relay.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            pair.stats.recovery_queue_full_drops.load(Ordering::Relaxed),
+            1
+        );
     }
 
     #[test]
@@ -1834,39 +1880,65 @@ mod tests {
         let (tcp, mut tcp_rx) = lane();
         let slots = [udp, tcp];
         let auto = PeerDirectTransport::Auto;
-        assert_eq!(admit(&slots, auto, b"udp", now), (Some(Carrier::Udp), true));
-        assert_eq!(admit(&slots, auto, b"tcp", now), (Some(Carrier::Udp), true));
+        assert_eq!(
+            admit(&slots, auto, b"udp", now),
+            (Some(Carrier::Udp), Some(Carrier::Udp))
+        );
+        assert_eq!(
+            admit(&slots, auto, b"tcp", now),
+            (Some(Carrier::Udp), Some(Carrier::Tcp))
+        );
         assert_eq!(
             admit(&slots, auto, b"relay", now),
-            (Some(Carrier::Udp), false)
+            (Some(Carrier::Udp), None)
         );
         assert_eq!(udp_rx.try_recv().unwrap(), b"udp");
         assert_eq!(tcp_rx.try_recv().unwrap(), b"tcp");
         let prefer_tcp = PeerDirectTransport::PreferTcp;
         assert_eq!(
             admit(&slots, prefer_tcp, b"preferred", now),
-            (Some(Carrier::Tcp), true)
+            (Some(Carrier::Tcp), Some(Carrier::Tcp))
         );
         assert_eq!(
             admit(&slots, prefer_tcp, b"spill", now),
-            (Some(Carrier::Tcp), true)
+            (Some(Carrier::Tcp), Some(Carrier::Udp))
         );
         assert_eq!(
             admit(&slots, PeerDirectTransport::TcpOnly, b"relay", now),
-            (Some(Carrier::Tcp), false)
+            (Some(Carrier::Tcp), None)
         );
         assert_eq!(tcp_rx.try_recv().unwrap(), b"preferred");
         assert_eq!(udp_rx.try_recv().unwrap(), b"spill");
         drop(udp_rx);
         assert_eq!(
             admit(&slots, PeerDirectTransport::UdpOnly, b"relay", now),
-            (None, false)
+            (None, None)
         );
-        assert_eq!(admit(&slots, auto, b"tcp", now), (Some(Carrier::Tcp), true));
         assert_eq!(
-            admit(&slots, auto, b"relay", now + PROOF_TTL),
-            (None, false)
+            admit(&slots, auto, b"tcp", now),
+            (Some(Carrier::Tcp), Some(Carrier::Tcp))
         );
+        assert_eq!(admit(&slots, auto, b"relay", now + PROOF_TTL), (None, None));
+    }
+
+    #[test]
+    fn peer_snapshot_distinguishes_policy_route_and_successful_direct_send() {
+        let stats = Counts::new("10.76.0.3".parse().unwrap(), 1);
+        stats.note_preferred(Some(Carrier::Tcp), true, PeerDirectTransport::PreferTcp);
+        assert_eq!(stats.path(), ("tcp", "tcp_preferred"));
+        stats.note_preferred(Some(Carrier::Tcp), true, PeerDirectTransport::TcpOnly);
+        assert_eq!(stats.path(), ("tcp", "tcp_only"));
+
+        stats.note_preferred(Some(Carrier::Udp), true, PeerDirectTransport::Auto);
+        stats.note_route(PeerRoute::Tcp);
+        assert_eq!(stats.snapshot()["last_routed_path"], "tcp");
+        assert!(stats.snapshot()["last_direct_tx_path"].is_null());
+        stats.note_direct_tx(PeerRoute::Tcp);
+        stats.note_relay(100);
+        let snapshot = stats.snapshot();
+        assert_eq!(snapshot["path"], "udp");
+        assert_eq!(snapshot["last_routed_path"], "server");
+        assert_eq!(snapshot["last_direct_tx_path"], "tcp");
     }
 
     fn v4(src: Ipv4Addr, dst: Ipv4Addr, header_len: usize) -> Vec<u8> {

@@ -131,8 +131,10 @@
                     @click="detailView = 'overview'">Overview</button>
             <button type="button" :aria-pressed="detailView === 'configuration'"
                     @click="detailView = 'configuration'">Configuration</button>
-            <button type="button" :aria-pressed="detailView === 'peers' || detailView === 'offices'"
-                    @click="detailView = 'peers'">Direct peers</button>
+            <button type="button" x-show="peerSupported" :aria-pressed="detailView === 'peers' || detailView === 'offices'"
+                    @click="selectPeers()">Direct peers</button>
+            <button type="button" x-show="!peerSupported" :aria-pressed="detailView === 'offices'"
+                    @click="openOfficeRoutes()">Subnet routes</button>
           </div>
         </div>
 
@@ -450,6 +452,7 @@ function transportHealthPage() {
     query: '', statusFilter: 'all', selectedName: null, generatedAt: 0, timer: null,
     recentDeadline: 0, recentExpiryTimer: null,
     detailView: 'overview', detailSequence: 0,
+    peerSupported: '{{transportPeerSupported}}' !== 'false',
     officeAccounts: [], officeSelected: [], officePlan: null, officeError: '', officeMessage: '',
     officeLoading: false, officeBusy: false, officeRequest: 0,
     dropHistory: {}, peerSearch: '', peerPath: '',
@@ -607,7 +610,11 @@ function transportHealthPage() {
         const dialog = this.$refs.details;
         if (this.selectedName === profile.name && dialog && !dialog.open) dialog.showModal();
       });
-      this.refreshPeers();
+    },
+    selectPeers() {
+      if (!this.peerSupported) return;
+      this.detailView = 'peers';
+      return this.refreshPeers();
     },
     closeDetails() {
       const dialog = this.$refs?.details;
@@ -735,7 +742,8 @@ function transportHealthPage() {
     },
     async refreshPeers(background = false) {
       const profile = this.selectedName;
-      if (!profile || this.destroyed || !this.workerOk || (background && this.peerLoading)) return;
+      if (!profile || this.destroyed || !this.workerOk || !this.peerSupported ||
+          this.detailView !== 'peers' || (background && this.peerLoading)) return;
       const sequence = ++this.peerSequence;
       this.peerLoading = true;
       try {

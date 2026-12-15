@@ -18,6 +18,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use zeroize::Zeroizing;
 
 const UDP_BUDGET: usize = pmtu::BASE;
+const MAX_SIZE_RETRIES: usize = 2;
 const MAGIC: &[u8; 4] = b"QPH1";
 const HEADER: usize = 4 + 12 + 3;
 const TAG: usize = 16;
@@ -302,7 +303,10 @@ impl Handshake {
             },
             codec: PacketCodec::new_peer(tx, auth.cipher),
             next_id: 0,
+            fallback_budget: UDP_BUDGET,
             pmtu: None,
+            #[cfg(test)]
+            datagram_limit: None,
         };
         let receiver = DatagramReceiver {
             socket,
@@ -480,7 +484,24 @@ pub(in super::super) struct DatagramSender {
     cipher: super::PeerCipher,
     frag: Zeroizing<[u8; 32]>,
     next_id: u64,
+    fallback_budget: usize,
     pmtu: Option<TxPmtu>,
+    #[cfg(test)]
+    datagram_limit: Option<usize>,
+}
+
+fn smaller_udp_budget(current: usize, kernel_payload: Option<usize>) -> usize {
+    // This is a conservative datagram size on either address family. A peer
+    // already accepts authenticated fragments of this size without PMTU negotiation.
+    let floor = data_frag::IPV4_MIN_UDP_PAYLOAD;
+    let fallback = if current > UDP_BUDGET {
+        UDP_BUDGET
+    } else {
+        floor.min(current)
+    };
+    kernel_payload
+        .filter(|&payload| (floor..current).contains(&payload))
+        .map_or(fallback, |payload| payload.min(UDP_BUDGET))
 }
 
 impl DatagramSender {
@@ -542,6 +563,14 @@ impl DatagramSender {
     }
 
     async fn send_datagram(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.datagram_limit.is_some_and(|limit| bytes.len() > limit) {
+            #[cfg(target_os = "windows")]
+            let code = 10040;
+            #[cfg(not(target_os = "windows"))]
+            let code = libc::EMSGSIZE;
+            return Err(io::Error::from_raw_os_error(code));
+        }
         let expanded = bytes.len() > UDP_BUDGET;
         if let Some(state) = &mut self.pmtu {
             state.df.set(expanded)?;
@@ -554,15 +583,44 @@ impl DatagramSender {
     }
 
     pub(super) async fn send(&mut self, body: &[u8]) -> Result<()> {
-        let budget = self.pmtu.as_mut().map_or(UDP_BUDGET, |state| {
-            state.discovery.budget(std::time::Instant::now())
-        });
+        let mut budget = self
+            .pmtu
+            .as_mut()
+            .map(|state| state.discovery.budget(std::time::Instant::now()))
+            .filter(|&budget| budget > UDP_BUDGET)
+            .unwrap_or(self.fallback_budget);
         let record = self.codec.encrypt_packet(body, &[])?;
-        let result = self.send_record(&record, budget).await;
-        if result.is_err() && budget > UDP_BUDGET {
-            if let Some(state) = &mut self.pmtu {
-                state.discovery.downshift(std::time::Instant::now());
+        let mut result = self.send_record(&record, budget).await;
+        for _ in 0..MAX_SIZE_RETRIES {
+            if !result
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<io::Error>())
+                .is_some_and(super::super::udp_message_too_large)
+            {
+                break;
             }
+            if budget > UDP_BUDGET {
+                if let Some(state) = &mut self.pmtu {
+                    state.discovery.downshift(std::time::Instant::now());
+                }
+            }
+            let kernel_payload = self.socket.peer_addr().ok().and_then(|peer| {
+                let ipv6 = peer.is_ipv6();
+                let mtu = crate::protocol::pmtu::socket_path_mtu(&self.socket, ipv6)?;
+                (mtu as usize).checked_sub(if ipv6 { 48 } else { 28 })
+            });
+            let next_budget = smaller_udp_budget(budget, kernel_payload);
+            if next_budget < budget {
+                log::debug!(
+                    "Direct UDP TX UDP payload budget {budget} -> {next_budget} after EMSGSIZE"
+                );
+            }
+            budget = next_budget;
+            self.fallback_budget = self.fallback_budget.min(budget);
+            // Reuse the ciphertext. send_record assigns a new fragment ID so
+            // any prefix from the previous attempt cannot mix with this one.
+            result = self.send_record(&record, budget).await;
         }
         result
     }
@@ -602,8 +660,7 @@ impl DatagramReceiver {
     pub(super) async fn recv(&mut self) -> Result<Vec<u8>> {
         loop {
             let n = match self.socket.recv(&mut self.buffer).await {
-                #[cfg(target_os = "windows")]
-                Err(error) if error.raw_os_error() == Some(10040) => continue,
+                Err(error) if super::super::udp_message_too_large(&error) => continue,
                 result => result?,
             };
             // Unix truncates excess bytes; the extra buffer byte detects that case.
@@ -663,6 +720,60 @@ impl DatagramReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_udp_size_retries_can_go_below_the_legacy_budget() {
+        let floor = data_frag::IPV4_MIN_UDP_PAYLOAD;
+        assert_eq!(smaller_udp_budget(1452, None), UDP_BUDGET);
+        assert_eq!(smaller_udp_budget(1452, Some(1400)), UDP_BUDGET);
+        assert_eq!(smaller_udp_budget(1452, Some(1040)), 1040);
+        assert_eq!(smaller_udp_budget(UDP_BUDGET, Some(1040)), 1040);
+        assert_eq!(smaller_udp_budget(UDP_BUDGET, Some(1452)), floor);
+        assert_eq!(smaller_udp_budget(1040, None), floor);
+        assert_eq!(smaller_udp_budget(floor, Some(floor - 1)), floor);
+    }
+
+    #[tokio::test]
+    async fn direct_udp_retries_emsgsize_and_delivers_to_a_legacy_receiver() {
+        let tx = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let rx = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        tx.connect(rx.local_addr().unwrap()).await.unwrap();
+        rx.connect(tx.local_addr().unwrap()).await.unwrap();
+        let key = [42; 32];
+        let cipher = super::super::PeerCipher::ChaCha20Poly1305;
+        let mut send = DatagramSender {
+            socket: tx,
+            codec: PacketCodec::new_peer(&key, cipher),
+            cipher,
+            frag: Zeroizing::new(derive_data_frag_key(&key)),
+            next_id: 0,
+            fallback_budget: UDP_BUDGET,
+            pmtu: None,
+            datagram_limit: Some(1100),
+        };
+        let mut recv = DatagramReceiver {
+            socket: rx,
+            codec: PacketCodec::new_peer(&key, cipher),
+            frag: Zeroizing::new(derive_data_frag_key(&key)),
+            reassembler: data_frag::DataReassembler::new(),
+            buffer: vec![0; UDP_BUDGET + 1],
+            last: None,
+            pmtu: None,
+        };
+        let packet = vec![0x45; 1800];
+        send.send(&packet).await.unwrap();
+        assert_eq!(send.next_id, 2);
+        assert_eq!(send.fallback_budget, data_frag::IPV4_MIN_UDP_PAYLOAD);
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), recv.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            packet
+        );
+        send.send(&packet).await.unwrap();
+        assert_eq!(send.next_id, 3);
+    }
 
     #[test]
     fn native_peer_udp_handshake_reorders_and_authenticates_fragments() {

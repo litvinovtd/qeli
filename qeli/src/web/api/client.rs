@@ -858,9 +858,26 @@ pub async fn connect(
     State(state): State<Arc<ServerState>>,
     _g: auth::AuthGuard,
     Path(name): Path<String>,
+    headers: HeaderMap,
 ) -> Json<Value> {
+    let expected = match headers.get("x-qeli-revision").map(|value| value.to_str()) {
+        None => None,
+        Some(Ok(value))
+            if value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            Some(value)
+        }
+        _ => return Json(super::err_json("Expected a valid client profile revision")),
+    };
     let _write_guard = state.config_write_lock.lock().await;
-    match state.client_manager.connect(&name).await {
+    match state
+        .client_manager
+        .connect_if_revision(&name, expected)
+        .await
+    {
         Ok(()) => Json(json!({ "ok": true, "message": format!("connecting '{name}'") })),
         Err(e) => Json(super::err_json(e.to_string())),
     }

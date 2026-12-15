@@ -53,6 +53,7 @@ type Records = BTreeMap<String, TokenRecord>;
 #[derive(Serialize)]
 pub struct TokenInfo {
     pub name: String,
+    pub revision: String,
     pub issued_at: u64,
     pub scope: Scope,
     pub expires_at: Option<u64>,
@@ -110,6 +111,7 @@ pub fn list(path: &Path) -> Result<Vec<TokenInfo>> {
         .into_iter()
         .map(|(name, record)| TokenInfo {
             name,
+            revision: token_revision(&record),
             issued_at: record.issued_at,
             scope: record.scope,
             expires_at: record.expires_at,
@@ -117,6 +119,17 @@ pub fn list(path: &Path) -> Result<Vec<TokenInfo>> {
         })
         .collect())
 }
+
+fn token_revision(record: &TokenRecord) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"qeli-api-token-revision-v1\0");
+    hasher.update(record.digest);
+    URL_SAFE_NO_PAD.encode(hasher.finalize())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The API token changed or was removed. Reload the token list before retrying.")]
+pub(crate) struct TokenRevisionConflict;
 
 pub fn valid_format(token: &str) -> bool {
     token.strip_prefix(PREFIX).is_some_and(|secret| {
@@ -202,6 +215,15 @@ fn verify(path: &Path, token: &str) -> Result<bool> {
 }
 
 pub fn change(path: &Path, name: &str, action: Change) -> Result<Option<String>> {
+    change_if_revision(path, name, action, None)
+}
+
+pub(crate) fn change_if_revision(
+    path: &Path,
+    name: &str,
+    action: Change,
+    expected_revision: Option<&str>,
+) -> Result<Option<String>> {
     if name.is_empty()
         || name.trim() != name
         || name.chars().count() > 64
@@ -213,6 +235,11 @@ pub fn change(path: &Path, name: &str, action: Change) -> Result<Option<String>>
     let _guard = crate::util::FileLock::acquire_timeout(path, Duration::from_secs(5))?;
     let mut records = read(path)?;
     let existing = records.get(name);
+    if let Some(expected) = expected_revision {
+        if !existing.is_some_and(|record| token_revision(record) == expected) {
+            return Err(TokenRevisionConflict.into());
+        }
+    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let issuance = matches!(
         action,
@@ -296,6 +323,33 @@ pub fn change(path: &Path, name: &str, action: Change) -> Result<Option<String>>
 pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn token_mutations_match_the_reviewed_generation_under_the_store_lock() {
+        let dir = TestDirectory::new();
+        let store = dir.path().join("tokens.json");
+        let first = change(&store, "automation", Change::Issue)
+            .unwrap()
+            .unwrap();
+        let reviewed = list(&store).unwrap().remove(0).revision;
+        // Updating last-used metadata must not invalidate an unchanged token.
+        assert!(verify(&store, &first).unwrap());
+        assert_eq!(list(&store).unwrap()[0].revision, reviewed);
+        let fresh = change_if_revision(&store, "automation", Change::Rotate, Some(&reviewed))
+            .unwrap()
+            .unwrap();
+        for action in [Change::Rotate, Change::Revoke] {
+            let failure =
+                change_if_revision(&store, "automation", action, Some(&reviewed)).unwrap_err();
+            assert!(failure.is::<TokenRevisionConflict>());
+            assert!(verify(&store, &fresh).unwrap());
+        }
+        let latest = list(&store).unwrap().remove(0).revision;
+        assert_ne!(reviewed, latest);
+        change_if_revision(&store, "automation", Change::Revoke, Some(&latest)).unwrap();
+        change(&store, "automation", Change::Issue).unwrap();
+        assert!(change_if_revision(&store, "automation", Change::Revoke, Some(&latest)).is_err());
+    }
 
     pub(crate) struct TestDirectory(PathBuf);
 

@@ -147,8 +147,11 @@ impl Discovery {
     pub(super) fn budget(&mut self, now: Instant) -> usize {
         match self.confirmed {
             Some((size, until)) if now < until => size,
-            Some((_, _)) => {
-                self.restart(now, self.max());
+            Some((size, _)) => {
+                self.restart(now, self.upper);
+                // Idle paths stop probing. Use the stale size only for a new
+                // probe, and keep data at the baseline until the peer answers.
+                self.candidate = Some(size);
                 BASE
             }
             None => BASE,
@@ -360,6 +363,34 @@ mod tests {
             assert_eq!(path.budget(now), PREFERRED);
             assert!(path.probe(now).is_none());
         }
+    }
+
+    #[test]
+    fn after_idle_revalidates_the_last_size_and_searches_lower_if_it_fails() {
+        let opened = Instant::now();
+        let mut path = start(true, opened);
+        negotiate(&mut path, CEILING, opened);
+        let preferred = path.probe(opened).unwrap();
+        path.acknowledge(preferred.ack(0), opened);
+        let largest = path.probe(opened).unwrap();
+        path.acknowledge(largest.ack(0), opened);
+        assert_eq!(path.budget(opened), CEILING);
+
+        let now = opened + VALID_FOR;
+        assert_eq!(path.budget(now), BASE);
+        let probe = path.probe(now).unwrap();
+        assert_eq!(probe.size, CEILING);
+        path.acknowledge(largest.ack(0), now);
+        assert_eq!(path.budget(now), BASE);
+        path.acknowledge(probe.ack(0), now);
+        assert_eq!(path.budget(now), CEILING);
+
+        let now = now + VALID_FOR;
+        assert_eq!(path.probe(now).unwrap().size, CEILING);
+        assert_eq!(path.probe(now + PROBE_TIMEOUT).unwrap().size, CEILING);
+        let now = now + 2 * PROBE_TIMEOUT;
+        assert!(path.probe(now).unwrap().size < CEILING);
+        assert_eq!(path.budget(now), BASE);
     }
 
     #[test]
