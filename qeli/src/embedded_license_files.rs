@@ -2,7 +2,7 @@
 // LZ4 block storage only; every exported byte remains canonical.
 pub const UNPACKED_LEN: usize = 4413954;
 #[rustfmt::skip]
-pub const UNPACKED_SHA256: [u8; 32] = [179, 157, 92, 246, 77, 104, 175, 221, 7, 51, 76, 226, 232, 7, 177, 183, 79, 202, 204, 237, 48, 80, 166, 79, 200, 33, 136, 128, 12, 165, 221, 210];
+pub const UNPACKED_SHA256: [u8; 32] = [237, 42, 6, 190, 43, 33, 164, 69, 0, 73, 61, 220, 20, 110, 66, 234, 117, 215, 151, 172, 147, 34, 22, 8, 42, 182, 139, 252, 96, 127, 133, 238];
 pub const PACKED: &[u8] = include_bytes!("embedded_licenses.lz4");
 #[rustfmt::skip]
 pub const FILES: &[(&str, usize, usize)] = &[
