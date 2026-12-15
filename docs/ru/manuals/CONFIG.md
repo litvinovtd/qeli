@@ -1927,6 +1927,7 @@ UDP/QUIC-настройки нет. Возможность активна тол
 | `pull_routes` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | Принимать только серверные pushed routes; `false` сохраняет local routes, gateway и обязательные tunnel DNS routes; переносится в qeli:// |
 | `peer_direct` | `false` | ✓* | ✓* | ✓* | ✓* | ✓* | Разрешить автоматическую прямую связь с клиентами профиля. Согласие остаётся в локальном INI. |
 | `peer_direct_idle` | `false` | ✓* | ✓* | ✓* | ✓* | ✓* | Сохранять проверенную прямую связь VPN-пары в простое. Требует включения на обоих клиентах. |
+| `peer_direct_udp_pmtu` | `true` | ✓* | ✓* | ✓* | ✓* | ✓* | Искать допустимый размер пакета на прямом UDP-пути выше внутренней базы 1280 байт. При `false` проверяется только базовый размер. Не меняет MTU TUN или основное подключение к серверу. [Подробности](DIRECT-PEER.md). |
 | `peer_direct_transport` | `auto` | ✓* | ✓* | ✓* | ✓* | ✓* | Выбор прямого транспорта. Допустимы `auto`, `prefer_tcp`, `udp_only`, `tcp_only`. |
 | `peer_direct_cipher` | `auto` | ✓* | ✓* | ✓* | ✓* | ✓* | Шифр прямого TCP/UDP для клиента. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
 | `windows_disable_sharing` | `false` | — | ✓ | — | — | — | Отключать Microsoft sharing и LLDP/LLTD discovery только на своём Wintun, с проверкой GUID/LUID и результата; не применяется к WinDivert |
