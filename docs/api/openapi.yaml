@@ -8857,6 +8857,18 @@ components:
       properties:
         firewall:
           $ref: '#/components/schemas/ServerFirewallMode'
+        isolate_profiles:
+          type: boolean
+          default: true
+          description: Isolate VPN peers on different profiles in the Qeli data plane.
+          x-qeli-ru: Изолировать клиентов разных профилей на уровне Qeli.
+        inter_profile_allow:
+          type: array
+          maxItems: 256
+          items:
+            type: string
+          description: Bidirectional exceptions in profile/user <-> profile/user form.
+          x-qeli-ru: Двусторонние исключения в формате профиль/логин <-> профиль/логин.
         profiles:
           type: array
           items:

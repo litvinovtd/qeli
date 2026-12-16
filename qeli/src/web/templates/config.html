@@ -98,6 +98,25 @@
         </div>
       </div>
 
+      <div class="card p-5">
+        <h3 class="text-sm font-semibold text-white mb-4">Inter-profile access</h3>
+        <label class="flex items-center gap-2">
+          <input type="checkbox" x-model="cfg.isolate_profiles" @change="markDirty()" aria-describedby="profile-isolation-help">
+          <span>Isolate clients on different profiles</span>
+        </label>
+        <p id="profile-isolation-help" class="field-desc mt-2">Qeli blocks traffic between profiles without changing the system firewall. Same-profile client access is configured separately.</p>
+        <p class="field-desc mt-2">Exceptions are bidirectional and apply to the two named accounts only. Save and restart the VPN worker to apply.</p>
+        <div class="space-y-2 mt-3">
+          <template x-for="(_, index) in cfg.inter_profile_allow" :key="index">
+            <div class="flex items-center gap-2">
+              <input class="inp" type="text" x-model="cfg.inter_profile_allow[index]" @input="markDirty()" placeholder="office/alice &lt;-&gt; backup/bob" aria-label="Inter-profile exception">
+              <button type="button" class="btn btn-secondary" @click="cfg.inter_profile_allow.splice(index, 1); markDirty()">Remove</button>
+            </div>
+          </template>
+        </div>
+        <button type="button" class="btn btn-secondary mt-3" @click="cfg.inter_profile_allow.push(''); markDirty()">Add peer pair</button>
+      </div>
+
       <!-- Auth -->
       <div class="card p-5">
         <h3 class="text-sm font-semibold text-white mb-4 flex items-center gap-2">
@@ -1840,7 +1859,7 @@
 <script>
 function configPage() {
   return {
-    cfg: { profiles: [], auth: { brute_force: {} }, logging: {}, web: { brute_force: {} } },
+    cfg: { profiles: [], isolate_profiles: true, inter_profile_allow: [], auth: { brute_force: {} }, logging: {}, web: { brute_force: {} } },
     defaultProfile: null,   // canonical new-profile template from /api/config/defaults
     defaultsError: '',
     loaded: false,
@@ -1975,6 +1994,10 @@ function configPage() {
           const next = JSON.parse(JSON.stringify(cfg));
           // The server omits its default mode from the serialized config.
           next.firewall ??= 'managed';
+          next.isolate_profiles ??= true;
+          next.inter_profile_allow ??= [];
+          if (typeof next.isolate_profiles !== 'boolean' || !Array.isArray(next.inter_profile_allow)
+              || next.inter_profile_allow.some(pair => typeof pair !== 'string')) throw new Error('Invalid configuration response');
           next.auth ||= {}; next.web ||= {}; next.logging ||= {};
           next.auth.brute_force = Object.assign({enabled:true,max_attempts:5,window_secs:300,lockout_secs:900}, next.auth.brute_force);
           next.web.brute_force = Object.assign({enabled:true,max_attempts:5,window_secs:300,lockout_secs:900}, next.web.brute_force);

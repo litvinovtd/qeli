@@ -562,7 +562,7 @@ as a container on MikroTik CHR:
 firewall = external
 ```
 
-Qeli creates an IPv4 TUN but does not install NAT, forwarding or DNS firewall
+Qeli creates an IPv4, IPv6 or dual-stack TUN but does not install NAT, forwarding or DNS firewall
 rules, or write network sysctls. The saved `routing.nat.enabled` and
 `routing.forward_private` values are preserved but not applied by Qeli.
 `routing.client_to_client` keeps its normal behavior. For transit, the
@@ -570,9 +570,13 @@ administrator enables IPv4 forwarding **in the container's network namespace**
 and configures the firewall path. RouterOS can NAT on WAN if it has a return
 route to the VPN pool through the container's veth address.
 
-This mode supports IPv4 TUN only. Built-in DNS can listen on port 53 without
-automatic INPUT/REDIRECT rules. Network hooks in enabled profiles and outbound
-tunnels launched from the panel are incompatible with `external`.
+Built-in DNS can listen on port 53 without automatic INPUT/REDIRECT rules.
+Network hooks in enabled profiles, TAP, and outbound profiles from the panel are
+incompatible with `external`. Use `routing.ipv6.mode = manual` for externally
+managed IPv6 transit, with forwarding and a return route to the VPN prefix
+provided outside Qeli. Saved `route` and `nat66` do not install rules in this mode.
+`off` still limits IPv6 to the profile and its TUN address; Qeli blocks transit
+itself without ip6tables. An explicitly configured NDP proxy is a separate option.
 
 Use a trusted configuration file and fully restart Qeli (restart the container
 on RouterOS). Keep the same state directory (`STATE_DIRECTORY`, normally
@@ -582,6 +586,31 @@ recover or rewrite them. Pending entries or an unreadable journal block startup.
 On an existing installation, finish and verify cleanup in its original network
 environment first. Do not remove journals or substitute an empty directory:
 older versions may have left rules without journal records.
+
+### Peer isolation across profiles
+
+`[server] isolate_profiles = true` (the default) isolates IPv4/IPv6 peers on
+different profiles inside Qeli, even in one container without a system firewall.
+The check covers VPN pools and networks behind active peers (`client_subnet`,
+excluding `/0` exit routes). `routing.client_to_client` still controls access
+**within** one profile.
+
+```ini
+[server]
+isolate_profiles = true
+inter_profile_allow = office/alice <-> backup/bob
+```
+
+Add up to 256 `inter_profile_allow` entries. Each entry names two endpoints on
+different profiles, using their exact, case-sensitive profile names and logins.
+Entries are bidirectional; wildcards and duplicate pairs are not supported.
+Qeli verifies the live sessions and relays permitted packets through the server, not
+through Direct Peer or system forwarding. The client must route the remote peer
+or its network over the VPN. Exceptions do not override the user's allowed
+networks or IPv6 `routing.ipv6.mode = off`. Disabling `isolate_profiles` keeps the
+stored exceptions but stops Qeli's inter-profile filter; system routes and firewall
+rules (including `managed` rules) still apply. The setting is on Configuration →
+General → Inter-profile access and takes effect after a VPN worker restart.
 
 ## Server network-rule cleanup
 

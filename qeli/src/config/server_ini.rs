@@ -5,6 +5,7 @@
 //! ```ini
 //! [server]
 //! firewall = managed
+//! isolate_profiles = true
 //!
 //! [auth]
 //! users_file = /etc/qeli/users.conf
@@ -145,6 +146,29 @@ impl ServerConfig {
         };
         let mut cfg = ServerConfig {
             firewall,
+            isolate_profiles: match doc
+                .section("server")
+                .map(|section| section.all("isolate_profiles"))
+            {
+                None => true,
+                Some(values) => match values.as_slice() {
+                    [] => true,
+                    [value] if value.eq_ignore_ascii_case("true") => true,
+                    [value] if value.eq_ignore_ascii_case("false") => false,
+                    [_] => anyhow::bail!("[server] isolate_profiles must be true or false"),
+                    _ => anyhow::bail!("[server] isolate_profiles must appear at most once"),
+                },
+            },
+            inter_profile_allow: doc
+                .section("server")
+                .map(|section| {
+                    section
+                        .all("inter_profile_allow")
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
             auth: doc
                 .section("auth")
                 .map(auth_from)
@@ -196,6 +220,7 @@ impl ServerConfig {
         if cfg.profiles.is_empty() {
             anyhow::bail!("server config: at least one [profile:<name>] section is required");
         }
+        cfg.validate_inter_profile_policy()?;
         Ok(cfg)
     }
 
@@ -204,9 +229,20 @@ impl ServerConfig {
     /// which is emitted as a trailing `desc=` taking the rest of the line.
     pub fn to_ini_string(&self) -> String {
         let mut doc = IniDoc::new();
-        if !self.firewall.is_managed() {
+        if !self.firewall.is_managed()
+            || !self.isolate_profiles
+            || !self.inter_profile_allow.is_empty()
+        {
             let mut server = Section::new("server", None);
-            put(&mut server, "firewall", self.firewall);
+            if !self.firewall.is_managed() {
+                put(&mut server, "firewall", self.firewall);
+            }
+            if !self.isolate_profiles {
+                put(&mut server, "isolate_profiles", self.isolate_profiles);
+            }
+            for pair in &self.inter_profile_allow {
+                server.set("inter_profile_allow", pair.as_str());
+            }
             doc.push(server);
         }
         doc.push(auth_to(&self.auth));
@@ -1612,6 +1648,34 @@ mod tests {
         assert!(
             crate::config::parse_server_config("[profile:main]\nfirewall = external\n").is_err()
         );
+    }
+
+    #[test]
+    fn profile_isolation_defaults_on_and_policy_round_trips() {
+        let profiles = "[profile:office]\n[profile:backup]\n";
+        assert!(
+            crate::config::parse_server_config(profiles)
+                .unwrap()
+                .isolate_profiles
+        );
+        let ini = format!("[server]\nisolate_profiles = false\ninter_profile_allow = office/alice <-> backup/bob\n{profiles}");
+        let config = crate::config::parse_server_config(&ini).unwrap();
+        assert!(!config.isolate_profiles);
+        let config =
+            crate::config::decode_server_form(serde_json::to_value(config).unwrap()).unwrap();
+        let reread = crate::config::parse_server_config(&config.to_ini_string()).unwrap();
+        assert!(!reread.isolate_profiles);
+        assert_eq!(reread.inter_profile_allow, ["office/alice <-> backup/bob"]);
+        for bad in [
+            "isolate_profiles = maybe",
+            "isolate_profiles = true\nisolate_profiles = false",
+            "inter_profile_allow = office/alice",
+            "inter_profile_allow = office/alice <-> office/bob",
+            "inter_profile_allow = office/alice <-> missing/bob",
+            "inter_profile_allow = office/alice <-> backup/bob\ninter_profile_allow = backup/bob <-> office/alice",
+        ] {
+            assert!(crate::config::parse_server_config(&format!("[server]\n{bad}\n{profiles}")).is_err(), "accepted {bad}");
+        }
     }
 
     #[test]

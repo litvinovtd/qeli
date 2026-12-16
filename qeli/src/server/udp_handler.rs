@@ -5349,6 +5349,7 @@ async fn handle_udp_auth(
         if let Some(previous) = sess_map.insert(session) {
             previous.kick_all();
         }
+        let route_count = sess_map.client_routes.len();
         let programmed = crate::server::handler::register_client_subnets(
             &mut sess_map,
             reserved
@@ -5362,6 +5363,14 @@ async fn handle_udp_auth(
             &writer_session.username,
             &profile.name,
         );
+        if sess_map.client_routes.len() > route_count {
+            profile
+                .has_client_subnets
+                .store(true, std::sync::atomic::Ordering::Release);
+            server_state
+                .profile_iroutes_seen
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         (old, replaced_routes, programmed)
     };
     if let Some(admission) = &reserved {

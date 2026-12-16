@@ -907,13 +907,14 @@ fn configure_quickstart_ip_mode(
             profile.name, profile.tun.mtu
         ));
     }
-    if !host_has_native_ipv6_egress(host) {
+    let managed_firewall = current.firewall.is_managed();
+    if managed_firewall && !host_has_native_ipv6_egress(host) {
         return Err(
             "this host has no observed global IPv6 address on an IPv6 default-route interface; Quick Start cannot promise Internet IPv6 (use IPv4, or configure route/manual/off IPv6 in Configuration)"
                 .into(),
         );
     }
-    if !ipv6_firewall_available {
+    if managed_firewall && !ipv6_firewall_available {
         return Err(
             "Quick Start IPv6 requires ip6tables to enforce and verify the IPv6 forwarding policy; install ip6tables or configure the profile manually after fixing the host firewall"
                 .into(),
@@ -939,11 +940,14 @@ fn configure_quickstart_ip_mode(
     // not merely for an address. Existing profiles can legally retain dormant IPv6 address
     // fields while ip_mode=ipv4 and mode=off; normalize those too instead of silently
     // reusing addressing with no egress (or failing later because DNS has no IPv6 listener).
-    profile.routing.ipv6.mode = Ipv6RoutingMode::Nat66;
-    // Quick Start deliberately provisions NAT66. A stale source-preserving NDP policy from
-    // a manually routed profile is incompatible with NAT66 and must not survive conversion.
-    profile.routing.ipv6.ndp_proxy = Ipv6NdpProxyMode::Off;
-    profile.routing.ipv6.ndp_proxy_interface.clear();
+    profile.routing.ipv6.mode = if managed_firewall {
+        // A stale source-preserving NDP policy is incompatible with managed NAT66.
+        profile.routing.ipv6.ndp_proxy = Ipv6NdpProxyMode::Off;
+        profile.routing.ipv6.ndp_proxy_interface.clear();
+        Ipv6RoutingMode::Nat66
+    } else {
+        Ipv6RoutingMode::Manual
+    };
     profile.dns.listen_ipv6 = profile.tun.ipv6_address.clone();
 
     if desired == IpMode::Ipv6 {
@@ -1345,9 +1349,25 @@ pub async fn put_config(
         };
     // Older panel/API writers need not send a field they have never seen.
     // Omitting it is not permission to re-enable managed firewall ownership.
-    if new_config_value.get("firewall").is_none() {
-        parsed.firewall = crate::config::parse_server_config(&current_raw_for_revision)
-            .map_or(state.config.firewall, |current| current.firewall);
+    if ["firewall", "isolate_profiles", "inter_profile_allow"]
+        .iter()
+        .any(|key| new_config_value.get(*key).is_none())
+    {
+        let current = match crate::config::parse_server_config(&current_raw_for_revision) {
+            Ok(current) => current,
+            Err(error) => return Ok(Json(super::err_json(format!(
+                "Cannot preserve omitted server policy settings: {error}. Correct the saved INI or supply all server policy fields explicitly."
+            )))),
+        };
+        if new_config_value.get("firewall").is_none() {
+            parsed.firewall = current.firewall;
+        }
+        if new_config_value.get("isolate_profiles").is_none() {
+            parsed.isolate_profiles = current.isolate_profiles;
+        }
+        if new_config_value.get("inter_profile_allow").is_none() {
+            parsed.inter_profile_allow = current.inter_profile_allow;
+        }
     }
 
     // SECURITY: profile/user/group names are serialized as INI section instances

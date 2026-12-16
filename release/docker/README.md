@@ -316,14 +316,18 @@ Restart the entire Qeli container. Keep both mounts, including the original
 `/var/lib/qeli` (or `STATE_DIRECTORY` if overridden). Qeli checks the existing
 firewall and sysctl journals before starting. On a used installation, finish
 managed cleanup before switching; do not delete the journals or use a new
-empty volume to get past the check. `external` still requires a usable IPv4
-TUN and permission to configure it.
+empty volume to get past the check. `external` requires a usable TUN and
+permission to configure it, but supports IPv4, IPv6 and dual-stack. Do not
+change `tun.ip_mode` merely to enable external firewall ownership.
 
-For routed traffic, the administrator must enable IPv4 forwarding in the
-container's network namespace. The `sysctls:` setting in the Compose example
-(or Docker's `--sysctl net.ipv4.ip_forward=1`) is applied by Docker, not Qeli.
-Use it only where transit is intended. Set the return route and firewall/NAT on
-the host or router that receives the VPN traffic. See the [complete configuration reference](../../docs/eng/manuals/CONFIG.md#server-firewall-ownership).
+For traffic routed from the VPN to another network, enable forwarding in the
+container's network namespace for each address family in use. In Docker, use
+`sysctls:` (or `--sysctl`) with `net.ipv4.ip_forward=1` for IPv4 and
+`net.ipv6.conf.all.forwarding=1` for IPv6; use only the keys this container
+needs. For IPv6 transit, also set `routing.ipv6.mode = manual` in the relevant
+Qeli profiles. Set return routes and the firewall on the host or router handling
+the traffic. Qeli's allowed inter-profile pairs are relayed internally and
+do not require kernel forwarding. See the [configuration reference](../../docs/eng/manuals/CONFIG.md#server-firewall-ownership).
 
 ---
 
@@ -414,7 +418,7 @@ through the tunnel, add `gateway_nat = true` under `[qeli]`. Drop the file in th
    If `[server]` already exists, edit it rather than adding a second section.
    Keep both mounts, especially `disk1/qeli/lib` at `/var/lib/qeli`. Qeli can
    start without `SO_NETNS_COOKIE` in this mode only if the existing recovery
-   journals have no unresolved records.
+   journals have no unresolved records. Keep the desired `tun.ip_mode`.
 2. Restart only the Qeli container. Find its ID using `/container/print`; if
    running, use `/container/stop <id>`, wait for `status=stopped`, then use
    `/container/start <id>`. Follow [startup diagnostics](#startup-diagnostics-and-log-collection)
@@ -425,12 +429,16 @@ through the tunnel, add `gateway_nat = true` under `[qeli]`. Drop the file in th
    addresses), permit only the intended forwarded traffic, and apply source
    NAT on WAN only if Internet access needs it. A RouterOS NAT rule does not
    enable forwarding inside the container.
+   For IPv6 transit, select `routing.ipv6.mode = manual`, configure IPv6
+   forwarding inside the container, and add an IPv6 return route and scoped
+   forwarding permits on RouterOS. IPv6 `off` does not permit transit.
 
 See the RouterOS commands for routing, `forward`, and NAT, with test results
 from CHR 7.25.3: [English](../../docs/eng/manuals/GETTING-STARTED.md#routeros-routing-and-nat-example) ·
 [Русский](../../docs/ru/manuals/GETTING-STARTED.md#пример-маршрутизации-и-nat-на-routeros).
 See the [Docker section above](#e-leave-the-server-firewall-to-the-host) for
-which profile settings stay in effect.
+which profile settings stay in effect. Qeli's [peer isolation across profiles](../../docs/eng/manuals/CONFIG.md#peer-isolation-across-profiles)
+does not depend on the RouterOS firewall, including when both TUNs are in one container.
 
 ### Startup diagnostics and log collection
 

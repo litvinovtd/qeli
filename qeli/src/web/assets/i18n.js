@@ -1507,6 +1507,14 @@
       'NAT masquerade': 'Маскарадинг NAT',
       'Firewall': 'Фаервол',
       'Firewall mode': 'Режим фаервола',
+      'Inter-profile access': 'Доступ между профилями',
+      'Isolate clients on different profiles': 'Изолировать клиентов разных профилей',
+      'Qeli blocks traffic between profiles without changing the system firewall. Same-profile client access is configured separately.':
+        'Qeli блокирует трафик между профилями без изменения системного фаервола. Доступ внутри профиля настраивается отдельно.',
+      'Exceptions are bidirectional and apply to the two named accounts only. Save and restart the VPN worker to apply.':
+        'Исключения двусторонние и действуют только для двух указанных пользователей. Для применения сохраните настройки и перезапустите VPN-воркер.',
+      'Inter-profile exception': 'Исключение между профилями',
+      'Add peer pair': 'Добавить пару пиров',
       'managed — Qeli (default)': 'managed — управляет Qeli (по умолчанию)',
       'external — host or router': 'external — управляет хост или маршрутизатор',
       'Applies to all profiles. In external mode, configure firewall, NAT and forwarding outside Qeli.':

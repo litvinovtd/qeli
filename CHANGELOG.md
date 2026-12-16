@@ -7,9 +7,14 @@
 ## [0.8.7] — не выпущен
 
 - **Сервер: внешнее управление фаерволом.** `[server] firewall = external` позволяет
-  запустить IPv4 TUN без `SO_NETNS_COOKIE` при чистых журналах. Qeli сохраняет настройки
-  NAT и форвардинга, но не применяет их; политика `client_to_client` не меняется.
+  запустить IPv4, IPv6 или dual-stack TUN без `SO_NETNS_COOKIE` при чистых журналах.
+  Qeli сохраняет настройки NAT и форвардинга, но не применяет их; IPv6 `off`
+  блокирует транзит без ip6tables. Политика `client_to_client` не меняется.
   Штатный режим остаётся по умолчанию.
+
+- **Изоляция между профилями.** `[server] isolate_profiles` по умолчанию блокирует
+  межпрофильный IPv4/IPv6 в самом Qeli. `inter_profile_allow` разрешает двусторонний
+  обмен выбранным парам «профиль/логин». Настройки добавлены в панель и INI.
 
 - **Панель: выбор режима фаервола.** В «Конфигурация → Форма → Общие настройки»
   можно выбрать `managed` или `external`. При сохранённом изменении панель
@@ -301,9 +306,14 @@
 ### English changelog
 
 - **Server: external firewall ownership.** `[server] firewall = external` can start
-  IPv4 TUN without `SO_NETNS_COOKIE` when recovery journals are clean. Saved NAT
-  and forwarding settings are retained but not applied; `client_to_client` still
+  IPv4, IPv6 or dual-stack TUN without `SO_NETNS_COOKIE` when recovery journals are clean.
+  Saved NAT and forwarding settings are retained but not applied; IPv6 `off` blocks
+  transit without ip6tables and `client_to_client` still
   works as configured. Managed mode remains the default.
+
+- **Inter-profile isolation.** `[server] isolate_profiles` blocks IPv4/IPv6 traffic
+  between profiles by default in Qeli itself. `inter_profile_allow` permits
+  bidirectional traffic for selected `profile/user` pairs. Both are available in the panel.
 
 - **Direct Peer compatibility.** The server and both clients must support the
   updated protocol for direct TCP/UDP. ALPN is omitted; peers confirm the version

@@ -380,6 +380,8 @@ If the host or router owns NAT and forwarding, Qeli 0.8.7+ can use
 `[server] firewall = external` in the mounted server config. See the
 [Docker setup](../../../release/docker/README.md#e-leave-the-server-firewall-to-the-host)
 and the [MikroTik steps](../../../release/docker/README.md#use-the-routeros-firewall-instead-of-qelis).
+Keep the desired `tun.ip_mode` (`ipv4`, `dual`, or `ipv6`). The mode does not
+change the tunnel address family or the [inter-profile isolation policy](CONFIG.md#peer-isolation-across-profiles).
 
 See the [RouterOS command example](#routeros-routing-and-nat-example) for the return route, forwarding, and NAT.
 
@@ -417,6 +419,7 @@ addresses. If `veth-qeli` is a bridge port, use that bridge for `in-interface`.
 The container address must be reachable from RouterOS. IPv4 forwarding between
 TUN and veth must already be enabled inside the container; RouterOS NAT does not
 enable it there.
+The IPv6 LAN example below does not require NAT66.
 
 The return route is needed even with NAT: after reversing the translation,
 RouterOS must know how to deliver the packet to the VPN client via the container.
@@ -446,12 +449,37 @@ is not the LAN hosts' gateway, their gateway also needs a return route to the
 VPN pool via the MikroTik. Qeli port forwarding (`dstnat`), if clients connect
 to the router's address, is configured separately.
 
+For IPv6 LAN access, use `tun.ip_mode = dual` or `ipv6` and
+`routing.ipv6.mode = manual`. Give the veth an IPv6 address and set its
+`gateway6` to the RouterOS IPv6 address on the same subnet. Enable IPv6
+forwarding inside the container through your platform; enabling it on the
+router does not enable it in the container. For VPN prefix `fd42:9::/64`,
+container address `fd42:18::2` and LAN prefix `fd42:88::/64`:
+
+```routeros
+/ipv6/route/add dst-address=fd42:9::/64 gateway=fd42:18::2 comment="Qeli IPv6 return route"
+/ipv6/firewall/filter/add chain=forward action=accept connection-state=new in-interface=veth-qeli src-address=fd42:9::/64 dst-address=fd42:88::/64 comment="Qeli IPv6 to LAN"
+```
+
+Keep the IPv6 `established,related` rule and the ICMPv6 rules your network
+needs. As with IPv4, if another router is the LAN gateway, add a return route
+there too. For IPv6 internet access, use a VPN prefix routed by the upstream;
+the ULA prefix in this example is for private networks.
+
 Verified on **MikroTik CHR 7.25.3**: `managed` failed to start without
 `SO_NETNS_COOKIE`; both TCP and UDP tunnels worked with `external`. With the
 return routes and `srcnat` on CHR, ping and `iperf3` reached a separate lab
 host through the tunnel. Replies did not reach clients before the routes were
 added. IPv4 forwarding was already enabled inside the test container; public
 internet access was not tested.
+
+The 0.8.7 test on the same CHR also passed with IPv6-only and dual-stack
+TUNs. Allowed inter-profile pairs exchanged traffic in both directions;
+unlisted pairs were blocked. Both TUN modes reached a separate IPv6 LAN host
+after forwarding was enabled in the container and the return routes were
+added in RouterOS. IPv6-only here refers to the tunnel: the client-to-server
+transport used IPv4.
+
 ---
 
 ## 3. Initial server setup (CLI)

@@ -82,10 +82,14 @@ impl Default for RoamingConfig {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ServerConfig {
     #[serde(default, skip_serializing_if = "FirewallMode::is_managed")]
     pub firewall: FirewallMode,
+    #[serde(default = "default_true")]
+    pub isolate_profiles: bool,
+    #[serde(default)]
+    pub inter_profile_allow: Vec<String>,
     #[serde(default)]
     pub profiles: Vec<ProfileConfig>,
     #[serde(default)]
@@ -94,6 +98,77 @@ pub struct ServerConfig {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub web: WebConfig,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            firewall: FirewallMode::default(),
+            isolate_profiles: true,
+            inter_profile_allow: Vec::new(),
+            profiles: Vec::new(),
+            auth: AuthConfig::default(),
+            logging: LoggingConfig::default(),
+            web: WebConfig::default(),
+        }
+    }
+}
+
+pub(crate) type ProfilePeer<'a> = (&'a str, &'a str);
+
+/// A bidirectional exception is scoped to the named accounts AND profiles.
+pub(crate) fn parse_inter_profile_pair(value: &str) -> anyhow::Result<[ProfilePeer<'_>; 2]> {
+    fn endpoint(value: &str) -> anyhow::Result<ProfilePeer<'_>> {
+        let Some((profile, user)) = value.trim().split_once('/') else {
+            anyhow::bail!("expected profile/user");
+        };
+        anyhow::ensure!(
+            crate::util::is_valid_profile_name(profile) && crate::util::is_valid_ident(user),
+            "invalid profile or user in inter-profile exception"
+        );
+        Ok((profile, user))
+    }
+    let (a, b) = value
+        .split_once("<->")
+        .ok_or_else(|| anyhow::anyhow!("expected profile/user <-> profile/user"))?;
+    anyhow::ensure!(!b.contains("<->"), "expected a single <-> separator");
+    let pair = [endpoint(a)?, endpoint(b)?];
+    anyhow::ensure!(
+        pair[0].0 != pair[1].0,
+        "exception must connect two different profiles"
+    );
+    Ok(pair)
+}
+
+impl ServerConfig {
+    pub(crate) fn validate_inter_profile_policy(&self) -> anyhow::Result<()> {
+        use std::collections::HashSet;
+        anyhow::ensure!(
+            self.inter_profile_allow.len() <= 256,
+            "at most 256 inter_profile_allow entries are supported"
+        );
+        let profiles: HashSet<_> = self.profiles.iter().map(|p| p.name.as_str()).collect();
+        let mut unique = HashSet::new();
+        for (index, value) in self.inter_profile_allow.iter().enumerate() {
+            let mut pair = parse_inter_profile_pair(value).map_err(|why| {
+                anyhow::anyhow!("[server] inter_profile_allow #{}: {why}", index + 1)
+            })?;
+            for (profile, _) in pair {
+                anyhow::ensure!(
+                    profiles.contains(profile),
+                    "[server] inter_profile_allow #{}: unknown profile {profile:?}",
+                    index + 1
+                );
+            }
+            pair.sort_unstable();
+            anyhow::ensure!(
+                unique.insert(pair),
+                "[server] inter_profile_allow #{} duplicates an existing pair",
+                index + 1
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Global ownership of the Linux server firewall and forwarding sysctls.

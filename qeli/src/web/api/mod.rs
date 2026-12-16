@@ -275,6 +275,9 @@ pub(super) async fn current_server_config_snapshot(
         ));
     }
     source
+        .validate_firewall_mode_trust(&config)
+        .map_err(|error| error.to_string())?;
+    source
         .validate_users_file_trust(&config)
         .map_err(|error| error.to_string())?;
     source

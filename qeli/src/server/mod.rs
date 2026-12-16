@@ -12,6 +12,7 @@ mod tcp_slot;
 pub(crate) use crate::profile_tasks::{ProfileServices, ProfileTasks};
 mod client_subnet_routes;
 pub mod handler;
+mod inter_profile;
 pub(crate) mod live_profile;
 pub mod metrics;
 pub mod nat;
@@ -137,6 +138,7 @@ struct ServerForwardPacket {
     /// Once the paired relay is chosen, keep this packet bound to both session owners
     /// across the bounded queue. VPN addresses can be reassigned before dequeue.
     relay: Option<ClientRelayHandoff>,
+    inter_profile: Option<inter_profile::Handoff>,
 }
 
 #[derive(Clone, Copy)]
@@ -155,6 +157,9 @@ pub(crate) struct TunIngress {
     /// regular lookup/MTU/encryption pipeline here without touching the host routing table.
     forwarder: mpsc::Sender<ServerForwardPacket>,
     pub(crate) pool: BufferPool,
+    profile_policy: Arc<inter_profile::Policy>,
+    cross_source: std::sync::Weak<ProfileRuntime>,
+    external_ipv6_off: bool,
 }
 
 impl TunIngress {
@@ -174,6 +179,55 @@ impl TunIngress {
         let Ok(meta) = crate::protocol::ip::parse_ip_packet(&packet) else {
             return Ok(());
         };
+        if let Some(foreign) = self
+            .profile_policy
+            .foreign(&profile.name, meta.destination)
+            .await
+        {
+            // Never make the kernel decide inter-profile authorization. The only
+            // exception path carries the exact lease owners into the target queue.
+            if let inter_profile::Foreign::Peer(target, recipient) = foreign {
+                if inter_profile::allows_family(profile, meta.destination)
+                    && inter_profile::allows_family(&target, meta.destination)
+                {
+                    let source = {
+                        let sessions = profile.sessions.read().await;
+                        inter_profile::peer_at(&sessions, meta.source)
+                            .filter(|s| s.session_id == source_session_id)
+                            .cloned()
+                    };
+                    if let Some(source) = source {
+                        if self.profile_policy.allows(
+                            (&profile.name, &source.username),
+                            (&target.name, &recipient.username),
+                        ) {
+                            if let Some(sender) = target
+                                .cross_forward
+                                .get()
+                                .and_then(|queues| {
+                                    queues.get((source_session_id as usize) % queues.len())
+                                })
+                                .and_then(mpsc::WeakSender::upgrade)
+                            {
+                                return sender
+                                    .send(ServerForwardPacket {
+                                        packet,
+                                        relay: None,
+                                        inter_profile: Some(inter_profile::Handoff {
+                                            source: self.cross_source.clone(),
+                                            source_id: source_session_id,
+                                            target_id: recipient.session_id,
+                                        }),
+                                    })
+                                    .await
+                                    .map_err(|error| mpsc::error::SendError(error.0.packet));
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
         let relay_destination = {
             let sessions = profile.sessions.read().await;
             // SrcGuard describes configured permissions, not live route ownership. A
@@ -185,7 +239,7 @@ impl TunIngress {
             {
                 return Ok(());
             }
-            if profile.config.routing.client_to_client {
+            let destination = if profile.config.routing.client_to_client {
                 let destination = sessions.client_relay_destination(
                     source_session_id,
                     meta.source,
@@ -210,7 +264,18 @@ impl TunIngress {
                 destination
             } else {
                 None
+            };
+            // The managed IPv6 off policy normally uses a FORWARD drop. External
+            // ownership cannot add that rule, so only profile-local IPv6 is admitted.
+            if self.external_ipv6_off
+                && meta.destination.is_ipv6()
+                && destination.is_none()
+                && !profile.tun_addresses.contains(&meta.destination)
+                && inter_profile::peer_at(&sessions, meta.destination).is_none()
+            {
+                return Ok(());
             }
+            destination
         };
         if let Some(destination) = relay_destination {
             self.forwarder
@@ -220,6 +285,7 @@ impl TunIngress {
                         source_session_id,
                         destination,
                     }),
+                    inter_profile: None,
                 })
                 .await
                 .map_err(|error| mpsc::error::SendError(error.0.packet))
@@ -1116,6 +1182,10 @@ pub struct ProfileRuntime {
     pub(crate) tasks: ProfileTasks,
     pub pool: Arc<Mutex<pool::IpPool>>,
     pub sessions: Arc<RwLock<SessionMap>>,
+    /// Once true, scanning this generation's session routes may find an iroute.
+    has_client_subnets: std::sync::atomic::AtomicBool,
+    /// Weak handles keep the forwarder from owning its own sending end.
+    cross_forward: std::sync::OnceLock<Vec<mpsc::WeakSender<ServerForwardPacket>>>,
     #[cfg(feature = "experimental-peer-control")]
     peer_users: Arc<RwLock<UsersDb>>,
     #[cfg(feature = "experimental-peer-control")]
@@ -1567,6 +1637,7 @@ pub struct ServerState {
     /// earlier edit. Handlers also compare a content revision while holding this lock.
     pub config_write_lock: Arc<Mutex<()>>,
     pub profiles: Arc<RwLock<HashMap<String, Arc<ProfileRuntime>>>>,
+    profile_iroutes_seen: Arc<std::sync::atomic::AtomicBool>,
     /// Applied reservation tables survive a profile restarting within this worker.
     profile_overrides: Mutex<live_profile::Overrides>,
     /// Actual per-generation values exported to lifecycle hooks. In particular WAN names are
@@ -1688,6 +1759,7 @@ pub(crate) fn test_api_state(
         config_write_lock: Arc::new(Mutex::new(())),
         profiles: Arc::new(RwLock::new(HashMap::new())),
         profile_overrides: Default::default(),
+        profile_iroutes_seen: Default::default(),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
@@ -1968,6 +2040,11 @@ fn ensure_firewall_mode_trust(
             )
         })?;
     }
+    if !config.isolate_profiles || !config.inter_profile_allow.is_empty() {
+        trust.check().map_err(|reason| {
+            anyhow::anyhow!("[server] inter-profile policy exceptions require a trusted server config: {reason}")
+        })?;
+    }
     Ok(())
 }
 
@@ -2229,6 +2306,7 @@ fn validate_configured_interface(profile: &str, key: &str, value: &str) -> anyho
 }
 
 pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
+    config.validate_inter_profile_policy()?;
     // Match worker startup in check-config, panel saves and restart preflight.
     if config.profiles.is_empty() {
         anyhow::bail!("no profiles defined in server config");
@@ -2297,8 +2375,8 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
         }
         if !config.firewall.is_managed() {
             anyhow::ensure!(
-                p.tun.ip_mode == crate::config::server::IpMode::Ipv4 && p.tun.device_type == "tun",
-                "profile '{}': [server] firewall = external currently requires an IPv4 TUN",
+                p.tun.device_type == "tun",
+                "profile '{}': [server] firewall = external requires tun.device_type = tun",
                 p.name
             );
             anyhow::ensure!(
@@ -2449,7 +2527,10 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 tun_name
             );
         }
-        if p.tun.ip_mode == crate::config::server::IpMode::Ipv6 && p.routing.nat.enabled {
+        if config.firewall.is_managed()
+            && p.tun.ip_mode == crate::config::server::IpMode::Ipv6
+            && p.routing.nat.enabled
+        {
             anyhow::bail!(
                 "profile '{}': routing.nat.enabled controls IPv4 NAT44 and cannot be enabled when tun.ip_mode = ipv6; use routing.ipv6.mode = manual, route or nat66",
                 p.name
@@ -2462,7 +2543,10 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 &p.routing.nat.interface,
             )?;
         }
-        if p.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Off {
+        if p.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Off
+            && (config.firewall.is_managed()
+                || p.routing.ipv6.ndp_proxy != crate::config::server::Ipv6NdpProxyMode::Off)
+        {
             validate_configured_interface(
                 &p.name,
                 "routing.ipv6.interface",
@@ -4305,10 +4389,24 @@ async fn run_worker_inner(
     if !config.firewall.is_managed() {
         crate::profile_teardown::blocking("qeli-external-admission", nat::admit_external).await??;
         log::info!("Firewall external: Qeli leaves NAT, forwarding, DNS firewall rules and sysctls to the administrator");
-        if std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
-            .is_ok_and(|value| value.trim() == "0")
+        use crate::config::server::{IpMode, Ipv6RoutingMode};
+        if config
+            .profiles
+            .iter()
+            .any(|p| p.enabled && p.tun.ip_mode != IpMode::Ipv6)
+            && std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
+                .is_ok_and(|value| value.trim() == "0")
         {
             log::warn!("Firewall external: IPv4 forwarding is disabled in this network namespace; VPN-to-LAN/WAN transit requires administrator-managed forwarding");
+        }
+        if config.profiles.iter().any(|p| {
+            p.enabled
+                && p.tun.ip_mode != IpMode::Ipv4
+                && p.routing.ipv6.mode != Ipv6RoutingMode::Off
+        }) && std::fs::read_to_string("/proc/sys/net/ipv6/conf/all/forwarding")
+            .is_ok_and(|value| value.trim() == "0")
+        {
+            log::warn!("Firewall external: IPv6 forwarding is disabled in this network namespace; VPN-to-LAN/WAN transit requires administrator-managed forwarding");
         }
     }
     // Defence in depth for every worker entry path, including a hand-started `_worker` and a
@@ -4399,6 +4497,7 @@ async fn run_worker_inner(
         config_write_lock: Arc::new(Mutex::new(())),
         profiles: Arc::new(RwLock::new(HashMap::new())),
         profile_overrides: Default::default(),
+        profile_iroutes_seen: Default::default(),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
@@ -5231,6 +5330,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         config_write_lock: Arc::new(Mutex::new(())),
         profiles: Arc::new(RwLock::new(HashMap::new())),
         profile_overrides: Default::default(),
+        profile_iroutes_seen: Default::default(),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
@@ -5497,6 +5597,12 @@ fn sighup_startup_only_fields(
     }
     if startup.firewall != candidate.firewall {
         changed.push("server.firewall");
+    }
+    if startup.isolate_profiles != candidate.isolate_profiles {
+        changed.push("server.isolate_profiles");
+    }
+    if startup.inter_profile_allow != candidate.inter_profile_allow {
+        changed.push("server.inter_profile_allow");
     }
     if startup.logging.level != candidate.logging.level {
         changed.push("logging.level");
@@ -6576,6 +6682,15 @@ fn setup_profile_nat(
         if pcfg.routing.nat.enabled || pcfg.routing.forward_private {
             log::warn!("Profile '{name}': firewall = external; saved routing.nat.enabled and routing.forward_private are not applied by Qeli");
         }
+        if pcfg.tun.ip_mode != crate::config::server::IpMode::Ipv4
+            && matches!(
+                pcfg.routing.ipv6.mode,
+                crate::config::server::Ipv6RoutingMode::Route
+                    | crate::config::server::Ipv6RoutingMode::Nat66
+            )
+        {
+            log::warn!("Profile '{name}': firewall = external; saved IPv6 route/NAT66 settings are not applied by Qeli");
+        }
         return Ok((String::new(), String::new()));
     }
     // Host NAT (iptables) for full-tunnel egress. Always clear any rules we left
@@ -6700,6 +6815,13 @@ async fn run_profile_generation(
     startup_ready: tokio::sync::oneshot::Sender<()>,
 ) -> anyhow::Result<()> {
     let name = pcfg.name.clone();
+    let profile_policy = Arc::new(inter_profile::Policy::new(
+        &state.config,
+        &state.profiles,
+        state.profile_iroutes_seen.clone(),
+    ));
+    let external_ipv6_off = !state.config.firewall.is_managed()
+        && pcfg.routing.ipv6.mode == crate::config::server::Ipv6RoutingMode::Off;
     let ProfileServices {
         services: service_set,
         listeners: listener_set,
@@ -7081,6 +7203,8 @@ async fn run_profile_generation(
             by_token: HashMap::new(),
             client_routes: Vec::new(),
         })),
+        has_client_subnets: Default::default(),
+        cross_forward: Default::default(),
         #[cfg(feature = "experimental-peer-control")]
         peer_users: state.users_db.clone(),
         #[cfg(feature = "experimental-peer-control")]
@@ -7405,6 +7529,7 @@ async fn run_profile_generation(
                             ServerForwardPacket {
                                 packet: ServerTunPacket::Pooled(packet),
                                 relay: None,
+                                inter_profile: None,
                             },
                         );
                         tun_metrics.dispatch_wait.record(dispatch_started.elapsed());
@@ -7434,6 +7559,7 @@ async fn run_profile_generation(
         // dedicated TUN writer thread below.
         {
             let fwd_profile = profile.clone();
+            let profile_policy = profile_policy.clone();
             let icmp_tx = in_txs[qi].clone();
             // The address our ICMP errors come from: this profile's TUN address, i.e. the
             // hop that could not forward. Parsed once — an unparseable address just disables
@@ -7452,20 +7578,64 @@ async fn run_profile_generation(
                 .and_then(|address| address.parse::<std::net::Ipv6Addr>().ok());
             tokio::spawn(async move {
                 // Per-stream writers own recordization and encryption after this handoff.
-                while let Some(ServerForwardPacket { packet, relay }) = out_rx.recv().await {
+                while let Some(ServerForwardPacket {
+                    packet,
+                    relay,
+                    inter_profile: cross,
+                }) = out_rx.recv().await
+                {
                     let meta = match crate::protocol::ip::parse_ip_packet(&packet) {
                         Ok(meta) => meta,
                         Err(_) => continue,
                     };
                     let dest_ip = meta.destination;
+                    if let Some(handoff) = &cross {
+                        let Some(source) = handoff.source.upgrade() else {
+                            continue;
+                        };
+                        let sessions = source.sessions.read().await;
+                        if !source.ready.load(std::sync::atomic::Ordering::Acquire)
+                            || !inter_profile::peer_at(&sessions, meta.source)
+                                .is_some_and(|owner| owner.session_id == handoff.source_id)
+                        {
+                            continue;
+                        }
+                    } else if relay.is_none()
+                        && profile_policy
+                            .foreign(&fwd_profile.name, meta.source)
+                            .await
+                            .is_some()
+                    {
+                        // The kernel path is never a substitute for an authenticated
+                        // exception, including if an iroute changed while enqueued.
+                        continue;
+                    }
                     let sessions = fwd_profile.sessions.read().await;
+                    if external_ipv6_off
+                        && meta.source.is_ipv6()
+                        && relay.is_none()
+                        && !fwd_profile.tun_addresses.contains(&meta.source)
+                        && inter_profile::peer_at(&sessions, meta.source).is_none()
+                    {
+                        continue;
+                    }
                     // Exact pool-IP match first; then longest-prefix-match the client
                     // routes (iroute) so a packet to a client's extra address / LAN behind
                     // it is delivered into that client's tunnel, not dropped (#13).
-                    if let Some(session) = sessions
-                        .get_by_address(dest_ip)
-                        .or_else(|| sessions.route_lookup(dest_ip))
-                    {
+                    let target = if cross.is_some() {
+                        inter_profile::peer_at(&sessions, dest_ip)
+                    } else {
+                        sessions
+                            .get_by_address(dest_ip)
+                            .or_else(|| sessions.route_lookup(dest_ip))
+                    };
+                    if let Some(session) = target {
+                        if cross
+                            .as_ref()
+                            .is_some_and(|handoff| handoff.target_id != session.session_id)
+                        {
+                            continue;
+                        }
                         if relay.is_some_and(|handoff| {
                             !sessions.relay_handoff_is_current(handoff, meta.source, session)
                         }) {
@@ -7476,7 +7646,7 @@ async fn run_profile_generation(
                         // A → client B). Internet return traffic (external source) is
                         // unaffected. This flag was previously parsed but never enforced,
                         // so clients could always reach each other regardless.
-                        if !fwd_profile.config.routing.client_to_client {
+                        if cross.is_none() && !fwd_profile.config.routing.client_to_client {
                             let src_ip = meta.source;
                             // "Is the SOURCE a client?" has to be asked the same way the
                             // DESTINATION was resolved two lines up: pool address OR any
@@ -7774,6 +7944,10 @@ async fn run_profile_generation(
     if let Some(e) = spawn_err {
         return Err(e);
     }
+
+    let _ = profile
+        .cross_forward
+        .set(direct_out_txs.iter().map(mpsc::Sender::downgrade).collect());
 
     // DNS proxy (per-profile)
     if pcfg.dns.enabled {
@@ -8077,6 +8251,7 @@ async fn run_profile_generation(
         let decoy_refused = decoy_refused.clone();
         let in_txs = in_txs.clone();
         let direct_out_txs = direct_out_txs.clone();
+        let profile_policy = profile_policy.clone();
         let tun_write_pool = tun_write_pool.clone();
         let pcfg = pcfg.clone();
         let name = name.clone();
@@ -8167,6 +8342,9 @@ async fn run_profile_generation(
                                 sender: in_txs[queue].clone(),
                                 forwarder: direct_out_txs[queue].clone(),
                                 pool: tun_write_pool.clone(),
+                                profile_policy: profile_policy.clone(),
+                                cross_source: Arc::downgrade(&profile),
+                                external_ipv6_off,
                             }
                         };
                         let use_reality = pcfg.obfuscation.tls.reality_proxy.enabled;
@@ -8306,6 +8484,9 @@ async fn run_profile_generation(
                             sender: in_txs[wid % in_txs.len()].clone(),
                             forwarder: direct_out_txs[wid % direct_out_txs.len()].clone(),
                             pool: tun_write_pool.clone(),
+                            profile_policy: profile_policy.clone(),
+                            cross_source: Arc::downgrade(&profile),
+                            external_ipv6_off,
                         };
                         let worker_tasks = profile_tasks.clone();
                         let worker_id = udp_worker_base.checked_add(wid).ok_or_else(|| {
@@ -8742,12 +8923,24 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("post_up"));
-        let mut dual = config.clone();
-        dual.profiles[0].tun.ip_mode = IpMode::Dual;
-        assert!(validate_profiles(&dual)
+        let mut v6 = config.clone();
+        v6.profiles[0].tun.ipv6_address = Some("fd43:69:21::1".into());
+        v6.profiles[0].pool.ipv6.cidr = "fd43:69:21::/64".into();
+        v6.profiles[0].routing.ipv6.mode = crate::config::server::Ipv6RoutingMode::Nat66;
+        for mode in [IpMode::Dual, IpMode::Ipv6] {
+            v6.profiles[0].tun.ip_mode = mode;
+            validate_profiles(&v6).unwrap();
+            assert!(
+                v6.profiles[0].routing.nat.enabled,
+                "stored NAT44 stays intact"
+            );
+        }
+        let mut tap = config.clone();
+        tap.profiles[0].tun.device_type = "tap".into();
+        assert!(validate_profiles(&tap)
             .unwrap_err()
             .to_string()
-            .contains("IPv4 TUN"));
+            .contains("device_type = tun"));
         config.profiles[0].dns.enabled = true;
         config.profiles[0].dns.port = 5353;
         assert!(validate_profiles(&config)

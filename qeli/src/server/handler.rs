@@ -1773,6 +1773,7 @@ where
                 // (per-user client_subnets), so this is a footgun guard, not an
                 // untrusted-input gate.
                 let server_tun = configured_tun_addresses(pcfg);
+                let route_count = sessions.client_routes.len();
                 programmed_client_routes.extend(register_client_subnets(
                     &mut sessions,
                     reserved
@@ -1786,6 +1787,14 @@ where
                     &username,
                     &profile.name,
                 ));
+                if sessions.client_routes.len() > route_count {
+                    profile
+                        .has_client_subnets
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    server_state
+                        .profile_iroutes_seen
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
             }
             if let Some(admission) = &reserved {
                 admission.retain_routes(&mut replaced_routes);

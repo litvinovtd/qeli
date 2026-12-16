@@ -1032,6 +1032,27 @@ async function main() {
     }
     assert.deepEqual(writes, ['external','managed']);
   });
+  await check('inter-profile isolation preserves exact peer pairs when toggled', async () => {
+    let sent;
+    const {model, html} = component('config.html', 'configPage', {
+      apiFetch: async (url, opts) => {
+        assert.equal(url, 'api/config'); assert.equal(opts.method, 'PUT');
+        sent = JSON.parse(opts.body);
+        return {ok:true, revision:'r2', needs_full_restart:false, requires_restart:true};
+      },
+    });
+    assert(html.includes('x-model="cfg.isolate_profiles"'));
+    assert(html.includes('x-model="cfg.inter_profile_allow[index]"'));
+    assert.equal(model.cfg.isolate_profiles, true);
+    model.loaded = true; model.revision = 'r1'; model._original = JSON.stringify(model.cfg);
+    model.cfg.isolate_profiles = false;
+    model.cfg.inter_profile_allow.push('office/alice <-> backup/bob');
+    model.markDirty();
+    assert(await model.save());
+    assert.equal(sent.config.isolate_profiles, false);
+    assert.deepEqual(sent.config.inter_profile_allow, ['office/alice <-> backup/bob']);
+    assert(!model.needsFullRestart);
+  });
   await check('a saved firewall mode change requires a full restart even in a container', async () => {
     let full = 0;
     const {model, events} = component('config.html', 'configPage', {
