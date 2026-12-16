@@ -1500,6 +1500,17 @@
       'Forward private networks': 'Проброс приватных сетей',
       'Route traffic to 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 through VPN': 'Маршрутизировать 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 через VPN',
       'NAT masquerade': 'Маскарадинг NAT',
+      'Firewall': 'Фаервол',
+      'Firewall mode': 'Режим фаервола',
+      'managed — Qeli (default)': 'managed — управляет Qeli (по умолчанию)',
+      'external — host or router': 'external — управляет хост или маршрутизатор',
+      'Applies to all profiles. In external mode, configure firewall, NAT and forwarding outside Qeli.':
+        'Действует для всех профилей. В режиме external настройте фаервол, NAT и форвардинг вне Qeli.',
+      'Changing this mode requires a full restart of Qeli, not just of the VPN worker.':
+        'Для смены режима нужен полный перезапуск Qeli. Перезапуска одного VPN-воркера недостаточно.',
+      'Full Qeli restart pending.': 'Требуется полный перезапуск Qeli.',
+      'Use Apply & Restart on systemd, or restart the entire container.':
+        'Для systemd нажмите «Применить и перезапустить». Если Qeli в контейнере — перезапустите весь контейнер.',
       'External firewall: NAT and forwarding values are saved but not applied by Qeli.':
         'Внешний фаервол: настройки NAT и форвардинга сохраняются, но Qeli их не применяет.',
       'Firewall external: Qeli does not apply NAT or forwarding settings.':

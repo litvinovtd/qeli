@@ -964,6 +964,73 @@ async function main() {
     assert(!('onJsonEdit' in model)); assert(!('jsonText' in model));
     await model.switchView('json'); assert.equal(model.view, 'form');
   });
+  await check('general firewall mode shows the saved value or managed by default and saves both choices', async () => {
+    let revision = 'r1', savedMode = 'managed';
+    const writes = [], routing = {client_to_client:true, forward_private:true, nat:{enabled:true}};
+    const {model, html} = component('config.html', 'configPage', {
+      apiFetch: async (url, opts) => {
+        if (url === 'api/config/defaults') return {ok:true, profile:{}};
+        assert.equal(url, 'api/config');
+        if (opts?.method === 'PUT') {
+          const body = JSON.parse(opts.body);
+          assert.equal(body.expected_revision, revision);
+          assert.equal(body.config.profiles[0].routing.client_to_client, true);
+          assert.equal(body.config.profiles[0].routing.forward_private, true);
+          assert.equal(body.config.profiles[0].routing.nat.enabled, true);
+          writes.push(body.config.firewall);
+          savedMode = body.config.firewall; revision = 'r' + (writes.length + 1);
+        }
+        return {ok:true, revision, needs_full_restart:savedMode !== 'managed',
+          config:{...(savedMode === 'managed' ? {} : {firewall:savedMode}), profiles:[{routing}]}};
+      },
+    });
+    const global = html.split('<!-- ── GLOBAL TAB ── -->')[1].split('<!-- Auth -->')[0];
+    assert.match(global, /<label for="config-server-firewall"/);
+    const select = global.match(/<select id="config-server-firewall"[\s\S]*?<\/select>/)[0];
+    assert.match(select, /x-model="cfg.firewall" @change="markDirty\(\)"/);
+    assert.deepEqual([...select.matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), ['managed','external']);
+    assert.match(select, /aria-describedby="config-server-firewall-help config-server-firewall-restart"/);
+    assert.match(global, /requires a full restart of Qeli, not just of the VPN worker/);
+    assert.match(html, /x-show="loaded && needsFullRestart"[^>]+role="status"/);
+
+    model.loadIdentity = () => {};
+    assert(await model.load());
+    assert.equal(model.cfg.firewall, 'managed');
+    assert(!model.dirty); assert(!model.needsFullRestart);
+    assert(await model.save()); assert.deepEqual(writes, []);
+    for (const mode of ['external','managed']) {
+      model.cfg.firewall = mode; model.markDirty();
+      assert(model.dirty); assert(model.changedPaths().includes('firewall'));
+      assert(await model.save());
+      assert.equal(model.needsFullRestart, mode === 'external');
+      assert(await model.load());
+      assert.equal(model.cfg.firewall, mode);
+      assert(!model.dirty);
+    }
+    assert.deepEqual(writes, ['external','managed']);
+  });
+  await check('a saved firewall mode change requires a full restart even in a container', async () => {
+    let full = 0;
+    const {model, events} = component('config.html', 'configPage', {
+      apiFetch: async (url, opts) => {
+        assert.equal(url, 'api/config'); assert.equal(opts.method, 'PUT');
+        assert.equal(JSON.parse(opts.body).config.firewall, 'external');
+        return {ok:true, revision:'r2', needs_full_restart:true, requires_restart:true};
+      },
+      fullRestartServer: async (_state, revision) => {
+        full++; assert.equal(revision, 'r2');
+        return {ok:false, kind:'no_systemd', container:true, error:'full restart required'};
+      },
+      restartServer: async () => assert.fail('must not fall back to restarting only the VPN worker'),
+    });
+    model.cfg = {firewall:'managed', profiles:[]};
+    model._original = JSON.stringify(model.cfg); model.loaded = true; model.revision = 'r1';
+    model.cfg.firewall = 'external'; model.markDirty();
+    assert(await model.save()); assert.equal(full, 0); assert(model.needsFullRestart);
+    assert.equal(await model.applyRestart(), false); assert.equal(full, 1);
+    assert(events.some(([,detail]) => detail.type === 'error' && detail.msg === 'full restart required'));
+    assert(model.needsFullRestart);
+  });
   await check('manual IPv6 preserves NDP across route switches and saves the chosen mode', async () => {
     let sent;
     const { model, html } = component('config.html', 'configPage', {

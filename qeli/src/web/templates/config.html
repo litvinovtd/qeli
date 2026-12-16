@@ -32,6 +32,10 @@
 
   <div x-show="loadError" x-cloak class="card p-4 mb-5 text-red-300" role="alert" x-text="loadError"></div>
   <div x-show="loaded && defaultsError" x-cloak class="card p-4 mb-5 text-red-300" role="alert" x-text="defaultsError"></div>
+  <div x-show="loaded && needsFullRestart" x-cloak class="card p-4 mb-5 text-sm" role="status">
+    <strong>Full Qeli restart pending.</strong>
+    <span>Use Apply &amp; Restart on systemd, or restart the entire container.</span>
+  </div>
 
   <!-- Restart hint -->
   <div class="flex items-start gap-3 p-4 rounded-xl mb-5 text-sm" style="background:linear-gradient(180deg,rgba(74,158,255,.06),transparent),var(--bg-2);border:1px solid rgba(74,158,255,.22)">
@@ -79,6 +83,20 @@
 
     <!-- ── GLOBAL TAB ── -->
     <div x-show="activeTab === '__global'" class="space-y-5">
+
+      <div class="card p-5">
+        <h3 class="text-sm font-semibold text-white mb-4">Firewall</h3>
+        <div class="max-w-xl">
+          <label for="config-server-firewall" class="field-label">Firewall mode</label>
+          <select id="config-server-firewall" class="inp" x-model="cfg.firewall" @change="markDirty()"
+            aria-describedby="config-server-firewall-help config-server-firewall-restart">
+            <option value="managed">managed — Qeli (default)</option>
+            <option value="external">external — host or router</option>
+          </select>
+          <p id="config-server-firewall-help" class="field-desc mt-2">Applies to all profiles. In external mode, configure firewall, NAT and forwarding outside Qeli.</p>
+          <p id="config-server-firewall-restart" class="field-desc">Changing this mode requires a full restart of Qeli, not just of the VPN worker.</p>
+        </div>
+      </div>
 
       <!-- Auth -->
       <div class="card p-5">
@@ -1830,7 +1848,7 @@ function configPage() {
     loading: false,
     saving: false,
     restarting: false,
-    needsFullRestart: false,   // last save changed the panel socket (web.bind/port/tls/enabled)
+    needsFullRestart: false,   // saved config differs from the process's startup-only settings
     dirty: false,
     revision: '',
     view: 'form',
@@ -1954,6 +1972,8 @@ function configPage() {
               || cfg.profiles.some(p => !p || typeof p !== 'object' || Array.isArray(p))
               || ['auth','web','logging'].some(key => cfg[key] != null && (typeof cfg[key] !== 'object' || Array.isArray(cfg[key])))) throw new Error('Invalid configuration response');
           const next = JSON.parse(JSON.stringify(cfg));
+          // The server omits its default mode from the serialized config.
+          next.firewall ??= 'managed';
           next.auth ||= {}; next.web ||= {}; next.logging ||= {};
           next.auth.brute_force = Object.assign({enabled:true,max_attempts:5,window_secs:300,lockout_secs:900}, next.auth.brute_force);
           next.web.brute_force = Object.assign({enabled:true,max_attempts:5,window_secs:300,lockout_secs:900}, next.web.brute_force);
