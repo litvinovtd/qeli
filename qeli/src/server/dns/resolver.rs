@@ -470,7 +470,7 @@ pub(crate) async fn resolve(
 
 // The same engine is exercised against ephemeral loopback resolvers in tests. Production
 // always supplies validated configuration addresses on port 53; no new config syntax.
-async fn resolve_with_upstreams(
+pub(crate) async fn resolve_with_upstreams(
     transport: DnsTransport,
     cache: DnsCache,
     cfg: Arc<DnsConfig>,

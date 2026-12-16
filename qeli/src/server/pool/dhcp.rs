@@ -310,6 +310,12 @@ impl DhcpLeases {
         self.by_address.contains_key(&address)
     }
 
+    pub(super) fn is_held_at(&self, address: u32, now: Instant) -> bool {
+        self.by_address
+            .get(&address)
+            .is_some_and(|hold| hold.expires > now)
+    }
+
     fn set_hold(&mut self, address: u32, hold: Hold) {
         if let Some(old) = self.by_address.insert(address, hold) {
             self.deadlines.remove(&(old.expires, address));

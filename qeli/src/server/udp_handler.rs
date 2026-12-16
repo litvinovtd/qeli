@@ -1608,6 +1608,7 @@ struct UdpClient {
     dropped: Arc<super::session_drops::SessionDropCounter>,
     /// When the client first appeared — used to evict stale AwaitingAuth entries
     created_at: std::time::Instant,
+    handshake_timeout: std::time::Duration,
     connection_id: [u8; 4],
     quic_enabled: bool,
     packet_counter: Arc<std::sync::atomic::AtomicU32>,
@@ -2030,8 +2031,6 @@ pub(crate) async fn run_udp_server(
 
     let idle_timeout =
         std::time::Duration::from_secs(pcfg.performance.connection.idle_timeout_secs);
-    let handshake_timeout =
-        std::time::Duration::from_secs(pcfg.performance.connection.handshake_timeout_secs);
     let hb_config = &pcfg.obfuscation.heartbeat;
     let heartbeat_enabled = hb_config.enabled && hb_config.interval_ms > 0;
     let quic_config = &pcfg.obfuscation.quic;
@@ -2211,8 +2210,7 @@ pub(crate) async fn run_udp_server(
                     if is_junk {
                         continue;
                     }
-                    let mut rl = profile.rate_limiter.lock().await;
-                    if !rl.check_and_record(addr.ip()) {
+                    if !profile.admit_new_connection(addr.ip()).await {
                         continue;
                     }
                 }
@@ -2413,7 +2411,7 @@ pub(crate) async fn run_udp_server(
                     sessions_guard.iter()
                         .filter(|(_, c)| c.state.expired(
                             c.auth_active.load(std::sync::atomic::Ordering::Acquire),
-                            c.created_at, c.last_activity, now, handshake_timeout, reap_after,
+                            c.created_at, c.last_activity, now, c.handshake_timeout, reap_after,
                         ))
                         .map(|(addr, _)| *addr)
                         .collect()
@@ -2433,7 +2431,7 @@ pub(crate) async fn run_udp_server(
                             // belong to a fresh handshake. Revalidate under the removal lock.
                             if sessions_guard.get(&addr).is_none_or(|c| !c.state.expired(
                                 c.auth_active.load(std::sync::atomic::Ordering::Acquire),
-                                c.created_at, c.last_activity, now, handshake_timeout, reap_after,
+                                c.created_at, c.last_activity, now, c.handshake_timeout, reap_after,
                             )) {
                                 continue;
                             }
@@ -4374,7 +4372,7 @@ async fn handle_udp_auth(
     // Pull the channel-binding material captured during the handshake so the
     // shared verifier can check the server-key proof, then run the identical
     // auth policy as TCP (key-proof, brute-force, user lookup, Argon2, profile).
-    let (static_shared, ephemeral_shared, transcript_hash, created_at) = {
+    let (static_shared, ephemeral_shared, transcript_hash, created_at, handshake_timeout) = {
         let g = sessions.read().await;
         match g.get(&addr).map(|c| {
             (
@@ -4382,6 +4380,7 @@ async fn handle_udp_auth(
                 c.ephemeral_shared,
                 c.transcript_hash,
                 c.created_at,
+                c.handshake_timeout,
             )
         }) {
             Some(m) => m,
@@ -4390,8 +4389,7 @@ async fn handle_udp_auth(
     };
     // Tarpit and Argon2-gate waiting use the original handshake deadline, not a fresh
     // timeout for each retransmission. This bounds a reserved half-open AUTH entry.
-    let deadline = tokio::time::Instant::from_std(created_at)
-        + std::time::Duration::from_secs(pcfg.performance.connection.handshake_timeout_secs);
+    let deadline = tokio::time::Instant::from_std(created_at) + handshake_timeout;
     let verification = crate::server::handler::handshake_until(
         deadline,
         handler::verify_client_auth(
@@ -4551,11 +4549,14 @@ async fn handle_udp_auth(
     let mut deferred_release: Vec<String> = Vec::new();
     let mut evicted_iroutes: Vec<String> = Vec::new();
 
-    let fixed_addresses = {
-        let db = server_state.users_db.read().await;
-        handler::resolve_static_addresses(&db, pcfg, &username, negotiated_ip_mode)
-    };
-    let (fixed_ip, fixed_ipv6) = match fixed_addresses {
+    let fixed = match handler::resolve_live_static_addresses(
+        server_state,
+        profile,
+        &username,
+        negotiated_ip_mode,
+    )
+    .await
+    {
         Ok(addresses) => addresses,
         Err(error) => {
             log::error!(
@@ -4567,6 +4568,7 @@ async fn handle_udp_auth(
             return;
         }
     };
+    let (fixed_ip, fixed_ipv6) = (fixed.ipv4, fixed.ipv6);
     let requested = fixed_ip
         .filter(|_| negotiated_ip_mode != crate::config::server::IpMode::Ipv6)
         .map(std::net::IpAddr::V4)
@@ -4611,10 +4613,6 @@ async fn handle_udp_auth(
     .then_some(session_id);
     #[cfg(not(feature = "experimental-roaming"))]
     let udp_roaming_session_id = None;
-    let fixed = crate::server::pool::AssignedAddresses {
-        ipv4: fixed_ip,
-        ipv6: fixed_ipv6,
-    };
     let replacement = match handler::plan_auth_replacement(
         profile,
         &username,
@@ -4637,9 +4635,11 @@ async fn handle_udp_auth(
     let auth_projection = replacement
         .as_ref()
         .map_or(address_bound, |plan| plan.assigned);
+    let dns = profile.dns_policy.borrow().config.clone();
     let draft = match handler::prepare_auth_ok(
         auth_projection,
         pcfg,
+        &dns,
         &routes_json,
         &[0; crate::server::handler::JOIN_TOKEN_LEN],
         1,
@@ -4729,6 +4729,7 @@ async fn handle_udp_auth(
             return;
         }
         match handler::reserve_confirmed_replacement(
+            server_state,
             profile,
             &username,
             &dkey,
@@ -4768,36 +4769,6 @@ async fn handle_udp_auth(
             .write()
             .await
             .remove_session_owner(old.session_id, old.peer);
-    }
-
-    let max_clients = profile.config.performance.connection.max_clients as usize;
-    let capacity_rejected = {
-        let session_map = profile.sessions.read().await;
-        session_map.by_ip.len() >= max_clients
-    };
-    if capacity_rejected {
-        {
-            let mut pool = profile.pool.lock().await;
-            for key in &deferred_release {
-                pool.release(key);
-            }
-            pool.release(&dkey);
-        }
-        let _ = handler::program_client_subnet_routes(
-            false,
-            &evicted_iroutes,
-            &profile.config.tun.name,
-        )
-        .await;
-        sessions.write().await.remove(&addr);
-        drop(admission_guard);
-        log::warn!(
-            "UDP: profile '{}' at max_clients ({}) - rejecting {}",
-            profile.name,
-            max_clients,
-            addr
-        );
-        return;
     }
 
     // Delete routes of evicted owners before the replacement can install the same CIDR.
@@ -4957,6 +4928,7 @@ async fn handle_udp_auth(
             let msg = handler::prepare_auth_ok(
                 assigned,
                 pcfg,
+                &dns,
                 &routes_json,
                 &[0; crate::server::handler::JOIN_TOKEN_LEN],
                 1,
@@ -6043,6 +6015,7 @@ async fn handle_new_udp_client(
     hide_identity: bool,
     bind_static: bool,
 ) -> anyhow::Result<(UdpClient, Vec<u8>)> {
+    let handshake_timeout = profile.admission_limits.borrow().handshake_timeout;
     // Anti-amplification (QUIC RFC 9000 §8 style). This does NOT make reflection
     // impossible — our handshake response is still larger than the request (~2-3.4 KB vs
     // ~1.35 KB) — but it BOUNDS the gain: the size floor here plus the explicit 3× check
@@ -6202,6 +6175,7 @@ async fn handle_new_udp_client(
             upload_tx: None,
             dropped: Default::default(),
             created_at: now,
+            handshake_timeout,
             connection_id,
             quic_enabled: quic_detected,
             packet_counter: Arc::new(std::sync::atomic::AtomicU32::new(UDP_SESSION_FIRST_PN)),

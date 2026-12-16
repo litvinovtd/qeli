@@ -6,12 +6,12 @@ use crate::dns_resolver::{apply_udp_size_limit, resolve, DnsTransport};
 pub(crate) use crate::dns_resolver::{compile_blocklist, new_cache};
 pub use crate::dns_resolver::{DnsBlocklist, DnsCache};
 use crate::profile_tasks::ProfileTasks;
-use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::watch;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Upper bound per listener: UDP query tasks or persistent TCP connection tasks. The permit is taken in the accept loop
@@ -63,16 +63,12 @@ pub async fn bind_dns_proxy_tcp_at(
 /// Serve DNS over TCP: length-prefixed messages (RFC 1035 §4.2.2), one task per connection,
 /// sharing the blocklist, cache and upstream policy with the UDP path via [`resolve`].
 pub(crate) async fn run_dns_proxy_tcp(
-    dns_cfg: DnsConfig,
+    policy: watch::Sender<Arc<QueryPolicy>>,
     listener: TcpListener,
-    cache: DnsCache,
-    pref: Arc<AtomicUsize>,
-    blocklist: DnsBlocklist,
     tasks: ProfileTasks,
 ) -> anyhow::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let cfg = Arc::new(dns_cfg);
     // The same in-flight bound as UDP, for the same reason: a flood must be refused rather
     // than parked. TCP additionally bounds itself by the accept queue.
     let sem = Arc::new(Semaphore::new(MAX_INFLIGHT));
@@ -87,10 +83,7 @@ pub(crate) async fn run_dns_proxy_tcp(
         let Ok(permit) = sem.clone().try_acquire_owned() else {
             continue; // at capacity: dropping the connection is the bound
         };
-        let cache = cache.clone();
-        let cfg = cfg.clone();
-        let pref = pref.clone();
-        let blocklist = blocklist.clone();
+        let policy = policy.clone();
         tasks.spawn(async move {
             let _permit = permit;
             // The timeout bounds IDLE time, not the connection.
@@ -101,13 +94,10 @@ pub(crate) async fn run_dns_proxy_tcp(
             // connects and then says nothing; a peer that keeps asking questions is a peer the
             // service exists for. Applying it per read gives that, and still releases the
             // in-flight slot from a stalled client. (Audit 2026-08-01, §10.)
-            let idle = Duration::from_secs(
-                cfg.timeout_secs
-                    .clamp(1, crate::config::server::DNS_MAX_TIMEOUT_SECS),
-            );
             // RFC 7766 allows several queries per connection; serve until the peer closes.
             loop {
                 let mut len_buf = [0u8; 2];
+                let idle = policy.borrow().timeout();
                 match tokio::time::timeout(idle, stream.read_exact(&mut len_buf)).await {
                     Ok(Ok(_)) => {}
                     // Clean close, broken peer or an idle timeout — either way, done.
@@ -118,22 +108,15 @@ pub(crate) async fn run_dns_proxy_tcp(
                     return; // shorter than a DNS header
                 }
                 let mut query = vec![0u8; qlen];
+                let query_policy = policy.borrow().clone();
+                let idle = query_policy.timeout();
                 // The BODY gets its own deadline too: a peer that announces a length and then
                 // dribbles could otherwise hold the slot indefinitely between reads.
                 match tokio::time::timeout(idle, stream.read_exact(&mut query)).await {
                     Ok(Ok(_)) => {}
                     _ => return,
                 }
-                let Some(resp) = resolve(
-                    DnsTransport::Tcp,
-                    cache.clone(),
-                    cfg.clone(),
-                    pref.clone(),
-                    blocklist.clone(),
-                    &query,
-                )
-                .await
-                else {
+                let Some(resp) = query_policy.resolve(DnsTransport::Tcp, &query).await else {
                     return;
                 };
                 // TCP carries the full answer without the downstream UDP size cap. If no
@@ -154,19 +137,15 @@ pub(crate) async fn run_dns_proxy_tcp(
 }
 
 pub(crate) async fn run_dns_proxy(
-    dns_cfg: DnsConfig,
+    policy: watch::Sender<Arc<QueryPolicy>>,
     bound: UdpSocket,
-    cache: DnsCache,
-    pref: Arc<AtomicUsize>,
-    blocklist: DnsBlocklist,
     tasks: ProfileTasks,
 ) -> anyhow::Result<()> {
-    let bind_addr = crate::util::join_host_port(&dns_cfg.listen, dns_cfg.port);
+    let bind_addr = bound.local_addr()?;
     // Shared listen socket: query tasks send their answers back through it.
     let socket = Arc::new(bound);
     log::info!("DNS proxy listening on {}", bind_addr);
 
-    let cfg = Arc::new(dns_cfg);
     let sem = Arc::new(Semaphore::new(MAX_INFLIGHT));
     // Count of queries refused because the in-flight gate was full (for rate-limited logging).
     let dropped = Arc::new(AtomicU64::new(0));
@@ -217,30 +196,23 @@ pub(crate) async fn run_dns_proxy(
         // can't stall every other client's lookup (the old single-socket loop
         // blocked the whole proxy on each query — head-of-line blocking).
         let socket = socket.clone();
-        let cache = cache.clone();
-        let cfg = cfg.clone();
-        let pref = pref.clone();
-        let blocklist = blocklist.clone();
+        let query_policy = policy.borrow().clone();
         tasks.spawn(async move {
-            handle_query(socket, cache, cfg, permit, pref, blocklist, query, src).await;
+            handle_query(socket, query_policy, permit, query, src).await;
         });
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn handle_query(
     socket: Arc<UdpSocket>,
-    cache: DnsCache,
-    cfg: Arc<DnsConfig>,
+    policy: Arc<QueryPolicy>,
     // Held for the whole task and released on return — the caller acquired it before
     // spawning us, so the number of live tasks is what MAX_INFLIGHT actually bounds. (S-02)
     _permit: OwnedSemaphorePermit,
-    pref: Arc<AtomicUsize>,
-    blocklist: Arc<HashSet<String>>,
     query: Vec<u8>,
     src: SocketAddr,
 ) {
-    let Some(resp) = resolve(DnsTransport::Udp, cache, cfg, pref, blocklist, &query).await else {
+    let Some(resp) = policy.resolve(DnsTransport::Udp, &query).await else {
         return;
     };
     // Only the UDP path has a size limit to respect; over TCP the answer goes out whole.
@@ -249,6 +221,63 @@ async fn handle_query(
     };
     if let Err(error) = socket.send_to(&out, src).await {
         log::debug!("DNS proxy: cannot send UDP reply to {src}: {error}");
+    }
+}
+
+/// One policy/cache generation for every TCP/UDP listener on the profile.
+/// Queries in progress retain their generation and cannot refill a new cache.
+pub(crate) struct QueryPolicy {
+    pub config: Arc<DnsConfig>,
+    cache: DnsCache,
+    preference: Arc<AtomicUsize>,
+    blocklist: DnsBlocklist,
+    #[cfg(test)]
+    test_upstreams: Option<Vec<SocketAddr>>,
+}
+
+impl QueryPolicy {
+    pub(crate) fn new(config: DnsConfig) -> Arc<Self> {
+        Arc::new(Self {
+            blocklist: compile_blocklist(&config.blocklist),
+            config: Arc::new(config),
+            cache: new_cache(),
+            preference: Arc::new(AtomicUsize::new(0)),
+            #[cfg(test)]
+            test_upstreams: None,
+        })
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(
+            self.config
+                .timeout_secs
+                .clamp(1, crate::config::server::DNS_MAX_TIMEOUT_SECS),
+        )
+    }
+
+    async fn resolve(&self, transport: DnsTransport, query: &[u8]) -> Option<Vec<u8>> {
+        #[cfg(test)]
+        if let Some(upstreams) = &self.test_upstreams {
+            return crate::dns_resolver::resolve_with_upstreams(
+                transport,
+                self.cache.clone(),
+                self.config.clone(),
+                self.preference.clone(),
+                self.blocklist.clone(),
+                query,
+                upstreams,
+            )
+            .await;
+        }
+        resolve(
+            transport,
+            self.cache.clone(),
+            self.config.clone(),
+            self.preference.clone(),
+            self.blocklist.clone(),
+            query,
+        )
+        .await
     }
 }
 
@@ -265,6 +294,7 @@ mod tests {
     struct Proxy {
         addr: SocketAddr,
         cfg: DnsConfig,
+        policy: watch::Sender<Arc<QueryPolicy>>,
         cache: DnsCache,
         tasks: ProfileTasks,
         services: ProfileServices,
@@ -288,30 +318,21 @@ mod tests {
                     .unwrap();
             let addr = udp.local_addr().unwrap();
             cfg.port = addr.port();
-            let cache = new_cache();
-            let preference = Arc::new(AtomicUsize::new(0));
-            let blocklist = compile_blocklist(&cfg.blocklist);
+            let initial = QueryPolicy::new(cfg.clone());
+            let cache = initial.cache.clone();
+            let policy = watch::Sender::new(initial);
             let tasks = ProfileTasks::new("dns-test");
             let mut services = ProfileServices::default();
-            services.services.spawn(run_dns_proxy(
-                cfg.clone(),
-                udp,
-                cache.clone(),
-                preference.clone(),
-                blocklist.clone(),
-                tasks.clone(),
-            ));
-            services.services.spawn(run_dns_proxy_tcp(
-                cfg.clone(),
-                tcp,
-                cache.clone(),
-                preference,
-                blocklist,
-                tasks.clone(),
-            ));
+            services
+                .services
+                .spawn(run_dns_proxy(policy.clone(), udp, tasks.clone()));
+            services
+                .services
+                .spawn(run_dns_proxy_tcp(policy.clone(), tcp, tasks.clone()));
             Self {
                 addr,
                 cfg,
+                policy,
                 cache,
                 tasks,
                 services,
@@ -379,24 +400,96 @@ mod tests {
         assert_eq!(answer[3] & 0x0f, 3);
     }
 
-    async fn udp_answer(proxy: &Proxy, id: u16) {
+    async fn udp_query(proxy: &Proxy, id: u16, name: &str) -> Vec<u8> {
         let listen = if proxy.addr.is_ipv4() {
             "127.0.0.1:0"
         } else {
             "[::1]:0"
         };
         let client = UdpSocket::bind(listen).await.unwrap();
-        client
-            .send_to(&query(id, "blocked.test"), proxy.addr)
-            .await
-            .unwrap();
+        client.send_to(&query(id, name), proxy.addr).await.unwrap();
         let mut answer = [0; 512];
         let (n, src) = timeout(DEADLINE, client.recv_from(&mut answer))
             .await
             .unwrap()
             .unwrap();
         assert_eq!(src, proxy.addr);
-        assert_blocked(&answer[..n], id);
+        answer[..n].to_vec()
+    }
+
+    async fn udp_answer(proxy: &Proxy, id: u16) {
+        assert_blocked(&udp_query(proxy, id, "blocked.test").await, id);
+    }
+
+    async fn upstream_answer(last_octet: u8) -> (String, tokio::task::JoinHandle<()>) {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move {
+            let mut query = [0; 512];
+            let (len, peer) = timeout(DEADLINE, socket.recv_from(&mut query))
+                .await
+                .unwrap()
+                .unwrap();
+            let mut reply = query[..len].to_vec();
+            reply[2] = 0x81;
+            reply[3] = 0x80;
+            reply[7] = 1;
+            reply.extend_from_slice(&[
+                0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, last_octet,
+            ]);
+            socket.send_to(&reply, peer).await.unwrap();
+        });
+        (address, task)
+    }
+
+    fn test_policy(config: DnsConfig, upstream: &str) -> Arc<QueryPolicy> {
+        let mut policy = QueryPolicy::new(config);
+        Arc::get_mut(&mut policy).unwrap().test_upstreams = Some(vec![upstream.parse().unwrap()]);
+        policy
+    }
+
+    #[tokio::test]
+    async fn hot_dns_updates_upstream_cache_and_existing_tcp_connection() {
+        for listen in ["127.0.0.1", "::1"] {
+            let (first, first_task) = upstream_answer(1).await;
+            let mut proxy = Proxy::start(listen, vec![], 30).await;
+            proxy
+                .policy
+                .send_replace(test_policy(proxy.cfg.clone(), &first));
+            let mut tcp = TcpStream::connect(proxy.addr).await.unwrap();
+            tcp.write_all(&framed(&query(10, "blocked.test")))
+                .await
+                .unwrap();
+            assert_blocked(&read_answer(&mut tcp).await, 10);
+
+            let answer = udp_query(&proxy, 11, "switch.test").await;
+            assert!(answer.ends_with(&[192, 0, 2, 1]));
+            first_task.await.unwrap();
+            let (second, second_task) = upstream_answer(2).await;
+            let next = proxy.cfg.clone();
+            proxy
+                .policy
+                .send_replace(test_policy(next.clone(), &second));
+            let answer = udp_query(&proxy, 12, "switch.test").await;
+            assert!(
+                answer.ends_with(&[192, 0, 2, 2]),
+                "old cached answer survived the update"
+            );
+            second_task.await.unwrap();
+
+            let next = DnsConfig {
+                blocklist: vec!["switch.test".into()],
+                cache_size: 0,
+                ..next
+            };
+            proxy.policy.send_replace(QueryPolicy::new(next));
+            tcp.write_all(&framed(&query(13, "switch.test")))
+                .await
+                .unwrap();
+            assert_blocked(&read_answer(&mut tcp).await, 13);
+            assert_blocked(&udp_query(&proxy, 14, "switch.test").await, 14);
+            proxy.stop().await;
+        }
     }
 
     async fn assert_closed(stream: &mut TcpStream) {
@@ -481,7 +574,7 @@ mod tests {
         proxy.stop().await;
         assert_eq!(
             Arc::strong_count(&cache),
-            2,
+            baseline,
             "query tasks still retain the cache"
         );
         drop(cache_lock);

@@ -320,7 +320,7 @@ pub struct TunConfig {
     pub queues: usize,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq)]
 pub struct AuthConfig {
     #[serde(default = "default_users_file")]
     pub users_file: String,
@@ -357,7 +357,7 @@ pub struct AuthConfig {
 /// `[web] brute_force` governs web-panel admin login (the supervisor). `enabled =
 /// false` turns the policy off entirely for that surface (no lockout, no tarpit, no
 /// tracking) — useful behind an external limiter or on a trusted network.
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct BruteForceConfig {
     /// Master switch for this surface. `false` = no rate-limiting at all.
     #[serde(default = "default_true")]
@@ -1341,7 +1341,7 @@ pub fn normalize_blocklist_domain(raw: &str) -> Option<String> {
     Some(name.to_ascii_lowercase())
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct DnsConfig {
     #[serde(default = "default_false")]
     pub enabled: bool,

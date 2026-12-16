@@ -178,7 +178,9 @@ class ApiDocsTests(unittest.TestCase):
         self.assertFalse(validator.is_valid({**body, "edits": [{"profile": "main", "family": "ipv6"}]}))
         response = self.dereference(route["responses"]["200"])
         reply = self.validator(response["content"]["application/json"]["schema"])
-        reply.validate({"ok": True, "requires_restart": False, "revision": REVISION})
+        for applied, requires_restart in ((True, False), (True, True), (False, True)):
+            reply.validate({"ok": True, "applied": applied, "changed": True,
+                            "requires_restart": requires_restart, "revision": REVISION})
         reply.validate({"ok": False, "kind": "config_conflict", "error": "Configuration changed"})
 
     def test_transport_routes_document_session_ids_and_typed_request_errors(self):

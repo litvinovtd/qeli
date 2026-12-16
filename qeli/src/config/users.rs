@@ -31,7 +31,7 @@ pub struct UserRoute {
     pub metric: Option<u32>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq)]
 pub struct UserEntry {
     // Scalar / scalar-array fields first, then sub-tables (bandwidth, metadata,
     // routes) — required so the struct serializes to valid TOML.

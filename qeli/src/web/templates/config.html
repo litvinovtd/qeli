@@ -22,10 +22,10 @@
         Save
       </button>
       <button class="btn btn-primary" @click="applyRestart()" :disabled="action || !loaded || loading || saving || restarting"
-        title="Save and do a full systemctl restart — applies everything, including panel-socket changes (web.bind/port/tls/enabled). Your login survives if web.persist_session_key is on (default).">
+         :title="qeliT(dirty ? 'Save changes and confirm any required restart' : 'Restart the server and disconnect active VPN sessions')">
         <div x-show="restarting" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
         <svg x-show="!restarting" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-        <span x-text="restarting ? 'Restarting…' : 'Apply & Restart'"></span>
+        <span x-text="restarting ? 'Restarting…' : ((dirty || needsFullRestart) ? 'Apply & Restart' : 'Restart server')"></span>
       </button>
     </div>
   </div>
@@ -40,7 +40,7 @@
   <!-- Restart hint -->
   <div class="flex items-start gap-3 p-4 rounded-xl mb-5 text-sm" style="background:linear-gradient(180deg,rgba(74,158,255,.06),transparent),var(--bg-2);border:1px solid rgba(74,158,255,.22)">
     <svg class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-    <span style="color:var(--txt-mut)"><strong class="text-white">Save</strong> writes the config to disk (applied on next restart); <strong class="text-white">Reload</strong> re-reads it from disk (discards unsaved edits). <strong class="text-white">Apply &amp; Restart</strong> saves and does a full systemctl restart — applies everything, including panel-socket changes (web.bind/port/tls/enabled); your login survives if web.persist_session_key is on (default).</span>
+    <span style="color:var(--txt-mut)">Saving applies compatible changes immediately. If other changes require a restart, the panel asks before disconnecting active sessions.</span>
   </div>
 
   <!-- ═══ FORM VIEW ═══ -->
@@ -1849,6 +1849,7 @@ function configPage() {
     saving: false,
     restarting: false,
     needsFullRestart: false,   // saved config differs from the process's startup-only settings
+    lastSaveNeedsRestart: true,
     dirty: false,
     revision: '',
     view: 'form',
@@ -2232,6 +2233,17 @@ function configPage() {
 
     save() { return this.writeConfig('form'); },
     saveRaw() { return this.writeConfig('raw'); },
+    async sendConfigWrite(url, method, body) {
+      const signal = AbortSignal.timeout(30000);
+      const result = await apiFetch(url, {
+        method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), signal, confirmWrite:true,
+      });
+      if (signal.aborted || result?.confirmation_unknown || result?.error === 'Network error — the server may be restarting') {
+        return {ok:false, confirmation_unknown:true, error:'Configuration save was not confirmed. Reload the current configuration before retrying.'};
+      }
+      return result;
+    },
+
     async writeConfig(kind, forRestart = false) {
       if (!this.loaded || this.destroyed || this.loading || this.saving || kind !== this.view) return false;
       if (kind === 'form' && this.hasReservationDraft()) {
@@ -2242,6 +2254,7 @@ function configPage() {
       const revision = this.revision, owner = this.cfg;
       const submitted = kind === 'raw' ? this.rawText : JSON.stringify(owner);
       const changes = kind === 'raw' ? this.rawChangedLines() : this.changedPaths();
+      this.lastSaveNeedsRestart = true;
       try {
         if (typeof revision !== 'string' || !revision.trim()) throw new Error('Settings revision unavailable. Reload before saving.');
         if (!changes.length) { this.dirty = false; return true; }
@@ -2257,8 +2270,12 @@ function configPage() {
         if (this.destroyed || this.view !== kind || this.revision !== revision || this.cfg !== owner) return false;
         this.saving = true; this.rawError = '';
         const body = kind === 'raw' ? {raw:submitted,expected_revision:revision} : {config:JSON.parse(submitted),expected_revision:revision};
-        const r = await apiFetch(kind === 'raw' ? 'api/config/raw' : 'api/config', {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const r = await this.sendConfigWrite(kind === 'raw' ? 'api/config/raw' : 'api/config', 'PUT', body);
         if (this.destroyed || this.view !== kind || this.revision !== revision || this.cfg !== owner) return false;
+        if (r?.confirmation_unknown) {
+          this.loaded = false;
+          this.loadError = qeliT(r.error);
+        }
         if (!r || r.ok !== true) throw new Error(r?.error || 'Save failed');
         if (typeof r.revision !== 'string' || !r.revision.trim()) {
           this.loaded = false; this.loadError = 'Settings revision unavailable. Reload before saving.';
@@ -2270,7 +2287,12 @@ function configPage() {
           if (!this.dirty) this.networkDrafts = new WeakMap();
         }
         this.revision = r.revision; this.needsFullRestart = !!r.needs_full_restart;
-        this.$dispatch('notify', {msg:r.message || 'Saved — restart server to apply',type:'warn'}); return true;
+        this.lastSaveNeedsRestart = r.requires_restart !== false;
+        this.$dispatch('notify', {
+          msg:r.message || (this.lastSaveNeedsRestart ? 'Saved — restart server to apply' : 'Saved & applied'),
+          type:r.warning || this.lastSaveNeedsRestart ? 'warn' : 'success',
+        });
+        return true;
       } catch (e) {
         if (!this.destroyed) {
           if (kind === 'raw') this.rawError = e.message;
@@ -2341,18 +2363,22 @@ function configPage() {
       try {
         if (typeof revision !== 'string' || !revision.trim()) throw new Error('Settings revision unavailable. Reload before saving.');
         if (!await qeliConfirm('Restore configuration snapshot',
-            () => qeliTf('Restore the snapshot from {}?\n\nThe current config will be snapshotted first. A restart is required to apply the restored version.',this.historyTime(entry.created)),
+            () => qeliTf('Restore the snapshot from {}?\n\nThe current config will be snapshotted first. Compatible changes are applied without restarting.',this.historyTime(entry.created)),
             {danger:true,label:'Restore snapshot'})) return false;
         if (this.destroyed || this.editorStamp() !== stamp || sequence !== this.historySequence || entry.id !== id) return false;
         this.historyRestoring = id;
-        const r = await apiFetch(`api/config/history/${encodeURIComponent(id)}/restore`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expected_revision:revision})});
+        const r = await this.sendConfigWrite(`api/config/history/${encodeURIComponent(id)}/restore`, 'POST', {expected_revision:revision});
         if (this.destroyed) return false;
+        if (r?.confirmation_unknown) {
+          this.loaded = false;
+          this.loadError = qeliT(r.error);
+        }
         if (!r || r.ok !== true) throw new Error(r?.error || 'Restore failed');
         if (this.editorStamp() !== stamp || typeof r.revision !== 'string' || !r.revision.trim()) {
           this.loaded = false; this.loadError = 'Settings changed while loading. Retry to reload.'; return false;
         }
         this.historyOpen = false; this.revision = r.revision;
-        this.$dispatch('notify', {msg:r.message || 'Snapshot restored',type:'warn'});
+        this.$dispatch('notify', {msg:r.message || 'Snapshot restored',type:r.requires_restart === false && !r.warning ? 'success' : 'warn'});
         return await this.readConfig(this.view,true);
       } catch (e) {
         if (!this.destroyed) this.$dispatch('notify', {msg:qeliT(e.message),type:'error'});
@@ -2363,10 +2389,17 @@ function configPage() {
     async applyRestart() {
       if (!this.loaded || !this.beginAction('restart')) return false;
       try {
-        if ((this.dirty || this.hasReservationDraft()) && !await this.writeConfig(this.view,true)) return false;
+        if (this.dirty || this.hasReservationDraft()) {
+          if (!await this.writeConfig(this.view,true)) return false;
+          if (!this.lastSaveNeedsRestart) return true;
+        }
         if (this.destroyed || this.dirty || !this.loaded) return false;
+        const revision = this.revision;
+        if (!await qeliConfirm('Restart server', 'Restarting the server disconnects active VPN sessions. Continue?',
+          {danger:true, label:'Restart server'})) return false;
+        if (this.destroyed || this.dirty || !this.loaded || this.revision !== revision) return false;
         this.restarting = true;
-        const res = await fullRestartServer(undefined, this.revision);
+        const res = await fullRestartServer(undefined, revision);
         if (this.destroyed) return false;
         if (res?.ok === true) {
           if (res.cameBack) this.needsFullRestart = false;

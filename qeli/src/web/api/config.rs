@@ -1253,20 +1253,23 @@ pub async fn apply_quickstart_profile(
         Ok(None) => {}
         Err(error) => return Ok(Json(super::err_json(error))),
     }
-    let snapshot = match snapshot_before_changed_write(&canon, &current_raw, &next_raw) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            return Ok(Json(super::err_json(format!(
-                "refusing Quick Start without a rollback snapshot: {error}"
-            ))));
-        }
+    let published = match super::profile_config::publish(
+        &state,
+        &canon,
+        _file_write_guard,
+        &current_raw,
+        &next_raw,
+        &reparsed,
+    )
+    .await
+    {
+        Ok(published) => published,
+        Err(reply) => return Ok(Json(reply)),
     };
-    if let Err(error) = write_server_config(&canon, &next_raw) {
-        return Ok(Json(super::err_json(format!(
-            "Quick Start write failed: {error}"
-        ))));
-    }
     let web_settings_applied = state.reload_web_settings().await;
+    let requires_restart = !web_settings_applied
+        || published.requires_restart()
+        || needs_full_restart_for_config(&state.config, &reparsed);
     Ok(Json(json!({
         "ok": true,
         "profile": profile,
@@ -1274,7 +1277,10 @@ pub async fn apply_quickstart_profile(
         "obfs_key": obfs_key,
         "reused": reused,
         "revision": config_revision(&next_raw),
-        "snapshot": snapshot,
+        "snapshot": published.snapshot,
+        "hot_applied": published.live,
+        "warning": published.warning,
+        "requires_restart": requires_restart,
         "web_settings_applied": web_settings_applied,
         "message": if !web_settings_applied {
             "Quick Start saved the INI, but panel settings were not applied live; inspect the current INI and server logs before restarting."
@@ -1703,33 +1709,34 @@ pub async fn put_config(
         Ok(None) => {}
         Err(error) => return Ok(Json(super::err_json(error))),
     }
-    let snapshot =
-        match snapshot_before_changed_write(&canon, &current_raw_for_revision, &config_str) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                return Ok(Json(super::err_json(format!(
-                    "refusing to save without a rollback snapshot: {error}"
-                ))));
-            }
-        };
-    if let Err(e) = write_server_config(&canon, &config_str) {
-        return Ok(Json(json!({
-            "ok": false,
-            "error": format!("write error: {}", e),
-        })));
-    }
-
+    let published = match super::profile_config::publish(
+        &state,
+        &canon,
+        _file_write_guard,
+        &current_raw_for_revision,
+        &config_str,
+        &reparsed,
+    )
+    .await
+    {
+        Ok(published) => published,
+        Err(reply) => return Ok(Json(reply)),
+    };
     // Apply the panel's own settings (admin password/username, IP allowlist, CSRF
     // origins, public host) LIVE — the supervisor serves the panel from this copy,
     // so they take effect without a restart. Profile/bind/tun/TLS still need one.
     let web_settings_applied = state.reload_web_settings().await;
 
+    let requires_restart =
+        !web_settings_applied || needs_full_restart || published.requires_restart();
     let message = if !web_settings_applied {
         "config saved, but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting."
     } else if needs_full_restart {
         "config saved. A startup-only setting changed (panel listener, session-key source, \
          auth.users_file, server.firewall or logging settings) — apply it with a FULL restart using \
          `Apply & Restart` or `systemctl restart qeli`."
+    } else if let Some(message) = published.message() {
+        message
     } else {
         "config saved — web/panel settings applied live; restart to apply profile/bind/tun changes"
     };
@@ -1740,7 +1747,10 @@ pub async fn put_config(
         "message": message,
         "path": canon.display().to_string(),
         "revision": config_revision(&config_str),
-        "snapshot": snapshot,
+        "snapshot": published.snapshot,
+        "hot_applied": published.live,
+        "warning": published.warning,
+        "requires_restart": requires_restart,
     })))
 }
 
@@ -2008,17 +2018,66 @@ pub async fn put_user_ip_reservations(
     Path(username): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, AuthError> {
-    save_raw_config(state, body, Some(username)).await
+    use crate::server::control::{run_user_transaction, supervised_command};
+    if state.worker_tx.is_some() {
+        let reply = supervised_command(
+            &state,
+            json!({
+                "cmd": "save-ip-reservations", "username": username, "reservations": body
+            }),
+        )
+        .await;
+        match reply.and_then(|reply| {
+            let message = reply["message"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing save result"))?;
+            Ok(serde_json::from_str::<Value>(message)?)
+        }) {
+            Ok(result) => Ok(Json(result)),
+            Err(error) => {
+                log::warn!("VPN worker did not confirm the reservation update: {error:#}");
+                Ok(Json(json!({
+                    "ok": false,
+                    "confirmation_unknown": true,
+                    "error": "Save was not confirmed. Reload the addresses to check the result."
+                })))
+            }
+        }
+    } else {
+        static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        Ok(Json(
+            run_user_transaction(&WRITES, save_user_ip_reservations(state, username, body))
+                .await
+                .unwrap_or_else(super::err_json),
+        ))
+    }
 }
 
-#[derive(serde::Deserialize)]
+pub(crate) async fn save_user_ip_reservations(
+    state: Arc<ServerState>,
+    username: String,
+    body: Value,
+) -> Value {
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        save_raw_config(state, body, Some(username)),
+    )
+    .await;
+    match result {
+        Ok(Ok(Json(value))) => value,
+        Ok(Err((_, Json(value)))) => value,
+        Err(_) => super::err_json("The VPN worker is busy. Retry saving the reserved addresses."),
+    }
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ReservationFamily {
     Ipv4,
     Ipv6,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UserReservationEdit {
     profile: String,
@@ -2163,9 +2222,15 @@ async fn save_raw_config(
     body: Value,
     reservation_username: Option<String>,
 ) -> Result<Json<Value>, AuthError> {
-    let (_config_write_guard, observed) = match super::preflight::lock(&state, false).await {
-        Ok(value) => value,
-        Err(error) => return Ok(Json(super::err_json(error))),
+    // A reservation does not change the host's network configuration. The
+    // worker checks it against its own live pool before publishing the INI.
+    let (_config_write_guard, observed) = if reservation_username.is_some() {
+        (state.config_write_lock.clone().lock_owned().await, None)
+    } else {
+        match super::preflight::lock(&state, false).await {
+            Ok((guard, observed)) => (guard, Some(observed)),
+            Err(error) => return Ok(Json(super::err_json(error))),
+        }
     };
     let revision_path = state.config_path.lock().await.clone();
     let (_file_write_guard, locked_config_path, original_config_path) =
@@ -2199,6 +2264,7 @@ async fn save_raw_config(
     // placeholder would be validated as an argon2 hash and the save would either fail or
     // (worse) persist the placeholder and lock the operator out. Restoration is keyed by
     // (section, key), so hashes cannot be swapped between users. (Audit 2026-07-27, P1.)
+    let mut reservation_edits = Vec::new();
     let raw = if let Some(username) = &reservation_username {
         let patch = (|| -> anyhow::Result<String> {
             let (config, findings) =
@@ -2209,8 +2275,14 @@ async fn save_raw_config(
             );
             let db = super::effective_users(&config).map_err(anyhow::Error::msg)?;
             let user = reservation_user(&db, username, &body)?;
-            let edits = serde_json::from_value(body.get("edits").cloned().unwrap_or(Value::Null))?;
-            patch_user_reservations(&current_raw_for_revision, &config, user, edits)
+            reservation_edits =
+                serde_json::from_value(body.get("edits").cloned().unwrap_or(Value::Null))?;
+            patch_user_reservations(
+                &current_raw_for_revision,
+                &config,
+                user,
+                reservation_edits.clone(),
+            )
         })();
         match patch {
             Ok(raw) => raw,
@@ -2363,7 +2435,7 @@ async fn save_raw_config(
         ))));
     }
 
-    if let Err(e) = observed.check(&parsed) {
+    if let Some(Err(e)) = observed.as_ref().map(|snapshot| snapshot.check(&parsed)) {
         return Ok(Json(super::err_json(format!(
             "refusing to write a config that conflicts with host networking: {}",
             e
@@ -2375,33 +2447,86 @@ async fn save_raw_config(
         Ok(None) => {}
         Err(error) => return Ok(Json(super::err_json(error))),
     }
-    if reservation_username.is_some() && raw == current_raw_for_revision {
-        return Ok(Json(json!({
-            "ok": true, "requires_restart": false, "revision": config_revision(&raw)
-        })));
-    }
-    let snapshot = match snapshot_before_changed_write(&canon, &current_raw_for_revision, &raw) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            return Ok(Json(super::err_json(format!(
-                "refusing to save without a rollback snapshot: {error}"
-            ))));
+    if let Some(username) = &reservation_username {
+        use crate::server::reservations::{self, AddressEdit};
+        let mut edits = reservations::ProfileEdits::new();
+        for edit in reservation_edits {
+            let Some(profile) = parsed.profiles.iter().find(|p| p.name == edit.profile) else {
+                return Ok(Json(super::err_json(
+                    "Reservation profile missing after validation",
+                )));
+            };
+            let address = match edit.family {
+                ReservationFamily::Ipv4 => profile
+                    .pool
+                    .static_reservations
+                    .get(username)
+                    .map(|value| value.parse())
+                    .transpose()
+                    .map(AddressEdit::V4),
+                ReservationFamily::Ipv6 => profile
+                    .pool
+                    .ipv6
+                    .static_reservations
+                    .get(username)
+                    .map(|value| value.parse())
+                    .transpose()
+                    .map(AddressEdit::V6),
+            };
+            match address {
+                Ok(address) => edits.entry(edit.profile).or_default().push(address),
+                Err(error) => return Ok(Json(super::err_json(error.to_string()))),
+            }
         }
+        let result = reservations::apply(&state, reservations::Update {
+            config: &parsed,
+            config_path: &canon,
+            username,
+            user_revision: body["expected_user_revision"].as_str().unwrap_or_default(),
+            edits: &edits,
+        }, |live| {
+            if let Some(conflict) = external_write_conflict(&canon, &current_raw_for_revision)
+                .map_err(anyhow::Error::msg)? {
+                anyhow::bail!("{}", conflict["error"].as_str().unwrap_or("Configuration changed"));
+            }
+            let mut result = json!({
+                "ok": true,
+                "applied": live.applied,
+                "changed": live.changed || raw != current_raw_for_revision,
+                "requires_restart": live.requires_restart,
+                "revision": config_revision(&raw)
+            });
+            if raw != current_raw_for_revision {
+                let snapshot = snapshot_before_changed_write(&canon, &current_raw_for_revision, &raw)
+                    .map_err(|error| anyhow::anyhow!("refusing to save without a rollback snapshot: {error}"))?;
+                if let Err(error) = write_server_config(&canon, &raw) {
+                    if !crate::util::atomic_write_was_published(&error) {
+                        anyhow::bail!("write error: {error}");
+                    }
+                    log::warn!("Reservation config was published with uncertain durability: {error:#}");
+                    result["warning"] = json!("IP reservation changes were written, but durable storage could not be confirmed.");
+                }
+                result["snapshot"] = json!(snapshot);
+            }
+            Ok(result)
+        }).await;
+        return Ok(Json(
+            result.unwrap_or_else(|error| super::err_json(format!("{error:#}"))),
+        ));
+    }
+    let published = match super::profile_config::publish(
+        &state,
+        &canon,
+        _file_write_guard,
+        &current_raw_for_revision,
+        &raw,
+        &parsed,
+    )
+    .await
+    {
+        Ok(published) => published,
+        Err(reply) => return Ok(Json(reply)),
     };
-    if let Err(e) = write_server_config(&canon, &raw) {
-        return Ok(Json(super::err_json(format!("write error: {}", e))));
-    }
-
-    // Saving a reservation must not apply other already-staged panel settings.
-    if reservation_username.is_some() {
-        return Ok(Json(json!({
-            "ok": true,
-            "requires_restart": true,
-            "revision": config_revision(&raw),
-            "snapshot": snapshot,
-        })));
-    }
-
     // Apply the panel's own settings live (see put_config); restart still needed
     // for profile/bind/tun/TLS.
     let web_settings_applied = state.reload_web_settings().await;
@@ -2411,10 +2536,14 @@ async fn save_raw_config(
     // or supervisor logging.
     let needs_full_restart = needs_full_restart_for_config(&state.config, &parsed);
 
+    let requires_restart =
+        !web_settings_applied || needs_full_restart || published.requires_restart();
     let message = if !web_settings_applied {
         "raw config saved (comments preserved), but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting."
     } else if needs_full_restart {
-        "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file, server.firewall or logging settings); apply it with a FULL restart using `Apply & Restart` or `systemctl restart qeli`."
+        "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file, server.firewall or logging settings); apply it with a FULL restart using the panel restart action or `systemctl restart qeli`."
+    } else if let Some(message) = published.message() {
+        message
     } else {
         "raw config saved (comments preserved) — web/panel settings applied live; restart to apply profile/bind/tun changes"
     };
@@ -2426,7 +2555,10 @@ async fn save_raw_config(
         "web_settings_applied": web_settings_applied,
         "path": canon.display().to_string(),
         "revision": config_revision(&raw),
-        "snapshot": snapshot,
+        "snapshot": published.snapshot,
+        "hot_applied": published.live,
+        "warning": published.warning,
+        "requires_restart": requires_restart,
     })))
 }
 
@@ -2769,32 +2901,37 @@ pub async fn restore_config_history(
         Ok(None) => {}
         Err(error) => return Ok(Json(super::err_json(error))),
     }
-    let rollback_snapshot = match snapshot_before_changed_write(&canon, &current_raw, &raw) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            return Ok(Json(super::err_json(format!(
-                "refusing rollback without preserving the current config: {error}"
-            ))));
-        }
+    let published = match super::profile_config::publish(
+        &state,
+        &canon,
+        _file_write_guard,
+        &current_raw,
+        &raw,
+        &parsed,
+    )
+    .await
+    {
+        Ok(published) => published,
+        Err(reply) => return Ok(Json(reply)),
     };
-    if let Err(error) = write_server_config(&canon, &raw) {
-        return Ok(Json(super::err_json(format!(
-            "rollback write failed: {error}"
-        ))));
-    }
     let web_settings_applied = state.reload_web_settings().await;
     let needs_full_restart = needs_full_restart_for_config(&state.config, &parsed);
+    let requires_restart =
+        !web_settings_applied || needs_full_restart || published.requires_restart();
     Ok(Json(json!({
         "ok": true,
         "message": if web_settings_applied {
-            "Configuration snapshot restored — restart to apply it."
+            published.message().unwrap_or("Configuration snapshot restored — restart to apply it.")
         } else {
             "Configuration snapshot restored, but panel settings were not applied live; inspect the current INI and server logs before restarting."
         },
         "web_settings_applied": web_settings_applied,
         "revision": config_revision(&raw),
         "restored": id,
-        "rollback_snapshot": rollback_snapshot,
+        "rollback_snapshot": published.snapshot,
+        "hot_applied": published.live,
+        "warning": published.warning,
+        "requires_restart": requires_restart,
         "needs_full_restart": needs_full_restart,
     })))
 }
