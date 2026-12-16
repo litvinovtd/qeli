@@ -150,9 +150,9 @@ impl ServerConfig {
                 .section("server")
                 .map(|section| section.all("isolate_profiles"))
             {
-                None => true,
+                None => false,
                 Some(values) => match values.as_slice() {
-                    [] => true,
+                    [] => false,
                     [value] if value.eq_ignore_ascii_case("true") => true,
                     [value] if value.eq_ignore_ascii_case("false") => false,
                     [_] => anyhow::bail!("[server] isolate_profiles must be true or false"),
@@ -231,14 +231,14 @@ impl ServerConfig {
     pub fn to_ini_string(&self) -> String {
         let mut doc = IniDoc::new();
         if !self.firewall.is_managed()
-            || !self.isolate_profiles
+            || self.isolate_profiles
             || !self.inter_profile_allow.is_empty()
         {
             let mut server = Section::new("server", None);
             if !self.firewall.is_managed() {
                 put(&mut server, "firewall", self.firewall);
             }
-            if !self.isolate_profiles {
+            if self.isolate_profiles {
                 put(&mut server, "isolate_profiles", self.isolate_profiles);
             }
             for pair in &self.inter_profile_allow {
@@ -1660,21 +1660,36 @@ mod tests {
     }
 
     #[test]
-    fn profile_isolation_defaults_on_and_policy_round_trips() {
+    fn profile_isolation_is_opt_in_and_policy_round_trips() {
         let profiles = "[profile:office]\n[profile:backup]\n";
-        assert!(
-            crate::config::parse_server_config(profiles)
-                .unwrap()
-                .isolate_profiles
-        );
-        let ini = format!("[server]\nisolate_profiles = false\ninter_profile_allow = office/alice <-> backup/bob\n{profiles}");
+        for header in ["", "[server]\n", "[server]\nisolate_profiles = false\n"] {
+            let legacy =
+                crate::config::parse_server_config(&format!("{header}{profiles}")).unwrap();
+            assert!(!legacy.isolate_profiles);
+            assert!(!legacy.to_ini_string().contains("isolate_profiles"));
+            let legacy_form =
+                crate::config::decode_server_form(serde_json::to_value(&legacy).unwrap()).unwrap();
+            assert!(!legacy_form.isolate_profiles);
+        }
+        let legacy_json: ServerConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy_json.isolate_profiles);
+        let ini = format!("[server]\nisolate_profiles = true\ninter_profile_allow = office/alice <-> backup/bob\n{profiles}");
         let config = crate::config::parse_server_config(&ini).unwrap();
-        assert!(!config.isolate_profiles);
+        assert!(config.isolate_profiles);
         let config =
             crate::config::decode_server_form(serde_json::to_value(config).unwrap()).unwrap();
         let reread = crate::config::parse_server_config(&config.to_ini_string()).unwrap();
-        assert!(!reread.isolate_profiles);
+        assert!(reread.isolate_profiles);
         assert_eq!(reread.inter_profile_allow, ["office/alice <-> backup/bob"]);
+        assert!(reread
+            .ensure_inter_profile_account_unreferenced("alice")
+            .is_err());
+        assert!(reread
+            .ensure_inter_profile_account_unreferenced("bob")
+            .is_err());
+        assert!(reread
+            .ensure_inter_profile_account_unreferenced("al")
+            .is_ok());
         for bad in [
             "isolate_profiles = maybe",
             "isolate_profiles = true\nisolate_profiles = false",

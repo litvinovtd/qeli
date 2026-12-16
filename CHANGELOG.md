@@ -12,9 +12,15 @@
   блокирует транзит без ip6tables. Политика `client_to_client` не меняется.
   Штатный режим остаётся по умолчанию.
 
-- **Изоляция между профилями.** `[server] isolate_profiles` по умолчанию блокирует
-  межпрофильный IPv4/IPv6 в самом Qeli. `inter_profile_allow` разрешает двусторонний
-  обмен выбранным парам «профиль/логин». Настройки добавлены в панель и INI.
+- **Изоляция между профилями.** `[server] isolate_profiles = true` блокирует
+  межпрофильный IPv4/IPv6 в самом Qeli. Без ключа сохраняется маршрутизация
+  0.8.6; в новом шаблоне изоляция включена явно. `inter_profile_allow` разрешает
+  обмен выбранным парам «профиль/логин». Кнопки исключений совместимы со строгой CSP.
+  Перед удалением или повторным созданием учётки надо убрать её исключения:
+  работающий воркер не передаёт разрешение новой учётке.
+
+- **Откат Docker на 0.8.6.** Готовность восстановленного VPN-воркера проверяется
+  утилитой из нового образа, если старый образ ещё не содержит команду `server-ready`.
 
 - **Аудит внешнего фаервола и изоляции.** Уведомления о превышении MTU
   возвращаются прямо исходной сессии разрешённой пары. `client_subnet` больше
@@ -324,9 +330,14 @@
   transit without ip6tables and `client_to_client` still
   works as configured. Managed mode remains the default.
 
-- **Inter-profile isolation.** `[server] isolate_profiles` blocks IPv4/IPv6 traffic
-  between profiles by default in Qeli itself. `inter_profile_allow` permits
-  bidirectional traffic for selected `profile/user` pairs. Both are available in the panel.
+- **Inter-profile isolation.** `[server] isolate_profiles = true` blocks IPv4/IPv6
+  traffic between profiles in Qeli. Omission retains 0.8.6 routing; the new
+  template opts in. The panel's exception buttons work under strict CSP.
+  Remove relevant exceptions before deleting or recreating an account; a
+  running worker does not transfer a grant to a replacement account.
+
+- **Docker rollback to 0.8.6.** If the restored image lacks `server-ready`,
+  the updater uses the probe from the new image to verify the restored VPN worker.
 
 - **External firewall and isolation audit.** MTU errors go directly back to the
   originating session in an allowed pair. A `client_subnet` cannot override

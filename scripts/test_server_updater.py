@@ -395,6 +395,8 @@ SERVICE=qeli
 MODE="$1"
 old_id=0123456789abcdef
 new_id=023456789abcdef0
+QELI_TMP_PATHS=()
+trap 'for path in "${QELI_TMP_PATHS[@]}"; do rm -f -- "$path"; done' EXIT
 touch 'base qeli.yml' override.yml custom.env
 log() { printf '%s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
@@ -425,12 +427,22 @@ docker() {
             [ "$3" = sha256:old ] && [ "$4" = registry.example.invalid/qeli:test ]
             touch rollback
         else
-            echo sha256:new
+            if [[ "$MODE" = same_legacy ]]; then echo sha256:old; else echo sha256:new; fi
         fi ;;
       exec)
         [[ "$*" == *server-ready* ]] || return 2
+        [[ "$MODE" != same_legacy ]] || return 2
+        if [[ "$MODE" = legacy_* ]]; then
+            [ -f rollback ] || return 1
+            [[ "$*" != *--help* && "$2" = -i && "${@: -1}" = legacy ]] || return 2
+            [ "$(cat)" = 'candidate probe' ] || return 2
+            [[ "$MODE" != legacy_unready ]] || return 1
+        fi
         if [[ "$MODE" = unready ]] && [ ! -f rollback ]; then return 1; fi
         echo 42 ;;
+      run)
+        [[ "$*" = 'run --rm --network none --read-only --entrypoint /bin/cat sha256:new /usr/local/bin/qeli' ]]
+        printf 'candidate probe' ;;
       restart) echo 'unexpected restart' ;;
       pull) : ;;
       compose)
@@ -492,6 +504,25 @@ docker() {
         self.assertEqual(result.stdout.count('targeted compose up vpn'), 2)
         self.assertIn("rolled back to 'sha256:old' and confirmed VPN readiness", result.stderr)
         self.assertNotIn('Done', result.stdout)
+
+    def test_legacy_086_rollback_uses_candidate_probe_and_requires_ready_worker(self):
+        for mode, message in (
+            ('legacy_ready', "rolled back to 'sha256:old' and confirmed VPN readiness"),
+            ('legacy_unready', 'VPN readiness could not be confirmed'),
+        ):
+            with self.subTest(mode=mode):
+                result = self.run_compose(mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout.count('targeted compose up vpn'), 2)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn('Done', result.stdout)
+
+    def test_existing_legacy_image_is_not_recreated_or_restarted(self):
+        result = self.run_compose('same_legacy')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('left running', result.stderr)
+        self.assertNotIn('targeted compose up vpn', result.stdout)
+        self.assertNotIn('unexpected restart', result.stdout)
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

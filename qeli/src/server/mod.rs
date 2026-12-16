@@ -268,8 +268,8 @@ impl TunIngress {
                     };
                     if let Some(source) = source {
                         if self.profile_policy.allows(
-                            (&profile.name, &source.username),
-                            (&target.name, &recipient.username),
+                            (&profile.name, &source.username, &source.usage_key),
+                            (&target.name, &recipient.username, &recipient.usage_key),
                         ) {
                             if let Some(sender) = target
                                 .cross_forward
@@ -1708,6 +1708,8 @@ pub struct ServerState {
     pub config_write_lock: Arc<Mutex<()>>,
     pub profiles: Arc<RwLock<HashMap<String, Arc<ProfileRuntime>>>>,
     profile_iroutes_seen: Arc<std::sync::atomic::AtomicBool>,
+    // Keep exception bindings stable if an individual profile is restarted.
+    inter_profile_policy: Option<Arc<inter_profile::Policy>>,
     /// Applied reservation tables survive a profile restarting within this worker.
     profile_overrides: Mutex<live_profile::Overrides>,
     /// Actual per-generation values exported to lifecycle hooks. In particular WAN names are
@@ -1830,6 +1832,7 @@ pub(crate) fn test_api_state(
         profiles: Arc::new(RwLock::new(HashMap::new())),
         profile_overrides: Default::default(),
         profile_iroutes_seen: Default::default(),
+        inter_profile_policy: Default::default(),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
@@ -2110,7 +2113,7 @@ fn ensure_firewall_mode_trust(
             )
         })?;
     }
-    if !config.isolate_profiles || !config.inter_profile_allow.is_empty() {
+    if !config.inter_profile_allow.is_empty() {
         trust.check().map_err(|reason| {
             anyhow::anyhow!("[server] inter-profile policy exceptions require a trusted server config: {reason}")
         })?;
@@ -4625,6 +4628,17 @@ async fn run_worker_inner(
     let mut control_socket = control::bind_control_server()?;
     let live_web = Arc::new(RwLock::new(config.web.clone()));
     let managed_firewall = config.firewall.is_managed();
+    let profiles = Arc::new(RwLock::new(HashMap::new()));
+    let profile_iroutes_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inter_profile_policy = {
+        let users = users_db.read().await;
+        Arc::new(inter_profile::Policy::new(
+            &config,
+            &profiles,
+            profile_iroutes_seen.clone(),
+            &users,
+        ))
+    };
     let state = Arc::new(ServerState {
         startup_config_revision: config_revision(&config_content),
         active_log_file: crate::logging::active_file().map(str::to_owned),
@@ -4641,9 +4655,10 @@ async fn run_worker_inner(
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
         config_write_lock: Arc::new(Mutex::new(())),
-        profiles: Arc::new(RwLock::new(HashMap::new())),
+        profiles,
         profile_overrides: Default::default(),
-        profile_iroutes_seen: Default::default(),
+        profile_iroutes_seen,
+        inter_profile_policy: Some(inter_profile_policy),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
@@ -5487,6 +5502,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         profiles: Arc::new(RwLock::new(HashMap::new())),
         profile_overrides: Default::default(),
         profile_iroutes_seen: Default::default(),
+        inter_profile_policy: Default::default(),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
@@ -7015,11 +7031,11 @@ async fn run_profile_generation(
     startup_ready: tokio::sync::oneshot::Sender<()>,
 ) -> anyhow::Result<()> {
     let name = pcfg.name.clone();
-    let profile_policy = Arc::new(inter_profile::Policy::new(
-        &state.config,
-        &state.profiles,
-        state.profile_iroutes_seen.clone(),
-    ));
+    let profile_policy = state
+        .inter_profile_policy
+        .as_ref()
+        .expect("profiles are started by a VPN worker")
+        .clone();
     let external_ipv6_off = !state.config.firewall.is_managed()
         && pcfg.routing.ipv6.mode == crate::config::server::Ipv6RoutingMode::Off;
     let ProfileServices {

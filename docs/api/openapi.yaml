@@ -8873,9 +8873,9 @@ components:
           $ref: '#/components/schemas/ServerFirewallMode'
         isolate_profiles:
           type: boolean
-          default: true
-          description: Isolate VPN peers on different profiles in the Qeli data plane.
-          x-qeli-ru: Изолировать клиентов разных профилей на уровне Qeli.
+          default: false
+          description: Opt in to VPN peer isolation between profiles in the Qeli data plane. Omission retains legacy routing.
+          x-qeli-ru: Явно включить изоляцию клиентов разных профилей на уровне Qeli. Без ключа сохраняется прежняя маршрутизация.
         inter_profile_allow:
           type: array
           maxItems: 256

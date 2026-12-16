@@ -82,11 +82,11 @@ impl Default for RoamingConfig {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct ServerConfig {
     #[serde(default, skip_serializing_if = "FirewallMode::is_managed")]
     pub firewall: FirewallMode,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub isolate_profiles: bool,
     #[serde(default)]
     pub inter_profile_allow: Vec<String>,
@@ -98,20 +98,6 @@ pub struct ServerConfig {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub web: WebConfig,
-}
-
-impl Default for ServerConfig {
-    fn default() -> Self {
-        Self {
-            firewall: FirewallMode::default(),
-            isolate_profiles: true,
-            inter_profile_allow: Vec::new(),
-            profiles: Vec::new(),
-            auth: AuthConfig::default(),
-            logging: LoggingConfig::default(),
-            web: WebConfig::default(),
-        }
-    }
 }
 
 pub(crate) type ProfilePeer<'a> = (&'a str, &'a str);
@@ -141,6 +127,26 @@ pub(crate) fn parse_inter_profile_pair(value: &str) -> anyhow::Result<[ProfilePe
 }
 
 impl ServerConfig {
+    /// Do not silently transfer named inter-profile grants when an account is replaced.
+    /// Include stored exceptions even while isolation is switched off.
+    pub fn ensure_inter_profile_account_unreferenced(&self, username: &str) -> anyhow::Result<()> {
+        let pairs = self
+            .inter_profile_allow
+            .iter()
+            .filter(|value| {
+                parse_inter_profile_pair(value)
+                    .is_ok_and(|pair| pair.iter().any(|(_, user)| *user == username))
+            })
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        anyhow::ensure!(
+            pairs.is_empty(),
+            "Account {username:?} is referenced by inter-profile exceptions: {}. Remove or change these exceptions in Configuration, then retry.",
+            pairs.join("; ")
+        );
+        Ok(())
+    }
+
     /// Old profile names may designate only one profile. In particular they
     /// cannot be reused as another enabled *or disabled* profile name.
     pub(crate) fn validate_profile_aliases(&self) -> anyhow::Result<()> {

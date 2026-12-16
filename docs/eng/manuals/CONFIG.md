@@ -482,6 +482,7 @@ tuning uses only flat `perf.*` keys inside `[profile:<name>]`. Example profile:
 | `bind.address` | `0.0.0.0` | carrier listen address |
 | `bind.port` | `443` | carrier listen port; `1..65535`, zero is rejected |
 | `bind.transport` | `tcp` | outer transport |
+| `acl.previous_name` | empty | Repeatable previous profile name used for existing account permissions after a rename. Trusted INI only. |
 | `tun.name` | `vpn0` | server interface name |
 | `tun.mtu` | `1400` | server ceiling; client auto MTU adopts the authenticated push |
 | `tun.queues` | `0` | `0` selects the available CPU count at startup |
@@ -597,8 +598,10 @@ older versions may have left rules without journal records.
 
 ### Peer isolation across profiles
 
-`[server] isolate_profiles = true` (the default) isolates IPv4/IPv6 peers on
+`[server] isolate_profiles = true` isolates IPv4/IPv6 peers on
 different profiles inside Qeli, even in one container without a system firewall.
+Omitting the key keeps the 0.8.6 routing behavior. A fresh server template
+explicitly sets it to `true`; an existing config is not changed on upgrade.
 The check covers VPN pools and networks behind active peers (`client_subnet`,
 excluding `/0` exit routes). `routing.client_to_client` still controls access
 **within** one profile.
@@ -612,6 +615,9 @@ inter_profile_allow = office/alice <-> backup/bob
 Add up to 256 `inter_profile_allow` entries. Each entry names two endpoints on
 different profiles, using their exact, case-sensitive profile names and logins.
 Entries are bidirectional; wildcards and duplicate pairs are not supported.
+Create the accounts before configuring the exception. Remove or update any
+references in Configuration before deleting an account or reusing its login.
+A running worker does not transfer a grant to a replacement account.
 Deleting a profile in the panel shows its affected pairs before removing them.
 When renaming, explicitly choose whether to remove or transfer the pairs.
 An authenticated non-default `client_subnet` that overlaps another enabled

@@ -7,6 +7,10 @@
 Версия 0.8.7 в разработке и ещё не опубликована. Для установки используйте
 [опубликованный релиз 0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6).
 
+- Конфиги 0.8.6 сохраняют прежнюю маршрутизацию между профилями. Чтобы включить
+  изоляцию, задайте `[server] isolate_profiles = true`; исключения можно задать
+  через `inter_profile_allow` или в панели. Режим `firewall = external` позволяет
+  управлять фаерволом и маршрутизацией на хосте или маршрутизаторе.
 - Панель и CLI используют штатный updater для `.deb` и Docker. В Windows и
   macOS проверка версий требует полного туннеля, kill switch и DNS через VPN.
 - Уведомления о состоянии VPN-обработчика работают без панели. Доставка
@@ -16,6 +20,8 @@
   обновлением кэша. В Docker Compose он проверяет ID образа после пересоздания
   целевого сервиса. Версионные теги Docker выставляются после smoke-тестов и
   подписи, а пересобранные Linux-файлы сверяются с SHA-256 сертификации.
+  При откате на 0.8.6 updater проверяет восстановленный воркер, даже если
+  старый образ не содержит команду `server-ready`.
 - Служба Windows подтверждает сетевую очистку перед сменой профиля и заново
   проверяет запрос подключения после загрузки профиля. Явная ошибка сетевой
   очистки сохраняется между запусками. `wait --state disconnected` сообщает об ошибке сразу.
@@ -78,6 +84,10 @@
 Version 0.8.7 is in development and has not been published.
 For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6).
 
+- 0.8.6 configs retain their previous inter-profile routing. Opt in with
+  `[server] isolate_profiles = true` and add exceptions via `inter_profile_allow`
+  or the panel. `firewall = external` leaves firewall and forwarding to the
+  host or router.
 - The panel and CLI direct `.deb` and Docker upgrades to the supported updater.
   Windows and macOS release checks require a full tunnel, kill switch, and tunnel DNS.
 - Worker availability alerts work with the panel disabled. Delivery tries
@@ -87,6 +97,8 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   updating the cache. Docker Compose updates verify the selected service's running
   image ID. Docker version tags follow smoke tests and signing, and rebuilt Linux
   release files must match the certified SHA-256 values.
+  The updater can verify worker readiness after a rollback to 0.8.6, even if
+  the old image lacks the `server-ready` command.
 - Windows confirms network cleanup before replacing a service profile and
   rechecks connection intent after loading the profile. An explicit network
   cleanup failure survives service starts and `wait --state disconnected` reports it immediately.

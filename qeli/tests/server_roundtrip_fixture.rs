@@ -1,5 +1,6 @@
 //! Current all-key coverage fixture; generated data is outside production src/.
 use qeli_core::config::parse_server_config_reporting;
+use qeli_core::config::server::FirewallMode;
 
 #[test]
 fn generated_server_fixture_round_trips_every_field() {
@@ -20,6 +21,7 @@ fn generated_server_fixture_round_trips_every_field() {
         serde_json::to_value(&restored).unwrap(),
         "server INI round-trip dropped or altered a field"
     );
+    assert_eq!(restored.firewall, FirewallMode::External);
     for profile in &restored.profiles {
         assert_eq!(profile.routing.ipv6.ndp_proxy_source, "fe80::1234");
         assert!(profile.routing.ipv6.ndp_proxy_router);
@@ -40,5 +42,9 @@ fn generated_server_fixture_round_trips_every_field() {
         "auto"
     );
     assert_eq!(restored.auth.users[0].created_at, Some(1793531495));
+    assert_eq!(
+        restored.auth.users[0].usage_id.as_deref(),
+        Some("0123456789abcdef0123456789abcdef")
+    );
     assert!(restored.auth.users[0].peer_direct_disabled);
 }

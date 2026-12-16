@@ -188,7 +188,7 @@ perf.connection.new_session_rate_window_secs = 11
 OTHER_SECTIONS = """\
 [server]
 firewall = external
-isolate_profiles = false
+isolate_profiles = true
 inter_profile_allow = tcpx/alice <-> udpx/bob
 
 [auth]

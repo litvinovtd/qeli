@@ -149,17 +149,32 @@ if [ -n "$CONTAINER" ]; then
   # PID 1 is Qeli in the shipped image. Support Compose init:true as well:
   # in that case the Qeli supervisor is a direct child of the container init.
   docker_service_ready() {
-    local container="$1" image="$2" worker previous="" attempt
+    local container="$1" image="$2" helper="${3:-}" worker previous="" attempt input=/dev/null
+    local -a exec_args=(exec)
+    if [ -n "$helper" ]; then
+      exec_args+=(-i)
+      input="$helper"
+    fi
     for ((attempt=0; attempt<15; attempt++)); do
       [ "$(docker inspect -f '{{ .State.Running }} {{ .Image }}' "$container")" = "true $image" ] || return 1
-      if worker="$(docker exec "$container" /bin/sh -ec '
+      if worker="$(docker "${exec_args[@]}" "$container" /bin/sh -ec '
+        probe=/usr/local/bin/qeli
+        if [ "$1" = legacy ]; then
+          umask 077
+          scratch=$(mktemp -d /tmp/qeli-ready.XXXXXXXX)
+          probe="$scratch/qeli"
+          trap '"'"'rm -f -- "$probe"; rmdir -- "$scratch"'"'"' EXIT
+          cat > "$probe"
+          chmod 700 "$probe"
+        fi
         for pid in 1 $(cat /proc/1/task/1/children); do
           if [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = qeli ]; then
-            exec /usr/local/bin/qeli server-ready --supervisor-pid "$pid"
+            "$probe" server-ready --supervisor-pid "$pid"
+            exit $?
           fi
         done
         exit 1
-      ' 2>/dev/null)" && [[ "$worker" =~ ^[1-9][0-9]*$ ]]; then
+      ' sh "${helper:+legacy}" < "$input" 2>/dev/null)" && [[ "$worker" =~ ^[1-9][0-9]*$ ]]; then
         if [ "$worker" = "$previous" ]; then
           return 0
         fi
@@ -170,6 +185,23 @@ if [ -n "$CONTAINER" ]; then
       sleep 2
     done
     return 1
+  }
+
+  # The 0.8.6 image already speaks the legacy worker "ready" protocol, but
+  # does not have the CLI command that authenticates its socket/PID. Run the
+  # new read-only probe in the restored container, never the old image on
+  # the host, and never treat a running container as a ready worker.
+  docker_rollback_ready() {
+    local container="$1" image="$2" candidate="$3" helper
+    if docker exec "$container" /usr/local/bin/qeli server-ready --help >/dev/null 2>&1; then
+      docker_service_ready "$container" "$image"
+      return
+    fi
+    helper="$(mktemp)" || return 1
+    QELI_TMP_PATHS+=("$helper")
+    docker run --rm --network none --read-only --entrypoint /bin/cat "$candidate" /usr/local/bin/qeli > "$helper" &&
+      [ -s "$helper" ] &&
+      docker_service_ready "$container" "$image" "$helper"
   }
 
   # Pull the image the container ACTUALLY runs, not a hardcoded one. The bundled compose
@@ -203,6 +235,10 @@ See release/docker/README.md."
   docker pull "$IMG"
   pulled_img="$(docker image inspect -f '{{ .Id }}' "$IMG")" || die "could not read the pulled image ID."
   [ -n "$pulled_img" ] || die "the pulled image has no ID."
+  if [ "$running_img" = "$pulled_img" ] &&
+    ! docker exec "$CONTAINER" /usr/local/bin/qeli server-ready --help >/dev/null 2>&1; then
+    die "the container already runs the requested legacy image; it was left running because its VPN readiness cannot be verified by this updater."
+  fi
 
   proj="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$CONTAINER")"
   if [ -n "$proj" ] && [ "$proj" != '<no value>' ]; then
@@ -256,7 +292,7 @@ See release/docker/README.md."
       && "${compose[@]}" up -d --no-deps --no-build --pull never "$compose_service" \
       && selected_id="$("${compose[@]}" ps -q "$compose_service")" \
       && [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]]; then
-      if docker_service_ready "$selected_id" "$running_img"; then
+      if docker_rollback_ready "$selected_id" "$running_img" "$pulled_img"; then
         die "Docker update failed — rolled back to '$running_img' and confirmed VPN readiness."
       fi
       die "Docker update failed — previous image selected, but VPN readiness could not be confirmed."

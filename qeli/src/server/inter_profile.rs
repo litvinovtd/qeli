@@ -4,6 +4,7 @@
 
 use super::{ProfileRuntime, SessionMap};
 use crate::config::server::{parse_inter_profile_pair, IpMode, Ipv6RoutingMode, ServerConfig};
+use crate::config::users::UsersDb;
 use std::{
     collections::HashMap,
     net::IpAddr,
@@ -16,12 +17,18 @@ use tokio::sync::RwLock;
 
 type Registry = RwLock<HashMap<String, Arc<ProfileRuntime>>>;
 
+struct PeerBinding {
+    profile: String,
+    username: String,
+    account: String,
+}
+
 pub(super) struct Policy {
     profiles: Weak<Registry>,
     has_iroutes: Arc<AtomicBool>,
     isolate: bool,
     pools: Vec<(String, Vec<ipnet::IpNet>)>,
-    pairs: Vec<[(String, String); 2]>,
+    pairs: Vec<[PeerBinding; 2]>,
 }
 
 pub(super) enum Foreign {
@@ -35,6 +42,7 @@ impl Policy {
         config: &ServerConfig,
         registry: &Arc<Registry>,
         has_iroutes: Arc<AtomicBool>,
+        users: &UsersDb,
     ) -> Self {
         let pools = config
             .profiles
@@ -60,10 +68,19 @@ impl Policy {
         let pairs = config
             .inter_profile_allow
             .iter()
-            .map(|value| {
-                parse_inter_profile_pair(value)
-                    .expect("validated inter-profile pair")
-                    .map(|(profile, user)| (profile.to_owned(), user.to_owned()))
+            .filter_map(|value| {
+                let [a, b] = parse_inter_profile_pair(value).expect("validated inter-profile pair");
+                let bind = |(profile, username): (&str, &str)| {
+                    // A suspended account is still the same account. Authentication
+                    // gates access, and reenabling it must not require a worker restart.
+                    let user = users.users.iter().find(|user| user.username == username)?;
+                    Some(PeerBinding {
+                        profile: profile.to_owned(),
+                        username: username.to_owned(),
+                        account: user.usage_account_key().into_owned(),
+                    })
+                };
+                Some([bind(a)?, bind(b)?])
             })
             .collect();
         Self {
@@ -75,9 +92,9 @@ impl Policy {
         }
     }
 
-    pub(super) fn allows(&self, source: (&str, &str), target: (&str, &str)) -> bool {
-        fn same(a: &(String, String), b: (&str, &str)) -> bool {
-            (a.0.as_str(), a.1.as_str()) == b
+    pub(super) fn allows(&self, source: (&str, &str, &str), target: (&str, &str, &str)) -> bool {
+        fn same(a: &PeerBinding, b: (&str, &str, &str)) -> bool {
+            (a.profile.as_str(), a.username.as_str(), a.account.as_str()) == b
         }
         self.pairs.iter().any(|[a, b]| {
             (same(a, source) && same(b, target)) || (same(b, source) && same(a, target))
@@ -218,17 +235,38 @@ mod tests {
     #[tokio::test]
     async fn policy_reserves_both_families_and_matches_only_the_named_pair() {
         let config = crate::config::parse_server_config(
-            "[server]\ninter_profile_allow = office/alice <-> backup/bob\n\
+            "[server]\nisolate_profiles = true\ninter_profile_allow = office/alice <-> backup/bob\n\
              [profile:office]\ntun.ip_mode = dual\npool.cidr = 10.221.1.0/24\npool.ipv6.cidr = fd42:221:1::/64\n\
              [profile:backup]\ntun.ip_mode = dual\npool.cidr = 10.221.2.0 / 24\npool.ipv6.cidr = fd42:221:2:: / 64\n",
         ).unwrap();
         let registry = Arc::new(RwLock::new(HashMap::new()));
         let has_iroutes = Arc::new(AtomicBool::new(false));
-        let policy = Policy::new(&config, &registry, has_iroutes.clone());
-        assert!(policy.allows(("office", "alice"), ("backup", "bob")));
-        assert!(policy.allows(("backup", "bob"), ("office", "alice")));
-        assert!(!policy.allows(("office", "alice"), ("backup", "alice")));
-        assert!(!policy.allows(("backup", "alice"), ("office", "bob")));
+        let mut users = UsersDb::default();
+        let alice = crate::config::users::UserEntry {
+            username: "alice".into(),
+            usage_id: Some(crate::config::users::UserEntry::new_usage_id()),
+            enabled: true,
+            ..Default::default()
+        };
+        // Bob is disabled when the policy is loaded, but may be reenabled.
+        let bob = crate::config::users::UserEntry {
+            username: "bob".into(),
+            ..Default::default()
+        };
+        let alice_id = alice.usage_account_key().into_owned();
+        let bob_id = bob.usage_account_key().into_owned();
+        users.users.extend([alice, bob]);
+        let policy = Policy::new(&config, &registry, has_iroutes.clone(), &users);
+        let office = ("office", "alice", alice_id.as_str());
+        let backup = ("backup", "bob", bob_id.as_str());
+        assert!(policy.allows(office, backup));
+        assert!(policy.allows(backup, office));
+        assert!(!policy.allows(office, ("backup", "alice", &alice_id)));
+        assert!(!policy.allows(backup, ("office", "alice", "recreated-account")));
+        assert!(!policy.allows(("backup", "alice", &alice_id), ("office", "bob", &bob_id)));
+        users.users.pop();
+        let missing = Policy::new(&config, &registry, has_iroutes.clone(), &users);
+        assert!(!missing.allows(office, backup));
         for address in ["10.221.2.1", "fd42:221:2::42"] {
             assert!(matches!(
                 policy.foreign("office", address.parse().unwrap()).await,
@@ -246,7 +284,7 @@ mod tests {
 
         let mut disabled = config;
         disabled.isolate_profiles = false;
-        let off = Policy::new(&disabled, &registry, has_iroutes);
+        let off = Policy::new(&disabled, &registry, has_iroutes, &users);
         assert!(off
             .foreign("office", "10.221.2.1".parse().unwrap())
             .await
@@ -263,7 +301,7 @@ mod tests {
         .unwrap();
         let registry = Arc::new(RwLock::new(HashMap::new()));
         let seen = Arc::new(AtomicBool::new(true));
-        let policy = Policy::new(&config, &registry, seen.clone());
+        let policy = Policy::new(&config, &registry, seen.clone(), &UsersDb::default());
         for prefix in [
             "10.221.2.42/32",
             "10.221.0.0/16",
@@ -283,7 +321,7 @@ mod tests {
         }
         let mut config = config;
         config.isolate_profiles = true;
-        let active = Policy::new(&config, &registry, seen);
+        let active = Policy::new(&config, &registry, seen, &UsersDb::default());
         assert!(active.owns_foreign_pool_address("office", "10.221.2.42".parse().unwrap()));
         assert!(!active.owns_foreign_pool_address("office", "fd42:221:1::42".parse().unwrap()));
         assert!(active

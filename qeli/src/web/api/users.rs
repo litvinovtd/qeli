@@ -632,6 +632,9 @@ async fn create_user_transaction(
             username
         ))));
     }
+    if let Err(error) = config.ensure_inter_profile_account_unreferenced(&username) {
+        return Ok(Json(super::err_json(error.to_string())));
+    }
     if let Some(ip) = static_ip.as_deref() {
         if let Err(e) = validate_static_ip(ip) {
             return Ok(Json(super::err_json(e)));
@@ -1140,6 +1143,9 @@ async fn delete_user_transaction(
         Ok(config) => config,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    if let Err(error) = config.ensure_inter_profile_account_unreferenced(&username) {
+        return Ok(Json(super::err_json(error.to_string())));
+    }
     let users_file = config.auth.users_file.clone();
     let mut users = state.users_db.write().await;
     // Delete on a freshly re-read copy: this process's snapshot may predate changes the
@@ -1362,6 +1368,45 @@ async fn saved_revoke_is_pending_without_a_worker_confirmation() {
     assert_eq!(reply["saved"], true);
     assert!(UsersDb::load(&users_path).unwrap().users.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn named_peer_exceptions_block_account_deletion_and_name_reuse() {
+    let dir = crate::api_tokens::tests::TestDirectory::new();
+    let config_path = dir.path().join("server.conf");
+    let users_path = dir.path().join("users.conf");
+    let ini = format!(
+        "[server]\nisolate_profiles=true\ninter_profile_allow=office/alice <-> backup/bob\n\
+         [auth]\nusers_file={}\n[profile:office]\n[profile:backup]\n",
+        users_path.display()
+    );
+    std::fs::write(&config_path, &ini).unwrap();
+    let before = "[user:alice]\npassword_hash=original\nenabled=true\n";
+    std::fs::write(&users_path, before).unwrap();
+    let state = crate::server::test_api_state(
+        crate::config::parse_server_config(&ini).unwrap(),
+        &config_path,
+    );
+    let deletion = delete_user_transaction(state.clone(), "alice".into(), HeaderMap::new())
+        .await
+        .unwrap()
+        .0;
+    let replacement = create_user_transaction(
+        state,
+        json!({"username": "bob", "password": "test-fixture", "enabled": true}),
+    )
+    .await
+    .unwrap()
+    .0;
+    for reply in [deletion, replacement] {
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("office/alice <-> backup/bob"));
+    }
+    assert_eq!(std::fs::read_to_string(&users_path).unwrap(), before);
 }
 
 #[cfg(test)]

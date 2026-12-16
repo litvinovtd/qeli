@@ -1264,6 +1264,7 @@ fn add_client(
             username
         );
     }
+    server_cfg.ensure_inter_profile_account_unreferenced(&username)?;
 
     // Use the supplied password or generate a strong random one to print once.
     let (plaintext, generated) = match password {

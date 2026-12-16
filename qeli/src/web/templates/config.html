@@ -110,11 +110,11 @@
           <template x-for="(_, index) in cfg.inter_profile_allow" :key="index">
             <div class="flex items-center gap-2">
               <input class="inp" type="text" x-model="cfg.inter_profile_allow[index]" @input="markDirty()" placeholder="office/alice &lt;-&gt; backup/bob" aria-label="Inter-profile exception">
-              <button type="button" class="btn btn-secondary" @click="cfg.inter_profile_allow.splice(index, 1); markDirty()">Remove</button>
+              <button type="button" class="btn btn-secondary" @click="removeInterProfilePair(index)">Remove</button>
             </div>
           </template>
         </div>
-        <button type="button" class="btn btn-secondary mt-3" @click="cfg.inter_profile_allow.push(''); markDirty()">Add peer pair</button>
+        <button type="button" class="btn btn-secondary mt-3" @click="addInterProfilePair()">Add peer pair</button>
       </div>
 
       <!-- Auth -->
@@ -1861,7 +1861,7 @@
 <script>
 function configPage() {
   return {
-    cfg: { profiles: [], isolate_profiles: true, inter_profile_allow: [], auth: { brute_force: {} }, logging: {}, web: { brute_force: {} } },
+    cfg: { profiles: [], isolate_profiles: false, inter_profile_allow: [], auth: { brute_force: {} }, logging: {}, web: { brute_force: {} } },
     defaultProfile: null,   // canonical new-profile template from /api/config/defaults
     defaultsError: '',
     loaded: false,
@@ -1997,7 +1997,7 @@ function configPage() {
           const next = JSON.parse(JSON.stringify(cfg));
           // The server omits its default mode from the serialized config.
           next.firewall ??= 'managed';
-          next.isolate_profiles ??= true;
+          next.isolate_profiles ??= false;
           next.inter_profile_allow ??= [];
           if (typeof next.isolate_profiles !== 'boolean' || !Array.isArray(next.inter_profile_allow)
               || next.inter_profile_allow.some(pair => typeof pair !== 'string')) throw new Error('Invalid configuration response');
@@ -2590,6 +2590,16 @@ function configPage() {
         const from = this.profileOriginalNames.get(profile);
         return from && from !== profile.name ? [{from, to:profile.name}] : [];
       });
+    },
+    addInterProfilePair() {
+      if (this.cfg.inter_profile_allow.length >= 256) return;
+      this.cfg.inter_profile_allow.push('');
+      this.markDirty();
+    },
+    removeInterProfilePair(index) {
+      if (!Number.isInteger(index) || index < 0 || index >= this.cfg.inter_profile_allow.length) return;
+      this.cfg.inter_profile_allow.splice(index, 1);
+      this.markDirty();
     },
     profilePairEndpoints(value) {
       const endpoints = value.split('<->').map(endpoint => endpoint.trim());
