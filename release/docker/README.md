@@ -426,9 +426,11 @@ through the tunnel, add `gateway_nat = true` under `[qeli]`. Drop the file in th
    NAT on WAN only if Internet access needs it. A RouterOS NAT rule does not
    enable forwarding inside the container.
 
+See the RouterOS commands for routing, `forward`, and NAT, with test results
+from CHR 7.25.3: [English](../../docs/eng/manuals/GETTING-STARTED.md#routeros-routing-and-nat-example) ·
+[Русский](../../docs/ru/manuals/GETTING-STARTED.md#пример-маршрутизации-и-nat-на-routeros).
 See the [Docker section above](#e-leave-the-server-firewall-to-the-host) for
-which profile settings stay in effect, or the
-[Russian guide](../../docs/ru/manuals/GETTING-STARTED.md#контейнер-с-внешним-фаерволом-docker-и-mikrotik).
+which profile settings stay in effect.
 
 ### Startup diagnostics and log collection
 

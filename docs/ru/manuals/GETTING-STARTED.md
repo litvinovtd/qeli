@@ -420,6 +420,8 @@ firewall = external
 [Подробности режима](CONFIG.md#кто-управляет-серверным-фаерволом) ·
 [Сбор логов на RouterOS](TROUBLESHOOTING.md#mikrotik-routeros-диагностика-запуска-и-сбор-логов)
 
+См. [пример команд RouterOS](#пример-маршрутизации-и-nat-на-routeros) для маршрута, `forward` и NAT.
+
 > **Права в контейнере устроены иначе — и §A.3 к нему не относится.** В образе нет
 > директивы `USER` и сброса привилегий в entrypoint, поэтому **процесс внутри контейнера
 > работает от root**. Отсюда три следствия:
@@ -438,6 +440,49 @@ firewall = external
 > изменения сокета панели (`web.bind`/`web.port`/`web.tls*`/`web.enabled`) требуют
 > пересоздания контейнера снаружи — см. §6.11 в
 > [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+#### Пример маршрутизации и NAT на RouterOS
+
+Пример для VPN-пула `10.9.0.0/24`, адреса контейнера `172.18.0.2`, сети LAN
+`192.168.88.0/24` и существующего списка интерфейсов `WAN`. Подставьте свои
+адреса. Если `veth-qeli` включён в мост, укажите в `in-interface` этот мост.
+IP контейнера должен быть доступен с RouterOS.
+
+Обратный маршрут нужен и с NAT: после обратной трансляции RouterOS должен
+знать, как доставить пакет к VPN-клиенту через контейнер.
+
+```routeros
+/ip/route/add dst-address=10.9.0.0/24 gateway=172.18.0.2 comment="Qeli return route"
+```
+
+Добавьте только нужные разрешения в `forward` и переместите их перед
+правилами `drop`, которые иначе отбросят этот трафик. Оставьте существующее
+разрешение `established,related` для ответов; если его нет, разрешите
+обратный трафик этих соединений. Правило на WAN добавляйте только для
+выхода VPN-клиентов в интернет.
+
+```routeros
+/ip/firewall/filter/add chain=forward action=accept connection-state=new in-interface=veth-qeli src-address=10.9.0.0/24 dst-address=192.168.88.0/24 comment="Qeli to LAN"
+/ip/firewall/filter/add chain=forward action=accept connection-state=new in-interface=veth-qeli src-address=10.9.0.0/24 out-interface-list=WAN comment="Qeli to WAN"
+```
+
+Для выхода в интернет, если действующий NAT ещё не покрывает этот пул:
+
+```routeros
+/ip/firewall/nat/add chain=srcnat action=masquerade src-address=10.9.0.0/24 out-interface-list=WAN comment="Qeli WAN NAT"
+```
+
+Для доступа только в LAN не добавляйте правило на WAN и `masquerade`.
+Если MikroTik не является шлюзом для LAN-узлов, их шлюзу тоже нужен
+обратный маршрут к VPN-пулу через MikroTik. Проброс порта Qeli (`dstnat`),
+если клиенты подключаются к адресу роутера, настраивается отдельно.
+
+Проверено на **MikroTik CHR 7.25.3**: `managed` не запустился без
+`SO_NETNS_COOKIE`; в `external` оба туннеля (TCP и UDP) заработали. С
+обратными маршрутами и `srcnat` на CHR пинг и `iperf3` до отдельного узла
+лаборатории прошли через туннель. До добавления маршрутов ответы не доходили.
+IPv4-форвардинг в тестовом контейнере уже был включён; выход в публичный
+интернет не проверялся.
 
 ---
 

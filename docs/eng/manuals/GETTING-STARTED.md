@@ -381,6 +381,9 @@ If the host or router owns NAT and forwarding, Qeli 0.8.7+ can use
 [Docker setup](../../../release/docker/README.md#e-leave-the-server-firewall-to-the-host)
 and the [MikroTik steps](../../../release/docker/README.md#use-the-routeros-firewall-instead-of-qelis).
 
+See the [RouterOS command example](#routeros-routing-and-nat-example) for the return route, forwarding, and NAT.
+
+
 For upgrades preserve both volumes: `/etc/qeli` (INI, users and identity) and `/var/lib/qeli` (client state). Before replacement record the running container image ID, retain the previous image and back up data. After recreation check logs, client connection and tunnel traffic; Running alone does not establish VPN readiness. On failure restore the saved image with the same volumes. Current compose provides no automatic rollback/HEALTHCHECK. Manual branch publication uses a SHA tag. `latest` follows the newest published stable release, or the newest published prerelease if no stable release exists yet. It moves only after all three platforms pass checks and the image provenance is verified.
 
 With Docker you can skip the rest of this guide's install/systemd steps; profile and
@@ -406,6 +409,49 @@ user management below (CLI or web panel) still apply inside the container.
 > the container recreated from outside — see §6.11 in
 > [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
+#### RouterOS routing and NAT example
+
+This example uses VPN pool `10.9.0.0/24`, container address `172.18.0.2`, LAN
+`192.168.88.0/24`, and an existing `WAN` interface list. Substitute your own
+addresses. If `veth-qeli` is a bridge port, use that bridge for `in-interface`.
+The container address must be reachable from RouterOS. IPv4 forwarding between
+TUN and veth must already be enabled inside the container; RouterOS NAT does not
+enable it there.
+
+The return route is needed even with NAT: after reversing the translation,
+RouterOS must know how to deliver the packet to the VPN client via the container.
+
+```routeros
+/ip/route/add dst-address=10.9.0.0/24 gateway=172.18.0.2 comment="Qeli return route"
+```
+
+Add only the `forward` permits you need and move them before any `drop` rules
+that would otherwise block this traffic. Keep your existing `established,related`
+permit for replies; if it is absent, allow return traffic for these connections.
+Add the WAN permit only if VPN clients need internet access.
+
+```routeros
+/ip/firewall/filter/add chain=forward action=accept connection-state=new in-interface=veth-qeli src-address=10.9.0.0/24 dst-address=192.168.88.0/24 comment="Qeli to LAN"
+/ip/firewall/filter/add chain=forward action=accept connection-state=new in-interface=veth-qeli src-address=10.9.0.0/24 out-interface-list=WAN comment="Qeli to WAN"
+```
+
+For internet access, if an existing source NAT rule does not already cover this pool:
+
+```routeros
+/ip/firewall/nat/add chain=srcnat action=masquerade src-address=10.9.0.0/24 out-interface-list=WAN comment="Qeli WAN NAT"
+```
+
+For LAN-only access, skip the WAN permit and `masquerade`. If the MikroTik
+is not the LAN hosts' gateway, their gateway also needs a return route to the
+VPN pool via the MikroTik. Qeli port forwarding (`dstnat`), if clients connect
+to the router's address, is configured separately.
+
+Verified on **MikroTik CHR 7.25.3**: `managed` failed to start without
+`SO_NETNS_COOKIE`; both TCP and UDP tunnels worked with `external`. With the
+return routes and `srcnat` on CHR, ping and `iperf3` reached a separate lab
+host through the tunnel. Replies did not reach clients before the routes were
+added. IPv4 forwarding was already enabled inside the test container; public
+internet access was not tested.
 ---
 
 ## 3. Initial server setup (CLI)
