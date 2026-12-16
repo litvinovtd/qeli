@@ -1583,6 +1583,30 @@ pub fn cleanup_all() -> anyhow::Result<()> {
     cleanup_all_until(budget, crate::sysctl::recover)
 }
 
+/// External ownership must never attempt recovery in an unidentified namespace.
+/// Only inspect evidence under the usual journal locks, in the same state root.
+pub(crate) fn admit_external() -> anyhow::Result<()> {
+    let path = crate::state_storage::default_state_dir();
+    let directory =
+        crate::state_storage::state_dir::Directory::open_existing(&path).map_err(|error| {
+            anyhow::anyhow!(
+            "[server] firewall = external needs the existing trusted state directory {}: {error}",
+            path.display()
+        )
+        })?;
+    let until = Budget::new().until;
+    let failed = |name, error: anyhow::Error| {
+        anyhow::anyhow!(
+            "[server] firewall = external refused: cannot prove {name} has no pending ownership: {error:#}; keep the journal and complete recovery in the original network namespace and state directory"
+        )
+    };
+    crate::nat_firewall_journal::check_empty_for_external(&directory, until)
+        .map_err(|error| failed("server-firewall.state", error))?;
+    crate::sysctl::check_empty_for_external(&directory, until)
+        .map_err(|error| failed("sysctls.state", error))?;
+    Ok(())
+}
+
 fn cleanup_all_until(
     budget: Budget,
     recover: impl FnOnce() -> anyhow::Result<()>,

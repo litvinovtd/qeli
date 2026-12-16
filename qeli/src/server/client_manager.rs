@@ -26,6 +26,7 @@ pub const CLIENTS_DIR: &str = "/etc/qeli/clients";
 pub struct ClientManager {
     /// profile name -> running child. Absent = not connected.
     running: Mutex<HashMap<String, Arc<Mutex<ManagedClient>>>>,
+    allow_outbound: bool,
     cleanup: std::sync::Mutex<HashMap<String, CleanupFailure>>,
     /// Closes admission and preserves the first shutdown deadline across cancelled waiters.
     shutdown_deadline: std::sync::OnceLock<tokio::time::Instant>,
@@ -102,8 +103,13 @@ impl Default for ClientManager {
 
 impl ClientManager {
     pub fn new() -> Self {
+        Self::with_outbound(true)
+    }
+
+    pub(crate) fn with_outbound(allow_outbound: bool) -> Self {
         ClientManager {
             running: Mutex::new(HashMap::new()),
+            allow_outbound,
             cleanup: std::sync::Mutex::new(HashMap::new()),
             shutdown_deadline: std::sync::OnceLock::new(),
             shutdown_failures: std::sync::Mutex::new(Default::default()),
@@ -369,6 +375,10 @@ impl ClientManager {
     }
 
     fn check_admission(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.allow_outbound,
+            "outbound client profiles are unavailable with [server] firewall = external"
+        );
         if self.shutdown_deadline.get().is_some() {
             anyhow::bail!("client manager is shutting down; new tunnels are not admitted");
         }
@@ -572,6 +582,14 @@ mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::process::{Child, Command};
+
+    #[tokio::test]
+    async fn external_server_does_not_spawn_outbound_clients() {
+        let manager = ClientManager::with_outbound(false);
+        let error = manager.connect("fixture").await.unwrap_err();
+        assert!(error.to_string().contains("firewall = external"));
+        assert!(manager.running.lock().await.is_empty());
+    }
 
     async fn ready_child(script: &str) -> Child {
         let mut child = Command::new("sh")

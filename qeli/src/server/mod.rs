@@ -1876,6 +1876,10 @@ impl ConfigSourceSnapshot {
         ensure_tls_paths_trust(config, &self.trust)
     }
 
+    pub fn validate_firewall_mode_trust(&self, config: &ServerConfig) -> anyhow::Result<()> {
+        ensure_firewall_mode_trust(config, &self.trust)
+    }
+
     pub fn require_trusted_file_output(&self, label: &str) -> anyhow::Result<()> {
         if let Err(reason) = self.trust.check() {
             anyhow::bail!("{label} requires a trusted config file: {reason}");
@@ -1934,6 +1938,21 @@ fn ensure_identity_key_trust(
                 profile.name
             );
         }
+    }
+    Ok(())
+}
+
+/// Do not let an untrusted source change who owns the host firewall.
+fn ensure_firewall_mode_trust(
+    config: &ServerConfig,
+    trust: &crate::config_source::CommandTrust,
+) -> anyhow::Result<()> {
+    if !config.firewall.is_managed() {
+        trust.check().map_err(|reason| {
+            anyhow::anyhow!(
+                "[server] firewall = external requires a trusted server config: {reason}"
+            )
+        })?;
     }
     Ok(())
 }
@@ -2262,6 +2281,23 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
         if !p.enabled {
             continue;
         }
+        if !config.firewall.is_managed() {
+            anyhow::ensure!(
+                p.tun.ip_mode == crate::config::server::IpMode::Ipv4 && p.tun.device_type == "tun",
+                "profile '{}': [server] firewall = external currently requires an IPv4 TUN",
+                p.name
+            );
+            anyhow::ensure!(
+                p.routing.post_up.is_empty() && p.routing.post_down.is_empty(),
+                "profile '{}': [server] firewall = external does not run routing.post_up/post_down hooks",
+                p.name
+            );
+            anyhow::ensure!(
+                !p.dns.enabled || p.dns.port == 53,
+                "profile '{}': [server] firewall = external requires dns.port = 53 when DNS is enabled (no redirect is installed)",
+                p.name
+            );
+        }
         if p.tun.queues > MAX_TUN_QUEUES {
             anyhow::bail!(
                 "profile '{}': tun.queues = {} exceeds the kernel limit {}; use 0 for auto or an explicit 1..={}",
@@ -2405,7 +2441,7 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 p.name
             );
         }
-        if p.routing.nat.enabled {
+        if config.firewall.is_managed() && p.routing.nat.enabled {
             validate_configured_interface(
                 &p.name,
                 "routing.nat.interface",
@@ -4223,6 +4259,13 @@ async fn run_worker_inner(
     let (config, bad_values): (ServerConfig, Vec<String>) =
         crate::config::parse_server_config_reporting(&config_content)?;
     reject_bad_config_values(&bad_values)?;
+    ensure_firewall_mode_trust(&config, &config_command_trust)?;
+    if let Some(expected) = std::env::var_os("QELI_EXPECTED_WORKER_FIREWALL") {
+        anyhow::ensure!(
+            expected.as_os_str() == std::ffi::OsStr::new(&config.firewall.to_string()),
+            "[server] firewall changed; fully restart Qeli to change firewall ownership"
+        );
+    }
     ensure_users_file_trust(&config, &config_command_trust)?;
     ensure_tls_paths_trust(&config, &config_command_trust)?;
     for profile in &config.profiles {
@@ -4235,6 +4278,15 @@ async fn run_worker_inner(
     // before accounting state, crash recovery, hooks or firewall mutations, until
     // every worker resource has completed shutdown.
     let mut network_lease = network_lease::acquire()?;
+    if !config.firewall.is_managed() {
+        crate::profile_teardown::blocking("qeli-external-admission", nat::admit_external).await??;
+        log::info!("Firewall external: Qeli leaves NAT, forwarding, DNS firewall rules and sysctls to the administrator");
+        if std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
+            .is_ok_and(|value| value.trim() == "0")
+        {
+            log::warn!("Firewall external: IPv4 forwarding is disabled in this network namespace; VPN-to-LAN/WAN transit requires administrator-managed forwarding");
+        }
+    }
     // Defence in depth for every worker entry path, including a hand-started `_worker` and a
     // config changed on disk behind the panel.  The API performs the same check before it
     // stops the current worker, but the worker must not trust that it was its only caller.
@@ -4304,6 +4356,7 @@ async fn run_worker_inner(
     // Declaration order also keeps this lease alive until state has been dropped on error.
     let mut control_socket = control::bind_control_server()?;
     let live_web = Arc::new(RwLock::new(config.web.clone()));
+    let managed_firewall = config.firewall.is_managed();
     let state = Arc::new(ServerState {
         startup_config_revision: config_revision(&config_content),
         active_log_file: crate::logging::active_file().map(str::to_owned),
@@ -4326,7 +4379,9 @@ async fn run_worker_inner(
         deferred_profiles: Default::default(),
         failed_auth,
         worker_tx: None,
-        client_manager: Arc::new(client_manager::ClientManager::new()),
+        client_manager: Arc::new(client_manager::ClientManager::with_outbound(
+            managed_firewall,
+        )),
         metrics: Arc::new(metrics::MetricsState::new()),
         usage: Arc::new(usage::UsageStore::load(usage::USAGE_PATH)?),
         live_web,
@@ -4339,7 +4394,9 @@ async fn run_worker_inner(
     // From this point, cancellation may leave network mutations and async
     // descendants behind. An unfinished worker must retain admission until exit.
     network_lease.arm();
-    crate::profile_teardown::blocking("qeli-start-cleanup", nat::cleanup_all).await??;
+    if managed_firewall {
+        crate::profile_teardown::blocking("qeli-start-cleanup", nat::cleanup_all).await??;
+    }
     let control_listener = control_socket
         .listener
         .take()
@@ -4548,14 +4605,16 @@ async fn run_worker_inner(
             // there is nothing to delete, so running it always is strictly safer — it also
             // covers a profile whose NAT was toggled off while running.
             // (Audit 2026-07-27, B6.)
-            let profile_name = pcfg.name.clone();
-            let cleanup = crate::profile_teardown::blocking("qeli-final-cleanup", move || {
-                nat::cleanup(&profile_name)
-            })
-            .await
-            .and_then(|result| result);
-            if let Err(error) = cleanup {
-                log::error!("Profile '{}': final sweep incomplete: {error}", pcfg.name);
+            if managed_firewall {
+                let profile_name = pcfg.name.clone();
+                let cleanup = crate::profile_teardown::blocking("qeli-final-cleanup", move || {
+                    nat::cleanup(&profile_name)
+                })
+                .await
+                .and_then(|result| result);
+                if let Err(error) = cleanup {
+                    log::error!("Profile '{}': final sweep incomplete: {error}", pcfg.name);
+                }
             }
             // Skips any profile whose hook already ran when that profile ended on its own — the
             // snapshot claim lives in `run_post_down`, so a shutdown racing a dying profile cannot fire
@@ -4567,10 +4626,13 @@ async fn run_worker_inner(
         // stopped, and persists while the exclusive worker lease is still held.
         // Earlier Drop/sweep failures may have been transient. Decide from this final
         // exact ownership pass, while still attempting the accounting flush on failure.
-        let owned_cleanup =
+        let owned_cleanup = if managed_firewall {
             crate::profile_teardown::blocking("qeli-owned-cleanup", nat::finish_owned_cleanup)
                 .await
-                .and_then(|result| result);
+                .and_then(|result| result)
+        } else {
+            Ok(())
+        };
         let usage_flush = state.usage.shutdown_async().await;
         crate::server_shutdown::result(
             fatal_reason,
@@ -5073,6 +5135,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     let (config, bad_values): (ServerConfig, Vec<String>) =
         crate::config::parse_server_config_reporting(&config_content)?;
     reject_bad_config_values(&bad_values)?;
+    ensure_firewall_mode_trust(&config, &config_command_trust)?;
     ensure_users_file_trust(&config, &config_command_trust)?;
     ensure_tls_paths_trust(&config, &config_command_trust)?;
     for profile in &config.profiles {
@@ -5087,6 +5150,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     // Restart=on-failure would re-do it on every retry. Fails open when the host state
     // cannot be read — see the module docs.
     preflight::run(&config)?;
+    let managed_firewall = config.firewall.is_managed();
 
     // Users DB for the panel (display + create/update/delete). The worker holds
     // its own copy and hot-reloads it on SIGHUP after the panel edits the file.
@@ -5097,6 +5161,14 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     // over the one that failed to load. The supervisor must fail the same way the worker
     // does. (Audit 2026-08-02, §5.)
     let loaded_users = load_users_db_for_runtime(&config)?;
+    // Keep the legacy Docker bootstrap in managed mode only. The entrypoint
+    // cannot safely parse INI (or predict which server config was admitted).
+    if managed_firewall
+        && std::env::var_os("QELI_DOCKER_ENTRYPOINT").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && std::fs::write("/proc/sys/net/ipv4/ip_forward", b"1\n").is_err()
+    {
+        log::info!("Docker: could not set ip_forward; configure it on the container if needed");
+    }
     let dummy_password_hashes = Arc::new(RwLock::new(handler::dummy_password_hash_candidates(
         &loaded_users,
     )));
@@ -5138,7 +5210,9 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         deferred_profiles: Default::default(),
         failed_auth,
         worker_tx: Some(worker_tx),
-        client_manager: Arc::new(client_manager::ClientManager::new()),
+        client_manager: Arc::new(client_manager::ClientManager::with_outbound(
+            managed_firewall,
+        )),
         metrics: Arc::new(metrics::MetricsState::new()),
         // READ-ONLY on purpose: the worker owns this file. The supervisor only serves
         // /api/usage (which calls reload() first), and a writable handle here rolled the
@@ -5248,7 +5322,8 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     // Auto-connect any client profiles flagged `autostart = true` (set in the panel's
     // Client tab or directly in the file). A client tunnel dials a REMOTE server, so it
     // is independent of the local worker — bring them up as soon as the supervisor is.
-    {
+    // External servers cannot let a managed child change this namespace's firewall.
+    if managed_firewall {
         let cm = state.client_manager.clone();
         let mut shutdown = services.subscribe();
         services.spawn("client autostart", async move {
@@ -5290,6 +5365,10 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
             .arg("_worker")
             .arg("-c")
             .arg(cfg_path)
+            .env(
+                "QELI_EXPECTED_WORKER_FIREWALL",
+                state.config.firewall.to_string(),
+            )
             .kill_on_drop(true);
         if let Some(file) = startup {
             command
@@ -5389,6 +5468,9 @@ fn sighup_startup_only_fields(
     }
     if startup.auth.bind_static_to_session != candidate.auth.bind_static_to_session {
         changed.push("auth.bind_static_to_session");
+    }
+    if startup.firewall != candidate.firewall {
+        changed.push("server.firewall");
     }
     if startup.logging.level != candidate.logging.level {
         changed.push("logging.level");
@@ -5994,8 +6076,10 @@ impl Drop for ProfileTeardown {
 
         // iptables first: the rules reference the interface by name, so removing them before
         // the device keeps the window where a rule points at a vanished device closed.
-        self.failures
-            .record("NAT/routing", nat::cleanup(&self.profile));
+        if self.state.config.firewall.is_managed() {
+            self.failures
+                .record("NAT/routing", nat::cleanup(&self.profile));
+        }
 
         // Stop workers before the original queue descriptors (fields of this guard) close.
         // A timed-out worker still owns its fd; report that failure, never delete by name.
@@ -6460,6 +6544,12 @@ fn setup_profile_nat(
     ifname: &str,
 ) -> anyhow::Result<(String, String)> {
     let name = pcfg.name.clone();
+    if !state.config.firewall.is_managed() {
+        if pcfg.routing.nat.enabled || pcfg.routing.forward_private {
+            log::warn!("Profile '{name}': firewall = external; saved routing.nat.enabled and routing.forward_private are not applied by Qeli");
+        }
+        return Ok((String::new(), String::new()));
+    }
     // Host NAT (iptables) for full-tunnel egress. Always clear any rules we left
     // behind first (covers an unclean exit, or routing.nat toggled off then a
     // restart), then (re)install if this profile requests masquerading.
@@ -6551,6 +6641,7 @@ fn setup_profile_nat(
 /// The DNS lease can run a blocking exact-rule cleanup in Drop. The worker
 /// keeps an unadopted result in its own namespace until cancellation is joined.
 async fn setup_profile_dns_firewall(
+    firewall: crate::config::server::FirewallMode,
     profile: &str,
     tun: &str,
     pool_cidr: &str,
@@ -6558,6 +6649,9 @@ async fn setup_profile_dns_firewall(
     port: u16,
     ipv6_mode: crate::config::server::Ipv6RoutingMode,
 ) -> anyhow::Result<Option<nat::DnsInputLease>> {
+    if !firewall.is_managed() {
+        return Ok(None);
+    }
     let profile = profile.to_owned();
     let tun = tun.to_owned();
     let pool_cidr = pool_cidr.to_owned();
@@ -7655,6 +7749,7 @@ async fn run_profile_generation(
         // A manual IPv6 profile leaves DNS INPUT/REDIRECT rules to the administrator
         // too. Managed IPv6 and IPv4 still require verified access before advertising DNS.
         if let Some(lease) = setup_profile_dns_firewall(
+            state.config.firewall,
             &name,
             &ifname,
             primary_dns_pool,
@@ -7748,6 +7843,7 @@ async fn run_profile_generation(
                     anyhow::anyhow!("profile '{}': missing dns.listen_ipv6", name)
                 })?;
             if let Some(lease) = setup_profile_dns_firewall(
+                state.config.firewall,
                 &name,
                 &ifname,
                 &pcfg.pool.ipv6.cidr,
@@ -8628,6 +8724,41 @@ mod tests {
              perf.connection.handshake_timeout_secs = 10\n"
         );
         crate::config::parse_server_config(&ini).expect("fixture INI must parse")
+    }
+
+    #[test]
+    fn external_firewall_accepts_saved_nat_and_forwarding_but_not_implicit_firewall_work() {
+        use crate::config::server::{FirewallMode, IpMode};
+        let mut config = cfg_with("fake-tls", "tcp");
+        config.firewall = FirewallMode::External;
+        {
+            let profile = &mut config.profiles[0];
+            profile.routing.nat.enabled = true;
+            profile.routing.forward_private = true;
+            profile.routing.client_to_client = true;
+        }
+        validate_profiles(&config).unwrap();
+        let routing = &config.profiles[0].routing;
+        assert!(routing.nat.enabled && routing.forward_private && routing.client_to_client);
+
+        let mut hooks = config.clone();
+        hooks.profiles[0].routing.post_up = "fixture".into();
+        assert!(validate_profiles(&hooks)
+            .unwrap_err()
+            .to_string()
+            .contains("post_up"));
+        let mut dual = config.clone();
+        dual.profiles[0].tun.ip_mode = IpMode::Dual;
+        assert!(validate_profiles(&dual)
+            .unwrap_err()
+            .to_string()
+            .contains("IPv4 TUN"));
+        config.profiles[0].dns.enabled = true;
+        config.profiles[0].dns.port = 5353;
+        assert!(validate_profiles(&config)
+            .unwrap_err()
+            .to_string()
+            .contains("dns.port = 53"));
     }
 
     /// The same fixture with the address fields under test made settable.

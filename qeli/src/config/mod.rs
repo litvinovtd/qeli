@@ -28,7 +28,7 @@ pub fn validate_argon2_hash(hash: &str) -> Result<(), String> {
 }
 
 /// Parse a server config. The one and only on-disk format is flat INI
-/// (`[auth]` / `[web]` / `[logging]` singletons + `[profile:<name>]` sections);
+/// (`[server]` / `[auth]` / `[web]` / `[logging]` singletons + `[profile:<name>]` sections);
 /// see [`server::ServerConfig::from_ini`].
 pub fn parse_server_config(s: &str) -> anyhow::Result<server::ServerConfig> {
     let (config, findings) = parse_server_config_reporting(s)?;

@@ -3,6 +3,9 @@
 //!
 //! Layout:
 //! ```ini
+//! [server]
+//! firewall = managed
+//!
 //! [auth]
 //! users_file = /etc/qeli/users.conf
 //! require_client_key_proof = true
@@ -100,7 +103,7 @@ impl ServerConfig {
         let mut singletons = std::collections::HashSet::new();
         for section in &doc.sections {
             match section.kind.as_str() {
-                "auth" | "web" | "logging" => {
+                "server" | "auth" | "web" | "logging" => {
                     if section.instance.is_some() || !singletons.insert(section.kind.as_str()) {
                         anyhow::bail!("server config: {} must be a unique singleton section without an instance", section.header());
                     }
@@ -130,7 +133,18 @@ impl ServerConfig {
                 }
             }
         }
+        let firewall = match doc.section("server") {
+            Some(section) => match section.all("firewall").as_slice() {
+                [] => FirewallMode::default(),
+                [value] => value
+                    .parse()
+                    .map_err(|why| anyhow::anyhow!("[server] firewall: {why}, got {value:?}"))?,
+                _ => anyhow::bail!("[server] firewall must appear at most once"),
+            },
+            None => FirewallMode::default(),
+        };
         let mut cfg = ServerConfig {
+            firewall,
             auth: doc
                 .section("auth")
                 .map(auth_from)
@@ -190,6 +204,11 @@ impl ServerConfig {
     /// which is emitted as a trailing `desc=` taking the rest of the line.
     pub fn to_ini_string(&self) -> String {
         let mut doc = IniDoc::new();
+        if !self.firewall.is_managed() {
+            let mut server = Section::new("server", None);
+            put(&mut server, "firewall", self.firewall);
+            doc.push(server);
+        }
         doc.push(auth_to(&self.auth));
         for u in &self.auth.users {
             doc.push(user_to(u));
@@ -1555,6 +1574,45 @@ fn group_from(s: &Section) -> GroupTemplate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firewall_mode_is_explicit_and_round_trips_without_rewriting_profile_flags() {
+        let profile = "[profile:main]\nrouting.client_to_client = true\nrouting.forward_private = true\nrouting.nat.enabled = true\n";
+        let legacy = crate::config::parse_server_config(profile).unwrap();
+        assert_eq!(legacy.firewall, FirewallMode::Managed);
+        assert!(!legacy.to_ini_string().contains("[server]"));
+        let ini = format!("[server]\nfirewall = ExTeRnAl\n{profile}");
+        let config = crate::config::parse_server_config(&ini).unwrap();
+        assert_eq!(config.firewall, FirewallMode::External);
+        let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["firewall"], "external");
+        let from_form = crate::config::decode_server_form(value).unwrap();
+        let reread = crate::config::parse_server_config(&from_form.to_ini_string()).unwrap();
+        assert_eq!(reread.firewall, FirewallMode::External);
+        let routing = &reread.profiles[0].routing;
+        assert!(routing.client_to_client && routing.forward_private && routing.nat.enabled);
+        let managed =
+            crate::config::parse_server_config(&ini.replace("ExTeRnAl", "managed")).unwrap();
+        assert_eq!(managed.firewall, FirewallMode::Managed);
+    }
+
+    #[test]
+    fn firewall_mode_rejects_empty_unknown_duplicate_and_profile_scoped_values() {
+        for header in [
+            "[server]\nfirewall = \n",
+            "[server]\nfirewall = automatic\n",
+            "[server]\nfirewall = external\nfirewall = managed\n",
+            "[server]\nfirewall = external\n[server]\nfirewall = managed\n",
+            "[server:main]\nfirewall = external\n",
+        ] {
+            assert!(
+                crate::config::parse_server_config(&format!("{header}[profile:main]\n")).is_err()
+            );
+        }
+        assert!(
+            crate::config::parse_server_config("[profile:main]\nfirewall = external\n").is_err()
+        );
+    }
 
     #[test]
     fn inline_user_creation_date_survives_server_ini_and_json_round_trips() {

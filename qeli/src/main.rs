@@ -664,6 +664,7 @@ async fn run_cli(cli: Cli, startup: Option<qeli::StartupConfig>) -> anyhow::Resu
                 #[cfg(target_os = "linux")]
                 server::validate_profiles(&cfg)?;
                 if let Some(source) = &server_source {
+                    source.validate_firewall_mode_trust(&cfg)?;
                     source.validate_users_file_trust(&cfg)?;
                     source.validate_tls_paths_trust(&cfg)?;
                     for profile in &cfg.profiles {

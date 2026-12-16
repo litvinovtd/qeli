@@ -376,6 +376,11 @@ included. Build/run instructions, compose example and caveats:
 
 > 🐳 **[release/docker/README.md](../../../release/docker/README.md)**
 
+If the host or router owns NAT and forwarding, Qeli 0.8.7+ can use
+`[server] firewall = external` in the mounted server config. See the
+[Docker setup](../../../release/docker/README.md#e-leave-the-server-firewall-to-the-host)
+and the [MikroTik steps](../../../release/docker/README.md#use-the-routeros-firewall-instead-of-qelis).
+
 For upgrades preserve both volumes: `/etc/qeli` (INI, users and identity) and `/var/lib/qeli` (client state). Before replacement record the running container image ID, retain the previous image and back up data. After recreation check logs, client connection and tunnel traffic; Running alone does not establish VPN readiness. On failure restore the saved image with the same volumes. Current compose provides no automatic rollback/HEALTHCHECK. Manual branch publication uses a SHA tag. `latest` follows the newest published stable release, or the newest published prerelease if no stable release exists yet. It moves only after all three platforms pass checks and the image provenance is verified.
 
 With Docker you can skip the rest of this guide's install/systemd steps; profile and
@@ -1452,4 +1457,4 @@ rm -rf ./data                                                 # the mounted /etc
 > Found an inaccuracy or have a setup question — open an issue/discussion in the
 > repository. Full documentation map — in the [README](../README.md).
 
-Linux server workers require `SO_NETNS_COOKIE` and a trusted `STATE_DIRECTORY` (normally `/var/lib/qeli`). Preserve that directory across restarts: `server-firewall.state` supports exact cleanup after SIGKILL, including deleted INI profiles. Stop the previous worker before upgrading. [Firewall recovery](OPERATIONS.md#server-firewall-recovery).
+Managed Linux server workers require `SO_NETNS_COOKIE` and a trusted `STATE_DIRECTORY` (normally `/var/lib/qeli`). Preserve that directory across restarts: `server-firewall.state` supports exact cleanup after SIGKILL, including deleted INI profiles. Stop the previous worker before upgrading. [Firewall recovery](OPERATIONS.md#server-firewall-recovery). [External mode](CONFIG.md#server-firewall-ownership) does not require the cookie but still checks the journals in that directory.

@@ -1500,6 +1500,10 @@
       'Forward private networks': 'Проброс приватных сетей',
       'Route traffic to 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 through VPN': 'Маршрутизировать 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 через VPN',
       'NAT masquerade': 'Маскарадинг NAT',
+      'External firewall: NAT and forwarding values are saved but not applied by Qeli.':
+        'Внешний фаервол: настройки NAT и форвардинга сохраняются, но Qeli их не применяет.',
+      'Firewall external: Qeli does not apply NAT or forwarding settings.':
+        'Внешний фаервол: Qeli не применяет настройки NAT и форвардинга.',
       "MASQUERADE client traffic through the server's internet interface": 'MASQUERADE трафика клиентов через интернет-интерфейс сервера',
       'Interface:': 'Интерфейс:',
       'Pushed routes': 'Проброшенные маршруты',

@@ -55,18 +55,35 @@ impl Store {
         }
     }
     pub(crate) fn decode(bytes: &[u8], boot: &str) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            bytes.len() as u64 <= LIMIT,
-            "server firewall journal exceeds its size limit"
-        );
-        let store: Self = serde_json::from_slice(bytes)?;
-        store.validate()?;
+        let store = Self::decode_validated(bytes)?;
         // Firewall state cannot survive a host reboot. Never apply another boot's specifications.
         Ok(if store.boot == boot {
             store
         } else {
             Self::new(boot)
         })
+    }
+    fn decode_validated(bytes: &[u8]) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            bytes.len() as u64 <= LIMIT,
+            "server firewall journal exceeds its size limit"
+        );
+        let store: Self = serde_json::from_slice(bytes)?;
+        store.validate()?;
+        Ok(store)
+    }
+    fn require_empty_for_external(bytes: &[u8]) -> anyhow::Result<()> {
+        // Without namespace identity, never classify another group's evidence as
+        // unrelated. Do not normalize/retire even a previous boot's records here.
+        let store = Self::decode_validated(bytes)?;
+        anyhow::ensure!(
+            store
+                .namespaces
+                .values()
+                .all(|group| group.rules.is_empty()),
+            "server firewall journal still contains rules"
+        );
+        Ok(())
     }
     fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -287,7 +304,7 @@ fn validate_rule(rule: &Rule) -> anyhow::Result<()> {
 #[path = "firewall_journal/native.rs"]
 mod native;
 #[cfg(all(target_os = "linux", feature = "server"))]
-pub(crate) use native::Session;
+pub(crate) use native::{check_empty_for_external, Session};
 
 #[cfg(test)]
 #[path = "firewall_journal/tests.rs"]

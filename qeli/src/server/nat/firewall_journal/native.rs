@@ -7,6 +7,30 @@ use crate::{
 };
 use std::{path::Path, time::Instant};
 
+const JOURNAL_NAME: &str = "server-firewall.state";
+
+pub(crate) fn check_empty_for_external(
+    directory: &Directory,
+    until: Instant,
+) -> anyhow::Result<()> {
+    let path = directory.journal_path(JOURNAL_NAME)?;
+    let _lock = crate::util::FileLock::acquire_timeout_owned(
+        &path,
+        until.saturating_duration_since(Instant::now()),
+        directory.owner(),
+    )?;
+    directory.verify()?;
+    if let Some(file) = Opened::open(&path, LIMIT)? {
+        Store::require_empty_for_external(&file.read()?)?;
+    }
+    directory.verify()?;
+    anyhow::ensure!(
+        Instant::now() < until,
+        "server firewall journal check timed out"
+    );
+    Ok(())
+}
+
 pub(crate) struct Session {
     directory: Directory,
     namespace: Namespace,
@@ -54,7 +78,7 @@ impl Session {
         body: impl FnOnce(&mut Self, &Path, &mut Store) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         self.verify()?;
-        let path = self.directory.journal_path("server-firewall.state")?;
+        let path = self.directory.journal_path(JOURNAL_NAME)?;
         let left = until
             .checked_duration_since(Instant::now())
             .filter(|x| !x.is_zero())

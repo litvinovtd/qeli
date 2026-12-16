@@ -109,7 +109,11 @@ pub async fn health(
         )));
     };
 
-    let nat_warning = super::firewall::nat_warning(&config).await;
+    let nat_warning = if state.config.firewall.is_managed() {
+        super::firewall::nat_warning(&config).await
+    } else {
+        None
+    };
     let mut profiles = Vec::with_capacity(config.profiles.len());
     let mut total_sent = 0u64;
     let mut total_recv = 0u64;

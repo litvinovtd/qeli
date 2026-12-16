@@ -551,6 +551,38 @@ perf.connection.idle_timeout_secs = 300
 (A full, exhaustively commented example — [server.conf](../../../qeli/config/server.conf); a
 runnable dual-stack deployment — [server-ipv6.conf](../../../qeli/config/server-ipv6.conf)).
 
+## Server firewall ownership
+
+The global `firewall` key in `[server]` applies to every profile. Omit it
+for the standard `managed` mode. For an explicitly configured network such
+as a container on MikroTik CHR:
+
+```ini
+[server]
+firewall = external
+```
+
+Qeli creates an IPv4 TUN but does not install NAT, forwarding or DNS firewall
+rules, or write network sysctls. The saved `routing.nat.enabled` and
+`routing.forward_private` values are preserved but not applied by Qeli.
+`routing.client_to_client` keeps its normal behavior. For transit, the
+administrator enables IPv4 forwarding **in the container's network namespace**
+and configures the firewall path. RouterOS can NAT on WAN if it has a return
+route to the VPN pool through the container's veth address.
+
+This mode supports IPv4 TUN only. Built-in DNS can listen on port 53 without
+automatic INPUT/REDIRECT rules. Network hooks in enabled profiles and outbound
+tunnels launched from the panel are incompatible with `external`.
+
+Use a trusted configuration file and fully restart Qeli (restart the container
+on RouterOS). Keep the same state directory (`STATE_DIRECTORY`, normally
+`/var/lib/qeli`). Before starting, Qeli inspects `server-firewall.state` and
+`sysctls.state` under their locks without `SO_NETNS_COOKIE`, but does not
+recover or rewrite them. Pending entries or an unreadable journal block startup.
+On an existing installation, finish and verify cleanup in its original network
+environment first. Do not remove journals or substitute an empty directory:
+older versions may have left rules without journal records.
+
 ## Server network-rule cleanup
 
 One profile-cleanup attempt, startup worker cleanup or final verification receives

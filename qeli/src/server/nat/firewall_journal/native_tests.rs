@@ -33,6 +33,30 @@ fn until() -> Instant {
 }
 
 #[test]
+fn external_admission_keeps_all_old_firewall_evidence_without_a_cookie() {
+    let f = Fixture::new();
+    let dir = Directory::open_existing(&f.0).unwrap();
+    check_empty_for_external(&dir, until()).unwrap();
+    assert!(!f.path().exists());
+
+    let mut store = Store::new("older-boot");
+    let empty = store.encode().unwrap();
+    std::fs::write(f.path(), &empty).unwrap();
+    check_empty_for_external(&dir, until()).unwrap();
+    assert_eq!(std::fs::read(f.path()).unwrap(), empty);
+
+    store.retain(900, rule(false), Backend::Nft).unwrap();
+    let pending = store.encode().unwrap();
+    std::fs::write(f.path(), &pending).unwrap();
+    assert!(check_empty_for_external(&dir, until()).is_err());
+    assert_eq!(std::fs::read(f.path()).unwrap(), pending);
+
+    std::fs::write(f.path(), b"{broken").unwrap();
+    assert!(check_empty_for_external(&dir, until()).is_err());
+    assert_eq!(std::fs::read(f.path()).unwrap(), b"{broken");
+}
+
+#[test]
 fn applied_then_failed_mutation_is_durable_before_callback_and_recovered_after_reopen() {
     let f = Fixture::new();
     let mut s = f.open();

@@ -49,6 +49,16 @@ pub(crate) struct Directory {
 impl Directory {
     #[cfg(target_os = "linux")]
     pub(crate) fn open(path: &Path) -> anyhow::Result<Self> {
+        Self::open_inner(path, true)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    pub(crate) fn open_existing(path: &Path) -> anyhow::Result<Self> {
+        Self::open_inner(path, false)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_inner(path: &Path, create: bool) -> anyhow::Result<Self> {
         use std::{
             ffi::CString,
             os::{
@@ -112,7 +122,7 @@ impl Directory {
             };
             let child = match open() {
                 Ok(child) => child,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(error) if create && error.kind() == std::io::ErrorKind::NotFound => {
                     // Already admitted the parent before any filesystem mutation.
                     if unsafe { libc::mkdirat(file.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
                         let error = std::io::Error::last_os_error();

@@ -2435,6 +2435,12 @@ identified in the message. [Checks and limits](../reports/audit-0.8.2/AUDIT-Q14-
 
 The worker does not launch profiles when exact rules in `server-firewall.state` cannot be removed or verified. Keep the journal and `.lock`, use the original state/network namespace/backend, fix the iptables or permission failure and retry. `iptables backend changed` requires restoring the original nft/legacy backend; `server firewall journal requires SO_NETNS_COOKIE` requires kernel support for that option. Corrupt or unsupported state cannot be automatically reset. An empty journal after success is normal. [Recovery procedure](OPERATIONS.md#server-firewall-recovery).
 
+If MikroTik CHR cannot provide `SO_NETNS_COOKIE`, Qeli 0.8.7+ can use
+[external firewall ownership](../../../release/docker/README.md#use-the-routeros-firewall-instead-of-qelis).
+This does not recover old rules. If the journal contains pending entries, finish
+recovery in the original environment first. On older releases, setting
+`routing.nat.enabled = false` does not skip the startup check.
+
 ### 6.79. Linux: kill-switch rebuild guard remains after failure
 
 Rules `-m comment --comment qeli-ks-rebuild:<tun> -j DROP` close OUTPUT and, when needed,

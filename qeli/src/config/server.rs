@@ -84,6 +84,8 @@ impl Default for RoamingConfig {
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct ServerConfig {
+    #[serde(default, skip_serializing_if = "FirewallMode::is_managed")]
+    pub firewall: FirewallMode,
     #[serde(default)]
     pub profiles: Vec<ProfileConfig>,
     #[serde(default)]
@@ -92,6 +94,42 @@ pub struct ServerConfig {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub web: WebConfig,
+}
+
+/// Global ownership of the Linux server firewall and forwarding sysctls.
+#[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallMode {
+    #[default]
+    Managed,
+    External,
+}
+
+impl FirewallMode {
+    pub fn is_managed(&self) -> bool {
+        *self == Self::Managed
+    }
+}
+
+impl std::fmt::Display for FirewallMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Managed => "managed",
+            Self::External => "external",
+        })
+    }
+}
+
+impl std::str::FromStr for FirewallMode {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "managed" => Ok(Self::Managed),
+            "external" => Ok(Self::External),
+            _ => Err("expected managed or external"),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]

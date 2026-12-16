@@ -6,6 +6,11 @@
 
 ## [0.8.7] — не выпущен
 
+- **Сервер: внешнее управление фаерволом.** `[server] firewall = external` позволяет
+  запустить IPv4 TUN без `SO_NETNS_COOKIE` при чистых журналах. Qeli сохраняет настройки
+  NAT и форвардинга, но не применяет их; политика `client_to_client` не меняется.
+  Штатный режим остаётся по умолчанию.
+
 - **Панель: исправления по аудиту.** Без JavaScript форма входа не передаёт пароль
   в URL. Подключение профиля и отзыв или перевыпуск токена проверяют показанную
   ревизию. Уточнены предупреждения о сбое воркера и частичном восстановлении,
@@ -290,6 +295,11 @@
 
 
 ### English changelog
+
+- **Server: external firewall ownership.** `[server] firewall = external` can start
+  IPv4 TUN without `SO_NETNS_COOKIE` when recovery journals are clean. Saved NAT
+  and forwarding settings are retained but not applied; `client_to_client` still
+  works as configured. Managed mode remains the default.
 
 - **Direct Peer compatibility.** The server and both clients must support the
   updated protocol for direct TCP/UDP. ALPN is omitted; peers confirm the version

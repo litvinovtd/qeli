@@ -219,14 +219,14 @@ pub(super) fn needs_full_restart(
         || current.persist_session_key != next.persist_session_key
 }
 
-/// The supervisor retains the startup users path; SIGHUP deliberately cannot
-/// switch it while panel/control writers still target the old path.
+/// The supervisor retains the startup users path and firewall ownership.
 pub(super) fn needs_full_restart_for_config(
     current: &crate::config::server::ServerConfig,
     next: &crate::config::server::ServerConfig,
 ) -> bool {
     needs_full_restart(&current.web, &next.web)
         || current.auth.users_file != next.auth.users_file
+        || current.firewall != next.firewall
         // The supervisor and worker each initialise their logger before parsing the
         // full config. Restarting only the worker would split their log policy.
         || current.logging.level != next.logging.level
@@ -1006,6 +1006,7 @@ fn quickstart_profile_for_current(
     ),
     String,
 > {
+    let ipv6_firewall_available = ipv6_firewall_available && current.firewall.is_managed();
     let spec = QUICKSTART_SPECS
         .iter()
         .find(|spec| spec.id == mode)
@@ -1336,6 +1337,12 @@ pub async fn put_config(
             Ok(c) => c,
             Err(e) => return Ok(Json(super::err_json(format!("invalid config: {}", e)))),
         };
+    // Older panel/API writers need not send a field they have never seen.
+    // Omitting it is not permission to re-enable managed firewall ownership.
+    if new_config_value.get("firewall").is_none() {
+        parsed.firewall = crate::config::parse_server_config(&current_raw_for_revision)
+            .map_or(state.config.firewall, |current| current.firewall);
+    }
 
     // SECURITY: profile/user/group names are serialized as INI section instances
     // (`[profile:<name>]`) and metadata keys as `metadata.<key>` — unlike values,
@@ -1721,7 +1728,7 @@ pub async fn put_config(
         "config saved, but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting."
     } else if needs_full_restart {
         "config saved. A startup-only setting changed (panel listener, session-key source, \
-         auth.users_file or logging settings) — apply it with a FULL restart using \
+         auth.users_file, server.firewall or logging settings) — apply it with a FULL restart using \
          `Apply & Restart` or `systemctl restart qeli`."
     } else {
         "config saved — web/panel settings applied live; restart to apply profile/bind/tun changes"
@@ -2407,7 +2414,7 @@ async fn save_raw_config(
     let message = if !web_settings_applied {
         "raw config saved (comments preserved), but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting."
     } else if needs_full_restart {
-        "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file or logging settings); apply it with a FULL restart using `Apply & Restart` or `systemctl restart qeli`."
+        "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file, server.firewall or logging settings); apply it with a FULL restart using `Apply & Restart` or `systemctl restart qeli`."
     } else {
         "raw config saved (comments preserved) — web/panel settings applied live; restart to apply profile/bind/tun changes"
     };
@@ -3096,6 +3103,10 @@ mod raw_secret_tests {
         let mut next_config = current_config.clone();
         next_config.auth.users_file = "/etc/qeli/alternate-users.conf".into();
         assert!(needs_full_restart_for_config(&current_config, &next_config));
+        next_config = current_config.clone();
+        next_config.firewall = crate::config::server::FirewallMode::External;
+        assert!(needs_full_restart_for_config(&current_config, &next_config));
+        assert!(needs_full_restart_for_config(&next_config, &current_config));
         next_config = current_config.clone();
         next_config.web.username = "another-admin".into();
         assert!(!needs_full_restart_for_config(

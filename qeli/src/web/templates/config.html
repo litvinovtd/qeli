@@ -767,6 +767,7 @@
         <!-- ── ROUTING ── -->
         <div id="sec-routing" class="card p-5 space-y-4 cfg-anchor">
           <div class="section-hdr">Routing</div>
+          <p x-show="cfg.firewall === 'external'" class="field-desc">External firewall: NAT and forwarding values are saved but not applied by Qeli.</p>
           <div class="space-y-3">
             <div class="field-toggle">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].routing.client_to_client) ? 'true' : 'false'" aria-labelledby="config-profile-routing-client-to-client-label" class="toggle-wrap" @click="[cfg.profiles[activeTab].routing.client_to_client = !cfg.profiles[activeTab].routing.client_to_client, onPeerRoutingChange(activeTab)]">

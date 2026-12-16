@@ -296,6 +296,35 @@ Tear down: `docker rm -f qeli-server qeli-client && docker network rm qnet`.
 > a bridge resolves the server by name; across hosts / on RouterOS use the server's
 > reachable **IP:port**.
 
+### e) Leave the server firewall to the host
+
+Starting with Qeli 0.8.7, edit the mounted `/etc/qeli/server.conf` (for the
+Compose example, `data/server/etc/server.conf` on the host). Add this key to the
+existing `[server]` section, or create that section if it is absent:
+
+```ini
+[server]
+firewall = external
+```
+
+This is a server setting, not a Docker environment variable or a `client.conf`
+key. Omitting it keeps the normal `managed` mode. Existing values of
+`routing.nat.enabled` and `routing.forward_private` stay in the file but Qeli
+does not apply them; `routing.client_to_client` still works as configured.
+
+Restart the entire Qeli container. Keep both mounts, including the original
+`/var/lib/qeli` (or `STATE_DIRECTORY` if overridden). Qeli checks the existing
+firewall and sysctl journals before starting. On a used installation, finish
+managed cleanup before switching; do not delete the journals or use a new
+empty volume to get past the check. `external` still requires a usable IPv4
+TUN and permission to configure it.
+
+For routed traffic, the administrator must enable IPv4 forwarding in the
+container's network namespace. The `sysctls:` setting in the Compose example
+(or Docker's `--sysctl net.ipv4.ip_forward=1`) is applied by Docker, not Qeli.
+Use it only where transit is intended. Set the return route and firewall/NAT on
+the host or router that receives the VPN traffic. See the [complete configuration reference](../../docs/eng/manuals/CONFIG.md#server-firewall-ownership).
+
 ---
 
 ## 3. Run on MikroTik RouterOS v7
@@ -371,6 +400,35 @@ through the tunnel, add `gateway_nat = true` under `[qeli]`. Drop the file in th
 > small Linux host **behind** the MikroTik (port-forward the wire port to it)
 > instead — the same image, `network_mode: host` on Linux. Treat MikroTik as
 > best-effort; Linux is the fully-supported target.
+
+### Use the RouterOS firewall instead of Qeli's
+
+1. Use a Qeli server image built from 0.8.7 or later. In the example above,
+   edit `disk1/qeli/etc/server.conf`, mounted as `/etc/qeli/server.conf`:
+
+   ```ini
+   [server]
+   firewall = external
+   ```
+
+   If `[server]` already exists, edit it rather than adding a second section.
+   Keep both mounts, especially `disk1/qeli/lib` at `/var/lib/qeli`. Qeli can
+   start without `SO_NETNS_COOKIE` in this mode only if the existing recovery
+   journals have no unresolved records.
+2. Restart only the Qeli container. Find its ID using `/container/print`; if
+   running, use `/container/stop <id>`, wait for `status=stopped`, then use
+   `/container/start <id>`. Follow [startup diagnostics](#startup-diagnostics-and-log-collection)
+   if the worker still exits.
+3. For LAN/WAN access, the container must already be able to forward IPv4
+   between TUN and veth. On RouterOS, route the VPN pool back via the container's
+   veth IP (for example, `10.9.0.0/24 via 172.18.0.2` for the matching example
+   addresses), permit only the intended forwarded traffic, and apply source
+   NAT on WAN only if Internet access needs it. A RouterOS NAT rule does not
+   enable forwarding inside the container.
+
+See the [Docker section above](#e-leave-the-server-firewall-to-the-host) for
+which profile settings stay in effect, or the
+[Russian guide](../../docs/ru/manuals/GETTING-STARTED.md#контейнер-с-внешним-фаерволом-docker-и-mikrotik).
 
 ### Startup diagnostics and log collection
 

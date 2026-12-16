@@ -107,7 +107,7 @@ pub async fn restart(
         return Ok(Json(json!({
             "ok": false,
             "kind": "full_restart_required",
-            "error": "A startup-only setting changed (panel listener, session-key source, auth.users_file or logging settings); a worker restart cannot apply it. Restart the full qeli process.",
+            "error": "A startup-only setting changed (panel listener, session-key source, auth.users_file, server.firewall or logging settings); a worker restart cannot apply it. Restart the full qeli process.",
         })));
     }
     if let Err(error) = validate_restart_candidate(&config, |config| observed.check(config)) {

@@ -308,10 +308,15 @@ pub async fn status(
     // for NAT masquerade does nothing without `iptables` installed, so flag it loudly
     // here (the data-plane worker also logs an ERROR).
     let mut warnings: Vec<String> = Vec::new();
-    if let Some(cfg) = &cfg {
-        if let Some(warning) = super::firewall::nat_warning(cfg).await {
-            warnings.push(warning.message);
+    if state.config.firewall.is_managed() {
+        if let Some(cfg) = &cfg {
+            if let Some(warning) = super::firewall::nat_warning(cfg).await {
+                warnings.push(warning.message);
+            }
         }
+    } else {
+        warnings
+            .push("Firewall external: Qeli does not apply NAT or forwarding settings.".to_string());
     }
     // A systemctl timeout can leave the restart queued. Report it without
     // preventing the browser from observing a replacement supervisor later.
@@ -365,6 +370,7 @@ pub async fn status(
     Ok(Json(json!({
         "ok": true,
         "worker_ok": worker_ok,
+        "firewall": state.config.firewall,
         "session_totals_available": session_totals_available,
         "supervisor_instance": super::control::supervisor_instance(),
         "config_revision": state.startup_config_revision,

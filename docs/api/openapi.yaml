@@ -8840,6 +8840,8 @@ components:
     ServerConfig:
       type: object
       properties:
+        firewall:
+          $ref: '#/components/schemas/ServerFirewallMode'
         profiles:
           type: array
           items:
@@ -8850,6 +8852,11 @@ components:
           $ref: '#/components/schemas/LoggingConfig'
         web:
           $ref: '#/components/schemas/WebConfig'
+    ServerFirewallMode:
+      type: string
+      enum: [managed, external]
+      description: Server startup firewall ownership; the default is managed.
+      x-qeli-ru: Владелец фаервола при запуске сервера; по умолчанию managed.
     ProfileConfig:
       type: object
       properties:
@@ -9534,6 +9541,8 @@ components:
     ServerConfigInput:
       type: object
       properties:
+        firewall:
+          $ref: '#/components/schemas/ServerFirewallMode'
         profiles:
           type: array
           items:
@@ -10151,6 +10160,8 @@ components:
                 const: true
               worker_ok:
                 type: boolean
+              firewall:
+                $ref: '#/components/schemas/ServerFirewallMode'
               session_totals_available:
                 type: boolean
               supervisor_instance:
