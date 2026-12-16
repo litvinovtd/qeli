@@ -171,6 +171,7 @@ struct Request {
     user_state: Option<UserStateRequest>,
     reservations: Option<serde_json::Value>,
     profile_config: Option<crate::web::api::ProfileConfigRequest>,
+    config_revision: Option<String>,
     client_profile: Option<String>,
     client_search: Option<String>,
     client_sort: Option<String>,
@@ -1764,6 +1765,27 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 error: None,
                 clients: None,
                 message: Some(result.to_string()),
+            }
+        }
+
+        "profile-restart-required" => {
+            let result = match req.config_revision.as_deref() {
+                Some(revision) => crate::web::api::profile_restart_required(state, revision).await,
+                None => Err(anyhow::anyhow!("Configuration revision required")),
+            };
+            match result {
+                Ok(required) => Response {
+                    ok: true,
+                    error: None,
+                    clients: None,
+                    message: Some(required.to_string()),
+                },
+                Err(error) => Response {
+                    ok: false,
+                    error: Some(error.to_string()),
+                    clients: None,
+                    message: None,
+                },
             }
         }
 

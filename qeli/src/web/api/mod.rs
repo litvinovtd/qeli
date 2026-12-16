@@ -21,7 +21,8 @@ mod users;
 pub(crate) use config::save_user_ip_reservations;
 pub(crate) use hash::bounded_hash;
 pub(crate) use profile_config::{
-    worker_publish as publish_profile_config, Request as ProfileConfigRequest,
+    worker_publish as publish_profile_config, worker_restart_required as profile_restart_required,
+    Request as ProfileConfigRequest,
 };
 pub(crate) use users::{check_user_revision, gen_password, user_revision, UserRevisionConflict};
 pub(in crate::web) mod v1;

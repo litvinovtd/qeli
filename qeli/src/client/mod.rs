@@ -13242,7 +13242,7 @@ pub(crate) async fn run_udp_tunnel(
                     ) {
                         Ok(runtime) => runtime,
                         Err(error) => {
-                            result = Err(error.into());
+                            result = Err(error);
                             break 'udp;
                         }
                     };

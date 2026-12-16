@@ -498,33 +498,6 @@ impl ReversePath {
         Ok(())
     }
     #[cfg(feature = "experimental-peer-client")]
-    pub(super) fn open(
-        local: IpAddr,
-        tcp: Option<SocketAddr>,
-        udp: Option<SocketAddr>,
-        local_port: u16,
-        device: &str,
-        gateway: Option<&str>,
-        mark: u32,
-    ) -> Result<Option<Self>> {
-        let peer = udp.or(tcp).context("no selected direct protocol")?;
-        ensure!(
-            tcp.is_none_or(|endpoint| endpoint.ip() == peer.ip()),
-            "direct protocol endpoints use different addresses"
-        );
-        Self::open_inner(
-            local,
-            peer,
-            tcp.map(|endpoint| endpoint.port()),
-            udp.map(|endpoint| endpoint.port()),
-            local_port,
-            device,
-            gateway,
-            mark,
-        )
-    }
-
-    #[cfg(feature = "experimental-peer-client")]
     pub(super) fn open_udp(
         local: IpAddr,
         udp_peer: SocketAddr,
@@ -545,16 +518,22 @@ impl ReversePath {
     }
 
     #[cfg(feature = "experimental-peer-client")]
-    fn open_inner(
+    pub(super) fn open(
         local: IpAddr,
-        peer: SocketAddr,
-        tcp_port: Option<u16>,
-        udp_port: Option<u16>,
+        tcp: Option<SocketAddr>,
+        udp: Option<SocketAddr>,
         local_port: u16,
         device: &str,
         gateway: Option<&str>,
         mark: u32,
     ) -> Result<Option<Self>> {
+        let peer = udp.or(tcp).context("no selected direct protocol")?;
+        ensure!(
+            tcp.is_none_or(|endpoint| endpoint.ip() == peer.ip()),
+            "direct protocol endpoints use different addresses"
+        );
+        let tcp_port = tcp.map(|endpoint| endpoint.port());
+        let udp_port = udp.map(|endpoint| endpoint.port());
         let (IpAddr::V4(local), SocketAddr::V4(peer)) = (local, peer) else {
             return Ok(None);
         };

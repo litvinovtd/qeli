@@ -173,6 +173,7 @@ class ClientConfigKeyContractTests(unittest.TestCase):
         self.assertEqual(sum(not key.startswith("logging.") for key in standard), 86)
         self.assertEqual(len(standard), 89)
         self.assertEqual(gated, {"peer_direct": "false", "peer_direct_idle": "false",
+                                 "peer_direct_udp_pmtu": "true",
                                  "peer_direct_transport": "auto", "peer_direct_cipher": "auto"})
         expected = standard | gated
         self.assertEqual(len(expected), len(declarations))
@@ -219,7 +220,10 @@ class ClientConfigKeyContractTests(unittest.TestCase):
         expected = rust_runtime_contract(peer_client=False)
         self.assertEqual(fixture_keys, expected)
         self.assertEqual(asserted_keys, expected)
-        self.assertEqual(rust_runtime_contract() - expected, {"peer_direct", "peer_direct_idle", "peer_direct_transport", "peer_direct_cipher"})
+        self.assertEqual(rust_runtime_contract() - expected, {
+            "peer_direct", "peer_direct_idle", "peer_direct_udp_pmtu",
+            "peer_direct_transport", "peer_direct_cipher",
+        })
 
     def test_every_platform_recognizes_the_exact_rust_and_gui_key_union(self):
         expected = rust_contract()
@@ -231,7 +235,7 @@ class ClientConfigKeyContractTests(unittest.TestCase):
         # plus all generated/maintained mirrors must not make the equality checks vacuous.
         # Full IPv6 adds ipv6/leak controls/lan_subnet_ipv6 and the shared REALITY core adds
         # its three transport-owned settings; roaming adds one shared session-policy key.
-        self.assertEqual(len(expected), 90)
+        self.assertEqual(len(expected), 91)
 
     def test_literal_dotted_queue_key_is_carried_without_logging_aliases(self):
         self.assertIn("tun.tx_queue_len", rust_runtime_contract())

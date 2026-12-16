@@ -5249,33 +5249,6 @@ fn resolve_static_addresses(
     Ok((ipv4, ipv6))
 }
 
-/// Build the auth-OK payload sent to the client after a successful login.
-///
-/// Self-describing keyed JSON (each parameter labelled by its key), prefixed
-/// with the `OK:` success marker. This replaced a positional `OK:a:b:c:…` line
-/// that was fragile — a shifted/added field silently broke client parsing.
-/// `routes` is the advertised-routes array; `obfuscation` carries the pushed
-/// padding/heartbeat/traffic-normalization params inline (no base64 needed —
-/// JSON nests without the `:` delimiter collision the old format worked around).
-pub fn build_auth_ok(
-    client_ip: &str,
-    pcfg: &crate::config::server::ProfileConfig,
-    routes_json: &str,
-    token: &[u8; JOIN_TOKEN_LEN],
-    max_streams: u32,
-    client_capabilities: Option<crate::protocol::capabilities::ClientCapabilities>,
-) -> String {
-    let ipv4 = client_ip.parse::<std::net::Ipv4Addr>().ok();
-    build_auth_ok_for_addresses(
-        crate::server::pool::AssignedAddresses { ipv4, ipv6: None },
-        pcfg,
-        routes_json,
-        token,
-        max_streams,
-        client_capabilities,
-    )
-}
-
 pub(crate) fn build_auth_error(reason: &str) -> String {
     format!("ERR:{reason}")
 }
@@ -5329,52 +5302,6 @@ fn offer_recordizer_socket_batch(
         && recordizer_socket_batch_profile(p, negotiated)
 }
 
-pub fn build_auth_ok_for_addresses(
-    assigned: crate::server::pool::AssignedAddresses,
-    pcfg: &crate::config::server::ProfileConfig,
-    routes_json: &str,
-    token: &[u8; JOIN_TOKEN_LEN],
-    max_streams: u32,
-    client_capabilities: Option<crate::protocol::capabilities::ClientCapabilities>,
-) -> String {
-    build_auth_ok_for_addresses_with_udp_roaming(
-        assigned,
-        pcfg,
-        routes_json,
-        token,
-        max_streams,
-        client_capabilities,
-        None,
-    )
-}
-
-/// UDP-only AuthOK extension. The session id is encrypted inside PacketCodec and emitted only
-/// after UDP_ROAM_V1 negotiation; legacy TCP/UDP callers stay byte-compatible through the wrapper.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_auth_ok_for_addresses_with_udp_roaming(
-    assigned: crate::server::pool::AssignedAddresses,
-    pcfg: &crate::config::server::ProfileConfig,
-    routes_json: &str,
-    token: &[u8; JOIN_TOKEN_LEN],
-    max_streams: u32,
-    client_capabilities: Option<crate::protocol::capabilities::ClientCapabilities>,
-    udp_roaming_session_id: Option<u64>,
-) -> String {
-    format!(
-        "OK:{}",
-        build_auth_ok_body(
-            assigned,
-            pcfg,
-            &pcfg.dns,
-            routes_json,
-            token,
-            max_streams,
-            client_capabilities,
-            udp_roaming_session_id
-        )
-    )
-}
-
 fn build_auth_ok_body(
     assigned: crate::server::pool::AssignedAddresses,
     pcfg: &crate::config::server::ProfileConfig,
@@ -5383,7 +5310,6 @@ fn build_auth_ok_body(
     token: &[u8; JOIN_TOKEN_LEN],
     max_streams: u32,
     client_capabilities: Option<crate::protocol::capabilities::ClientCapabilities>,
-    udp_roaming_session_id: Option<u64>,
 ) -> serde_json::Value {
     let primary_address = assigned
         .ipv4
@@ -5491,14 +5417,6 @@ fn build_auth_ok_body(
         // opens exactly max_streams. Only meaningful when bonding is active.
         "multipath_adaptive": max_streams > 1 && pcfg.obfuscation.multipath.adaptive,
     });
-    if let Some(session_id) = udp_roaming_session_id {
-        if let Some(object) = body.as_object_mut() {
-            object.insert(
-                "udp_roaming_session".into(),
-                serde_json::json!(format!("{session_id:016x}")),
-            );
-        }
-    }
     let plan_v2 = client_capabilities.is_some_and(|capabilities| {
         capabilities.core_bits & crate::protocol::capabilities::client_capability::NETWORK_PLAN_V2
             != 0
@@ -5565,6 +5483,7 @@ pub(crate) fn auth_reply_address_bound(
     }
 }
 
+/// Build the `OK:` response and fit its routes into the negotiated wire format.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_auth_ok(
     assigned: crate::server::pool::AssignedAddresses,
@@ -5587,8 +5506,10 @@ pub(crate) fn prepare_auth_ok(
         token,
         max_streams,
         client_capabilities,
-        udp_roaming_session_id,
     );
+    if let Some(session_id) = udp_roaming_session_id {
+        body["udp_roaming_session"] = serde_json::json!(format!("{session_id:016x}"));
+    }
     if confirm {
         body["confirm"] = serde_json::json!(true);
     }
@@ -5742,16 +5663,50 @@ mod recordizer_socket_batch_policy_tests {
 #[cfg(test)]
 mod auth_ok_prefix_tests {
     use super::{
-        build_auth_error, build_auth_ok, build_auth_ok_for_addresses,
-        build_auth_ok_for_addresses_with_udp_roaming, build_routes_json_for_user,
-        resolve_static_addresses, JOIN_TOKEN_LEN,
+        build_auth_error, build_routes_json_for_user, prepare_auth_ok, resolve_static_addresses,
+        JOIN_TOKEN_LEN,
     };
+    use crate::config::server::ProfileConfig;
+    use crate::protocol::capabilities::ClientCapabilities;
+    use crate::server::pool::AssignedAddresses;
+    use std::net::IpAddr;
+
+    fn auth_reply(
+        profile: &ProfileConfig,
+        address: &str,
+        capabilities: Option<ClientCapabilities>,
+        roaming_session: Option<u64>,
+    ) -> serde_json::Value {
+        let assigned = match address.parse().unwrap() {
+            IpAddr::V4(ipv4) => AssignedAddresses {
+                ipv4: Some(ipv4),
+                ipv6: None,
+            },
+            IpAddr::V6(ipv6) => AssignedAddresses {
+                ipv4: None,
+                ipv6: Some(ipv6),
+            },
+        };
+        let response = prepare_auth_ok(
+            assigned,
+            profile,
+            &profile.dns,
+            "[]",
+            &[0; JOIN_TOKEN_LEN],
+            1,
+            capabilities,
+            roaming_session,
+            false,
+        )
+        .unwrap();
+        serde_json::from_str(response.strip_prefix("OK:").unwrap()).unwrap()
+    }
 
     #[test]
     fn auth_ok_routes_fit_legacy_defaults_and_keep_large_explicit_routes() {
-        use super::{auth_reply_address_bound, prepare_auth_ok};
-        use crate::config::server::{IpMode, ProfileConfig};
-        use crate::protocol::capabilities::{client_capability, ClientCapabilities};
+        use super::auth_reply_address_bound;
+        use crate::config::server::IpMode;
+        use crate::protocol::capabilities::client_capability;
         let profile = ProfileConfig::default();
         let assigned = auth_reply_address_bound(IpMode::Ipv4);
         let short = (0..256).map(|i| serde_json::json!({
@@ -5882,13 +5837,7 @@ mod auth_ok_prefix_tests {
         profile.pool.cidr = "10.20.0.0/16".into();
         profile.tun.address = "10.20.0.1".into();
 
-        let message = build_auth_ok("10.20.0.2", &profile, "[]", &[0; JOIN_TOKEN_LEN], 1, None);
-        let body: serde_json::Value = serde_json::from_str(
-            message
-                .strip_prefix("OK:")
-                .expect("auth response must carry the OK marker"),
-        )
-        .unwrap();
+        let body = auth_reply(&profile, "10.20.0.2", None, None);
 
         assert_eq!(body["prefix"], 16);
         assert_eq!(body["server_ip"], "10.20.0.1");
@@ -5901,33 +5850,14 @@ mod auth_ok_prefix_tests {
         profile.obfuscation.recordizer.batch.mode = "opportunistic".into();
         profile.obfuscation.recordizer.batch.max_packets = 7;
 
-        let legacy = build_auth_ok("10.20.0.2", &profile, "[]", &[0; JOIN_TOKEN_LEN], 1, None);
-        let legacy: serde_json::Value = serde_json::from_str(
-            legacy
-                .strip_prefix("OK:")
-                .expect("auth response must carry the OK marker"),
-        )
-        .unwrap();
+        let legacy = auth_reply(&profile, "10.20.0.2", None, None);
         assert!(legacy["obfuscation"].get("recordizer").is_none());
 
         let capabilities = crate::protocol::capabilities::ClientCapabilities {
             core_bits: crate::protocol::capabilities::client_capability::PACKET_MUX_V1,
             ..Default::default()
         };
-        let current = build_auth_ok(
-            "10.20.0.2",
-            &profile,
-            "[]",
-            &[0; JOIN_TOKEN_LEN],
-            1,
-            Some(capabilities),
-        );
-        let current: serde_json::Value = serde_json::from_str(
-            current
-                .strip_prefix("OK:")
-                .expect("auth response must carry the OK marker"),
-        )
-        .unwrap();
+        let current = auth_reply(&profile, "10.20.0.2", Some(capabilities), None);
         assert_eq!(current["obfuscation"]["recordizer"]["policy"], "prefer");
         assert_eq!(
             current["obfuscation"]["recordizer"]["batch"]["mode"],
@@ -5942,22 +5872,12 @@ mod auth_ok_prefix_tests {
     #[test]
     fn udp_roaming_bootstrap_is_additive_canonical_and_absent_from_legacy_auth_ok() {
         let profile = crate::config::server::ProfileConfig::baseline();
-        let assigned = crate::server::pool::AssignedAddresses {
-            ipv4: Some("10.9.0.2".parse().unwrap()),
-            ipv6: None,
-        };
-        let legacy =
-            build_auth_ok_for_addresses(assigned, &profile, "[]", &[0; JOIN_TOKEN_LEN], 1, None);
-        let legacy: serde_json::Value =
-            serde_json::from_str(legacy.strip_prefix("OK:").unwrap()).unwrap();
+        let legacy = auth_reply(&profile, "10.9.0.2", None, None);
         assert!(legacy.get("udp_roaming_session").is_none());
 
-        let roaming = build_auth_ok_for_addresses_with_udp_roaming(
-            assigned,
+        let roaming = auth_reply(
             &profile,
-            "[]",
-            &[0; JOIN_TOKEN_LEN],
-            1,
+            "10.9.0.2",
             Some(crate::protocol::capabilities::ClientCapabilities {
                 core_bits: crate::protocol::capabilities::client_capability::CONTROL_V2
                     | crate::protocol::capabilities::client_capability::UDP_ROAM_V1
@@ -5966,8 +5886,6 @@ mod auth_ok_prefix_tests {
             }),
             Some(0x0102_0304_0506_0708),
         );
-        let roaming: serde_json::Value =
-            serde_json::from_str(roaming.strip_prefix("OK:").unwrap()).unwrap();
         assert_eq!(
             roaming["udp_roaming_session"],
             serde_json::json!("0102030405060708")
@@ -5983,16 +5901,7 @@ mod auth_ok_prefix_tests {
             core_bits: crate::protocol::capabilities::client_capability::NETWORK_PLAN_V2,
             ..Default::default()
         };
-        let message = build_auth_ok(
-            "10.30.0.2",
-            &profile,
-            "[]",
-            &[0; JOIN_TOKEN_LEN],
-            1,
-            Some(capabilities),
-        );
-        let body: serde_json::Value =
-            serde_json::from_str(message.strip_prefix("OK:").unwrap()).unwrap();
+        let body = auth_reply(&profile, "10.30.0.2", Some(capabilities), None);
         assert_eq!(body["client_ip"], "10.30.0.2");
         assert_eq!(body["family_mode"], "ipv4");
         assert_eq!(body["addresses"][0]["prefix_len"], 32);
@@ -6010,19 +5919,7 @@ mod auth_ok_prefix_tests {
             core_bits: crate::protocol::capabilities::client_capability::NETWORK_PLAN_V2,
             ..Default::default()
         };
-        let message = build_auth_ok_for_addresses(
-            crate::server::pool::AssignedAddresses {
-                ipv4: None,
-                ipv6: Some("fd71:e1::2".parse().unwrap()),
-            },
-            &profile,
-            "[]",
-            &[0; JOIN_TOKEN_LEN],
-            1,
-            Some(capabilities),
-        );
-        let body: serde_json::Value =
-            serde_json::from_str(message.strip_prefix("OK:").unwrap()).unwrap();
+        let body = auth_reply(&profile, "fd71:e1::2", Some(capabilities), None);
         assert_eq!(body["addresses"][0]["prefix_len"], 128);
         assert_eq!(body["addresses"][0]["on_link_prefix_len"], 64);
         assert_eq!(body["addresses"][0]["gateway"], "fd71:e1::1");
@@ -6038,19 +5935,7 @@ mod auth_ok_prefix_tests {
             core_bits: crate::protocol::capabilities::client_capability::NETWORK_PLAN_V2,
             ..Default::default()
         };
-        let message = build_auth_ok_for_addresses(
-            crate::server::pool::AssignedAddresses {
-                ipv4: None,
-                ipv6: Some("fd71:e1::2".parse().unwrap()),
-            },
-            &profile,
-            "[]",
-            &[0; JOIN_TOKEN_LEN],
-            1,
-            Some(capabilities),
-        );
-        let body: serde_json::Value =
-            serde_json::from_str(message.strip_prefix("OK:").unwrap()).unwrap();
+        let body = auth_reply(&profile, "fd71:e1::2", Some(capabilities), None);
         assert_eq!(body["addresses"][0]["prefix_len"], 64);
         assert_eq!(body["addresses"][0]["on_link_prefix_len"], 64);
     }

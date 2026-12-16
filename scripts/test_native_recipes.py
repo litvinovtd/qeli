@@ -268,8 +268,8 @@ class NativeRecipeTests(unittest.TestCase):
             ),
             (
                 "qeli/src/server/control.rs",
-                "async fn kick_user_on_profile",
-                "profile.pool.lock().await.release",
+                "async fn kick_user_on_profiles(",
+                "release_kicked_leases(profile, &kicked, &iroutes).await",
             ),
             (
                 "qeli/src/server/mod.rs",
@@ -280,11 +280,17 @@ class NativeRecipeTests(unittest.TestCase):
         for relative, start_marker, release_marker in cases:
             source = (root / relative).read_text(encoding="utf-8")
             start = source.index(start_marker)
-            release = source.index(release_marker, start)
-            admission = source.index("profile.admission.lock().await", start, release)
-            iroute = source.index("program_client_subnet_routes(", admission, release)
+            body = source[start:source.index("\n}", start)]
+            release = body.index(release_marker)
+            admission = body.index("profile.admission.lock().await")
             self.assertLess(admission, release, relative)
-            self.assertLess(iroute, release, relative)
+            if relative == "qeli/src/server/control.rs":
+                helper_start = source.index("async fn release_kicked_leases(")
+                helper = source[helper_start:source.index("\n}", helper_start)]
+                before_pool_release = helper[:helper.index("pool.release(&session.device_key)")]
+            else:
+                before_pool_release = body[admission:release]
+            self.assertIn("program_client_subnet_routes(", before_pool_release, relative)
 
         route_programmer = (root / "qeli/src/server/client_subnet_routes.rs").read_text(
             encoding="utf-8"

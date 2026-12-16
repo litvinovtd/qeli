@@ -1073,6 +1073,14 @@ impl UdpRoamingRegistry {
         }
     }
 
+    #[cfg(any(test, all(target_os = "linux", feature = "server")))]
+    pub(crate) fn set_session_limit(&self, max_sessions: usize) {
+        // Existing sessions and candidates keep their ownership when the limit falls.
+        let mut table = self.lock_table();
+        table.max_sessions = max_sessions;
+        table.max_candidates = max_sessions.min(MAX_UDP_ROAMING_CANDIDATES_PER_PROFILE);
+    }
+
     fn lock_table(&self) -> std::sync::MutexGuard<'_, UdpRoamingTable> {
         self.table
             .lock()
@@ -2200,6 +2208,36 @@ mod tests {
         ));
         assert_eq!(collision.session_count(), 0);
         assert_eq!(collision.cid_count(), 1);
+    }
+
+    #[test]
+    fn live_session_limit_keeps_registered_paths_and_changes_admission() {
+        let registry = UdpRoamingRegistry::new(1);
+        let first = registry
+            .register_session(1, C2S, S2C, path(0, 1000), 1200)
+            .unwrap();
+        let register_second = || registry.register_session(2, C2S, S2C, path(0, 2000), 1200);
+        assert!(matches!(
+            register_second(),
+            Err(UdpRoamingError::SessionLimit)
+        ));
+
+        registry.set_session_limit(2);
+        let second = register_second().unwrap();
+        assert_eq!(registry.lock_table().max_candidates, 2);
+
+        registry.set_session_limit(1);
+        assert_eq!(registry.session_count(), 2);
+        assert!(registry.lookup(first.receive()).is_some());
+        assert!(registry.lookup(second.receive()).is_some());
+        assert_eq!(registry.lock_table().max_candidates, 1);
+        assert!(registry.remove_session(2));
+        assert!(matches!(
+            register_second(),
+            Err(UdpRoamingError::SessionLimit)
+        ));
+        assert!(registry.remove_session(1));
+        assert!(register_second().is_ok());
     }
 
     #[test]

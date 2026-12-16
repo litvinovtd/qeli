@@ -669,6 +669,12 @@ struct Policy<'a> {
     users: &'a UsersDb,
 }
 
+struct PeerRequestContext<'a> {
+    policy: Policy<'a>,
+    actor_id: u64,
+    now: Instant,
+}
+
 impl<'a> Policy<'a> {
     fn profile(profile: &'a ProfileRuntime, users: &'a UsersDb) -> Self {
         Self {
@@ -869,6 +875,11 @@ impl SessionMap {
         self.peer_exchanges
             .active
             .retain(|_, exchange| now < exchange.deadline);
+        let context = PeerRequestContext {
+            policy,
+            actor_id,
+            now,
+        };
         match message {
             Message::Propose {
                 request_id,
@@ -878,14 +889,12 @@ impl SessionMap {
                 cipher,
             } if policy.allows_physical_address(self, observed) => self
                 .peer_invitation(
-                    policy,
-                    actor_id,
+                    context,
                     request_id,
                     addresses,
                     local_key,
                     SocketAddr::new(observed, listen_port),
                     cipher,
-                    now,
                 )
                 .into_iter()
                 .collect(),
@@ -897,14 +906,12 @@ impl SessionMap {
                 cipher,
             } if policy.allows_physical_address(self, observed) => self
                 .peer_acceptance(
-                    policy,
-                    actor_id,
+                    context,
                     id,
                     request_id,
                     local_key,
                     SocketAddr::new(observed, listen_port),
                     cipher,
-                    now,
                 )
                 .into_iter()
                 .flatten()
@@ -913,7 +920,7 @@ impl SessionMap {
                 id,
                 round,
                 request_id,
-            } => self.peer_renewal(policy, actor_id, observed, id, round, request_id, now),
+            } => self.peer_renewal(context, observed, id, round, request_id),
             Message::GrantAck { id } => {
                 if let Some(exchange) = self
                     .peer_exchanges
@@ -958,15 +965,18 @@ impl SessionMap {
 
     fn peer_invitation(
         &mut self,
-        policy: Policy<'_>,
-        actor_id: u64,
+        context: PeerRequestContext<'_>,
         request_id: RequestId,
         addresses: Addresses,
         key: KeyPin,
         endpoint: SocketAddr,
         preference: Option<PeerCipher>,
-        now: Instant,
     ) -> Option<Delivery> {
+        let PeerRequestContext {
+            policy,
+            actor_id,
+            now,
+        } = context;
         let source = self.get_by_address(addresses.local)?;
         if source.session_id != actor_id {
             return None;
@@ -1126,15 +1136,18 @@ impl SessionMap {
 
     fn peer_acceptance(
         &mut self,
-        policy: Policy<'_>,
-        actor_id: u64,
+        context: PeerRequestContext<'_>,
         id: ExchangeId,
         request_id: RequestId,
         key: KeyPin,
         endpoint: SocketAddr,
         preference: Option<PeerCipher>,
-        now: Instant,
     ) -> Option<[Delivery; 2]> {
+        let PeerRequestContext {
+            policy,
+            actor_id,
+            now,
+        } = context;
         let exchange = self.peer_exchanges.active.get(&id)?.clone();
         if exchange.invited.session_id != actor_id || exchange.initiator_key == key {
             return None;
@@ -1212,14 +1225,17 @@ impl SessionMap {
     }
     fn peer_renewal(
         &mut self,
-        policy: Policy<'_>,
-        actor_id: u64,
+        context: PeerRequestContext<'_>,
         observed: IpAddr,
         id: ExchangeId,
         round: u32,
         request_id: RequestId,
-        now: Instant,
     ) -> Vec<Delivery> {
+        let PeerRequestContext {
+            policy,
+            actor_id,
+            now,
+        } = context;
         let Some(old) = self.peer_exchanges.active.get(&id).cloned() else {
             return Vec::new();
         };

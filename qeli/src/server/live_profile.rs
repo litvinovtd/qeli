@@ -150,6 +150,32 @@ mod tests {
         assert!(worker_restart_required(&before, &next));
     }
 
+    #[tokio::test]
+    async fn restart_check_uses_live_overrides_and_retains_pending_worker_changes() {
+        let mut startup = ServerConfig::default();
+        startup.profiles.push(ProfileConfig::baseline());
+        let state =
+            super::super::test_api_state(startup.clone(), Path::new("/tmp/current-config.conf"));
+        let mut saved = startup.clone();
+        saved.profiles[0].performance.connection.max_clients += 1;
+        state.profile_overrides.lock().await.limits.insert(
+            saved.profiles[0].name.clone(),
+            Limits::from_profile(&saved.profiles[0]),
+        );
+
+        let mut panel_only = saved.clone();
+        panel_only.web.update_check = !panel_only.web.update_check;
+        assert!(!has_changes(&saved, &panel_only));
+        assert!(!restart_required(&state, &panel_only).await);
+
+        // A later comment-only save has no new delta. The staged MTU still needs a restart.
+        panel_only.profiles[0].tun.mtu += 1;
+        let raw = format!("# revised comment\n{}", panel_only.to_ini_string());
+        let commented = crate::config::parse_server_config(&raw).unwrap();
+        assert!(!has_changes(&panel_only, &commented));
+        assert!(restart_required(&state, &commented).await);
+    }
+
     #[test]
     fn reservation_edit_merges_its_delta_and_rejects_live_duplicates() {
         let mut before = ProfileConfig::baseline();
@@ -263,6 +289,12 @@ pub(super) fn worker_restart_required(active: &ServerConfig, next: &ServerConfig
         || !super::changed_live_profile_settings(active, next, &active_profiles).is_empty()
         || !super::sighup_startup_only_fields(active, next).is_empty()
         || active.auth != next.auth
+}
+
+pub(crate) async fn restart_required(state: &ServerState, candidate: &ServerConfig) -> bool {
+    let mut active = state.config.clone();
+    state.profile_overrides.lock().await.project(&mut active);
+    worker_restart_required(&active, candidate)
 }
 
 fn merge_family<A: Copy + Eq + std::hash::Hash>(
@@ -476,6 +508,10 @@ pub(crate) async fn apply<T>(
         }
         if let Some(limits) = limits {
             overrides.limits.insert(profile.name.clone(), limits);
+            #[cfg(feature = "experimental-roaming")]
+            profile
+                .udp_roaming_registry
+                .set_session_limit(limits.max_clients as usize);
             profile.admission_limits.send_replace(limits);
         }
     }

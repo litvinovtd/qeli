@@ -1207,7 +1207,6 @@ impl ProfileRuntime {
                     | crate::protocol::capabilities::server_capability::PEER_LAN_V1
                     | crate::protocol::capabilities::server_capability::PEER_LAN_V2
                     | crate::protocol::capabilities::server_capability::PEER_LAN_HOST_V1,
-                ..caps
             };
         }
         caps
@@ -2933,7 +2932,7 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 );
             }
         }
-        // Validate the exact authenticated object emitted by build_auth_ok_for_addresses.
+        // Validate the obfuscation parameters included in AuthOK.
         // This shared contract also covers fields that are harmless while disabled but become
         // runtime inputs as soon as the corresponding pushed feature is enabled.
         crate::config::PushedObf {
@@ -7120,7 +7119,7 @@ async fn run_profile_generation(
         tcp_roaming_metrics: roaming_metrics::TcpRoamingMetrics::default(),
         #[cfg(feature = "experimental-roaming")]
         udp_roaming_registry: crate::transport_core::udp_roaming::UdpRoamingRegistry::new(
-            (pcfg.performance.connection.max_clients as usize).max(1),
+            (limits.max_clients as usize).max(1),
         ),
         static_keypair,
         reality_tls_config,

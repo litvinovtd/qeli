@@ -1735,10 +1735,10 @@ pub async fn put_config(
         "config saved. A startup-only setting changed (panel listener, session-key source, \
          auth.users_file, server.firewall or logging settings) — apply it with a FULL restart using \
          `Apply & Restart` or `systemctl restart qeli`."
-    } else if let Some(message) = published.message() {
-        message
     } else {
-        "config saved — web/panel settings applied live; restart to apply profile/bind/tun changes"
+        published.message().unwrap_or(
+            "config saved — web/panel settings applied live; restart to apply profile/bind/tun changes",
+        )
     };
     Ok(Json(json!({
         "ok": true,
@@ -2542,10 +2542,10 @@ async fn save_raw_config(
         "raw config saved (comments preserved), but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting."
     } else if needs_full_restart {
         "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file, server.firewall or logging settings); apply it with a FULL restart using the panel restart action or `systemctl restart qeli`."
-    } else if let Some(message) = published.message() {
-        message
     } else {
-        "raw config saved (comments preserved) — web/panel settings applied live; restart to apply profile/bind/tun changes"
+        published.message().unwrap_or(
+            "raw config saved (comments preserved) — web/panel settings applied live; restart to apply profile/bind/tun changes",
+        )
     };
 
     Ok(Json(json!({
@@ -2920,10 +2920,12 @@ pub async fn restore_config_history(
         !web_settings_applied || needs_full_restart || published.requires_restart();
     Ok(Json(json!({
         "ok": true,
-        "message": if web_settings_applied {
-            published.message().unwrap_or("Configuration snapshot restored — restart to apply it.")
-        } else {
+        "message": if !web_settings_applied {
             "Configuration snapshot restored, but panel settings were not applied live; inspect the current INI and server logs before restarting."
+        } else if needs_full_restart {
+            "Configuration snapshot restored. Apply startup settings with a full restart."
+        } else {
+            published.message().unwrap_or("Configuration snapshot restored — restart to apply it.")
         },
         "web_settings_applied": web_settings_applied,
         "revision": config_revision(&raw),

@@ -197,6 +197,7 @@ pub(crate) fn load(path: impl AsRef<Path>) -> io::Result<ConfigSnapshot> {
 
 /// Read another INI sidecar through the same stable, regular-file descriptor,
 /// with its own smaller size budget.
+#[cfg(any(feature = "server", test))]
 pub(crate) fn load_bounded(path: impl AsRef<Path>, max_bytes: u64) -> io::Result<ConfigSnapshot> {
     open(path.as_ref())?.read_with_limit(max_bytes)
 }

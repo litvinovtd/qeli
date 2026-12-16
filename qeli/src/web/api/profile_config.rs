@@ -23,16 +23,23 @@ pub(super) struct Published {
     pub snapshot: Option<String>,
     pub live: Option<live_profile::Applied>,
     pub warning: Option<String>,
+    #[serde(default)]
+    worker_settings_current: bool,
 }
 
 impl Published {
     pub fn requires_restart(&self) -> bool {
-        self.live.as_ref().is_none_or(|live| live.requires_restart)
+        self.live
+            .as_ref()
+            .map_or(!self.worker_settings_current, |live| live.requires_restart)
     }
 
     pub fn message(&self) -> Option<&'static str> {
         if self.warning.is_some() {
             return Some("Configuration published, but durable storage could not be confirmed.");
+        }
+        if self.worker_settings_current {
+            return Some("Configuration saved. The running VPN settings are current.");
         }
         self.live.as_ref().map(|live| {
             if !live.requires_restart {
@@ -95,6 +102,7 @@ fn persist(
         snapshot,
         live,
         warning,
+        worker_settings_current: false,
     })
 }
 
@@ -129,7 +137,25 @@ pub(super) async fn publish(
     validate_lifecycle_hooks(old.as_ref(), candidate)
         .map_err(|error| err_json(error.to_string()))?;
     let Some(old) = old.filter(|old| live_profile::has_changes(old, candidate)) else {
-        return persist(path, before, after, None).map_err(|error| err_json(format!("{error:#}")));
+        let mut published =
+            persist(path, before, after, None).map_err(|error| err_json(format!("{error:#}")))?;
+        published.worker_settings_current = if state.worker_tx.is_some() {
+            drop(locked);
+            // Compare against the running worker, since earlier saves may have
+            // staged cold changes and the supervisor may predate a worker restart.
+            let reply = tokio::time::timeout(
+                Duration::from_secs(2),
+                crate::server::control::supervised_command(
+                    state,
+                    json!({"cmd": "profile-restart-required", "config_revision": config::config_revision(after)}),
+                ),
+            )
+            .await;
+            matches!(reply, Ok(Ok(reply)) if reply["message"] == "false")
+        } else {
+            !live_profile::restart_required(state, candidate).await
+        };
+        return Ok(published);
     };
     if state.worker_tx.is_none() {
         return live_profile::apply(state, path, &old, candidate, |live| {
@@ -184,6 +210,26 @@ pub(super) async fn publish(
             }))
         }
     }
+}
+
+pub(crate) async fn worker_restart_required(
+    state: &ServerState,
+    revision: &str,
+) -> anyhow::Result<bool> {
+    let path = state
+        .config_path
+        .lock()
+        .await
+        .clone()
+        .context("missing server configuration path")?;
+    let raw = config::read_trusted_config_text(Path::new(&path), "worker restart requirement")
+        .map_err(anyhow::Error::msg)?;
+    ensure!(
+        config::config_revision(&raw) == revision,
+        "Configuration changed before worker confirmation"
+    );
+    let candidate = crate::config::parse_server_config(&raw)?;
+    Ok(live_profile::restart_required(state, &candidate).await)
 }
 
 pub(crate) async fn worker_publish(state: &Arc<ServerState>, request: Request) -> Value {
@@ -242,6 +288,17 @@ pub(crate) async fn worker_publish(state: &Arc<ServerState>, request: Request) -
 mod tests {
     use super::*;
     use crate::config::server::ProfileConfig;
+
+    #[test]
+    fn older_worker_publication_preserves_its_restart_status() {
+        let publication: Published = serde_json::from_value(json!({
+            "snapshot": null,
+            "live": {"reservations": 0, "dns": 1, "admission": 0, "requires_restart": false},
+            "warning": null,
+        }))
+        .unwrap();
+        assert!(!publication.requires_restart());
+    }
 
     #[test]
     fn snapshot_hook_policy_is_independent_of_hot_fields() {
