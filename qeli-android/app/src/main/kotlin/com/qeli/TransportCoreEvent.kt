@@ -293,8 +293,8 @@ internal object TransportCoreEventCodec {
         require(resolvedAddresses.isNotEmpty() && resolvedAddresses.size <= 16) {
             "path update requires 1..16 resolved addresses"
         }
-        localAddresses.forEach(::parseIpLiteral)
-        resolvedAddresses.forEach(::parseIpLiteral)
+        val local = localAddresses.map(::canonicalPathAddress)
+        val resolved = resolvedAddresses.map(::canonicalPathAddress)
         val flags = JSONObject()
             .put("default_route_changed", reason == "network_changed")
             .put("wake", reason == "wake")
@@ -305,9 +305,9 @@ internal object TransportCoreEventCodec {
             .put("platform_path_id", platformPathId)
             .put("reason", reason)
             .put("network_token", networkToken)
-            .put("local_addresses", JSONArray(localAddresses))
+            .put("local_addresses", JSONArray(local))
             .put("resolved_addresses", JSONArray().apply {
-                resolvedAddresses.forEach { address ->
+                resolved.forEach { address ->
                     put(JSONObject().put("address", address).put("ttl_secs", 0))
                 }
             })
@@ -526,7 +526,12 @@ internal object TransportCoreEventCodec {
         )
     }
 
-    private fun parseIpLiteral(value: String): InetAddress {
+    private fun canonicalPathAddress(value: String): String {
+        val parsed = parseIpLiteral(value, allowMappedIpv4 = true)
+        return if (':' in value && parsed is Inet4Address) requireNotNull(parsed.hostAddress) else value
+    }
+
+    private fun parseIpLiteral(value: String, allowMappedIpv4: Boolean = false): InetAddress {
         require(value.isNotBlank() && value.length <= 128 && '%' !in value) {
             "invalid IP literal"
         }
@@ -541,7 +546,12 @@ internal object TransportCoreEventCodec {
             }) { "address is not a canonical IPv4 literal" }
         }
         val parsed = InetAddress.getByName(value)
-        require((looksIpv4 && parsed is Inet4Address) || (looksIpv6 && parsed is Inet6Address)) {
+        val validFamily = when (parsed) {
+            is Inet4Address -> looksIpv4 || (looksIpv6 && allowMappedIpv4)
+            is Inet6Address -> looksIpv6
+            else -> false
+        }
+        require(validFamily) {
             "address is not an IP literal"
         }
         return parsed

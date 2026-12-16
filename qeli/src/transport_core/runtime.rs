@@ -798,6 +798,39 @@ async fn run_attempt(
         .as_deref()
         .filter(|password| !password.is_empty())
         .ok_or_else(|| anyhow::anyhow!("native runtime requires an inline password"))?;
+    if config.server.protocol == "tcp" && config.obfuscation.mode == "obfs" {
+        anyhow::ensure!(
+            !config.obfuscation.obfs_key.trim().is_empty(),
+            "obfs wire mode requires a non-empty obfuscation.obfs_key"
+        );
+        let timeout = Duration::from_secs(config.server.connection_timeout_secs.max(1));
+        let first = tokio::time::timeout(timeout, async {
+            let ConnectedCarrier::Tcp(stream) = adapter.wait_for_initial_carrier(config).await?
+            else {
+                anyhow::bail!("obfs TCP received a UDP carrier");
+            };
+            configure_tcp(&stream, config)?;
+            wrap_obfs(stream, config).await
+        })
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "obfs connect/handshake timed out after {}s",
+                timeout.as_secs()
+            )
+        })??;
+        let dialer = adapter.clone();
+        let cfg = Arc::new(config.clone());
+        let connector: StreamConnector<_> = Arc::new(move |request| {
+            let dialer = dialer.clone();
+            let cfg = cfg.clone();
+            Box::pin(async move {
+                let stream = dialer.dial_tcp(&cfg, request).await?;
+                wrap_obfs(stream, &cfg).await
+            })
+        });
+        return run_tcp_tunnel(first, connector, config, password, adapter, tasks).await;
+    }
     let initial = adapter.wait_for_initial_carrier(config).await?;
     match initial {
         ConnectedCarrier::Tcp(stream) => run_tcp(adapter, stream, config, password, tasks).await,
@@ -814,23 +847,6 @@ async fn run_tcp(
 ) -> anyhow::Result<()> {
     configure_tcp(&stream, config)?;
     match config.obfuscation.mode.as_str() {
-        "obfs" => {
-            if config.obfuscation.obfs_key.trim().is_empty() {
-                anyhow::bail!("obfs wire mode requires a non-empty obfuscation.obfs_key");
-            }
-            let first = wrap_obfs(stream, config).await?;
-            let dialer = adapter.clone();
-            let cfg = Arc::new(config.clone());
-            let connector: StreamConnector<_> = Arc::new(move |request| {
-                let dialer = dialer.clone();
-                let cfg = cfg.clone();
-                Box::pin(async move {
-                    let stream = dialer.dial_tcp(&cfg, request).await?;
-                    wrap_obfs(stream, &cfg).await
-                })
-            });
-            run_tcp_tunnel(first, connector, config, password, adapter, tasks).await
-        }
         "reality-tls" => {
             let carrier_tasks = tasks.spawner();
             let first = wrap_reality(stream, config, &carrier_tasks).await?;
@@ -1044,6 +1060,52 @@ fn lock_core(shared: &Arc<Mutex<ClientCore>>) -> MutexGuard<'_, ClientCore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_obfs_attempt_times_out_and_closes_a_silent_tcp_carrier() {
+        use tokio::io::AsyncReadExt;
+
+        for fronting in ["none", "websocket"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let ini = format!(
+                "[qeli]\nserver={addr}\nproto=tcp\nuser=test\npass=test\nkey={}\nmode=obfs\nobfs_key=test-key\nfront={fronting}\ntimeout=1\n",
+                "ab".repeat(32)
+            );
+            let mut core = ClientCore::new(&ini, super::super::CoreOptions::default()).unwrap();
+            core.set_device_id(&[7; crate::protocol::DEVICE_ID_LEN])
+                .unwrap();
+            core.start().unwrap();
+            let core = Arc::new(Mutex::new(core));
+            let input = RuntimeInput {
+                carrier_addresses: vec![addr.ip().to_string()],
+                fallback_dns_servers: Vec::new(),
+            };
+            let silent_peer = async {
+                let (mut peer, _) = listener.accept().await.unwrap();
+                let mut wire = Vec::new();
+                peer.read_to_end(&mut wire).await.unwrap();
+                wire
+            };
+            let (result, wire) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(run_async(core.clone(), input), silent_peer)
+            })
+            .await
+            .expect("native attempt should release the socket on timeout");
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("obfs connect/handshake timed out after 1s"),
+                "{error:#}"
+            );
+            assert!(
+                !wire.is_empty(),
+                "the TCP connection reached the obfs handshake"
+            );
+            assert!(!lock_core(&core).runtime_active);
+        }
+    }
 
     #[tokio::test]
     async fn explicit_key_is_checked_without_requesting_a_platform_tofu_pin() {

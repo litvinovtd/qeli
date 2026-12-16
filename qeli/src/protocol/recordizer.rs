@@ -55,7 +55,6 @@ pub struct RuntimeConfig {
     pub delay_min: Duration,
     pub delay_max: Duration,
     pub max_packets: usize,
-    pub max_queue_bytes: usize,
     /// Maximum plaintext passed to PacketCodec, including mux headers.
     pub max_payload_bytes: usize,
     pub small_min_ratio: f64,
@@ -92,7 +91,6 @@ impl RuntimeConfig {
             delay_min: Duration::from_millis(config.batch.delay_min_ms),
             delay_max: Duration::from_millis(config.batch.delay_max_ms),
             max_packets: usize::from(config.batch.max_packets),
-            max_queue_bytes: config.batch.max_queue_bytes as usize,
             max_payload_bytes,
             small_min_ratio: config.record.small_min_ratio,
             small_max_ratio: config.record.small_max_ratio,
@@ -104,6 +102,52 @@ impl RuntimeConfig {
             max_fragments_per_packet: usize::from(config.fragment.max_fragments_per_packet),
             max_packet_bytes,
         })
+    }
+
+    fn payload_for_tunnel_mtu(&self, mtu: usize) -> usize {
+        let fragments = if self.fragment_enabled {
+            self.max_fragments_per_packet.max(1)
+        } else {
+            1
+        };
+        MAGIC.len() + FRAME_HEADER_LEN + mtu.div_ceil(fragments)
+    }
+
+    pub(crate) fn validate_tunnel_mtu(&self, mtu: usize) -> anyhow::Result<()> {
+        if self.fragment_enabled && self.max_fragments_per_packet > 1 {
+            anyhow::ensure!(
+                mtu <= self.max_reassembly_bytes,
+                "tunnel MTU {mtu} exceeds recordizer fragment.max_reassembly_bytes ({})",
+                self.max_reassembly_bytes
+            );
+        }
+        let required = self.payload_for_tunnel_mtu(mtu);
+        anyhow::ensure!(
+            mtu <= self.max_packet_bytes && required <= self.max_payload_bytes,
+            "tunnel MTU {mtu} requires a {required}-byte recordizer payload at the configured fragment limit, but the available payload is {} bytes",
+            self.max_payload_bytes
+        );
+        Ok(())
+    }
+
+    pub(crate) fn for_udp_sender(
+        config: &crate::config::RecordizerConfig,
+        datagram_payload_budget: usize,
+        mtu: usize,
+        data_frag_enabled: bool,
+    ) -> anyhow::Result<Self> {
+        let packet_limit = crate::protocol::packet::MAX_TUNNEL_MTU;
+        let mut runtime = Self::from_config(config, packet_limit, packet_limit)?;
+        // DATA_FRAG can split the encrypted record below the mux. Keep the mux
+        // large enough for the interface MTU even after an outer PMTU reduction.
+        let ceiling = if data_frag_enabled {
+            datagram_payload_budget.max(runtime.payload_for_tunnel_mtu(mtu))
+        } else {
+            datagram_payload_budget
+        };
+        runtime.max_payload_bytes = runtime.max_payload_bytes.min(ceiling);
+        runtime.validate_tunnel_mtu(mtu)?;
+        Ok(runtime)
     }
 }
 
@@ -600,7 +644,6 @@ mod tests {
             delay_min: Duration::ZERO,
             delay_max: Duration::ZERO,
             max_packets: 32,
-            max_queue_bytes: max_payload_bytes,
             max_payload_bytes,
             small_min_ratio: 1.0,
             small_max_ratio: 1.0,
@@ -612,6 +655,65 @@ mod tests {
             max_fragments_per_packet: 64,
             max_packet_bytes: 16 * 1024,
         }
+    }
+
+    #[test]
+    fn tunnel_mtu_checks_record_queue_memory_and_fragment_limits() {
+        let mut settings = crate::config::RecordizerConfig::default();
+        let mtu = 1400;
+        settings.fragment.enabled = false;
+        settings.record.max_payload_bytes = 1200;
+        let check = |settings: &crate::config::RecordizerConfig| {
+            RuntimeConfig::from_config(settings, 16000, mtu)
+                .unwrap()
+                .validate_tunnel_mtu(mtu)
+        };
+        assert!(check(&settings).unwrap_err().to_string().contains("1414"));
+
+        settings.record.max_payload_bytes = 1414;
+        settings.batch.max_queue_bytes = 1413;
+        assert!(check(&settings).is_err());
+        settings.batch.max_queue_bytes = 1414;
+        settings.fragment.max_reassembly_bytes = 1024;
+        check(&settings).unwrap();
+
+        settings.fragment.enabled = true;
+        settings.fragment.max_fragments_per_packet = 1;
+        check(&settings).unwrap();
+        settings.fragment.max_fragments_per_packet = 2;
+        assert!(check(&settings)
+            .unwrap_err()
+            .to_string()
+            .contains("max_reassembly_bytes"));
+        settings.fragment.max_reassembly_bytes = mtu as u32;
+        settings.record.max_payload_bytes = 713;
+        assert!(check(&settings).is_err());
+        settings.record.max_payload_bytes = 714;
+        check(&settings).unwrap();
+    }
+
+    #[test]
+    fn udp_path_budget_changes_preserve_tunnel_mtu_with_outer_fragments() {
+        let mtu = 1400;
+        let mut settings = crate::config::RecordizerConfig::default();
+        settings.fragment.enabled = false;
+        settings.batch.mode = "opportunistic".into();
+
+        let initial = RuntimeConfig::for_udp_sender(&settings, 1500, mtu, true).unwrap();
+        let mut tx = Recordizer::new(initial);
+        let lower = RuntimeConfig::for_udp_sender(&settings, 470, mtu, true).unwrap();
+        assert_eq!(lower.max_payload_bytes, 1414);
+        assert!(RuntimeConfig::for_udp_sender(&settings, 470, mtu, false).is_err());
+
+        let now = Instant::now();
+        let packet = vec![0x45; mtu];
+        assert!(tx.push(&packet, now).unwrap().is_empty());
+        let queued = tx.lower_runtime(lower.clone()).unwrap().unwrap();
+        assert!(tx.push(&packet, now).unwrap().is_empty());
+        let next = tx.finish_ready_batch().unwrap();
+        let mut rx = Reassembler::new(lower);
+        assert_eq!(rx.decode(&queued).unwrap(), vec![packet.clone()]);
+        assert_eq!(rx.decode(&next).unwrap(), vec![packet]);
     }
 
     fn frame(id: u32, total: u16, offset: u16, payload: &[u8]) -> Vec<u8> {
@@ -882,7 +984,6 @@ mod tests {
 
         let mut widened = initial.clone();
         widened.max_payload_bytes = 256;
-        widened.max_queue_bytes = 256;
         tx.raise_runtime(widened.clone()).unwrap();
 
         let queued = tx.flush().unwrap();

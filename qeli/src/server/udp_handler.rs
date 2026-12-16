@@ -4420,17 +4420,45 @@ async fn handle_udp_auth(
         }
     };
 
-    let negotiation =
-        crate::protocol::capabilities::negotiated_profile_ip_mode(pcfg.tun.ip_mode, capabilities)
-            .map_err(|error| error.to_string())
-            .and_then(|mode| {
-                crate::protocol::capabilities::negotiate_recordizer(
-                    &pcfg.obfuscation.recordizer,
-                    capabilities,
-                )
-                .map(|recordizer| (mode, recordizer))
-                .map_err(|error| error.to_string())
-            });
+    let data_frag_enabled = capabilities.is_some_and(|caps| {
+        caps.core_bits & crate::protocol::capabilities::client_capability::UDP_DATA_FRAG_V1 != 0
+    });
+    let negotiation = async {
+        let mode = crate::protocol::capabilities::negotiated_profile_ip_mode(
+            pcfg.tun.ip_mode,
+            capabilities,
+        )?;
+        let recordizer = crate::protocol::capabilities::negotiate_recordizer(
+            &pcfg.obfuscation.recordizer,
+            capabilities,
+        )?;
+        if let Some(config) = recordizer.as_ref().filter(|_| !data_frag_enabled) {
+            // Without DATA_FRAG, every encrypted mux record must fit one datagram.
+            // Check before allocating addresses or replacing a live session.
+            let sessions = sessions.read().await;
+            let client = sessions
+                .get(&addr)
+                .ok_or_else(|| anyhow::anyhow!("UDP authentication state disappeared"))?;
+            let payload_budget =
+                crate::protocol::data_frag::conservative_udp_payload_budget(addr.is_ipv6());
+            let record_budget = crate::protocol::data_frag::unfragmented_record_budget(
+                payload_budget,
+                socket.seal_overhead(),
+                client.quic_enabled,
+            )?;
+            let mux_budget = lock_or_recover(&client.tx_codec, "udp::recordizer_admission")
+                .max_data_for_record_budget(record_budget)?;
+            crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
+                config,
+                mux_budget,
+                pcfg.tun.mtu as usize,
+                false,
+            )?;
+        }
+        Ok::<_, anyhow::Error>((mode, recordizer))
+    }
+    .await
+    .map_err(|error| error.to_string());
     let (negotiated_ip_mode, negotiated_recordizer) = match negotiation {
         Ok(value) => value,
         Err(error) => {
@@ -4500,9 +4528,6 @@ async fn handle_udp_auth(
             return;
         }
     };
-    let data_frag_enabled = capabilities.is_some_and(|caps| {
-        caps.core_bits & crate::protocol::capabilities::client_capability::UDP_DATA_FRAG_V1 != 0
-    });
     let negotiated_rx_recordizer = negotiated_recordizer.as_ref().map(|config| {
         crate::protocol::recordizer::RuntimeConfig::from_config(
             config,
@@ -5194,12 +5219,13 @@ async fn handle_udp_auth(
         log::info!("Recordizer batching: {} on server UDP", mux.batch.mode);
     }
     let writer_recordizer_runtime = writer_recordizer_config.as_ref().map(|config| {
-        crate::protocol::recordizer::RuntimeConfig::from_config(
+        crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
             config,
             writer_mux_payload_budget,
-            crate::protocol::packet::MAX_TUNNEL_MTU,
+            pcfg.tun.mtu as usize,
+            data_frag_enabled,
         )
-        .expect("validated UDP recordizer configuration")
+        .expect("validated UDP recordizer profile and carrier")
     });
 
     // Per-user bandwidth cap (own value, else group, else 0 = unlimited). Upload and
@@ -5541,10 +5567,11 @@ async fn handle_udp_auth(
                 if let (Some(mux), Some(config)) =
                     (recordizer.as_mut(), writer_recordizer_config.as_ref())
                 {
-                    let runtime = crate::protocol::recordizer::RuntimeConfig::from_config(
+                    let runtime = crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                         config,
                         new_budget,
-                        crate::protocol::packet::MAX_TUNNEL_MTU,
+                        writer_profile_config.tun.mtu as usize,
+                        data_frag_enabled,
                     )
                     .expect("validated UDP recordizer configuration");
                     mux.raise_runtime(runtime)

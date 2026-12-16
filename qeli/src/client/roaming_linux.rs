@@ -425,8 +425,7 @@ mod tests {
             &["198.51.100.20".parse().unwrap()],
         )
         .unwrap();
-        let update: PathUpdate = serde_json::from_str(&json).unwrap();
-        update.validate().unwrap();
+        let update = PathUpdate::parse(&json).unwrap();
         assert_eq!(update.generation, 9);
         assert_eq!(update.update_id, 4);
         assert_eq!(update.interface_index, Some(7));

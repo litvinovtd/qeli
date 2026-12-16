@@ -4,7 +4,7 @@
 //! future transport proved a candidate and that the platform committed its temporary rules;
 //! it never swaps the live socket, TUN/TAP, `NetworkPlan` or packet pumps by itself.
 
-use super::{CoreError, MAX_PLAN_STRING_BYTES};
+use super::{carrier::canonical_carrier_ip, CoreError, MAX_PLAN_STRING_BYTES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -76,13 +76,13 @@ impl PathUpdate {
                 input.len()
             )));
         }
-        let update: Self = serde_json::from_str(input)
+        let mut update: Self = serde_json::from_str(input)
             .map_err(|error| CoreError::InvalidArgument(format!("invalid path update: {error}")))?;
-        update.validate()?;
+        update.validate_and_normalize()?;
         Ok(update)
     }
 
-    pub(crate) fn validate(&self) -> Result<(), CoreError> {
+    fn validate_and_normalize(&mut self) -> Result<(), CoreError> {
         if self.generation == 0 || self.update_id == 0 {
             return Err(CoreError::InvalidArgument(
                 "path generation and update_id must be non-zero".into(),
@@ -129,7 +129,7 @@ impl PathUpdate {
         }
 
         let mut local = BTreeSet::new();
-        for value in &self.local_addresses {
+        for value in &mut self.local_addresses {
             if value.len() > MAX_PLAN_STRING_BYTES {
                 return Err(CoreError::InvalidArgument(
                     "path local address is too long".into(),
@@ -138,20 +138,24 @@ impl PathUpdate {
             let address: IpAddr = value.parse().map_err(|_| {
                 CoreError::InvalidArgument(format!("invalid path local address '{value}'"))
             })?;
-            if is_unusable_path_address(address) {
+            let canonical = canonical_carrier_ip(address);
+            if is_unusable_path_address(canonical) {
                 return Err(CoreError::InvalidArgument(format!(
                     "path local address '{value}' is not usable"
                 )));
             }
-            if !local.insert(address) {
+            if !local.insert(canonical) {
                 return Err(CoreError::InvalidArgument(format!(
                     "duplicate path local address '{value}'"
                 )));
             }
+            if canonical != address {
+                *value = canonical.to_string();
+            }
         }
 
         let mut resolved = BTreeSet::new();
-        for value in &self.resolved_addresses {
+        for value in &mut self.resolved_addresses {
             if value.address.len() > MAX_PLAN_STRING_BYTES {
                 return Err(CoreError::InvalidArgument(
                     "resolved path address is too long".into(),
@@ -163,7 +167,8 @@ impl PathUpdate {
                     value.address
                 ))
             })?;
-            if is_unusable_path_address(address) {
+            let canonical = canonical_carrier_ip(address);
+            if is_unusable_path_address(canonical) {
                 return Err(CoreError::InvalidArgument(format!(
                     "resolved path address '{}' is not usable",
                     value.address
@@ -175,11 +180,14 @@ impl PathUpdate {
                     value.ttl_secs
                 )));
             }
-            if !resolved.insert(address) {
+            if !resolved.insert(canonical) {
                 return Err(CoreError::InvalidArgument(format!(
                     "duplicate resolved path address '{}'",
                     value.address
                 )));
+            }
+            if canonical != address {
+                value.address = canonical.to_string();
             }
         }
         if self.compatible_resolved_addresses().is_empty() {
@@ -199,12 +207,14 @@ impl PathUpdate {
             .local_addresses
             .iter()
             .filter_map(|value| value.parse::<IpAddr>().ok())
+            .map(canonical_carrier_ip)
         {
             local_families[if address.is_ipv6() { 1 } else { 0 }] = true;
         }
         self.resolved_addresses
             .iter()
             .filter_map(|value| value.address.parse::<IpAddr>().ok())
+            .map(canonical_carrier_ip)
             .filter(|address| local_families[if address.is_ipv6() { 1 } else { 0 }])
             .collect()
     }

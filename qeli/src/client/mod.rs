@@ -7129,11 +7129,13 @@ where
         .as_ref()
         .and_then(|pushed| pushed.recordizer.as_ref())
         .map(|config| {
-            crate::protocol::recordizer::RuntimeConfig::from_config(
+            let runtime = crate::protocol::recordizer::RuntimeConfig::from_config(
                 config,
                 crate::protocol::packet::MAX_TUNNEL_MTU,
                 validated_tun_mtu.saturating_add(64),
-            )
+            )?;
+            runtime.validate_tunnel_mtu(validated_tun_mtu)?;
+            Ok::<_, anyhow::Error>(runtime)
         })
         .transpose()
         .map_err(|error| anyhow::anyhow!("invalid negotiated recordizer: {error}"))?;
@@ -11186,7 +11188,6 @@ mod udp_control_recordizer_tests {
             delay_min: Duration::from_millis(25),
             delay_max: Duration::from_millis(25),
             max_packets: 1,
-            max_queue_bytes: 512,
             max_payload_bytes: 512,
             small_min_ratio: 1.0,
             small_max_ratio: 1.0,
@@ -12740,10 +12741,11 @@ pub(crate) async fn run_udp_tunnel(
     let udp_recordizer_runtime = udp_recordizer_config
         .as_ref()
         .map(|config| {
-            crate::protocol::recordizer::RuntimeConfig::from_config(
+            crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                 config,
                 mux_payload_budget,
-                crate::protocol::packet::MAX_TUNNEL_MTU,
+                tun_mtu as usize,
+                data_frag_enabled,
             )
         })
         .transpose()
@@ -13232,10 +13234,11 @@ pub(crate) async fn run_udp_tunnel(
                 if let (Some(mux), Some(config)) =
                     (udp_tx_recordizer.as_mut(), udp_recordizer_config.as_ref())
                 {
-                    let runtime = match crate::protocol::recordizer::RuntimeConfig::from_config(
+                    let runtime = match crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                         config,
                         next_mux_budget,
-                        crate::protocol::packet::MAX_TUNNEL_MTU,
+                        tun_mtu as usize,
+                        data_frag_enabled,
                     ) {
                         Ok(runtime) => runtime,
                         Err(error) => {
@@ -14604,10 +14607,11 @@ pub(crate) async fn run_udp_tunnel(
                                         if let (Some(mux), Some(config)) =
                                             (udp_tx_recordizer.as_mut(), udp_recordizer_config.as_ref())
                                         {
-                                            let runtime = crate::protocol::recordizer::RuntimeConfig::from_config(
+                                            let runtime = crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                                                 config,
                                                 new_mux_budget,
-                                                crate::protocol::packet::MAX_TUNNEL_MTU,
+                                                tun_mtu as usize,
+                                                data_frag_enabled,
                                             )
                                             .expect("validated UDP recordizer configuration");
                                             mux.raise_runtime(runtime).expect(

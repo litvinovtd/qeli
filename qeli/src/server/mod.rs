@@ -3352,6 +3352,16 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 crate::config::server::MTU_MAX
             );
         }
+        if !p.obfuscation.recordizer.is_off() {
+            let packet_limit = crate::protocol::packet::MAX_TUNNEL_MTU;
+            crate::protocol::recordizer::RuntimeConfig::from_config(
+                &p.obfuscation.recordizer,
+                packet_limit,
+                packet_limit,
+            )?
+            .validate_tunnel_mtu(p.tun.mtu as usize)
+            .map_err(|error| anyhow::anyhow!("profile '{}': {error}", p.name))?;
+        }
         // DHCP pool bounds are parsed as IPv4 only when the server STARTS the DHCP
         // service (`run_profile`, gated on dhcp.enabled), so a malformed address
         // slipped past check-config and crash-looped the worker with "invalid
@@ -8763,6 +8773,26 @@ mod tests {
              perf.connection.handshake_timeout_secs = 10\n"
         );
         crate::config::parse_server_config(&ini).expect("fixture INI must parse")
+    }
+
+    #[test]
+    fn validate_profiles_rejects_an_active_recordizer_that_cannot_carry_the_mtu() {
+        let mut cfg = cfg_with("fake-tls", "tcp");
+        let recordizer = &mut cfg.profiles[0].obfuscation.recordizer;
+        recordizer.policy = "prefer".into();
+        recordizer.fragment.enabled = false;
+        recordizer.record.max_payload_bytes = 1200;
+        let err = validate_profiles(&cfg).unwrap_err().to_string();
+        assert!(err.contains("profile 'p': tunnel MTU 1400"), "{err}");
+
+        let recordizer = &mut cfg.profiles[0].obfuscation.recordizer;
+        recordizer.fragment.enabled = true;
+        recordizer.fragment.max_reassembly_bytes = 1024;
+        let err = validate_profiles(&cfg).unwrap_err().to_string();
+        assert!(err.contains("max_reassembly_bytes"), "{err}");
+
+        cfg.profiles[0].obfuscation.recordizer.policy = "off".into();
+        validate_profiles(&cfg).unwrap();
     }
 
     #[test]
