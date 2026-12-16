@@ -52,7 +52,7 @@ impl Directory {
         Self::open_inner(path, true)
     }
 
-    #[cfg(all(target_os = "linux", feature = "server"))]
+    #[cfg(all(target_os = "linux", any(feature = "server", test)))]
     pub(crate) fn open_existing(path: &Path) -> anyhow::Result<Self> {
         Self::open_inner(path, false)
     }
