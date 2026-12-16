@@ -116,6 +116,9 @@
       [/^refusing to save a config that conflicts with host networking: ([\s\S]+)$/, detailNotice("Сохранение отменено. Конфигурация конфликтует с сетью хоста")],
       [/^refusing to write a config that conflicts with host networking: ([\s\S]+)$/, detailNotice("Сохранение отменено. Конфигурация конфликтует с сетью хоста")],
       [/^refusing raw config with profile reservations that conflict with existing users: ([\s\S]+)$/, detailNotice("Сохранение отменено. Резервирования в INI конфликтуют с настройками пользователей")],
+      [/^profile '([^']+)': IP address (\S+) is held by DHCP$/, "Профиль «$1». DHCP уже удерживает адрес $2."],
+      [/^profile '([^']+)': IP address (\S+) is in use by another VPN session$/, "Профиль «$1». Адрес $2 занят другой VPN-сессией."],
+      [/^profile '([^']+)': IP address (\S+) is reserved for another user$/, "Профиль «$1». Адрес $2 зарезервирован для другого пользователя."],
       [/^refusing to save without a rollback snapshot: ([\s\S]+)$/, detailNotice("Сохранение отменено. Нужен снимок для отката")],
       [/^write error: ([\s\S]+)$/, detailNotice("Ошибка записи")],
       [/^read error: ([\s\S]+)$/, detailNotice("Ошибка чтения")],
@@ -166,9 +169,9 @@
       "Quick Start saved the INI, but panel settings were not applied live; inspect the current INI and server logs before restarting.": "Быстрый старт сохранил файл INI. Настройки панели пока не применились. Проверьте конфигурацию и журнал сервера перед перезапуском.",
       "Existing profile enabled; credentials preserved and requested IP mode applied.": "Существующий профиль включён, режим IP применён. Данные для входа сохранены.",
       "config saved, but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting.": "Конфигурация сохранена. Пока действуют прежние настройки входа в панель. Проверьте файл INI и журнал сервера перед повторной попыткой или перезапуском.",
-      "config saved. A startup-only setting changed (panel listener, session-key source, auth.users_file or logging settings) — apply it with a FULL restart using `Apply & Restart` or `systemctl restart qeli`.": "Конфигурация сохранена. Чтобы применить изменённые параметры запуска, используйте «Применить и перезапустить» или `systemctl restart qeli`. Это касается адреса панели, источника ключа сессий, auth.users_file и настроек журнала.",
+      "config saved. A startup-only setting changed (panel listener, session-key source, auth.users_file or logging settings) — apply it with a FULL restart using the panel restart action or `systemctl restart qeli`.": "Конфигурация сохранена. Для применения параметров запуска перезапустите сервер из панели или командой `systemctl restart qeli`.",
       "raw config saved (comments preserved), but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting.": "Файл INI и комментарии сохранены. Пока действуют прежние настройки входа в панель. Проверьте конфигурацию и журнал сервера перед повторной попыткой или перезапуском.",
-      "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file or logging settings); apply it with a FULL restart using `Apply & Restart` or `systemctl restart qeli`.": "Файл INI и комментарии сохранены. Чтобы применить изменённые параметры запуска, используйте «Применить и перезапустить» или `systemctl restart qeli`. Это касается адреса панели, источника ключа сессий, auth.users_file и настроек журнала.",
+      "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file or logging settings); apply it with a FULL restart using the panel restart action or `systemctl restart qeli`.": "Файл INI и комментарии сохранены. Для применения параметров запуска перезапустите сервер из панели или командой `systemctl restart qeli`.",
       "Configuration snapshot restored, but panel settings were not applied live; inspect the current INI and server logs before restarting.": "Снимок конфигурации восстановлен. Настройки панели пока не применились. Проверьте файл INI и журнал сервера перед перезапуском.",
       "Cannot read the current server configuration": "Не удалось прочитать текущую конфигурацию сервера",
       "cannot read the current server configuration": "Не удалось прочитать текущую конфигурацию сервера",
@@ -1079,6 +1082,11 @@
       'Save reservations': 'Сохранить',
       'Save user IP reservations': 'Сохранение зарезервированных IP-адресов пользователя',
       'Changes take effect after a server restart.': 'Изменения вступят в силу после перезапуска сервера.',
+      'New addresses are assigned on the next connection.': 'Новые адреса будут выданы при следующем подключении.',
+      'IP addresses saved. New addresses are assigned on the next connection.': 'IP-адреса сохранены. Новые адреса будут выданы при следующем подключении.',
+      'IP reservation changes were written, but durable storage could not be confirmed.': 'Изменения IP-адресов записаны, но сервер не подтвердил их сохранность на диске.',
+      'Reservations saved. Running pools were updated. The remaining changes require a restart.': 'IP-адреса сохранены. Действующие пулы обновлены. Для остальных изменений нужен перезапуск.',
+      'The VPN worker is busy. Retry saving the reserved addresses.': 'Воркер VPN занят. Повторите сохранение адресов.',
       'Reservations saved. Restart the server to apply.': 'IP-адреса сохранены. Чтобы применить изменения, перезапустите сервер.',
       'Discard unsaved reservation changes?': 'Отменить несохранённые изменения IP-адресов?',
       'No reservation changes were needed.': 'Эти IP-адреса уже сохранены.',
@@ -1218,8 +1226,8 @@
       'Failed to load history': 'Не удалось загрузить историю',
       'Unknown time': 'Время неизвестно',
       'Restore configuration snapshot': 'Восстановление снимка конфигурации',
-      'Restore the snapshot from {}?\n\nThe current config will be snapshotted first. A restart is required to apply the restored version.':
-        'Восстановить снимок от {}?\n\nСначала будет сохранён снимок текущего конфига. Для применения восстановленной версии нужен перезапуск.',
+      'Restore the snapshot from {}?\n\nThe current config will be snapshotted first. Compatible changes are applied without restarting.':
+        'Восстановить снимок от {}?\n\nСначала будет сохранён снимок текущей конфигурации. Совместимые изменения применятся без перезапуска.',
       'Restore snapshot': 'Восстановить снимок',
       'Restore failed': 'Не удалось восстановить',
       'Snapshot restored': 'Снимок восстановлен',
@@ -1234,6 +1242,7 @@
       'Quick Start profile created.': 'Профиль Quick Start создан.',
       'Save to Disk': 'Сохранить на диск',
       'Apply & Restart': 'Применить и перезапустить',
+      'Restart server': 'Перезапустить сервер',
       'Restarting…': 'Перезапуск…',
       'writes the config (applied on next restart).': 'записывает конфиг (применится при следующем перезапуске).',
       'saves and restarts the server now so changes go live immediately.':
@@ -1241,14 +1250,10 @@
       // config action buttons — tooltips + inline help (3-button layout)
       'Reload the config from disk (discards unsaved edits)':
         'Перечитать конфиг с диска (несохранённые правки отбрасываются)',
-      'Save and do a full systemctl restart — applies everything, including panel-socket changes (web.bind/port/tls/enabled). Your login survives if web.persist_session_key is on (default).':
-        'Сохранить и выполнить полный systemctl restart — применяет всё, включая изменения сокета панели (web.bind/port/tls/enabled). Сессия входа сохранится, если включён web.persist_session_key (по умолчанию).',
-      'writes the config to disk (applied on next restart);':
-        'записывает конфиг на диск (применится при следующем перезапуске);',
-      're-reads it from disk (discards unsaved edits).':
-        'перечитывает его с диска (несохранённые правки отбрасываются).',
-      'saves and does a full systemctl restart — applies everything, including panel-socket changes (web.bind/port/tls/enabled); your login survives if web.persist_session_key is on (default).':
-        'сохраняет и выполняет полный systemctl restart — применяет всё, включая изменения сокета панели (web.bind/port/tls/enabled); сессия входа сохранится, если включён web.persist_session_key (по умолчанию).',
+      'Save changes and confirm any required restart': 'Сохранить изменения и при необходимости подтвердить перезапуск',
+      'Restart the server and disconnect active VPN sessions': 'Перезапустить сервер и завершить активные VPN-подключения',
+      'Saving applies compatible changes immediately. If other changes require a restart, the panel asks before disconnecting active sessions.': 'Совместимые изменения применяются при сохранении. Если другим настройкам нужен перезапуск, панель запросит подтверждение перед отключением активных сессий.',
+      'Restarting the server disconnects active VPN sessions. Continue?': 'При перезапуске сервера активные VPN-подключения оборвутся. Продолжить?',
       'Global': 'Общие',
       'Settings': 'Настройки',
       'General settings': 'Общие настройки',
@@ -1984,6 +1989,11 @@
       'VPN authentication': 'Аутентификация VPN',
       'Panel login': 'Вход в панель',
       'Saved — applied live': 'Сохранено — применено на лету',
+      'Configuration saved and applied without restarting. Existing sessions were kept.': 'Конфигурация сохранена и применена без перезапуска. Активные подключения сохранены.',
+      'Compatible settings applied without restarting. Other changes still require a restart.': 'Совместимые настройки применены без перезапуска. Для остальных изменений нужен перезапуск.',
+      'Configuration saved. A restart is required to apply these changes.': 'Конфигурация сохранена. Для применения этих изменений нужен перезапуск.',
+      'Configuration published, but durable storage could not be confirmed.': 'Конфигурация записана, но сервер не подтвердил её сохранность на диске.',
+      'Configuration save was not confirmed. Reload the current configuration before retrying.': 'Сервер не подтвердил сохранение. Загрузите текущую конфигурацию перед повторной попыткой.',
       'Saved — VPN reload requested': 'Сохранено — запрошено обновление VPN worker',
       'Saved — VPN policy awaits worker restart': 'Сохранено — VPN-политика применится при следующем запуске worker',
       'Saved panel policy is not active; check INI and logs before restart': 'Сохранённая политика панели не действует; проверьте INI и журнал перед рестартом',

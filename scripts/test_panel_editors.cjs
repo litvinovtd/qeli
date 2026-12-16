@@ -126,14 +126,15 @@ async function main() {
       {name:'quic',enabled:true,tun:{ip_mode:'ipv4'},pool:{cidr:'10.9.7.0/24',static_reservations:{alice:'10.9.7.5'}}},
       {name:'other',enabled:true,tun:{ip_mode:'ipv4'},pool:{cidr:'10.9.9.0/24'}},
     ]}};
-    let payload;
+    const writes = [];
     const {model,html,events} = component('users.html','usersPage',{apiFetch:async (url, opts) => {
       if (url === 'api/config') return snapshot;
       if (url.endsWith('peer-policy')) return {ok:false};
       assert.equal(url,'api/users/alice/ip-reservations');
       assert.equal(opts.method,'PUT');
-      payload = JSON.parse(opts.body);
-      return {ok:true, revision:'config-b', requires_restart:true};
+      writes.push(JSON.parse(opts.body));
+      return {ok:true, revision:writes.length === 1 ? 'config-b' : 'config-c',
+        applied:true, changed:true, requires_restart:false};
     }});
     assert.match(html,/IP reservations by profile/);
     assert.match(html,/Networks and routes/);
@@ -146,9 +147,9 @@ async function main() {
     dual.ipv6 = ' fd42:1::10 ';
     denied.ipv4 = '10.9.7.8';
     await model.save();
-    assert.equal(payload,undefined,'account save must not silently save or discard reservations');
+    assert.equal(writes.length,0,'account save must not silently save or discard reservations');
     await model.saveReservations();
-    assert.deepEqual(payload,{
+    assert.deepEqual(writes[0],{
       expected_revision:'config-a', expected_user_revision:userRevision,
       edits:[
         {profile:'reality',family:'ipv4',address:null},
@@ -159,9 +160,31 @@ async function main() {
     assert.equal(model.modalSaving,false);
     assert.equal(events.at(-1)[0], 'notify');
     assert.equal(events.at(-1)[1].type, 'success');
-    assert.match(events.at(-1)[1].msg,/saved.*restart/i);
+    assert.match(events.at(-1)[1].msg,/saved.*next connection/i);
     assert.equal(model.reservationEdits().length,0);
     assert.equal(model.form.allowed_networks[0],'192.168.10.0/24');
+    dual.ipv6 = 'fd42:1::11';
+    await model.saveReservations();
+    assert.deepEqual(writes[1],{expected_revision:'config-b',expected_user_revision:userRevision,
+      edits:[{profile:'reality',family:'ipv6',address:'fd42:1::11'}]});
+    assert.equal(model.reservationForm.revision,'config-c');
+  });
+  await check('staged address saves keep the revision and explain their pending restart', async () => {
+    for (const applied of [false,true]) {
+      const {model,events} = component('users.html','usersPage',{
+        apiFetch:async (_, options) => options?.method === 'PUT'
+          ? {ok:true,revision:'new',applied,requires_restart:true,changed:true}
+          : {ok:false},
+      });
+      model.reservationConfig = {revision:'old',profiles:[{name:'office',pool:{cidr:'10.0.0.0/24'}}]};
+      model.openEdit({username:'alice',revision:userRevision});
+      model.reservationForm.rows[0].ipv4 = '10.0.0.3';
+      await model.saveReservations();
+      assert.equal(model.reservationForm.revision,'new');
+      assert.equal(model.reservationEdits().length,0);
+      assert.match(model.reservationForm.message,/restart/i);
+      assert.equal(events.at(-1)[1].type,'warn');
+    }
   });
   await check('an unconfirmed address save keeps its draft and requires a fresh revision', async () => {
     let writes = 0;
@@ -1923,7 +1946,80 @@ async function main() {
       let restarts=0;const {model}=readyEditor(false,{qeliConfirm:async()=>mode!=='cancel',apiFetch:async()=>{if(mode==='new draft')model.cfg.logging.level='later';return mode==='fail'?{ok:false,error:'fixture refused'}:{ok:true,revision:'r2'};},fullRestartServer:async()=>{restarts++;return{ok:true,cameBack:true};}});
       model.cfg.logging.level='draft';model.dirty=true;await model.applyRestart();assert.equal(restarts,0);assert.equal(model.action,null);assert(!model.restarting);
     }
-    let finish,calls=0;const {model}=readyEditor(false,{fullRestartServer:(_,revision)=>{assert.equal(revision,model.revision);calls++;return new Promise(r=>finish=r);}});model.needsFullRestart=true;const p=model.applyRestart();await model.applyRestart();assert.equal(calls,1);finish({ok:true,cameBack:false});await p;assert(model.needsFullRestart);
+    let finish,calls=0;const {model}=readyEditor(false,{fullRestartServer:(_,revision)=>{assert.equal(revision,model.revision);calls++;return new Promise(r=>finish=r);}});model.needsFullRestart=true;const p=model.applyRestart();await model.applyRestart();for(let n=0;n<100&&!finish;n++)await Promise.resolve();assert.equal(calls,1);finish({ok:true,cameBack:false});await p;assert(model.needsFullRestart);
+  });
+  await check('ambiguous writes in form, INI and history require a fresh read', async () => {
+    for (const kind of ['form','raw','history']) {
+      let writes = 0;
+      const {model,events} = readyEditor(kind === 'raw', {
+        apiFetch:async (_, options) => {
+          assert(options.signal);
+          assert.equal(options.confirmWrite,true);
+          writes++;
+          return {ok:false,error:'Network error — the server may be restarting'};
+        },
+      });
+      const entry = {id:'snapshot',revision:'r0',created:1};
+      if (kind === 'history') { model.history = [entry]; model.historyOpen = true; }
+      else { model.dirty = true; model.rawText = 'draft'; model.cfg.logging.level = 'draft'; }
+      const submit = () => kind === 'history' ? model.restoreHistory(entry)
+        : kind === 'raw' ? model.saveRaw() : model.save();
+      assert.equal(await submit(),false);
+      assert.equal(model.loaded,false);
+      assert.equal(model.revision,'r1');
+      assert.match(model.loadError,/not confirmed.*reload/i);
+      assert.equal(model.action,null);
+      assert.equal(events.at(-1)[1].type,'error');
+      assert.equal(await submit(),false);
+      assert.equal(writes,1);
+    }
+  });
+  await check('restart needs explicit confirmation after hot-only or mixed saves', async () => {
+    for (const requiresRestart of [false,true]) {
+      let restarts = 0, restartPrompts = 0;
+      const {model} = readyEditor(false,{
+        apiFetch:async () => ({ok:true,revision:'r2',requires_restart:requiresRestart}),
+        qeliConfirm:async (title) => {
+          if (title !== 'Restart server') return true;
+          restartPrompts++;
+          return false;
+        },
+        fullRestartServer:async () => { restarts++; },
+      });
+      model.cfg.logging.level='draft';
+      model.dirty=true;
+      if (requiresRestart) assert.equal(await model.applyRestart(),false);
+      else {
+        assert.equal(await model.save(),true);
+        assert.equal(await model.applyRestart(),false);
+      }
+      assert.equal(model.revision,'r2');
+      assert.equal(model.dirty,false);
+      assert.equal(restartPrompts,1);
+      assert.equal(restarts,0);
+    }
+  });
+  await check('applying a compatible config in either editor never restarts the server', async () => {
+    for (const raw of [false,true]) {
+      let writes = 0;
+      const {model,events} = readyEditor(raw,{
+        apiFetch:async (url, opts) => {
+          assert.equal(url, raw ? 'api/config/raw' : 'api/config');
+          assert.equal(opts.method,'PUT');
+          writes++;
+          return {ok:true,revision:'r2',requires_restart:false,hot_applied:{dns:1}};
+        },
+        fullRestartServer:async () => assert.fail('hot apply must not restart'),
+      });
+      if (raw) model.rawText = 'dns.upstream = 192.0.2.53';
+      else model.cfg.profiles.push({name:'office', dns:{upstream:['192.0.2.53']}});
+      model.dirty = true;
+      assert.equal(await model.applyRestart(),true);
+      assert.equal(writes,1);
+      assert.equal(model.revision,'r2');
+      assert.equal(model.dirty,false);
+      assert.equal(events.at(-1)[1].type,'success');
+    }
   });
   await check('identity read failures retain keys, newest response wins and only public fields are retained',async()=>{
     const {model,context}=component('config.html','configPage');const pending=[];context.apiFetch=()=>new Promise(r=>pending.push(r));

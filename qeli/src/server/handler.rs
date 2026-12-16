@@ -1242,8 +1242,8 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static + SplitStream,
 {
     let pcfg = &profile.config;
-    let handshake_deadline = tokio::time::Instant::now()
-        + Duration::from_secs(pcfg.performance.connection.handshake_timeout_secs);
+    let handshake_deadline =
+        tokio::time::Instant::now() + profile.admission_limits.borrow().handshake_timeout;
     let framing = if pcfg.obfuscation.mode == "plain" || inner_raw {
         Framing::Raw
     } else {
@@ -1388,10 +1388,6 @@ where
             // LIVE users db (so a panel edit + SIGHUP applies at once); the holder is evicted
             // below and the address is stolen, so a reconnect from a new source IP keeps the
             // same tunnel IP. None = normal dynamic allocation.
-            let (fixed_ip, fixed_ipv6) = {
-                let db = server_state.users_db.read().await;
-                resolve_static_addresses(&db, pcfg, &username, negotiated_ip_mode)?
-            };
             // #13 iroute: subnets/addresses behind THIS client (its extra address or LAN),
             // from the LIVE users db so a panel edit + SIGHUP applies. Registered in the
             // session map below (inbound routing) and programmed as kernel routes after the
@@ -1418,6 +1414,14 @@ where
                 )
                 .await?,
             );
+            let fixed = resolve_live_static_addresses(
+                &server_state,
+                &profile,
+                &username,
+                negotiated_ip_mode,
+            )
+            .await?;
+            let (fixed_ip, fixed_ipv6) = (fixed.ipv4, fixed.ipv6);
             let mut programmed_client_routes: Vec<String> = Vec::new();
             let mut evicted_client_routes: Vec<String> = Vec::new();
             // Devices evicted by the per-user session cap below whose pool IP must be
@@ -1468,10 +1472,6 @@ where
                 let subnets = u.map(|u| u.client_subnets.clone()).unwrap_or_default();
                 (routes, exit_access, bw, acl, subnets)
             };
-            let fixed = crate::server::pool::AssignedAddresses {
-                ipv4: fixed_ip,
-                ipv6: fixed_ipv6,
-            };
             let replacement = plan_auth_replacement(
                 &profile,
                 &username,
@@ -1486,9 +1486,11 @@ where
             let auth_projection = replacement
                 .as_ref()
                 .map_or(address_bound, |plan| plan.assigned);
+            let dns = profile.dns_policy.borrow().config.clone();
             let draft = match prepare_auth_ok(
                 auth_projection,
                 pcfg,
+                &dns,
                 &routes_json,
                 &token,
                 max_streams,
@@ -1537,6 +1539,7 @@ where
                 );
                 Some(
                     reserve_confirmed_replacement(
+                        &server_state,
                         &profile,
                         &username,
                         &dkey,
@@ -1569,35 +1572,6 @@ where
                 if old.device_key != dkey {
                     cap_evicted.push(old);
                 }
-            }
-
-            let max_clients = pcfg.performance.connection.max_clients;
-            let capacity_rejected = {
-                let sessions = profile.sessions.read().await;
-                sessions.by_ip.len() >= max_clients as usize
-            };
-            if capacity_rejected {
-                // Evictions already removed these sessions from the authoritative map.
-                // Release their leases and routes even when a lowered global cap still
-                // leaves no room for the replacement.
-                {
-                    let mut pool = profile.pool.lock().await;
-                    for session in &cap_evicted {
-                        pool.release(&session.device_key);
-                    }
-                    // A same-device reconnect was removed above but deliberately kept its
-                    // lease for reuse. If the replacement is rejected, no live session owns
-                    // that lease any more.
-                    pool.release(&dkey);
-                }
-                let _ = program_client_subnet_routes(false, &evicted_client_routes, &pcfg.tun.name)
-                    .await;
-                drop(admission_guard);
-                return Err(anyhow::anyhow!(
-                    "max clients ({}) reached on profile '{}'",
-                    max_clients,
-                    profile.name
-                ));
             }
 
             // Old ownership is gone from the in-memory router. Remove the corresponding
@@ -1879,6 +1853,7 @@ where
                     msg = prepare_auth_ok(
                         assigned,
                         pcfg,
+                        &dns,
                         &routes_json,
                         &token,
                         max_streams,
@@ -2868,16 +2843,20 @@ pub(crate) async fn plan_auth_replacement(
     capabilities: Option<crate::protocol::capabilities::ClientCapabilities>,
 ) -> anyhow::Result<Option<AuthReplacement>> {
     use crate::protocol::capabilities::client_capability::AUTH_CONFIRM_V1;
+    let sessions = profile.sessions.read().await;
+    let victims = admission_victims(&sessions, username, device_key, max_sessions, requested);
+    let limits = *profile.admission_limits.borrow();
+    // Validate before retiring any existing owners, including legacy clients.
+    anyhow::ensure!(
+        limits.allows(sessions.by_ip.len(), victims.len()),
+        "max clients ({}) reached on profile '{}'",
+        limits.max_clients,
+        profile.name,
+    );
+    drop(sessions);
     if !capabilities.is_some_and(|caps| caps.core_bits & AUTH_CONFIRM_V1 != 0) {
         return Ok(None);
     }
-    let victims = admission_victims(
-        &*profile.sessions.read().await,
-        username,
-        device_key,
-        max_sessions,
-        requested,
-    );
     if victims.is_empty() {
         return Ok(None);
     }
@@ -2898,6 +2877,7 @@ pub(crate) async fn plan_auth_replacement(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn reserve_confirmed_replacement(
+    state: &ServerState,
     profile: &Arc<ProfileRuntime>,
     username: &str,
     device_key: &str,
@@ -2909,6 +2889,10 @@ pub(crate) async fn reserve_confirmed_replacement(
     client_subnets: &[String],
     deadline: tokio::time::Instant,
 ) -> anyhow::Result<ConfirmedAdmission> {
+    anyhow::ensure!(
+        resolve_live_static_addresses(state, profile, username, mode).await? == fixed,
+        "fixed IP addresses changed during AuthOK confirmation"
+    );
     let sessions = profile.sessions.read().await;
     let victims = admission_victims(&sessions, username, device_key, max_sessions, requested);
     let mut owners: Vec<_> = victims.iter().map(|session| session.session_id).collect();
@@ -2918,8 +2902,10 @@ pub(crate) async fn reserve_confirmed_replacement(
         "session ownership changed during AuthOK confirmation"
     );
     anyhow::ensure!(
-        sessions.by_ip.len().saturating_sub(owners.len())
-            < profile.config.performance.connection.max_clients as usize,
+        profile
+            .admission_limits
+            .borrow()
+            .allows(sessions.by_ip.len(), owners.len()),
         "profile reached max clients during AuthOK confirmation"
     );
     let subnets = replacement_subnets(
@@ -5150,22 +5136,19 @@ pub fn build_routes_json_pub(
     build_routes_json_for_user(pcfg, users_db, username, assigned)
 }
 
-/// Resolve a user's FIXED tunnel address for this profile (variant-b static IP): the
-/// per-user `static_ip`, else a profile-level `pool.reservation.<user>`. A configured value
-/// that cannot be parsed is an admission error; only an actually absent value becomes `None`.
-/// Read from the LIVE users_db at auth time, so a panel edit + SIGHUP takes effect at once.
-pub fn resolve_static_ip(
+/// Account addresses take precedence over profile reservations.
+fn resolve_static_ip(
     users_db: &crate::config::users::UsersDb,
-    pcfg: &crate::config::server::ProfileConfig,
+    profile: &str,
     username: &str,
+    reserved: Option<std::net::Ipv4Addr>,
 ) -> anyhow::Result<Option<std::net::Ipv4Addr>> {
     let Some(configured) = users_db
         .find_user(username)
         .and_then(|u| u.static_ip.clone())
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| pcfg.pool.static_reservations.get(username).cloned())
     else {
-        return Ok(None);
+        return Ok(reserved);
     };
     configured
         .trim()
@@ -5176,7 +5159,7 @@ pub fn resolve_static_ip(
                 "static_ip '{}' for user '{}' on profile '{}' is invalid: {error}",
                 configured,
                 crate::util::log_identity(username),
-                pcfg.name
+                profile
             )
         })
 }
@@ -5184,18 +5167,18 @@ pub fn resolve_static_ip(
 /// Resolve a user's fixed IPv6 tunnel address from the live user database, falling back
 /// to the profile-level IPv6 reservation. Pool membership and exclusions are enforced by
 /// the allocator under the same lock as the IPv4 side of a dual allocation.
-pub fn resolve_static_ipv6(
+fn resolve_static_ipv6(
     users_db: &crate::config::users::UsersDb,
-    pcfg: &crate::config::server::ProfileConfig,
+    profile: &str,
     username: &str,
+    reserved: Option<std::net::Ipv6Addr>,
 ) -> anyhow::Result<Option<std::net::Ipv6Addr>> {
     let Some(configured) = users_db
         .find_user(username)
         .and_then(|user| user.static_ipv6.clone())
         .filter(|value| !value.trim().is_empty())
-        .or_else(|| pcfg.pool.ipv6.static_reservations.get(username).cloned())
     else {
-        return Ok(None);
+        return Ok(reserved);
     };
     configured
         .trim()
@@ -5206,22 +5189,52 @@ pub fn resolve_static_ipv6(
                 "static_ipv6 '{}' for user '{}' on profile '{}' is invalid: {error}",
                 configured,
                 crate::util::log_identity(username),
-                pcfg.name
+                profile
             )
         })
 }
 
-pub fn resolve_static_addresses(
-    users_db: &crate::config::users::UsersDb,
-    pcfg: &crate::config::server::ProfileConfig,
+/// Call with the profile admission guard held. AUTH and configuration updates
+/// then use the same address ownership and allocator state.
+pub(crate) async fn resolve_live_static_addresses(
+    state: &ServerState,
+    profile: &ProfileRuntime,
     username: &str,
     mode: crate::config::server::IpMode,
+) -> anyhow::Result<crate::server::pool::AssignedAddresses> {
+    let users = state.users_db.read().await;
+    let pool = profile.pool.lock().await;
+    let fixed = resolve_static_addresses(
+        &users,
+        &profile.name,
+        username,
+        mode,
+        pool.reservation(username),
+    )?;
+    let fixed = crate::server::pool::AssignedAddresses {
+        ipv4: fixed.0,
+        ipv6: fixed.1,
+    };
+    anyhow::ensure!(
+        !pool.reserved_for_another_user(username, fixed),
+        "fixed IP is reserved for another user on profile '{}'",
+        profile.name
+    );
+    Ok(fixed)
+}
+
+fn resolve_static_addresses(
+    users_db: &crate::config::users::UsersDb,
+    profile: &str,
+    username: &str,
+    mode: crate::config::server::IpMode,
+    reserved: crate::server::pool::AssignedAddresses,
 ) -> anyhow::Result<(Option<std::net::Ipv4Addr>, Option<std::net::Ipv6Addr>)> {
     let ipv4 = if matches!(
         mode,
         crate::config::server::IpMode::Ipv4 | crate::config::server::IpMode::Dual
     ) {
-        resolve_static_ip(users_db, pcfg, username)?
+        resolve_static_ip(users_db, profile, username, reserved.ipv4)?
     } else {
         None
     };
@@ -5229,7 +5242,7 @@ pub fn resolve_static_addresses(
         mode,
         crate::config::server::IpMode::Ipv6 | crate::config::server::IpMode::Dual
     ) {
-        resolve_static_ipv6(users_db, pcfg, username)?
+        resolve_static_ipv6(users_db, profile, username, reserved.ipv6)?
     } else {
         None
     };
@@ -5352,6 +5365,7 @@ pub(crate) fn build_auth_ok_for_addresses_with_udp_roaming(
         build_auth_ok_body(
             assigned,
             pcfg,
+            &pcfg.dns,
             routes_json,
             token,
             max_streams,
@@ -5364,6 +5378,7 @@ pub(crate) fn build_auth_ok_for_addresses_with_udp_roaming(
 fn build_auth_ok_body(
     assigned: crate::server::pool::AssignedAddresses,
     pcfg: &crate::config::server::ProfileConfig,
+    dns: &crate::config::server::DnsConfig,
     routes_json: &str,
     token: &[u8; JOIN_TOKEN_LEN],
     max_streams: u32,
@@ -5405,9 +5420,8 @@ fn build_auth_ok_body(
         (address.is_ipv4() && assigned.ipv4.is_some())
             || (address.is_ipv6() && assigned.ipv6.is_some())
     };
-    let mut pushed_dns_servers: Vec<&str> = if !pcfg.dns.push_servers.is_empty() {
-        pcfg.dns
-            .push_servers
+    let mut pushed_dns_servers: Vec<&str> = if !dns.push_servers.is_empty() {
+        dns.push_servers
             .iter()
             .filter_map(|value| {
                 value
@@ -5420,12 +5434,12 @@ fn build_auth_ok_body(
     } else {
         Vec::new()
     };
-    if pushed_dns_servers.is_empty() && pcfg.dns.enabled {
+    if pushed_dns_servers.is_empty() && dns.enabled {
         if assigned.ipv4.is_some() {
-            pushed_dns_servers.push(pcfg.dns.listen.as_str());
+            pushed_dns_servers.push(dns.listen.as_str());
         }
         if assigned.ipv6.is_some() {
-            if let Some(address) = pcfg.dns.listen_ipv6.as_deref() {
+            if let Some(address) = dns.listen_ipv6.as_deref() {
                 pushed_dns_servers.push(address);
             }
         }
@@ -5555,6 +5569,7 @@ pub(crate) fn auth_reply_address_bound(
 pub(crate) fn prepare_auth_ok(
     assigned: crate::server::pool::AssignedAddresses,
     pcfg: &crate::config::server::ProfileConfig,
+    dns: &crate::config::server::DnsConfig,
     routes_json: &str,
     token: &[u8; JOIN_TOKEN_LEN],
     max_streams: u32,
@@ -5567,6 +5582,7 @@ pub(crate) fn prepare_auth_ok(
     let mut body = build_auth_ok_body(
         assigned,
         pcfg,
+        dns,
         routes_json,
         token,
         max_streams,
@@ -5744,6 +5760,7 @@ mod auth_ok_prefix_tests {
         let msg = prepare_auth_ok(
             assigned,
             &profile,
+            &profile.dns,
             &serde_json::json!(short).to_string(),
             &[0; JOIN_TOKEN_LEN],
             1,
@@ -5773,6 +5790,7 @@ mod auth_ok_prefix_tests {
         assert!(prepare_auth_ok(
             assigned,
             &profile,
+            &profile.dns,
             &json,
             &[0; JOIN_TOKEN_LEN],
             1,
@@ -5788,6 +5806,7 @@ mod auth_ok_prefix_tests {
         let msg = prepare_auth_ok(
             assigned,
             &profile,
+            &profile.dns,
             &json,
             &[0; JOIN_TOKEN_LEN],
             1,
@@ -5812,6 +5831,10 @@ mod auth_ok_prefix_tests {
         use crate::config::users::{UserEntry, UsersDb};
 
         let profile = ProfileConfig::baseline();
+        let empty = crate::server::pool::AssignedAddresses {
+            ipv4: None,
+            ipv6: None,
+        };
         let ipv4_db = UsersDb {
             users: vec![UserEntry {
                 username: "alice".into(),
@@ -5823,7 +5846,8 @@ mod auth_ok_prefix_tests {
             ..Default::default()
         };
         assert_eq!(
-            resolve_static_addresses(&ipv4_db, &profile, "alice", IpMode::Ipv4).unwrap(),
+            resolve_static_addresses(&ipv4_db, &profile.name, "alice", IpMode::Ipv4, empty)
+                .unwrap(),
             (Some("10.8.0.7".parse().unwrap()), None)
         );
 
@@ -5838,7 +5862,8 @@ mod auth_ok_prefix_tests {
             ..Default::default()
         };
         assert_eq!(
-            resolve_static_addresses(&ipv6_db, &profile, "alice", IpMode::Ipv6).unwrap(),
+            resolve_static_addresses(&ipv6_db, &profile.name, "alice", IpMode::Ipv6, empty)
+                .unwrap(),
             (None, Some("fd71:e1::7".parse().unwrap()))
         );
     }

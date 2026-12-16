@@ -40,11 +40,22 @@ impl MacAddr {
     }
 }
 
+pub(super) const MAX_DNS_SERVERS: usize = 63;
+
+pub(super) fn ipv4_dns_servers(
+    config: &crate::config::server::DnsConfig,
+) -> impl Iterator<Item = Ipv4Addr> + '_ {
+    config
+        .push_servers
+        .iter()
+        .filter_map(|value| value.parse().ok())
+}
+
 pub struct DhcpServer {
     server_ip: Ipv4Addr,
     subnet_mask: Ipv4Addr,
     gateway: Ipv4Addr,
-    dns_servers: Vec<Ipv4Addr>,
+    dns_policy: tokio::sync::watch::Sender<Arc<super::dns::QueryPolicy>>,
     domain_name: String,
     lease_time_secs: u32,
     pool_range: RangeInclusive<u32>,
@@ -58,11 +69,11 @@ pub struct DhcpServer {
 
 impl DhcpServer {
     #[allow(clippy::too_many_arguments)] // a DHCP server is configured by exactly these fields
-    pub fn new(
+    pub(super) fn new(
         server_ip: Ipv4Addr,
         subnet_mask: Ipv4Addr,
         gateway: Ipv4Addr,
-        dns_servers: Vec<Ipv4Addr>,
+        dns_policy: tokio::sync::watch::Sender<Arc<super::dns::QueryPolicy>>,
         domain_name: String,
         lease_time_secs: u32,
         pool_start: Ipv4Addr,
@@ -73,7 +84,7 @@ impl DhcpServer {
             server_ip,
             subnet_mask,
             gateway,
-            dns_servers,
+            dns_policy,
             domain_name,
             lease_time_secs,
             pool_range: u32::from(pool_start)..=u32::from(pool_end),
@@ -615,8 +626,14 @@ impl DhcpServer {
         msg_type: u8,
         lease_secs: u32,
     ) -> anyhow::Result<Vec<u8>> {
+        let dns = self.dns_policy.borrow().config.clone();
+        let dns_servers = if dns.enabled {
+            vec![self.server_ip]
+        } else {
+            ipv4_dns_servers(&dns).collect::<Vec<_>>()
+        };
         anyhow::ensure!(
-            self.dns_servers.len() <= 63,
+            dns_servers.len() <= MAX_DNS_SERVERS,
             "DHCP supports at most 63 IPv4 DNS servers"
         );
         let mut reply = vec![0u8; 240];
@@ -646,9 +663,9 @@ impl DhcpServer {
         options.extend_from_slice(&[DHCP_OPTION_ROUTER, 4]);
         options.extend_from_slice(&self.gateway.octets());
 
-        if !self.dns_servers.is_empty() {
-            options.extend_from_slice(&[DHCP_OPTION_DNS, (4 * self.dns_servers.len()) as u8]);
-            for dns in &self.dns_servers {
+        if !dns_servers.is_empty() {
+            options.extend_from_slice(&[DHCP_OPTION_DNS, (4 * dns_servers.len()) as u8]);
+            for dns in dns_servers {
                 options.extend_from_slice(&dns.octets());
             }
         }
@@ -919,7 +936,9 @@ mod tests {
             Ipv4Addr::new(10, 9, 0, 1),
             Ipv4Addr::new(255, 255, 255, 0),
             Ipv4Addr::new(10, 9, 0, 1),
-            vec![],
+            tokio::sync::watch::Sender::new(
+                super::super::dns::QueryPolicy::new(Default::default()),
+            ),
             "qeli.test".into(),
             lease_time_secs,
             Ipv4Addr::new(10, 9, 0, 100),
@@ -1208,7 +1227,9 @@ mod tests {
             gateway,
             Ipv4Addr::new(255, 224, 0, 0),
             gateway,
-            vec![],
+            tokio::sync::watch::Sender::new(
+                super::super::dns::QueryPolicy::new(Default::default()),
+            ),
             String::new(),
             3_600,
             Ipv4Addr::new(10, 96, 0, 2),
@@ -1344,9 +1365,46 @@ mod tests {
     }
 
     #[test]
+    fn dhcp_replies_use_the_current_dns_policy() {
+        let server = test_server(3600);
+        let answer = |message| {
+            let reply = server
+                .build_reply(&dhcp_base(), Ipv4Addr::new(10, 9, 0, 100), message)
+                .unwrap();
+            DhcpServer::find_dhcp_option(&reply, DHCP_OPTION_DNS).map(<[u8]>::to_vec)
+        };
+        let mut dns = crate::config::server::DnsConfig {
+            enabled: false,
+            push_servers: vec!["192.0.2.53".into()],
+            ..Default::default()
+        };
+        server
+            .dns_policy
+            .send_replace(super::super::dns::QueryPolicy::new(dns.clone()));
+        assert_eq!(answer(DHCP_MSG_TYPE_OFFER), Some(vec![6, 4, 192, 0, 2, 53]));
+        dns.push_servers = vec!["2001:db8::53".into(), "192.0.2.54".into()];
+        server
+            .dns_policy
+            .send_replace(super::super::dns::QueryPolicy::new(dns.clone()));
+        assert_eq!(answer(DHCP_MSG_TYPE_ACK), Some(vec![6, 4, 192, 0, 2, 54]));
+        dns.push_servers.clear();
+        server
+            .dns_policy
+            .send_replace(super::super::dns::QueryPolicy::new(dns));
+        assert_eq!(answer(DHCP_MSG_TYPE_ACK), None);
+    }
+
+    #[test]
     fn dns_option_length_never_wraps() {
-        let mut server = test_server(3600);
-        server.dns_servers = vec![Ipv4Addr::new(10, 9, 0, 1); 63];
+        let server = test_server(3600);
+        let mut dns = crate::config::server::DnsConfig {
+            enabled: false,
+            push_servers: vec!["10.9.0.1".into(); MAX_DNS_SERVERS],
+            ..Default::default()
+        };
+        server
+            .dns_policy
+            .send_replace(super::super::dns::QueryPolicy::new(dns.clone()));
         let reply = server
             .build_reply(
                 &dhcp_base(),
@@ -1356,7 +1414,10 @@ mod tests {
             .unwrap();
         assert_eq!(DhcpServer::find_dhcp_option(&reply, 6).unwrap().len(), 254);
         assert!(DhcpServer::find_dhcp_option(&reply, 51).is_some());
-        server.dns_servers.push(Ipv4Addr::new(10, 9, 0, 2));
+        dns.push_servers.push("10.9.0.2".into());
+        server
+            .dns_policy
+            .send_replace(super::super::dns::QueryPolicy::new(dns));
         assert!(server
             .build_reply(
                 &dhcp_base(),

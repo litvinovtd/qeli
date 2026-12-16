@@ -11,13 +11,18 @@ mod notify;
 mod offices;
 mod paths;
 mod preflight;
+mod profile_config;
 mod share;
 mod status;
 mod system;
 mod transport;
 mod usage;
 mod users;
+pub(crate) use config::save_user_ip_reservations;
 pub(crate) use hash::bounded_hash;
+pub(crate) use profile_config::{
+    worker_publish as publish_profile_config, Request as ProfileConfigRequest,
+};
 pub(crate) use users::{check_user_revision, gen_password, user_revision, UserRevisionConflict};
 pub(in crate::web) mod v1;
 

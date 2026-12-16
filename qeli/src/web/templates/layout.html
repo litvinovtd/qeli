@@ -183,7 +183,7 @@ function qeliRowMenu() {
   };
 }
 
-async function apiFetch(url, opts = {}) {
+async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
   let resp;
   const boundedRead = (!opts.method || opts.method.toUpperCase() === 'GET') && !opts.signal;
   const controller = boundedRead ? new AbortController() : null;
@@ -191,15 +191,22 @@ async function apiFetch(url, opts = {}) {
   try {
     resp = await fetch(url, controller ? { ...opts, signal: controller.signal } : opts);
     const text = await resp.text();
-    try { return JSON.parse(text); } catch {}
+    try {
+      const result = JSON.parse(text);
+      if (confirmWrite && resp.status >= 500) {
+        return {ok:false, error:result?.error || 'Request failed', confirmation_unknown:true};
+      }
+      return result;
+    } catch {}
     return {
       ok: false,
+      ...(confirmWrite && (resp.ok || resp.status >= 500) ? {confirmation_unknown:true} : {}),
       error: resp.status === 401
         ? 'Session expired — please reload the page'
         : `Server error (${resp.status})`,
     };
   } catch {
-    return { ok: false, error: 'Network error — the server may be restarting' };
+    return { ok: false, error: 'Network error — the server may be restarting', ...(confirmWrite ? {confirmation_unknown:true} : {}) };
   } finally {
     clearTimeout(timer);
   }

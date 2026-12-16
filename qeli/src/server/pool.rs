@@ -61,6 +61,12 @@ pub struct AssignedAddresses {
     pub ipv6: Option<Ipv6Addr>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reservations {
+    pub ipv4: HashMap<String, u32>,
+    pub ipv6: HashMap<String, u128>,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum AddressAllocationError {
     #[error("IPv4 address pool is exhausted")]
@@ -258,6 +264,113 @@ impl Ipv6Pool {
 }
 
 impl IpPool {
+    pub(crate) fn reservations(&self) -> Reservations {
+        Reservations {
+            ipv4: self.static_reservations.clone(),
+            ipv6: self
+                .ipv6
+                .as_ref()
+                .map(|pool| pool.static_reservations.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn reservation(&self, user: &str) -> AssignedAddresses {
+        AssignedAddresses {
+            ipv4: self
+                .static_reservations
+                .get(user)
+                .copied()
+                .map(Ipv4Addr::from),
+            ipv6: self
+                .ipv6
+                .as_ref()
+                .and_then(|pool| pool.static_reservations.get(user))
+                .copied()
+                .map(Ipv6Addr::from),
+        }
+    }
+
+    pub(crate) fn reserved_for_another_user(&self, user: &str, fixed: AssignedAddresses) -> bool {
+        fixed.ipv4.is_some_and(|ip| {
+            let value = u32::from(ip);
+            self.reserved.contains(&value) && self.static_reservations.get(user) != Some(&value)
+        }) || self
+            .ipv6
+            .as_ref()
+            .zip(fixed.ipv6)
+            .is_some_and(|(pool, ip)| {
+                let value = u128::from(ip);
+                pool.reserved.contains(&value) && pool.static_reservations.get(user) != Some(&value)
+            })
+    }
+
+    /// Validate new claims under the allocator lock. An existing lease for this
+    /// login is compatible, but a lease for another login must never be evicted.
+    pub(crate) fn validate_reservation_update(
+        &self,
+        user: &str,
+        next: &Reservations,
+        owns_lease: impl Fn(std::net::IpAddr, &str) -> bool,
+        now: Instant,
+    ) -> anyhow::Result<()> {
+        if let Some(&value) = next
+            .ipv4
+            .get(user)
+            .filter(|v| self.static_reservations.get(user) != Some(*v))
+        {
+            let address = Ipv4Addr::from(value);
+            anyhow::ensure!(
+                !self.dhcp.is_held_at(value, now),
+                "IP address {address} is held by DHCP"
+            );
+            anyhow::ensure!(
+                self.allocated
+                    .get(&value)
+                    .is_none_or(|key| owns_lease(address.into(), key)),
+                "IP address {address} is in use by another VPN session"
+            );
+        }
+        if let Some(pool) = &self.ipv6 {
+            if let Some(&value) = next
+                .ipv6
+                .get(user)
+                .filter(|v| pool.static_reservations.get(user) != Some(*v))
+            {
+                let address = Ipv6Addr::from(value);
+                anyhow::ensure!(
+                    pool.allocated
+                        .get(&value)
+                        .is_none_or(|key| owns_lease(address.into(), key)),
+                    "IP address {address} is in use by another VPN session"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Install validated tables without touching existing lease ownership.
+    /// A removed reservation may be behind the allocator cursor.
+    pub(crate) fn replace_reservations(&mut self, next: Reservations) {
+        let previous = std::mem::replace(&mut self.reserved, next.ipv4.values().copied().collect());
+        self.static_reservations = next.ipv4;
+        for value in previous {
+            if self.ipv4_available(value) {
+                self.remember_freed(value);
+            }
+        }
+        if let Some(pool) = &mut self.ipv6 {
+            let previous =
+                std::mem::replace(&mut pool.reserved, next.ipv6.values().copied().collect());
+            pool.static_reservations = next.ipv6;
+            for value in previous {
+                if !pool.allocated.contains_key(&value) && !pool.excluded.contains(&value) {
+                    pool.remember_freed(value);
+                }
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn new(config: &PoolConfig) -> anyhow::Result<Self> {
         let (network, _) = parse_cidr(&config.cidr)?;
@@ -603,6 +716,89 @@ mod tests {
             cidr: cidr.into(),
             exclude: Vec::new(),
             static_reservations: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn reservation_update_keeps_both_live_leases_and_changes_the_next_assignment() {
+        let mut pool = IpPool::new(&pool_config("10.75.0.0/29")).unwrap();
+        pool.enable_ipv6(&ipv6_config("fd42:75::/64"), "fd42:75::1".parse().unwrap())
+            .unwrap();
+        let old = pool
+            .allocate_for_mode("alice|device", IpMode::Dual, None, None)
+            .unwrap();
+        let next4 = "10.75.0.3".parse::<Ipv4Addr>().unwrap();
+        let next6 = "fd42:75::3".parse::<Ipv6Addr>().unwrap();
+        let mut tables = pool.reservations();
+        tables.ipv4.insert("alice".into(), next4.into());
+        tables.ipv6.insert("alice".into(), next6.into());
+        pool.validate_reservation_update("alice", &tables, |_, _| false, Instant::now())
+            .unwrap();
+        pool.replace_reservations(tables);
+        assert_eq!(pool.get_ip_by_username("alice|device"), old.ipv4);
+        assert_eq!(pool.get_ipv6_by_username("alice|device"), old.ipv6);
+        let other = pool
+            .allocate_for_mode("bob", IpMode::Dual, None, None)
+            .unwrap();
+        assert_ne!(other.ipv4, Some(next4));
+        assert_ne!(other.ipv6, Some(next6));
+        assert!(pool.reserved_for_another_user("bob", pool.reservation("alice")));
+        pool.release("alice|device");
+        let fixed = pool.reservation("alice");
+        assert_eq!(
+            pool.allocate_for_mode("alice|device", IpMode::Dual, fixed.ipv4, fixed.ipv6)
+                .unwrap(),
+            fixed
+        );
+        pool.release("alice|device");
+        pool.replace_reservations(Reservations::default());
+        assert!(pool.freed.contains(&u32::from(next4)));
+        assert!(pool
+            .ipv6
+            .as_ref()
+            .unwrap()
+            .freed
+            .contains(&u128::from(next6)));
+    }
+
+    #[test]
+    fn reservation_update_rejects_live_vpn_holders_and_dhcp_offers_or_leases() {
+        let now = Instant::now();
+        for offer in [true, false] {
+            let mut pool = IpPool::new(&pool_config("10.75.0.0/29")).unwrap();
+            pool.enable_ipv6(&ipv6_config("fd42:75::/64"), "fd42:75::1".parse().unwrap())
+                .unwrap();
+            let dhcp = "10.75.0.4".parse::<Ipv4Addr>().unwrap();
+            let range = u32::from(dhcp)..=u32::from(dhcp);
+            let mac = [2, 0, 0, 0, 0, 1];
+            let lifetime = Duration::from_secs(30);
+            assert_eq!(
+                pool.allocate_dhcp(mac, range, Some(dhcp), offer, lifetime, now),
+                Some(dhcp)
+            );
+            let live = pool
+                .allocate_for_mode("bob|device", IpMode::Dual, None, None)
+                .unwrap();
+            let before = pool.reservations();
+            let mut next = before.clone();
+            next.ipv4.insert("alice".into(), dhcp.into());
+            next.ipv6.insert("alice".into(), live.ipv6.unwrap().into());
+            let error = pool
+                .validate_reservation_update("alice", &next, |_, _| false, now)
+                .unwrap_err();
+            assert!(error.to_string().contains("DHCP"));
+            let error = pool
+                .validate_reservation_update("alice", &next, |_, _| false, now + lifetime)
+                .unwrap_err();
+            assert!(error.to_string().contains("VPN session"));
+            next.ipv4.insert("alice".into(), live.ipv4.unwrap().into());
+            assert!(pool
+                .validate_reservation_update("alice", &next, |_, _| false, now)
+                .is_err());
+            assert_eq!(pool.reservations(), before);
+            assert_eq!(pool.get_ip_by_username("bob|device"), live.ipv4);
+            assert_eq!(pool.get_ipv6_by_username("bob|device"), live.ipv6);
+            assert_eq!(pool.dhcp_lease(mac).unwrap().0, dhcp);
         }
     }
 

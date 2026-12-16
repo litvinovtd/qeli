@@ -5986,13 +5986,17 @@ paths:
       description: Requires the current configuration revision from `GET /api/config` and the account revision
         from `GET /api/users`. Set an IPv4 or IPv6 address, or use `null` to remove that reservation.
         Each profile and family pair may appear only once. The profile must be enabled and allowed for the account.
-        A successful change is saved to disk without restarting the server. If either revision has changed, reload both
-        and review before retrying. Validation and revision errors use HTTP 200 with `ok:false`.
+        An accepted update is saved to disk. Active sessions keep their addresses. New connections use the updated
+        reservations for compatible pools. Changes for pending pools are reported by requires_restart. The whole update is rejected if a new address is
+        held by DHCP or another VPN user. If either revision has changed, reload both before retrying.
+        Validation and revision errors use HTTP 200 with `ok:false`.
       x-qeli-ru:
-        summary: Сохранить резервации IP пользователя по профилям
+        summary: Сохранить зарезервированные IP-адреса пользователя по профилям
         description: Нужны текущая ревизия конфигурации из `GET /api/config` и ревизия пользователя из `GET /api/users`.
           Укажите IPv4, IPv6 либо `null` для удаления резервации. Каждую пару «профиль и семейство» указывайте только один раз.
-          Профиль должен быть включён и разрешён пользователю. Изменения сохраняются на диск без перезапуска.
+          Профиль должен быть включён и разрешён пользователю. Активные сессии сохраняют свои адреса.
+          Изменения в действующих пулах применяются при следующем подключении. Если пул ещё не применён, ответ содержит requires_restart.
+          Если адрес занят DHCP или другим пользователем VPN, весь запрос отклоняется.
           Если ревизия изменилась, перечитайте обе перед повторной записью. Ошибки проверки и конфликты ревизий возвращаются как HTTP 200 с `ok:false`.
       x-qeli-examples:
         requestEn: |-
@@ -6004,7 +6008,9 @@ paths:
         response: |-
           {
             "ok": true,
-            "requires_restart": true,
+            "applied": true,
+            "changed": true,
+            "requires_restart": false,
             "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "snapshot": "1796724000-aaaaaaaaaaaa.conf"
           }
@@ -6051,12 +6057,21 @@ paths:
               schema:
                 oneOf:
                 - type: object
-                  required: [ok, requires_restart, revision]
+                  required: [ok, applied, changed, requires_restart, revision]
                   properties:
                     ok: {const: true}
-                    requires_restart: {type: boolean}
+                    applied:
+                      type: boolean
+                      description: At least one edited profile could accept its reservations live.
+                      x-qeli-ru: Зарезервированные адреса можно применить сразу хотя бы в одном изменённом профиле.
+                    changed: {type: boolean}
+                    requires_restart:
+                      type: boolean
+                      description: One or more edited profiles need a restart for their saved addresses to take effect.
+                      x-qeli-ru: Для применения сохранённых адресов в одном или нескольких профилях нужен перезапуск.
                     revision: {type: string, pattern: '^[0-9a-f]{64}$'}
                     snapshot: {type: [string, 'null']}
+                    warning: {type: string}
                 - $ref: '#/components/schemas/ApiFailure'
         '400':
           $ref: '#/components/responses/BadRequest'

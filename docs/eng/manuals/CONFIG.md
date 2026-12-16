@@ -1764,7 +1764,17 @@ The server device cap still applies to them.
 > with a dynamic lease. A newly admitted connection with the same fixed address can
 > replace the previous VPN session holding it on that profile. Account fields are
 > read from the loaded users database at authentication time. **Pool reservations**
-> are read from the profile configuration and applied after a restart.
+> are read from the profile configuration. Saving them in the user editor
+> updates the running pool for new connections. Active sessions keep their
+> assigned addresses. The profile pool editor, raw INI and history restore
+> apply the same check. New reservations must fit the running pool and
+> cannot take another user's address or a DHCP hold.
+
+The running DNS proxy accepts changes to upstream servers, upstream transport,
+blocklist, cache and query timeout. New tunnel connections receive the new DNS
+push list. Lowering the client limit leaves existing sessions connected, and
+new attempts use the new handshake timeout and admission limits. DNS listener,
+pool subnet and TUN changes still need a VPN worker restart.
 
 ## Users & groups (`[user:*]` / `[group:*]`)
 

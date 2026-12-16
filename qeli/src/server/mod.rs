@@ -12,6 +12,7 @@ mod tcp_slot;
 pub(crate) use crate::profile_tasks::{ProfileServices, ProfileTasks};
 mod client_subnet_routes;
 pub mod handler;
+pub(crate) mod live_profile;
 pub mod metrics;
 pub mod nat;
 pub mod ndp_proxy;
@@ -23,6 +24,7 @@ mod peer_observation;
 pub mod pool;
 pub mod preflight;
 pub mod reality;
+pub(crate) mod reservations;
 mod roaming_metrics;
 mod session_drops;
 mod tun_dispatch;
@@ -1136,6 +1138,8 @@ pub struct ProfileRuntime {
     /// reconnect racing cleanup could both pass the limits or steal/free the same lease.
     pub(crate) admission: Arc<Mutex<()>>,
     pub rate_limiter: Arc<Mutex<RateLimiter>>,
+    pub(crate) admission_limits: tokio::sync::watch::Sender<live_profile::Limits>,
+    pub(crate) dns_policy: tokio::sync::watch::Sender<Arc<dns::QueryPolicy>>,
     /// Aggregate local UDP diagnostics across this profile's SO_REUSEPORT workers.
     tun_metrics: Arc<tun_metrics::TunMetrics>,
     pub(crate) udp_buffer_counters: Arc<crate::transport_core::udp_buffer::UdpBufferCounters>,
@@ -1166,6 +1170,14 @@ pub struct ProfileRuntime {
 }
 
 impl ProfileRuntime {
+    pub(crate) async fn admit_new_connection(&self, ip: IpAddr) -> bool {
+        let mut limiter = self.rate_limiter.lock().await;
+        let limits = *self.admission_limits.borrow();
+        limiter.max_attempts = limits.rate_max;
+        limiter.window = limits.rate_window;
+        limiter.check_and_record(ip)
+    }
+
     fn carrier_capabilities(&self, udp: bool) -> crate::protocol::capabilities::ServerCapabilities {
         use crate::protocol::capabilities::{
             server_capabilities_for_profile, udp_server_capabilities_for_profile,
@@ -1556,6 +1568,8 @@ pub struct ServerState {
     /// earlier edit. Handlers also compare a content revision while holding this lock.
     pub config_write_lock: Arc<Mutex<()>>,
     pub profiles: Arc<RwLock<HashMap<String, Arc<ProfileRuntime>>>>,
+    /// Applied reservation tables survive a profile restarting within this worker.
+    profile_overrides: Mutex<live_profile::Overrides>,
     /// Actual per-generation values exported to lifecycle hooks. In particular WAN names are
     /// the interfaces selected by auto-detection, not the placeholder text from the config.
     profile_hook_env: Arc<Mutex<HashMap<String, ProfileHookEnv>>>,
@@ -1674,6 +1688,7 @@ pub(crate) fn test_api_state(
         config_path: Mutex::new(Some(config_path.to_string_lossy().into_owned())),
         config_write_lock: Arc::new(Mutex::new(())),
         profiles: Arc::new(RwLock::new(HashMap::new())),
+        profile_overrides: Default::default(),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
@@ -4321,6 +4336,7 @@ async fn run_worker_inner(
         config_path: Mutex::new(Some(cfg_path.to_string())),
         config_write_lock: Arc::new(Mutex::new(())),
         profiles: Arc::new(RwLock::new(HashMap::new())),
+        profile_overrides: Default::default(),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
@@ -5133,6 +5149,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         config_path: Mutex::new(Some(cfg_path.to_string())),
         config_write_lock: Arc::new(Mutex::new(())),
         profiles: Arc::new(RwLock::new(HashMap::new())),
+        profile_overrides: Default::default(),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
@@ -5634,7 +5651,9 @@ async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
             on_disk
         );
     } else {
-        let changed = changed_live_profile_settings(&state.config, &new_config, &live);
+        let mut running = state.config.clone();
+        state.profile_overrides.lock().await.project(&mut running);
+        let changed = changed_live_profile_settings(&running, &new_config, &live);
         if !changed.is_empty() {
             log::warn!(
                 "SIGHUP: live profile settings changed on disk for {:?} — \
@@ -6926,6 +6945,16 @@ async fn run_profile_generation(
         None
     };
 
+    let overrides = state.profile_overrides.lock().await;
+    if let Some(tables) = overrides.reservations.get(&name) {
+        pool.replace_reservations(tables.clone());
+    }
+    let limits = overrides
+        .limits
+        .get(&name)
+        .copied()
+        .unwrap_or_else(|| live_profile::Limits::from_profile(&pcfg));
+    let dns_config = overrides.dns.get(&name).unwrap_or(&pcfg.dns).clone();
     let profile = Arc::new(ProfileRuntime {
         ready: Default::default(),
         name: name.clone(),
@@ -6974,9 +7003,11 @@ async fn run_profile_generation(
         )),
         admission: Arc::new(Mutex::new(())),
         rate_limiter: Arc::new(Mutex::new(RateLimiter::new(
-            pcfg.performance.connection.new_session_rate_max,
-            pcfg.performance.connection.new_session_rate_window_secs,
+            limits.rate_max,
+            limits.rate_window.as_secs(),
         ))),
+        admission_limits: tokio::sync::watch::Sender::new(limits),
+        dns_policy: tokio::sync::watch::Sender::new(dns::QueryPolicy::new(dns_config)),
         udp_buffer_counters: Arc::new(
             crate::transport_core::udp_buffer::UdpBufferCounters::default(),
         ),
@@ -7001,6 +7032,7 @@ async fn run_profile_generation(
         .write()
         .await
         .insert(name.clone(), profile.clone());
+    drop(overrides);
     teardown.registered_profile = Some(profile.clone());
 
     #[cfg(feature = "experimental-peer-control")]
@@ -7667,7 +7699,6 @@ async fn run_profile_generation(
             teardown.dns_input_leases.push(lease);
         }
 
-        let dns_cfg = primary_dns_cfg.clone();
         let name_dns = name.clone();
         let dns_listen = crate::util::join_host_port(&primary_dns_cfg.listen, primary_dns_cfg.port);
         // BIND FIRST, before the profile is allowed to advertise this resolver. The bind used
@@ -7699,48 +7730,24 @@ async fn run_profile_generation(
                 pcfg.dns.port
             ),
         };
-        // ONE cache, blocklist and upstream-preference shared by both transports AND both
-        // listener families: duplicate state doubles upstream traffic and lets the same name
-        // answer differently depending on whether the client reached the IPv4 or IPv6 listener.
-        let dns_cache = dns::new_cache();
-        let dns_pref = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let dns_blocklist = dns::compile_blocklist(&pcfg.dns.blocklist);
+        // Both transports and families use the same policy generation.
         {
-            let cfg_tcp = primary_dns_cfg.clone();
-            let cache_tcp = dns_cache.clone();
-            let pref_tcp = dns_pref.clone();
-            let blocklist_tcp = dns_blocklist.clone();
+            let policy = profile.dns_policy.clone();
             let dns_tasks = tasks.clone();
             let label = format!("profile '{name}' DNS proxy (TCP)");
             service_set.spawn(async move {
-                dns::run_dns_proxy_tcp(
-                    cfg_tcp,
-                    dns_tcp,
-                    cache_tcp,
-                    pref_tcp,
-                    blocklist_tcp,
-                    dns_tasks,
-                )
-                .await
-                .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
+                dns::run_dns_proxy_tcp(policy, dns_tcp, dns_tasks)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
             });
         }
         let dns_tasks = tasks.clone();
         let label = format!("profile '{name_dns}' DNS proxy (UDP) on {dns_listen}");
-        let cache_udp = dns_cache.clone();
-        let pref_udp = dns_pref.clone();
-        let blocklist_udp = dns_blocklist.clone();
+        let policy = profile.dns_policy.clone();
         service_set.spawn(async move {
-            dns::run_dns_proxy(
-                dns_cfg,
-                dns_socket,
-                cache_udp,
-                pref_udp,
-                blocklist_udp,
-                dns_tasks,
-            )
-            .await
-            .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
+            dns::run_dns_proxy(policy, dns_socket, dns_tasks)
+                .await
+                .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
         });
         if pcfg.tun.ip_mode == crate::config::server::IpMode::Dual {
             let listen_ipv6 =
@@ -7764,31 +7771,22 @@ async fn run_profile_generation(
             let udp = dns::bind_dns_proxy(&ipv6_dns_cfg).await?;
             let tcp = dns::bind_dns_proxy_tcp(&ipv6_dns_cfg).await?;
             {
-                let cfg = ipv6_dns_cfg.clone();
-                let cache = dns_cache.clone();
-                let preference = dns_pref.clone();
-                let blocklist = dns_blocklist.clone();
+                let policy = profile.dns_policy.clone();
                 let dns_tasks = tasks.clone();
                 let label = format!("profile '{name}' IPv6 DNS proxy (TCP)");
                 service_set.spawn(async move {
-                    dns::run_dns_proxy_tcp(cfg, tcp, cache, preference, blocklist, dns_tasks)
+                    dns::run_dns_proxy_tcp(policy, tcp, dns_tasks)
                         .await
                         .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
                 });
             }
             let dns_tasks = tasks.clone();
             let label = format!("profile '{name}' IPv6 DNS proxy (UDP) on {listen_ipv6}");
+            let policy = profile.dns_policy.clone();
             service_set.spawn(async move {
-                dns::run_dns_proxy(
-                    ipv6_dns_cfg,
-                    udp,
-                    dns_cache,
-                    dns_pref,
-                    dns_blocklist,
-                    dns_tasks,
-                )
-                .await
-                .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
+                dns::run_dns_proxy(policy, udp, dns_tasks)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
             });
         }
     }
@@ -7809,24 +7807,13 @@ async fn run_profile_generation(
         let subnet_mask = profile_subnet
             .expect("DHCPv4 is rejected for IPv6-only profiles")
             .netmask;
-        let dhcp_dns: Vec<std::net::Ipv4Addr> = if pcfg.dns.enabled {
-            vec![server_ip]
-        } else {
-            // DHCP must follow this profile's configured resolver policy. Hard-coding public
-            // resolvers here leaked client DNS away from private/split-horizon deployments.
-            pcfg.dns
-                .push_servers
-                .iter()
-                .filter_map(|value| value.parse::<std::net::Ipv4Addr>().ok())
-                .collect()
-        };
         let dhcp_listen = dhcp_bind_spec(&pcfg)?;
 
         let dhcp_server = dhcp::DhcpServer::new(
             server_ip,
             subnet_mask,
             server_ip,
-            dhcp_dns,
+            profile.dns_policy.clone(),
             pcfg.dhcp.domain_name.clone(),
             pcfg.dhcp.lease_time_secs,
             pool_start,
@@ -8023,8 +8010,7 @@ async fn run_profile_generation(
                         };
 
                         {
-                            let mut rl = profile.rate_limiter.lock().await;
-                            if !rl.check_and_record(addr.ip()) {
+                            if !profile.admit_new_connection(addr.ip()).await {
                                 log::warn!(
                                     "Rate limit exceeded for {} on profile '{}'",
                                     addr.ip(),

@@ -476,7 +476,7 @@
       </div>
       <div class="px-4 sm:px-6 pb-5 flex shrink-0 flex-wrap gap-2 justify-end border-t border-[#21314e] pt-4">
         <div class="user-address-feedback" x-show="userEditorView === 'reservations'">
-          <p class="text-xs text-slate-500" x-show="!reservationForm.message && !reservationForm.error">Changes take effect after a server restart.</p>
+          <p class="text-xs text-slate-500" x-show="!reservationForm.message && !reservationForm.error">New addresses are assigned on the next connection.</p>
           <p role="status" class="text-xs font-medium" data-i18n-skip x-text="reservationForm.message"></p>
           <p role="alert" class="text-xs font-medium text-red-400" data-i18n-skip x-text="reservationForm.error"></p>
         </div>
@@ -1385,16 +1385,16 @@ function usersPage() {
       try {
         const signal = AbortSignal.timeout(30000);
         const r = await apiFetch('api/users/' + encodeURIComponent(owner.username) + '/ip-reservations', {
-          method:'PUT', headers:{'Content-Type':'application/json'}, signal,
+          method:'PUT', headers:{'Content-Type':'application/json'}, signal, confirmWrite:true,
           body:JSON.stringify({expected_revision:draft.revision, expected_user_revision:draft.userRevision, edits}),
         });
         if (!current()) return;
-        if (signal.aborted) {
+        if (signal.aborted || r?.confirmation_unknown || r?.error === 'Network error — the server may be restarting') {
           draft.revision = '';
           throw new Error('Save was not confirmed. Reload the addresses to check the result.');
         }
-        if (!r.ok) {
-          throw new Error(r.error || 'Failed to save');
+        if (!r?.ok) {
+          throw new Error(r?.error || 'Failed to save');
         }
         if (typeof r.revision !== 'string' || !r.revision) {
           draft.revision = '';
@@ -1406,11 +1406,18 @@ function usersPage() {
           if (edit.family === 'ipv4') row.ipv4 = row.initialIpv4 = edit.address || '';
           else row.ipv6 = row.initialIpv6 = edit.address || '';
         }
-        draft.message = this.qeliT(r.requires_restart === false
-          ? 'No reservation changes were needed.'
-          : 'Reservations saved. Restart the server to apply.');
+        if (r.requires_restart) {
+          draft.message = this.qeliT(r.applied
+            ? 'Reservations saved. Running pools were updated. The remaining changes require a restart.'
+            : 'Reservations saved. Restart the server to apply.');
+        } else if (r.applied && r.changed) {
+          draft.message = this.qeliT('IP addresses saved. New addresses are assigned on the next connection.');
+        } else {
+          draft.message = this.qeliT('No reservation changes were needed.');
+        }
+        if (r.warning) draft.message += ' ' + this.qeliT(r.warning);
         if (this.modalError === this.qeliT('Save or discard the reservation changes separately first.')) this.modalError = '';
-        this.$dispatch('notify', {msg:draft.message, type:'success'});
+        this.$dispatch('notify', {msg:draft.message, type:r.warning || r.requires_restart ? 'warn' : 'success'});
         void this.loadProfiles();
       } catch (e) {
         if (current()) {

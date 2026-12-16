@@ -169,6 +169,8 @@ struct Request {
     profile: String,
     share: Option<super::share::ShareRequest>,
     user_state: Option<UserStateRequest>,
+    reservations: Option<serde_json::Value>,
+    profile_config: Option<crate::web::api::ProfileConfigRequest>,
     client_profile: Option<String>,
     client_search: Option<String>,
     client_sort: Option<String>,
@@ -412,6 +414,8 @@ async fn handle_control(
                     | "reset-current-usage"
                     | "share-link"
                     | "reload-user-state"
+                    | "save-ip-reservations"
+                    | "publish-profile-config"
             ) =>
         {
             static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
@@ -1745,6 +1749,37 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     clients: None,
                     message: None,
                 },
+            }
+        }
+
+        "publish-profile-config" => {
+            let result = match req.profile_config {
+                Some(request) => crate::web::api::publish_profile_config(state, request).await,
+                None => {
+                    serde_json::json!({"ok": false, "error": "Configuration proposal required"})
+                }
+            };
+            Response {
+                ok: true,
+                error: None,
+                clients: None,
+                message: Some(result.to_string()),
+            }
+        }
+
+        "save-ip-reservations" => {
+            let result = match req.reservations {
+                Some(body) => {
+                    crate::web::api::save_user_ip_reservations(state.clone(), req.username, body)
+                        .await
+                }
+                None => serde_json::json!({"ok": false, "error": "IP reservation edits required"}),
+            };
+            Response {
+                ok: true, // This envelope acknowledges the worker reply, including a rejected save.
+                error: None,
+                clients: None,
+                message: Some(result.to_string()),
             }
         }
 
