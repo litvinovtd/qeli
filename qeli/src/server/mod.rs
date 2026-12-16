@@ -147,6 +147,70 @@ struct ClientRelayHandoff {
     destination: ClientRelayDestination,
 }
 
+/// Kernel-routed traffic was already subject to the egress TUN MTU. A direct
+/// inter-profile handoff skips that device, so the profile ceiling applies too.
+fn inter_profile_mtu(reported: Option<u16>, profile_mtu: i32) -> Option<u16> {
+    let ceiling = u16::try_from(profile_mtu).ok().filter(|mtu| *mtu != 0);
+    match (reported, ceiling) {
+        (Some(reported), Some(ceiling)) => Some(reported.min(ceiling)),
+        (reported, ceiling) => reported.or(ceiling),
+    }
+}
+
+fn mtu_error(packet: &[u8], gateway: std::net::IpAddr, mtu: u16) -> Option<Vec<u8>> {
+    match gateway {
+        std::net::IpAddr::V4(gateway) if crate::protocol::icmp::has_df(packet) => {
+            crate::protocol::icmp::frag_needed(packet, gateway, mtu)
+        }
+        std::net::IpAddr::V6(gateway) => {
+            crate::protocol::icmp::packet_too_big_v6(packet, gateway, u32::from(mtu))
+        }
+        _ => None,
+    }
+}
+
+/// Return an inter-profile PTB on the authenticated source session, not via a
+/// kernel route from the destination TUN. Never send it to a reassigned lease.
+async fn reply_to_inter_profile_source(
+    handoff: &inter_profile::Handoff,
+    address: std::net::IpAddr,
+    packet: &[u8],
+    mtu: u16,
+) {
+    let Some(source) = handoff.source.upgrade() else {
+        return;
+    };
+    let sessions = source.sessions.read().await;
+    if !source.ready.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let Some(session) = inter_profile::peer_at(&sessions, address)
+        .filter(|session| session.session_id == handoff.source_id)
+    else {
+        return;
+    };
+    let Some(error) = source
+        .tun_addresses
+        .iter()
+        .find(|gateway| gateway.is_ipv4() == address.is_ipv4())
+        .and_then(|gateway| mtu_error(packet, *gateway, mtu))
+    else {
+        return;
+    };
+    let Some((writer, pool)) = session.pick_stream(crate::protocol::flow_hash(&error)) else {
+        return;
+    };
+    let Some(mut queued) = pool
+        .try_acquire()
+        .filter(|buf| buf.capacity() >= error.len())
+    else {
+        session.dropped.record(1);
+        return;
+    };
+    queued.as_vec_mut().extend_from_slice(&error);
+    session.queue_downlink(&writer, queued);
+}
+
 #[derive(Clone)]
 pub(crate) struct TunIngress {
     pub(crate) sender: mpsc::Sender<ServerTunPacket>,
@@ -179,6 +243,12 @@ impl TunIngress {
         let Ok(meta) = crate::protocol::ip::parse_ip_packet(&packet) else {
             return Ok(());
         };
+        if self
+            .profile_policy
+            .owns_foreign_pool_address(&profile.name, meta.source)
+        {
+            return Ok(());
+        }
         if let Some(foreign) = self
             .profile_policy
             .foreign(&profile.name, meta.destination)
@@ -4520,6 +4590,13 @@ async fn run_worker_inner(
     network_lease.arm();
     if managed_firewall {
         crate::profile_teardown::blocking("qeli-start-cleanup", nat::cleanup_all).await??;
+        // The Docker bootstrap is a network mutation too. Only the worker,
+        // after namespace admission and successful recovery, may do it.
+        if std::env::var_os("QELI_DOCKER_ENTRYPOINT").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && std::fs::write("/proc/sys/net/ipv4/ip_forward", b"1\n").is_err()
+        {
+            log::info!("Docker: could not set ip_forward; configure it on the container if needed");
+        }
     }
     let control_listener = control_socket
         .listener
@@ -5285,14 +5362,6 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     // over the one that failed to load. The supervisor must fail the same way the worker
     // does. (Audit 2026-08-02, §5.)
     let loaded_users = load_users_db_for_runtime(&config)?;
-    // Keep the legacy Docker bootstrap in managed mode only. The entrypoint
-    // cannot safely parse INI (or predict which server config was admitted).
-    if managed_firewall
-        && std::env::var_os("QELI_DOCKER_ENTRYPOINT").as_deref() == Some(std::ffi::OsStr::new("1"))
-        && std::fs::write("/proc/sys/net/ipv4/ip_forward", b"1\n").is_err()
-    {
-        log::info!("Docker: could not set ip_forward; configure it on the container if needed");
-    }
     let dummy_password_hashes = Arc::new(RwLock::new(handler::dummy_password_hash_candidates(
         &loaded_users,
     )));
@@ -6805,6 +6874,25 @@ async fn setup_profile_dns_firewall(
     .await?
 }
 
+fn profile_dns_bind_error(
+    profile: &str,
+    transport: &str,
+    address: &str,
+    port: u16,
+    redirects: bool,
+    error: impl std::fmt::Display,
+) -> anyhow::Error {
+    let address = crate::util::join_host_port(address, port);
+    let hint = if redirects {
+        "Free the port, or set a different dns.port if the managed firewall can redirect port 53."
+    } else {
+        "Free port 53 or disable the built-in DNS proxy and advertise a reachable resolver. Qeli does not install a DNS port redirect in this mode."
+    };
+    anyhow::anyhow!(
+        "profile '{profile}': cannot bind {transport} DNS listener on {address}: {error}. {hint}"
+    )
+}
+
 async fn run_profile_generation(
     state: Arc<ServerState>,
     pcfg: ProfileConfig,
@@ -7683,10 +7771,31 @@ async fn run_profile_generation(
                         // Set when an oversized non-DF packet was split instead of dropped;
                         // the send below then emits the pieces in place of the original.
                         let mut fragmented: Option<Vec<ServerTunPacket>> = None;
-                        let session_mtu =
+                        let mut session_mtu =
                             session.downlink_mtu(fwd_profile.config.tun.mtu, meta.version);
+                        if cross.is_some() {
+                            session_mtu =
+                                inter_profile_mtu(session_mtu, fwd_profile.config.tun.mtu);
+                        }
                         if let Some(mtu) = session_mtu {
                             if packet.len() > mtu as usize {
+                                if let Some(handoff) = cross.as_ref().filter(|_| {
+                                    dest_ip.is_ipv6() || crate::protocol::icmp::has_df(&packet)
+                                }) {
+                                    session.dropped.record(1);
+                                    // Opposite-direction handoffs can run concurrently.
+                                    // Do not hold the destination session lock while
+                                    // resolving the source again for the ICMP reply.
+                                    drop(sessions);
+                                    reply_to_inter_profile_source(
+                                        handoff,
+                                        meta.source,
+                                        &packet,
+                                        mtu,
+                                    )
+                                    .await;
+                                    continue;
+                                }
                                 // Only DF packets get the error: without DF the origin is
                                 // entitled to expect fragmentation instead, and answering
                                 // anyway would be a lie about why it was dropped. Those are
@@ -7986,28 +8095,29 @@ async fn run_profile_generation(
         // too. Failing the profile here is the difference between "DNS is misconfigured, and it
         // says so" and "the internet is broken for every client, silently".
         // (Audit 2026-08-01, §4.)
-        let dns_socket = match dns::bind_dns_proxy(&primary_dns_cfg).await {
-            Ok(s) => s,
-            Err(e) => anyhow::bail!(
-                "profile '{}': {e}. Clients of this profile would be pushed {} as their                  resolver and get NO name resolution. Free the port (`ss -lunp | grep ':53 '`)                  or set a different dns.port — the tunnel bridges 53 to it automatically.",
-                name,
-                dns_listen
-            ),
+        let primary_dns_redirects = state.config.firewall.is_managed()
+            && (pcfg.tun.ip_mode != crate::config::server::IpMode::Ipv6
+                || pcfg.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Manual);
+        let primary_bind_error = |transport, error: anyhow::Error| {
+            profile_dns_bind_error(
+                &name,
+                transport,
+                &primary_dns_cfg.listen,
+                primary_dns_cfg.port,
+                primary_dns_redirects,
+                error,
+            )
         };
+        let dns_socket = dns::bind_dns_proxy(&primary_dns_cfg)
+            .await
+            .map_err(|error| primary_bind_error("UDP", error))?;
         // The TCP half, bound with the same fail-early treatment. RFC 7766 requires a resolver
         // to serve TCP, and it is where a client goes after a truncated UDP answer — so a
         // missing listener is not a degraded mode, it is a resolver that cannot answer anything
         // large. (Audit 2026-08-01, §10.)
-        let dns_tcp = match dns::bind_dns_proxy_tcp(&primary_dns_cfg).await {
-            Ok(l) => l,
-            Err(e) => anyhow::bail!(
-                "profile '{}': {e}. Clients that receive a truncated answer retry over TCP \
-                 (RFC 7766), so without this listener every oversized lookup fails. Free the \
-                 port (`ss -ltnp | grep ':{}'`) or set a different dns.port.",
-                name,
-                pcfg.dns.port
-            ),
-        };
+        let dns_tcp = dns::bind_dns_proxy_tcp(&primary_dns_cfg)
+            .await
+            .map_err(|error| primary_bind_error("TCP", error))?;
         // Both transports and families use the same policy generation.
         {
             let policy = profile.dns_policy.clone();
@@ -8047,8 +8157,24 @@ async fn run_profile_generation(
             }
             let mut ipv6_dns_cfg = pcfg.dns.clone();
             ipv6_dns_cfg.listen = listen_ipv6.clone();
-            let udp = dns::bind_dns_proxy(&ipv6_dns_cfg).await?;
-            let tcp = dns::bind_dns_proxy_tcp(&ipv6_dns_cfg).await?;
+            let ipv6_dns_redirects = state.config.firewall.is_managed()
+                && pcfg.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Manual;
+            let ipv6_bind_error = |transport, error: anyhow::Error| {
+                profile_dns_bind_error(
+                    &name,
+                    transport,
+                    &listen_ipv6,
+                    ipv6_dns_cfg.port,
+                    ipv6_dns_redirects,
+                    error,
+                )
+            };
+            let udp = dns::bind_dns_proxy(&ipv6_dns_cfg)
+                .await
+                .map_err(|error| ipv6_bind_error("UDP", error))?;
+            let tcp = dns::bind_dns_proxy_tcp(&ipv6_dns_cfg)
+                .await
+                .map_err(|error| ipv6_bind_error("TCP", error))?;
             {
                 let policy = profile.dns_policy.clone();
                 let dns_tasks = tasks.clone();
@@ -8900,6 +9026,32 @@ mod tests {
              perf.connection.handshake_timeout_secs = 10\n"
         );
         crate::config::parse_server_config(&ini).expect("fixture INI must parse")
+    }
+
+    #[test]
+    fn inter_profile_mtu_uses_the_recipient_tun_ceiling_without_a_report() {
+        assert_eq!(inter_profile_mtu(None, 1280), Some(1280));
+        assert_eq!(inter_profile_mtu(Some(1280), 1400), Some(1280));
+        assert_eq!(inter_profile_mtu(Some(1400), 1280), Some(1280));
+        assert_eq!(inter_profile_mtu(None, 0), None);
+    }
+
+    #[test]
+    fn external_dns_bind_error_does_not_offer_an_unavailable_redirect() {
+        for transport in ["TCP", "UDP"] {
+            let error =
+                profile_dns_bind_error("office", transport, "fd42::1", 53, false, "address in use")
+                    .to_string();
+            assert!(error.contains(&format!("{transport} DNS listener on [fd42::1]:53")));
+            assert!(error.contains("address in use"));
+            assert!(error.contains("Free port 53 or disable"));
+            assert!(!error.contains("different dns.port"));
+        }
+        let managed =
+            profile_dns_bind_error("office", "TCP", "10.0.0.1", 5300, true, "address in use")
+                .to_string();
+        assert!(managed.contains("10.0.0.1:5300"));
+        assert!(managed.contains("different dns.port"));
     }
 
     #[test]

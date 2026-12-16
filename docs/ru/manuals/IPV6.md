@@ -105,7 +105,12 @@ generation до начала packet flow.
 
 ## 4. Выход IPv6 с сервера
 
-`routing.ipv6.mode` имеет четыре режима:
+`routing.ipv6.mode` имеет четыре режима. Действия с фаерволом в таблице
+относятся к `[server] firewall = managed`. При
+[`firewall = external`](CONFIG.md#кто-управляет-серверным-фаерволом) Qeli
+не требует `ip6tables`: `off` блокирует транзит в самом Qeli, а
+`route`/`nat66` сохраняются без установки правил. Если IPv6-форвардингом
+управляет администратор, используйте `manual`.
 
 | Режим | Ответственность Qeli | `routing.ipv6.ndp_proxy` |
 |---|---|---|
@@ -632,7 +637,7 @@ Quick Start создаёт Internet IPv6 через `nat66`. Для `route`, `ma
 ```bash
 ip -6 addr show scope global
 ip -6 route show default
-# Только для управляемых off/route/nat66; manual использует firewall администратора.
+# Только для firewall = managed и off/route/nat66; пропустите для external или manual.
 command -v ip6tables
 sudo ip6tables -S
 ```

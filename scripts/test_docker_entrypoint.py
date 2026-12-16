@@ -18,6 +18,21 @@ ROOT = Path(__file__).resolve().parents[1]
 ENTRYPOINT = Path(os.environ.get('QELI_ENTRYPOINT_SOURCE', ROOT / 'release/docker/entrypoint.sh'))
 
 
+class DockerForwardingOwnershipTests(unittest.TestCase):
+    def test_bootstrap_lives_after_worker_admission_and_managed_recovery(self):
+        source = (ROOT / 'qeli/src/server/mod.rs').read_text(encoding='utf-8')
+        # A refused second server must not touch forwarding from its supervisor.
+        bootstrap, = re.finditer(r'fs::write\("/proc/sys/net/ipv4/ip_forward"', source)
+        worker_guard = source.index('let mut network_lease = network_lease::acquire()?;')
+        managed_guard = source.index('if managed_firewall {', source.index('network_lease.arm();'))
+        recovery = source.index('nat::cleanup_all).await??;', managed_guard)
+        self.assertLess(worker_guard, managed_guard)
+        self.assertLess(recovery, bootstrap.start())
+        end_managed = source.index('\n    }\n', recovery)
+        self.assertLess(bootstrap.start(), end_managed)
+        self.assertNotIn('/proc/sys/net/ipv4/ip_forward', ENTRYPOINT.read_text(encoding='utf-8'))
+
+
 @unittest.skipUnless(sys.platform == 'linux' and getattr(os, 'geteuid', lambda: -1)() == 0,
                      'Linux root/chroot required')
 class EntrypointTests(unittest.TestCase):

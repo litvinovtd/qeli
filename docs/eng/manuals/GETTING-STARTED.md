@@ -480,6 +480,11 @@ after forwarding was enabled in the container and the return routes were
 added in RouterOS. IPv6-only here refers to the tunnel: the client-to-server
 transport used IPv4.
 
+With tunnel MTUs of 1500/1472 and 1280, the originating client also received
+the IPv4 or IPv6 ICMP MTU error without kernel forwarding between profiles.
+Conflicting IPv4 and IPv6 `client_subnet` routes were absent from the container
+routing table; non-overlapping routes were installed.
+
 ---
 
 ## 3. Initial server setup (CLI)

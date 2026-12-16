@@ -1508,6 +1508,13 @@
       'Firewall': 'Фаервол',
       'Firewall mode': 'Режим фаервола',
       'Inter-profile access': 'Доступ между профилями',
+      'Inter-profile exceptions affected: {}': 'Затронуто межпрофильных исключений: {}',
+      'Rename profile': 'Переименовать профиль',
+      'Rename profile "{}" to "{}"?': 'Переименовать профиль «{}» в «{}»?',
+      'Rename and remove exceptions': 'Переименовать и удалить исключения',
+      'Rename and keep exceptions': 'Переименовать и сохранить исключения',
+      'These exceptions will be removed.': 'Эти исключения будут удалены.',
+      'Remove profile and exceptions': 'Удалить профиль и исключения',
       'Isolate clients on different profiles': 'Изолировать клиентов разных профилей',
       'Qeli blocks traffic between profiles without changing the system firewall. Same-profile client access is configured separately.':
         'Qeli блокирует трафик между профилями без изменения системного фаервола. Доступ внутри профиля настраивается отдельно.',

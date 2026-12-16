@@ -19,6 +19,7 @@ type Registry = RwLock<HashMap<String, Arc<ProfileRuntime>>>;
 pub(super) struct Policy {
     profiles: Weak<Registry>,
     has_iroutes: Arc<AtomicBool>,
+    isolate: bool,
     pools: Vec<(String, Vec<ipnet::IpNet>)>,
     pairs: Vec<[(String, String); 2]>,
 }
@@ -38,18 +39,18 @@ impl Policy {
         let pools = config
             .profiles
             .iter()
-            .filter(|p| p.enabled && config.isolate_profiles)
+            .filter(|p| p.enabled)
             .map(|p| {
                 let mut pools = Vec::with_capacity(2);
                 if p.tun.ip_mode != IpMode::Ipv6 {
-                    pools.push(p.pool.cidr.parse().expect("validated IPv4 profile pool"));
+                    pools.push(
+                        super::ClientRoute::network(&p.pool.cidr)
+                            .expect("validated IPv4 profile pool"),
+                    );
                 }
                 if p.tun.ip_mode != IpMode::Ipv4 {
                     pools.push(
-                        p.pool
-                            .ipv6
-                            .cidr
-                            .parse()
+                        super::ClientRoute::network(&p.pool.ipv6.cidr)
                             .expect("validated IPv6 profile pool"),
                     );
                 }
@@ -68,6 +69,7 @@ impl Policy {
         Self {
             profiles: Arc::downgrade(registry),
             has_iroutes,
+            isolate: config.isolate_profiles,
             pools,
             pairs,
         }
@@ -83,12 +85,19 @@ impl Policy {
     }
 
     pub(super) async fn foreign(&self, local: &str, address: IpAddr) -> Option<Foreign> {
-        if self.pools.len() < 2 {
+        if !self.isolate || self.pools.len() < 2 {
             return None;
         }
         let found = self.foreign_pool(local, address);
-        if found.is_none() && !self.has_iroutes.load(Ordering::Acquire) {
-            return None;
+        if found.is_none() {
+            if self.pools.iter().any(|(name, pools)| {
+                name == local && pools.iter().any(|net| net.contains(&address))
+            }) || !self.has_iroutes.load(Ordering::Acquire)
+            {
+                // A pool (including its gateway and unleased addresses) is
+                // never superseded by an iroute belonging to a different profile.
+                return None;
+            }
         }
         let registry = match self.profiles.upgrade() {
             Some(registry) => registry,
@@ -147,6 +156,24 @@ impl Policy {
                 .then_some(name.as_str())
         })
     }
+
+    pub(super) fn owns_foreign_pool_address(&self, local: &str, address: IpAddr) -> bool {
+        self.isolate && self.foreign_pool(local, address).is_some()
+    }
+
+    /// /0 is an internal exit next hop, not a prefix owned by that session.
+    pub(super) fn conflicting_pool(&self, local: &str, route: &ipnet::IpNet) -> Option<&str> {
+        if route.prefix_len() == 0 {
+            return None;
+        }
+        self.pools.iter().find_map(|(name, pools)| {
+            (name != local
+                && pools
+                    .iter()
+                    .any(|pool| pool.contains(&route.network()) || route.contains(&pool.network())))
+            .then_some(name.as_str())
+        })
+    }
 }
 
 /// Unlike /0 exit routes, only actual leases and delegated prefixes identify a peer.
@@ -180,7 +207,7 @@ mod tests {
         let config = crate::config::parse_server_config(
             "[server]\ninter_profile_allow = office/alice <-> backup/bob\n\
              [profile:office]\ntun.ip_mode = dual\npool.cidr = 10.221.1.0/24\npool.ipv6.cidr = fd42:221:1::/64\n\
-             [profile:backup]\ntun.ip_mode = dual\npool.cidr = 10.221.2.0/24\npool.ipv6.cidr = fd42:221:2::/64\n",
+             [profile:backup]\ntun.ip_mode = dual\npool.cidr = 10.221.2.0 / 24\npool.ipv6.cidr = fd42:221:2:: / 64\n",
         ).unwrap();
         let registry = Arc::new(RwLock::new(HashMap::new()));
         let has_iroutes = Arc::new(AtomicBool::new(false));
@@ -209,6 +236,45 @@ mod tests {
         let off = Policy::new(&disabled, &registry, has_iroutes);
         assert!(off
             .foreign("office", "10.221.2.1".parse().unwrap())
+            .await
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn iroutes_cannot_shadow_another_profiles_pool_even_without_isolation() {
+        let config = crate::config::parse_server_config(
+            "[server]\nisolate_profiles = false\n\
+             [profile:office]\ntun.ip_mode = dual\npool.cidr = 10.221.1.0/24\npool.ipv6.cidr = fd42:221:1::/64\n\
+             [profile:backup]\ntun.ip_mode = dual\npool.cidr = 10.221.2.0/24\npool.ipv6.cidr = fd42:221:2::/64\n",
+        )
+        .unwrap();
+        let registry = Arc::new(RwLock::new(HashMap::new()));
+        let seen = Arc::new(AtomicBool::new(true));
+        let policy = Policy::new(&config, &registry, seen.clone());
+        for prefix in [
+            "10.221.2.42/32",
+            "10.221.0.0/16",
+            "fd42:221:2::/80",
+            "fd42:221::/32",
+        ] {
+            assert_eq!(
+                policy.conflicting_pool("office", &prefix.parse().unwrap()),
+                Some("backup")
+            );
+        }
+        for prefix in ["0.0.0.0/0", "::/0", "10.221.1.42/32", "fd42:221:3::/64"] {
+            assert_eq!(
+                policy.conflicting_pool("office", &prefix.parse().unwrap()),
+                None
+            );
+        }
+        let mut config = config;
+        config.isolate_profiles = true;
+        let active = Policy::new(&config, &registry, seen);
+        assert!(active.owns_foreign_pool_address("office", "10.221.2.42".parse().unwrap()));
+        assert!(!active.owns_foreign_pool_address("office", "fd42:221:1::42".parse().unwrap()));
+        assert!(active
+            .foreign("office", "fd42:221:1::42".parse().unwrap())
             .await
             .is_none());
     }

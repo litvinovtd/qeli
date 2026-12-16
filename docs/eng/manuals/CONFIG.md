@@ -570,7 +570,9 @@ administrator enables IPv4 forwarding **in the container's network namespace**
 and configures the firewall path. RouterOS can NAT on WAN if it has a return
 route to the VPN pool through the container's veth address.
 
-Built-in DNS can listen on port 53 without automatic INPUT/REDIRECT rules.
+If enabled, built-in DNS must listen on port 53; Qeli does not install
+INPUT/REDIRECT rules. If the port is occupied, free it or disable built-in
+DNS and advertise a resolver clients can reach.
 Network hooks in enabled profiles, TAP, and outbound profiles from the panel are
 incompatible with `external`. Use `routing.ipv6.mode = manual` for externally
 managed IPv6 transit, with forwarding and a return route to the VPN prefix
@@ -604,6 +606,10 @@ inter_profile_allow = office/alice <-> backup/bob
 Add up to 256 `inter_profile_allow` entries. Each entry names two endpoints on
 different profiles, using their exact, case-sensitive profile names and logins.
 Entries are bidirectional; wildcards and duplicate pairs are not supported.
+Deleting a profile in the panel shows its affected pairs before removing them.
+When renaming, explicitly choose whether to remove or transfer the pairs.
+An authenticated non-default `client_subnet` that overlaps another enabled
+profile's VPN pool is refused, even when isolation is off.
 Qeli verifies the live sessions and relays permitted packets through the server, not
 through Direct Peer or system forwarding. The client must route the remote peer
 or its network over the VPN. Exceptions do not override the user's allowed
@@ -3811,7 +3817,11 @@ without validating them. They become active and are checked after switching to `
 `routing.ipv6.mode` and `routing.ipv6.ndp_proxy` are operational switches rather than dormant
 address fields, so they must remain `off` in an IPv4-only profile.
 
-Managed IPv6 modes (`off`, `route`, `nat66`) require `ip6tables`.
+With the global `firewall = managed` (the default), IPv6 modes `off`,
+`route` and `nat66` require `ip6tables`.
+With [`firewall = external`](#server-firewall-ownership), Qeli does not use it:
+`off` blocks transit inside Qeli, and `route`/`nat66` do not install rules.
+The host firewall and sysctl behavior below describes managed mode.
 `manual` leaves IPv6 firewall, forwarding and RA settings to the administrator, including
 DNS INPUT access and any port-53 redirect; it does not require `ip6tables`. Tunnel addresses
 and authenticated client routes remain managed by Qeli.
@@ -4130,7 +4140,7 @@ Server-side routing for the profile (client-side routing keys are in the "Client
 | `routing.forward_private` | `true` | with NAT44 disabled, enable source-preserving IPv4 transit through the server; with `routing.nat.enabled = true`, this key adds no separate LAN permits; inactive in IPv6-only mode |
 | `routing.nat.enabled` | `false` | IPv4 NAT44/MASQUERADE for client Internet traffic; rejected in IPv6-only mode. TUN traffic to destinations outside RFC1918 through any interface other than the selected WAN is dropped even with `FORWARD ACCEPT`; RFC1918 destinations (`10/8`, `172.16/12`, `192.168/16`) retain the administrator firewall policy and can leave another interface without NAT. For LANs using other address ranges, use source-preserving routing without NAT or the selected WAN |
 | `routing.nat.interface` | `eth0` | IPv4 NAT WAN; empty and the historical `eth0` default mean auto. Auto requires a readable, unambiguous default-route listing: ECMP, equal-best metrics, command failure and no usable listing are refused without a `route get` fallback. A different explicit name must exist in the worker network namespace; its routing is administrator-managed. WAN is selected for the profile generation; changing the default route does not automatically move NAT44 — see [operations](OPERATIONS.md). |
-| `routing.ipv6.mode` | `off` | `off` — block IPv6 transit; `manual` — administrator-owned external routing/firewall/forwarding (0.8.2); `route` — forward with client addresses; `nat66` — forward with MASQUERADE. All modes except `manual` require `ip6tables`; [details](IPV6.md#manual) |
+| `routing.ipv6.mode` | `off` | `off` — block IPv6 transit; `manual` — administrator-owned routing/firewall/forwarding; `route` — forward with client addresses; `nat66` — forward with MASQUERADE. Only with `firewall = managed` do `off`, `route` and `nat66` require `ip6tables`. In `external`, `off` is enforced inside Qeli, and saved `route`/`nat66` install nothing. [Details](IPV6.md#manual). |
 | `routing.ipv6.interface` | — | IPv6 uplink; empty = IPv6 default route when present. Required by `nat66`, optional for LAN-only `route`. In `manual`, supplies the default NDP uplink and hook metadata without configuring routing/firewall. In managed `route`/`nat66`, the selected device must exist during rule setup. Empty auto selection rejects ECMP/equal-priority different WANs; `nat66` also refuses a failed/unusable default-route listing without a `route get` fallback. LAN-only `route` without a default route remains valid. In nat66, selection lasts until profile reinstallation; routing through another interface is blocked by the off-WAN guard. In route, current kernel routes determine egress. |
 | `routing.ipv6.ndp_proxy` | `off` | Upstream NDP responder: `off`, best-effort `auto`, or mandatory `required`; enabled only with `routing.ipv6.mode = route` or `manual`. Egress `off`/`nat66` requires `ndp_proxy = off`; `required` does not verify packet delivery |
 | `routing.ipv6.ndp_proxy_interface` | — | Ethernet uplink for NDP; empty = reuse the effective/configured IPv6 interface or discover the IPv6 uplink, including in `manual` |

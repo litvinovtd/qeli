@@ -1786,6 +1786,7 @@ where
                     &server_tun,
                     &username,
                     &profile.name,
+                    &tun_tx.profile_policy,
                 ));
                 if sessions.client_routes.len() > route_count {
                     profile
@@ -6002,7 +6003,7 @@ mod auth_ok_prefix_tests {
 /// (per-user `client_subnets`) — a footgun guard, not an untrusted-input gate. Shared by
 /// the TCP (handler) and UDP (udp_handler) auth paths so both transports route to a
 /// client's LAN identically.
-pub(crate) fn register_client_subnets(
+pub(super) fn register_client_subnets(
     sessions: &mut crate::server::SessionMap,
     client_subnets: &[String],
     client_ip: std::net::IpAddr,
@@ -6010,6 +6011,7 @@ pub(crate) fn register_client_subnets(
     server_tun_addresses: &[std::net::IpAddr],
     username: &str,
     profile_name: &str,
+    policy: &super::inter_profile::Policy,
 ) -> Vec<String> {
     let mut programmed = Vec::new();
     for cidr in client_subnets {
@@ -6035,6 +6037,17 @@ pub(crate) fn register_client_subnets(
             }
         };
         let is_default = r.prefix() == 0;
+        if !is_default {
+            let route = crate::server::ClientRoute::network(&r.cidr)
+                .expect("client route has a canonical CIDR");
+            if let Some(other) = policy.conflicting_pool(profile_name, &route) {
+                log::warn!(
+                    "iroute: refusing client_subnet '{cidr}' (user '{}', profile '{profile_name}') — overlaps VPN pool of profile '{other}'",
+                    crate::util::log_identity(username)
+                );
+                continue;
+            }
+        }
         if !is_default
             && server_tun_addresses
                 .iter()

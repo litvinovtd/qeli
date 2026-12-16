@@ -1053,6 +1053,57 @@ async function main() {
     assert.deepEqual(sent.config.inter_profile_allow, ['office/alice <-> backup/bob']);
     assert(!model.needsFullRestart);
   });
+  await check('profile rename only transfers access exceptions after explicit confirmation', async () => {
+    let decision = false, details;
+    const {model, html} = component('config.html', 'configPage', {
+      qeliConfirm: async (_title, message, opts) => { details = [message(), opts]; return decision; },
+    });
+    assert(html.includes('renameProfile(activeTab, $event.target)'));
+    model.cfg.profiles = [{name:'office'}, {name:'backup'}, {name:'lab'}];
+    model.cfg.inter_profile_allow = ['office/alice <-> backup/bob', 'lab/qa <-> backup/help', 'backup/bob <-> office/support'];
+    const input = {value:'HQ'};
+    assert.equal(await model.renameProfile(0, input), false);
+    assert.equal(input.value,'office');
+    assert.match(details[0], /office\/alice <-> backup\/bob/);
+    assert.match(details[0], /backup\/bob <-> office\/support/);
+    assert(!details[0].includes('lab/qa'));
+    assert.equal(details[1].alternateLabel,'Rename and keep exceptions');
+    assert.equal(model.cfg.inter_profile_allow.length,3);
+    decision = 'alternate';
+    input.value = 'HQ';
+    assert(await model.renameProfile(0,input));
+    assert.equal(model.cfg.profiles[0].name,'HQ');
+    assert.equal(input.value,'HQ');
+    assert.deepEqual(Array.from(model.cfg.inter_profile_allow), [
+      'HQ/alice <-> backup/bob','lab/qa <-> backup/help','backup/bob <-> HQ/support',
+    ]);
+    decision = true;
+    input.value = 'HQ2';
+    assert(await model.renameProfile(0,input));
+    assert.deepEqual(Array.from(model.cfg.inter_profile_allow), ['lab/qa <-> backup/help']);
+  });
+  await check('profile removal only deletes reviewed pairs and refuses a stale confirmation', async () => {
+    let resolve, described, label;
+    const {model} = component('config.html', 'configPage', {
+      qeliConfirm: (_title, message, opts) => {
+        described = message(); label = opts.label; return new Promise(r=>resolve=r);
+      },
+    });
+    model.cfg.profiles = [{name:'office'}, {name:'backup'}, {name:'lab'}];
+    model.cfg.inter_profile_allow = ['office/alice <-> backup/bob', 'lab/qa <-> backup/help'];
+    const stale = model.removeProfile(0);
+    assert.equal(label,'Remove profile and exceptions');
+    assert.match(described,/office\/alice <-> backup\/bob/);
+    model.cfg.inter_profile_allow.unshift('lab/new <-> office/old');
+    resolve(true);
+    assert.equal(await stale,false);
+    assert.equal(model.cfg.profiles.length,3);
+    assert.equal(model.cfg.inter_profile_allow.length,3);
+    const current = model.removeProfile(0);
+    resolve(true);
+    assert(await current);
+    assert.deepEqual(Array.from(model.cfg.inter_profile_allow), ['lab/qa <-> backup/help']);
+  });
   await check('a saved firewall mode change requires a full restart even in a container', async () => {
     let full = 0;
     const {model, events} = component('config.html', 'configPage', {

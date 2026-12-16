@@ -16,6 +16,13 @@
   межпрофильный IPv4/IPv6 в самом Qeli. `inter_profile_allow` разрешает двусторонний
   обмен выбранным парам «профиль/логин». Настройки добавлены в панель и INI.
 
+- **Аудит внешнего фаервола и изоляции.** Уведомления о превышении MTU
+  возвращаются прямо исходной сессии разрешённой пары. `client_subnet` больше
+  не может перекрыть VPN-пул другого профиля. Docker включает IPv4-форвардинг
+  только после проверки владения сетью в `managed`; диагностика конфликтов DNS
+  учитывает `external`. При удалении или переименовании профиля панель показывает
+  затронутые исключения и не переносит их без явного выбора.
+
 - **Панель: выбор режима фаервола.** В «Конфигурация → Форма → Общие настройки»
   можно выбрать `managed` или `external`. При сохранённом изменении панель
   показывает, что нужен полный перезапуск Qeli (в контейнере — перезапуск контейнера).
@@ -314,6 +321,13 @@
 - **Inter-profile isolation.** `[server] isolate_profiles` blocks IPv4/IPv6 traffic
   between profiles by default in Qeli itself. `inter_profile_allow` permits
   bidirectional traffic for selected `profile/user` pairs. Both are available in the panel.
+
+- **External firewall and isolation audit.** MTU errors go directly back to the
+  originating session in an allowed pair. A `client_subnet` cannot override
+  another profile's VPN pool. The managed Docker worker enables IPv4 forwarding
+  only after acquiring the network namespace. DNS bind errors account for
+  external ownership, and profile removal or rename shows affected exceptions
+  without silently transferring them.
 
 - **Direct Peer compatibility.** The server and both clients must support the
   updated protocol for direct TCP/UDP. ALPN is omitted; peers confirm the version

@@ -104,7 +104,11 @@ or reject it before packet flow starts.
 
 ## 4. IPv6 egress from the server
 
-`routing.ipv6.mode` has four values.
+`routing.ipv6.mode` has four values. The firewall actions below apply to
+`[server] firewall = managed`. With [`firewall = external`](CONFIG.md#server-firewall-ownership),
+Qeli does not require `ip6tables`: `off` blocks transit inside Qeli, and
+`route`/`nat66` keep their saved values without installing rules.
+Use `manual` when the administrator owns IPv6 forwarding.
 
 | Mode | Qeli responsibility | `routing.ipv6.ndp_proxy` |
 |---|---|---|
@@ -625,7 +629,7 @@ Quick Start creates Internet IPv6 through `nat66`. Configure `route`, `manual` o
 ```bash
 ip -6 addr show scope global
 ip -6 route show default
-# Managed off/route/nat66 only; manual uses the administrator-managed firewall.
+# Only with firewall = managed and off/route/nat66; skip for external or manual.
 command -v ip6tables
 sudo ip6tables -S
 ```

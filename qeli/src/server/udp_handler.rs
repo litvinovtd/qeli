@@ -5362,6 +5362,7 @@ async fn handle_udp_auth(
             &server_tun,
             &writer_session.username,
             &profile.name,
+            &tun_tx.profile_policy,
         );
         if sess_map.client_routes.len() > route_count {
             profile

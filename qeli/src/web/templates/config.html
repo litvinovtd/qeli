@@ -533,7 +533,9 @@
         <!-- Profile header -->
         <div class="card p-4 flex items-center justify-between flex-wrap gap-3">
           <div class="flex min-w-0 flex-wrap items-center gap-3">
-            <input aria-label="Profile name" class="inp text-base font-bold w-48" type="text" x-model="cfg.profiles[activeTab].name" @input="markDirty()" placeholder="profile name">
+            <input aria-label="Profile name" class="inp text-base font-bold w-48" type="text"
+                   :value="cfg.profiles[activeTab].name" @change="renameProfile(activeTab, $event.target)"
+                   @keydown.enter.prevent="$event.target.blur()" :disabled="action || loading || saving || restarting" placeholder="profile name">
             <span class="badge" :class="cfg.profiles[activeTab].bind.transport === 'udp' ? 'badge-udp' : 'badge-tcp'"
               x-text="(cfg.profiles[activeTab].bind.transport || 'tcp').toUpperCase()"></span>
             <!-- enabled toggle -->
@@ -2575,6 +2577,55 @@ function configPage() {
       this.markDirty();
     },
 
+    profilePairEndpoints(value) {
+      const endpoints = value.split('<->').map(endpoint => endpoint.trim());
+      if (endpoints.length !== 2 || endpoints.some(endpoint => endpoint.indexOf('/') < 1)) return null;
+      return endpoints.map(endpoint => {
+        const separator = endpoint.indexOf('/');
+        return [endpoint.slice(0, separator), endpoint.slice(separator + 1)];
+      });
+    },
+    profilePairs(name, pairs) {
+      return pairs.filter(pair => this.profilePairEndpoints(pair)?.some(([profile]) => profile === name));
+    },
+    profilePairSummary(affected) {
+      const listed = affected.slice(0, 5).join('\n');
+      return '\n\n' + qeliTf('Inter-profile exceptions affected: {}', affected.length) + '\n' + listed
+        + (affected.length > 5 ? '\n' + qeliTf('… and {} more', affected.length - 5) : '');
+    },
+    async renameProfile(i, input) {
+      const cfg = this.cfg, profile = cfg.profiles[i];
+      if (!profile) return false;
+      const previous = profile.name, next = input.value.trim();
+      input.value = previous;
+      if (!next || next === previous || !this.beginAction('rename')) return false;
+      const pairs = cfg.inter_profile_allow ?? [];
+      const stamp = JSON.stringify(pairs);
+      const affected = this.profilePairs(previous, pairs);
+      const canMove = !next.includes('<->') && !next.includes('/') && !cfg.profiles.some(p => p !== profile && p.name === next);
+      try {
+        const decision = !affected.length || await qeliConfirm('Rename profile', () =>
+          qeliTf('Rename profile "{}" to "{}"?', previous, next) + this.profilePairSummary(affected), {
+            danger: true, label: 'Rename and remove exceptions',
+            alternateLabel: canMove ? 'Rename and keep exceptions' : '',
+          });
+        if (decision !== true && (decision !== 'alternate' || !canMove)) return false;
+        if (this.destroyed || this.cfg !== cfg || !cfg.profiles.includes(profile) || profile.name !== previous
+            || JSON.stringify(cfg.inter_profile_allow ?? []) !== stamp
+            || (decision === 'alternate' && cfg.profiles.some(p => p !== profile && p.name === next))) return false;
+        if (affected.length) {
+          cfg.inter_profile_allow = decision === 'alternate'
+            ? pairs.map(pair => affected.includes(pair)
+              ? this.profilePairEndpoints(pair).map(([name, user]) => (name === previous ? next : name) + '/' + user).join(' <-> ')
+              : pair)
+            : pairs.filter(pair => !affected.includes(pair));
+        }
+        profile.name = next;
+        input.value = next;
+        this.markDirty();
+        return true;
+      } finally { this.action = null; }
+    },
     async removeProfile(i) {
       const cfg = this.cfg, profile = cfg.profiles[i];
       if (!profile || !this.beginAction('remove')) return false;
@@ -2582,12 +2633,19 @@ function configPage() {
       const draftStamp = () => this.reservationDraftOwner === profile ? JSON.stringify(this.reservationDraft) : null;
       const reservation = draftStamp();
       const discardDraft = reservation !== null && this.hasReservationDraft();
+      const pairs = cfg.inter_profile_allow ?? [];
+      const pairStamp = JSON.stringify(pairs);
+      const affected = this.profilePairs(profile.name, pairs);
       try {
         if (!await qeliConfirm('Remove profile', () => qeliTf('Remove profile "{}"?',profile.name || i)
-          + (discardDraft ? '\n' + this.qeliT('Discard unsaved reservation changes?') : ''),{danger:true,label:'Remove'})) return false;
-        if (this.destroyed || this.cfg !== cfg || JSON.stringify(profile) !== snapshot || draftStamp() !== reservation) return false;
+          + (discardDraft ? '\n' + this.qeliT('Discard unsaved reservation changes?') : '')
+          + (affected.length ? this.profilePairSummary(affected) + '\n' + this.qeliT('These exceptions will be removed.') : ''),
+          {danger:true,label:affected.length ? 'Remove profile and exceptions' : 'Remove'})) return false;
+        if (this.destroyed || this.cfg !== cfg || JSON.stringify(profile) !== snapshot || draftStamp() !== reservation
+            || JSON.stringify(cfg.inter_profile_allow ?? []) !== pairStamp) return false;
         const index = cfg.profiles.indexOf(profile); if (index < 0) return false;
         if (this.reservationDraftOwner === profile) this.clearReservationDraft();
+        if (affected.length) cfg.inter_profile_allow = pairs.filter(pair => !affected.includes(pair));
         cfg.profiles.splice(index,1); this.activeTab = cfg.profiles.length ? 0 : '__global'; this.markDirty(); return true;
       } finally { this.action = null; }
     },

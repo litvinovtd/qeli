@@ -108,8 +108,8 @@ if [ ! -c /dev/net/tun ]; then
   echo "[qeli]   run with:  --device /dev/net/tun --cap-add NET_ADMIN" >&2
 fi
 
-# Forwarding bootstrap belongs to the Rust server, after parsing [server]
-# firewall. In external mode only the administrator may change sysctls.
+# The managed Rust worker can bootstrap forwarding after it reserves the
+# network namespace. The supervisor and external workers do not change it.
 if [ "$ROLE" = "server" ]; then
   export QELI_DOCKER_ENTRYPOINT=1
 fi
