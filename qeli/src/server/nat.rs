@@ -180,7 +180,7 @@ fn detect_wan_until(
 /// The lease lasts until final worker cleanup; stopping one profile must not flip a
 /// host-global knob off beneath its siblings. A panel-managed client
 /// can therefore stop without restoring `0` underneath an active NAT44/routed server profile.
-fn enable_ip_forward() -> bool {
+pub(super) fn enable_ip_forward() -> bool {
     let path = "/proc/sys/net/ipv4/ip_forward";
     if crate::sysctl::acquire(path, "1", "server-ipv4") {
         log::info!("NAT: net.ipv4.ip_forward is owned for the server worker lifetime");

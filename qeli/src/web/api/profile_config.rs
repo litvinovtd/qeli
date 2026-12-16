@@ -74,7 +74,7 @@ impl Drop for Proposal {
     }
 }
 
-fn persist(
+pub(super) fn persist(
     path: &Path,
     before: &str,
     after: &str,

@@ -1104,6 +1104,29 @@ async function main() {
     assert(await current);
     assert.deepEqual(Array.from(model.cfg.inter_profile_allow), ['lab/qa <-> backup/help']);
   });
+  await check('structured save identifies the original profile after multiple draft renames', async () => {
+    let sent;
+    const {model} = component('config.html', 'configPage', {
+      qeliConfirm: async () => true,
+      apiFetch: async (_url, opts) => {
+        sent = JSON.parse(opts.body);
+        return {ok:true,revision:'new-revision',requires_restart:true};
+      },
+    });
+    model.cfg.profiles = [{name:'office'}, {name:'backup'}];
+    model.loaded = true;
+    model.revision = 'old-revision';
+    model._original = JSON.stringify(model.cfg);
+    model.rememberProfileNames();
+    assert(await model.renameProfile(0, {value:'temporary'}));
+    assert(await model.renameProfile(0, {value:'HQ'}));
+    model.cfg.profiles.push({name:'new-draft'});
+    assert(await model.renameProfile(2, {value:'lab'}));
+    assert(await model.save());
+    assert.deepEqual(sent.profile_renames, [{from:'office',to:'HQ'}]);
+    assert.equal(sent.expected_revision,'old-revision');
+    assert.equal(model.profileRenames().length,0);
+  });
   await check('a saved firewall mode change requires a full restart even in a container', async () => {
     let full = 0;
     const {model, events} = component('config.html', 'configPage', {

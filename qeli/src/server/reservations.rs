@@ -88,7 +88,7 @@ pub(crate) struct Update<'a> {
     pub edits: &'a ProfileEdits,
 }
 
-pub(super) async fn lock_users_file(
+pub(crate) async fn lock_users_file(
     config: &ServerConfig,
     config_path: &Path,
 ) -> anyhow::Result<Option<crate::util::FileLock>> {

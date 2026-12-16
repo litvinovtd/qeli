@@ -535,7 +535,11 @@ If necessary, set `--sysctl net.ipv4.tcp_moderate_rcvbuf=1` when creating a brid
 container (or the equivalent Compose `sysctls`). With host networking, configure
 these on the host instead. Preserve existing RAM limits; do not copy large
 per-socket budgets blindly to routers. Restart/reconnect for new TCP sockets.
-The image does not modify host sysctl. See the [Linux server tuning guide](../../docs/eng/manuals/CONFIG.md).
+The image does not change these TCP tuning keys. In managed mode the server
+can lease IPv4 forwarding in its own network namespace, including the host
+namespace with host networking, and releases it on worker cleanup. In
+`firewall = external` the platform or administrator owns forwarding.
+See the [Linux server tuning guide](../../docs/eng/manuals/CONFIG.md).
 
 ---
 

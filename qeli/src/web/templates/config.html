@@ -1876,6 +1876,7 @@ function configPage() {
     view: 'form',
     activeTab: '__global',
     _original: '',
+    profileOriginalNames: new WeakMap(),
     rawText: '',
     rawOriginal: '',
     rawPath: '',
@@ -2004,7 +2005,8 @@ function configPage() {
           next.auth.brute_force = Object.assign({enabled:true,max_attempts:5,window_secs:300,lockout_secs:900}, next.auth.brute_force);
           next.web.brute_force = Object.assign({enabled:true,max_attempts:5,window_secs:300,lockout_secs:900}, next.web.brute_force);
           this.normalizeProfiles(next);
-          this.cfg = next; this._original = JSON.stringify(next);
+           this.cfg = next; this._original = JSON.stringify(next);
+           this.rememberProfileNames();
           if (def?.ok === true && def.profile && typeof def.profile === 'object' && !Array.isArray(def.profile)) this.defaultProfile = JSON.parse(JSON.stringify(def.profile));
           else this.defaultsError = 'New profile defaults were not loaded. Reload before adding a profile.';
         }
@@ -2278,6 +2280,7 @@ function configPage() {
       if (forRestart ? this.action !== 'restart' : !this.beginAction('save')) return false;
       const revision = this.revision, owner = this.cfg;
       const submitted = kind === 'raw' ? this.rawText : JSON.stringify(owner);
+      const profileRenames = kind === 'form' ? this.profileRenames() : [];
       const changes = kind === 'raw' ? this.rawChangedLines() : this.changedPaths();
       this.lastSaveNeedsRestart = true;
       try {
@@ -2295,6 +2298,7 @@ function configPage() {
         if (this.destroyed || this.view !== kind || this.revision !== revision || this.cfg !== owner) return false;
         this.saving = true; this.rawError = '';
         const body = kind === 'raw' ? {raw:submitted,expected_revision:revision} : {config:JSON.parse(submitted),expected_revision:revision};
+        if (profileRenames.length) body.profile_renames = profileRenames;
         const r = await this.sendConfigWrite(kind === 'raw' ? 'api/config/raw' : 'api/config', 'PUT', body);
         if (this.destroyed || this.view !== kind || this.revision !== revision || this.cfg !== owner) return false;
         if (r?.confirmation_unknown) {
@@ -2309,6 +2313,7 @@ function configPage() {
         if (kind === 'raw') { this.rawOriginal = submitted; this.dirty = this.rawText !== submitted; }
         else {
           this._original = submitted; this.dirty = JSON.stringify(this.cfg) !== submitted;
+          this.rememberProfileNames();
           if (!this.dirty) this.networkDrafts = new WeakMap();
         }
         this.revision = r.revision; this.needsFullRestart = !!r.needs_full_restart;
@@ -2577,6 +2582,15 @@ function configPage() {
       this.markDirty();
     },
 
+    rememberProfileNames() {
+      this.profileOriginalNames = new WeakMap(this.cfg.profiles.map(profile => [profile, profile.name]));
+    },
+    profileRenames() {
+      return this.cfg.profiles.flatMap(profile => {
+        const from = this.profileOriginalNames.get(profile);
+        return from && from !== profile.name ? [{from, to:profile.name}] : [];
+      });
+    },
     profilePairEndpoints(value) {
       const endpoints = value.split('<->').map(endpoint => endpoint.trim());
       if (endpoints.length !== 2 || endpoints.some(endpoint => endpoint.indexOf('/') < 1)) return null;

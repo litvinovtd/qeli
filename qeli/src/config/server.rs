@@ -141,6 +141,28 @@ pub(crate) fn parse_inter_profile_pair(value: &str) -> anyhow::Result<[ProfilePe
 }
 
 impl ServerConfig {
+    /// Old profile names may designate only one profile. In particular they
+    /// cannot be reused as another enabled *or disabled* profile name.
+    pub(crate) fn validate_profile_aliases(&self) -> anyhow::Result<()> {
+        let mut names: std::collections::HashSet<&str> =
+            self.profiles.iter().map(|p| p.name.as_str()).collect();
+        for profile in &self.profiles {
+            anyhow::ensure!(
+                profile.previous_names.len() <= 32,
+                "profile {:?}: at most 32 acl.previous_name entries are supported",
+                profile.name
+            );
+            for name in &profile.previous_names {
+                anyhow::ensure!(
+                    crate::util::is_valid_profile_name(name) && names.insert(name),
+                    "profile {:?}: invalid or already assigned ACL alias {name:?}",
+                    profile.name
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_inter_profile_policy(&self) -> anyhow::Result<()> {
         use std::collections::HashSet;
         anyhow::ensure!(
@@ -217,6 +239,9 @@ pub struct ProfileConfig {
     /// they connect to.
     #[serde(default)]
     pub identity_key: Option<String>,
+    /// Reservation of prior names for existing user ACLs and owned TUN reuse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_names: Vec<String>,
     /// Whether this profile is active. `true` (default) = bound and served;
     /// `false` = kept in the config but skipped at startup (turn a profile off
     /// without deleting it). Omitting the key keeps the profile enabled.
@@ -256,6 +281,7 @@ impl Default for ProfileConfig {
             performance: ServerPerformanceConfig::default(),
             roaming: RoamingConfig::default(),
             identity_key: None,
+            previous_names: Vec::new(),
             enabled: true,
         }
     }

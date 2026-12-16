@@ -45,6 +45,7 @@ roaming.grace_secs = 51
 roaming.max_orphaned = 77
 roaming.max_orphan_bytes = 8388608
 identity_key = /tmp/id-{tag}.key
+acl.previous_name = archived-{tag}
 bind.address = 192.168.5.5
 bind.port = {port}
 bind.transport = {tp}

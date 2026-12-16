@@ -220,6 +220,7 @@ impl ServerConfig {
         if cfg.profiles.is_empty() {
             anyhow::bail!("server config: at least one [profile:<name>] section is required");
         }
+        cfg.validate_profile_aliases()?;
         cfg.validate_inter_profile_policy()?;
         Ok(cfg)
     }
@@ -460,6 +461,9 @@ fn profile_to(p: &ProfileConfig) -> Section {
     );
     if let Some(k) = &p.identity_key {
         put_str(&mut s, "identity_key", k);
+    }
+    for name in &p.previous_names {
+        s.set("acl.previous_name", name);
     }
     // bind
     put_str(&mut s, "bind.address", &p.bind.address);
@@ -892,6 +896,11 @@ fn profile_from(s: &Section) -> ProfileConfig {
         .get("identity_key")
         .filter(|k| !k.is_empty())
         .map(str::to_string);
+    p.previous_names = s
+        .all("acl.previous_name")
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
     // bind
     p.bind.address = s.str_or("bind.address", &base.bind.address).to_string();
     p.bind.port = s.parse_or("bind.port", base.bind.port);

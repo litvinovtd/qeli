@@ -8628,6 +8628,20 @@ components:
           pattern: ^[0-9a-f]{64}$
         config:
           $ref: '#/components/schemas/ServerConfigInput'
+        profile_renames:
+          type: array
+          maxItems: 32
+          description: Explicit renames from the saved profile name to its name in config. Preserve the key path and previous ACL names. Changes take effect after a worker restart.
+          x-qeli-ru: Явные переименования из сохранённой конфигурации в новую с сохранением пути ключа и прежних имён для прав. Применяются после перезапуска воркера.
+          items:
+            type: object
+            additionalProperties: false
+            required: [from, to]
+            properties:
+              from:
+                type: string
+              to:
+                type: string
       required:
       - expected_revision
       - config
@@ -8893,6 +8907,14 @@ components:
           type:
           - string
           - 'null'
+        previous_names:
+          type: array
+          maxItems: 32
+          readOnly: true
+          items:
+            type: string
+          description: Previous profile names retained for restricted user ACLs.
+          x-qeli-ru: Прежние имена профиля, сохранённые для пользовательских прав.
         enabled:
           type: boolean
         bind:

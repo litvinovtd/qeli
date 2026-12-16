@@ -57,9 +57,15 @@ settings remain active; inspect the file and server log before restarting.
 Repeated `[profile:<name>]`, `[user:<name>]`, and `[group:<name>]` sections in one file
 are rejected before applying changes. Profile names cannot contain commas, `/`,
 or `\`: commas separate entries in a user's `profiles` list, and the name is also part of the default identity key
-path. Rename affected profiles and their references before upgrading; there is
-no automatic rename. To keep an existing key after renaming, explicitly set
-`identity_key` to its old absolute path. The same username may still appear in both inline config and the external users_file; the external entry wins.
+path. Rename invalid names and their references before upgrading. In the
+structured panel, renaming keeps the previous `identity_key` path and reserves
+the old name through a repeated `acl.previous_name` in the profile. Existing
+restricted `profiles` lists in either user source still grant access to the
+renamed profile, without rewriting the users file. A reserved name cannot be
+used by another profile. Apply the saved rename by restarting the VPN worker.
+Profiles with startup/shutdown hooks must be renamed in the trusted INI: keep
+the old absolute `identity_key`, update the hooks and add or migrate the ACL
+references explicitly. The same username may still appear in both inline config and the external users_file; the external entry wins.
 In the INI editor, `<unchanged>` preserves a secret. If the original value cannot be found,
 saving fails and a new value must be entered explicitly.
 
@@ -610,6 +616,11 @@ Deleting a profile in the panel shows its affected pairs before removing them.
 When renaming, explicitly choose whether to remove or transfer the pairs.
 An authenticated non-default `client_subnet` that overlaps another enabled
 profile's VPN pool is refused, even when isolation is off.
+With isolation enabled, overlapping networks behind peers are resolved within
+the source profile first. Without a local owner, more than one foreign profile
+claiming the destination is ambiguous and Qeli drops the packet. Use unique
+prefixes where an administrator's external router must route without a source
+profile context.
 Qeli verifies the live sessions and relays permitted packets through the server, not
 through Direct Peer or system forwarding. The client must route the remote peer
 or its network over the VPN. Exceptions do not override the user's allowed

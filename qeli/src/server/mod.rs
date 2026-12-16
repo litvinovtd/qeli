@@ -2115,6 +2115,22 @@ fn ensure_firewall_mode_trust(
             anyhow::anyhow!("[server] inter-profile policy exceptions require a trusted server config: {reason}")
         })?;
     }
+    ensure_profile_alias_trust(config, trust)
+}
+
+fn ensure_profile_alias_trust(
+    config: &ServerConfig,
+    trust: &crate::config_source::CommandTrust,
+) -> anyhow::Result<()> {
+    if config
+        .profiles
+        .iter()
+        .any(|profile| !profile.previous_names.is_empty())
+    {
+        trust.check().map_err(|why| {
+            anyhow::anyhow!("acl.previous_name requires a trusted server config: {why}")
+        })?;
+    }
     Ok(())
 }
 
@@ -2376,6 +2392,7 @@ fn validate_configured_interface(profile: &str, key: &str, value: &str) -> anyho
 }
 
 pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
+    config.validate_profile_aliases()?;
     config.validate_inter_profile_policy()?;
     // Match worker startup in check-config, panel saves and restart preflight.
     if config.profiles.is_empty() {
@@ -4276,6 +4293,7 @@ pub fn load_users_db(config: &ServerConfig) -> anyhow::Result<UsersDb> {
     };
     if !has_inline {
         db.validate_group_references()?;
+        project_user_profile_names(config, &mut db);
         validate_static_address_sources(config, &db)?;
         return Ok(db);
     }
@@ -4310,6 +4328,7 @@ pub fn load_users_db(config: &ServerConfig) -> anyhow::Result<UsersDb> {
     // silently remove every inherited restriction.
     db.validate_network_fields()?;
     db.validate_group_references()?;
+    project_user_profile_names(config, &mut db);
     validate_static_address_sources(config, &db)?;
     Ok(db)
 }
@@ -4360,8 +4379,65 @@ pub fn effective_users_from_external(
     db.validate_network_fields()?;
     db.validate_access_controls()?;
     db.validate_group_references()?;
+    project_user_profile_names(config, &mut db);
     validate_static_address_sources(config, &db)?;
     Ok(db)
+}
+
+/// Keep the users file untouched. Canonicalize aliases only in the effective
+/// view; in particular a restricted allowlist never becomes unrestricted.
+fn project_user_profile_names(config: &ServerConfig, db: &mut UsersDb) {
+    let aliases: HashMap<&str, &str> = config
+        .profiles
+        .iter()
+        .flat_map(|profile| {
+            profile
+                .previous_names
+                .iter()
+                .map(|alias| (alias.as_str(), profile.name.as_str()))
+        })
+        .collect();
+    if aliases.is_empty() {
+        return;
+    }
+    for user in &mut db.users {
+        for name in &mut user.profiles {
+            if let Some(current) = aliases.get(name.as_str()) {
+                *name = (*current).to_owned();
+            }
+        }
+        let mut seen = HashSet::new();
+        user.profiles.retain(|name| seen.insert(name.clone()));
+    }
+}
+
+fn worker_auth_profiles(startup: &ServerConfig, pending: &ServerConfig) -> Vec<ProfileConfig> {
+    let reserved: HashSet<&str> = startup
+        .profiles
+        .iter()
+        .flat_map(|profile| {
+            std::iter::once(profile.name.as_str())
+                .chain(profile.previous_names.iter().map(String::as_str))
+        })
+        .collect();
+    let mut profiles = startup.profiles.clone();
+    for profile in &mut profiles {
+        // A pending rename keeps the same key. Resolve edits made against its
+        // new name back to the running profile without borrowing any other
+        // live profile's namespace.
+        if let Some(pending) = pending.profiles.iter().find(|candidate| {
+            candidate.previous_names.contains(&profile.name)
+                && profile_identity_path(candidate) == profile_identity_path(profile)
+        }) {
+            profile.previous_names.extend(
+                std::iter::once(&pending.name)
+                    .chain(pending.previous_names.iter())
+                    .filter(|name| !reserved.contains(name.as_str()))
+                    .cloned(),
+            );
+        }
+    }
+    profiles
 }
 
 /// Refuse to start on config values that were PRESENT but not understood.
@@ -4590,12 +4666,23 @@ async fn run_worker_inner(
     network_lease.arm();
     if managed_firewall {
         crate::profile_teardown::blocking("qeli-start-cleanup", nat::cleanup_all).await??;
-        // The Docker bootstrap is a network mutation too. Only the worker,
-        // after namespace admission and successful recovery, may do it.
+        // Use the ordinary server IPv4 lease so Docker bootstrap and profile
+        // NAT/routing share the original value and the same terminal cleanup.
         if std::env::var_os("QELI_DOCKER_ENTRYPOINT").as_deref() == Some(std::ffi::OsStr::new("1"))
-            && std::fs::write("/proc/sys/net/ipv4/ip_forward", b"1\n").is_err()
+            && state.config.profiles.iter().any(|profile| {
+                profile.enabled && profile.tun.ip_mode != crate::config::server::IpMode::Ipv6
+            })
         {
-            log::info!("Docker: could not set ip_forward; configure it on the container if needed");
+            let enabled = crate::profile_teardown::blocking(
+                "qeli-docker-ipv4-forward",
+                nat::enable_ip_forward,
+            )
+            .await?;
+            if !enabled {
+                log::info!(
+                    "Docker: could not acquire ip_forward; configure it on the container if needed"
+                );
+            }
         }
     }
     let control_listener = control_socket
@@ -5800,10 +5887,30 @@ async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
         log::error!("SIGHUP: {error} — keeping current auth state");
         return false;
     }
+    if let Err(error) = ensure_profile_alias_trust(&new_config, &new_trust) {
+        log::error!("SIGHUP: {error} — keeping current auth state");
+        return false;
+    }
     // Take the auth lease before reading the file. Otherwise a control-side
     // password reset could commit between this read and publishing the snapshot.
+    // A rename on disk is not a running profile rename. Until the worker
+    // restarts, ACLs must resolve against the names that still own sessions.
+    let mut auth_config = new_config.clone();
+    if state.worker_tx.is_none()
+        && (state
+            .config
+            .profiles
+            .iter()
+            .any(|p| !p.previous_names.is_empty())
+            || new_config
+                .profiles
+                .iter()
+                .any(|p| !p.previous_names.is_empty()))
+    {
+        auth_config.profiles = worker_auth_profiles(&state.config, &new_config);
+    }
     let mut auth = state.live_auth_config.write().await;
-    let db = match load_users_db_for_runtime(&new_config) {
+    let db = match load_users_db_for_runtime(&auth_config) {
         Ok(db) => db,
         Err(error) => {
             log::error!(
@@ -6884,9 +6991,14 @@ fn profile_dns_bind_error(
 ) -> anyhow::Error {
     let address = crate::util::join_host_port(address, port);
     let hint = if redirects {
-        "Free the port, or set a different dns.port if the managed firewall can redirect port 53."
+        format!("Free port {port}, or set a different dns.port if the managed firewall can redirect port 53.")
     } else {
-        "Free port 53 or disable the built-in DNS proxy and advertise a reachable resolver. Qeli does not install a DNS port redirect in this mode."
+        let redirect = if port != 53 {
+            format!(" Keep the administrator-managed redirect from port 53 to {port} in sync.")
+        } else {
+            String::new()
+        };
+        format!("Free port {port} or disable the built-in DNS proxy and advertise a reachable resolver. Qeli does not install a DNS port redirect in this mode.{redirect}")
     };
     anyhow::anyhow!(
         "profile '{profile}': cannot bind {transport} DNS listener on {address}: {error}. {hint}"
@@ -9029,6 +9141,34 @@ mod tests {
     }
 
     #[test]
+    fn pending_rename_acl_does_not_revoke_running_sessions_or_borrow_other_names() {
+        let current =
+            crate::config::parse_server_config("[profile:office]\n[profile:backup]\n").unwrap();
+        let mut pending = current.clone();
+        pending.profiles[0].name = "new-office".into();
+        pending.profiles[0].previous_names = vec!["office".into(), "backup".into()];
+        pending.profiles[0].identity_key = Some(profile_identity_path(&current.profiles[0]));
+        let active = ServerConfig {
+            profiles: worker_auth_profiles(&current, &pending),
+            ..current
+        };
+        let mut db = UsersDb {
+            users: vec![crate::config::users::UserEntry {
+                profiles: vec!["new-office".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        project_user_profile_names(&active, &mut db);
+        assert_eq!(db.users[0].profiles, ["office"]);
+        assert!(!active.profiles[0]
+            .previous_names
+            .iter()
+            .any(|name| name == "backup"));
+        assert!(pending.validate_profile_aliases().is_err());
+    }
+
+    #[test]
     fn inter_profile_mtu_uses_the_recipient_tun_ceiling_without_a_report() {
         assert_eq!(inter_profile_mtu(None, 1280), Some(1280));
         assert_eq!(inter_profile_mtu(Some(1280), 1400), Some(1280));
@@ -9052,6 +9192,12 @@ mod tests {
                 .to_string();
         assert!(managed.contains("10.0.0.1:5300"));
         assert!(managed.contains("different dns.port"));
+        let manual =
+            profile_dns_bind_error("office", "TCP", "fd42::1", 5353, false, "address in use")
+                .to_string();
+        assert!(manual.contains("Free port 5353"));
+        assert!(manual.contains("redirect from port 53 to 5353"));
+        assert!(!manual.contains("Free port 53 or"));
     }
 
     #[test]

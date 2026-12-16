@@ -23,6 +23,12 @@
   учитывает `external`. При удалении или переименовании профиля панель показывает
   затронутые исключения и не переносит их без явного выбора.
 
+- **Переименование и маршруты за пирами.** Панель сохраняет ключ профиля и
+  пользовательские права при переименовании. При пересечении сетей за пирами
+  приоритет у профиля отправителя; неоднозначные чужие назначения блокируются.
+  Bootstrap Docker использует штатную аренду IPv4-форвардинга, а ошибка DNS
+  в IPv6 `manual` подсказывает фактический порт.
+
 - **Панель: выбор режима фаервола.** В «Конфигурация → Форма → Общие настройки»
   можно выбрать `managed` или `external`. При сохранённом изменении панель
   показывает, что нужен полный перезапуск Qeli (в контейнере — перезапуск контейнера).
@@ -328,6 +334,12 @@
   only after acquiring the network namespace. DNS bind errors account for
   external ownership, and profile removal or rename shows affected exceptions
   without silently transferring them.
+
+- **Renames and peer routes.** Profile renames keep the server key and account
+  permissions. Local peer networks take precedence over overlapping foreign
+  networks, and ambiguous foreign routes are denied. Docker bootstrap uses
+  the normal IPv4 forwarding lease, and manual IPv6 DNS errors identify the
+  actual port.
 
 - **Direct Peer compatibility.** The server and both clients must support the
   updated protocol for direct TCP/UDP. ALPN is omitted; peers confirm the version

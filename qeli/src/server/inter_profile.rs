@@ -121,6 +121,18 @@ impl Policy {
             return Some(Foreign::Blocked);
         }
 
+        // The source profile is the routing context. If it has an actual
+        // local owner (not a /0 exit), a remote claim cannot shadow it,
+        // even when that claim is more specific.
+        let local_profile = registry.read().await.get(local).cloned();
+        if let Some(profile) = local_profile {
+            if profile.has_client_subnets.load(Ordering::Acquire)
+                && peer_at(&*profile.sessions.read().await, address).is_some()
+            {
+                return None;
+            }
+        }
+
         let mut result = None;
         // Do not hold the registry lock while acquiring a session lock. Avoid
         // walking session maps altogether for profiles that have never had iroutes.
@@ -133,12 +145,13 @@ impl Policy {
                 if !profile.has_client_subnets.load(Ordering::Acquire) {
                     continue;
                 }
-                let session = profile
-                    .sessions
-                    .read()
-                    .await
-                    .source_route_lookup(address)
-                    .cloned();
+                let session = {
+                    let sessions = profile.sessions.read().await;
+                    sessions
+                        .source_route_lookup(address)
+                        .filter(|session| sessions.is_current_owner(session))
+                        .cloned()
+                };
                 if let Some(session) = session {
                     if result.is_some() {
                         return Some(Foreign::Blocked);

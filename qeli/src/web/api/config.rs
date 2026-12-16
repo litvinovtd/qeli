@@ -1296,6 +1296,87 @@ pub async fn apply_quickstart_profile(
     })))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileRename {
+    from: String,
+    to: String,
+}
+
+fn preserve_profile_rename_state(
+    current: &crate::config::server::ServerConfig,
+    next: &mut crate::config::server::ServerConfig,
+    renames: &[ProfileRename],
+    users: Option<&crate::config::users::UsersDb>,
+) -> anyhow::Result<()> {
+    use std::collections::{HashMap, HashSet};
+
+    anyhow::ensure!(renames.len() <= 32, "at most 32 profile renames per save");
+    anyhow::ensure!(
+        renames.is_empty() || current.auth.users_file == next.auth.users_file,
+        "save changes to auth.users_file separately from a profile rename"
+    );
+    let mut by_target = HashMap::new();
+    let mut sources = HashSet::new();
+    for edit in renames {
+        anyhow::ensure!(
+            crate::util::is_valid_profile_name(&edit.from)
+                && crate::util::is_valid_profile_name(&edit.to)
+                && edit.from != edit.to,
+            "invalid profile rename"
+        );
+        anyhow::ensure!(
+            sources.insert(edit.from.as_str()) && !by_target.contains_key(edit.to.as_str()),
+            "duplicate profile rename source or destination"
+        );
+        let source = current
+            .profiles
+            .iter()
+            .find(|p| p.name == edit.from)
+            .ok_or_else(|| anyhow::anyhow!("unknown profile to rename: {:?}", edit.from))?;
+        anyhow::ensure!(
+            !next.profiles.iter().any(|p| p.name == edit.from)
+                && next.profiles.iter().any(|p| p.name == edit.to)
+                && !current
+                    .profiles
+                    .iter()
+                    .any(|p| p.name == edit.to || p.previous_names.contains(&edit.to)),
+            "rename destination {:?} is not a new, unreserved name",
+            edit.to
+        );
+        anyhow::ensure!(
+            source.routing.post_up.is_empty() && source.routing.post_down.is_empty(),
+            "profile {:?} has file-only lifecycle hooks; rename it in the trusted INI",
+            source.name
+        );
+        let users = users.ok_or_else(|| anyhow::anyhow!("current user ACLs are unavailable"))?;
+        anyhow::ensure!(
+            !users.users.iter().chain(next.auth.users.iter()).any(|user| user.profiles.contains(&edit.to)),
+            "rename destination {:?} already appears in a user allowlist; review those permissions first",
+            edit.to
+        );
+        by_target.insert(edit.to.as_str(), source);
+    }
+
+    for profile in &mut next.profiles {
+        if let Some(source) = by_target.get(profile.name.as_str()) {
+            profile.previous_names = source.previous_names.clone();
+            profile.previous_names.push(source.name.clone());
+            profile.identity_key = Some(crate::server::profile_identity_path(source));
+        } else {
+            // These are server-maintained fields. The structured API cannot
+            // introduce or silently discard alias ownership by editing JSON.
+            profile.previous_names = current
+                .profiles
+                .iter()
+                .find(|p| p.name == profile.name)
+                .map(|p| p.previous_names.clone())
+                .unwrap_or_default();
+        }
+    }
+    next.validate_profile_aliases()
+}
+
 pub async fn put_config(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
@@ -1340,6 +1421,17 @@ pub async fn put_config(
     if let Some(conflict) = revision_conflict(&body, &current_raw_for_revision) {
         return Ok(Json(conflict));
     }
+    let renames: Vec<ProfileRename> = match body.get("profile_renames") {
+        Some(value) => match serde_json::from_value(value.clone()) {
+            Ok(value) => value,
+            Err(error) => {
+                return Ok(Json(super::err_json(format!(
+                    "invalid profile_renames: {error}"
+                ))))
+            }
+        },
+        None => Vec::new(),
+    };
 
     // Deserialize-validate the structure first.
     let mut parsed: crate::config::server::ServerConfig =
@@ -1575,8 +1667,31 @@ pub async fn put_config(
         Ok(raw) => raw,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    let _rename_users_lock;
     match crate::config::parse_server_config(&current_for_secrets).ok() {
         Some(cur) => {
+            let users = if renames.is_empty() {
+                None
+            } else {
+                _rename_users_lock =
+                    match crate::server::reservations::lock_users_file(&cur, &canon).await {
+                        Ok(lock) => lock,
+                        Err(error) => {
+                            return Ok(Json(super::err_json(format!(
+                                "cannot lock profile ACLs: {error:#}"
+                            ))))
+                        }
+                    };
+                match super::effective_users(&cur) {
+                    Ok(users) => Some(users),
+                    Err(error) => return Ok(Json(super::err_json(error))),
+                }
+            };
+            if let Err(error) =
+                preserve_profile_rename_state(&cur, &mut parsed, &renames, users.as_ref())
+            {
+                return Ok(Json(super::err_json(error.to_string())));
+            }
             for p in &mut parsed.profiles {
                 let (up, down) = cur
                     .profiles
@@ -1613,7 +1728,10 @@ pub async fn put_config(
         None => {
             // Can't read the current config to preserve secrets: if inline users exist,
             // refuse rather than overwrite them with empty hashes and lock everyone out.
-            if !parsed.auth.users.is_empty() {
+            if !parsed.auth.users.is_empty()
+                || !renames.is_empty()
+                || parsed.profiles.iter().any(|p| !p.previous_names.is_empty())
+            {
                 return Ok(Json(super::err_json(
                     "cannot save: current config is unreadable, so inline [user:*] passwords \
                      can't be preserved — refusing to overwrite and lock users out",
@@ -1729,16 +1847,23 @@ pub async fn put_config(
         Ok(None) => {}
         Err(error) => return Ok(Json(super::err_json(error))),
     }
-    let published = match super::profile_config::publish(
-        &state,
-        &canon,
-        _file_write_guard,
-        &current_raw_for_revision,
-        &config_str,
-        &reparsed,
-    )
-    .await
-    {
+    // Renames are a single cold configuration publication. No worker may
+    // apply a subset (DNS, pools, admission) using the other profile name.
+    let publication = if renames.is_empty() {
+        super::profile_config::publish(
+            &state,
+            &canon,
+            _file_write_guard,
+            &current_raw_for_revision,
+            &config_str,
+            &reparsed,
+        )
+        .await
+    } else {
+        super::profile_config::persist(&canon, &current_raw_for_revision, &config_str, None)
+            .map_err(|error| super::err_json(format!("{error:#}")))
+    };
+    let published = match publication {
         Ok(published) => published,
         Err(reply) => return Ok(Json(reply)),
     };
@@ -2961,6 +3086,84 @@ pub async fn restore_config_history(
 #[cfg(test)]
 mod raw_secret_tests {
     use super::*;
+
+    #[test]
+    fn profile_rename_preserves_the_key_and_both_user_acl_sources() {
+        let current = crate::config::parse_server_config(
+            "[profile:office]\nacl.previous_name = oldest\n\
+             [profile:backup]\n\
+             [user:inline]\npassword_hash = hash\nprofiles = oldest\n",
+        )
+        .unwrap();
+        let external = crate::config::users::UsersDb {
+            users: vec![crate::config::users::UserEntry {
+                username: "file-user".into(),
+                profiles: vec!["office".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let allowed_before =
+            super::super::effective_users_from_external(&current, external.clone()).unwrap();
+        let mut next = current.clone();
+        next.profiles[0].name = "office-new".into();
+        next.profiles[0].identity_key = Some("/etc/qeli/identity/unrelated.key".into());
+        next.profiles[0].previous_names = vec!["invented".into()];
+        let rename = ProfileRename {
+            from: "office".into(),
+            to: "office-new".into(),
+        };
+        preserve_profile_rename_state(&current, &mut next, &[rename], Some(&allowed_before))
+            .unwrap();
+        let disk = crate::config::parse_server_config(&next.to_ini_string()).unwrap();
+        assert_eq!(
+            crate::server::profile_identity_path(&disk.profiles[0]),
+            crate::server::profile_identity_path(&current.profiles[0])
+        );
+        assert_eq!(disk.profiles[0].previous_names, ["oldest", "office"]);
+        let effective =
+            super::super::effective_users_from_external(&disk, external.clone()).unwrap();
+        for user in effective.users {
+            assert!(user.allowed_on_profile("office-new"));
+            assert!(!user.allowed_on_profile("backup"));
+        }
+        assert_eq!(external.users[0].profiles, ["office"]);
+        assert_eq!(disk.auth.users[0].profiles, ["oldest"]);
+    }
+
+    #[test]
+    fn profile_rename_refuses_stale_acl_names_or_file_only_hooks() {
+        let mut current = crate::config::parse_server_config("[profile:office]\n").unwrap();
+        let mut next = current.clone();
+        next.profiles[0].name = "office-new".into();
+        let mut users = crate::config::users::UsersDb {
+            users: vec![crate::config::users::UserEntry {
+                profiles: vec!["office-new".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rename = [ProfileRename {
+            from: "office".into(),
+            to: "office-new".into(),
+        }];
+        assert!(
+            preserve_profile_rename_state(&current, &mut next, &rename, Some(&users))
+                .unwrap_err()
+                .to_string()
+                .contains("already appears")
+        );
+        assert!(next.profiles[0].identity_key.is_none());
+        users.users.clear();
+        current.profiles[0].routing.post_down = "true".into();
+        assert!(
+            preserve_profile_rename_state(&current, &mut next, &rename, Some(&users))
+                .unwrap_err()
+                .to_string()
+                .contains("lifecycle hooks")
+        );
+        assert!(next.profiles[0].identity_key.is_none());
+    }
 
     const SAMPLE: &str = "[web]\nusername = admin\npassword_hash = $argon2id$v=19$m=19456,t=2,p=1$abc$def\n\n[user:alice]\npassword_hash = $argon2id$alice\npassword_enc = ZW5jcnlwdGVk\n\n[user:bob]\npassword_hash = $argon2id$bob\n";
 
