@@ -451,6 +451,21 @@ async function main() {
     assert.equal(model.peerRejectionPair(entry),
       'office-a (10.77.0.2) ↔ office-b (10.77.0.3) · Ожидание очереди согласования LAN · 3 с');
   });
+  await check('direct-peer path badges keep stale, unsupported and server reports neutral', () => {
+    const {model} = component('transport.html','transportHealthPage');
+    const endpoint = {telemetry_supported:true,report:{path:'udp',reason:'udp_verified'}};
+    assert.equal(model.peerReportClass(endpoint),'badge-udp');
+    assert.equal(model.peerReportClass({...endpoint,report:{path:'tcp'}}),'badge-tcp');
+    for (const value of [
+      {...endpoint,report:{path:'server'}},
+      {...endpoint,report:{path:'udp',stale:true}},
+      {...endpoint,report:null},
+      {...endpoint,telemetry_supported:false},
+    ]) assert.equal(model.peerReportClass(value),'badge-off');
+    assert.match(model.reportLabel({...endpoint,report:{path:'udp',stale:true}}),/Stale report/);
+    assert.equal(model.reportLabel({...endpoint,report:null}),'Waiting for client report');
+    assert.equal(model.reportLabel({...endpoint,telemetry_supported:false}),'Client telemetry unavailable');
+  });
   await check('direct peers show per-direction time only for fresh direct reports', () => {
     const {model, html} = component('transport.html', 'transportHealthPage');
     assert(html.includes('<span>Direct path since</span>'));

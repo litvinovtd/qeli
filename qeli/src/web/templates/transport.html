@@ -394,44 +394,65 @@
                     <button type="button" class="btn btn-ghost btn-sm" :disabled="peerLoading || peers.offset + peers.page_size >= peers.total" @click="peerPage(1)">Next</button>
                   </nav>
                   <template x-for="pair in peers.pairs" :key="pair.id">
-                    <div class="transport-peer-pair">
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <div class="text-sm" x-text="pairAccounts(pair)"></div>
-                        <button class="btn btn-ghost btn-sm" :disabled="!canChangePairs" @click="pausePair(pair.endpoints[0].user, pair.endpoints[1].user)">Pause pair</button>
-                      </div>
-                      <div class="transport-detail-note">
-                        <span x-text="peerLabel(pair.status) + ' · ' + peerAge(pair.remaining_secs)"></span>
-                        <span>Renewals</span> <span x-text="pair.renewals"></span>
-                        <span x-show="pair.renewing">Renewal pending</span>
-                      </div>
-                      <template x-for="(endpoint, index) in pair.endpoints" :key="endpoint.vpn_address">
-                        <div class="text-xs break-words">
-                          <div x-text="endpoint.vpn_address + ' → ' + pair.endpoints[1-index].vpn_address + ' · ' + reportLabel(endpoint)"></div>
-                          <div x-show="endpoint.announced_endpoint || endpoint.observed_udp_endpoint"
-                               class="flex flex-wrap gap-x-3 text-slate-400">
-                            <span x-show="endpoint.announced_endpoint">
-                              <span>Announced external address</span>
-                              <code x-text="endpoint.announced_endpoint" data-i18n-skip></code>
-                            </span>
-                            <span x-show="endpoint.observed_udp_endpoint">
-                              <span>UDP address seen by server</span>
-                              <code x-text="endpoint.observed_udp_endpoint" data-i18n-skip></code>
-                            </span>
-                          </div>
-                          <div x-show="peerDirectSince(endpoint)" class="text-slate-400">
-                            <span>Direct path since</span>
-                            <time :datetime="peerDirectSinceIso(endpoint)" x-text="peerDirectSinceText(endpoint)" data-i18n-skip></time>
-                          </div>
-                          <div x-show="endpoint.report" class="text-slate-400">
-                            <span x-text="peerReportAge(endpoint)"></span> ·
-                            <span x-text="peerReportTraffic(endpoint)"></span> ·
-                            <span>Selected server path</span> <span x-text="peerRelayTraffic(endpoint)"></span>
-                          </div>
-                          <div x-show="peerReportCiphers(endpoint)" class="text-slate-400" x-text="peerReportCiphers(endpoint)"></div>
-                          <div x-show="pair.lan" class="text-slate-400" x-text="peerLanPrefixes(pair, index)"></div>
+                    <article class="transport-peer-pair" :aria-label="pairAccounts(pair)">
+                      <header class="transport-peer-header">
+                        <div class="transport-peer-heading">
+                          <h4 class="transport-peer-title" x-text="pairAccounts(pair)" data-i18n-skip></h4>
+                          <button type="button" class="btn btn-ghost btn-sm" :disabled="!canChangePairs" @click="pausePair(pair.endpoints[0].user, pair.endpoints[1].user)">Pause pair</button>
                         </div>
-                      </template>
-                    </div>
+                        <div class="transport-peer-grant">
+                          <span class="badge" :class="pair.status === 'authorized' ? 'badge-on' : 'badge-off'" x-text="peerLabel(pair.status)"></span>
+                          <span x-text="peerAge(pair.remaining_secs)"></span>
+                          <span x-show="pair.renewing">Renewal pending</span>
+                        </div>
+                      </header>
+                      <div class="transport-peer-directions">
+                        <template x-for="(endpoint, index) in pair.endpoints" :key="endpoint.vpn_address">
+                          <section class="transport-peer-direction" :aria-label="endpoint.user + ' → ' + pair.endpoints[1-index].user">
+                            <h5 class="transport-peer-direction-title" x-text="endpoint.user + ' → ' + pair.endpoints[1-index].user" data-i18n-skip></h5>
+                            <p class="transport-peer-vpn font-mono" x-text="endpoint.vpn_address + ' → ' + pair.endpoints[1-index].vpn_address" data-i18n-skip></p>
+                            <dl class="transport-peer-addresses">
+                              <div>
+                                <dt>Announced external address</dt>
+                                <dd><code x-text="endpoint.announced_endpoint || '—'" data-i18n-skip></code></dd>
+                              </div>
+                              <div>
+                                <dt>UDP address seen by server</dt>
+                                <dd><code x-text="endpoint.observed_udp_endpoint || '—'" data-i18n-skip></code></dd>
+                              </div>
+                            </dl>
+                            <span class="badge transport-peer-path" :class="peerReportClass(endpoint)" x-text="reportLabel(endpoint)"></span>
+                            <dl class="transport-peer-metrics" x-show="endpoint.report">
+                              <div><dt>Client report age</dt><dd x-text="peerReportAge(endpoint)"></dd></div>
+                              <div x-show="peerDirectSince(endpoint)">
+                                <dt><span>Direct path since</span></dt>
+                                <dd><time :datetime="peerDirectSinceIso(endpoint)" x-text="peerDirectSinceText(endpoint)" data-i18n-skip></time></dd>
+                              </div>
+                              <div><dt>Peer traffic</dt><dd x-text="peerReportTraffic(endpoint)" data-i18n-skip></dd></div>
+                              <div><dt>Server path bytes</dt><dd x-text="peerRelayTraffic(endpoint)" data-i18n-skip></dd></div>
+                            </dl>
+                          </section>
+                        </template>
+                      </div>
+                      <details class="transport-peer-details">
+                        <summary>Technical details</summary>
+                        <div class="transport-peer-details-body">
+                          <p class="transport-peer-renewals"><span>Renewals</span> <strong x-text="pair.renewals" data-i18n-skip></strong></p>
+                          <div class="transport-peer-diagnostics">
+                            <template x-for="(endpoint, index) in pair.endpoints" :key="endpoint.vpn_address">
+                              <section class="transport-peer-diagnostic">
+                                <h5 class="transport-peer-direction-title" x-text="endpoint.user" data-i18n-skip></h5>
+                                <p x-show="peerReportCiphers(endpoint)" class="transport-peer-ciphers" x-text="peerReportCiphers(endpoint)" data-i18n-skip></p>
+                                <div x-show="pair.lan" class="transport-peer-subnets">
+                                  <span>Client subnets</span>
+                                  <p x-text="peerLanPrefixes(pair, index)" data-i18n-skip></p>
+                                </div>
+                              </section>
+                            </template>
+                          </div>
+                        </div>
+                      </details>
+                    </article>
                   </template>
                 </div>
               </template>
@@ -822,6 +843,11 @@ function transportHealthPage() {
     peerRejectionPair(entry) {
       const endpoints = entry.endpoints.map(endpoint => endpoint.user + ' (' + endpoint.vpn_address + ')');
       return endpoints.join(' ↔ ') + ' · ' + this.peerLabel(entry.reason) + ' · ' + this.peerAge(entry.age_secs);
+    },
+    peerReportClass(endpoint) {
+      const report = endpoint.report;
+      if (!endpoint.telemetry_supported || !report || report.stale) return 'badge-off';
+      return {udp:'badge-udp', tcp:'badge-tcp'}[report.path] || 'badge-off';
     },
     peerDirectSince(endpoint) {
       const report = endpoint.report;
