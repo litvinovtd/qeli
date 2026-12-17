@@ -420,7 +420,7 @@ pub(crate) fn diff(before: &str, after: &str) -> Details {
             key.as_str()
         };
         let field = clipped(
-            &format!("{section} {key}").trim().to_owned(),
+            format!("{section} {key}").trim(),
             192,
             &mut details.truncated,
         );

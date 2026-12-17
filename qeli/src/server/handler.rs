@@ -1784,7 +1784,6 @@ where
                     client_ip,
                     &session,
                     &server_tun,
-                    &username,
                     &profile.name,
                     &tun_tx.profile_policy,
                 ));
@@ -6139,10 +6138,10 @@ pub(super) fn register_client_subnets(
     client_ip: std::net::IpAddr,
     session: &std::sync::Arc<SessionShared>,
     server_tun_addresses: &[std::net::IpAddr],
-    username: &str,
     profile_name: &str,
     policy: &super::inter_profile::Policy,
 ) -> Vec<String> {
+    let username = session.username.as_str();
     let mut programmed = Vec::new();
     for cidr in client_subnets {
         if !client_subnet_family_active(

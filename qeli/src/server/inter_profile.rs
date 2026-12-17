@@ -106,15 +106,14 @@ impl Policy {
             return None;
         }
         let found = self.foreign_pool(local, address);
-        if found.is_none() {
-            if self.pools.iter().any(|(name, pools)| {
+        if found.is_none()
+            && (self.pools.iter().any(|(name, pools)| {
                 name == local && pools.iter().any(|net| net.contains(&address))
-            }) || !self.has_iroutes.load(Ordering::Acquire)
-            {
-                // A pool (including its gateway and unleased addresses) is
-                // never superseded by an iroute belonging to a different profile.
-                return None;
-            }
+            }) || !self.has_iroutes.load(Ordering::Acquire))
+        {
+            // A pool (including its gateway and unleased addresses) is
+            // never superseded by an iroute belonging to a different profile.
+            return None;
         }
         let registry = match self.profiles.upgrade() {
             Some(registry) => registry,

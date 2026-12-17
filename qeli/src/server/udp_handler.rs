@@ -5360,7 +5360,6 @@ async fn handle_udp_auth(
             client_ip,
             &writer_session,
             &server_tun,
-            &writer_session.username,
             &profile.name,
             &tun_tx.profile_policy,
         );
