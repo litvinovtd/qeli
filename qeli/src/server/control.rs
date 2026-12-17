@@ -1548,7 +1548,11 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             ok: true,
             error: None,
             clients: None,
-            message: Some(super::profile_status::snapshot(state, req.config_revision.as_deref()).await.to_string()),
+            message: Some(
+                super::profile_status::snapshot(state, req.config_revision.as_deref())
+                    .await
+                    .to_string(),
+            ),
         },
         "queue-stats" => {
             let profiles = state.profiles.read().await;

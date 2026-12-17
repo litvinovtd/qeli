@@ -432,7 +432,11 @@ mod tests {
         limits.new_session_rate_window_secs += 1;
         super::super::live_profile::Limits::from_profile(&saved.profiles[0])
             .write_to(&mut active.profiles[0]);
-        let running = active.profiles.iter().map(|p| (p.name.clone(), p.clone())).collect();
+        let running = active
+            .profiles
+            .iter()
+            .map(|p| (p.name.clone(), p.clone()))
+            .collect();
         assert_eq!(pending_settings(&running, &saved)["old"], false);
         saved.profiles[0].performance.connection.idle_timeout_secs += 1;
         assert_eq!(pending_settings(&running, &saved)["old"], true);
