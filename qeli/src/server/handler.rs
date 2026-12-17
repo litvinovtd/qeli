@@ -5146,13 +5146,16 @@ pub fn build_routes_json_pub(
     build_routes_json_for_user(pcfg, users_db, username, assigned)
 }
 
-/// Account addresses take precedence over profile reservations.
+/// A live profile reservation overrides the legacy account address for this family.
 fn resolve_static_ip(
     users_db: &crate::config::users::UsersDb,
     profile: &str,
     username: &str,
     reserved: Option<std::net::Ipv4Addr>,
 ) -> anyhow::Result<Option<std::net::Ipv4Addr>> {
+    if reserved.is_some() {
+        return Ok(reserved);
+    }
     let Some(configured) = users_db
         .find_user(username)
         .and_then(|u| u.static_ip.clone())
@@ -5174,15 +5177,18 @@ fn resolve_static_ip(
         })
 }
 
-/// Resolve a user's fixed IPv6 tunnel address from the live user database, falling back
-/// to the profile-level IPv6 reservation. Pool membership and exclusions are enforced by
-/// the allocator under the same lock as the IPv4 side of a dual allocation.
+/// Prefer the live profile's IPv6 reservation, falling back to the legacy account
+/// address. Pool membership and exclusions are enforced by the allocator under the
+/// same lock as the IPv4 side of a dual allocation.
 fn resolve_static_ipv6(
     users_db: &crate::config::users::UsersDb,
     profile: &str,
     username: &str,
     reserved: Option<std::net::Ipv6Addr>,
 ) -> anyhow::Result<Option<std::net::Ipv6Addr>> {
+    if reserved.is_some() {
+        return Ok(reserved);
+    }
     let Some(configured) = users_db
         .find_user(username)
         .and_then(|user| user.static_ipv6.clone())
@@ -5788,6 +5794,130 @@ mod auth_ok_prefix_tests {
             crate::protocol::auth_routes::decode(body["routes_v1"].as_str().unwrap()).unwrap(),
             serde_json::json!(long)
         );
+    }
+
+    #[test]
+    fn profile_reservation_precedence_is_independent_for_ipv4_and_ipv6() {
+        use crate::config::server::IpMode;
+        use crate::config::users::{UserEntry, UsersDb};
+        use crate::server::pool::AssignedAddresses;
+
+        let users = UsersDb {
+            users: vec![UserEntry {
+                username: "alice".into(),
+                enabled: true,
+                static_ip: Some("10.9.0.10".into()),
+                static_ipv6: Some("fd71:e1:1234:1::10".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let old4 = Some("10.9.0.10".parse().unwrap());
+        let old6 = Some("fd71:e1:1234:1::10".parse().unwrap());
+        let new4 = Some("10.9.0.11".parse().unwrap());
+        let new6 = Some("fd71:e1:1234:1::11".parse().unwrap());
+        for (reserved4, reserved6, expected) in [
+            (None, None, (old4, old6)),
+            (new4, None, (new4, old6)),
+            (None, new6, (old4, new6)),
+            (new4, new6, (new4, new6)),
+        ] {
+            let reserved = AssignedAddresses {
+                ipv4: reserved4,
+                ipv6: reserved6,
+            };
+            assert_eq!(
+                resolve_static_addresses(&users, "edge", "alice", IpMode::Dual, reserved).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_reservation_changes_keep_live_leases_until_reconnect() {
+        use crate::config::server::{IpMode, ProfileConfig, ServerConfig};
+        use crate::config::users::{UserEntry, UsersDb};
+        use crate::server::pool::{AssignedAddresses, IpPool};
+
+        let mut profile = ProfileConfig::baseline();
+        profile.tun.ip_mode = IpMode::Dual;
+        profile.tun.ipv6_address = Some("fd71:e1:1234:1::1".into());
+        profile.pool.ipv6.cidr = "fd71:e1:1234:1::/64".into();
+        let users = UsersDb {
+            users: vec![UserEntry {
+                username: "alice".into(),
+                enabled: true,
+                static_ip: Some("10.9.0.10".into()),
+                static_ipv6: Some("fd71:e1:1234:1::10".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for mode in [IpMode::Ipv4, IpMode::Ipv6, IpMode::Dual] {
+            let mut pool = IpPool::new(&profile.pool).unwrap();
+            pool.enable_ipv6(&profile.pool.ipv6, "fd71:e1:1234:1::1".parse().unwrap())
+                .unwrap();
+            let fixed = |pool: &IpPool| {
+                let (ipv4, ipv6) = resolve_static_addresses(
+                    &users,
+                    &profile.name,
+                    "alice",
+                    mode,
+                    pool.reservation("alice"),
+                )
+                .unwrap();
+                AssignedAddresses { ipv4, ipv6 }
+            };
+            let initial = fixed(&pool);
+            let mut own = pool
+                .allocate_for_mode("alice|device", mode, initial.ipv4, initial.ipv6)
+                .unwrap();
+            let other = pool
+                .allocate_for_mode("bob|device", mode, None, None)
+                .unwrap();
+            // Repeat without changing the account DB: a second save must work too.
+            for suffix in [11, 12] {
+                let next4 = format!("10.9.0.{suffix}")
+                    .parse::<std::net::Ipv4Addr>()
+                    .unwrap();
+                let next6 = format!("fd71:e1:1234:1::{suffix}")
+                    .parse::<std::net::Ipv6Addr>()
+                    .unwrap();
+                let mut tables = pool.reservations();
+                tables.ipv4.insert("alice".into(), next4.into());
+                tables.ipv6.insert("alice".into(), next6.into());
+                let mut candidate = profile.clone();
+                crate::server::reservations::write_tables(&mut candidate, &tables);
+                crate::server::validate_static_address_sources(
+                    &ServerConfig {
+                        profiles: vec![candidate],
+                        ..Default::default()
+                    },
+                    &users,
+                )
+                .unwrap();
+                pool.validate_reservation_update(
+                    "alice",
+                    &tables,
+                    |_, _| false,
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+                pool.replace_reservations(tables);
+                assert_eq!(pool.get_ip_by_username("alice|device"), own.ipv4);
+                assert_eq!(pool.get_ipv6_by_username("alice|device"), own.ipv6);
+                assert_eq!(pool.get_ip_by_username("bob|device"), other.ipv4);
+                assert_eq!(pool.get_ipv6_by_username("bob|device"), other.ipv6);
+                let next = fixed(&pool);
+                assert_eq!(next.ipv4, (mode != IpMode::Ipv6).then_some(next4));
+                assert_eq!(next.ipv6, (mode != IpMode::Ipv4).then_some(next6));
+                pool.release("alice|device");
+                own = pool
+                    .allocate_for_mode("alice|device", mode, next.ipv4, next.ipv6)
+                    .unwrap();
+                assert_eq!(own, next);
+            }
+        }
     }
 
     #[test]

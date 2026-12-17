@@ -2809,6 +2809,112 @@ mod user_reservation_tests {
     }
 
     #[test]
+    fn user_reservations_can_replace_legacy_addresses_repeatedly() {
+        let mut raw = fixture();
+        let mut user = alice(&["edge"]);
+        user.static_ip = Some("10.9.0.5".into());
+        user.static_ipv6 = Some("fd71:e1:1234:1::5".into());
+        let users = UsersDb {
+            users: vec![user.clone()],
+            ..Default::default()
+        };
+        for suffix in [11, 12] {
+            let config = crate::config::parse_server_config(&raw).unwrap();
+            crate::server::effective_users_from_external(&config, users.clone()).unwrap();
+            raw = patch_user_reservations(
+                &raw,
+                &config,
+                &user,
+                vec![
+                    edit(
+                        "edge",
+                        ReservationFamily::Ipv4,
+                        Some(&format!("10.9.0.{suffix}")),
+                    ),
+                    edit(
+                        "edge",
+                        ReservationFamily::Ipv6,
+                        Some(&format!("fd71:e1:1234:1::{suffix}")),
+                    ),
+                ],
+            )
+            .unwrap();
+            let candidate = crate::config::parse_server_config(&raw).unwrap();
+            let effective =
+                crate::server::effective_users_from_external(&candidate, users.clone()).unwrap();
+            assert_eq!(
+                effective.find_user("alice").unwrap().static_ip,
+                user.static_ip
+            );
+            assert_eq!(
+                effective.find_user("alice").unwrap().static_ipv6,
+                user.static_ipv6
+            );
+            assert_eq!(
+                candidate.profiles[0].pool.static_reservations["alice"],
+                format!("10.9.0.{suffix}")
+            );
+            assert_eq!(
+                candidate.profiles[0].pool.ipv6.static_reservations["alice"],
+                format!("fd71:e1:1234:1::{suffix}")
+            );
+            assert_eq!(
+                candidate.profiles[0].pool.static_reservations["bob"],
+                "10.9.0.6"
+            );
+            assert_eq!(
+                candidate.profiles[1].pool.static_reservations["alice"],
+                "10.9.1.20"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_editors_share_reservation_precedence_and_collision_checks() {
+        use crate::config::server::ServerConfig;
+
+        let raw = fixture();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let mut user = alice(&["edge"]);
+        user.static_ip = Some("10.9.0.5".into());
+        user.static_ipv6 = Some("fd71:e1:1234:1::5".into());
+        let users = UsersDb {
+            users: vec![user],
+            ..Default::default()
+        };
+        let mut structured = serde_json::to_value(&config).unwrap();
+        structured["profiles"][0]["pool"]["static_reservations"]["alice"] = json!("10.9.0.11");
+        structured["profiles"][0]["pool"]["ipv6"]["static_reservations"]["alice"] =
+            json!("fd71:e1:1234:1::11");
+        let structured: ServerConfig = serde_json::from_value(structured).unwrap();
+        let raw_edit = raw
+            .replace("pool.reservation.alice = 10.9.0.5", "pool.reservation.alice = 10.9.0.11")
+            .replace("pool.ipv6.cidr = fd71:e1:1234:1::/64", "pool.ipv6.cidr = fd71:e1:1234:1::/64\r\npool.ipv6.reservation.alice = fd71:e1:1234:1::11");
+        for incoming in [structured.to_ini_string(), raw_edit] {
+            let candidate = crate::config::parse_server_config(&incoming).unwrap();
+            crate::server::effective_users_from_external(&candidate, users.clone()).unwrap();
+            for (static_ip, static_ipv6) in [
+                (Some("10.9.0.11".into()), None),
+                (None, Some("fd71:e1:1234:1::11".into())),
+            ] {
+                let mut conflict = users.clone();
+                conflict.users.push(UserEntry {
+                    username: "charlie".into(),
+                    enabled: true,
+                    profiles: vec!["edge".into()],
+                    static_ip,
+                    static_ipv6,
+                    ..Default::default()
+                });
+                let error = crate::server::effective_users_from_external(&candidate, conflict)
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains("reservation.alice"), "{error}");
+            }
+        }
+    }
+
+    #[test]
     fn user_reservations_refuse_wrong_family_permissions_duplicates_and_outside_pool() {
         let raw = fixture();
         let config = crate::config::parse_server_config(&raw).unwrap();

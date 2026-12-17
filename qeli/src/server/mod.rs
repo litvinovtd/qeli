@@ -3978,11 +3978,9 @@ fn validate_fixed_ipv6_address(
     Ok(())
 }
 
-/// Validate the effective address assignment after the profile config and users database
-/// have been combined. Each source is valid in isolation, but the runtime gives a user's
-/// `static_ip`/`static_ipv6` precedence over `pool.*.reservation.<user>`. Without a joint
-/// gate, one source can silently disable the other or steal an address reserved for somebody
-/// else on the same profile.
+/// Validate the effective address assignment after combining profiles and accounts.
+/// A profile reservation overrides the matching legacy account field; validate legacy
+/// addresses only where they are used. Cross-user collisions must still be rejected.
 pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> anyhow::Result<()> {
     use crate::config::server::IpMode;
     use std::collections::HashMap;
@@ -4050,11 +4048,13 @@ pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> a
             .iter()
             .filter(|user| user.enabled && user.allowed_on_profile(&profile.name))
         {
-            if let Some(raw) = user
-                .static_ip
-                .as_deref()
-                .filter(|_| profile.tun.ip_mode != IpMode::Ipv6)
-            {
+            if let Some(raw) = user.static_ip.as_deref().filter(|_| {
+                profile.tun.ip_mode != IpMode::Ipv6
+                    && !profile
+                        .pool
+                        .static_reservations
+                        .contains_key(&user.username)
+            }) {
                 let address = raw.parse::<Ipv4Addr>().map_err(|error| {
                     anyhow::anyhow!(
                         "user '{}': static_ip '{}' is invalid: {}",
@@ -4088,24 +4088,15 @@ pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> a
                         );
                     }
                 }
-                if let Some(reserved) = profile.pool.static_reservations.get(&user.username) {
-                    if reserved.parse::<Ipv4Addr>().ok() != Some(address) {
-                        anyhow::bail!(
-                            "profile '{}': user '{}' has static_ip {}, but pool.reservation.{} is {} — the user value would silently override the profile reservation",
-                            profile.name,
-                            user.username,
-                            address,
-                            user.username,
-                            reserved
-                        );
-                    }
-                }
             }
-            if let Some(raw) = user
-                .static_ipv6
-                .as_deref()
-                .filter(|_| profile.tun.ip_mode != IpMode::Ipv4)
-            {
+            if let Some(raw) = user.static_ipv6.as_deref().filter(|_| {
+                profile.tun.ip_mode != IpMode::Ipv4
+                    && !profile
+                        .pool
+                        .ipv6
+                        .static_reservations
+                        .contains_key(&user.username)
+            }) {
                 let address = raw.parse::<Ipv6Addr>().map_err(|error| {
                     anyhow::anyhow!(
                         "user '{}': static_ipv6 '{}' is invalid: {}",
@@ -4136,18 +4127,6 @@ pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> a
                             user.username,
                             address,
                             owner
-                        );
-                    }
-                }
-                if let Some(reserved) = profile.pool.ipv6.static_reservations.get(&user.username) {
-                    if reserved.parse::<Ipv6Addr>().ok() != Some(address) {
-                        anyhow::bail!(
-                            "profile '{}': user '{}' has static_ipv6 {}, but pool.ipv6.reservation.{} is {} — the user value would silently override the profile reservation",
-                            profile.name,
-                            user.username,
-                            address,
-                            user.username,
-                            reserved
                         );
                     }
                 }
@@ -11339,6 +11318,57 @@ pool.cidr = 10.{net}.0.0/24
     }
 
     #[test]
+    fn profile_reservations_only_override_legacy_on_their_profile_and_family() {
+        use crate::config::server::{IpMode, ProfileConfig};
+        use crate::config::users::UserEntry;
+
+        let mut first = ProfileConfig::baseline();
+        first.name = "first".into();
+        first.tun.ip_mode = IpMode::Dual;
+        first.tun.ipv6_address = Some("fd71:e1:1234:1::1".into());
+        first.pool.ipv6.cidr = "fd71:e1:1234:1::/64".into();
+        first
+            .pool
+            .static_reservations
+            .insert("alice".into(), "10.9.0.11".into());
+        let mut second = first.clone();
+        second.name = "second".into();
+        second.pool.static_reservations.clear();
+        let mut config = ServerConfig {
+            profiles: vec![first, second],
+            ..Default::default()
+        };
+        let users = UsersDb {
+            users: vec![UserEntry {
+                username: "alice".into(),
+                enabled: true,
+                static_ip: Some("10.9.0.10".into()),
+                static_ipv6: Some("fd71:e1:1234:1::10".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        validate_static_address_sources(&config, &users).unwrap();
+        config.profiles[1].tun.address = "10.10.0.1".into();
+        config.profiles[1].pool.cidr = "10.10.0.0/24".into();
+        assert!(validate_static_address_sources(&config, &users).is_err());
+        config.profiles[1]
+            .pool
+            .static_reservations
+            .insert("alice".into(), "10.10.0.11".into());
+        validate_static_address_sources(&config, &users).unwrap();
+        config.profiles[1].tun.ipv6_address = Some("fd71:e1:1234:2::1".into());
+        config.profiles[1].pool.ipv6.cidr = "fd71:e1:1234:2::/64".into();
+        assert!(validate_static_address_sources(&config, &users).is_err());
+        config.profiles[1]
+            .pool
+            .ipv6
+            .static_reservations
+            .insert("alice".into(), "fd71:e1:1234:2::11".into());
+        validate_static_address_sources(&config, &users).unwrap();
+    }
+
+    #[test]
     fn static_user_addresses_and_profile_reservations_are_validated_together() {
         use crate::config::server::{IpMode, ProfileConfig};
         use crate::config::users::UserEntry;
@@ -11389,18 +11419,17 @@ pool.cidr = 10.{net}.0.0/24
                 username: "alice".into(),
                 enabled: true,
                 static_ip: Some("10.9.0.60".into()),
+                static_ipv6: Some("fd71:e1:1234:1::60".into()),
                 ..Default::default()
             }],
             ..Default::default()
         };
-        let error = validate_static_address_sources(&config, &overrides_own_reservation)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("silently override"), "{error}");
+        validate_static_address_sources(&config, &overrides_own_reservation)
+            .expect("profile reservations override the legacy addresses for both families");
 
         let steals_another_reservation = UsersDb {
             users: vec![UserEntry {
-                username: "alice".into(),
+                username: "charlie".into(),
                 enabled: true,
                 static_ipv6: Some("fd71:e1:1234:1::51".into()),
                 ..Default::default()

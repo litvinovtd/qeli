@@ -1842,7 +1842,7 @@ The server device cap still applies to them.
 
 > **Legacy account fields `static_ip` and `static_ipv6`.** These can be set in
 > `[user:<name>]` or through `qeli add-client --static-ip` / `--static-ipv6`.
-> The panel shows legacy fields only for accounts already using them. An address
+> The panel edits profile reservations rather than legacy account fields. An address
 > must be usable in the matching pool and must not match the gateway, an excluded
 > address, or another user's assignment. An invalid fixed address is not replaced
 > with a dynamic lease. A newly admitted connection with the same fixed address can
@@ -1870,10 +1870,12 @@ A reservation is not copied into the users database. Save it from either editor.
 In contrast, the legacy account
 fields `static_ip` and `static_ipv6` select an address at connection time
 without keeping it out of dynamic allocation while the user is offline.
-An account address is validated against all allowed, enabled profiles of its family.
-The same address for the same login may appear in both places during migration;
-different addresses for that login in one profile, or another login's reservation,
-are rejected.
+For each address family, a profile reservation takes precedence over the legacy
+account field. The account field remains the fallback on allowed, enabled profiles
+without their own reservation. Changing a reservation does not rewrite the users
+database or renumber active sessions; new authentication uses the updated address.
+Clearing it restores the legacy fallback, if present. Addresses still must fit the
+pool and cannot conflict with another user's assignment or a DHCP hold.
 
 Click a data column header to toggle ascending/descending user sorting; the selector
 reflects the same direction. Filters and selection are retained and pagination returns
