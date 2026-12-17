@@ -145,6 +145,7 @@
                   <span class="font-mono" x-text="entry.address"></span>
                   <span x-show="entry.active" class="badge badge-on users-status-badge dui-badge dui-badge-sm" x-text="qeliT('Active')"></span>
                   <span x-show="entry.fixed" class="badge badge-off users-status-badge dui-badge dui-badge-sm" x-text="qeliT('Static')"></span>
+                  <span x-show="entry.unverified && !entry.active" class="badge badge-off users-status-badge dui-badge dui-badge-sm" x-text="qeliT('Unverified')" title="Profile settings are unavailable. The effective reservation is unknown."></span>
                 </div>
               </template>
               <div x-show="addressRows(u).length === 0">—</div>
@@ -734,12 +735,18 @@ function usersPage() {
         rows.set(value, row);
       };
       for (const address of this.activeAddressesByUser[user.username] || []) add(address, 'active');
-      add(user.static_ip, 'fixed');
-      add(user.static_ipv6, 'fixed');
+      if (!this.reservationConfig) {
+        // Account values remain discoverable when the profile read failed,
+        // but their effective reservation cannot be claimed as confirmed.
+        add(user.static_ip, 'unverified');
+        add(user.static_ipv6, 'unverified');
+      }
+      // Match AUTH precedence separately for each enabled profile and family.
+      // Active addresses remain visible even after their reservation changes.
       for (const row of this.reservationRows(user.username, user.profiles)) {
         if (!row.editable) continue;
-        if (row.ipv4Pool) add(row.ipv4, 'fixed');
-        if (row.ipv6Pool) add(row.ipv6, 'fixed');
+        if (row.ipv4Pool) add(row.ipv4 || user.static_ip, 'fixed');
+        if (row.ipv6Pool) add(row.ipv6 || user.static_ipv6, 'fixed');
       }
       return [...rows.values()];
     },

@@ -1945,6 +1945,7 @@ async function main() {
     pending[1].resolve({ok:true,usage:[{username:'A',online:true,active_addresses:['10.1.2.3','2001:db8::1']}]});await fresh;
     pending[0].resolve({ok:false,error:'obsolete'});await old;
     assert.equal(model.activeAddressesByUser.A[0],'10.1.2.3');assert.equal(model.readErrors.usage,'');
+    model.reservationConfig={profiles:[{name:'p',enabled:true,tun:{ip_mode:'dual'},pool:{cidr:'10.1.2.0/24',ipv6:{cidr:'2001:db8::/64'}}}]};
     const addresses=model.addressRows({username:'A',static_ipv6:'2001:db8::1'});
     assert.equal(addresses.length,2);
     assert(addresses[1].active && addresses[1].fixed);
@@ -2004,7 +2005,7 @@ async function main() {
   await check('quickstart restart failure retains saved/unconfirmed result and clipboard failures are visible',async()=>{
     for(const failure of [false,'throw']){
       const {model,context,events}=component('quickstart.html','quickstartPage',{apiFetch:async(url,opts)=>opts?.method||url.startsWith('api/config/quickstart/')?builtReply('plain'):quickReply(),restartServer:async()=>{if(failure==='throw')throw Error('rejected');return false;},navigator:{}});
-      await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(model.qs.done.ok,false);assert.equal(events.at(-1)[1].type,'warn');
+      await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(model.qs.done.ok,false);assert.equal(events.at(-1)[1].type,failure==='throw'?'error':'warn');
       await model.copy('fixture');assert.equal(events.at(-1)[1].msg,'Copy failed');
       context.navigator.clipboard={writeText:async()=>{throw Error('permission');}};await model.copy('fixture');assert.equal(events.at(-1)[1].msg,'Copy failed');
       context.navigator.clipboard={writeText:async()=>{}};await model.copy('fixture');assert.equal(events.at(-1)[1].msg,'Copied');
@@ -2534,6 +2535,7 @@ async function main() {
   passed += await require('./test_panel_inter_profile.cjs').run(component);
   passed += await require('./test_panel_operations.cjs').run(component);
   passed += await require('./test_panel_sidebar.cjs').run(component);
+  passed += await require('./test_panel_eight_fixes.cjs').run(component);
   console.log(`Panel editor regressions: ${passed} passed`);
 }
 module.exports = {component};

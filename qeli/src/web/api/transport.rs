@@ -94,41 +94,45 @@ pub async fn health(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
 ) -> Result<Json<Value>, AuthError> {
-    let (live, queue_live) = tokio::join!(
+    let (config, revision) = match super::current_server_config_with_revision(&state).await {
+        Ok(current) => current,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
+    let (live, queue_live, running) = tokio::join!(
         super::status::live_session_snapshot(),
-        super::status::control(json!({"cmd": "queue-stats"})),
+        super::status::control(json!({"cmd":"queue-stats"})),
+        super::status::runtime_profile_snapshot(&revision),
     );
     let queue_profiles = receive_queue_profiles(queue_live.as_ref());
     let packet_path = control_message(queue_live.as_ref());
     let worker_ok = live.worker_ok;
     let session_totals_available = live.totals.is_some();
     let totals = live.totals.unwrap_or_default();
-    let Some(config) = super::status::current_config(&state).await else {
-        return Ok(Json(super::err_json(
-            "cannot read the current server configuration",
-        )));
-    };
-
-    let nat_warning = if state.config.firewall.is_managed() {
+    let running = running.as_ref().filter(|_| worker_ok);
+    let rows = crate::server::profile_status::rows(&config, running);
+    // A warning derived from future NAT settings must not be attributed to the
+    // current worker. A pending/unknown configuration is reported explicitly below.
+    let nat_warning = if state.config.firewall.is_managed()
+        && rows.iter().all(|row| row.pending_restart == Some(false))
+    {
         super::firewall::nat_warning(&config).await
     } else {
         None
     };
-    let mut profiles = Vec::with_capacity(config.profiles.len());
+    let mut profiles = Vec::new();
     let mut total_sent = 0u64;
     let mut total_recv = 0u64;
     let mut total_dropped = 0u64;
     let mut total_dropped_last_60s = worker_ok.then_some(0u64);
     let mut active_profiles = 0usize;
-
-    for profile in &config.profiles {
+    for row in rows {
+        let profile = &row.view;
+        let settings = &profile.fields;
         let stats = totals.get(&profile.name).copied().unwrap_or_default();
-        let sessions = stats.sessions;
-        let sent = stats.bytes_sent;
-        let recv = stats.bytes_recv;
-        let dropped = stats.dropped;
         let listeners_ready = if profile.enabled && worker_ok {
-            profile_listener_readiness(packet_path.as_ref(), &profile.name)
+            running
+                .map(|s| s.readiness.get(&profile.name).copied().unwrap_or(false))
+                .or_else(|| profile_listener_readiness(packet_path.as_ref(), &profile.name))
         } else {
             None
         };
@@ -137,177 +141,84 @@ pub async fn health(
         } else {
             None
         };
-        let streams = stats.streams;
-
-        total_sent = total_sent.saturating_add(sent);
-        total_recv = total_recv.saturating_add(recv);
-        total_dropped = total_dropped.saturating_add(dropped);
+        total_sent = total_sent.saturating_add(stats.bytes_sent);
+        total_recv = total_recv.saturating_add(stats.bytes_recv);
+        total_dropped = total_dropped.saturating_add(stats.dropped);
         if profile.enabled {
             total_dropped_last_60s = total_dropped_last_60s
                 .zip(dropped_last_60s)
-                .map(|(total, count)| total.saturating_add(count));
+                .map(|(a, b)| a.saturating_add(b));
         }
-        if sessions > 0 {
+        if stats.sessions > 0 {
             active_profiles += 1;
         }
-
         let (status, critical) =
-            profile_status(profile.enabled, worker_ok, listeners_ready, sessions);
+            profile_status(profile.enabled, worker_ok, listeners_ready, stats.sessions);
         let mut alerts = Vec::new();
         if let Some(message) = critical {
-            alerts.push(json!({
-                "severity": "critical",
-                "message": message,
-            }));
+            alerts.push(json!({"severity":"critical","message":message}));
+        }
+        if row.pending_restart == Some(true) {
+            alerts.push(json!({"severity":"warning","code":"settings_pending",
+                "message":"Saved profile settings differ from the running worker. Restart to apply them."}));
+        } else if row.runtime_available && row.pending_restart.is_none() {
+            alerts.push(json!({"severity":"info","code":"comparison_unknown",
+                "message":"Saved and running settings could not be compared. Reload to check pending changes."}));
+        } else if !row.runtime_available && row.pending_restart.is_none() {
+            alerts.push(json!({"severity":"info","code":"settings_unknown",
+                "message":"Running profile settings are unavailable. Saved settings are shown."}));
         }
         alerts.extend(recent_drop_alert(dropped_last_60s));
-        if profile.routing.nat.enabled {
+        if row.runtime_available && settings["routing"]["nat"] == true {
             if let Some(warning) = &nat_warning {
-                alerts.push(json!({
-                    "severity": warning.severity,
-                    "message": warning.message,
-                }));
+                alerts.push(json!({"severity":warning.severity,"message":warning.message}));
             }
         }
-        if profile.bind.transport == "udp"
-            && profile.performance.udp.recv_buffer_auto
-            && profile.performance.udp.recv_buffer_size == 0
+        if row.runtime_available
+            && settings["endpoint"]["transport"] == "udp"
+            && settings["buffers"]["udp_recv_auto"] == true
+            && settings["buffers"]["udp_recv"] == 0
         {
-            alerts.push(json!({
-                "severity": "info",
-                "message": "UDP receive buffering is automatic but starts from the OS default; verify kernel buffer ceilings under load.",
-            }));
+            alerts.push(json!({"severity":"info","message":"UDP receive buffering is automatic but starts from the OS default; verify kernel buffer ceilings under load."}));
         }
-        if !profile.obfuscation.heartbeat.enabled
-            && !profile.obfuscation.traffic_shaping.enabled
-            && profile.performance.connection.idle_timeout_secs == 0
+        if row.runtime_available
+            && settings["wire"]["heartbeat"] == false
+            && settings["wire"]["shaping"] == false
+            && settings["limits"]["idle_timeout_secs"] == 0
         {
-            alerts.push(json!({
-                "severity": "warning",
-                "message": "Heartbeat, shaping and idle timeout are all disabled; a dead peer may remain allocated indefinitely.",
-            }));
+            alerts.push(json!({"severity":"warning","message":"Heartbeat, shaping and idle timeout are all disabled; a dead peer may remain allocated indefinitely."}));
         }
-
-        profiles.push(json!({
-            "name": profile.name,
-            "status": status,
-            "listeners_ready": listeners_ready,
-            "sessions": sessions,
-            "direct_pairs": packet_path.as_ref().filter(|_| worker_ok)
-                .and_then(|message| diagnostic::<u64>(message, "direct_pairs", &profile.name)),
-            "streams": streams,
-            "bytes_sent": sent,
-            "bytes_recv": recv,
-            "dropped": dropped,
-            "dropped_last_60s": dropped_last_60s,
-            "udp_receive_queue": queue_profiles.get(&profile.name),
-            "packet_path": packet_path.as_ref().map(|message| json!({
-                "worker_pid": message.get("worker_pid").and_then(Value::as_u64),
-                "drops": diagnostic::<PacketDrops>(message, "losses", &profile.name),
-                "fragmentation": diagnostic::<Fragmentation>(message, "data_fragmentation", &profile.name),
-                "buffers": diagnostic::<Vec<ReceiveBuffer>>(message, "udp_socket_buffers", &profile.name)
-                    .map(|buffers| buffers.into_iter().take(32).collect::<Vec<_>>()),
-                "tun": diagnostic::<TunPressure>(message, "tun_pipeline", &profile.name),
-            })),
-            "alerts": alerts,
-            "endpoint": {
-                "transport": profile.bind.transport,
-                "address": profile.bind.address,
-                "port": profile.bind.port,
-                "additional_listeners": profile.bind.listen,
-            },
-            "tunnel": {
-                "device": profile.tun.name,
-                "ip_mode": profile.tun.ip_mode,
-                "address": profile.tun.address,
-                "pool": profile.pool.cidr,
-                "ipv4_address": profile.tun.address,
-                "ipv6_address": profile.tun.ipv6_address,
-                "ipv4_pool": profile.pool.cidr,
-                "ipv6_pool": profile.pool.ipv6.cidr,
-                "mtu": profile.tun.mtu,
-                "queues": profile.tun.queues,
-                "tx_queue_len": profile.tun.tx_queue_len,
-            },
-            "routing": {
-                "nat": profile.routing.nat.enabled,
-                "nat_interface": profile.routing.nat.interface,
-                "ipv6_mode": profile.routing.ipv6.mode,
-                "ipv6_interface": profile.routing.ipv6.interface,
-                "ipv6_ndp_proxy": profile.routing.ipv6.ndp_proxy,
-                "ipv6_ndp_proxy_interface": profile.routing.ipv6.ndp_proxy_interface,
-                "client_to_client": profile.routing.client_to_client,
-                "peer_direct": profile.routing.peer_direct,
-                "peer_direct_lan": profile.routing.peer_direct_lan,
-                "peer_direct_cipher": profile.routing.peer_direct_cipher,
-                "advertised_routes": profile.routing.advertised_routes.len(),
-            },
-            "dns": {
-                "enabled": profile.dns.enabled,
-                "listen": profile.dns.listen,
-                "listen_ipv6": profile.dns.listen_ipv6,
-                "port": profile.dns.port,
-                "upstream_protocol": profile.dns.upstream_protocol,
-                "upstreams": profile.dns.upstream,
-                "push_servers": profile.dns.push_servers,
-            },
-            "wire": {
-                "mode": profile.obfuscation.mode,
-                "fronting": profile.obfuscation.fronting,
-                "padding": profile.obfuscation.padding.enabled,
-                "fragmentation": profile.obfuscation.fragmentation.enabled,
-                "heartbeat": profile.obfuscation.heartbeat.enabled,
-                "heartbeat_interval_ms": profile.obfuscation.heartbeat.interval_ms,
-                "shaping": profile.obfuscation.traffic_shaping.enabled,
-                "stealth": profile.obfuscation.traffic_shaping.stealth,
-                "quic": profile.obfuscation.quic.enabled,
-                "multipath": profile.obfuscation.multipath.enabled,
-                "multipath_adaptive": profile.obfuscation.multipath.adaptive,
-                "max_streams": profile.obfuscation.multipath.max_streams,
-            },
-            "buffers": {
-                "tcp_send": profile.performance.tcp.send_buffer_size,
-                "tcp_recv": profile.performance.tcp.recv_buffer_size,
-                "udp_send": profile.performance.udp.send_buffer_size,
-                "udp_recv": profile.performance.udp.recv_buffer_size,
-                "udp_recv_auto": profile.performance.udp.recv_buffer_auto,
-                "tun_read": profile.performance.tun.read_buffer_size,
-            },
-            "limits": {
-                "max_clients": profile.performance.connection.max_clients,
-                "handshake_timeout_secs": profile.performance.connection.handshake_timeout_secs,
-                "idle_timeout_secs": profile.performance.connection.idle_timeout_secs,
-            },
-        }));
+        let mut data = json!({"name":profile.name,"status":status,"listeners_ready":listeners_ready,
+            "settings_source":if row.runtime_available {"running"} else {"saved"},
+            "runtime_available":row.runtime_available,"pending_restart":row.pending_restart,
+            "saved_enabled":row.saved.as_ref().map(|p|p.enabled),
+            "saved_settings":row.saved.as_ref().filter(|_|row.pending_restart == Some(true)).map(|p|&p.fields),
+            "sessions":stats.sessions,"streams":stats.streams,"bytes_sent":stats.bytes_sent,"bytes_recv":stats.bytes_recv,
+            "dropped":stats.dropped,"dropped_last_60s":dropped_last_60s,
+            "direct_pairs":packet_path.as_ref().filter(|_|worker_ok).and_then(|m|diagnostic::<u64>(m,"direct_pairs",&profile.name)),
+            "udp_receive_queue":queue_profiles.get(&profile.name),
+            "packet_path":packet_path.as_ref().map(|m|json!({"worker_pid":m.get("worker_pid").and_then(Value::as_u64),
+                "drops":diagnostic::<PacketDrops>(m,"losses",&profile.name),"fragmentation":diagnostic::<Fragmentation>(m,"data_fragmentation",&profile.name),
+                "buffers":diagnostic::<Vec<ReceiveBuffer>>(m,"udp_socket_buffers",&profile.name).map(|v|v.into_iter().take(32).collect::<Vec<_>>()),
+                "tun":diagnostic::<TunPressure>(m,"tun_pipeline",&profile.name)})),"alerts":alerts});
+        data.as_object_mut()
+            .expect("object")
+            .extend(settings.as_object().expect("public sections").clone());
+        profiles.push(data);
     }
-
     let alert_count = profiles
         .iter()
-        .filter(|profile| profile["status"] != "disabled")
-        .filter_map(|profile| profile["alerts"].as_array())
+        .filter(|p| p["status"] != "disabled")
+        .filter_map(|p| p["alerts"].as_array())
         .flatten()
-        .filter(|alert| matches!(alert["severity"].as_str(), Some("critical" | "warning")))
+        .filter(|a| matches!(a["severity"].as_str(), Some("critical" | "warning")))
         .count();
-    Ok(Json(json!({
-        "ok": true,
-        "worker_ok": worker_ok,
-        "session_totals_available": session_totals_available,
-        "generated_at_ms": std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
-            .unwrap_or(0),
-        "summary": {
-            "profiles": profiles.len(),
-            "active_profiles": active_profiles,
-            "sessions": totals.values().map(|total| total.sessions).sum::<usize>(),
-            "alerts": alert_count,
-            "bytes_sent": total_sent,
-            "bytes_recv": total_recv,
-            "dropped": total_dropped,
-            "dropped_last_60s": total_dropped_last_60s,
-        },
-        "profiles": profiles,
-    })))
+    Ok(Json(
+        json!({"ok":true,"worker_ok":worker_ok,"session_totals_available":session_totals_available,
+        "generated_at_ms":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_millis().min(u128::from(u64::MAX)) as u64).unwrap_or(0),
+        "summary":{"profiles":profiles.len(),"active_profiles":active_profiles,"sessions":totals.values().map(|t|t.sessions).sum::<usize>(),
+            "alerts":alert_count,"bytes_sent":total_sent,"bytes_recv":total_recv,"dropped":total_dropped,"dropped_last_60s":total_dropped_last_60s},"profiles":profiles}),
+    ))
 }
 
 // Deserialize only the metrics schema, then serialize that schema in the panel response.

@@ -165,6 +165,19 @@
   // English-string -> translation. 'en' is identity (no entry needed).
   const DICT = {
     ru: {
+      "Saved and running settings could not be compared. Reload to check pending changes.": "Не удалось сравнить сохранённые и действующие настройки. Обновите данные для проверки ожидающих изменений.",
+      "Unverified": "Не проверен",
+      "Profile settings are unavailable. The effective reservation is unknown.": "Настройки профилей недоступны. Действующий резерв адреса неизвестен.",
+      "Profile saved. Restart failed:": "Профиль сохранён. Перезапуск отклонён:",
+      "Profile saved; restart unconfirmed": "Профиль сохранён; перезапуск не подтверждён",
+      "{} profile saved; restart refused": "Профиль {} сохранён; перезапуск отклонён",
+      "Restart request timed out before it could be sent.": "Время ожидания истекло до отправки команды перезапуска.",
+      "Saved settings are shown; the running settings are unavailable.": "Показаны сохранённые настройки; действующие настройки недоступны.",
+      "Saved profile settings differ from the running worker. Restart to apply them.": "Сохранённые настройки профиля отличаются от действующих. Для применения нужен перезапуск.",
+      "Running profile settings are unavailable. Saved settings are shown.": "Действующие настройки профиля недоступны. Показаны сохранённые настройки.",
+      "Pending restart": "Ожидает перезапуска",
+
+
       // Status, banner and action messages.
       "Quick Start saved the INI, but panel settings were not applied live; inspect the current INI and server logs before restarting.": "Быстрый старт сохранил файл INI. Настройки панели пока не применились. Проверьте конфигурацию и журнал сервера перед перезапуском.",
       "Existing profile enabled; credentials preserved and requested IP mode applied.": "Существующий профиль включён, режим IP применён. Данные для входа сохранены.",

@@ -30,66 +30,56 @@ fn format_bind_endpoint(transport: impl std::fmt::Display, address: &str, port: 
     format!("{transport}://{host}:{port}")
 }
 
-/// List each profile's pinned server public key (loading or first-time
-/// generating the key file, exactly like `show-identity`).
+/// Key reads can create the first identity. Keep both paths in the same
+/// config-tree transaction as restore/config edits. user_transaction retains
+/// ownership after cancellation and runs file IO on the bounded blocking pool.
+async fn identity_transaction(state: Arc<ServerState>, rotate: Option<String>) -> Json<Value> {
+    let result = super::user_transaction(async move {
+        let _guard = state.config_write_lock.lock().await;
+        let cfg = super::current_server_config(&state).await.map_err(anyhow::Error::msg)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        if let Some(name) = rotate {
+            let profile = cfg.profiles.iter().find(|p| p.name == name)
+                .ok_or_else(|| anyhow::anyhow!("profile '{}' not found", name))?;
+            let key = crate::server::generate_profile_key_timeout(profile, deadline.saturating_duration_since(std::time::Instant::now()))?;
+            log::info!("CONTROL action='rotate-identity' profile='{}'", name);
+            return Ok::<_, anyhow::Error>(json!({"ok":true, "public_key":hex_public(&key),
+                "message":format!("rotated identity for '{}' — restart to apply, then update auth.server_public_key on its clients", name)}));
+        }
+        let mut profiles = Vec::new();
+        for profile in &cfg.profiles {
+            anyhow::ensure!(std::time::Instant::now() < deadline, "Identity key operation is busy; retry later");
+            let entry = match crate::server::load_or_generate_profile_key_timeout(profile, deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok(key) => json!({"name":profile.name,
+                    "bind":format_bind_endpoint(&profile.bind.transport, &profile.bind.address, profile.bind.port),
+                    "public_key":hex_public(&key)}),
+                Err(error) => json!({"name":profile.name,"error":error.to_string()}),
+            };
+            profiles.push(entry);
+        }
+        Ok(json!({"ok":true,"profiles":profiles}))
+    }).await;
+    Json(match result {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(error)) => super::err_json(error.to_string()),
+        Err(error) => super::err_json(error),
+    })
+}
+
 pub async fn list_identity(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
 ) -> Result<Json<Value>, AuthError> {
-    let cfg = match super::current_server_config(&state).await {
-        Ok(config) => config,
-        Err(error) => return Ok(Json(super::err_json(error))),
-    };
-    let mut profiles = Vec::new();
-    for p in &cfg.profiles {
-        let entry = match crate::server::load_or_generate_profile_key(p) {
-            Ok(kp) => json!({
-                "name": p.name,
-                "bind": format_bind_endpoint(&p.bind.transport, &p.bind.address, p.bind.port),
-                "public_key": hex_public(&kp),
-            }),
-            Err(e) => json!({ "name": p.name, "error": e.to_string() }),
-        };
-        profiles.push(entry);
-    }
-    Ok(Json(json!({ "ok": true, "profiles": profiles })))
+    Ok(identity_transaction(state, None).await)
 }
 
-/// Rotate (regenerate) one profile's identity key. The running worker keeps the
-/// old key until a restart, and clients of that profile must update their pinned
-/// `auth.server_public_key` afterwards — surfaced in the response message.
+/// A running worker retains its loaded key until restart.
 pub async fn rotate_identity(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(profile): Path<String>,
 ) -> Result<Json<Value>, AuthError> {
-    let cfg = match super::current_server_config(&state).await {
-        Ok(config) => config,
-        Err(error) => return Ok(Json(super::err_json(error))),
-    };
-    let p = match cfg.profiles.iter().find(|p| p.name == profile) {
-        Some(p) => p,
-        None => {
-            return Ok(Json(super::err_json(format!(
-                "profile '{}' not found",
-                profile
-            ))))
-        }
-    };
-    match crate::server::generate_profile_key(p) {
-        Ok(kp) => {
-            log::info!("CONTROL action='rotate-identity' profile='{}'", profile);
-            Ok(Json(json!({
-                "ok": true,
-                "public_key": hex_public(&kp),
-                "message": format!(
-                    "rotated identity for '{}' — restart to apply, then update auth.server_public_key on its clients",
-                    profile
-                ),
-            })))
-        }
-        Err(e) => Ok(Json(super::err_json(format!("rotate failed: {}", e)))),
-    }
+    Ok(identity_transaction(state, Some(profile)).await)
 }
 
 #[cfg(test)]
@@ -170,5 +160,85 @@ mod tests {
             format_bind_endpoint("udp", "fe80::1%eth0", 8449),
             "udp://[fe80::1%eth0]:8449"
         );
+    }
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    use std::{
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+
+    fn fixture() -> (
+        crate::api_tokens::tests::TestDirectory,
+        Arc<ServerState>,
+        std::path::PathBuf,
+    ) {
+        let dir = crate::api_tokens::tests::TestDirectory::new();
+        let path = dir.path().join("server.conf");
+        let key = dir.path().join("key");
+        let raw = format!("[profile:p]\nidentity_key = {}\n", key.display());
+        std::fs::write(&path, &raw).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let state = crate::server::test_api_state(config, &path);
+        (dir, state, key)
+    }
+
+    #[tokio::test]
+    async fn rotation_and_initial_key_creation_wait_for_the_tree_transaction() {
+        for rotate in [false, true] {
+            let (_dir, state, key) = fixture();
+            let guard = state.config_write_lock.lock().await;
+            let task = tokio::spawn(identity_transaction(
+                state.clone(),
+                rotate.then(|| "p".into()),
+            ));
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert!(!key.exists() && !task.is_finished());
+            drop(guard);
+            let reply = tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .0;
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert!(key.exists());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn contended_key_io_does_not_block_the_async_executor() {
+        let (_dir, state, key) = fixture();
+        let lock = crate::util::FileLock::acquire(&key).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(800));
+            drop(lock);
+        });
+        let task = tokio::spawn(identity_transaction(state, Some("p".into())));
+        tokio::task::yield_now().await;
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(start.elapsed() < Duration::from_millis(600));
+        assert!(!task.is_finished());
+        assert_eq!(task.await.unwrap().0["ok"], true);
+        release.join().unwrap();
+    }
+
+    #[test]
+    fn key_lock_timeout_preserves_the_existing_identity() {
+        let (_dir, state, key) = fixture();
+        std::fs::write(&key, [7; 32]).unwrap();
+        let _lock = crate::util::FileLock::acquire(&key).unwrap();
+        let error = crate::server::generate_profile_key_timeout(
+            &state.config.profiles[0],
+            Duration::from_millis(20),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("timed out"));
+        assert_eq!(std::fs::read(&key).unwrap(), vec![7; 32]);
     }
 }

@@ -82,6 +82,7 @@
           </div>
           <div class="transport-profile-state">
             <span class="badge dui-badge dui-badge-sm" :class="statusClass(profileState(profile))" x-text="statusLabel(profileState(profile))" data-i18n-skip></span>
+            <span class="text-xs" x-show="profile.pending_restart">Pending restart</span>
           </div>
           <dl class="transport-row-count">
             <dt class="transport-mobile-label">Sessions</dt>
@@ -139,6 +140,8 @@
         </div>
 
         <div class="transport-details-body" x-ref="detailsBody" tabindex="0">
+          <p class="transport-settings-note" x-show="selectedProfile.settings_source === 'saved'">Saved settings are shown; the running settings are unavailable.</p>
+          <p class="transport-settings-note" x-show="selectedProfile.pending_restart">Saved profile settings differ from the running worker. Restart to apply them.</p>
           <div class="transport-detail-stack" x-show="detailView === 'overview'">
             <section class="transport-detail-section">
               <h3>Session traffic</h3>

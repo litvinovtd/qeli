@@ -691,13 +691,14 @@ function clientPage() {
     async doImport() {
       if (this.destroyed || !this.importOpen || this.importSaving) return;
       const sequence = this.importSequence;
+      const submitted = JSON.stringify({link:this.importLink, name:this.importName, gateway:this.importGateway});
       this.importSaving = true;
       try {
         const r = await apiFetch('api/client/import', {method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ link: this.importLink, name: this.importName, gateway: this.importGateway })});
+          body: submitted});
         if (this.destroyed) return;
         if (r.ok) {
-          if (sequence === this.importSequence) this.importOpen=false;
+          if (sequence === this.importSequence && submitted === JSON.stringify({link:this.importLink, name:this.importName, gateway:this.importGateway})) this.importOpen=false;
           this.notify(qeliTf('Imported "{}"', r.name)); await this.refresh();
         } else this.notify(r.error, 'error');
       } finally { if (sequence === this.importSequence) this.importSaving=false; }

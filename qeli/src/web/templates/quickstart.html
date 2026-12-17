@@ -71,14 +71,15 @@
           <svg x-show="doneValue('ok')" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2.4" stroke-linecap="round" d="M5 13l4 4L19 7"/></svg>
           <svg x-show="!doneValue('ok')" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
         </div>
-        <h3 class="flex-1 text-base font-semibold text-white" x-text="doneValue('ok') ? qeliTf('{} server is live', doneValue('name')) : qeliTf('{} profile saved; restart unconfirmed', doneValue('name'))"></h3>
+        <h3 class="flex-1 text-base font-semibold text-white" x-text="doneValue('ok') ? qeliTf('{} server is live', doneValue('name')) : qeliTf(doneValue('restartError') ? '{} profile saved; restart refused' : '{} profile saved; restart unconfirmed', doneValue('name'))"></h3>
         <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="qs.done=null" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
       <p x-show="doneValue('ok')" class="text-sm mb-4" style="color:var(--txt-mut)">Profile <strong class="text-white" x-text="doneValue('profile')"></strong> is running on <strong class="text-white font-mono" x-text="doneValue('endpoint')"></strong>.</p>
-      <p x-show="!doneValue('ok')" class="text-sm mb-4" style="color:#f59e0b" x-text="qeliT('The profile was saved, but the panel could not confirm that the restarted server came back. Check `systemctl status qeli` before sharing the endpoint.')"></p>
+      <p x-show="!doneValue('ok') && !doneValue('restartError')" class="text-sm mb-4" style="color:#f59e0b" x-text="qeliT('The profile was saved, but the panel could not confirm that the restarted server came back. Check `systemctl status qeli` before sharing the endpoint.')"></p>
 
+      <p x-show="doneValue('restartError')" role="alert" class="text-sm mb-4 text-red-400" x-text="qeliT(doneValue('restartError'))"></p>
       <div class="space-y-2.5 mb-5">
         <template x-if="doneValue('sid')">
           <div>
@@ -222,14 +223,14 @@ function quickstartPage() {
         if (!profile || profile.name !== m.id || !profile.bind || !Number.isInteger(profile.bind.port) || profile.bind.port < 1 || profile.bind.port > 65535) throw new Error('Invalid configuration response');
         this.qs.step = 'Restarting…';
         // The profile is already saved: distinguish an unconfirmed restart from a failed save.
-        let ok = false;
-        try { ok = await restartServer(undefined, built.revision); } catch { /* show the saved/unconfirmed result */ }
+        let ok = false, restartError = '';
+        try { ok = await restartServer(undefined, built.revision); } catch (error) { restartError = error.message || 'Restart failed'; }
         if (this.destroyed) return;
-        this.qs.done = { id: m.id, name: m.name, profile: profile.name, ok,
+        this.qs.done = { id: m.id, name: m.name, profile: profile.name, ok, restartError,
           endpoint: this.endpointFor(profile),
           tcp: (profile.bind.transport || m.transport) === 'tcp',
           sid: built.sid || null, obfsKey: built.obfs_key || null };
-        this.$dispatch('notify', { msg: ok ? qeliTf('{} server is live', m.name) : qeliT('Applied — server still coming up'), type: ok ? 'success' : 'warn' });
+        this.$dispatch('notify', { msg: restartError ? qeliT('Profile saved. Restart failed:') + ' ' + qeliT(restartError) : ok ? qeliTf('{} server is live', m.name) : qeliT('Profile saved; restart unconfirmed'), type: restartError ? 'error' : ok ? 'success' : 'warn' });
       } catch (e) {
         if (!this.destroyed) this.$dispatch('notify', { msg: qeliT('Quick start failed: ') + qeliT(e.message), type: 'error' });
       } finally {

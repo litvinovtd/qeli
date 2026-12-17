@@ -761,6 +761,9 @@ function restartPost(expectedRevision) {
   return options;
 }
 
+// One budget covers dispatch, response body and readiness polling.
+function restartSignal(remaining) { return AbortSignal.timeout(Math.max(1, Math.min(15000, Math.ceil(remaining)))); }
+
 function vpnRestartReady(ready) {
   return ready?.worker_ok === true && (ready.ok === true ||
     (ready.kind === 'profiles_not_ready' && ready.enabled_profiles === false));
@@ -768,16 +771,20 @@ function vpnRestartReady(ready) {
 
 // Acknowledgment queues the restart. Confirm listeners and the loaded revision on the replacement worker.
 async function restartServer(maxWaitMs = 75000, expectedRevision = null) {
-  const request = await apiFetch('api/server/restart', restartPost(expectedRevision));
-  if (!request?.ok) throw new Error(qeliT(request?.error || 'Restart failed'));
+  const start = Date.now(), remaining = () => Math.max(0, maxWaitMs - (Date.now() - start));
+  if (!remaining()) return false;
+  const request = await apiFetch('api/server/restart', {...restartPost(expectedRevision), signal:restartSignal(remaining()), confirmWrite:true});
+  if (!request?.ok) {
+    if (request?.confirmation_unknown) return false;
+    throw new Error(qeliT(request?.error || 'Restart failed'));
+  }
   if (!Number.isSafeInteger(request.worker_pid) || typeof request.supervisor_instance !== 'string') return false;
   const revision = expectedRevision ?? request.config_revision;
 
-  const start = Date.now();
-  while (Date.now() - start < maxWaitMs) {
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    if (Date.now() - start >= maxWaitMs) break;
-    const ready = await apiFetch('api/ready', { cache: 'no-store' });
+  while (remaining() > 0) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(1000, remaining())));
+    if (!remaining()) break;
+    const ready = await apiFetch('api/ready', { cache: 'no-store', signal:restartSignal(remaining()) });
     if (ready?.worker_ok !== true || ready.supervisor_instance !== request.supervisor_instance ||
         !Number.isSafeInteger(ready.worker_pid) || ready.worker_pid <= 0 ||
         ready.worker_pid === request.worker_pid) continue;
@@ -793,10 +800,13 @@ async function restartServer(maxWaitMs = 75000, expectedRevision = null) {
 // A full restart replaces the panel process. The initial identity also lets
 // us confirm replacement if the HTTP response is interrupted by systemd.
 async function fullRestartServer(maxWaitMs = 75000, expectedRevision = null) {
-  const before = await apiFetch('api/status', { cache: 'no-store' });
+  const start = Date.now(), remaining = () => Math.max(0, maxWaitMs - (Date.now() - start));
+  if (!remaining()) return {ok:false, error:qeliT('Restart request timed out before it could be sent.')};
+  const before = await apiFetch('api/status', {cache:'no-store', signal:restartSignal(remaining())});
+  if (!remaining()) return {ok:false, error:qeliT('Restart request timed out before it could be sent.')};
   let request;
   try {
-    request = await fetch('api/server/full-restart', restartPost(expectedRevision)).then(response => response.json());
+    request = await fetch('api/server/full-restart', {...restartPost(expectedRevision), signal:restartSignal(remaining())}).then(response => response.json());
   } catch { /* The restart may already be queued. Check for replacement. */ }
   if (request?.ok === false) return request;
   const previous = request?.supervisor_instance ?? (before?.ok ? before.supervisor_instance : null);
@@ -806,15 +816,14 @@ async function fullRestartServer(maxWaitMs = 75000, expectedRevision = null) {
   const revision = expectedRevision ?? request?.config_revision;
   const revisionError = () => ({ ok: false, error: qeliT('Could not confirm the requested configuration revision.') });
 
-  const start = Date.now();
-  while (Date.now() - start < maxWaitMs) {
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    if (Date.now() - start >= maxWaitMs) break;
-    const status = await apiFetch(statusUrl, { cache: 'no-store' });
+  while (remaining() > 0) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(1000, remaining())));
+    if (!remaining()) break;
+    const status = await apiFetch(statusUrl, {cache:'no-store', signal:restartSignal(remaining())});
     if (!status?.ok || typeof status.supervisor_instance !== 'string' || !status.supervisor_instance) continue;
     if (status.supervisor_instance !== previous) {
       if (revision != null && status.config_revision !== revision) return revisionError();
-      const ready = await apiFetch('api/ready', { cache: 'no-store' });
+      const ready = await apiFetch('api/ready', {cache:'no-store', signal:restartSignal(remaining())});
       if (ready?.worker_ok !== true || ready.supervisor_instance !== status.supervisor_instance ||
           !Number.isSafeInteger(ready.worker_pid) || ready.worker_pid <= 0) continue;
       if (revision != null && ready.config_revision !== revision) return revisionError();

@@ -74,13 +74,19 @@ pub(super) async fn control(mut cmd: Value) -> Option<Value> {
     Some(reply)
 }
 
-/// Re-read the on-disk config so the panel reflects the live profile set even
-/// after a Quick-Start / Apply (the supervisor's in-memory config is the one it
-/// was started with).
-pub(super) async fn current_config(
-    state: &Arc<ServerState>,
-) -> Option<crate::config::server::ServerConfig> {
-    super::current_server_config(state).await.ok()
+pub(super) async fn runtime_profile_snapshot(
+    revision: &str,
+) -> Option<crate::server::profile_status::Snapshot> {
+    let reply = control(json!({"cmd":"profile-settings","config_revision":revision})).await?;
+    if reply["ok"] != true {
+        return None;
+    }
+    let raw: Value = serde_json::from_str(reply["message"].as_str()?).ok()?;
+    let mut snapshot = crate::server::profile_status::Snapshot::from_wire(&raw)?;
+    if raw["config_revision"] != revision {
+        snapshot.pending = None;
+    }
+    Some(snapshot)
 }
 
 pub(super) async fn live_session_snapshot() -> crate::server::control::SessionSnapshot {
@@ -141,15 +147,13 @@ fn roaming_profiles(reply: &Option<Value>) -> std::collections::HashMap<String, 
         .collect()
 }
 
-fn unavailable_roaming_profile(
-    profile: &crate::config::server::ProfileConfig,
-) -> serde_json::Value {
+fn unavailable_roaming_profile_values(name: &str, enabled: bool, transport: &str) -> Value {
     json!({
-        "name": profile.name,
-        "enabled": profile.roaming.enabled,
+        "name": name,
+        "enabled": enabled,
         "feature_compiled": null,
         "runtime_available": false,
-        "transport": profile.bind.transport,
+        "transport": transport,
         "worker_lifetime": true,
         "tcp": {
             "attempts_total": 0,
@@ -271,9 +275,17 @@ pub async fn status(
     _guard: auth::AuthGuard,
     axum::extract::Query(query): axum::extract::Query<StatusQuery>,
 ) -> Result<Json<Value>, AuthError> {
-    let (live, roaming_live) = tokio::join!(
+    let saved = super::current_server_config_with_revision(&state)
+        .await
+        .ok();
+    let saved_revision = saved
+        .as_ref()
+        .map(|(_, revision)| revision.as_str())
+        .unwrap_or("");
+    let (live, roaming_live, running) = tokio::join!(
         live_session_snapshot(),
-        control(json!({"cmd": "roaming-stats"}))
+        control(json!({"cmd": "roaming-stats"})),
+        runtime_profile_snapshot(saved_revision),
     );
     let worker_ok = live.worker_ok;
     let session_totals_available = live.totals.is_some();
@@ -284,40 +296,35 @@ pub async fn status(
     }
     let roaming_by_profile = roaming_profiles(&roaming_live);
 
-    // Profile list from the on-disk config (so newly-applied profiles show up).
-    let cfg = current_config(&state).await;
-    let profile_list: Vec<Value> = match &cfg {
-        Some(cfg) => cfg
-            .profiles
-            .iter()
-            .map(|p| {
-                let roaming = roaming_by_profile
-                    .get(&p.name)
-                    .cloned()
-                    .unwrap_or_else(|| unavailable_roaming_profile(p));
-                json!({
-                    "name": p.name,
-                    "enabled": p.enabled,
-                    "client_count": totals.get(&p.name).map_or(0, |total| total.sessions),
-                    "bind": p.bind,
-                    "roaming": roaming,
-                })
-            })
-            .collect(),
-        None => Vec::new(),
-    };
+    let cfg = saved.map(|(config, _)| config);
+    let empty = crate::config::server::ServerConfig::default();
+    let rows = crate::server::profile_status::rows(
+        cfg.as_ref().unwrap_or(&empty),
+        running.as_ref().filter(|_| worker_ok),
+    );
+    let settings_current = rows.iter().all(|row| row.pending_restart == Some(false));
+    let profile_list: Vec<Value> = rows.into_iter().map(|row| {
+        let p = &row.view;
+        let endpoint = &p.fields["endpoint"];
+        let roaming = roaming_by_profile.get(&p.name).cloned().unwrap_or_else(||
+            unavailable_roaming_profile_values(&p.name,p.fields["roaming"]["enabled"]==true,endpoint["transport"].as_str().unwrap_or("")));
+        json!({"name":p.name,"enabled":p.enabled,"client_count":totals.get(&p.name).map_or(0,|t|t.sessions),
+            "bind":{"address":endpoint["address"],"port":endpoint["port"],"transport":endpoint["transport"],"listen":endpoint["additional_listeners"]},
+            "roaming":roaming,"runtime_available":row.runtime_available,"pending_restart":row.pending_restart,
+            "settings_source":if row.runtime_available {"running"} else {"saved"}})
+    }).collect();
 
     // Surface operational problems the operator can't see otherwise. A profile asking
     // for NAT masquerade does nothing without `iptables` installed, so flag it loudly
     // here (the data-plane worker also logs an ERROR).
     let mut warnings: Vec<String> = Vec::new();
-    if state.config.firewall.is_managed() {
+    if state.config.firewall.is_managed() && settings_current {
         if let Some(cfg) = &cfg {
             if let Some(warning) = super::firewall::nat_warning(cfg).await {
                 warnings.push(warning.message);
             }
         }
-    } else {
+    } else if !state.config.firewall.is_managed() {
         warnings
             .push("Firewall external: Qeli does not apply NAT or forwarding settings.".to_string());
     }
@@ -1124,4 +1131,37 @@ pub async fn set_blocked_settings(
         "path": canon.display().to_string(),
         "revision": super::config::config_revision(&raw),
     })))
+}
+
+#[cfg(test)]
+mod runtime_status_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unknown_runtime_settings_do_not_change_the_reported_firewall_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::api_tokens::tests::TestDirectory::new();
+        let path = dir.path().join("server.conf");
+        let mut config = crate::config::server::ServerConfig::default();
+        config
+            .profiles
+            .push(crate::config::server::ProfileConfig::baseline());
+        std::fs::write(&path, config.to_ini_string()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let state = crate::server::test_api_state(config, &path);
+        let response = status(
+            State(state),
+            auth::AuthGuard,
+            axum::extract::Query(StatusQuery { restart_id: None }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(response["firewall"], "managed");
+        assert!(response["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|warning| !warning.as_str().unwrap().contains("Firewall external")));
+    }
 }

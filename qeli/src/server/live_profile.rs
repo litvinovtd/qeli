@@ -28,7 +28,7 @@ impl Limits {
         }
     }
 
-    fn write_to(self, profile: &mut ProfileConfig) {
+    pub(super) fn write_to(self, profile: &mut ProfileConfig) {
         let c = &mut profile.performance.connection;
         c.max_clients = self.max_clients;
         c.handshake_timeout_secs = self.handshake_timeout.as_secs();

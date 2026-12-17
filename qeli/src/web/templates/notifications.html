@@ -12,7 +12,7 @@
     <nav class="card notify-channels dui-card" aria-labelledby="notify-channels-title">
       <h2 id="notify-channels-title">Delivery channels</h2>
       <div class="notify-channel-list">
-        <button type="button" class="notify-channel-link dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" :aria-pressed="activeChannel === 'telegram'" @click="selectChannel('telegram')">
+        <button type="button" class="notify-channel-link dui-btn dui-btn-sm dui-btn-ghost" :aria-pressed="activeChannel === 'telegram'" @click="selectChannel('telegram')">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
             <path d="M21 3 3 10.1l6.5 2.4L17 7l-6 7.4V20l3.3-3.5 4 2.9L21 3Z" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
@@ -21,7 +21,7 @@
             <span class="badge dui-badge dui-badge-sm" :class="channelBadge('telegram')" x-text="channelState('telegram')" data-i18n-skip></span>
           </span>
         </button>
-        <button type="button" class="notify-channel-link dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" :aria-pressed="activeChannel === 'webhook'" @click="selectChannel('webhook')">
+        <button type="button" class="notify-channel-link dui-btn dui-btn-sm dui-btn-ghost" :aria-pressed="activeChannel === 'webhook'" @click="selectChannel('webhook')">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
             <path d="m10 13 4-4m-5 7-2 2a4 4 0 0 1-5-5l4-4a4 4 0 0 1 5 0m4-1 2-2a4 4 0 0 1 5 5l-4 4a4 4 0 0 1-5 0" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
