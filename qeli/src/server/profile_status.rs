@@ -413,7 +413,7 @@ mod tests {
             .map(|p| (p.name.clone(), p.clone()))
             .collect();
         let pending = pending_settings(&actual, &saved);
-        assert_eq!(pending["old"], true);
+        assert!(pending["old"]);
         let mut snapshot = live(&active);
         snapshot.pending = Some(pending);
         assert_eq!(rows(&saved, Some(&snapshot))[0].pending_restart, Some(true));
@@ -437,9 +437,9 @@ mod tests {
             .iter()
             .map(|p| (p.name.clone(), p.clone()))
             .collect();
-        assert_eq!(pending_settings(&running, &saved)["old"], false);
+        assert!(!pending_settings(&running, &saved)["old"]);
         saved.profiles[0].performance.connection.idle_timeout_secs += 1;
-        assert_eq!(pending_settings(&running, &saved)["old"], true);
+        assert!(pending_settings(&running, &saved)["old"]);
     }
 
     #[test]
