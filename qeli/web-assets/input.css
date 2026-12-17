@@ -1,5 +1,35 @@
 @import "tailwindcss" source(none);
 @config "./tailwind.config.js";
+/*! daisyUI 5.8.3
+MIT License
+
+Copyright (c) 2020 Pouya Saadeghi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+@plugin "daisyui" {
+  prefix: "dui-";
+  themes: false;
+  include: button, input, select, textarea, checkbox, radio, toggle, file-input, range, card, badge, table, join, menu, progress;
+  logs: false;
+}
+
 @source "../src/web/templates";
 @source not inline("space-y-1 space-y-1.5 space-y-2 space-y-2.5 space-y-3 space-y-4 space-y-5");
 @import "./legacy-spacing.css";
@@ -118,7 +148,7 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 .nav-link.active{ background:rgba(74,158,255,.12); color:var(--blue-2); box-shadow:inset 0 0 0 1px rgba(74,158,255,.22); }
 
 /* ── card ── */
-.card{ background:linear-gradient(180deg,rgba(255,255,255,.015),transparent), var(--bg-card); border:1px solid var(--line); border-radius:var(--radius); }
+.card{ background:var(--bg-card); border:1px solid var(--line); }
 
 /* Dashboard profiles are deliberately compact: on a wide operations screen the
    operator should see the whole transport set at a glance, not one profile per
@@ -225,7 +255,7 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
   .identity-card-value-row>.btn{ margin-left:auto; }
 }
 /* ── buttons ── */
-.btn{ display:inline-flex; align-items:center; gap:7px; padding:8px 15px; border-radius:10px; font-size:.8125rem; font-weight:600; cursor:pointer; border:1px solid transparent; transition:all .2s var(--ease); line-height:1.4; white-space:nowrap; }
+.btn{ white-space:nowrap; }
 .btn:disabled{ opacity:.5; cursor:not-allowed; }
 .btn-primary{ background:linear-gradient(110deg,#2268c2,#1754ad); color:#fff; box-shadow:var(--glow-blue); }
 .btn-primary:hover:not(:disabled){ box-shadow:0 0 46px -6px rgba(74,158,255,.7); }
@@ -233,7 +263,7 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 .btn-success:hover:not(:disabled){ background:rgba(0,230,118,.2); }
 .btn-danger{ background:rgba(255,93,108,.12); border-color:rgba(255,93,108,.3); color:#ff8794; }
 .btn-danger:hover:not(:disabled){ background:rgba(255,93,108,.2); }
-.btn.btn-remove-field{ flex:none; align-self:stretch; justify-content:center; width:2rem; min-height:2.5rem; padding:0; }
+.btn.btn-remove-field{ flex:none; align-self:stretch; justify-content:center; width:2rem; min-height:2rem; padding:0; }
 .btn-warn{ background:rgba(255,176,32,.12); border-color:rgba(255,176,32,.3); color:var(--amber); }
 .btn-warn:hover:not(:disabled){ background:rgba(255,176,32,.2); }
 .btn-ghost{ background:rgba(255,255,255,.03); color:var(--txt-mut); border:1px solid var(--line); }
@@ -257,6 +287,14 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 .panel-toolbar{ display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
 .panel-toolbar .btn-sm{ min-height:2rem; }
 .panel-filter-fields > .inp{ height:2.5rem; }
+/* Shared record/log filters keep the compact field and action-button sizes. */
+.panel-filters{ min-width:0; max-width:100%; }
+.panel-filters :is(.inp,.btn){ height:2rem; min-height:2rem; padding-block:0; }
+.panel-filters .panel-search{ width:14rem; max-width:100%; min-width:0; flex:0 1 14rem; }
+.panel-filters .panel-filter-fields{ display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; min-width:0; flex:1 1 22rem; }
+@media(max-width:639px){
+  .panel-filters .panel-search{ width:100%; flex-basis:100%; }
+}
 .segmented{ display:inline-flex; overflow:hidden; border:1px solid var(--line); border-radius:10px; background:var(--bg-2); }
 .segmented button{ padding:.375rem .75rem; color:var(--txt-mut); font-size:.75rem; font-weight:600; transition:color .15s,background .15s; }
 .segmented button:hover{ color:var(--txt); }
@@ -264,7 +302,7 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 .segmented button[aria-pressed=true]{ background:#2268c2; color:#fff; }
 
 /* ── inputs / selects ── */
-.inp{ width:100%; background-color:var(--bg-2); border:1px solid var(--line); border-radius:10px; padding:9px 12px; font-size:.875rem; color:var(--txt); outline:none; transition:border-color .15s,box-shadow .15s,background-color .15s; }
+.inp{ width:100%; min-width:0; }
 .inp:hover:not(:disabled){ border-color:rgba(120,150,210,.32); }
 .inp:focus{ border-color:rgba(74,158,255,.55); box-shadow:0 0 0 3px rgba(74,158,255,.12); }
 input.inp:autofill{
@@ -324,6 +362,12 @@ select.inp.inp-fit{ width:var(--qeli-select-fit-width,auto); max-width:100%; fle
 .inp.w-64{ width:16rem; }
 .inp.flex-1{ width:auto; }
 
+/* Reserve only the shared remove-button width alongside the visible address fields. */
+.config-reservation-row{ position:relative; display:flex; flex-wrap:wrap; align-items:flex-end; gap:.75rem; padding-right:3.5rem; }
+.config-reservation-row>label{ flex:1 1 12rem; min-width:0; }
+.config-reservation-row>label>.inp{ height:2.5rem; }
+.config-reservation-row>.btn-remove-field{ position:absolute; right:.75rem; bottom:.5rem; height:2.5rem; }
+
 /* ── form field helpers ── */
 /* Keep every input in a grid row on the same baseline even when labels or
    descriptions wrap to a different number of lines: each field cell (a grid
@@ -339,12 +383,6 @@ select.inp.inp-fit{ width:var(--qeli-select-fit-width,auto); max-width:100%; fle
 .field-toggle{ display:flex; align-items:flex-start; gap:12px; }
 .toggle-wrap{ cursor:pointer; flex-shrink:0; padding-top:2px; }
 .toggle-wrap:focus-visible{ outline:2px solid var(--blue); outline-offset:3px; border-radius:10px; }
-.toggle{ width:32px; height:18px; border-radius:9px; position:relative; transition:background-color 0.2s; }
-.toggle-dot{ position:absolute; top:2px; left:0; width:14px; height:14px; background:white; border-radius:50%; box-shadow:0 1px 3px rgba(0,0,0,0.3); transition:transform 0.2s,translate 0.2s; }
-.toggle-lg{ width:40px; height:20px; border-radius:10px; }
-.toggle-lg .toggle-dot{ width:16px; height:16px; }
-.toggle-sm{ width:32px; height:16px; border-radius:8px; }
-.toggle-sm .toggle-dot{ width:12px; height:12px; }
 
 /* ── card section anchor (single-page profile) ── */
 .cfg-anchor{ scroll-margin-top:var(--topbar-h); }
@@ -403,7 +441,7 @@ select.inp.inp-fit{ width:var(--qeli-select-fit-width,auto); max-width:100%; fle
 .cfg-jump.active{ background:rgba(74,158,255,.12); color:var(--blue-2); }
 
 /* ── badges ── */
-.badge{ display:inline-flex; align-items:center; gap:4px; padding:2px 9px; border-radius:20px; font-size:.7rem; font-weight:600; }
+.badge{ gap:4px; font-size:.7rem; font-weight:600; }
 .badge-tcp{ background:rgba(74,158,255,.14); color:var(--blue-2); }
 .badge-udp{ background:rgba(167,139,250,.22); color:#ddd6fe; font-weight:700; }
 .badge-on{ background:rgba(0,230,118,.14); color:var(--green-2); }
@@ -519,7 +557,7 @@ select.inp.inp-fit{ width:var(--qeli-select-fit-width,auto); max-width:100%; fle
 
 .transport-details-dialog{
   position:fixed; inset:0; margin:auto; width:min(45rem,calc(100% - 2rem)); max-width:none;
-  max-height:calc(100dvh - 2.5rem); overscroll-behavior:contain; overflow:auto;
+  max-height:calc(100dvh - 2.5rem); overscroll-behavior:contain; overflow:hidden;
   background:var(--bg-card); color:var(--txt); border:1px solid var(--line);
   border-radius:var(--radius); box-shadow:0 24px 80px -24px rgba(0,0,0,.7);
 }
@@ -535,6 +573,12 @@ select.inp.inp-fit{ width:var(--qeli-select-fit-width,auto); max-width:100%; fle
 .transport-detail-nav .segmented{ max-width:100%; }
 .transport-detail-nav .segmented button{ flex:1 1 auto; min-width:0; }
 .transport-details-body{ padding:1rem 1.15rem; }
+/* Keep the title and tabs outside the native dialog's scrolling region. */
+.transport-details-dialog[open]{ display:flex; flex-direction:column; }
+.transport-details-inner{ display:flex; flex-direction:column; flex:1 1 auto; min-height:0; max-height:inherit; overflow:hidden; }
+.transport-details-dialog .transport-details-header{ position:static; flex-shrink:0; }
+.transport-details-dialog .transport-detail-nav{ flex-shrink:0; }
+.transport-details-dialog .transport-details-body{ flex:1 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
 .transport-detail-stack{ display:grid; gap:.85rem; }
 .transport-detail-section{
   min-width:0; display:grid; gap:.65rem; padding:.85rem .95rem; border:1px solid var(--line);
@@ -563,7 +607,7 @@ select.inp.inp-fit{ width:var(--qeli-select-fit-width,auto); max-width:100%; fle
 .transport-peer-heading>.btn{ min-height:2rem; }
 .transport-peer-grant{ display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .6rem; margin-top:.5rem; color:var(--txt-mut); font-size:.7rem; }
 .transport-peer-grant .badge{ font-size:.65rem; }
-.transport-peer-directions,.transport-peer-diagnostics{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.transport-peer-directions{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
 .transport-peer-directions{ border-top:1px solid var(--line); }
 .transport-peer-direction{ min-width:0; padding:.75rem; }
 .transport-peer-direction+.transport-peer-direction{ border-left:1px solid var(--line); }
@@ -577,18 +621,12 @@ select.inp.inp-fit{ width:var(--qeli-select-fit-width,auto); max-width:100%; fle
 .transport-peer-metrics{ display:grid; gap:.4rem; margin:.65rem 0 0; }
 .transport-peer-metrics>div{ display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.3fr); gap:.4rem .6rem; align-items:baseline; }
 .transport-peer-metrics dd{ min-width:0; margin:0; color:var(--txt); font-size:.75rem; text-align:right; font-variant-numeric:tabular-nums; }
-.transport-peer-details{ border-top:1px solid var(--line); }
-.transport-peer-details>summary{ padding:.65rem .75rem; color:var(--blue-2); font-size:.75rem; cursor:pointer; }
-.transport-peer-details>summary:focus-visible{ outline:2px solid var(--blue-2); outline-offset:-3px; }
-.transport-peer-details-body{ padding:.75rem; border-top:1px solid var(--line); background:var(--bg-card-2); }
-.transport-peer-renewals{ margin:0 0 .65rem; color:var(--txt-mut); font-size:.75rem; }
+.transport-peer-renewals{ color:var(--txt-mut); }
 .transport-peer-renewals strong{ margin-left:.3rem; color:var(--txt); }
-.transport-peer-diagnostics{ gap:.75rem; }
-.transport-peer-diagnostic{ min-width:0; }
-.transport-peer-ciphers,.transport-peer-subnets{ margin-top:.35rem; color:var(--txt-mut); font-size:.75rem; }
-.transport-peer-subnets p{ margin:.15rem 0 0; color:var(--txt); }
+.transport-peer-cipher{ display:flex; flex-wrap:wrap; align-items:baseline; gap:.3rem .5rem; margin:.5rem 0 0; color:var(--txt-mut); font-size:.75rem; }
+.transport-peer-cipher strong{ min-width:0; color:var(--txt); font-weight:500; overflow-wrap:anywhere; }
 @media(max-width:639px){
-  .transport-peer-directions,.transport-peer-diagnostics{ grid-template-columns:minmax(0,1fr); }
+  .transport-peer-directions{ grid-template-columns:minmax(0,1fr); }
   .transport-peer-direction+.transport-peer-direction{ border-left:0; border-top:1px solid var(--line); }
 }
 .transport-pair-form,.transport-pair-accounts,.transport-pair-action{
@@ -959,10 +997,6 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
 
 }
 
-/* Use one search width in both log tabs, reserving room for the line selector. */
-.logs-inputs{ flex:1 0 min(100%,29rem); }
-.logs-search.inp{ width:clamp(0px,100% - 9rem,20rem); min-width:0; flex:none; }
-
 /* Preserve the shipped date editor height after the v4 native-control reset. */
 .inp[type="date"]::-webkit-datetime-edit { padding-block: 1px; }
 
@@ -989,7 +1023,6 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
 /* Compact records keep every value and action in the same table at narrow widths. */
 .responsive-sessions{ min-width:1120px; }
 .responsive-users{ min-width:1080px; }
-.users-search.inp,.sessions-search.inp{ width:min(14rem,100%); }
 .users-status-badge{ line-height:1.5; white-space:nowrap; }
 .users-pagination{ border-top:1px solid var(--line); }
 @media(max-width:399px){ .users-pagination{ padding-inline:1rem; } }
@@ -1258,16 +1291,6 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
 .notify-editor-head{ padding:.85rem 1.1rem; border-bottom:1px solid var(--line-soft); }
 .notify-switch{ display:inline-flex; align-items:center; gap:.55rem; font-size:.8125rem; color:var(--txt-mut); cursor:pointer; }
 .notify-switch:disabled{ opacity:.55; cursor:not-allowed; }
-.notify-switch-track{
-  display:inline-block; flex:none; width:2.375rem; height:1.3125rem; border-radius:999px;
-  position:relative; border:1px solid var(--line); background:var(--bg-2);
-}
-.notify-switch-track::before{
-  content:""; position:absolute; top:.1875rem; left:.1875rem; width:.8125rem; height:.8125rem;
-  border-radius:50%; background:var(--txt-mut); transition:transform .15s ease;
-}
-.notify-switch[aria-checked=true] .notify-switch-track{ background:var(--blue-2); border-color:transparent; }
-.notify-switch[aria-checked=true] .notify-switch-track::before{ background:white; transform:translateX(1.05rem); }
 .notify-fields,.notify-events{ display:grid; gap:.8rem; margin:0; padding:1rem 1.1rem; }
 .notify-events{ border-top:1px solid var(--line-soft); }
 .notify-telegram-fields{ display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); gap:.8rem 1rem; }
@@ -1369,3 +1392,6 @@ main:has(.notify-save[data-affixed=true]){ scroll-padding-bottom:8rem; }
   .notify-editor-head,.notify-fields,.notify-events,.notify-save,.notify-history-head,.notify-history-info{ padding:.7rem .8rem; }
   .notify-telegram-fields{ grid-template-columns:minmax(0,1fr); }
 }
+
+/* Shared daisyUI theme/density adapter; keep after page layout rules. */
+@import "./components.css";

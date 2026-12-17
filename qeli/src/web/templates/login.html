@@ -8,12 +8,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Qeli VPN — Sign in</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Ccircle cx='54' cy='54' r='30' stroke='%234a9eff' stroke-width='11' fill='none'/%3E%3Cline x1='72' y1='72' x2='96' y2='96' stroke='%234a9eff' stroke-width='11' stroke-linecap='round'/%3E%3Ccircle cx='98' cy='98' r='12' fill='%2300e676'/%3E%3C/svg%3E">
-<script>(function(){try{if(localStorage.getItem('qeli_theme')==='light')document.documentElement.dataset.theme='light';}catch(e){}})();</script>
+<script src="assets/theme.js"></script>
 <!-- Anti-FOUC: hide until i18n.js translates (non-English only); timeout reveals anyway. -->
 <script>(function(){try{if((localStorage.getItem('qeli_lang')||'en')!=='en'){var d=document.documentElement;d.style.visibility='hidden';setTimeout(function(){d.style.visibility='';},1500);}}catch(e){}})();</script>
 <!-- i18n: same DOM-translation layer + language dropdown as the main panel. -->
 <script defer src="assets/i18n.js"></script>
-<link rel="stylesheet" href="assets/fonts.css">
+<link rel="stylesheet" href="assets/app.css">
 <style>
   :root{
     --bg:#080b14; --bg-card:#111a2e; --bg-2:#0d1322;
@@ -78,27 +78,14 @@
   }
   input:-webkit-autofill:focus{ border-color:rgba(74,158,255,.55); }
 
-  #qeli-lang{
-    -webkit-appearance:none; appearance:none; width:var(--qeli-select-fit-width,auto);
-    max-width:calc(100vw - 32px); height:32px; min-height:32px;
-    background-color:var(--bg-2); border:1px solid var(--line); border-radius:8px; color:var(--txt);
-    padding:0 32px; font-family:inherit; font-size:12px; line-height:16px;
-    text-align:center; text-align-last:center; outline:none; cursor:pointer;
-    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b7a9b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E");
-    background-repeat:no-repeat; background-position:right 9px center; background-size:14px;
-  }
-  #qeli-lang:hover{ border-color:rgba(120,150,210,.32); }
-  #qeli-lang:focus{ border-color:rgba(74,158,255,.55); box-shadow:0 0 0 3px rgba(74,158,255,.12); }
-  #qeli-lang option{ background-color:var(--bg-card); color:var(--txt); }
-
-  button{
+  :where(#loginForm) > button{
     width:100%; margin-top:16px; padding:12px; border:none; border-radius:10px; cursor:pointer;
     font-family:inherit; font-size:14px; font-weight:700; color:#fff;
     background:linear-gradient(110deg,#2268c2,#1754ad); box-shadow:var(--glow-blue);
     transition:box-shadow .2s, opacity .2s; display:flex; align-items:center; justify-content:center; gap:8px;
   }
-  button:hover:not(:disabled){ box-shadow:0 0 46px -6px rgba(74,158,255,.7); }
-  button:disabled{ opacity:.6; cursor:not-allowed; }
+  :where(#loginForm) > button:hover:not(:disabled){ box-shadow:0 0 46px -6px rgba(74,158,255,.7); }
+  :where(#loginForm) > button:disabled{ opacity:.6; cursor:not-allowed; }
   .spin{ width:15px; height:15px; border:2px solid rgba(255,255,255,.5); border-top-color:transparent; border-radius:50%; animation:spin .7s linear infinite; }
   @keyframes spin{ to{ transform:rotate(360deg); } }
 
@@ -114,10 +101,10 @@
 <div class="bg-grid"></div>
 <div class="bg-glow bg-glow--1"></div>
 <div class="bg-glow bg-glow--2"></div>
-<!-- Language picker (populated by i18n.js). -->
-<select id="qeli-lang" data-select-fit aria-label="Language" style="position:fixed;top:16px;right:16px;z-index:2"></select>
+<!-- The same compact language choices as the sidebar; no form submission. -->
+<div class="sidebar-choice-group login-language-controls" data-qeli-language-controls role="group" aria-label="Language"></div>
 
-<form class="card" id="loginForm" method="post" action="api/login" autocomplete="on">
+<form class="card dui-card" id="loginForm" method="post" action="api/login" autocomplete="on">
   <div class="brand">
     <svg width="48" height="48" viewBox="0 0 120 120" fill="none">
       <circle cx="54" cy="54" r="30" stroke="#4a9eff" stroke-width="11" fill="none"/>
@@ -136,14 +123,14 @@
 
   <div class="field">
     <label for="username">Username</label>
-    <input id="username" name="username" type="text" placeholder="admin" autocomplete="username" autofocus required>
+    <input class="dui-input dui-input-sm" id="username" name="username" type="text" placeholder="admin" autocomplete="username" autofocus required>
   </div>
   <div class="field">
     <label for="password">Password</label>
-    <input id="password" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required>
+    <input class="dui-input dui-input-sm" id="password" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required>
   </div>
 
-  <button type="submit" id="btn" disabled>
+  <button class="dui-btn dui-btn-sm dui-btn-primary" type="submit" id="btn" disabled>
     <span id="btnText">Sign in</span>
     <span class="spin" id="btnSpin" style="display:none"></span>
   </button>

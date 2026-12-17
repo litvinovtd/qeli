@@ -289,6 +289,24 @@
       "Gateway is unavailable": "Шлюз недоступен",
       "Log contents": "Разделы журнала",
       "Server log": "Журнал сервера",
+      "Saved changes": "Сохранённые изменения",
+      "Parameter": "Параметр",
+      "Before": "До",
+      "After": "После",
+      "Not set": "Не задано",
+      "Hidden": "Скрыто",
+      "Present": "Существует",
+      "Empty value": "Пустое значение",
+      "Some changes were omitted to keep the journal compact.": "Часть изменений опущена для ограничения размера журнала.",
+      "Change details unavailable.": "Подробности изменений недоступны.",
+      "The journal keeps up to 200 recent actions. Details are available for newly recorded changes.": "Журнал хранит до 200 последних действий. Подробности доступны для новых записей.",
+      "Showing {}–{} of {} actions": "Показано {}–{} из {} действий",
+      "Administrative actions pages": "Страницы действий администратора",
+      "Accepted": "Выполнено",
+      "Create user": "Создание пользователя",
+      "Enable user": "Включение пользователя",
+      "Full restart": "Полный перезапуск",
+      "Restore backup": "Восстановление резервной копии",
       "Administrative actions": "Действия администратора",
       "Search actions…": "Поиск действий…",
       "No matching actions": "Подходящих действий нет",
@@ -1066,10 +1084,10 @@
       'Hash': 'Хешировать',
       'Password hashed with argon2id': 'Пароль захеширован argon2id',
       'Static IPv4': 'Статический IPv4',
-      'IP reservations by profile': 'Зарезервированные IP-адреса по профилям',
+      'IP reservations by profile': 'Резерв IP по профилям',
       'User settings sections': 'Разделы настроек пользователя',
       'General': 'Основное',
-      'IP reservations': 'Зарезервированные IP-адреса',
+      'IP reservations': 'Резерв IP',
       'Reload reservations': 'Обновить',
       "These addresses are saved in the selected profiles' IP pools. Empty fields use dynamic assignment unless a legacy account address is set.": 'Адреса сохраняются в пулах выбранных профилей. Пустое поле означает динамическую выдачу, если не задан прежний адрес аккаунта.',
       'Loading reservations…': 'Загрузка адресов…',
@@ -1101,7 +1119,7 @@
       'Copy snapshot path': 'Скопировать путь к снимку',
       'Discard unsaved lockout policy changes and reload the current settings?': 'Отменить несохранённые изменения политики блокировок и перечитать настройки?',
       'JavaScript is required to sign in to the panel.': 'Для входа в панель нужен JavaScript.',
-      'Save or discard the reservation changes separately first.': 'Сначала сохраните или отмените изменения на вкладке «Зарезервированные IP-адреса».',
+      'Save or discard the reservation changes separately first.': 'Сначала сохраните или отмените изменения на вкладке «Резерв IP».',
       'Networks and routes': 'Сети и маршруты',
       'One reservation per user in this profile. Set IPv4, IPv6 or both; empty fields use dynamic assignment unless a legacy account address is set.': 'Одна резервация на пользователя в этом профиле. Укажите IPv4, IPv6 или оба. Пустые поля означают динамическую выдачу, если не задан прежний адрес аккаунта.',
       'Remove reservation': 'Удалить резервацию',
@@ -1471,7 +1489,9 @@
       'Client report age': 'Возраст отчёта',
       'Peer traffic': 'Трафик',
       'Server path bytes': 'В серверный путь',
-      'Technical details': 'Технические подробности',
+      'Cipher': 'Шифр',
+      'No data': 'Нет данных',
+      'Cipher reports differ': 'Отчёты о шифре расходятся',
       'Direct peer pages': 'Страницы прямых подключений',
       'Direct path since': 'Прямой путь с',
       'Announced external address': 'Заявленный внешний адрес',
@@ -1525,6 +1545,18 @@
       'Exceptions are bidirectional and apply to the two named accounts only. Save and restart the VPN worker to apply.':
         'Исключения двусторонние и действуют только для двух указанных пользователей. Для применения сохраните настройки и перезапустите VPN-воркер.',
       'Inter-profile exception': 'Исключение между профилями',
+      "Select user": "Выберите пользователя",
+      "Left profile": "Профиль слева",
+      "Left user": "Пользователь слева",
+      "Right profile": "Профиль справа",
+      "Right user": "Пользователь справа",
+      "Reload users": "Обновить пользователей",
+      "Loading users…": "Загрузка пользователей…",
+      "Could not load users. Retry to select accounts.": "Не удалось загрузить пользователей. Обновите список для выбора.",
+      "Select a profile and user on both sides of each exception.": "Выберите профиль и пользователя с обеих сторон каждого исключения.",
+      "Select two different profiles for an exception.": "Выберите два разных профиля для исключения.",
+      "This inter-profile exception is already listed.": "Это исключение между профилями уже добавлено.",
+      "A selected profile or user is unavailable. The saved exception is preserved.": "Выбранный профиль или пользователь недоступен. Сохранённое исключение оставлено без изменений.",
       'Add peer pair': 'Добавить пару пиров',
       'managed — Qeli (default)': 'managed — управляет Qeli (по умолчанию)',
       'external — host or router': 'external — управляет хост или маршрутизатор',
@@ -2059,6 +2091,8 @@
 
       // ── theme ──
       'Theme': 'Тема',
+      'System': 'Системная',
+      'Interface preferences': 'Настройки интерфейса',
       'Dark': 'Тёмная',
       'Light': 'Светлая',
 
@@ -2487,6 +2521,7 @@
     }
     observer.disconnect();
     try {
+      syncLanguageButtons();
       walk(document.body);
       fitSelects(document);
     } finally {
@@ -2503,17 +2538,29 @@
     requestAnimationFrame(() => { scheduled = false; apply(); });
   }
 
-  function populateSelect() {
-    const sel = document.getElementById('qeli-lang');
-    if (!sel) return;
-    sel.innerHTML = '';
-    for (const l of LANGS) {
-      const o = document.createElement('option');
-      o.value = l.code; o.textContent = l.name;
-      if (l.code === lang) o.selected = true;
-      sel.appendChild(o);
-    }
-    sel.addEventListener('change', () => window.setQeliLang(sel.value));
+  function syncLanguageButtons() {
+    document.querySelectorAll('[data-qeli-language]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.qeliLanguage === lang));
+    });
+  }
+
+  function populateLanguageButtons() {
+    document.querySelectorAll('[data-qeli-language-controls]').forEach(group => {
+      group.innerHTML = '';
+      for (const language of LANGS) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'dui-btn dui-btn-sm dui-btn-ghost sidebar-choice sidebar-language-choice';
+        button.dataset.qeliLanguage = language.code;
+        button.setAttribute('data-i18n-skip', '');
+        button.lang = language.code;
+        button.textContent = language.code.toUpperCase();
+        button.setAttribute('aria-label', language.name);
+        button.title = language.name;
+        button.addEventListener('click', () => window.setQeliLang(language.code));
+        group.appendChild(button);
+      }
+    });
   }
 
   window.QELI_LANGS = LANGS;
@@ -2547,7 +2594,7 @@
   }
 
   function start() {
-    populateSelect();
+    populateLanguageButtons();
     observer = new MutationObserver(() => schedule());
     apply();
     // Re-translate once more after Alpine's initial x-text/x-for render lands,

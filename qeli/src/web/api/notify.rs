@@ -185,11 +185,14 @@ pub async fn put_notify(
         return Ok(Json(json!({ "ok": false, "error": error })));
     }
     Ok(Json(match notify::save_if_unchanged(&c, &checked_raw) {
-        Ok(notify::ConditionalSave::Saved(raw)) => json!({
-            "ok": true,
-            "config": public_config(&c),
-            "revision": super::config::config_revision(&raw),
-        }),
+        Ok(notify::ConditionalSave::Saved(raw)) => {
+            super::super::audit::changes::record_ini(&checked_raw, &raw);
+            json!({
+                "ok": true,
+                "config": public_config(&c),
+                "revision": super::config::config_revision(&raw),
+            })
+        }
         Ok(notify::ConditionalSave::Conflict(raw)) => super::config::revision_conflict(&body, &raw)
             .unwrap_or_else(|| {
                 json!({

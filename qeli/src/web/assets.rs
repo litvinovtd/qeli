@@ -11,6 +11,7 @@ const FONT_CSS: &str = include_str!("../../web-assets/fonts.css");
 const APP_CSS: &str = include_str!("assets/app.css");
 const ALPINE_JS: &str = include_str!("assets/alpine.js");
 const I18N_JS: &str = include_str!("assets/i18n.js");
+const THEME_JS: &str = include_str!("assets/theme.js");
 
 /// Cache-busting token for the CSS/JS asset URLs. The asset URLs are stable
 /// (`/assets/app.css`), so a stale immutable copy can survive even a hard reload;
@@ -25,6 +26,7 @@ pub fn asset_ver() -> String {
             .wrapping_mul(1000003)
             .wrapping_add(ALPINE_JS.len().wrapping_mul(31))
             .wrapping_add(I18N_JS.len())
+            .wrapping_add(THEME_JS.len().wrapping_mul(17))
     )
 }
 const INTER_400: &[u8] = include_bytes!("assets/fonts/inter-400.woff2");
@@ -57,6 +59,7 @@ pub async fn asset(Path(path): Path<String>) -> Response {
             "application/javascript; charset=utf-8",
         ),
         "i18n.js" => (I18N_JS.as_bytes(), "application/javascript; charset=utf-8"),
+        "theme.js" => (THEME_JS.as_bytes(), "application/javascript; charset=utf-8"),
         "inter-400.woff2" => (INTER_400, "font/woff2"),
         "inter-500.woff2" => (INTER_500, "font/woff2"),
         "inter-600.woff2" => (INTER_600, "font/woff2"),

@@ -57,12 +57,12 @@ function userMutationFixture() {
 }
 async function main() {
   await check('inline remove buttons share the DNS field size and an accessible name', () => {
-    for (const [file, count] of [['config.html', 12], ['users.html', 4]]) {
+    for (const [file, count] of [['config.html', 14], ['users.html', 4]]) {
       const html = fs.readFileSync(path.join(templates, file), 'utf8');
       const buttons = [...html.matchAll(/<button\b([^>]*)>\s*×\s*<\/button>/g)];
       assert.equal(buttons.length, count, file);
       for (const [, attrs] of buttons) {
-        assert.match(attrs, /class="btn btn-danger btn-sm btn-remove-field"/, file);
+        assert.match(attrs, /class="[^"\n]*\bbtn-remove-field\b[^"\n]*"/, file);
         assert.match(attrs, /type="button"/, file);
         assert.match(attrs, /aria-label="Remove item"/, file);
       }
@@ -71,7 +71,7 @@ async function main() {
     const rule = css.match(/\.btn\.btn-remove-field\{([^}]+)\}/)?.[1];
     assert.ok(rule, 'the served stylesheet must contain the shared button rule');
     assert.match(rule, /(?:^|;)align-self:stretch(?:;|$)/);
-    assert.match(rule, /(?:^|;)min-height:2\.5rem(?:;|$)/);
+    assert.match(rule, /(?:^|;)min-height:2rem(?:;|$)/);
   });
   await check('editing an account preserves legacy addresses and shows them in the list', async () => {
     let update;
@@ -94,7 +94,7 @@ async function main() {
   });
   await check('user editor uses the shared segmented tabs and keeps drafts when switching', () => {
     const {model,html} = component('users.html','usersPage');
-    assert.match(html, /class="transport-detail-nav shrink-0">\s*<div class="segmented" role="group"/);
+    assert.match(html, /class="transport-detail-nav shrink-0">\s*<div class="segmented\b[^"]*" role="group"/);
     for (const [view, label] of [['general','General'],['reservations','IP reservations'],['networks','Networks and routes']]) {
       assert.match(html, new RegExp('aria-controls="user-editor-' + view + '"[\\s\\S]*?@click="setUserEditorView\\(\\x27' + view + '\\x27\\)">' + label));
     }
@@ -466,6 +466,29 @@ async function main() {
     assert.equal(model.reportLabel({...endpoint,report:null}),'Waiting for client report');
     assert.equal(model.reportLabel({...endpoint,telemetry_supported:false}),'Client telemetry unavailable');
   });
+  await check('direct-peer cipher is shared per pair and preserves transport and report freshness', () => {
+    const {model} = component('transport.html','transportHealthPage');
+    model.language = 'en';
+    const endpoint = report => ({telemetry_supported:true, report});
+    const udp = {udp_cipher:'chacha20_poly1305'};
+    const pair = {endpoints:[endpoint({...udp}), endpoint({...udp})]};
+    assert.equal(model.pairCipherLabel(pair),'ChaCha20-Poly1305');
+    pair.endpoints[1].report.tcp_cipher='aes_256_gcm';
+    assert.equal(model.pairCipherLabel(pair),'UDP · ChaCha20-Poly1305 / TCP · AES-256-GCM');
+    pair.endpoints[1].report.udp_cipher='aes_128_gcm';
+    assert.equal(model.pairCipherLabel(pair),'Cipher reports differ');
+    pair.endpoints[1].report.stale=true;
+    assert.equal(model.pairCipherLabel(pair),'ChaCha20-Poly1305');
+    pair.endpoints[1].report.stale=false;
+    pair.endpoints[1].telemetry_supported=false;
+    assert.equal(model.pairCipherLabel(pair),'ChaCha20-Poly1305');
+    pair.endpoints[0].report=null;
+    assert.equal(model.pairCipherLabel(pair),'No data');
+    pair.endpoints=[endpoint({udp_cipher:'aes_128_gcm',tcp_cipher:'aes_128_gcm'})];
+    assert.equal(model.pairCipherLabel(pair),'AES-128-GCM');
+    pair.endpoints=[endpoint({udp_cipher:'auto'})];
+    assert.equal(model.pairCipherLabel(pair),'No data');
+  });
   await check('direct peers show per-direction time only for fresh direct reports', () => {
     const {model, html} = component('transport.html', 'transportHealthPage');
     assert(html.includes('<span>Direct path since</span>'));
@@ -565,8 +588,8 @@ async function main() {
     assert(navigation.includes('role="group" aria-label="Configuration sections"'));
     assert(!navigation.includes('config-profile-list'));
     assert(!navigation.includes('config-profile-nav-count'));
-    const common=navigation.match(/<button[^>]*class="config-profile-tab config-profile-global"[\s\S]*?<\/button>/)[0];
-    const profile=navigation.match(/<button[^>]*class="config-profile-tab"[\s\S]*?<\/button>/)[0];
+    const common=navigation.match(/<button[^>]*class="config-profile-tab config-profile-global\b[^"]*"[\s\S]*?<\/button>/)[0];
+    const profile=navigation.match(/<button[^>]*class="config-profile-tab\b(?! config-profile-global\b)[^"]*"[\s\S]*?<\/button>/)[0];
     const expression=(markup,attribute)=>markup.match(new RegExp(attribute+'="([^"]+)"'))[1];
     for (const dirty of [false,true]) {
       model.dirty=dirty;
@@ -1056,8 +1079,9 @@ async function main() {
         return {ok:true, revision:'r2', needs_full_restart:false, requires_restart:true};
       },
     });
-    assert(html.includes('x-model="cfg.isolate_profiles"'));
-    assert(html.includes('x-model="cfg.inter_profile_allow[index]"'));
+    assert.match(html, /role="switch" :aria-checked="cfg\.isolate_profiles \? 'true' : 'false'"/);
+    assert(html.includes('@click="[cfg.isolate_profiles = !cfg.isolate_profiles, markDirty()]"'));
+    for (const label of ['Left profile','Left user','Right profile','Right user']) assert(html.includes('aria-label="' + label + '"'));
     assert(html.includes('@click="addInterProfilePair()"'));
     assert(html.includes('@click="removeInterProfilePair(index)"'));
     assert.equal(model.cfg.isolate_profiles, false);
@@ -1835,7 +1859,7 @@ async function main() {
     model.share.host = 'vpn.example.test';
     const pending = model.generateShare(true);
     assert.equal(sent.expected_user_revision, userRevision);
-    assert.match(html, /modal-close" @click="closeModal\(\)" :disabled="share.resetting"/);
+    assert.match(html, /modal-close\b[^"]*" @click="closeModal\(\)" :disabled="share.resetting"/);
     model.closeModal();
     assert.equal(model.modal, 'share');
     finish({ok:true, reset:true, new_password:'fixture-password', uri:'qeli://fixture'});
@@ -2476,7 +2500,7 @@ async function main() {
     assert(!html.includes('portClash'));
     const config=component('config.html','configPage').html;
     assert(!/<div\b[^>]*class="[^"]*\btoggle-wrap\b[^"]*"[^>]*@click=/s.test(config));
-    assert.equal([...config.matchAll(/<button type="button" role="switch"/g)].length,33);
+    assert.equal([...config.matchAll(/<button type="button" role="switch"/g)].length,34);
     assert(!component('layout.html','app').html.includes('data-a11y'));
   });
   await check('log polling stops on the administrative journal and resumes on the server log', async () => {
@@ -2507,6 +2531,9 @@ async function main() {
     assert.equal(model.parseLevel('    context includes ERROR marker'),'');
   });
 
+  passed += await require('./test_panel_inter_profile.cjs').run(component);
+  passed += await require('./test_panel_operations.cjs').run(component);
+  passed += await require('./test_panel_sidebar.cjs').run(component);
   console.log(`Panel editor regressions: ${passed} passed`);
 }
 module.exports = {component};

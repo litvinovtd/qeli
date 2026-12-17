@@ -189,7 +189,20 @@ pub(super) fn snapshot_before_changed_write(
 /// Server INI carries admin password hashes and inline user credentials.
 /// Every panel save creates a private inode even if an old config was 0644.
 pub(super) fn write_server_config(path: &FsPath, raw: &str) -> anyhow::Result<()> {
-    crate::util::write_atomic_private(path, raw.as_bytes())
+    let before = super::super::audit::changes::active()
+        .then(|| read_trusted_config_text(path, "configuration journal").ok())
+        .flatten();
+    let result = crate::util::write_atomic_private(path, raw.as_bytes());
+    if result.is_ok()
+        || result
+            .as_ref()
+            .is_err_and(crate::util::atomic_write_was_published)
+    {
+        if let Some(before) = before {
+            super::super::audit::changes::record_server(&before, raw);
+        }
+    }
+    result
 }
 
 /// A saved config must not leave an enabled admin panel unable to start or
@@ -4158,5 +4171,31 @@ mod raw_secret_tests {
         assert!(reused);
         assert!(sid.is_none());
         assert_eq!(obfs_key.as_deref(), Some("operator-kept-key"));
+    }
+}
+
+#[cfg(test)]
+mod audit_write_tests {
+    use crate::web::audit::changes;
+    #[tokio::test]
+    async fn configuration_journal_uses_published_bytes_and_skips_failed_writes() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let file = directory.path().join("server.conf");
+        std::fs::write(&file, "[web]\nport = 80\n").unwrap();
+        let (_, details) = changes::capture(async {
+            super::write_server_config(&file, "[web]\nport = 8080\n").unwrap();
+        })
+        .await;
+        assert_eq!(details.changes[0].before.as_deref(), Some("80"));
+        assert_eq!(details.changes[0].after.as_deref(), Some("8080"));
+        let (_, failed) = changes::capture(async {
+            assert!(super::write_server_config(
+                &directory.path().join("missing/config"),
+                "[web]\nport = 443\n"
+            )
+            .is_err());
+        })
+        .await;
+        assert!(failed.is_empty());
     }
 }

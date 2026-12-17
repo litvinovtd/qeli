@@ -61,14 +61,17 @@ pub struct ProfileQuery {
 /// Send a JSON command to the data-plane worker's control socket and parse the
 /// reply. Returns None if the worker is unreachable (e.g. mid-restart).
 /// Callers must distinguish unavailable data from a successfully empty reply.
-pub(super) async fn control(cmd: Value) -> Option<Value> {
+pub(super) async fn control(mut cmd: Value) -> Option<Value> {
+    super::request_audit(&mut cmd);
     let reply = crate::server::control::send_command(
         &crate::server::control::control_socket_path(),
         &cmd.to_string(),
     )
     .await
     .ok()?;
-    serde_json::from_str::<Value>(&reply).ok()
+    let mut reply = serde_json::from_str::<Value>(&reply).ok()?;
+    super::receive_audit(&mut reply);
+    Some(reply)
 }
 
 /// Re-read the on-disk config so the panel reflects the live profile set even

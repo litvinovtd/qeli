@@ -32,7 +32,7 @@ async function main() {
       assert.match(shell.confirmParagraphs.join(' '), /entire users database/);
       assert.match(html, /@click\.self="confirmResolve\(false\)"/);
       assert.match(html, /@keydown\.escape\.window="confirmModal\.show && confirmResolve\(false\)"/);
-      assert.match(html, /modal-close" @click="confirmResolve\(false\)"/);
+      assert.match(html, /modal-close\b[^"]*" @click="confirmResolve\(false\)"/);
       shell.confirmResolve(mode);
       await restore;
       assert.deepEqual(posts.map(([path]) => path), url ? [url] : []);
@@ -205,7 +205,7 @@ async function main() {
   });
   await check('delivery history lists both channels and keeps the original recipient across settings edits', async () => {
     const {model, context, html} = component('notifications.html', 'notificationsPage');
-    assert(html.indexOf('class="card notify-history"') > html.indexOf('class="notify-save card"'));
+    assert(html.indexOf('class="card notify-history ') > html.indexOf('class="notify-save card '));
     const deliveries = {
       ok: true,
       supervisor: {

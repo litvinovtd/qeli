@@ -1,34 +1,34 @@
 <div class="api-access" x-data="apiAccessPage" @change.window="languageChanged()" x-cloak>
   <div class="api-page-toolbar">
-    <div class="segmented" role="group" aria-label="API">
-      <button type="button" :aria-pressed="view === 'tokens'" @click="showTokens()">API tokens</button>
-      <button type="button" :aria-pressed="view === 'methods'" @click="showMethods()">Methods</button>
+    <div class="segmented dui-join" role="group" aria-label="API">
+      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'tokens'" @click="showTokens()">API tokens</button>
+      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'methods'" @click="showMethods()">Methods</button>
     </div>
     <div class="api-base">
       <span>Base URL</span>
       <code class="api-path" x-text="baseUrl()" data-i18n-skip></code>
-      <button type="button" class="btn btn-ghost btn-copy" @click="copyBaseUrl()" title="Copy URL" aria-label="Copy URL"></button>
+      <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyBaseUrl()" title="Copy URL" aria-label="Copy URL"></button>
     </div>
   </div>
 
-  <section class="card api-token-card" x-show="view === 'tokens'" aria-labelledby="api-token-title">
+  <section class="card api-token-card dui-card" x-show="view === 'tokens'" aria-labelledby="api-token-title">
     <header class="api-card-head">
       <div>
         <h2 id="api-token-title">API tokens</h2>
         <p>Use a separate token for each integration. Monitoring tokens can check VPN readiness and read metrics. VPN operators can manage VPN accounts and sessions.</p>
       </div>
-      <button type="button" class="btn btn-primary" @click="openCreate()" :disabled="busy || !loaded || !!secret"
+      <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="openCreate()" :disabled="busy || !loaded || !!secret"
               x-show="!creating">Create token</button>
     </header>
 
     <form class="api-token-form" x-show="creating" @submit.prevent="mutate('POST', name.trim())">
       <label class="api-token-field">
         <span>Token name</span>
-        <input x-ref="tokenName" class="inp" x-model="name" maxlength="64" placeholder="automation" autocomplete="off" required>
+        <input x-ref="tokenName" class="inp dui-input dui-input-sm" x-model="name" maxlength="64" placeholder="automation" autocomplete="off" required>
       </label>
       <label class="api-token-field api-token-field-compact">
         <span>Access</span>
-        <select class="inp" x-model="scope">
+        <select class="inp dui-select dui-select-sm" x-model="scope">
           <option value="monitoring">Monitoring only</option>
           <option value="vpn_operator">VPN operator</option>
           <option value="admin">Administrator</option>
@@ -37,18 +37,18 @@
       <div class="api-token-field api-token-expiry-field">
         <label for="api-token-expiry-mode">Token lifetime</label>
         <div class="api-token-expiry-controls">
-          <select id="api-token-expiry-mode" class="inp" x-model="expiryMode">
+          <select id="api-token-expiry-mode" class="inp dui-select dui-select-sm" x-model="expiryMode">
             <option value="date">Until a date</option>
             <option value="unlimited">No expiry</option>
           </select>
-          <input class="inp" type="date" x-model="expiryDate" :min="todayDate()"
+          <input class="inp dui-input dui-input-sm" type="date" x-model="expiryDate" :min="todayDate()"
                  x-show="expiryMode === 'date'" :disabled="expiryMode !== 'date'" :required="expiryMode === 'date'"
                  aria-label="Expiration date" aria-describedby="api-token-expiry-note">
         </div>
       </div>
       <div class="api-actions">
-        <button type="submit" class="btn btn-primary" :disabled="!canIssue">Issue token</button>
-        <button type="button" class="btn btn-ghost" :disabled="busy" @click="cancelCreate()">Cancel</button>
+        <button type="submit" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" :disabled="!canIssue">Issue token</button>
+        <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" :disabled="busy" @click="cancelCreate()">Cancel</button>
       </div>
       <p class="api-token-expiry-note" id="api-token-expiry-note" x-show="expiryMode === 'date'">The token expires at the end of the selected day in your local time.</p>
     </form>
@@ -59,14 +59,14 @@
         <code x-text="secret" data-i18n-skip></code>
       </div>
       <div class="api-actions">
-        <button type="button" class="btn btn-primary btn-copy" @click="copyToken()" title="Copy token" aria-label="Copy token"></button>
-        <button type="button" class="btn btn-ghost btn-sm" @click="clearSecret()">Done</button>
+        <button type="button" class="btn btn-primary btn-copy dui-btn dui-btn-sm dui-btn-primary" @click="copyToken()" title="Copy token" aria-label="Copy token"></button>
+        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="clearSecret()">Done</button>
       </div>
     </div>
 
     <div class="api-notice" role="alert" x-show="tokenError">
       <span x-text="t(tokenError)" data-i18n-skip></span>
-      <button type="button" class="btn btn-ghost btn-sm" @click="loadTokens()" :disabled="busy">Reload</button>
+      <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="loadTokens()" :disabled="busy">Reload</button>
     </div>
     <p class="api-empty" role="status" x-show="!loaded && busy">Loading tokens…</p>
     <p class="api-empty" x-show="loaded && !tokens.length">No API tokens issued.</p>
@@ -87,9 +87,9 @@
               <p class="text-slate-400" x-text="tokenActivity(entry)"></p>
             </div>
             <div class="api-actions">
-              <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || !!secret"
+              <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="busy || !!secret"
                       @click="mutate('PUT', entry.name, entry.revision)" x-show="!tokenExpired(entry)" aria-label="Rotate token">Reissue</button>
-              <button type="button" class="btn btn-ghost btn-sm api-danger" :disabled="busy || !!secret"
+              <button type="button" class="btn btn-ghost btn-sm api-danger dui-btn dui-btn-sm dui-btn-ghost" :disabled="busy || !!secret"
                       @click="mutate('DELETE', entry.name, entry.revision)" aria-label="Revoke token">Revoke</button>
             </div>
           </li>
@@ -99,14 +99,14 @@
   </section>
 
   <section class="api-browser" :class="browserClass()" x-show="view === 'methods'" aria-label="API methods">
-    <div class="card api-catalog">
+    <div class="card api-catalog dui-card">
       <header class="api-card-head">
         <h2>API methods</h2>
         <span class="api-count" x-text="methodCount()" aria-live="polite" data-i18n-skip></span>
       </header>
       <div class="api-search">
-        <input x-ref="methodSearch" class="inp inp-compact" type="search" x-model="filter" placeholder="Search API methods" aria-label="Search API methods">
-        <select class="inp inp-compact" x-model="verb" aria-label="Filter by HTTP method">
+        <input x-ref="methodSearch" class="inp inp-compact dui-input dui-input-sm" type="search" x-model="filter" placeholder="Search API methods" aria-label="Search API methods">
+        <select class="inp inp-compact dui-select dui-select-sm" x-model="verb" aria-label="Filter by HTTP method">
           <option value="">All methods</option>
           <option value="GET">GET</option><option value="POST">POST</option>
           <option value="PUT">PUT</option><option value="DELETE">DELETE</option>
@@ -114,14 +114,14 @@
       </div>
       <div role="alert" class="api-notice" x-show="methodsError">
         <span x-text="t(methodsError)" data-i18n-skip></span>
-        <button type="button" class="btn btn-ghost btn-sm" @click="showMethods()">Reload</button>
+        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="showMethods()">Reload</button>
       </div>
       <p class="api-empty" role="status" x-show="loadingMethods">Loading methods…</p>
       <p class="api-empty" x-show="methods.length && !filteredMethods.length">No matching API methods.</p>
       <ul role="list" class="api-method-list" x-show="filteredMethods.length">
         <template x-for="entry in filteredMethods" :key="methodKey(entry)">
           <li>
-            <button type="button" class="api-method-button" :aria-current="isSelected(entry) ? 'true' : null"
+            <button type="button" class="api-method-button dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" :aria-current="isSelected(entry) ? 'true' : null"
                     @click="selectMethod(entry)">
               <span class="api-verb" :data-method="entry.method" x-text="entry.method" data-i18n-skip></span>
               <code class="api-path" x-text="relativePath(entry)" data-i18n-skip></code>
@@ -131,12 +131,12 @@
       </ul>
     </div>
 
-    <div class="card api-detail" x-show="activeMethod">
-      <button type="button" class="btn btn-ghost btn-sm api-back" @click="backToMethods()">Back to methods</button>
+    <div class="card api-detail dui-card" x-show="activeMethod">
+      <button type="button" class="btn btn-ghost btn-sm api-back dui-btn dui-btn-sm dui-btn-ghost" @click="backToMethods()">Back to methods</button>
       <div class="api-endpoint">
         <span class="api-verb" :data-method="activeVerb()" x-text="activeVerb()" data-i18n-skip></span>
         <h2 x-ref="endpointTitle" tabindex="-1"><code class="api-path" x-text="endpointPath()" data-i18n-skip></code></h2>
-        <button type="button" class="btn btn-ghost btn-copy" @click="copyEndpoint()" title="Copy endpoint" aria-label="Copy endpoint"></button>
+        <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyEndpoint()" title="Copy endpoint" aria-label="Copy endpoint"></button>
       </div>
       <p class="api-summary" x-text="methodDescription(activeMethod)" data-i18n-skip></p>
       <div class="api-command">
@@ -145,7 +145,7 @@
             <h3>Example request</h3>
             <span data-i18n-skip="">Bash · curl · jq</span>
           </div>
-          <button type="button" class="btn btn-ghost btn-copy" @click="copyRequest()" title="Copy request" aria-label="Copy request"></button>
+          <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyRequest()" title="Copy request" aria-label="Copy request"></button>
         </header>
         <pre tabindex="0" aria-label="Bash command" data-i18n-skip><code x-text="curlExample(activeMethod)"></code></pre>
       </div>
@@ -153,7 +153,7 @@
       <p class="api-request-hint" x-show="isConfigExample(activeMethod)">This example changes the selected profile's MTU and requests a worker restart.</p>
       <div class="api-setup">
         <p>Set QELI_API_TOKEN in the same shell before running the request.</p>
-        <button type="button" class="btn btn-ghost btn-copy" @click="copyTokenSetup()" title="Copy token setup" aria-label="Copy token setup"></button>
+        <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyTokenSetup()" title="Copy token setup" aria-label="Copy token setup"></button>
       </div>
     </div>
   </section>

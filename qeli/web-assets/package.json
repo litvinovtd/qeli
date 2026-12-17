@@ -8,9 +8,10 @@
     "watch": "node build.mjs --watch"
   },
   "devDependencies": {
-    "tailwindcss": "4.3.3",
     "@tailwindcss/node": "4.3.3",
-    "@tailwindcss/oxide": "4.3.3"
+    "@tailwindcss/oxide": "4.3.3",
+    "daisyui": "5.8.3",
+    "tailwindcss": "4.3.3"
   },
   "//overrides": "Pinned transitive build dependencies. The public compiler API avoids the CLI/watcher dependency chain; see the Q34 qualification report.",
   "overrides": {

@@ -19,6 +19,11 @@ mod transport;
 mod usage;
 mod users;
 pub(crate) use config::save_user_ip_reservations;
+// Request-local journal context crosses the blocking transaction and worker boundaries.
+pub(crate) use super::audit::changes::{
+    capture as capture_audit, inherit as inherit_audit, receive as receive_audit,
+    request as request_audit, update_users as audited_users_update,
+};
 pub(crate) use hash::bounded_hash;
 pub(crate) use profile_config::{
     worker_publish as publish_profile_config, worker_restart_required as profile_restart_required,

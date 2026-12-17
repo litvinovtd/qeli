@@ -164,6 +164,8 @@ pub(crate) enum ExpectedUserState {
 struct Request {
     cmd: String,
     #[serde(default)]
+    journal_changes: bool,
+    #[serde(default)]
     username: String,
     #[serde(default)]
     profile: String,
@@ -363,6 +365,7 @@ where
 {
     let permit = permits.acquire().await.map_err(|error| error.to_string())?;
     let runtime = tokio::runtime::Handle::current();
+    let transaction = crate::web::api::inherit_audit(transaction);
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         runtime.block_on(transaction)
@@ -401,43 +404,54 @@ async fn handle_control(
     let Some(line) = control_io::read_line(reader, MAX_REQUEST, IO_TIMEOUT).await? else {
         return Ok(());
     };
-    let resp = match serde_json::from_str::<Request>(&line) {
-        Ok(req)
-            if matches!(
-                req.cmd.as_str(),
-                "disable-user"
-                    | "enable-user"
-                    | "set-limit"
-                    | "patch-limit"
-                    | "patch-current-limit"
-                    | "set-bandwidth"
-                    | "reset-usage"
-                    | "reset-current-usage"
-                    | "share-link"
-                    | "reload-user-state"
-                    | "save-ip-reservations"
-                    | "publish-profile-config"
-            ) =>
-        {
-            static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
-            run_user_transaction(&WRITES, async move { dispatch(req, &state).await })
-                .await
-                .unwrap_or_else(|error| Response {
-                    ok: false,
-                    error: Some(error),
-                    clients: None,
-                    message: None,
-                })
+    let request = serde_json::from_str::<Request>(&line);
+    let journal_requested = request
+        .as_ref()
+        .is_ok_and(|request| request.journal_changes);
+    let (resp, details) = crate::web::api::capture_audit(async {
+        match request {
+            Ok(req)
+                if matches!(
+                    req.cmd.as_str(),
+                    "disable-user"
+                        | "enable-user"
+                        | "set-limit"
+                        | "patch-limit"
+                        | "patch-current-limit"
+                        | "set-bandwidth"
+                        | "reset-usage"
+                        | "reset-current-usage"
+                        | "share-link"
+                        | "reload-user-state"
+                        | "save-ip-reservations"
+                        | "publish-profile-config"
+                ) =>
+            {
+                static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+                run_user_transaction(&WRITES, async move { dispatch(req, &state).await })
+                    .await
+                    .unwrap_or_else(|error| Response {
+                        ok: false,
+                        error: Some(error),
+                        clients: None,
+                        message: None,
+                    })
+            }
+            Ok(req) => dispatch(req, &state).await,
+            Err(e) => Response {
+                ok: false,
+                error: Some(format!("invalid JSON: {}", e)),
+                clients: None,
+                message: None,
+            },
         }
-        Ok(req) => dispatch(req, &state).await,
-        Err(e) => Response {
-            ok: false,
-            error: Some(format!("invalid JSON: {}", e)),
-            clients: None,
-            message: None,
-        },
-    };
-    let out = serde_json::to_string(&resp)?;
+    })
+    .await;
+    let mut wire = serde_json::to_value(&resp)?;
+    if journal_requested {
+        details.attach(&mut wire);
+    }
+    let out = serde_json::to_string(&wire)?;
     control_io::write_line(writer, &out, MAX_RESPONSE, IO_TIMEOUT).await?;
     Ok(())
 }
@@ -1860,7 +1874,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 config.auth = auth_config.clone();
                 let users_file = config.auth.users_file.clone();
                 let mut users = state.users_db.write().await;
-                match UsersDb::update_locked_checked(&users_file, |db| {
+                match crate::web::api::audited_users_update(&users_file, &config, |db| {
                     let found = match external_or_inline_user(db, &config, &req.username) {
                         Some(u) => {
                             u.enabled = false;
@@ -1963,7 +1977,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 config.auth = auth_config.clone();
                 let users_file = config.auth.users_file.clone();
                 let mut users = state.users_db.write().await;
-                match UsersDb::update_locked_checked(&users_file, |db| {
+                match crate::web::api::audited_users_update(&users_file, &config, |db| {
                     let user = external_or_inline_user(db, &config, &req.username);
                     crate::web::api::check_user_revision(
                         req.expected_user_revision.as_deref(),
@@ -2111,7 +2125,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             config.auth = auth_config.clone();
             let users_file = config.auth.users_file.clone();
             let mut users = state.users_db.write().await;
-            let outcome = UsersDb::update_locked_checked(&users_file, |db| {
+            let outcome = crate::web::api::audited_users_update(&users_file, &config, |db| {
                 let found = match external_or_inline_user(db, &config, &req.username) {
                     Some(u) => {
                         u.enabled = true;
@@ -2206,7 +2220,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 config.auth = auth_config.clone();
                 let users_file = config.auth.users_file.clone();
                 let mut users = state.users_db.write().await;
-                match UsersDb::update_locked_checked(&users_file, |db| {
+                match crate::web::api::audited_users_update(&users_file, &config, |db| {
                     let found = match external_or_inline_user(db, &config, &req.username) {
                         Some(user) => {
                             user.bandwidth.limit_mbps = req.mbps;
@@ -2403,7 +2417,7 @@ pub async fn send_command(socket_path: &str, cmd_json: &str) -> anyhow::Result<S
 
 pub(crate) async fn supervised_command(
     state: &ServerState,
-    command: serde_json::Value,
+    mut command: serde_json::Value,
 ) -> anyhow::Result<serde_json::Value> {
     use std::sync::atomic::Ordering;
     let pid = state.metrics.worker_pid.load(Ordering::Relaxed);
@@ -2411,6 +2425,7 @@ pub(crate) async fn supervised_command(
         pid > 0,
         "VPN worker is unavailable. Try again when it is running."
     );
+    crate::web::api::request_audit(&mut command);
     let command = command.to_string();
     anyhow::ensure!(
         command.len() <= MAX_REQUEST,
@@ -2421,7 +2436,8 @@ pub(crate) async fn supervised_command(
         state.metrics.worker_pid.load(Ordering::Relaxed) == pid,
         "VPN worker restarted during the request"
     );
-    let response: serde_json::Value = serde_json::from_str(&response)?;
+    let mut response: serde_json::Value = serde_json::from_str(&response)?;
+    crate::web::api::receive_audit(&mut response);
     anyhow::ensure!(
         response["ok"] == true,
         "{}",
@@ -3242,5 +3258,46 @@ mod tests {
         .unwrap();
         drop(owned);
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn journal_metadata_crosses_the_real_control_socket_without_changing_legacy_replies() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let file = directory.path().join("users.conf");
+        std::fs::write(
+            &file,
+            "[user:alice]\nenabled = true\nbandwidth.limit_mbps = 15\n",
+        )
+        .unwrap();
+        let mut config = crate::config::server::ServerConfig::default();
+        config.auth.users_file = file.to_string_lossy().into_owned();
+        let state = crate::server::test_api_state(config, &directory.path().join("server.conf"));
+        for (requested, before, after) in [(false, 15, 20), (true, 20, 25)] {
+            let (server, mut client) = tokio::net::UnixStream::pair().unwrap();
+            let task = tokio::spawn(handle_control(server, state.clone()));
+            let request = serde_json::json!({"cmd":"set-bandwidth", "username":"alice", "mbps":after, "journal_changes":requested});
+            control_io::write_line(&mut client, &request.to_string(), MAX_REQUEST, IO_TIMEOUT)
+                .await
+                .unwrap();
+            let response = control_io::read_line(&mut client, MAX_RESPONSE, RESPONSE_TIMEOUT)
+                .await
+                .unwrap()
+                .unwrap();
+            task.await.unwrap().unwrap();
+            let reply: serde_json::Value = serde_json::from_str(&response).unwrap();
+            assert_eq!(reply["ok"], true);
+            if requested {
+                let change = reply["_journal_changes"]["changes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|c| c["field"] == "[user:alice] bandwidth.limit_mbps")
+                    .unwrap();
+                assert_eq!(change["before"], before.to_string());
+                assert_eq!(change["after"], after.to_string());
+            } else {
+                assert!(reply.get("_journal_changes").is_none());
+            }
+        }
     }
 }

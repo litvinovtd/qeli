@@ -1,10 +1,10 @@
 <div x-data="usersPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)">
   <template x-for="entry in dataErrors" :key="entry.source">
-    <div role="alert" class="card p-3 mb-3 text-xs text-red-400" x-text="entry.text"></div>
+    <div role="alert" class="card p-3 mb-3 text-xs text-red-400 dui-card" x-text="entry.text"></div>
   </template>
-  <button class="btn btn-ghost btn-sm mb-3" x-show="dataErrors.length" @click="load()" :disabled="loading">Reload</button>
+  <button class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" x-show="dataErrors.length" @click="load()" :disabled="loading">Reload</button>
 
-  <div x-show="expiringSoon.length" class="card p-3 mb-4">
+  <div x-show="expiringSoon.length" class="card p-3 mb-4 dui-card">
     <div class="flex items-center gap-x-3 gap-y-1 flex-wrap text-xs">
       <span class="font-semibold" style="color:var(--amber,#f59e0b)">Expiring soon</span>
       <template x-for="e in expiringSoon" :key="e.username">
@@ -19,17 +19,17 @@
       <span class="text-sm text-slate-500"
             x-text="userSummary"></span>
     </div>
-    <button class="btn btn-primary" @click="openCreate()">
+    <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="openCreate()">
       <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
       Add User
     </button>
   </div>
 
-  <div class="panel-toolbar mb-3">
-    <input class="inp inp-compact users-search" type="search"
+  <div class="panel-toolbar panel-filters mb-3">
+    <input class="inp inp-compact panel-search dui-input dui-input-sm" type="search"
            placeholder="Search users…" aria-label="Search users…" x-model="search"
            @input.debounce.200ms="[page = 1, refreshUserView()]">
-    <select class="inp inp-compact inp-fit"
+    <select class="inp inp-compact inp-fit dui-select dui-select-sm"
             aria-label="Filter by state" x-model="statusFilter" @change="[page = 1, refreshUserView()]">
       <option value="">All statuses</option>
       <option value="online">Online</option>
@@ -37,25 +37,25 @@
       <option value="enabled">Enabled</option>
       <option value="disabled">Disabled</option>
     </select>
-    <select class="inp inp-compact inp-fit" aria-label="Filter by group" x-model="groupFilter" @change="[page = 1, refreshUserView()]">
+    <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by group" x-model="groupFilter" @change="[page = 1, refreshUserView()]">
       <option value="">All groups</option>
       <template x-for="group in groups" :key="group.name">
         <option :value="group.name" x-text="group.name" data-i18n-skip></option>
       </template>
     </select>
-    <select class="inp inp-compact inp-fit" aria-label="Filter by profile" x-model="profileFilter" @change="[page = 1, refreshUserView()]">
+    <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by profile" x-model="profileFilter" @change="[page = 1, refreshUserView()]">
       <option value="">All profiles</option>
       <template x-for="profile in profiles" :key="profile.name">
         <option :value="profile.name" x-text="profile.name" data-i18n-skip></option>
       </template>
     </select>
-    <select class="inp inp-compact inp-fit" aria-label="Filter by quota or expiry" x-model="attentionFilter" @change="[page = 1, refreshUserView()]">
+    <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by quota or expiry" x-model="attentionFilter" @change="[page = 1, refreshUserView()]">
       <option value="">Any quota or expiry</option>
       <option value="quota">At least 80% of quota</option>
       <option value="expiring">Expires within 14 days</option>
       <option value="expired">Expired</option>
     </select>
-    <select class="inp inp-compact inp-fit"
+    <select class="inp inp-compact inp-fit dui-select dui-select-sm"
             aria-label="Sort by" x-model="sortMode" @change="[page = 1, refreshUserView()]">
       <option value="online_desc">Online first</option>
       <option value="online_asc">Offline first</option>
@@ -77,60 +77,64 @@
       <option value="created_desc">Newest users</option>
       <option value="created_asc">Oldest users</option>
     </select>
-    <select class="inp inp-compact inp-fit"
+    <select class="inp inp-compact inp-fit dui-select dui-select-sm"
             aria-label="Rows per page" x-model.number="pageSize" @change="page = 1">
       <option value="25">25 rows</option>
       <option value="50">50 rows</option>
       <option value="100">100 rows</option>
     </select>
-    <button class="btn btn-ghost btn-sm" @click="load()">Refresh</button>
+    <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
+      <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
+      <svg x-show="!loading" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+      Refresh
+    </button>
   </div>
 
   <!-- Bulk actions (Tier-3) -->
   <div x-show="selected.length" x-cloak class="flex items-center gap-2 mb-3 p-2 rounded-lg" style="background:var(--bg-2);border:1px solid var(--line)">
     <span class="text-xs text-slate-400" x-text="selected.length + ' selected'"></span>
     <div class="flex-1"></div>
-    <button class="btn btn-success btn-sm" @click="bulkAction('enable')">Enable</button>
-    <button class="btn btn-warn btn-sm" @click="bulkAction('disable')">Disable</button>
-    <button class="btn btn-danger btn-sm" @click="bulkAction('delete')">Delete</button>
-    <button class="btn btn-ghost btn-sm" @click="selected = []">Clear</button>
+    <button class="btn btn-success btn-sm dui-btn dui-btn-sm dui-btn-success" @click="bulkAction('enable')">Enable</button>
+    <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="bulkAction('disable')">Disable</button>
+    <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="bulkAction('delete')">Delete</button>
+    <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="selected = []">Clear</button>
   </div>
 
-  <div class="card">
+  <div class="card dui-card">
     <div x-show="loaded && !loading && !loadError && filteredUsers.length === 0" class="py-16 text-center text-slate-600 text-sm">
       <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8z"/></svg>
       <span x-text="users.length ? 'No matching users' : 'No users configured'"></span>
     </div>
     <div class="users-table-scroll overflow-x-auto" x-show="filteredUsers.length > 0">
       <label class="record-page-selection">
-        <input type="checkbox" :checked="allSel" @change="toggleAll()">
+        <input class="dui-checkbox dui-checkbox-xs" type="checkbox" :checked="allSel" @change="toggleAll()">
         <span>Select users on this page</span>
       </label>
-    <table role="table" aria-label="Users" class="w-full responsive-table responsive-users">
+    <table role="table" aria-label="Users" class="w-full responsive-table responsive-users dui-table dui-table-sm">
       <thead role="rowgroup">
         <tr role="row">
-          <th scope="col" role="columnheader" class="tbl-th" style="width:2rem"><input type="checkbox" aria-label="Select users on this page" :checked="allSel" @change="toggleAll()"></th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('username')"><button type="button" class="users-sort" @click="sortBy('username')"><span>Username</span><span aria-hidden="true" x-text="sortMark('username')"></span></button></th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('online')"><button type="button" class="users-sort" @click="sortBy('online')"><span>Status</span><span aria-hidden="true" x-text="sortMark('online')"></span></button></th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('address')"><button type="button" class="users-sort" @click="sortBy('address')"><span>Tunnel addresses</span><span aria-hidden="true" x-text="sortMark('address')"></span></button></th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('bandwidth')"><button type="button" class="users-sort" @click="sortBy('bandwidth')"><span>Bandwidth</span><span aria-hidden="true" x-text="sortMark('bandwidth')"></span></button></th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('usage')"><button type="button" class="users-sort" @click="sortBy('usage')"><span>Data usage</span><span aria-hidden="true" x-text="sortMark('usage')"></span></button></th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('group')"><button type="button" class="users-sort" @click="sortBy('group')"><span>Group</span><span aria-hidden="true" x-text="sortMark('group')"></span></button></th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('profiles')"><button type="button" class="users-sort" @click="sortBy('profiles')"><span>Profiles</span><span aria-hidden="true" x-text="sortMark('profiles')"></span></button></th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('sessions')"><button type="button" class="users-sort" @click="sortBy('sessions')"><span>Max Sessions</span><span aria-hidden="true" x-text="sortMark('sessions')"></span></button></th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('created')"><button type="button" class="users-sort" @click="sortBy('created')"><span>Created</span><span aria-hidden="true" x-text="sortMark('created')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" style="width:2rem"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" aria-label="Select users on this page" :checked="allSel" @change="toggleAll()"></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('username')"><button type="button" class="users-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="sortBy('username')"><span>Username</span><span aria-hidden="true" x-text="sortMark('username')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('online')"><button type="button" class="users-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="sortBy('online')"><span>Status</span><span aria-hidden="true" x-text="sortMark('online')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('address')"><button type="button" class="users-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="sortBy('address')"><span>Tunnel addresses</span><span aria-hidden="true" x-text="sortMark('address')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('bandwidth')"><button type="button" class="users-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="sortBy('bandwidth')"><span>Bandwidth</span><span aria-hidden="true" x-text="sortMark('bandwidth')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('usage')"><button type="button" class="users-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="sortBy('usage')"><span>Data usage</span><span aria-hidden="true" x-text="sortMark('usage')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('group')"><button type="button" class="users-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="sortBy('group')"><span>Group</span><span aria-hidden="true" x-text="sortMark('group')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('profiles')"><button type="button" class="users-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="sortBy('profiles')"><span>Profiles</span><span aria-hidden="true" x-text="sortMark('profiles')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('sessions')"><button type="button" class="users-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="sortBy('sessions')"><span>Max Sessions</span><span aria-hidden="true" x-text="sortMark('sessions')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sortState('created')"><button type="button" class="users-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="sortBy('created')"><span>Created</span><span aria-hidden="true" x-text="sortMark('created')"></span></button></th>
           <th scope="col" role="columnheader" class="tbl-th users-actions text-right">Actions</th>
         </tr>
       </thead>
       <tbody role="rowgroup">
         <template x-for="u in pageUsers" :key="u.username">
           <tr role="row">
-            <td class="tbl-td record-selection" role="cell"><input type="checkbox" :aria-label="qeliTf('Select user {}', u.username)" :checked="selected.includes(u.username)" @change="toggleSel(u.username)"></td>
+            <td class="tbl-td record-selection" role="cell"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" :aria-label="qeliTf('Select user {}', u.username)" :checked="selected.includes(u.username)" @change="toggleSel(u.username)"></td>
             <td class="tbl-td record-title" role="cell" data-label="Username">
               <div class="font-semibold text-white" x-text="u.username"></div>
             </td>
             <td class="tbl-td" role="cell" data-label="Status">
-              <span class="badge users-status-badge"
+              <span class="badge users-status-badge dui-badge dui-badge-sm"
                     :class="!u.enabled ? 'badge-red' : usageFor(u.username).online ? 'badge-on' : 'badge-off'"
                     :title="usageFor(u.username).online_sessions > 1 ? qeliTf('Active sessions: {}', usageFor(u.username).online_sessions) : null"
                     x-text="!u.enabled ? 'Account disabled' : usageFor(u.username).online ? 'Online' : 'Offline'"></span>
@@ -139,8 +143,8 @@
               <template x-for="entry in addressRows(u)" :key="entry.address">
                 <div class="flex items-center gap-1.5 mb-1 last:mb-0">
                   <span class="font-mono" x-text="entry.address"></span>
-                  <span x-show="entry.active" class="badge badge-on users-status-badge" x-text="qeliT('Active')"></span>
-                  <span x-show="entry.fixed" class="badge badge-off users-status-badge" x-text="qeliT('Static')"></span>
+                  <span x-show="entry.active" class="badge badge-on users-status-badge dui-badge dui-badge-sm" x-text="qeliT('Active')"></span>
+                  <span x-show="entry.fixed" class="badge badge-off users-status-badge dui-badge dui-badge-sm" x-text="qeliT('Static')"></span>
                 </div>
               </template>
               <div x-show="addressRows(u).length === 0">—</div>
@@ -184,13 +188,13 @@
             </td>
             <td class="tbl-td" role="cell" data-label="Group">
               <span class="text-slate-500 text-xs" x-show="!u.group">—</span>
-              <span class="badge badge-tcp text-xs" x-show="u.group" x-text="u.group"></span>
+              <span class="badge badge-tcp text-xs dui-badge dui-badge-sm" x-show="u.group" x-text="u.group"></span>
             </td>
             <td class="tbl-td" role="cell" data-label="Profiles">
               <span class="text-slate-500 text-xs" x-show="!u.profiles || u.profiles.length === 0">all</span>
               <span class="flex flex-wrap gap-1" x-show="u.profiles && u.profiles.length">
                 <template x-for="pn in (u.profiles || [])" :key="pn">
-                  <span class="badge badge-off text-xs" x-text="pn"></span>
+                  <span class="badge badge-off text-xs dui-badge dui-badge-sm" x-text="pn"></span>
                 </template>
               </span>
             </td>
@@ -198,13 +202,13 @@
             <td class="tbl-td text-slate-400 text-xs whitespace-nowrap" :title="createdTitle(u)" x-text="fmtCreated(u)" role="cell" data-label="Created"></td>
             <td class="tbl-td record-actions users-actions text-right" role="cell" data-label="Actions">
               <div class="row-action-buttons flex items-center justify-end gap-1.5">
-                <button class="btn btn-ghost btn-sm" @click="openShare(u)" title="Share / QR" aria-label="Share / QR">
+                <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openShare(u)" title="Share / QR" aria-label="Share / QR">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm10 3h3m-3 3h6m0-6v3"/></svg><span class="record-action-text" aria-hidden="true">Share / QR</span>
                 </button>
-                <button class="btn btn-ghost btn-sm" @click="openEdit(u)" title="Edit" aria-label="Edit">
+                <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openEdit(u)" title="Edit" aria-label="Edit">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
-                <button type="button" class="btn btn-ghost btn-sm row-menu-trigger"
+                <button type="button" class="btn btn-ghost btn-sm row-menu-trigger dui-btn dui-btn-sm dui-btn-ghost"
                         :id="'toggle-' + userActionId(u.username)" :popovertarget="userActionId(u.username)"
                         title="Actions" aria-label="Actions" aria-haspopup="menu" aria-expanded="false"
                         @click.prevent="toggleRowMenu($event)" @keydown.down.prevent="openRowMenu($event)">
@@ -213,15 +217,15 @@
                   </svg>
                 </button>
               </div>
-              <div :id="userActionId(u.username)" class="row-action-menu" popover="auto" role="menu"
+              <div :id="userActionId(u.username)" class="row-action-menu dui-menu" popover="auto" role="menu"
                    :aria-labelledby="'toggle-' + userActionId(u.username)"
                    @toggle="updateRowMenuState($event)" @keydown="handleRowMenuKeys($event)">
-                <button type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'limit', $event)">Set data cap / expiry</button>
-                <button type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'reset', $event)">Reset usage counter</button>
-                <button type="button" role="menuitem" tabindex="-1" :class="u.enabled ? 'row-menu-warn' : 'row-menu-enable'"
+                <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'limit', $event)">Set data cap / expiry</button>
+                <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'reset', $event)">Reset usage counter</button>
+                <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" :class="u.enabled ? 'row-menu-warn' : 'row-menu-enable'"
                         :disabled="saving === u.username" @click="runUserMenuAction(u, 'toggle', $event)"
                         x-text="u.enabled ? 'Disable' : 'Enable'"></button>
-                <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger"
+                <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger dui-btn dui-btn-sm dui-btn-ghost"
                         @click="runUserMenuAction(u, 'delete', $event)">Delete</button>
               </div>
             </td>
@@ -235,9 +239,9 @@
       <span class="text-xs" style="color:var(--txt-dim)"
             x-text="pageRangeLabel"></span>
       <div class="users-pagination-buttons">
-        <button type="button" class="btn btn-ghost btn-sm" @click="setPage(page - 1)" :disabled="safePage <= 1">Previous</button>
+        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setPage(page - 1)" :disabled="safePage <= 1">Previous</button>
         <span class="text-xs tabular-nums" style="color:var(--txt-mut)" x-text="pageLabel"></span>
-        <button type="button" class="btn btn-ghost btn-sm" @click="setPage(page + 1)" :disabled="safePage >= pageCount">Next</button>
+        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setPage(page + 1)" :disabled="safePage >= pageCount">Next</button>
       </div>
     </div>
   </div>
@@ -245,14 +249,14 @@
   <!-- ── Groups ── -->
   <div class="flex flex-wrap items-center justify-between gap-2 mt-8 mb-4">
     <h2 class="text-sm font-semibold text-white">Group templates <span class="text-slate-500 font-normal">— defaults a user inherits unless it overrides them</span></h2>
-    <button class="btn btn-ghost btn-sm" @click="openGroup()">
+    <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openGroup()">
       <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
       Add Group
     </button>
   </div>
-  <div class="card">
+  <div class="card dui-card">
     <div x-show="groupsLoaded && !readErrors.groups && groups.length === 0" class="py-10 text-center text-slate-600 text-sm">No groups defined</div>
-    <table role="table" aria-label="Group templates" class="w-full responsive-table" x-show="groups.length > 0">
+    <table role="table" aria-label="Group templates" class="w-full responsive-table dui-table dui-table-sm" x-show="groups.length > 0">
       <thead role="rowgroup">
         <tr role="row">
           <th scope="col" role="columnheader" class="tbl-th">Group</th>
@@ -271,10 +275,10 @@
             <td class="tbl-td record-wide text-xs font-mono text-slate-400" x-text="(g.allowed_networks && g.allowed_networks.length) ? g.allowed_networks.join(', ') : '—'" role="cell" data-label="Allowed networks"></td>
             <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
               <div class="flex items-center justify-end gap-1.5">
-                <button class="btn btn-ghost btn-sm" @click="openGroup(g)" title="Edit" aria-label="Edit">
+                <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openGroup(g)" title="Edit" aria-label="Edit">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
-                <button class="btn btn-danger btn-sm" @click="delGroup(g)" title="Delete" aria-label="Delete">
+                <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="delGroup(g)" title="Delete" aria-label="Delete">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg><span class="record-action-text" aria-hidden="true">Delete</span>
                 </button>
               </div>
@@ -288,24 +292,24 @@
 
   <!-- ── Create / Edit Modal (shared body) ── -->
   <div x-cloak x-show="modal === 'create' || modal === 'edit'" class="modal-bg" @click.self="closeUserModal()">
-    <div class="modal users-form-modal" @click.stop>
+    <div class="modal users-form-modal dui-card" @click.stop>
       <div class="transport-details-header shrink-0">
         <div>
           <h3 class="text-base font-semibold text-white" x-text="modal === 'create' ? 'New User' : 'Edit User'"></h3>
           <p class="text-xs text-slate-500 mt-0.5" x-show="modal === 'edit'" x-text="'@' + form.username"></p>
           <p class="text-xs text-slate-400 mt-1" x-show="modal === 'edit'" x-text="lastActivity(form.username)"></p>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeUserModal()" :aria-label="qeliT('Close')">
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeUserModal()" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="transport-detail-nav shrink-0">
-        <div class="segmented" role="group" :aria-label="qeliT('User settings sections')">
-          <button type="button" aria-controls="user-editor-general" :aria-pressed="userEditorView === 'general'"
+        <div class="segmented dui-join" role="group" :aria-label="qeliT('User settings sections')">
+          <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" aria-controls="user-editor-general" :aria-pressed="userEditorView === 'general'"
                   @click="setUserEditorView('general')">General</button>
-          <button type="button" aria-controls="user-editor-reservations" x-show="modal === 'edit'"
+          <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" aria-controls="user-editor-reservations" x-show="modal === 'edit'"
                   :aria-pressed="userEditorView === 'reservations'" @click="setUserEditorView('reservations')">IP reservations</button>
-          <button type="button" aria-controls="user-editor-networks" :aria-pressed="userEditorView === 'networks'"
+          <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" aria-controls="user-editor-networks" :aria-pressed="userEditorView === 'networks'"
                   @click="setUserEditorView('networks')">Networks and routes</button>
         </div>
       </div>
@@ -316,7 +320,7 @@
         <div class="grid grid-cols-1 gap-3" :class="modal === 'create' ? 'md:grid-cols-2' : ''">
           <div x-show="modal === 'create'">
             <label for="user-form-name" class="block text-xs font-medium text-slate-400 mb-1.5">Username <span class="text-red-400">*</span></label>
-            <input id="user-form-name" class="inp" type="text" x-model="form.username" placeholder="alice" autocomplete="off">
+            <input id="user-form-name" class="inp dui-input dui-input-sm" type="text" x-model="form.username" placeholder="alice" autocomplete="off">
           </div>
 
           <!-- Password — server hashes (argon2id) and stores an encrypted copy so the
@@ -326,14 +330,14 @@
               <span x-show="modal === 'create'">Password <span class="text-slate-500">(plaintext)</span> <span class="text-red-400">*</span></span>
               <span x-show="modal === 'edit'">New Password <span class="text-slate-600">(leave empty to keep current)</span></span>
             </label>
-            <input id="user-form-password" class="inp" type="password" x-model="form.plainPassword" placeholder="enter password" autocomplete="new-password">
+            <input id="user-form-password" class="inp dui-input dui-input-sm" type="password" x-model="form.plainPassword" placeholder="enter password" autocomplete="new-password">
           </div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
             <label for="user-form-group" class="block text-xs font-medium text-slate-400 mb-1.5">Group</label>
-            <input id="user-form-group" class="inp" type="text" x-model="form.group" list="group-names" placeholder="basic / premium …" aria-describedby="user-form-group-hint">
+            <input id="user-form-group" class="inp dui-input dui-input-sm" type="text" x-model="form.group" list="group-names" placeholder="basic / premium …" aria-describedby="user-form-group-hint">
             <datalist id="group-names">
               <template x-for="g in groups" :key="g.name"><option :value="g.name"></option></template>
             </datalist>
@@ -341,12 +345,12 @@
           </div>
           <div>
             <label for="user-form-bandwidth" class="block text-xs font-medium text-slate-400 mb-1.5">Bandwidth limit (Mbps)</label>
-            <input id="user-form-bandwidth" class="inp" type="number" min="0" x-model.number="form.bandwidth_limit" aria-describedby="user-form-bandwidth-hint">
+            <input id="user-form-bandwidth" class="inp dui-input dui-input-sm" type="number" min="0" x-model.number="form.bandwidth_limit" aria-describedby="user-form-bandwidth-hint">
             <p id="user-form-bandwidth-hint" class="mt-1 text-xs text-slate-500">0 = inherit group or unlimited</p>
           </div>
           <div>
             <label for="user-form-max-sessions" class="block text-xs font-medium text-slate-400 mb-1.5">Max simultaneous sessions</label>
-            <input id="user-form-max-sessions" class="inp" type="number" min="0" x-model.number="form.max_sessions" aria-describedby="user-form-sessions-hint">
+            <input id="user-form-max-sessions" class="inp dui-input dui-input-sm" type="number" min="0" x-model.number="form.max_sessions" aria-describedby="user-form-sessions-hint">
             <p id="user-form-sessions-hint" class="mt-1 text-xs text-slate-500">0 = from group</p>
           </div>
         </div>
@@ -355,7 +359,7 @@
         <div>
           <div class="mb-3">
             <label class="flex items-center gap-2 text-xs font-medium text-slate-400">
-              <input type="checkbox" x-model="form.peer_direct_disabled" aria-describedby="user-form-peer-policy-hint">
+              <input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.peer_direct_disabled" aria-describedby="user-form-peer-policy-hint">
               <span>Disable direct peer connections</span>
             </label>
             <p id="user-form-peer-policy-hint" class="mt-1 text-xs text-slate-500">When enabled, permitted traffic to other Qeli clients goes through the server.</p>
@@ -368,10 +372,10 @@
           <div class="flex flex-wrap gap-2">
             <template x-for="p in profiles" :key="p.name">
               <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg cursor-pointer text-xs" style="background:var(--bg-2);border:1px solid var(--line)">
-                <input type="checkbox" :checked="(form.profiles || []).includes(p.name)" @change="toggleProfile(p.name)">
+                <input class="dui-checkbox dui-checkbox-xs" type="checkbox" :checked="(form.profiles || []).includes(p.name)" @change="toggleProfile(p.name)">
                 <span class="text-slate-300" x-text="p.name"></span>
                 <span x-show="p.enabled === false" class="text-amber-400" x-text="qeliT('Disabled')"></span>
-                <span class="badge" :class="p.transport === 'udp' ? 'badge-udp' : 'badge-tcp'" x-text="p.transport"></span>
+                <span class="badge dui-badge dui-badge-sm" :class="p.transport === 'udp' ? 'badge-udp' : 'badge-tcp'" x-text="p.transport"></span>
               </label>
             </template>
             <span x-show="profiles.length === 0" class="text-xs text-slate-600">no profiles configured</span>
@@ -385,7 +389,7 @@
                  aria-labelledby="user-reservations-heading" class="space-y-2">
           <div class="flex flex-wrap gap-2 justify-between items-center">
             <h4 id="user-reservations-heading" class="text-sm font-semibold text-slate-300">IP reservations by profile</h4>
-            <button type="button" class="btn btn-ghost btn-sm" @click="reloadReservations()" :disabled="reservationForm.loading || modalSaving">Reload reservations</button>
+            <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="reloadReservations()" :disabled="reservationForm.loading || modalSaving">Reload reservations</button>
           </div>
           <p class="text-xs text-slate-500">These addresses are saved in the selected profiles' IP pools. Empty fields use dynamic assignment unless a legacy account address is set.</p>
           <p x-show="reservationForm.loading" class="text-xs text-slate-500">Loading reservations…</p>
@@ -396,19 +400,19 @@
               <div class="user-address-row">
                 <div class="user-address-profile">
                   <span class="text-sm font-semibold text-slate-300" data-i18n-skip x-text="row.profile"></span>
-                  <span class="badge" :class="row.transport === 'udp' ? 'badge-udp' : 'badge-tcp'" x-text="row.transport"></span>
+                  <span class="badge dui-badge dui-badge-sm" :class="row.transport === 'udp' ? 'badge-udp' : 'badge-tcp'" x-text="row.transport"></span>
                   <span x-show="!row.editable" class="text-xs text-slate-500" x-text="qeliT(row.allowed ? 'Disabled' : 'Profile not allowed')"></span>
                 </div>
                 <label class="min-w-0">
                   <span class="block text-xs text-slate-400 mb-1">IPv4</span>
-                  <input type="text" class="inp font-mono" autocomplete="off" spellcheck="false"
+                  <input type="text" class="inp font-mono dui-input dui-input-sm" autocomplete="off" spellcheck="false"
                     :aria-label="'IPv4 · ' + row.profile" :placeholder="qeliT(row.ipv4Pool ? 'Dynamic IP' : 'Not enabled')" x-model="row.ipv4"
                     :disabled="!row.editable || !row.ipv4Pool || modalSaving || reservationForm.loading">
                   <span class="text-xs text-slate-500 font-mono" data-i18n-skip x-text="row.ipv4Pool"></span>
                 </label>
                 <label class="min-w-0">
                   <span class="block text-xs text-slate-400 mb-1">IPv6</span>
-                  <input type="text" class="inp font-mono" autocomplete="off" spellcheck="false"
+                  <input type="text" class="inp font-mono dui-input dui-input-sm" autocomplete="off" spellcheck="false"
                     :aria-label="'IPv6 · ' + row.profile" :placeholder="qeliT(row.ipv6Pool ? 'Dynamic IP' : 'Not enabled')" x-model="row.ipv6"
                     :disabled="!row.editable || !row.ipv6Pool || modalSaving || reservationForm.loading">
                   <span class="text-xs text-slate-500 font-mono" data-i18n-skip x-text="row.ipv6Pool"></span>
@@ -427,12 +431,12 @@
           <div class="space-y-2">
             <template x-for="(net, i) in form.allowed_networks" :key="i">
               <div class="flex gap-2">
-                <input class="inp font-mono flex-1" type="text" :value="net" placeholder="10.0.0.0/8"
+                <input class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="net" placeholder="10.0.0.0/8"
                   @input="form.allowed_networks[i] = $event.target.value">
-                <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="form.allowed_networks.splice(i,1)" aria-label="Remove item">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="form.allowed_networks.splice(i,1)" aria-label="Remove item">×</button>
               </div>
             </template>
-            <button class="btn btn-ghost btn-sm" @click="form.allowed_networks.push('')">+ Add network</button>
+            <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="form.allowed_networks.push('')">+ Add network</button>
           </div>
         </div>
 
@@ -442,16 +446,16 @@
           <div class="space-y-2">
             <template x-for="(r, i) in form.routes" :key="i">
               <div class="users-form-route">
-                <input class="inp font-mono users-form-destination" type="text" :value="r.cidr" placeholder="cidr 192.168.50.0/24"
+                <input class="inp font-mono users-form-destination dui-input dui-input-sm" type="text" :value="r.cidr" placeholder="cidr 192.168.50.0/24"
                   @input="form.routes[i].cidr = $event.target.value">
-                <input class="inp font-mono" type="text" :value="r.gateway" placeholder="gateway (opt)"
+                <input class="inp font-mono dui-input dui-input-sm" type="text" :value="r.gateway" placeholder="gateway (opt)"
                   @input="form.routes[i].gateway = $event.target.value">
-                <input class="inp" type="number" :value="r.metric" placeholder="metric"
+                <input class="inp dui-input dui-input-sm" type="number" :value="r.metric" placeholder="metric"
                   @input="form.routes[i].metric = ($event.target.value===''?null:toInteger($event.target.value))">
-                <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="form.routes.splice(i,1)" aria-label="Remove item">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="form.routes.splice(i,1)" aria-label="Remove item">×</button>
               </div>
             </template>
-            <button class="btn btn-ghost btn-sm" @click="form.routes.push({cidr:'', gateway:'', metric:null})">+ Add route</button>
+            <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="form.routes.push({cidr:'', gateway:'', metric:null})">+ Add route</button>
             <p x-show="!(form.routes && form.routes.length)" class="text-xs text-slate-500 mt-1">Effective: no per-user override → this user gets the profile's advertised routes.</p>
           </div>
         </div>
@@ -462,12 +466,12 @@
           <div class="space-y-2">
             <template x-for="(s, i) in (form.client_subnets || [])" :key="i">
               <div class="flex gap-2 items-center">
-                <input class="inp font-mono flex-1" type="text" :value="s" placeholder="192.168.50.0/24 or 2001:db8:50::/64"
+                <input class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="s" placeholder="192.168.50.0/24 or 2001:db8:50::/64"
                   @input="form.client_subnets[i] = $event.target.value">
-                <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="form.client_subnets.splice(i,1)" aria-label="Remove item">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="form.client_subnets.splice(i,1)" aria-label="Remove item">×</button>
               </div>
             </template>
-            <button class="btn btn-ghost btn-sm" @click="(form.client_subnets = form.client_subnets || []).push('')">+ Add subnet</button>
+            <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="(form.client_subnets = form.client_subnets || []).push('')">+ Add subnet</button>
           </div>
         </div>
 
@@ -480,13 +484,13 @@
           <p role="status" class="text-xs font-medium" data-i18n-skip x-text="reservationForm.message"></p>
           <p role="alert" class="text-xs font-medium text-red-400" data-i18n-skip x-text="reservationForm.error"></p>
         </div>
-        <button class="btn btn-ghost" @click="closeUserModal()">Cancel</button>
-        <button type="button" class="btn btn-primary" x-show="userEditorView !== 'reservations'"
+        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeUserModal()">Cancel</button>
+        <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" x-show="userEditorView !== 'reservations'"
                 @click="modal === 'create' ? create() : save()" :disabled="modalSaving">
           <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           <span x-text="modal === 'create' ? 'Create User' : 'Save Changes'"></span>
         </button>
-        <button type="button" class="btn btn-primary" x-show="userEditorView === 'reservations'"
+        <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" x-show="userEditorView === 'reservations'"
                 @click="saveReservations()" :disabled="modalSaving || reservationForm.loading || !reservationForm.revision || !reservationForm.userRevision || !reservationEdits().length">
           <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           <span x-text="qeliT(modalSaving ? 'Saving…' : 'Save reservations')"></span>
@@ -497,26 +501,26 @@
 
   <!-- ── Group Modal ── -->
   <div x-cloak x-show="modal === 'group'" class="modal-bg" @click.self="closeModal()">
-    <div class="modal" @click.stop style="max-width:480px">
+    <div class="modal dui-card" @click.stop style="max-width:480px">
       <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
         <h3 class="text-base font-semibold text-white" x-text="groupForm.isNew ? 'New Group' : qeliTf('Edit Group · {}', groupForm.name)"></h3>
-        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
         <div x-show="groupForm.isNew">
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Group name <span class="text-red-400">*</span></label>
-          <input class="inp" type="text" x-model="groupForm.name" placeholder="premium" autocomplete="off">
+          <input class="inp dui-input dui-input-sm" type="text" x-model="groupForm.name" placeholder="premium" autocomplete="off">
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="block text-xs font-medium text-slate-400 mb-1.5">Bandwidth limit (Mbps) <span class="text-slate-600">(blank = unset)</span></label>
-            <input class="inp" type="number" min="0" x-model="groupForm.bandwidth_limit_mbps" placeholder="—">
+            <input class="inp dui-input dui-input-sm" type="number" min="0" x-model="groupForm.bandwidth_limit_mbps" placeholder="—">
           </div>
           <div>
             <label class="block text-xs font-medium text-slate-400 mb-1.5">Max sessions <span class="text-slate-600">(blank = unset)</span></label>
-            <input class="inp" type="number" min="0" x-model="groupForm.max_sessions" placeholder="—">
+            <input class="inp dui-input dui-input-sm" type="number" min="0" x-model="groupForm.max_sessions" placeholder="—">
           </div>
         </div>
         <div>
@@ -524,19 +528,19 @@
           <div class="space-y-2">
             <template x-for="(net, i) in groupForm.allowed_networks" :key="i">
               <div class="flex gap-2">
-                <input class="inp font-mono flex-1" type="text" :value="net" placeholder="10.0.0.0/8"
+                <input class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="net" placeholder="10.0.0.0/8"
                   @input="groupForm.allowed_networks[i] = $event.target.value">
-                <button type="button" class="btn btn-danger btn-sm btn-remove-field" @click="groupForm.allowed_networks.splice(i,1)" aria-label="Remove item">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="groupForm.allowed_networks.splice(i,1)" aria-label="Remove item">×</button>
               </div>
             </template>
-            <button class="btn btn-ghost btn-sm" @click="groupForm.allowed_networks.push('')">+ Add network</button>
+            <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="groupForm.allowed_networks.push('')">+ Add network</button>
           </div>
         </div>
         <div x-show="modalError" class="p-3 rounded-lg bg-red-900/30 border border-red-700 text-red-300 text-xs" x-text="modalError"></div>
       </div>
       <div class="px-6 pb-5 flex gap-2 justify-end border-t border-[#21314e] pt-4">
-        <button class="btn btn-ghost" @click="closeModal()">Cancel</button>
-        <button class="btn btn-primary" @click="saveGroup()" :disabled="modalSaving">
+        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()">Cancel</button>
+        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="saveGroup()" :disabled="modalSaving">
           <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           Save Group
         </button>
@@ -547,10 +551,10 @@
   <!-- ── Share / QR Modal ── -->
   <!-- Data-usage modal: set cap / expiry, or reset the counter -->
   <div x-cloak x-show="modal === 'usage'" class="modal-bg" @click.self="closeModal()">
-    <div class="modal" @click.stop style="max-width:440px">
+    <div class="modal dui-card" @click.stop style="max-width:440px">
       <div class="flex items-center justify-between gap-3 px-6 pt-5 pb-4 border-b border-[#21314e]">
         <h3 class="min-w-0 break-words text-base font-semibold text-white" x-text="qeliT(usageForm.mode === 'reset' ? 'Reset usage' : 'Data cap & expiry') + ' — @' + usageForm.username"></h3>
-        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :aria-label="qeliT('Close')">
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -559,15 +563,15 @@
           <div class="space-y-4">
             <div>
               <label class="block text-xs font-medium text-slate-400 mb-1.5">Download cap (GB) <span class="text-slate-600">— 0 = unlimited · counts download only</span></label>
-              <input class="inp" type="number" min="0" x-model.number="usageForm.data_limit_gb" placeholder="0">
+              <input class="inp dui-input dui-input-sm" type="number" min="0" x-model.number="usageForm.data_limit_gb" placeholder="0">
             </div>
             <div>
               <label class="block text-xs font-medium text-slate-400 mb-1.5">Expire in (days) <span class="text-slate-600">— 0 = never</span></label>
-              <input class="inp" type="number" min="0" x-model.number="usageForm.expire_days" @input="syncFromDays()" placeholder="0">
+              <input class="inp dui-input dui-input-sm" type="number" min="0" x-model.number="usageForm.expire_days" @input="syncFromDays()" placeholder="0">
             </div>
             <div>
               <label class="block text-xs font-medium text-slate-400 mb-1.5">Or until date</label>
-              <input class="inp" type="date" x-model="usageForm.expire_date" @change="syncFromDate()">
+              <input class="inp dui-input dui-input-sm" type="date" x-model="usageForm.expire_date" @change="syncFromDate()">
             </div>
           </div>
         </template>
@@ -577,8 +581,8 @@
         <div x-show="modalError" class="p-3 rounded-lg bg-red-900/30 border border-red-700 text-red-300 text-xs" x-text="modalError"></div>
       </div>
       <div class="flex justify-end gap-2 px-6 pb-5">
-        <button class="btn btn-ghost" @click="closeModal()">Cancel</button>
-        <button class="btn" :class="usageForm.mode === 'reset' ? 'btn-danger' : 'btn-primary'" @click="usageForm.mode === 'reset' ? doReset() : saveLimit()" :disabled="modalSaving">
+        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()">Cancel</button>
+        <button class="btn dui-btn dui-btn-sm dui-btn-ghost" :class="usageForm.mode === 'reset' ? 'btn-danger' : 'btn-primary'" @click="usageForm.mode === 'reset' ? doReset() : saveLimit()" :disabled="modalSaving">
           <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           <span x-text="usageForm.mode === 'reset' ? 'Reset' : 'Save'"></span>
         </button>
@@ -587,13 +591,13 @@
   </div>
 
   <div x-cloak x-show="modal === 'share'" class="modal-bg" @click.self="closeModal()">
-    <div class="modal" @click.stop style="max-width:560px">
+    <div class="modal dui-card" @click.stop style="max-width:560px">
       <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
         <div>
           <h3 class="text-base font-semibold text-white">Share connection (QR)</h3>
           <p class="text-xs text-slate-500 mt-0.5" x-text="'@' + share.user"></p>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeModal()" :disabled="share.resetting" :aria-label="qeliT('Close')">
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()" :disabled="share.resetting" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -605,7 +609,7 @@
         <div class="share-fields grid grid-cols-2 gap-3">
           <div>
             <label for="share-profile" class="block text-xs font-medium text-slate-400 mb-1.5">Profile</label>
-            <select id="share-profile" class="inp" x-model="share.profile" @change="invalidateShare()" :disabled="share.resetting">
+            <select id="share-profile" class="inp dui-select dui-select-sm" x-model="share.profile" @change="invalidateShare()" :disabled="share.resetting">
               <option value="" x-show="!share.profile" disabled>Select profile</option>
               <template x-for="p in shareProfiles" :key="p.name">
                 <option data-i18n-skip :value="p.name" x-text="p.name + (p.enabled ? '' : ' — ' + qeliT('Disabled'))"></option>
@@ -614,20 +618,20 @@
           </div>
           <div>
             <label for="share-host" class="block text-xs font-medium text-slate-400 mb-1.5">Public host <span class="text-red-400">*</span></label>
-            <input id="share-host" class="inp font-mono" type="text" x-model="share.host" @input="invalidateShare()" :disabled="share.resetting" placeholder="vpn.example.com">
+            <input id="share-host" class="inp font-mono dui-input dui-input-sm" type="text" x-model="share.host" @input="invalidateShare()" :disabled="share.resetting" placeholder="vpn.example.com">
           </div>
         </div>
         <p x-show="!shareProfiles.length" class="text-xs text-amber-400">No allowed profiles are configured for this user.</p>
         <p x-show="shareProfileDisabled" class="text-xs text-amber-400">This profile is disabled. Enable it and restart the VPN worker before using the link.</p>
         <div>
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Label <span class="text-slate-600">(optional, shown in the app)</span></label>
-          <input class="inp" type="text" x-model="share.label" @input="invalidateShare()" :disabled="share.resetting" placeholder="My VPN">
+          <input class="inp dui-input dui-input-sm" type="text" x-model="share.label" @input="invalidateShare()" :disabled="share.resetting" placeholder="My VPN">
         </div>
 
         <!-- Legacy user with no recoverable password — offer a reset. -->
         <div x-show="share.needsReset" class="p-3 rounded-lg text-xs" style="background:#422006;color:#fbbf24;border:1px solid rgba(255,176,32,.35)">
           <div class="mb-2" x-text="share.resetMsg"></div>
-          <button class="btn btn-warn btn-sm" @click="generateShare(true)" :disabled="share.loading">Reset password &amp; issue config</button>
+          <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="generateShare(true)" :disabled="share.loading">Reset password &amp; issue config</button>
         </div>
 
         <div x-show="share.error" class="p-3 rounded-lg bg-red-900/30 border border-red-700 text-red-300 text-xs" x-text="share.error"></div>
@@ -646,8 +650,8 @@
           <div>
             <label for="share-uri" class="block text-xs font-medium text-slate-400 mb-1.5">qeli:// link</label>
             <div class="flex gap-2">
-              <input id="share-uri" class="inp flex-1 min-w-0 font-mono text-xs" type="text" readonly x-ref="shareUri" :value="share.uri" @focus="$event.target.select()">
-              <button type="button" class="btn btn-ghost btn-copy btn-copy-field" @click="copyUri()" title="Copy link" aria-label="Copy link"></button>
+              <input id="share-uri" class="inp flex-1 min-w-0 font-mono text-xs dui-input dui-input-sm" type="text" readonly x-ref="shareUri" :value="share.uri" @focus="$event.target.select()">
+              <button type="button" class="btn btn-ghost btn-copy btn-copy-field dui-btn dui-btn-sm dui-btn-ghost" @click="copyUri()" title="Copy link" aria-label="Copy link"></button>
             </div>
             <p x-show="share.qr" class="text-xs text-slate-500 mt-1.5">Scan the QR with the qeli app, or paste the link to import the profile.</p>
             <p x-show="!share.qr" class="text-xs text-slate-500 mt-1.5">QR code unavailable. Paste the link into the Qeli app to import the profile.</p>
@@ -655,7 +659,7 @@
         </div>
       </div>
       <div class="px-6 pb-5 flex gap-2 justify-end border-t border-[#21314e] pt-4">
-        <button class="btn btn-primary" @click="generateShare()" :disabled="share.loading || !share.profile || !share.host || !share.host.trim()">
+        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="generateShare()" :disabled="share.loading || !share.profile || !share.host || !share.host.trim()">
           <div x-show="share.loading" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           Generate link
         </button>

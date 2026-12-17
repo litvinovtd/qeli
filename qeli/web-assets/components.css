@@ -1,0 +1,165 @@
+/* Qeli palette and compact density for daisyUI 5. Component mechanics come from
+   the plugin; semantic aliases remain for controllers and page-specific layout. */
+:root {
+  --color-base-100:var(--bg-card); --color-base-200:var(--bg-2); --color-base-300:var(--line);
+  --color-base-content:var(--txt); --color-neutral:var(--bg-card-2); --color-neutral-content:var(--txt);
+  --color-primary:#2268c2; --color-primary-content:#fff;
+  --color-secondary:var(--violet); --color-secondary-content:#fff;
+  --color-accent:var(--teal); --color-accent-content:#fff;
+  --color-info:var(--blue); --color-info-content:#fff;
+  --color-success:var(--green-2); --color-success-content:var(--bg-card);
+  --color-warning:var(--amber); --color-warning-content:var(--bg-card);
+  --color-error:var(--red); --color-error-content:#fff;
+  --radius-selector:.25rem; --radius-field:.625rem; --radius-box:var(--radius);
+  --size-selector:.25rem; --size-field:.25rem; --border:1px; --depth:0; --noise:0;
+}
+:root .dui-btn.dui-btn-sm {
+  --dui-size:2rem; height:2rem; min-height:2rem; padding-block:0;
+  font-size:.75rem; line-height:1.35; box-shadow:none; text-transform:none;
+}
+:root .dui-btn.dui-btn-primary {
+  --dui-btn-fg:#fff; color:#fff; background:linear-gradient(110deg,#2268c2,#1754ad);
+}
+/* A disabled primary action keeps a white label on a muted blue fill. Its
+   container is opaque so the light-theme text ramp cannot turn the label dark. */
+:root .dui-btn.dui-btn-primary:disabled {
+  --dui-btn-fg:#fff; color:#fff; background:#53729b; border-color:transparent; opacity:1;
+}
+:root .dui-btn.dui-btn-ghost { --dui-btn-bg:var(--bg-card); --dui-btn-border:var(--line); --dui-btn-fg:var(--txt-mut); }
+:root .dui-btn.dui-btn-ghost:hover:not(:disabled) { --dui-btn-bg:var(--bg-card-2); --dui-btn-fg:var(--txt); }
+:root :is(.dui-input,.dui-select,.dui-textarea,.dui-file-input) {
+  min-width:0; max-width:100%; border-color:var(--line);
+  background-color:var(--bg-2); color:var(--txt); font-size:.8125rem;
+}
+:root :is(.dui-input,.dui-select,.dui-file-input) { height:2rem; min-height:2rem; padding-block:0; }
+:root :is(.dui-input.inp,.dui-select.inp) { height:2rem; min-height:2rem; padding-block:0; }
+:root .dui-textarea { min-height:5rem; height:auto; padding:.55rem .75rem; line-height:1.5; }
+:root :is(.dui-input,.dui-select,.dui-textarea):focus {
+  outline:none; border-color:rgba(74,158,255,.55); box-shadow:0 0 0 3px rgba(74,158,255,.12);
+}
+:root select.dui-select.inp-fit { width:var(--qeli-select-fit-width,auto); flex:0 0 auto; }
+:root .dui-input.flex-1 { width:auto; }
+:root .dui-input.panel-search { width:14rem; }
+:root :is(.dui-checkbox,.dui-radio) { flex-shrink:0; border-color:var(--txt-dim); }
+:root :is(.dui-checkbox,.dui-radio):checked { border-color:var(--color-primary); background-color:var(--color-primary); color:#fff; }
+:root .dui-toggle {
+  --dui-size:18px; --dui-toggle-p:2px; width:32px; height:18px; min-height:18px;
+  padding:2px; border:0; border-radius:999px; background:var(--txt-dim); color:#fff;
+}
+:root .dui-toggle::before { border-radius:999px; }
+:root .dui-toggle:is(:checked,[aria-checked=true]) { background:var(--color-primary); color:#fff; }
+:root .dui-toggle:disabled { opacity:.5; }
+:root .dui-card { border-radius:var(--radius); }
+:root .dui-card.modal { overflow:hidden; }
+/* Author component display rules must not reveal closed native overlays. */
+dialog:not([open]),[popover]:not(:popover-open) { display:none; }
+:root .dui-badge { height:auto; min-height:1.25rem; border:0; padding:2px 9px; border-radius:999px; }
+:root .dui-table { border-radius:0; }
+:root .dui-table :is(th,td) { border-color:var(--line-soft); }
+:root .dui-table th { color:var(--txt-dim); }
+:root .dui-table :is(td,th) { white-space:normal; }
+:root .dui-btn.qeli-segment { border:0; border-radius:0; box-shadow:none; }
+:root .dui-btn.qeli-segment[aria-pressed=true] { --dui-btn-fg:#fff; color:#fff; background:#2268c2; }
+:root .dui-btn.qeli-inline-action { height:auto; min-height:0; border:0; padding:0; border-radius:0; background:transparent; color:inherit; font:inherit; justify-content:inherit; }
+:root .dui-btn.modal-close,:root .dui-btn.btn-remove-field,:root .dui-btn.btn-copy { width:2rem; min-width:2rem; padding:0; }
+:root .dui-menu.row-action-menu { gap:0; }
+:root .dui-btn.panel-nav-toggle { width:2rem; height:2rem; min-height:2rem; }
+:root .dui-textarea.code-editor { min-height:calc(100vh - 300px); border-radius:0; background:var(--log-bg); }
+:root .dui-file-input::file-selector-button { height:2rem; font-size:.75rem; background:var(--bg-card-2); color:var(--txt); }
+@media(max-width:639px){ :root .dui-input.panel-search { width:100%; } }
+
+/* Profile selectors retain their original icon/name row layout. */
+.config-profile-tab.dui-card,.config-profile-add.dui-card { flex-direction:row; }
+
+/* Keep the short reservation label on one line even on a 320 px screen. */
+@media(max-width:639px){
+  .users-form-modal .segmented .qeli-segment { padding-inline:.5rem; }
+  .users-form-modal .segmented [aria-controls="user-editor-reservations"] { white-space:nowrap; flex:0 0 auto; }
+}
+
+/* DaisyUI cards use flex layout, so adjacent heading and stack margins no
+   longer collapse. Let the existing stack spacing supply the section gap. */
+.config-page .dui-card.space-y-4 > .section-hdr { margin-bottom:0; }
+
+/* Preserve usable address widths when the route editor wraps on small screens. */
+.config-route-row { display:grid; grid-template-columns:minmax(0,.65fr) minmax(0,1fr) 2rem; align-items:center; gap:.5rem; }
+.config-route-row > .dui-input { width:100%; }
+.config-route-network,.config-route-gateway { grid-column:1/-1; }
+@media(min-width:1024px){
+  .config-route-row { grid-template-columns:minmax(11rem,1fr) minmax(9rem,.65fr) 6rem minmax(8rem,1fr) 2rem; }
+  .config-route-row > .dui-input { grid-column:auto; }
+}
+
+/* Log-level filters are compact interactive badges, separate from inline actions. */
+:root .dui-badge.log-level-filter {
+  --log-level-color:var(--txt-mut);
+  height:1.375rem; min-height:1.375rem; padding:0 .5rem; border:1px solid transparent;
+  color:var(--log-level-color); background:color-mix(in srgb,var(--log-level-color) 12%,var(--bg-card));
+  font-size:.7rem; font-weight:600; line-height:1.2; white-space:nowrap;
+}
+:root .dui-badge.log-level-filter[data-level=ERROR] { --log-level-color:var(--red); }
+:root .dui-badge.log-level-filter[data-level=WARN] { --log-level-color:var(--amber); }
+:root .dui-badge.log-level-filter[data-level=INFO] { --log-level-color:var(--blue-2); }
+:root .dui-badge.log-level-filter[data-level=DEBUG],:root .dui-badge.log-level-filter[data-level=TRACE] { --log-level-color:var(--txt-dim); }
+:root .dui-badge.log-level-filter[aria-pressed=true] { border-color:currentColor; box-shadow:inset 0 0 0 1px currentColor; }
+
+/* A bidirectional access exception has two independently selected endpoints. */
+.config-inter-editor { container-type:inline-size; }
+.config-inter-toolbar { display:flex; flex-wrap:wrap; align-items:start; justify-content:space-between; gap:.5rem 1rem; margin-bottom:.5rem; }
+.config-inter-toolbar > p { flex:1 1 32rem; margin:0; }
+.config-inter-toolbar > button { flex:none; }
+.config-inter-pair { min-width:0; display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:.5rem; padding:.75rem; border:1px solid var(--line); border-radius:var(--qeli-radius-sm); background:var(--bg-card-2); }
+.config-inter-endpoint { min-width:0; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:.5rem; }
+.config-inter-endpoint > label { min-width:0; }
+.config-inter-direction { align-self:stretch; display:flex; align-items:center; justify-content:center; line-height:1; color:var(--txt-mut); }
+.config-inter-pair > .btn-remove-field { align-self:end; justify-self:end; }
+.config-inter-feedback { grid-column:1/-1; margin:0; }
+@container(min-width:42rem){
+  .config-inter-pair { grid-template-columns:minmax(0,1fr) 1.5rem minmax(0,1fr) 2rem; }
+  .config-inter-direction { padding-top:1rem; line-height:normal; }
+}
+@container(max-width:17rem){ .config-inter-endpoint { grid-template-columns:minmax(0,1fr); } }
+
+/* Administrative action differences remain readable in narrow cards. */
+.operation-details { min-width: 0; }
+.operation-details > summary { padding-block: 4px; }
+.operation-details > summary:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 3px; border-radius: 4px; }
+.operation-changes { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.operation-change { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding: 10px 12px; }
+.operation-change + .operation-change { border-top: 1px solid var(--line); }
+.operation-change > div { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.operation-change code, .operation-change-value { overflow-wrap: anywhere; white-space: pre-wrap; color: var(--txt); }
+@media (max-width: 600px) {
+  .operation-change { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .operation-change-field { grid-column: 1 / -1; }
+}
+
+@media (max-width: 639px) {
+  .operations-toolbar .panel-filter-fields { display: contents; }
+}
+
+/* Compact sidebar console: preferences first, server status and logout below. */
+.sidebar-footer { flex:none; padding:.75rem; }
+.sidebar-console { min-width:0; padding:.625rem; gap:.5rem; border:1px solid var(--line); border-radius:14px; background:var(--bg-card); }
+.sidebar-control-row { min-width:0; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:.375rem; }
+.sidebar-control-label { min-width:0; display:flex; align-items:center; gap:.375rem; color:var(--txt-mut); font-size:.6875rem; }
+.sidebar-control-label svg { width:.875rem; height:.875rem; flex:none; }
+.sidebar-console svg { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+.sidebar-choice-group { display:flex; align-items:center; gap:2px; padding:2px; border-radius:10px; background:var(--bg-2); }
+:root .dui-btn.sidebar-choice { --dui-btn-bg:transparent; --dui-btn-fg:var(--txt-mut); width:2rem; min-width:2rem; margin:0; padding:0; border:0; border-radius:7px; color:var(--txt-mut); background:transparent; }
+:root .dui-btn.sidebar-language-choice { width:2.25rem; min-width:2.25rem; font-weight:600; }
+:root .dui-btn.sidebar-choice svg { width:1rem; height:1rem; }
+:root .dui-btn.sidebar-choice:not([aria-pressed=true]):hover { background:var(--bg-card-2); color:var(--txt); }
+:root .dui-btn.sidebar-choice[aria-pressed=true],:root .dui-btn.sidebar-choice[aria-pressed=true]:hover { --dui-btn-fg:#fff; color:#fff; background:var(--color-primary); }
+.sidebar-console-bottom { display:flex; align-items:center; justify-content:space-between; gap:.375rem; border-top:1px solid var(--line); margin-top:1px; padding-top:.5rem; }
+.sidebar-server-state { min-width:0; display:flex; align-items:center; gap:.375rem; color:var(--txt-mut); font-size:.6875rem; line-height:1.4; }
+.sidebar-server-state > span { min-width:0; overflow-wrap:anywhere; }
+.sidebar-status-icon { width:.875rem; height:.875rem; flex:none; color:var(--txt-dim); }
+.sidebar-server-state[data-state=online] .sidebar-status-icon { color:var(--green-2); }
+.sidebar-server-state[data-state=worker] .sidebar-status-icon { color:var(--amber); }
+.sidebar-server-state:is([data-state=offline],[data-state=unavailable]) .sidebar-status-icon { color:var(--red); }
+:root .dui-btn.sidebar-logout { --dui-btn-bg:transparent; width:2rem; min-width:2rem; flex:none; padding:0; border:0; border-radius:7px; background:transparent; color:var(--txt-mut); }
+:root .dui-btn.sidebar-logout:hover { background:var(--bg-card-2); color:var(--txt); }
+.sidebar-logout svg { width:1rem; height:1rem; }
+
+.login-language-controls { position:fixed; top:1rem; right:1rem; z-index:2; }

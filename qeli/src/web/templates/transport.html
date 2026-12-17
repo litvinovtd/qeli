@@ -6,7 +6,7 @@
       <span>Last update</span>
       <time :datetime="snapshotTime()" x-text="updatedAt()" data-i18n-skip></time>
     </div>
-    <button type="button" class="btn btn-ghost btn-sm ml-auto" @click="refresh()" :disabled="loading"
+    <button type="button" class="btn btn-ghost btn-sm ml-auto dui-btn dui-btn-sm dui-btn-ghost" @click="refresh()" :disabled="loading"
             :aria-busy="loading">Refresh</button>
   </div>
 
@@ -23,23 +23,23 @@
 
   <dl x-show="loaded" class="transport-summary">
     <template x-for="item in summaryCards" :key="item.label">
-      <div class="card transport-summary-item">
+      <div class="card transport-summary-item dui-card">
         <dt x-text="translate(item.label)" data-i18n-skip></dt>
         <dd x-text="item.value" :class="item.highlight ? 'transport-number-warn' : ''" data-i18n-skip></dd>
       </div>
     </template>
   </dl>
 
-  <section class="card transport-list" aria-labelledby="transport-profiles-title">
+  <section class="card transport-list dui-card" aria-labelledby="transport-profiles-title">
     <header class="transport-list-head">
       <div class="transport-section-title">
         <h2 id="transport-profiles-title">Profiles</h2>
         <span class="transport-count" x-show="loaded && profiles.length" x-text="profileCount()" data-i18n-skip></span>
       </div>
       <div class="panel-toolbar panel-filter-fields transport-filters" x-show="loaded && profiles.length">
-        <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp" type="search"
+        <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp dui-input dui-input-sm" type="search"
                placeholder="Search profiles" aria-label="Search profiles">
-        <select x-model="statusFilter" class="inp inp-fit" aria-label="Filter by state">
+        <select x-model="statusFilter" class="inp inp-fit dui-select dui-select-sm" aria-label="Filter by state">
           <option value="all">All states</option>
           <option value="attention">Needs attention</option>
           <option value="active">Has active sessions</option>
@@ -55,7 +55,7 @@
     <p x-show="loaded && !profiles.length" class="transport-empty">No transport profiles configured.</p>
     <div x-show="loaded && profiles.length && !visibleProfiles.length" class="transport-empty">
       <p>No profiles match the current filter.</p>
-      <button type="button" class="btn btn-ghost btn-sm" @click="resetFilters()">Reset filters</button>
+      <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="resetFilters()">Reset filters</button>
     </div>
 
     <div x-show="visibleProfiles.length" class="transport-profile-labels transport-profile-grid" aria-hidden="true">
@@ -76,12 +76,12 @@
               </button>
             </h3>
             <div class="transport-profile-address">
-              <span class="badge" :class="protocolClass(profile)" x-text="protocol(profile)" data-i18n-skip></span>
+              <span class="badge dui-badge dui-badge-sm" :class="protocolClass(profile)" x-text="protocol(profile)" data-i18n-skip></span>
               <code x-text="endpoint(profile)" data-i18n-skip></code>
             </div>
           </div>
           <div class="transport-profile-state">
-            <span class="badge" :class="statusClass(profileState(profile))" x-text="statusLabel(profileState(profile))" data-i18n-skip></span>
+            <span class="badge dui-badge dui-badge-sm" :class="statusClass(profileState(profile))" x-text="statusLabel(profileState(profile))" data-i18n-skip></span>
           </div>
           <dl class="transport-row-count">
             <dt class="transport-mobile-label">Sessions</dt>
@@ -109,7 +109,7 @@
     </ul>
   </section>
 
-  <dialog class="transport-details-dialog" x-ref="details" aria-labelledby="transport-details-title"
+  <dialog class="transport-details-dialog dui-card" x-ref="details" aria-labelledby="transport-details-title"
           @cancel.prevent="closeDetails()" @click.self="closeDetails()">
     <template x-if="selectedProfile">
       <div class="transport-details-inner">
@@ -117,28 +117,28 @@
           <div class="min-w-0">
             <h2 id="transport-details-title" x-text="selectedProfile.name" data-i18n-skip></h2>
             <div class="transport-profile-address">
-              <span class="badge" :class="protocolClass(selectedProfile)" x-text="protocol(selectedProfile)" data-i18n-skip></span>
+              <span class="badge dui-badge dui-badge-sm" :class="protocolClass(selectedProfile)" x-text="protocol(selectedProfile)" data-i18n-skip></span>
               <code x-text="endpoint(selectedProfile)" data-i18n-skip></code>
             </div>
           </div>
-          <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeDetails()" :aria-label="qeliT('Close')" autofocus>
+          <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeDetails()" :aria-label="qeliT('Close')" autofocus>
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
           </button>
         </header>
         <div class="transport-detail-nav">
-          <div class="segmented" role="group" aria-label="Profile details">
-            <button type="button" :aria-pressed="detailView === 'overview'"
-                    @click="detailView = 'overview'">Overview</button>
-            <button type="button" :aria-pressed="detailView === 'configuration'"
-                    @click="detailView = 'configuration'">Configuration</button>
-            <button type="button" x-show="peerSupported" :aria-pressed="detailView === 'peers' || detailView === 'offices'"
+          <div class="segmented dui-join" role="group" aria-label="Profile details">
+            <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="detailView === 'overview'"
+                    @click="showDetailView('overview')">Overview</button>
+            <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="detailView === 'configuration'"
+                    @click="showDetailView('configuration')">Configuration</button>
+            <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" x-show="peerSupported" :aria-pressed="detailView === 'peers' || detailView === 'offices'"
                     @click="selectPeers()">Direct peers</button>
-            <button type="button" x-show="!peerSupported" :aria-pressed="detailView === 'offices'"
+            <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" x-show="!peerSupported" :aria-pressed="detailView === 'offices'"
                     @click="openOfficeRoutes()">Subnet routes</button>
           </div>
         </div>
 
-        <div class="transport-details-body">
+        <div class="transport-details-body" x-ref="detailsBody" tabindex="0">
           <div class="transport-detail-stack" x-show="detailView === 'overview'">
             <section class="transport-detail-section">
               <h3>Session traffic</h3>
@@ -192,7 +192,7 @@
                 <h3>UDP receive queue</h3>
                 <div class="transport-queue-usage">
                   <span x-text="queueDepth(selectedProfile.udp_receive_queue)" data-i18n-skip></span>
-                  <progress :value="selectedProfile.udp_receive_queue.queued_packets"
+                  <progress class="dui-progress" :value="selectedProfile.udp_receive_queue.queued_packets"
                             :max="selectedProfile.udp_receive_queue.limit_packets || 1"
                             aria-label="UDP receive queue"></progress>
                 </div>
@@ -210,7 +210,7 @@
             <section class="transport-detail-section">
               <div class="panel-toolbar">
                 <h3>Subnet routes</h3>
-                <button type="button" class="btn btn-ghost btn-sm" @click="detailView = 'peers'">Back</button>
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="detailView = 'peers'">Back</button>
               </div>
               <p class="transport-detail-note">Choose gateways assigned only to this profile. Set each gateway’s IPv4 LAN subnets in Users first.</p>
               <p class="transport-detail-note" x-show="officeLoading" role="status">Loading…</p>
@@ -218,7 +218,7 @@
               <div class="space-y-2 max-h-64 overflow-y-auto" x-show="officeAccounts.length">
                 <template x-for="account in officeAccounts" :key="account.username">
                   <label class="flex items-start gap-2 text-sm">
-                    <input type="checkbox" :value="account.username" x-model="officeSelected" @change="officePlan = null" :disabled="officeBusy">
+                    <input class="dui-checkbox dui-checkbox-xs" type="checkbox" :value="account.username" x-model="officeSelected" @change="officePlan = null" :disabled="officeBusy">
                     <span class="min-w-0">
                       <strong x-text="account.username" data-i18n-skip></strong>
                       <span class="block text-xs text-slate-400 break-words" x-text="account.client_subnets.join(', ')" data-i18n-skip></span>
@@ -228,8 +228,8 @@
               </div>
               <p class="transport-detail-note" x-show="!officeLoading && !officeAccounts.length && !officeError">No eligible gateways</p>
               <div class="panel-toolbar">
-                <button type="button" class="btn btn-ghost btn-sm" @click="previewOfficeRoutes()" :disabled="officeSelected.length < 2 || officeBusy">Preview routes</button>
-                <button type="button" class="btn btn-primary btn-sm" x-show="hasOfficeChanges" @click="applyOfficeRoutes()" :disabled="officeBusy">Apply routes</button>
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="previewOfficeRoutes()" :disabled="officeSelected.length < 2 || officeBusy">Preview routes</button>
+                <button type="button" class="btn btn-primary btn-sm dui-btn dui-btn-sm dui-btn-primary" x-show="hasOfficeChanges" @click="applyOfficeRoutes()" :disabled="officeBusy">Apply routes</button>
               </div>
               <p class="transport-detail-note" x-show="officeMessage" role="status" x-text="translate(officeMessage)"></p>
               <template x-if="officePlan">
@@ -305,7 +305,7 @@
             <section class="transport-detail-section">
               <div class="panel-toolbar">
                 <h3>Direct peer policy</h3>
-                <button type="button" class="btn btn-ghost btn-sm" @click="openOfficeRoutes()">Subnet routes</button>
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openOfficeRoutes()">Subnet routes</button>
               </div>
               <dl class="diag-grid transport-peer-policy-grid">
                 <dt>Configured direct peers</dt><dd x-text="yesNo(selectedProfile.routing.peer_direct)"></dd>
@@ -340,19 +340,19 @@
                       <div class="transport-pair-accounts">
                         <label class="transport-pair-field" for="transport-peer-first">
                           <span>First account</span>
-                          <input id="transport-peer-first" class="inp" x-model.trim="peerFirst" autocomplete="off" required maxlength="64">
+                          <input id="transport-peer-first" class="inp dui-input dui-input-sm" x-model.trim="peerFirst" autocomplete="off" required maxlength="64">
                         </label>
                         <label class="transport-pair-field" for="transport-peer-second">
                           <span>Second account</span>
-                          <input id="transport-peer-second" class="inp" x-model.trim="peerSecond" autocomplete="off" required maxlength="64">
+                          <input id="transport-peer-second" class="inp dui-input dui-input-sm" x-model.trim="peerSecond" autocomplete="off" required maxlength="64">
                         </label>
                       </div>
                       <div class="transport-pair-action">
                         <label class="transport-pair-field" for="transport-peer-minutes">
                           <span>Pause (min)</span>
-                          <input id="transport-peer-minutes" type="number" class="inp" x-model.number="peerMinutes" min="1" max="1440" required>
+                          <input id="transport-peer-minutes" type="number" class="inp dui-input dui-input-sm" x-model.number="peerMinutes" min="1" max="1440" required>
                         </label>
-                        <button class="btn btn-primary" type="submit" :disabled="!peerFirst || !peerSecond">Use server</button>
+                        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" type="submit" :disabled="!peerFirst || !peerSecond">Use server</button>
                       </div>
                     </fieldset>
                   </form>
@@ -363,7 +363,7 @@
                         <span class="text-slate-400" x-show="entry[3] > 0"
                           x-text="qeliT('Revocation pending') + ' · ' + peerAge(entry[3])"></span>
                       </div>
-                      <button class="btn btn-ghost btn-sm" :disabled="!canChangePairs" @click="updatePair(entry[0], entry[1], 0)">Resume pair</button>
+                      <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="!canChangePairs" @click="updatePair(entry[0], entry[1], 0)">Resume pair</button>
                     </div>
                   </template>
                   <dl class="diag-grid" x-show="peers.paths">
@@ -374,9 +374,9 @@
                   </dl>
                   <p class="transport-detail-note" x-show="peers.paths">The totals count directions. One pair can use different paths in each direction.</p>
                   <div class="panel-toolbar">
-                    <input type="search" class="inp inp-compact" maxlength="64" x-model="peerSearch"
+                    <input type="search" class="inp inp-compact dui-input dui-input-sm" maxlength="64" x-model="peerSearch"
                            @input.debounce.250ms="filterPeers()" placeholder="Find user, VPN IP or subnet" aria-label="Find user, VPN IP or subnet">
-                    <select class="inp inp-compact" x-model="peerPath" @change="filterPeers()" aria-label="Direct peer path">
+                    <select class="inp inp-compact dui-select dui-select-sm" x-model="peerPath" @change="filterPeers()" aria-label="Direct peer path">
                       <option value="">All paths</option>
                       <option value="udp">Direct UDP</option>
                       <option value="tcp">Direct TCP</option>
@@ -389,22 +389,24 @@
                   <p class="transport-detail-note" x-show="!peers.total && !peerSearch && !peerPath">No direct peer grants or invitations</p>
                   <nav class="flex items-center justify-between gap-2" aria-label="Direct peer pages"
                        x-show="peers.total > peers.page_size || peers.offset">
-                    <button type="button" class="btn btn-ghost btn-sm" :disabled="peerLoading || !peers.offset" @click="peerPage(-1)">Previous</button>
+                    <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peers.offset" @click="peerPage(-1)">Previous</button>
                     <span class="text-xs text-slate-400" role="status" x-text="peerPageRange()" data-i18n-skip></span>
-                    <button type="button" class="btn btn-ghost btn-sm" :disabled="peerLoading || peers.offset + peers.page_size >= peers.total" @click="peerPage(1)">Next</button>
+                    <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || peers.offset + peers.page_size >= peers.total" @click="peerPage(1)">Next</button>
                   </nav>
                   <template x-for="pair in peers.pairs" :key="pair.id">
                     <article class="transport-peer-pair" :aria-label="pairAccounts(pair)">
                       <header class="transport-peer-header">
                         <div class="transport-peer-heading">
                           <h4 class="transport-peer-title" x-text="pairAccounts(pair)" data-i18n-skip></h4>
-                          <button type="button" class="btn btn-ghost btn-sm" :disabled="!canChangePairs" @click="pausePair(pair.endpoints[0].user, pair.endpoints[1].user)">Pause pair</button>
+                          <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="!canChangePairs" @click="pausePair(pair.endpoints[0].user, pair.endpoints[1].user)">Pause pair</button>
                         </div>
                         <div class="transport-peer-grant">
-                          <span class="badge" :class="pair.status === 'authorized' ? 'badge-on' : 'badge-off'" x-text="peerLabel(pair.status)"></span>
+                          <span class="badge dui-badge dui-badge-sm" :class="pair.status === 'authorized' ? 'badge-on' : 'badge-off'" x-text="peerLabel(pair.status)"></span>
                           <span x-text="peerAge(pair.remaining_secs)"></span>
+                          <span class="transport-peer-renewals"><span>Renewals</span> <strong x-text="pair.renewals" data-i18n-skip></strong></span>
                           <span x-show="pair.renewing">Renewal pending</span>
                         </div>
+                        <p class="transport-peer-cipher"><span>Cipher</span><strong x-text="pairCipherLabel(pair)" data-i18n-skip></strong></p>
                       </header>
                       <div class="transport-peer-directions">
                         <template x-for="(endpoint, index) in pair.endpoints" :key="endpoint.vpn_address">
@@ -421,7 +423,7 @@
                                 <dd><code x-text="endpoint.observed_udp_endpoint || '—'" data-i18n-skip></code></dd>
                               </div>
                             </dl>
-                            <span class="badge transport-peer-path" :class="peerReportClass(endpoint)" x-text="reportLabel(endpoint)"></span>
+                            <span class="badge transport-peer-path dui-badge dui-badge-sm" :class="peerReportClass(endpoint)" x-text="reportLabel(endpoint)"></span>
                             <dl class="transport-peer-metrics" x-show="endpoint.report">
                               <div><dt>Client report age</dt><dd x-text="peerReportAge(endpoint)"></dd></div>
                               <div x-show="peerDirectSince(endpoint)">
@@ -431,27 +433,12 @@
                               <div><dt>Peer traffic</dt><dd x-text="peerReportTraffic(endpoint)" data-i18n-skip></dd></div>
                               <div><dt>Server path bytes</dt><dd x-text="peerRelayTraffic(endpoint)" data-i18n-skip></dd></div>
                             </dl>
+                            <dl class="transport-peer-metrics" x-show="pair.lan">
+                              <div><dt>Client subnets</dt><dd x-text="peerLanPrefixes(pair, index)" data-i18n-skip></dd></div>
+                            </dl>
                           </section>
                         </template>
                       </div>
-                      <details class="transport-peer-details">
-                        <summary>Technical details</summary>
-                        <div class="transport-peer-details-body">
-                          <p class="transport-peer-renewals"><span>Renewals</span> <strong x-text="pair.renewals" data-i18n-skip></strong></p>
-                          <div class="transport-peer-diagnostics">
-                            <template x-for="(endpoint, index) in pair.endpoints" :key="endpoint.vpn_address">
-                              <section class="transport-peer-diagnostic">
-                                <h5 class="transport-peer-direction-title" x-text="endpoint.user" data-i18n-skip></h5>
-                                <p x-show="peerReportCiphers(endpoint)" class="transport-peer-ciphers" x-text="peerReportCiphers(endpoint)" data-i18n-skip></p>
-                                <div x-show="pair.lan" class="transport-peer-subnets">
-                                  <span>Client subnets</span>
-                                  <p x-text="peerLanPrefixes(pair, index)" data-i18n-skip></p>
-                                </div>
-                              </section>
-                            </template>
-                          </div>
-                        </div>
-                      </details>
                     </article>
                   </template>
                 </div>
@@ -623,10 +610,15 @@ function transportHealthPage() {
       return wire.multipath_adaptive ? this.translate('Automatic') : this.translate('Enabled') + ' ×' + this.number(wire.max_streams);
     },
     get selectedProfile() { return this.profiles.find(profile => profile.name === this.selectedName) || null; },
+    showDetailView(view) {
+      this.detailView = view;
+      const body = this.$refs?.detailsBody;
+      if (body) body.scrollTop = 0;
+    },
     openDetails(profile) {
       this.closeDetails();
       this.selectedName = profile.name;
-      this.detailView = 'overview';
+      this.showDetailView('overview');
       this.$nextTick(() => {
         const dialog = this.$refs.details;
         if (this.selectedName === profile.name && dialog && !dialog.open) dialog.showModal();
@@ -634,7 +626,7 @@ function transportHealthPage() {
     },
     selectPeers() {
       if (!this.peerSupported) return;
-      this.detailView = 'peers';
+      this.showDetailView('peers');
       return this.refreshPeers();
     },
     closeDetails() {
@@ -660,7 +652,7 @@ function transportHealthPage() {
     async openOfficeRoutes() {
       const profile = this.selectedName;
       if (!profile || this.officeBusy) return;
-      this.detailView = 'offices';
+      this.showDetailView('offices');
       this.officeAccounts = []; this.officeSelected = []; this.officePlan = null;
       this.officeError = ''; this.officeMessage = '';
       this.officeLoading = true;
@@ -866,10 +858,21 @@ function transportHealthPage() {
       return 'UDP ' + fmt(endpoint.report?.udp_bytes || 0) + ' / TCP ' + fmt(endpoint.report?.tcp_bytes || 0);
     },
     peerRelayTraffic(endpoint) { return fmt(endpoint.report?.relay_admitted_bytes || 0); },
-    peerReportCiphers(endpoint) {
-      if (!endpoint.report || endpoint.report.stale) return '';
-      return [['UDP', endpoint.report.udp_cipher], ['TCP', endpoint.report.tcp_cipher]]
-        .filter(([, cipher]) => cipher).map(([transport, cipher]) => transport + ' · ' + cipher).join(' / ');
+    pairCipherLabel(pair) {
+      const reports = (pair.endpoints || [])
+        .filter(endpoint => endpoint.telemetry_supported && endpoint.report && !endpoint.report.stale)
+        .map(endpoint => endpoint.report);
+      const transports = [['UDP', 'udp_cipher'], ['TCP', 'tcp_cipher']].map(([name, field]) => ({
+        name, values: [...new Set(reports.map(report => report[field])
+          .filter(value => typeof value === 'string' && value && value !== 'auto'))],
+      })).filter(transport => transport.values.length);
+      if (!transports.length) return this.translate('No data');
+      if (transports.some(transport => transport.values.length > 1)) return this.translate('Cipher reports differ');
+      const label = cipher => ({aes_128_gcm:'AES-128-GCM', aes_256_gcm:'AES-256-GCM',
+        chacha20_poly1305:'ChaCha20-Poly1305'}[cipher] || cipher);
+      const first = transports[0].values[0];
+      return transports.every(transport => transport.values[0] === first) ? label(first)
+        : transports.map(transport => transport.name + ' · ' + label(transport.values[0])).join(' / ');
     },
     peerLanPrefixes(pair, index) {
       const prefixes = pair.lan?.[index];

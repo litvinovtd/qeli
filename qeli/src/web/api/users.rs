@@ -728,7 +728,7 @@ async fn create_user_transaction(
     // whatever it had missed. Re-check the name there too — it may have appeared since.
     let users_file = config.auth.users_file.clone();
     let revision = user_revision(&new_user);
-    let taken = match UsersDb::update_locked_checked(&users_file, |db| {
+    let taken = match super::audited_users_update(&users_file, &config, |db| {
         let taken = db.users.iter().any(|u| u.username == new_user.username);
         if !taken {
             db.users.push(new_user);
@@ -1032,7 +1032,7 @@ async fn update_user_transaction(
             // entry against its pre-edit state and copy over ONLY what this request
             // actually changed, leaving every other field at whatever the file now holds.
             let users_file = config.auth.users_file.clone();
-            let applied = match UsersDb::update_locked_checked(&users_file, |db| {
+            let applied = match super::audited_users_update(&users_file, &config, |db| {
                 let current = db
                     .users
                     .iter()
@@ -1150,7 +1150,7 @@ async fn delete_user_transaction(
     let mut users = state.users_db.write().await;
     // Delete on a freshly re-read copy: this process's snapshot may predate changes the
     // worker made over the control socket, and writing it back verbatim reverted them.
-    let outcome = UsersDb::update_locked_checked(&users_file, |db| {
+    let outcome = super::audited_users_update(&users_file, &config, |db| {
         let current = db
             .users
             .iter()
@@ -1265,7 +1265,7 @@ async fn set_user_enabled(
     let users_file = config.auth.users_file.clone();
     let mut users = state.users_db.write().await;
     // Flip the flag on a freshly re-read copy (see delete_user).
-    let outcome = UsersDb::update_locked_checked(&users_file, |db| {
+    let outcome = super::audited_users_update(&users_file, &config, |db| {
         let user = crate::server::control::external_or_inline_user(db, &config, username);
         check_user_revision(expected, user.as_deref())?;
         let revision = user.map(|user| {
@@ -1547,7 +1547,7 @@ async fn set_user_bandwidth_transaction(
     let users_file = config.auth.users_file.clone();
     let mut users = state.users_db.write().await;
     // Apply on a freshly re-read copy (see create_user).
-    let revision = match UsersDb::update_locked_checked(&users_file, |db| {
+    let revision = match super::audited_users_update(&users_file, &config, |db| {
         let revision =
             crate::server::control::external_or_inline_user(db, &config, &username).map(|user| {
                 user.bandwidth.limit_mbps = limit_mbps;
@@ -1719,7 +1719,7 @@ async fn upsert_group_transaction(
     // Install the validated candidate only after publication, or read it back
     // when directory fsync leaves durability uncertain.
     let users_file = config.auth.users_file.clone();
-    if let Err(e) = UsersDb::update_locked_checked(&users_file, |db| {
+    if let Err(e) = super::audited_users_update(&users_file, &config, |db| {
         check_group_revision(
             expected,
             db.groups
@@ -1784,7 +1784,7 @@ async fn delete_group_transaction(
     let mut users = state.users_db.write().await;
     // Snapshot before mutating so a failed write can be undone (see create_user).
     let users_file = config.auth.users_file.clone();
-    let existed = match UsersDb::update_locked_checked(&users_file, |db| {
+    let existed = match super::audited_users_update(&users_file, &config, |db| {
         check_group_revision(
             expected.as_deref().map(Some),
             db.groups

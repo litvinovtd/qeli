@@ -1,7 +1,7 @@
 <div x-data="quickstartPage">
 
   <!-- Intro / explanation -->
-  <div class="card p-5 mb-6" style="background:linear-gradient(180deg,rgba(74,158,255,.05),transparent),var(--bg-card)">
+  <div class="card p-5 mb-6 dui-card" style="background:linear-gradient(180deg,rgba(74,158,255,.05),transparent),var(--bg-card)">
     <div class="flex items-center gap-2.5 mb-2">
       <svg class="w-5 h-5" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       <h2 class="text-base font-semibold text-white">Launch a profile</h2>
@@ -13,7 +13,7 @@
     </details>
     <div class="flex flex-wrap items-center gap-3 mb-3">
       <label for="quickstart-ip-mode" class="text-xs font-medium" style="color:var(--txt-mut)">Inner IP mode</label>
-      <select id="quickstart-ip-mode" class="inp inp-fit" x-model="ipMode" :disabled="qs.busy">
+      <select id="quickstart-ip-mode" class="inp inp-fit dui-select dui-select-sm" x-model="ipMode" :disabled="qs.busy">
         <option value="auto">Auto (dual-stack when native IPv6 and its firewall are available)</option>
         <option value="ipv4">IPv4 only</option>
         <option value="dual">Dual-stack (IPv4 + IPv6)</option>
@@ -29,8 +29,8 @@
   </div>
 
   <!-- All 10 masking modes — each launchable -->
-  <div class="card overflow-hidden mb-3">
-    <table role="table" aria-label="Quick start" class="w-full responsive-table">
+  <div class="card overflow-hidden mb-3 dui-card">
+    <table role="table" aria-label="Quick start" class="w-full responsive-table dui-table dui-table-sm">
       <thead role="rowgroup">
         <tr role="row">
           <th scope="col" role="columnheader" class="tbl-th">Mode</th>
@@ -44,12 +44,12 @@
           <tr role="row" :style="m.flag ? 'background:rgba(0,230,118,.045)' : ''">
             <td class="tbl-td record-title record-wide" role="cell" data-label="Mode">
               <span class="font-mono text-white" x-text="m.name"></span>
-              <span x-show="m.flag" class="badge badge-on" style="font-size:.6rem">flagship</span>
+              <span x-show="m.flag" class="badge badge-on dui-badge dui-badge-sm" style="font-size:.6rem">flagship</span>
             </td>
-            <td class="tbl-td text-xs" role="cell" data-label="Transport · Port"><span class="badge" :class="m.transport==='udp' ? 'badge-udp' : 'badge-tcp'" x-text="m.tag"></span></td>
+            <td class="tbl-td text-xs" role="cell" data-label="Transport · Port"><span class="badge dui-badge dui-badge-sm" :class="m.transport==='udp' ? 'badge-udp' : 'badge-tcp'" x-text="m.tag"></span></td>
             <td class="tbl-td record-wide text-xs text-slate-400" x-text="m.desc" role="cell" data-label="What it does"></td>
             <td class="tbl-td record-actions text-right" role="cell" data-label="Action">
-              <button class="btn btn-sm" :class="m.flag ? 'btn-success' : 'btn-primary'" :disabled="qs.busy" @click="quickStart(m)">
+              <button class="btn btn-sm dui-btn dui-btn-sm dui-btn-ghost" :class="m.flag ? 'btn-success' : 'btn-primary'" :disabled="qs.busy" @click="quickStart(m)">
                 <div x-show="qs.busy === m.id" class="w-3 h-3 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
                 <span x-show="qs.busy !== m.id">Launch</span>
                 <span x-show="qs.busy === m.id" x-text="qs.step || '…'"></span>
@@ -64,7 +64,7 @@
 
   <!-- Quick-start result modal -->
   <div x-cloak x-show="qs.done" class="modal-bg" @click.self="qs.done=null">
-    <div class="modal p-6" @click.stop style="max-width:540px">
+    <div class="modal p-6 dui-card" @click.stop style="max-width:540px">
       <div class="flex items-center gap-2.5 mb-1">
         <div class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0"
              :style="doneValue('ok') ? 'background:rgba(0,230,118,.12);color:var(--green-2)' : 'background:rgba(245,158,11,.12);color:#f59e0b'">
@@ -72,7 +72,7 @@
           <svg x-show="!doneValue('ok')" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
         </div>
         <h3 class="flex-1 text-base font-semibold text-white" x-text="doneValue('ok') ? qeliTf('{} server is live', doneValue('name')) : qeliTf('{} profile saved; restart unconfirmed', doneValue('name'))"></h3>
-        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="qs.done=null" :aria-label="qeliT('Close')">
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="qs.done=null" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -84,8 +84,8 @@
           <div>
             <label class="block text-xs font-medium mb-1" style="color:var(--txt-mut)">REALITY short_id <span style="color:var(--txt-dim)">— set reality_sid to this on every client</span></label>
             <div class="flex gap-2">
-              <input class="inp flex-1 font-mono text-xs" readonly :value="qs.done.sid" @focus="$event.target.select()">
-              <button type="button" class="btn btn-ghost btn-copy" @click="copy(qs.done.sid)" title="Copy short ID" aria-label="Copy short ID"></button>
+              <input class="inp flex-1 font-mono text-xs dui-input dui-input-sm" readonly :value="qs.done.sid" @focus="$event.target.select()">
+              <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copy(qs.done.sid)" title="Copy short ID" aria-label="Copy short ID"></button>
             </div>
           </div>
         </template>
@@ -93,8 +93,8 @@
           <div>
             <label class="block text-xs font-medium mb-1" style="color:var(--txt-mut)">obfs pre-shared key <span style="color:var(--txt-dim)">— set obfs_key to this on every client</span></label>
             <div class="flex gap-2">
-              <input class="inp flex-1 font-mono text-xs" readonly :value="qs.done.obfsKey" @focus="$event.target.select()">
-              <button type="button" class="btn btn-ghost btn-copy" @click="copy(qs.done.obfsKey)" title="Copy obfuscation key" aria-label="Copy obfuscation key"></button>
+              <input class="inp flex-1 font-mono text-xs dui-input dui-input-sm" readonly :value="qs.done.obfsKey" @focus="$event.target.select()">
+              <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copy(qs.done.obfsKey)" title="Copy obfuscation key" aria-label="Copy obfuscation key"></button>
             </div>
           </div>
         </template>
@@ -111,8 +111,8 @@
       </div>
 
       <div class="flex flex-wrap gap-2 justify-end">
-        <a href="config" class="btn btn-ghost">Open config</a>
-        <a href="users" class="btn btn-primary">
+        <a href="config" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost">Open config</a>
+        <a href="users" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
           Add users
         </a>

@@ -117,7 +117,20 @@ class TemplateAudit(HTMLParser):
             ):
                 fail(self.path, self.line, "Alpine expression uses syntax/global unavailable in the CSP build")
 
-        # login.html is a standalone, fully styled page with its own scoped input/select CSS.
+        # Component coverage includes the standalone login page and every modal/template.
+        expected = None
+        if tag == "select": expected = "dui-select"
+        elif tag == "textarea": expected = "dui-textarea"
+        elif tag == "input" and input_type != "hidden":
+            expected = {"checkbox":"dui-checkbox", "radio":"dui-radio", "file":"dui-file-input", "range":"dui-range"}.get(input_type, "dui-input")
+            if input_type == "checkbox" and "dui-toggle" in classes: expected = "dui-toggle"
+        elif tag == "table": expected = "dui-table"
+        elif "btn" in classes: expected = "dui-btn"
+        elif "card" in classes or "modal" in classes or tag == "dialog": expected = "dui-card"
+        if expected and expected not in classes:
+            fail(self.path, self.line, f"shared daisyUI component missing: {expected}")
+
+        # Login keeps its standalone layout and the same shared component controls.
         bespoke_login = self.path.name == "login.html"
         if tag == "select":
             inline_style = data.get("style") or ""
@@ -291,7 +304,7 @@ if not re.search(r"\bdur\(value\)\s*\{[^}]*window\.dur", dashboard_source):
 # A native modal keeps profile details out of the list and owns keyboard focus.
 transport_path = TEMPLATES / "transport.html"
 transport_source = transport_path.read_text(encoding="utf-8")
-if ('<dialog class="transport-details-dialog"' not in transport_source
+if (not re.search(r'<dialog\b[^>]*class="[^"]*\btransport-details-dialog\b[^"]*"', transport_source)
         or "@cancel.prevent" not in transport_source
         or ".showModal()" not in transport_source):
     fail(transport_path, 1, "transport profile diagnostics must open in the native modal")

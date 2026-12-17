@@ -17,6 +17,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub(super) mod changes;
+
 const LIMIT: usize = 200;
 const MAX_FILE: u64 = 384 * 1024;
 const MAX_RESPONSE: u64 = 1024 * 1024;
@@ -31,6 +33,8 @@ struct Entry {
     accepted: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     outcome: Option<PartialOutcome>,
+    #[serde(default, skip_serializing_if = "changes::Details::is_empty")]
+    details: changes::Details,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -85,6 +89,7 @@ impl ShareJournal {
                 target: username,
                 status: 200,
                 accepted: Some(accepted),
+                details: changes::Details::default(),
                 outcome: (accepted && reset && warning)
                     .then_some(PartialOutcome::PublishedUnconfirmed),
             },
@@ -133,7 +138,15 @@ fn append(path: &Path, entry: Entry) -> anyhow::Result<()> {
         entries.remove(0);
     }
     entries.push(entry);
-    crate::util::write_atomic_private(path, &serde_json::to_vec(&entries)?)
+    // Detailed entries can reach the byte limit before the entry count limit.
+    loop {
+        let bytes = serde_json::to_vec(&entries)?;
+        if bytes.len() as u64 <= MAX_FILE {
+            return crate::util::write_atomic_private(path, &bytes);
+        }
+        anyhow::ensure!(entries.len() > 1, "operation entry exceeds its size limit");
+        entries.remove(0);
+    }
 }
 
 async fn append_entry(journal: PathBuf, entry: Entry) {
@@ -190,7 +203,7 @@ fn operation(method: &Method, route: &str) -> Option<&'static str> {
         ("POST", "tokens") => Some("Issue token"),
         ("PUT", "tokens") => Some("Rotate token"),
         ("DELETE", "tokens") => Some("Revoke token"),
-        ("POST", "client/profiles") => Some("Save outbound profile"),
+        ("POST", "client/profiles" | "client/import") => Some("Save outbound profile"),
         ("DELETE", "client/profiles/{name}") => Some("Delete client profile"),
         ("POST", "client/profiles/{name}/connect") => Some("Connect"),
         ("POST", "client/profiles/{name}/disconnect") => Some("Disconnect"),
@@ -241,7 +254,7 @@ pub(super) async fn record(mut req: Request, next: Next) -> Response {
         req.extensions_mut().insert(ShareJournal { journal, actor });
         return next.run(req).await;
     }
-    let mut response = next.run(req).await;
+    let (mut response, details) = changes::capture(next.run(req)).await;
     let status = response.status();
     if matches!(status.as_u16(), 401 | 403 | 404 | 405 | 429) {
         return response;
@@ -279,7 +292,14 @@ pub(super) async fn record(mut req: Request, next: Next) -> Response {
         .extensions_mut()
         .remove::<Target>()
         .map(|target| sanitize(&target.0))
-        .or(target);
+        .or(target)
+        .or_else(|| details.target.clone());
+    // A worker can report an error after its INI was published. The journal
+    // carries the actual commit even when that legacy reply has no saved flag.
+    let outcome = outcome.or_else(|| {
+        (!details.changes.is_empty() && accepted == Some(false))
+            .then_some(PartialOutcome::SavedUnconfirmed)
+    });
     let entry = Entry {
         at: now_unix(),
         actor,
@@ -288,6 +308,7 @@ pub(super) async fn record(mut req: Request, next: Next) -> Response {
         status: status.as_u16(),
         accepted,
         outcome,
+        details,
     };
     append_entry(journal, entry).await;
     response
@@ -516,5 +537,104 @@ mod tests {
             "at":10, "actor":null, "action":"Update user", "target":"alice", "status":200, "accepted":false
         })).unwrap();
         assert_eq!(old.outcome, None);
+    }
+
+    #[tokio::test]
+    async fn journal_records_committed_details_without_exposing_them_in_mutation_replies() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let store = super::super::api_access::TokenStore(directory.path().join("tokens.json"));
+        let journal = path(&store);
+        let app = Router::new()
+            .route(
+                "/api/users",
+                post(|| async {
+                    changes::record_ini(
+                        "",
+                        "[user:alice]\nenabled = true\npassword_hash = never-store-this-hash\n",
+                    );
+                    Json(json!({"ok":true}))
+                }),
+            )
+            .route_layer(middleware::from_fn(record))
+            .layer(Extension(store));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/users")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            to_bytes(response.into_body(), 4096).await.unwrap().as_ref(),
+            b"{\"ok\":true}"
+        );
+        let entries = read(&journal).unwrap();
+        assert_eq!(entries[0].target.as_deref(), Some("alice"));
+        assert!(entries[0]
+            .details
+            .changes
+            .iter()
+            .any(|change| change.field == "[user:alice] enabled"));
+        assert!(!std::fs::read_to_string(journal)
+            .unwrap()
+            .contains("never-store-this-hash"));
+    }
+
+    #[test]
+    fn detailed_history_prunes_by_bytes_as_well_as_entry_count() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let file = directory.path().join("actions.json");
+        let raw = (0..32)
+            .map(|i| format!("[profile:p{i}]\nbind.address = {}\n", "x".repeat(256)))
+            .collect::<String>();
+        let details = changes::diff("", &raw);
+        for i in 0..100 {
+            let mut entry: Entry = serde_json::from_value(json!({"at":i,"actor":null,"action":"Save configuration","target":null,"status":200,"accepted":true})).unwrap();
+            entry.details = details.clone();
+            append(&file, entry).unwrap();
+        }
+        let entries = read(&file).unwrap();
+        assert!(entries.len() < 100 && !entries.is_empty());
+        assert_eq!(entries.last().unwrap().at, 99);
+        assert!(std::fs::metadata(&file).unwrap().len() <= MAX_FILE);
+    }
+
+    #[tokio::test]
+    async fn committed_worker_details_do_not_mislabel_a_published_change_as_an_ordinary_failure() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let store = super::super::api_access::TokenStore(directory.path().join("tokens.json"));
+        let journal = path(&store);
+        let app = Router::new()
+            .route(
+                "/api/users/{username}",
+                put(|| async {
+                    changes::record_ini(
+                        "[user:alice]\nenabled = true\n",
+                        "[user:alice]\nenabled = false\n",
+                    );
+                    Json(json!({"ok":false,"error":"worker did not confirm"}))
+                }),
+            )
+            .route_layer(middleware::from_fn(record))
+            .layer(Extension(store));
+        app.oneshot(
+            axum::http::Request::builder()
+                .method("PUT")
+                .uri("/api/users/alice")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let entries = read(&journal).unwrap();
+        assert_eq!(entries[0].accepted, Some(false));
+        assert_eq!(entries[0].outcome, Some(PartialOutcome::SavedUnconfirmed));
+        assert_eq!(
+            entries[0].details.changes[0].after.as_deref(),
+            Some("false")
+        );
     }
 }

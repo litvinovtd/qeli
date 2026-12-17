@@ -632,10 +632,16 @@ fn persist(name: &str, ini: &str, checked_raw: Option<&str>) -> anyhow::Result<O
     // The profile embeds the plaintext VPN password (`pass = …`), so it must be
     // born 0600 — `write_atomic` would fall back to 0644 for a new file, leaving
     // credentials world-readable to any local user.
-    Ok(
-        write_profile_if_unchanged(&ClientManager::profile_path(name), &ini, checked_raw)?
-            .then(|| super::config::config_revision(&ini)),
-    )
+    let result = write_profile_if_unchanged(&ClientManager::profile_path(name), &ini, checked_raw);
+    if matches!(&result, Ok(true))
+        || result
+            .as_ref()
+            .is_err_and(crate::util::atomic_write_was_published)
+    {
+        super::super::audit::changes::record_ini(checked_raw.unwrap_or_default(), &ini);
+        super::super::audit::changes::target(name);
+    }
+    Ok(result?.then(|| super::config::config_revision(&ini)))
 }
 
 /// Create/replace a profile. Body is EITHER a full raw INI (`{name, raw}` — full
@@ -836,6 +842,7 @@ pub async fn delete_profile(
         }
     }
 
+    super::super::audit::changes::record_ini(&checked_raw, "");
     let mut cleanup_warnings = Vec::new();
     for path in ClientManager::auxiliary_paths(&name) {
         match std::fs::remove_file(&path) {

@@ -1,6 +1,6 @@
 <div x-data="clientPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)">
-  <div x-show="loadError" role="alert" class="card p-3 mb-4 text-xs text-red-400" x-text="loadError"></div>
-  <button class="btn btn-ghost btn-sm mb-3" x-show="loadError" @click="load()" :disabled="loading">Reload</button>
+  <div x-show="loadError" role="alert" class="card p-3 mb-4 text-xs text-red-400 dui-card" x-text="loadError"></div>
+  <button class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" x-show="loadError" @click="load()" :disabled="loading">Reload</button>
 
   <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
     <div class="flex items-center gap-2">
@@ -8,9 +8,9 @@
       <span class="text-sm text-slate-500" x-text="profiles.length + ' outbound profile(s)'"></span>
     </div>
     <div class="flex flex-wrap gap-2">
-      <button class="btn btn-ghost" @click="openImport()">Import qeli:// link</button>
-      <button class="btn btn-ghost" @click="openRaw()">Paste INI config</button>
-      <button class="btn btn-primary" @click="openCreate()">
+      <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="openImport()">Import qeli:// link</button>
+      <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="openRaw()">Paste INI config</button>
+      <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="openCreate()">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
         Add manually
       </button>
@@ -22,12 +22,12 @@
     <span>Outbound connections: this box dials out to other qeli servers (a client role). Add one by importing a qeli:// link, filling the form, or pasting a full INI config, then Connect.</span>
   </div>
 
-  <div class="card overflow-x-auto">
+  <div class="card overflow-x-auto dui-card">
     <div x-show="loaded && !loading && !loadError && profiles.length === 0" class="py-16 text-center text-slate-600 text-sm">
       <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 007.07 0l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.07 0l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
       No client profiles yet — Import a qeli:// link or Add one manually.
     </div>
-    <table role="table" aria-label="Client connections" class="w-full responsive-table client-profile-table" x-show="profiles.length > 0">
+    <table role="table" aria-label="Client connections" class="w-full responsive-table client-profile-table dui-table dui-table-sm" x-show="profiles.length > 0">
       <thead role="rowgroup">
         <tr role="row">
           <th scope="col" role="columnheader" class="tbl-th">Profile</th>
@@ -45,17 +45,17 @@
               <div class="font-semibold text-white whitespace-nowrap" x-text="p.name"></div>
               <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
                 <span class="text-[10px] text-slate-500 font-mono" x-text="p.dev"></span>
-                <span x-show="p.autostart" class="badge badge-tcp text-xs whitespace-nowrap">↻ autostart</span>
-                <span x-show="p.gateway" class="badge text-[10px]" style="background:rgba(255,176,32,.14);color:var(--amber)">⚠ full-tunnel</span>
+                <span x-show="p.autostart" class="badge badge-tcp text-xs whitespace-nowrap dui-badge dui-badge-sm">↻ autostart</span>
+                <span x-show="p.gateway" class="badge text-[10px] dui-badge dui-badge-sm" style="background:rgba(255,176,32,.14);color:var(--amber)">⚠ full-tunnel</span>
               </div>
             </td>
             <td class="tbl-td record-wide font-mono text-slate-300 text-xs" x-text="p.server" role="cell" data-label="Server"></td>
             <td class="tbl-td text-xs" role="cell" data-label="Mode">
-              <span class="badge" :class="p.proto==='udp' ? 'badge-udp' : 'badge-tcp'" x-text="p.proto"></span>
-              <span class="badge badge-off whitespace-nowrap" x-text="p.mode || '—'"></span>
+              <span class="badge dui-badge dui-badge-sm" :class="p.proto==='udp' ? 'badge-udp' : 'badge-tcp'" x-text="p.proto"></span>
+              <span class="badge badge-off whitespace-nowrap dui-badge dui-badge-sm" x-text="p.mode || '—'"></span>
             </td>
             <td class="tbl-td" role="cell" data-label="Status">
-              <span class="badge"
+              <span class="badge dui-badge dui-badge-sm"
                 :class="displayState(p)==='up' ? 'badge-on' : (displayState(p)==='down' ? 'badge-off' : '')"
                 :style="displayState(p)==='error' ? 'background:rgba(239,68,68,.16);color:#f87171' : (displayState(p)!=='up' && displayState(p)!=='down' ? 'color:var(--amber)' : '')"
                 x-text="statusLabel(p)"></span>
@@ -74,14 +74,14 @@
             </td>
             <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
               <div class="row-action-buttons flex items-center justify-end gap-1.5">
-                <button type="button" class="btn btn-ghost btn-sm" @click="openDiagnostics(p)"
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openDiagnostics(p)"
                         aria-haspopup="dialog" title="Diagnostics and log" aria-label="Details">
                   <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="record-action-text" aria-hidden="true">Details</span>
                 </button>
-                <button type="button" class="btn btn-ghost btn-sm" @click="openEdit(p.name)" title="Edit" aria-label="Edit">
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openEdit(p.name)" title="Edit" aria-label="Edit">
                   <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
-                <button type="button" class="btn btn-ghost btn-sm row-menu-trigger"
+                <button type="button" class="btn btn-ghost btn-sm row-menu-trigger dui-btn dui-btn-sm dui-btn-ghost"
                         :id="'toggle-' + clientActionId(p.name)" :popovertarget="clientActionId(p.name)"
                         title="Actions" aria-label="Actions" aria-haspopup="menu" aria-expanded="false"
                         @click.prevent="toggleRowMenu($event)" @keydown.down.prevent="openRowMenu($event)">
@@ -90,15 +90,15 @@
                   </svg>
                 </button>
               </div>
-              <div :id="clientActionId(p.name)" class="row-action-menu" popover="auto" role="menu"
+              <div :id="clientActionId(p.name)" class="row-action-menu dui-menu" popover="auto" role="menu"
                    :aria-labelledby="'toggle-' + clientActionId(p.name)"
                    @toggle="updateRowMenuState($event)" @keydown="handleRowMenuKeys($event)">
-                <button type="button" role="menuitem" tabindex="-1"
+                <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1"
                         :class="p.connected ? 'row-menu-warn' : 'row-menu-enable'"
                         :disabled="connectionPending.includes(p.name)"
                         @click="runClientMenuAction(p, 'connection', $event)"
                         x-text="p.connected ? qeliT('Disconnect') : qeliT('Connect')"></button>
-                <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger"
+                <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger dui-btn dui-btn-sm dui-btn-ghost"
                         @click="runClientMenuAction(p, 'delete', $event)">Delete</button>
               </div>
             </td>
@@ -109,27 +109,27 @@
   </div>
 
   <!-- Structured transport diagnostics; populated by the Rust client, never parsed from logs. -->
-  <dialog class="transport-details-dialog client-details-dialog" x-ref="diagnosticDialog" aria-labelledby="client-diag-title"
+  <dialog class="transport-details-dialog client-details-dialog dui-card" x-ref="diagnosticDialog" aria-labelledby="client-diag-title"
           @cancel.prevent="closeDiagnostics()" @click.self="closeDiagnostics()">
     <div class="transport-details-inner">
       <header class="transport-details-header">
         <div class="min-w-0">
           <h2 id="client-diag-title" class="text-base font-semibold">Transport diagnostics</h2>
           <div class="transport-profile-address">
-            <span class="badge" x-show="diagProfile && diagProfile.proto" :class="diagProfile && diagProfile.proto === 'udp' ? 'badge-udp' : 'badge-tcp'"
+            <span class="badge dui-badge dui-badge-sm" x-show="diagProfile && diagProfile.proto" :class="diagProfile && diagProfile.proto === 'udp' ? 'badge-udp' : 'badge-tcp'"
                   x-text="diagProfile && diagProfile.proto ? diagProfile.proto.toUpperCase() : ''" data-i18n-skip></span>
             <code x-text="diagProfile ? diagProfile.name : ''" data-i18n-skip></code>
           </div>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeDiagnostics()" :aria-label="qeliT('Close')" autofocus>
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeDiagnostics()" :aria-label="qeliT('Close')" autofocus>
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </header>
       <div class="transport-detail-nav">
-        <div class="segmented" role="group" aria-label="Profile details">
-          <button type="button" :aria-pressed="diagView === 'overview'" @click="showDiagnosticView('overview')">Overview</button>
-          <button type="button" :aria-pressed="diagView === 'network'" @click="showDiagnosticView('network')">Network</button>
-          <button type="button" :aria-pressed="diagView === 'log'" @click="showDiagnosticView('log')">Logs</button>
+        <div class="segmented dui-join" role="group" aria-label="Profile details">
+          <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="diagView === 'overview'" @click="showDiagnosticView('overview')">Overview</button>
+          <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="diagView === 'network'" @click="showDiagnosticView('network')">Network</button>
+          <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="diagView === 'log'" @click="showDiagnosticView('log')">Logs</button>
         </div>
       </div>
 
@@ -138,7 +138,7 @@
           <section class="transport-detail-section">
             <div class="panel-toolbar">
               <h3>Status</h3>
-              <span class="badge" :class="diagnosticStatusClass()" x-text="diagProfile ? statusLabel(diagProfile) : ''" data-i18n-skip></span>
+              <span class="badge dui-badge dui-badge-sm" :class="diagnosticStatusClass()" x-text="diagProfile ? statusLabel(diagProfile) : ''" data-i18n-skip></span>
             </div>
             <dl class="diag-grid">
               <dt>Connection stage</dt><dd x-text="diagProfile ? phaseLabel(diagProfile) : ''" data-i18n-skip></dd>
@@ -183,17 +183,17 @@
           <section class="transport-detail-section" x-show="diagList('plan.addresses').length">
             <h3>Tunnel addresses</h3>
             <div class="flex flex-wrap gap-1.5">
-              <template x-for="address in diagList('plan.addresses')"><span class="badge font-mono" x-text="address.family.toUpperCase() + ' ' + address.address + '/' + address.prefix_len + (address.gateway ? ' via ' + address.gateway : '')" data-i18n-skip></span></template>
+              <template x-for="address in diagList('plan.addresses')"><span class="badge font-mono dui-badge dui-badge-sm" x-text="address.family.toUpperCase() + ' ' + address.address + '/' + address.prefix_len + (address.gateway ? ' via ' + address.gateway : '')" data-i18n-skip></span></template>
             </div>
           </section>
           <section class="transport-detail-section" x-show="diagList('plan.dns_servers').length || diagList('plan.routes').length">
             <div class="grid gap-2 min-w-0" x-show="diagList('plan.dns_servers').length">
               <h3>DNS servers</h3>
-              <div class="flex flex-wrap gap-1.5"><template x-for="dns in diagList('plan.dns_servers')"><span class="badge font-mono" x-text="dns.address + ':' + dns.port" data-i18n-skip></span></template></div>
+              <div class="flex flex-wrap gap-1.5"><template x-for="dns in diagList('plan.dns_servers')"><span class="badge font-mono dui-badge dui-badge-sm" x-text="dns.address + ':' + dns.port" data-i18n-skip></span></template></div>
             </div>
             <div class="grid gap-2 min-w-0" x-show="diagList('plan.routes').length">
               <h3>Effective routes</h3>
-              <div class="flex flex-wrap gap-1.5"><template x-for="route in diagList('plan.routes')"><span class="badge font-mono" x-text="route.cidr" data-i18n-skip></span></template></div>
+              <div class="flex flex-wrap gap-1.5"><template x-for="route in diagList('plan.routes')"><span class="badge font-mono dui-badge dui-badge-sm" x-text="route.cidr" data-i18n-skip></span></template></div>
             </div>
           </section>
           <section class="transport-detail-section" x-show="diagList('plan.connection_log').length">
@@ -207,9 +207,9 @@
         <section class="transport-detail-section" x-show="diagView === 'log'">
           <h3>Recent client log</h3>
           <div class="panel-toolbar client-log-actions">
-            <button type="button" class="btn btn-ghost btn-copy" @click="copyClientLog()" :disabled="logLoading || logCopying || !!logError || !logText" title="Copy shown log" aria-label="Copy shown log"></button>
-            <button type="button" class="btn btn-ghost btn-sm" @click="downloadFullLog()" :disabled="logDownloading" x-text="logDownloading ? qeliT('Downloading log…') : qeliT('Download full log')"></button>
-            <button type="button" class="btn btn-ghost btn-sm" @click="loadClientLog()" :disabled="logLoading">Refresh log</button>
+            <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyClientLog()" :disabled="logLoading || logCopying || !!logError || !logText" title="Copy shown log" aria-label="Copy shown log"></button>
+            <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="downloadFullLog()" :disabled="logDownloading" x-text="logDownloading ? qeliT('Downloading log…') : qeliT('Download full log')"></button>
+            <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="loadClientLog()" :disabled="logLoading">Refresh log</button>
           </div>
           <p class="transport-detail-note">Up to 120 lines (64 KiB) in the preview. Download saves the entire current log file.</p>
           <p class="transport-detail-note">Review server addresses and usernames before sharing.</p>
@@ -226,41 +226,41 @@
 
   <!-- ── Import qeli:// modal ── -->
   <div x-cloak x-show="importOpen" class="modal-bg" @click.self="importOpen=false">
-    <div class="modal" @click.stop style="max-width:560px">
+    <div class="modal dui-card" @click.stop style="max-width:560px">
       <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
         <h3 class="text-base font-semibold text-white">Import qeli:// link</h3>
-        <button type="button" class="btn btn-ghost btn-sm modal-close" @click="importOpen=false" :aria-label="qeliT('Close')">
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="importOpen=false" :aria-label="qeliT('Close')">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="p-6 space-y-4">
         <div>
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Connection string</label>
-          <textarea x-model="importLink" rows="3" class="inp font-mono text-xs" placeholder="qeli://user:pass@host:443?mode=reality-tls&key=…&sni=…&rsid=…"></textarea>
+          <textarea x-model="importLink" rows="3" class="inp font-mono text-xs dui-textarea dui-textarea-sm" placeholder="qeli://user:pass@host:443?mode=reality-tls&key=…&sni=…&rsid=…"></textarea>
         </div>
         <div>
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Profile name <span class="text-slate-600">(optional)</span></label>
-          <input x-model="importName" class="inp" placeholder="auto from the link">
+          <input x-model="importName" class="inp dui-input dui-input-sm" placeholder="auto from the link">
         </div>
-        <label class="flex items-start gap-2 text-sm"><input type="checkbox" x-model="importGateway"><span>Full tunnel for this server</span></label>
+        <label class="flex items-start gap-2 text-sm"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="importGateway"><span>Full tunnel for this server</span></label>
         <p class="text-xs text-amber-400" x-show="importGateway">All traffic from this host will use the VPN. Connecting can interrupt SSH and access to this panel.</p>
         <p class="text-xs text-slate-400" x-show="!importGateway">Split tunnel: no default route is added. Server routes may still be accepted.</p>
       </div>
       <div class="px-6 pb-5 flex gap-2 justify-end border-t border-[#21314e] pt-4">
-        <button class="btn btn-ghost" @click="importOpen=false">Cancel</button>
-        <button class="btn btn-primary" @click="doImport()" :disabled="importSaving">Import</button>
+        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="importOpen=false">Cancel</button>
+        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="doImport()" :disabled="importSaving">Import</button>
       </div>
     </div>
   </div>
 
   <!-- ── Add / Edit form modal ── -->
   <div x-cloak x-show="formOpen" class="modal-bg" @click.self="closeForm()">
-    <div class="modal" @click.stop style="max-width:560px">
+    <div class="modal dui-card" @click.stop style="max-width:560px">
       <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#21314e]">
         <h3 class="text-base font-semibold text-white" x-text="form.editing ? 'Edit profile' : 'Add client profile'"></h3>
         <div class="flex items-center gap-2">
-          <button class="btn btn-ghost btn-sm" @click="toggleRaw()" :disabled="form.saving || formConverting" x-text="form.rawMode ? '↤ Form view' : 'Raw INI ↦'"></button>
-          <button type="button" class="btn btn-ghost btn-sm modal-close" @click="closeForm()" :aria-label="qeliT('Close')">
+          <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="toggleRaw()" :disabled="form.saving || formConverting" x-text="form.rawMode ? '↤ Form view' : 'Raw INI ↦'"></button>
+          <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeForm()" :aria-label="qeliT('Close')">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
           </button>
         </div>
@@ -269,7 +269,7 @@
       <fieldset :disabled="form.saving" class="p-6 space-y-4 max-h-[72vh] overflow-y-auto">
         <div>
           <label class="block text-xs font-medium text-slate-400 mb-1.5">Name <span class="text-red-400">*</span></label>
-          <input x-model="form.name" class="inp" :disabled="form.editing" placeholder="home-relay">
+          <input x-model="form.name" class="inp dui-input dui-input-sm" :disabled="form.editing" placeholder="home-relay">
         </div>
 
         <!-- Field form (common keys) -->
@@ -278,59 +278,59 @@
             <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">Server (host:port)</label>
-                <input x-model="form.server" class="inp font-mono" placeholder="vpn.example.com:443">
+                <input x-model="form.server" class="inp font-mono dui-input dui-input-sm" placeholder="vpn.example.com:443">
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">Protocol</label>
-                <select x-model="form.proto" @change="onClientTransportChange()" class="inp"><option>tcp</option><option>udp</option></select>
+                <select x-model="form.proto" @change="onClientTransportChange()" class="inp dui-select dui-select-sm"><option>tcp</option><option>udp</option></select>
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">Wire mode</label>
-                <select x-model="form.mode" class="inp"><option>fake-tls</option><option>reality-tls</option><option>obfs</option><option>plain</option></select>
+                <select x-model="form.mode" class="inp dui-select dui-select-sm"><option>fake-tls</option><option>reality-tls</option><option>obfs</option><option>plain</option></select>
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">User</label>
-                <input x-model="form.user" class="inp">
+                <input x-model="form.user" class="inp dui-input dui-input-sm">
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">Password</label>
-                <input x-model="form.pass" type="password" class="inp">
+                <input x-model="form.pass" type="password" class="inp dui-input dui-input-sm">
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">TUN device <span class="text-slate-600">(optional — auto vpnN if blank)</span></label>
-                <input x-model="form.dev" class="inp font-mono" placeholder="vpn0" maxlength="15">
+                <input x-model="form.dev" class="inp font-mono dui-input dui-input-sm" placeholder="vpn0" maxlength="15">
               </div>
               <div x-show="form.mode==='fake-tls' || form.mode==='reality-tls'">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">SNI</label>
-                <input x-model="form.sni" class="inp" placeholder="www.microsoft.com">
+                <input x-model="form.sni" class="inp dui-input dui-input-sm" placeholder="www.microsoft.com">
               </div>
               <div class="col-span-2">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">Pinned server key (hex) <span class="text-slate-600">(required for reality-tls)</span></label>
-                <input x-model="form.key" class="inp font-mono text-xs" placeholder="from qeli show-identity">
+                <input x-model="form.key" class="inp font-mono text-xs dui-input dui-input-sm" placeholder="from qeli show-identity">
               </div>
               <div x-show="form.mode==='reality-tls'" class="col-span-2">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">REALITY short_id</label>
-                <input x-model="form.rsid" class="inp font-mono text-xs">
+                <input x-model="form.rsid" class="inp font-mono text-xs dui-input dui-input-sm">
               </div>
               <div x-show="form.mode==='obfs'" class="col-span-2">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">obfs pre-shared key</label>
-                <input x-model="form.obfs_key" class="inp">
+                <input x-model="form.obfs_key" class="inp dui-input dui-input-sm">
               </div>
               <div x-show="form.mode==='obfs'">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">obfs fronting</label>
-                <select x-model="form.front" class="inp"><option value="websocket">websocket</option><option value="none">none</option></select>
+                <select x-model="form.front" class="inp dui-select dui-select-sm"><option value="websocket">websocket</option><option value="none">none</option></select>
               </div>
               <div x-show="form.mode==='obfs'" class="col-span-2">
-                <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.awg"> AmneziaWG junk (must match the server's jc)</label>
+                <label class="flex items-center gap-2 text-xs text-slate-300"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.awg"> AmneziaWG junk (must match the server's jc)</label>
                 <div x-show="form.awg" class="grid grid-cols-3 gap-2 mt-2">
-                  <div><label class="block text-[11px] text-slate-500 mb-1">jc (0–128)</label><input type="number" min="0" max="128" x-model.number="form.jc" class="inp"></div>
-                  <div><label class="block text-[11px] text-slate-500 mb-1">jmin</label><input type="number" min="0" max="1400" x-model.number="form.jmin" class="inp"></div>
-                  <div><label class="block text-[11px] text-slate-500 mb-1">jmax</label><input type="number" min="0" max="1400" x-model.number="form.jmax" class="inp"></div>
+                  <div><label class="block text-[11px] text-slate-500 mb-1">jc (0–128)</label><input type="number" min="0" max="128" x-model.number="form.jc" class="inp dui-input dui-input-sm"></div>
+                  <div><label class="block text-[11px] text-slate-500 mb-1">jmin</label><input type="number" min="0" max="1400" x-model.number="form.jmin" class="inp dui-input dui-input-sm"></div>
+                  <div><label class="block text-[11px] text-slate-500 mb-1">jmax</label><input type="number" min="0" max="1400" x-model.number="form.jmax" class="inp dui-input dui-input-sm"></div>
                 </div>
               </div>
               <div class="col-span-2">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">Inner IPv6 policy</label>
-                <select x-model="form.ipv6" class="inp">
+                <select x-model="form.ipv6" class="inp dui-select dui-select-sm">
                   <option value="auto">auto — accept the server's IPv4/dual/IPv6 plan</option>
                   <option value="required">required — refuse a plan without IPv6</option>
                   <option value="off">off — refuse IPv6 inside the tunnel</option>
@@ -339,33 +339,33 @@
               <div class="col-span-2">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">Tunnel include routes</label>
                 <p class="text-[11px] text-slate-500 mb-1.5">Comma-separated IPv4/IPv6 CIDRs routed through this tunnel in split mode.</p>
-                <input class="inp font-mono" type="text" x-model="form.include" placeholder="10.20.0.0/16, 2001:db8:20::/48">
+                <input class="inp font-mono dui-input dui-input-sm" type="text" x-model="form.include" placeholder="10.20.0.0/16, 2001:db8:20::/48">
               </div>
               <div class="col-span-2">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">Tunnel exclude routes</label>
                 <p class="text-[11px] text-slate-500 mb-1.5">Comma-separated IPv4/IPv6 CIDRs kept on their matching-family physical path.</p>
-                <input class="inp font-mono" type="text" x-model="form.exclude" placeholder="192.168.50.0/24, 2001:db8:50::/48">
+                <input class="inp font-mono dui-input dui-input-sm" type="text" x-model="form.exclude" placeholder="192.168.50.0/24, 2001:db8:50::/48">
               </div>
               <div class="col-span-2">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">IPv6 LAN behind this client</label>
                 <p class="text-[11px] text-slate-500 mb-1.5">One routed IPv6 CIDR for gateway mode. Configure the same prefix as this user's client_subnet on the server.</p>
-                <input class="inp font-mono" type="text" x-model="form.lan_subnet_ipv6" placeholder="fd42:50::/64">
+                <input class="inp font-mono dui-input dui-input-sm" type="text" x-model="form.lan_subnet_ipv6" placeholder="fd42:50::/64">
               </div>
             </div>
 
             <div class="space-y-2.5">
-              <label x-show="form.proto==='udp'" class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.quic"> QUIC masking (UDP only) — mask the handshake as QUIC</label>
+              <label x-show="form.proto==='udp'" class="flex items-center gap-2 text-xs text-slate-300"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.quic"> QUIC masking (UDP only) — mask the handshake as QUIC</label>
               <div x-show="form.gateway" class="ml-5 space-y-2 rounded-lg p-3" style="background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.2)">
                 <p class="text-[11px]" style="color:var(--amber)">Advanced escape hatches: leave both disabled to block a missing address family fail-closed.</p>
-                <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.allow_ipv4_leak"> Allow native IPv4 outside an IPv6-only full tunnel</label>
-                <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.allow_ipv6_leak"> Allow native IPv6 outside an IPv4-only full tunnel</label>
+                <label class="flex items-center gap-2 text-xs text-slate-300"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.allow_ipv4_leak"> Allow native IPv4 outside an IPv6-only full tunnel</label>
+                <label class="flex items-center gap-2 text-xs text-slate-300"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.allow_ipv6_leak"> Allow native IPv6 outside an IPv4-only full tunnel</label>
               </div>
-              <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.autostart"> Auto-connect this profile when the server/panel starts</label>
-              <label class="flex items-center gap-2 text-xs text-slate-300" title="Only the broad RFC1918 blanket (10/8, 172.16/12, 192.168/16). Routes the server advertises are applied anyway."><input type="checkbox" x-model="form.route_local"> Route ALL private ranges (RFC1918) through the tunnel — server-pushed routes apply regardless</label>
-              <label class="flex items-center gap-2 text-xs"><input type="checkbox" x-model="form.gateway"><span style="color:var(--amber)">Full-tunnel (route ALL traffic) — can cut off this panel / SSH on a server box.</span></label>
+              <label class="flex items-center gap-2 text-xs text-slate-300"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.autostart"> Auto-connect this profile when the server/panel starts</label>
+              <label class="flex items-center gap-2 text-xs text-slate-300" title="Only the broad RFC1918 blanket (10/8, 172.16/12, 192.168/16). Routes the server advertises are applied anyway."><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.route_local"> Route ALL private ranges (RFC1918) through the tunnel — server-pushed routes apply regardless</label>
+              <label class="flex items-center gap-2 text-xs"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.gateway"><span style="color:var(--amber)">Full-tunnel (route ALL traffic) — can cut off this panel / SSH on a server box.</span></label>
               <div x-show="peerDirectSupported" class="space-y-2.5">
-                <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" x-model="form.peer_direct"> Allow direct peer connections</label>
-                <label class="flex items-center gap-2 text-xs text-slate-300" title="Enable idle renewal on both clients."><input type="checkbox" x-model="form.peer_direct_idle" :disabled="!form.peer_direct"> Keep direct connections while idle</label>
+                <label class="flex items-center gap-2 text-xs text-slate-300"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.peer_direct"> Allow direct peer connections</label>
+                <label class="flex items-center gap-2 text-xs text-slate-300" title="Enable idle renewal on both clients."><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.peer_direct_idle" :disabled="!form.peer_direct"> Keep direct connections while idle</label>
               </div>
             </div>
 
@@ -377,7 +377,7 @@
         <template x-if="form.rawMode">
           <div>
             <label class="block text-xs font-medium text-slate-400 mb-1.5">Client config (INI)</label>
-            <textarea x-model="form.raw" rows="14" class="inp font-mono text-xs" spellcheck="false"
+            <textarea x-model="form.raw" rows="14" class="inp font-mono text-xs dui-textarea dui-textarea-sm" spellcheck="false"
               placeholder="[qeli]&#10;server = vpn.example.com:443&#10;proto = tcp&#10;user = alice&#10;pass = ...&#10;key = ...&#10;mode = reality-tls&#10;ipv6 = auto&#10;# allow_ipv4_leak = false&#10;# allow_ipv6_leak = false&#10;# dev = vpn0 / mtu = 0 / gateway = false / route_local / kill_switch / dns = tunnel&#10;[logging]&#10;level = info"></textarea>
             <p class="text-[11px] text-slate-500 mt-1.5">Raw INI accepts the complete client schema, including ipv6, allow_ipv4_leak, allow_ipv6_leak, device_type, dev_attach, routes, DNS, MTU, kill switch and [logging]. See client.conf and the IPv6 guide.</p>
           </div>
@@ -385,8 +385,8 @@
       </fieldset>
 
       <div class="px-6 pb-5 flex gap-2 justify-end border-t border-[#21314e] pt-4">
-        <button class="btn btn-ghost" @click="closeForm()">Cancel</button>
-        <button class="btn btn-primary" @click="save()" :disabled="form.saving">Save</button>
+        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeForm()">Cancel</button>
+        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="save()" :disabled="form.saving">Save</button>
       </div>
     </div>
   </div>
