@@ -294,9 +294,9 @@ final class AppModel: ObservableObject {
             throw ConnectionCommandError.unconfiguredProfile
         }
 
-        let previousDesired = settings.connectionDesired
-        setConnectionDesired(true)
         if !vpnIsStopped || tunnelManager.snapshot.phase == .waiting {
+            let previousDesired = settings.connectionDesired
+            setConnectionDesired(true)
             let revision = tunnelManager.reserveOnDemandUpdate()
             do {
                 try await updateOnDemand(settings: effectiveSettings, revision: revision)
@@ -311,9 +311,16 @@ final class AppModel: ObservableObject {
         automaticProbeTask = nil
         cancelAutomaticProbes()
         defer { configureAutomaticProbes(runImmediately: false) }
+        var requestedSettings = effectiveSettings
+        requestedSettings.connectionDesired = true
         try await tunnelManager.connect(
-            profile: activeProfile, settings: effectiveSettings,
+            profile: activeProfile, settings: requestedSettings,
             managedProfile: managedConfiguration.hasActiveProfilePolicy,
+            preferencesSaved: {
+                if self.connectionCommands.isCurrent(command) {
+                    self.setConnectionDesired(true)
+                }
+            },
             checkIntent: {
                 try self.connectionCommands.check(command)
                 guard self.activeProfile?.id == activeProfile.id,

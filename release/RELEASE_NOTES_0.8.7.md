@@ -31,6 +31,10 @@
   последние 60 секунд, включая завершившиеся сессии; критические ошибки не исчезают
   по этому таймеру. Уточнены проверки ревизий в панели, исправлены сохранение
   черновиков, примеры API, копирование и переключатели с клавиатуры.
+  Статус и диагностика различают рабочие и сохранённые настройки профиля:
+  видны ожидающий перезапуск, резервные настройки из INI и отсутствие данных
+  воркера. Журнал завершает запись уже начатой операции при разрыве HTTP-запроса
+  и скрывает URL из прежних записей webhook.
 - **Резервы и применение на ходу.** В карточке пользователя и пуле профиля
   редактируется одна запись IPv4/IPv6. Профильный резерв имеет приоритет над
   `static_ip`/`static_ipv6` аккаунта отдельно для каждого семейства. При его
@@ -59,6 +63,9 @@
   подписи, а пересобранные Linux-файлы сверяются с SHA-256 сертификации.
   При откате на 0.8.6 updater проверяет восстановленный воркер, даже если
   старый образ не содержит команду `server-ready`.
+  Обновление Compose сверяет конфигурацию с уже запущенным контейнером и не
+  пытается автоматически откатывать сервис, если эта конфигурация изменилась
+  во время обновления.
 - Служба Windows подтверждает сетевую очистку перед сменой профиля и заново
   проверяет запрос подключения после загрузки профиля. Явная ошибка сетевой
   очистки сохраняется между запусками. `wait --state disconnected` сообщает об ошибке сразу.
@@ -89,6 +96,8 @@
   обновляет статистику в простое, подтверждает команды VPN по статусу системы и
   привязывает On Demand к активному профилю. Виджет iOS сверяет подключённый профиль
   с запрошенным; ошибки перечитывания настроек не скрываются.
+  iOS сохраняет намерение подключиться после записи системного профиля,
+  когда On Demand может начать работать.
 - Панель исходящих туннелей подтверждает готовность по данным текущего клиента
   и сохраняет ошибку неподтверждённой остановки. Журнал ротируется во время
   работы. Редактор распознаёт ключи INI в обоих регистрах и возвращает
@@ -169,6 +178,10 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   seconds, including ended sessions; critical errors do not expire on that timer.
   Also improved revision checks, draft preservation, API examples, copy actions
   and keyboard-accessible switches.
+  Status and transport diagnostics distinguish running from saved profile
+  settings, with an explicit unknown comparison state. The audit journal
+  finishes recording admitted operations if the HTTP caller disconnects,
+  and masks webhook URLs in older entries.
 - **Reservations and live settings.** The account and pool forms edit the same
   IPv4/IPv6 entry. A profile reservation overrides legacy `static_ip` or
   `static_ipv6` independently per family; removing it falls back to the account
@@ -197,6 +210,8 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   release files must match the certified SHA-256 values.
   The updater can verify worker readiness after a rollback to 0.8.6, even if
   the old image lacks the `server-ready` command.
+  Compose updates verify that saved configuration matches the running service
+  and refuse automatic rollback if the configuration changes mid-update.
 - Windows confirms network cleanup before replacing a service profile and
   rechecks connection intent after loading the profile. An explicit network
   cleanup failure survives service starts and `wait --state disconnected` reports it immediately.
@@ -226,6 +241,8 @@ For installations, use the [published 0.8.6 Beta](https://github.com/litvinovtd/
   empty receive queue and publishes idle statistics less frequently, confirms
   VPN commands via system status and binds On Demand to the active profile. The
   iOS widget checks the requested profile and preference-reload errors are reported.
+  iOS persists the connection intent once system profile preferences have
+  been saved and On Demand can start.
 - Outbound tunnel readiness comes from the current client process. The panel
   retains unconfirmed cleanup errors, and logs rotate while the client runs.
   The editor reads case-insensitive INI keys and keeps the saved revision.

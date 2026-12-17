@@ -120,11 +120,13 @@ final class TunnelManager: NSObject, ObservableObject {
         profile: Profile,
         settings: AppSettings,
         managedProfile: Bool,
+        preferencesSaved: @MainActor () -> Void,
         checkIntent: @MainActor () throws -> Void
     ) async throws {
         do {
             try await startConnection(
-                profile: profile, settings: settings, managedProfile: managedProfile, checkIntent: checkIntent)
+                profile: profile, settings: settings, managedProfile: managedProfile,
+                preferencesSaved: preferencesSaved, checkIntent: checkIntent)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -139,6 +141,7 @@ final class TunnelManager: NSObject, ObservableObject {
         profile: Profile,
         settings: AppSettings,
         managedProfile: Bool,
+        preferencesSaved: @MainActor () -> Void,
         checkIntent: @MainActor () throws -> Void
     ) async throws {
         try checkIntent()
@@ -197,6 +200,8 @@ final class TunnelManager: NSObject, ObservableObject {
             Self.configure(
                 manager, profile: profile, config: config, settings: settings, managedProfile: managedProfile)
             try await Self.save(manager)
+            // From here iOS can start On Demand even if loading or starting fails.
+            preferencesSaved()
             try ensureCurrent(generation)
             try checkIntent()
             try await Self.load(manager)

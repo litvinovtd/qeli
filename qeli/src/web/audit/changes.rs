@@ -36,6 +36,17 @@ pub(crate) struct Change {
 }
 
 impl Details {
+    pub(super) fn redact_legacy_webhook_url(&mut self) {
+        for change in &mut self.changes {
+            if change.field == "[webhook] url" {
+                for value in change.before.iter_mut().chain(change.after.iter_mut()) {
+                    *value = "Hidden".into();
+                }
+                change.redacted = true;
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty() && !self.truncated && !self.unavailable && self.target.is_none()
     }
@@ -114,6 +125,12 @@ pub(crate) fn target(name: &str) {
 
 pub(crate) fn request(command: &mut Value) {
     if active() {
+        if command["cmd"]
+            .as_str()
+            .is_some_and(crate::server::control::is_durable_mutation)
+        {
+            super::retain_audited_response();
+        }
         if let Some(object) = command.as_object_mut() {
             object.insert("journal_changes".into(), Value::Bool(true));
         }
@@ -322,7 +339,6 @@ const PUBLIC_KEYS: &[&str] = &[
     "tun.queues",
     "tun.tx_queue_len",
     "update_check",
-    "url",
     "user",
     "username",
     "users_file",
@@ -547,6 +563,20 @@ mod tests {
             .iter()
             .filter(|c| c.field != "[user:alice]" && c.field != "[profile:udp]")
             .all(|c| c.redacted));
+    }
+
+    #[test]
+    fn webhook_url_changes_only_record_that_the_value_changed() {
+        let details = diff(
+            "[webhook]\nurl = https://hooks.example/previous\n",
+            "[webhook]\nurl = https://hooks.example/current\n",
+        );
+        assert_eq!(details.changes.len(), 1);
+        let change = &details.changes[0];
+        assert_eq!(change.field, "[webhook] url");
+        assert_eq!(change.before.as_deref(), Some("Hidden"));
+        assert_eq!(change.after.as_deref(), Some("Hidden"));
+        assert!(change.redacted);
     }
 
     #[test]

@@ -158,6 +158,41 @@ class ApiDocsTests(unittest.TestCase):
                         self.assertFalse(validator.is_valid(sample))
                     entry["dropped_last_60s"] = 0
 
+    def test_profile_status_api_exposes_live_and_saved_settings(self):
+        for prefix in ("/api", "/api/v1"):
+            for suffix in ("/status", "/transport/health"):
+                with self.subTest(prefix=prefix, suffix=suffix):
+                    endpoint = prefix + suffix
+                    operation = self.methods["get", endpoint]
+                    definition = self.dereference(operation["responses"]["200"])
+                    schema = definition["content"]["application/json"]["schema"]
+                    response = json.loads(self.operation_example("get", endpoint)[0]["response"])
+                    row = response["profiles"][0]
+                    self.assertEqual(row["settings_source"], "running")
+                    self.assertIs(row["runtime_available"], True)
+                    self.assertIs(row["pending_restart"], False)
+                    validator = self.validator(schema)
+                    validator.validate(response)
+                    row.update(settings_source="saved", runtime_available=False, pending_restart=None)
+                    validator.validate(response)
+                    if suffix == "/transport/health":
+                        row.update(saved_enabled=True, pending_restart=True,
+                                   saved_settings={"dns": {"port": 53}, "roaming": {"enabled": False}})
+                        validator.validate(response)
+                        row["saved_settings"] = {"private_key": "must not be a public field"}
+                        self.assertFalse(validator.is_valid(response))
+                        row["saved_settings"] = None
+                        row["packet_path"]["buffers"][0]["receive_normalized_bytes"] = None
+                        validator.validate(response)
+                        row["packet_path"]["buffers"][0]["receive_normalized_bytes"] = -1
+                        self.assertFalse(validator.is_valid(response))
+                        row["packet_path"] = None
+                    row["pending_restart"] = "unknown"
+                    self.assertFalse(validator.is_valid(response))
+                    row["pending_restart"] = None
+                    row["settings_source"] = "unknown"
+                    self.assertFalse(validator.is_valid(response))
+
     def test_ip_reservation_write_contract_requires_both_revisions(self):
         route = self.methods["put", "/api/users/{username}/ip-reservations"]
         self.assertNotIn(("put", "/api/v1/users/{username}/ip-reservations"), self.methods)

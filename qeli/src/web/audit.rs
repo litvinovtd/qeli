@@ -4,12 +4,13 @@ use axum::{
     extract::{MatchedPath, OriginalUri, Request},
     http::{header, Method},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
     Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     fs::OpenOptions,
     io::{self, Read},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -123,11 +124,14 @@ fn read(path: &Path) -> anyhow::Result<Vec<Entry>> {
         bytes.len() as u64 <= MAX_FILE,
         "operation journal exceeds its size limit"
     );
-    let entries: Vec<Entry> = serde_json::from_slice(&bytes)?;
+    let mut entries: Vec<Entry> = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(
         entries.len() <= LIMIT,
         "operation journal exceeds its entry limit"
     );
+    for entry in &mut entries {
+        entry.details.redact_legacy_webhook_url();
+    }
     Ok(entries)
 }
 
@@ -219,6 +223,15 @@ pub(super) fn sanitize(value: &str) -> String {
         .collect()
 }
 
+tokio::task_local! {
+    static WRITE_DISPATCHED: Cell<bool>;
+}
+
+/// A durable write can finish after the HTTP request is cancelled.
+pub(crate) fn retain_audited_response() {
+    let _ = WRITE_DISPATCHED.try_with(|dispatched| dispatched.set(true));
+}
+
 pub(super) async fn record(mut req: Request, next: Next) -> Response {
     let route = req
         .extensions()
@@ -254,6 +267,40 @@ pub(super) async fn record(mut req: Request, next: Next) -> Response {
         req.extensions_mut().insert(ShareJournal { journal, actor });
         return next.run(req).await;
     }
+    // Stop reading or waiting for admission when the caller leaves. After a
+    // write is handed off, keep the same response and journal path alive.
+    let (_caller, mut cancelled) = tokio::sync::oneshot::channel::<()>();
+    let result = tokio::spawn(WRITE_DISPATCHED.scope(Cell::new(false), async move {
+        let operation = record_response(req, next, journal, actor, action, target);
+        tokio::pin!(operation);
+        tokio::select! {
+            biased;
+            _ = &mut cancelled => {
+                if WRITE_DISPATCHED.with(Cell::get) {
+                    Some(operation.await)
+                } else {
+                    None
+                }
+            }
+            response = &mut operation => Some(response),
+        }
+    }))
+    .await;
+    match result {
+        Ok(Some(response)) => response,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        _ => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn record_response(
+    req: Request,
+    next: Next,
+    journal: PathBuf,
+    actor: Option<String>,
+    action: &'static str,
+    target: Option<String>,
+) -> Response {
     let (mut response, details) = changes::capture(next.run(req)).await;
     let status = response.status();
     if matches!(status.as_u16(), 401 | 403 | 404 | 405 | 429) {
@@ -480,6 +527,91 @@ mod tests {
             entries[0].action,
             "Reset password and issue connection link"
         );
+    }
+
+    #[tokio::test]
+    async fn journal_completes_an_in_progress_transaction_after_the_waiter_leaves() {
+        use std::sync::Arc;
+        use tokio::sync::{Notify, Semaphore};
+
+        static WRITES: Semaphore = Semaphore::const_new(1);
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let store = super::super::api_access::TokenStore(directory.path().join("tokens.json"));
+        let journal = path(&store);
+        let started = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let handler = {
+            let started = started.clone();
+            let resume = resume.clone();
+            move || async move {
+                crate::server::control::run_user_transaction(&WRITES, async move {
+                    started.notify_one();
+                    resume.notified().await;
+                    changes::record_ini(
+                        "[user:alice]\nenabled = false",
+                        "[user:alice]\nenabled = true",
+                    );
+                    Json(json!({"ok": true}))
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let app = Router::new()
+            .route("/api/users/{username}", put(handler))
+            .route_layer(middleware::from_fn(record))
+            .layer(Extension(store));
+        let request = axum::http::Request::builder()
+            .method("PUT")
+            .uri("/api/users/alice")
+            .body(Body::empty())
+            .unwrap();
+        let caller = tokio::spawn(app.oneshot(request));
+        let admitted = tokio::time::timeout(Duration::from_secs(2), started.notified()).await;
+        if admitted.is_err() {
+            resume.notify_one();
+        }
+        admitted.unwrap();
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        resume.notify_one();
+
+        let entries = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let entries = read(&journal).unwrap();
+                if !entries.is_empty() {
+                    return entries;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].target.as_deref(), Some("alice"));
+        assert_eq!(entries[0].accepted, Some(true));
+        assert_eq!(entries[0].details.changes[0].after.as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn existing_journal_entries_hide_webhook_urls() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let journal = directory.path().join("panel-actions.json");
+        let bytes = serde_json::to_vec(&json!([{
+            "at": 1, "actor": null, "action": "Save notification settings",
+            "target": null, "status": 200, "accepted": true,
+            "details": {"changes": [{
+                "field": "[webhook] url", "before": null,
+                "after": "https://hooks.example/previous", "redacted": false
+            }]}
+        }]))
+        .unwrap();
+        crate::util::write_atomic_private(&journal, &bytes).unwrap();
+        let entries = read(&journal).unwrap();
+        let change = &entries[0].details.changes[0];
+        assert!(change.redacted);
+        assert!(change.before.is_none());
+        assert_eq!(change.after.as_deref(), Some("Hidden"));
     }
 
     #[tokio::test]

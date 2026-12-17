@@ -8,6 +8,16 @@
 
 ### Русский
 
+- **Рабочие и сохранённые настройки.** Статус профиля и диагностика транспорта
+  показывают источник настроек, ожидающий перезапуск и состояние «неизвестно».
+  OpenAPI RU/EN описывает эти поля, счётчики обработки пакетов, применение
+  настроек на ходу, резервации IP и детали журнала администратора.
+- **Журнал и обновление.** Начатые операции остаются в журнале после разрыва
+  HTTP-запроса, URL webhook скрываются и в прежних записях. Обновление Docker
+  Compose сверяет модель запущенного сервиса и отказывается от автоотката при
+  её изменении. iOS сохраняет намерение подключения после записи системных
+  настроек, когда On Demand уже может запустить VPN.
+
 - **Веб-панель.** Единые локально поставляемые компоненты daisyUI: компактные
   поля и кнопки, согласованные диалоги и адаптивные формы в светлой и тёмной темах.
   Настройки языка и темы доступны на экране входа и в боковом меню. В редакторе
@@ -201,6 +211,15 @@
   это не подтверждает сборку или сертификацию окончательного комплекта 0.8.7.
 
 ### English changelog
+
+- Profile status and transport diagnostics distinguish running from saved
+  settings. The bilingual API reference documents pending restarts, packet-path
+  metrics, live configuration, IP reservations and administrative audit details.
+- The audit journal records admitted operations even if the HTTP request is
+  interrupted, and masks historical webhook URLs. The Docker Compose updater
+  verifies the running service configuration and refuses automatic rollback
+  after configuration changes. iOS persists connection intent after system
+  preferences are saved, when On Demand can start the VPN.
 
 - **Web panel.** Shared, self-hosted daisyUI components bring compact inputs and
   buttons, consistent dialogs and responsive forms to both light and dark themes.

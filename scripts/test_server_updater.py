@@ -395,6 +395,8 @@ SERVICE=qeli
 MODE="$1"
 old_id=0123456789abcdef
 new_id=023456789abcdef0
+old_hash="$(printf '%064d' 1)"
+new_hash="$(printf '%064d' 2)"
 QELI_TMP_PATHS=()
 trap 'for path in "${QELI_TMP_PATHS[@]}"; do rm -f -- "$path"; done' EXIT
 touch 'base qeli.yml' override.yml custom.env
@@ -408,6 +410,14 @@ docker() {
       inspect)
         case "$3" in
           *Config.Image*) echo registry.example.invalid/qeli:test ;;
+          *com.docker.compose.config-hash*)
+            if [[ "$MODE" = no_hash ]]; then
+              echo '<no value>'
+            elif [[ "$MODE" = changed_after_admission && "$4" = "$new_id" ]]; then
+              echo "$new_hash"
+            else
+              echo "$old_hash"
+            fi ;;
           *project.config_files*)
             if [[ "$MODE" = missing ]]; then echo "$PWD/missing.yml"; else echo "$PWD/base qeli.yml,$PWD/override.yml"; fi ;;
           *project.working_dir*) echo "$PWD" ;;
@@ -448,6 +458,15 @@ docker() {
       compose)
         [[ "$2" != version ]] || return 0
         [[ "$2" = --project-name && "$3" = production && "$4" = --project-directory && "$5" = "$PWD" ]]
+        if [[ "$6" = --profile && "$7" = '*' && "$8" = -f && "$9" = - ]]; then
+          [[ "${*:10}" = 'config --hash vpn' ]] || return 2
+          case "$(cat)" in
+            'original model'|'updated project resources') printf 'vpn %s\n' "$old_hash" ;;
+            'changed service env') printf 'vpn %s\n' "$new_hash" ;;
+            *) return 2 ;;
+          esac
+          return
+        fi
         [[ "$6" = -f && "$7" = "$PWD/base qeli.yml" && "$8" = -f && "$9" = "$PWD/override.yml" ]]
         shift 9
         [[ "$1" = --env-file && "$2" = "$PWD/custom.env" ]]
@@ -455,11 +474,26 @@ docker() {
         case "$*" in
           'config --images vpn')
             if [[ "$MODE" = changed ]]; then echo registry.example.invalid/qeli:other; else echo registry.example.invalid/qeli:test; fi ;;
-          'ps -q vpn')
-            if [ -f up ] || [[ "$MODE" = other_container ]]; then echo "$new_id"; else echo "$old_id"; fi ;;
-          'up -d --no-deps --no-build --pull never vpn')
+          'config vpn')
+            if [[ "$MODE" = changed_env ]]; then
+              echo 'changed service env'
+            elif [[ "$MODE" = changed_before_rollback && -f up ]]; then
+              echo 'updated project resources'
+            else
+              echo 'original model'
+            fi ;;
+          'ps -aq vpn')
+            if [[ "$MODE" = multiple ]]; then
+              printf '%s\n' "$old_id" "$new_id"
+            elif [ -f up ] || [[ "$MODE" = other_container ]]; then
+              echo "$new_id"
+            else
+              echo "$old_id"
+            fi ;;
+          'up -d --no-deps --no-build --pull never --scale vpn=1 vpn')
             echo 'targeted compose up vpn'
-            touch up ;;
+            touch up
+            [[ "$MODE" != changed_before_rollback ]] ;;
           *) return 2 ;;
         esac ;;
       *) return 2 ;;
@@ -476,7 +510,9 @@ docker() {
 
     def test_drift_or_missing_configuration_refuses_before_recreation(self):
         cases = [('missing', 'original Compose file'), ('changed', 'no longer resolves'),
-                 ('other_container', 'did not select')]
+                 ('other_container', 'did not select'), ('multiple', 'did not select'),
+                 ('no_hash', 'verifiable Compose service configuration hash'),
+                 ('changed_env', 'configuration differs from the running container')]
         for mode, message in cases:
             with self.subTest(mode=mode):
                 result = self.run_compose(mode)
@@ -495,6 +531,18 @@ docker() {
         result = self.run_compose('stale')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('targeted compose up vpn', result.stdout)
+        self.assertIn('not running from the pulled image', result.stderr)
+        self.assertNotIn('Done', result.stdout)
+
+    def test_changed_project_is_refused_before_rollback(self):
+        result = self.run_compose('changed_before_rollback')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.count('targeted compose up vpn'), 1)
+        self.assertIn('configuration changed during the update', result.stderr)
+
+    def test_replacement_model_is_verified_before_reporting_success(self):
+        result = self.run_compose('changed_after_admission')
+        self.assertNotEqual(result.returncode, 0)
         self.assertIn('not running from the pulled image', result.stderr)
         self.assertNotIn('Done', result.stdout)
 

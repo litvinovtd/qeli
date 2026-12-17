@@ -658,7 +658,7 @@ paths:
       tags:
       - Catalog, status and metrics
       summary: Read the version, worker health, profiles and connection count
-      description: Reports supervisor health, profiles from the current server INI, and active sessions. `version`
+      description: Reports supervisor health, running profile settings (or saved settings when unavailable), and active sessions. `version`
         is the Qeli version and `install_kind` is `deb`, `docker`, or `other`. Check `worker_ok` and `warnings`
         for VPN monitoring. `session_totals_available:false` means the session counters are unknown, even when
         `worker_ok:true`. Older panel versions can omit this field. `roaming`
@@ -666,9 +666,12 @@ paths:
         `config_revision` is the supervisor's startup INI revision. `restart_id` and `restart_error` report the latest
         accepted full restart by default. Pass `?restart_id=…` to select one request in the current supervisor's
         history of up to 32 requests. Both fields are null when that request is unknown.
+        For each profile, `settings_source` identifies where the settings came from, `runtime_available`
+        confirms a worker snapshot, and `pending_restart` is null if the comparison is unknown.
+        This last field can be true even if the public fields are unchanged.
       x-qeli-ru:
         summary: Версия, состояние VPN-процесса, профили и число подключений
-        description: Обзор супервизора, профилей из текущего серверного INI и текущих сессий. `version` обозначает
+        description: Обзор супервизора, рабочих настроек профилей (или сохранённых, если рабочие недоступны) и текущих сессий. `version` обозначает
           версию Qeli, `install_kind` принимает `deb`, `docker`, `other`. Для мониторинга VPN проверяйте `worker_ok`
           и `warnings`. При `session_totals_available:false` счётчики сессий неизвестны, даже если `worker_ok:true`.
           В прежних версиях панели этого поля может не быть.
@@ -677,6 +680,9 @@ paths:
           `config_revision` — ревизия INI, с которой запустился супервизор. `restart_id` и `restart_error`
           по умолчанию относятся к последнему принятому запросу полного перезапуска. Укажите `?restart_id=…`,
           чтобы выбрать запрос из истории текущего супервизора (до 32 запросов). Если запрос неизвестен, оба поля равны null.
+          В каждом профиле `settings_source` указывает источник настроек, `runtime_available` подтверждает
+          снимок воркера, а `pending_restart` равно null, если сравнение пока невозможно. Последнее поле
+          может быть true, даже если публичные поля не изменились.
       x-qeli-examples:
         requestEn: qapi GET /status
         requestRu: qapi GET /status
@@ -699,6 +705,9 @@ paths:
                 "name": "main",
                 "enabled": true,
                 "client_count": 1,
+                "settings_source": "running",
+                "runtime_available": true,
+                "pending_restart": false,
                 "bind": {"transport":"udp","address":"0.0.0.0","port":8448,"listen":[]},
                 "roaming": {
                   "name": "main",
@@ -942,7 +951,7 @@ paths:
       tags:
       - Transport and Direct Peer
       summary: Read transport health and diagnostics
-      description: Combines on-disk settings with current session state. `status` is `disabled`, `unavailable`,
+      description: Reports running profile settings and current session state. `status` is `disabled`, `unavailable`,
         `ready`, or `active`. `listeners_ready` reflects the worker's per-profile readiness and is `null`
         when it cannot be verified or the profile is disabled. `active_profiles` counts profiles with sessions.
         `dropped` aggregates several causes
@@ -953,9 +962,13 @@ paths:
         and zero values are unknown. Treat `ready` as no active sessions only when totals are available.
         `direct_pairs` counts unique pairs of active client sessions with a live grant and a fresh direct
         UDP or TCP report in at least one direction. It is `null` if unavailable.
+        `settings_source` is `running` for a worker snapshot and `saved` otherwise.
+        `pending_restart` distinguishes pending, applied and unknown; `saved_enabled` is null if the
+        profile no longer exists on disk. `saved_settings` shows the saved public settings when they
+        are pending and the profile still exists. `packet_path` exposes worker-side counters when available.
       x-qeli-ru:
         summary: Состояние и диагностика транспортов
-        description: Соединяет настройки на диске с состоянием текущих сессий. `status` принимает `disabled`, `unavailable`,
+        description: Показывает настройки работающего воркера и состояние текущих сессий. `status` принимает `disabled`, `unavailable`,
           `ready`, `active`. `listeners_ready` отражает готовность профиля в воркере; если её нельзя
           проверить или профиль выключен, возвращается `null`. `active_profiles` считает профили с сессиями.
           `dropped` относится к текущим сессиям
@@ -968,6 +981,11 @@ paths:
           `direct_pairs` считает уникальные пары активных клиентских сессий
           с действующим разрешением и свежим отчётом о прямом UDP или TCP хотя бы в одном направлении.
           При недоступности метрики возвращается `null`.
+          `settings_source` равно `running` при наличии снимка воркера, иначе `saved`.
+          `pending_restart` различает ожидающие, применённые и неизвестные изменения. Если профиля
+          больше нет на диске, `saved_enabled` равно null. `saved_settings` показывает публичные
+          сохранённые настройки при ожидающем перезапуске, если профиль ещё есть в INI.
+          `packet_path` содержит счётчики воркера, если они доступны.
       x-qeli-examples:
         requestEn: qapi GET /transport/health
         requestRu: qapi GET /transport/health
@@ -992,6 +1010,19 @@ paths:
                 "name": "main",
                 "status": "active",
                 "listeners_ready": true,
+                "settings_source": "running",
+                "runtime_available": true,
+                "pending_restart": false,
+                "saved_enabled": true,
+                "saved_settings": null,
+                "packet_path": {
+                  "worker_pid": 321,
+                  "drops": {"kernel":0,"pool":0,"queue":0,"oversize":0,"unsupported":0,"tun_write":0},
+                  "fragmentation": {"fragmented_records":0,"fragments_created":0},
+                  "buffers": [{"requested_receive_bytes":4194304,"receive_normalized_bytes":4194304,"receive_budget_limited":false}],
+                  "tun": {"pool_budget_bytes":16777216,"reader_queue_peak":4,"writer_queue_peak":2}
+                },
+                "roaming": {"enabled": false},
                 "sessions": 2,
                 "direct_pairs": 1,
                 "streams": 2,
@@ -9814,6 +9845,214 @@ components:
           maximum: 9223372036854775807
         brute_force:
           $ref: '#/components/schemas/BruteForceConfig'
+    ProfileSettingsSource:
+      type: string
+      enum: [running, saved]
+      description: Running worker snapshot, or saved INI values when that snapshot is unavailable.
+      x-qeli-ru: Снимок работающего воркера либо настройки из INI, если снимок недоступен.
+    ProfilePendingRestart:
+      type: [boolean, 'null']
+      description: True if saved and running settings differ, false if applied, and null if comparison is unavailable.
+      x-qeli-ru: True при расхождении, false если настройки применены, null если сравнение невозможно.
+    TransportPacketPath:
+      type: object
+      additionalProperties: false
+      description: Worker packet-processing metrics; individual groups may be null.
+      x-qeli-ru: Метрики обработки пакетов воркером; отдельные группы могут быть null.
+      properties:
+        worker_pid: {type: [integer, 'null'], minimum: 0}
+        drops:
+          type: [object, 'null']
+          properties:
+            kernel: {type: integer, minimum: 0}
+            pool: {type: integer, minimum: 0}
+            queue: {type: integer, minimum: 0}
+            oversize: {type: integer, minimum: 0}
+            unsupported: {type: integer, minimum: 0}
+            tun_write: {type: integer, minimum: 0}
+        fragmentation:
+          type: [object, 'null']
+          properties:
+            fragmented_records: {type: integer, minimum: 0}
+            fragments_created: {type: integer, minimum: 0}
+        buffers:
+          type: [array, 'null']
+          maxItems: 32
+          items:
+            type: object
+            properties:
+              requested_receive_bytes: {type: integer, minimum: 0}
+              receive_normalized_bytes: {type: [integer, 'null'], minimum: 0}
+              receive_budget_limited: {type: boolean}
+        tun:
+          type: [object, 'null']
+          properties:
+            pool_budget_bytes: {type: integer, minimum: 0}
+            reader_queue_peak: {type: integer, minimum: 0}
+            writer_queue_peak: {type: integer, minimum: 0}
+    TransportProfileSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        endpoint:
+          type: object
+          properties:
+            transport:
+              type: string
+            address:
+              type: string
+            port:
+              type: integer
+              minimum: 0
+            additional_listeners:
+              type: array
+              items:
+                type: string
+        tunnel:
+          type: object
+          properties:
+            device:
+              type: string
+            ip_mode:
+              type: string
+            address:
+              type: string
+            pool:
+              type: string
+            ipv4_address:
+              type: string
+            ipv6_address:
+              type:
+              - string
+              - 'null'
+            ipv4_pool:
+              type: string
+            ipv6_pool:
+              type: string
+            mtu:
+              type: integer
+              minimum: 0
+            queues:
+              type: integer
+              minimum: 0
+            tx_queue_len:
+              type: integer
+              minimum: 0
+        routing:
+          type: object
+          properties:
+            nat:
+              type: boolean
+            nat_interface:
+              type: string
+            ipv6_mode:
+              type: string
+            ipv6_interface:
+              type: string
+            ipv6_ndp_proxy:
+              type: string
+            ipv6_ndp_proxy_interface:
+              type: string
+            client_to_client:
+              type: boolean
+            peer_direct:
+              type: boolean
+            peer_direct_lan:
+              type: boolean
+            peer_direct_cipher:
+              $ref: '#/components/schemas/PeerCipher'
+            advertised_routes:
+              type: integer
+              minimum: 0
+        dns:
+          type: object
+          properties:
+            enabled:
+              type: boolean
+            listen:
+              type: string
+            listen_ipv6:
+              type:
+              - string
+              - 'null'
+            port:
+              type: integer
+              minimum: 0
+            upstream_protocol:
+              type: string
+            upstreams:
+              type: array
+              items:
+                type: string
+            push_servers:
+              type: array
+              items:
+                type: string
+        wire:
+          type: object
+          properties:
+            mode:
+              type: string
+            fronting:
+              type: string
+            padding:
+              type: boolean
+            fragmentation:
+              type: boolean
+            heartbeat:
+              type: boolean
+            heartbeat_interval_ms:
+              type: integer
+              minimum: 0
+            shaping:
+              type: boolean
+            stealth:
+              type: boolean
+            quic:
+              type: boolean
+            multipath:
+              type: boolean
+            multipath_adaptive:
+              type: boolean
+            max_streams:
+              type: integer
+              minimum: 0
+        buffers:
+          type: object
+          properties:
+            tcp_send:
+              type: integer
+              minimum: 0
+            tcp_recv:
+              type: integer
+              minimum: 0
+            udp_send:
+              type: integer
+              minimum: 0
+            udp_recv:
+              type: integer
+              minimum: 0
+            udp_recv_auto:
+              type: boolean
+            tun_read:
+              type: integer
+              minimum: 0
+        limits:
+          type: object
+          properties:
+            max_clients:
+              type: integer
+              minimum: 0
+            handshake_timeout_secs:
+              type: integer
+              minimum: 0
+            idle_timeout_secs:
+              type: integer
+              minimum: 0
+        roaming:
+          type: object
+          properties:
+            enabled: {type: boolean}
     QueueSnapshot:
       type: object
       properties:
@@ -10324,6 +10563,14 @@ components:
                       minimum: 0
                     bind:
                       $ref: '#/components/schemas/BindConfig'
+                    settings_source:
+                      $ref: '#/components/schemas/ProfileSettingsSource'
+                    runtime_available:
+                      type: boolean
+                      description: True when the profile settings came from the running worker.
+                      x-qeli-ru: "True, если настройки профиля получены от работающего воркера."
+                    pending_restart:
+                      $ref: '#/components/schemas/ProfilePendingRestart'
                     roaming:
                       type: object
                       properties:
@@ -10403,7 +10650,7 @@ components:
           example:
             ok: true
             worker_ok: true
-            version: 0.8.6
+            version: 0.8.7
             hostname: vpn-1
             update_check: false
             install_kind: deb
@@ -10417,6 +10664,9 @@ components:
                 address: 0.0.0.0
                 port: 8448
                 listen: []
+              settings_source: running
+              runtime_available: true
+              pending_restart: false
               roaming:
                 name: main
                 enabled: false
@@ -10706,6 +10956,28 @@ components:
                         - active
                       listeners_ready:
                         type: [boolean, 'null']
+                      settings_source:
+                        $ref: '#/components/schemas/ProfileSettingsSource'
+                      runtime_available:
+                        type: boolean
+                        description: True when the profile settings came from the running worker.
+                        x-qeli-ru: "True, если настройки профиля получены от работающего воркера."
+                      pending_restart:
+                        $ref: '#/components/schemas/ProfilePendingRestart'
+                      saved_enabled:
+                        type: [boolean, 'null']
+                        description: Whether the saved profile is enabled; null if it is absent from the INI.
+                        x-qeli-ru: Включён ли сохранённый профиль; null, если его нет в INI.
+                      saved_settings:
+                        anyOf:
+                        - $ref: '#/components/schemas/TransportProfileSettings'
+                        - type: 'null'
+                        description: Saved public settings when a restart is pending and the profile still exists on disk.
+                        x-qeli-ru: Публичные настройки из INI при ожидающем перезапуске, если профиль ещё существует.
+                      packet_path:
+                        anyOf:
+                        - $ref: '#/components/schemas/TransportPacketPath'
+                        - type: 'null'
                       sessions:
                         type: integer
                         minimum: 0
@@ -10750,160 +11022,21 @@ components:
                           - severity
                           - message
                       endpoint:
-                        type: object
-                        properties:
-                          transport:
-                            type: string
-                          address:
-                            type: string
-                          port:
-                            type: integer
-                            minimum: 0
-                          additional_listeners:
-                            type: array
-                            items:
-                              type: string
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/endpoint'
                       tunnel:
-                        type: object
-                        properties:
-                          device:
-                            type: string
-                          ip_mode:
-                            type: string
-                          address:
-                            type: string
-                          pool:
-                            type: string
-                          ipv4_address:
-                            type: string
-                          ipv6_address:
-                            type:
-                            - string
-                            - 'null'
-                          ipv4_pool:
-                            type: string
-                          ipv6_pool:
-                            type: string
-                          mtu:
-                            type: integer
-                            minimum: 0
-                          queues:
-                            type: integer
-                            minimum: 0
-                          tx_queue_len:
-                            type: integer
-                            minimum: 0
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/tunnel'
                       routing:
-                        type: object
-                        properties:
-                          nat:
-                            type: boolean
-                          nat_interface:
-                            type: string
-                          ipv6_mode:
-                            type: string
-                          ipv6_interface:
-                            type: string
-                          ipv6_ndp_proxy:
-                            type: string
-                          ipv6_ndp_proxy_interface:
-                            type: string
-                          client_to_client:
-                            type: boolean
-                          peer_direct:
-                            type: boolean
-                          peer_direct_lan:
-                            type: boolean
-                          peer_direct_cipher:
-                            $ref: '#/components/schemas/PeerCipher'
-                          advertised_routes:
-                            type: integer
-                            minimum: 0
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/routing'
                       dns:
-                        type: object
-                        properties:
-                          enabled:
-                            type: boolean
-                          listen:
-                            type: string
-                          listen_ipv6:
-                            type:
-                            - string
-                            - 'null'
-                          port:
-                            type: integer
-                            minimum: 0
-                          upstream_protocol:
-                            type: string
-                          upstreams:
-                            type: array
-                            items:
-                              type: string
-                          push_servers:
-                            type: array
-                            items:
-                              type: string
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/dns'
                       wire:
-                        type: object
-                        properties:
-                          mode:
-                            type: string
-                          fronting:
-                            type: string
-                          padding:
-                            type: boolean
-                          fragmentation:
-                            type: boolean
-                          heartbeat:
-                            type: boolean
-                          heartbeat_interval_ms:
-                            type: integer
-                            minimum: 0
-                          shaping:
-                            type: boolean
-                          stealth:
-                            type: boolean
-                          quic:
-                            type: boolean
-                          multipath:
-                            type: boolean
-                          multipath_adaptive:
-                            type: boolean
-                          max_streams:
-                            type: integer
-                            minimum: 0
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/wire'
                       buffers:
-                        type: object
-                        properties:
-                          tcp_send:
-                            type: integer
-                            minimum: 0
-                          tcp_recv:
-                            type: integer
-                            minimum: 0
-                          udp_send:
-                            type: integer
-                            minimum: 0
-                          udp_recv:
-                            type: integer
-                            minimum: 0
-                          udp_recv_auto:
-                            type: boolean
-                          tun_read:
-                            type: integer
-                            minimum: 0
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/buffers'
                       limits:
-                        type: object
-                        properties:
-                          max_clients:
-                            type: integer
-                            minimum: 0
-                          handshake_timeout_secs:
-                            type: integer
-                            minimum: 0
-                          idle_timeout_secs:
-                            type: integer
-                            minimum: 0
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/limits'
+                      roaming:
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/roaming'
               required:
               - ok
               - worker_ok
@@ -10929,6 +11062,13 @@ components:
             - name: main
               status: active
               listeners_ready: true
+              settings_source: running
+              runtime_available: true
+              pending_restart: false
+              saved_enabled: true
+              saved_settings: null
+              packet_path: null
+              roaming: {enabled: false}
               sessions: 2
               direct_pairs: 1
               streams: 2

@@ -266,7 +266,7 @@ See release/docker/README.md."
 
     cd "$workdir" || die "original Compose working directory is unavailable."
     running_id="$(docker inspect -f '{{ .Id }}' "$CONTAINER")"
-    selected_id="$("${compose[@]}" ps -q "$compose_service")" || die "could not resolve the original Compose service."
+    selected_id="$("${compose[@]}" ps -aq "$compose_service")" || die "could not resolve the original Compose service."
     [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]] \
       && [ -n "$running_id" ] && [ "$running_id" = "$(docker inspect -f '{{ .Id }}' "$selected_id")" ] \
       || die "reloaded Compose configuration did not select '$CONTAINER'."
@@ -274,10 +274,38 @@ See release/docker/README.md."
       || die "could not resolve the Compose service's image."
     [ "$resolved_image" = "$IMG" ] || die "Compose no longer resolves '$compose_service' to '$IMG'."
 
+    compose_container_hash() {
+      docker inspect -f '{{ index .Config.Labels "com.docker.compose.config-hash" }}' "$1"
+    }
+
+    running_hash="$(compose_container_hash "$selected_id")" \
+      || die "could not read the running Compose service configuration hash."
+    [[ "$running_hash" =~ ^[0-9a-f]{64}$ ]] \
+      || die "the running container does not have a verifiable Compose service configuration hash."
+
+    compose_model_digest() {
+      local model service_hash
+      # Render first: some Compose versions omit service env_file values from
+      # config --hash on the original files. Hash the resolved service instead.
+      # The selected service can still carry a Compose profile in this model.
+      model="$("${compose[@]}" config "$compose_service")" || return 1
+      service_hash="$(printf '%s\n' "$model" | docker compose --project-name "$proj" \
+        --project-directory "$workdir" --profile '*' -f - config --hash "$compose_service")" || return 1
+      [ "$service_hash" = "$compose_service $running_hash" ] || return 1
+      printf '%s\n' "$model" | sha256sum
+    }
+
+    admitted_model="$(compose_model_digest)" \
+      || die "Compose service configuration differs from the running container or could not be verified."
+
+    # Compose's service hash excludes scaling. The selected service has exactly
+    # one container, so preserve that scale explicitly on upgrade and rollback.
+    compose_up=(up -d --no-deps --no-build --pull never --scale "$compose_service=1" "$compose_service")
     log "Compose deployment ($proj) — recreating $compose_service"
-    if "${compose[@]}" up -d --no-deps --no-build --pull never "$compose_service" \
-      && selected_id="$("${compose[@]}" ps -q "$compose_service")" \
+    if "${compose[@]}" "${compose_up[@]}" \
+      && selected_id="$("${compose[@]}" ps -aq "$compose_service")" \
       && [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]] \
+      && [ "$(compose_container_hash "$selected_id")" = "$running_hash" ] \
       && docker_service_ready "$selected_id" "$pulled_img"; then
       echo "Done — $compose_service is running $pulled_img and the VPN worker is ready."
       exit 0
@@ -286,12 +314,15 @@ See release/docker/README.md."
     echo "Qeli is not running from the pulled image with a ready VPN worker." >&2
     [ "$running_img" != "$pulled_img" ] \
       || die "VPN readiness failed on the existing image '$running_img'."
-    # Reuse the original Compose model and restore the old image under its local
-    # reference. The next pull can retry the update; the registry tag is untouched.
+    # Keep the original file labels on the replacement container, but refuse
+    # another recreation if those files now resolve to a different project.
+    [ "$(compose_model_digest)" = "$admitted_model" ] \
+      || die "Compose configuration changed during the update; automatic rollback was refused."
     if docker image tag "$running_img" "$IMG" \
-      && "${compose[@]}" up -d --no-deps --no-build --pull never "$compose_service" \
-      && selected_id="$("${compose[@]}" ps -q "$compose_service")" \
-      && [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]]; then
+      && "${compose[@]}" "${compose_up[@]}" \
+      && selected_id="$("${compose[@]}" ps -aq "$compose_service")" \
+      && [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]] \
+      && [ "$(compose_container_hash "$selected_id")" = "$running_hash" ]; then
       if docker_rollback_ready "$selected_id" "$running_img" "$pulled_img"; then
         die "Docker update failed — rolled back to '$running_img' and confirmed VPN readiness."
       fi

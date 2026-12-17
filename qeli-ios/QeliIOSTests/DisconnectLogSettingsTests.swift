@@ -95,13 +95,16 @@ final class DisconnectLogSettingsTests: XCTestCase {
     func testPreProviderConfigurationFailureIsWrittenToJournal() async {
         let manager = TunnelManager(sharedStore: journal)
         let invalid = Profile(name: "invalid", configText: "[qeli]\nunknown_log_fixture_option = true\n")
+        var savedPreferences = false
         do {
             try await manager.connect(
-                profile: invalid, settings: AppSettings(), managedProfile: false, checkIntent: {})
+                profile: invalid, settings: AppSettings(), managedProfile: false,
+                preferencesSaved: { savedPreferences = true }, checkIntent: {})
             XCTFail("invalid connection configuration was accepted")
         } catch {
             XCTAssertTrue(journal.logLines().contains { $0.message.hasPrefix("ERROR starting VPN:") })
         }
+        XCTAssertFalse(savedPreferences)
     }
 
     func testErrorHistoryCanStillBeClearedManually() {

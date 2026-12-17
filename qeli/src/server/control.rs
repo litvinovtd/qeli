@@ -364,6 +364,7 @@ where
     F::Output: Send + 'static,
 {
     let permit = permits.acquire().await.map_err(|error| error.to_string())?;
+    crate::web::api::retain_audited_response();
     let runtime = tokio::runtime::Handle::current();
     let transaction = crate::web::api::inherit_audit(transaction);
     tokio::task::spawn_blocking(move || {
@@ -396,6 +397,24 @@ async fn dropping_a_user_transaction_response_does_not_cancel_its_storage_work()
     let _next = PERMITS.acquire().await.unwrap();
 }
 
+pub(crate) fn is_durable_mutation(command: &str) -> bool {
+    matches!(
+        command,
+        "disable-user"
+            | "enable-user"
+            | "set-limit"
+            | "patch-limit"
+            | "patch-current-limit"
+            | "set-bandwidth"
+            | "reset-usage"
+            | "reset-current-usage"
+            | "share-link"
+            | "reload-user-state"
+            | "save-ip-reservations"
+            | "publish-profile-config"
+    )
+}
+
 async fn handle_control(
     mut stream: tokio::net::UnixStream,
     state: Arc<ServerState>,
@@ -410,23 +429,7 @@ async fn handle_control(
         .is_ok_and(|request| request.journal_changes);
     let (resp, details) = crate::web::api::capture_audit(async {
         match request {
-            Ok(req)
-                if matches!(
-                    req.cmd.as_str(),
-                    "disable-user"
-                        | "enable-user"
-                        | "set-limit"
-                        | "patch-limit"
-                        | "patch-current-limit"
-                        | "set-bandwidth"
-                        | "reset-usage"
-                        | "reset-current-usage"
-                        | "share-link"
-                        | "reload-user-state"
-                        | "save-ip-reservations"
-                        | "publish-profile-config"
-                ) =>
-            {
+            Ok(req) if is_durable_mutation(&req.cmd) => {
                 static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
                 run_user_transaction(&WRITES, async move { dispatch(req, &state).await })
                     .await
