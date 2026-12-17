@@ -178,7 +178,7 @@ For memory limits and socket checks, see [CONFIG — network tuning](CONFIG.md).
 
 #### A.1. Download the package **into `/tmp`**
 
-The download command works once `v0.8.6` is published. To install a candidate,
+The download command works once `v0.8.7` is published. To install a candidate,
 copy your existing package into `/tmp`. Use `dpkg --print-architecture` to choose
 `amd64` or `arm64` and use that suffix in the commands below.
 

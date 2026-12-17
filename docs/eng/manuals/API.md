@@ -27,7 +27,12 @@ In the upcoming 0.8.7, an `admin` token can use these `/api/v1` methods.
 | `GET /transport/tcp` | Socket diagnostics for an active TCP session. Get the `session` value from `GET /clients`. |
 | `POST /transport/office-routes/preview` | Preview routes between subnets behind gateways in one profile and obtain the plan revision. |
 | `POST /transport/office-routes/apply` | Apply that plan with the returned `expected_revision`. |
-| `GET /logs/operations` | Up to 200 recent administrator operation entries. |
+| `GET /logs/operations` | Up to 200 recent administrator operations. Supported mutations can include masked before and after values in `details`. |
+
+Config saves, Quick Start, and snapshot restores report `hot_applied` and
+`requires_restart`. The latter tells you whether a restart is needed. Check
+`needs_full_restart` in the response or via `GET /config` to choose between
+restarting Qeli and restarting the VPN worker.
 | `GET /notify/deliveries` | Recent Telegram and webhook delivery outcomes. |
 
 ## Local build

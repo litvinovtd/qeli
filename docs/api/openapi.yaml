@@ -208,7 +208,7 @@ x-qeli-guide:
 
       1. Read the object from its GET endpoint. Server INI, notifications and individual outgoing profiles each use their own revisions. Set `rev` from the endpoint specified in the example, such as `rev=$(qapi GET /config | jq -er 'select(.ok).revision')`.
       2. Send that string as `expected_revision`. Missing or stale revisions yield `config_revision_required` or `config_conflict` in `kind`, respectively. Reload, compare and prepare a fresh request. Deletion of an outgoing profile uses the `X-Qeli-Revision` header.
-      3. When `needs_full_restart:true`, restart the entire Qeli process. In other cases, a worker restart applies profile changes. `web_settings_applied` reports immediate reload of supported panel settings. `snapshot` or `rollback_snapshot` holds the saved snapshot ID or `null`.
+      3. Check `requires_restart` after saving or restoring. If it is false, no restart is needed. If `needs_full_restart:true`, restart the entire Qeli process. Otherwise restart the worker. After Quick Start, use GET `/config` to check `needs_full_restart` if a restart is required. `hot_applied` reports VPN changes that were applied live. `web_settings_applied` reports immediate reload of supported panel settings. `snapshot` or `rollback_snapshot` holds the saved snapshot ID or `null`.
 
       A revision conflict can return HTTP 200 with the following body.
 
@@ -473,7 +473,7 @@ x-qeli-guide:
 
       1. Прочитайте объект через соответствующий GET. Для серверного INI, уведомлений и отдельных исходящих профилей ревизии независимы. Берите `rev` из указанного в примере метода, например `rev=$(qapi GET /config | jq -er 'select(.ok).revision')`.
       2. Передайте полученную строку как `expected_revision`. При её отсутствии или конфликте придёт соответственно `config_revision_required` или `config_conflict` в поле `kind`. Перечитайте объект, сравните изменения и заново подготовьте запрос. Удаление исходящего профиля использует заголовок `X-Qeli-Revision`.
-      3. Если ответ содержит `needs_full_restart:true`, понадобится перезапустить весь Qeli. В остальных случаях для изменения профиля используется перезапуск воркера. `web_settings_applied` показывает результат немедленного применения поддерживаемых настроек панели. `snapshot` или `rollback_snapshot` содержит идентификатор сохранённой копии либо `null`.
+      3. После сохранения или восстановления проверьте `requires_restart`. Если поле равно false, перезапуск не нужен. Если `needs_full_restart:true`, перезапустите весь Qeli, иначе достаточно перезапустить воркер. Если быстрый старт требует перезапуска, проверьте `needs_full_restart` через GET `/config`. `hot_applied` показывает настройки VPN, применённые на ходу. `web_settings_applied` показывает результат немедленного применения поддерживаемых настроек панели. `snapshot` или `rollback_snapshot` содержит идентификатор сохранённой копии либо `null`.
 
       Пример ответа при конфликте ревизии. HTTP-статус при этом 200.
 
@@ -893,10 +893,10 @@ paths:
       tags:
       - Catalog, status and metrics
       summary: "Read administrative operations"
-      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available. Requires an administrator token."
+      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available. Entries may include details with masked before and after values. Requires an administrator token."
       x-qeli-ru:
         summary: "Журнал действий администратора"
-        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить. Нужен токен администратора."
+        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить. details может содержать значения до и после изменения с маскировкой секретов. Нужен токен администратора."
       x-qeli-examples:
         requestEn: "qapi GET '/logs/operations'"
         requestRu: "qapi GET '/logs/operations'"
@@ -911,7 +911,12 @@ paths:
                 "action": "Update user",
                 "target": "gateway-a",
                 "status": 200,
-                "accepted": true
+                "accepted": true,
+                "details": {
+                  "changes": [
+                    {"field": "enabled", "before": "false", "after": "true", "redacted": false}
+                  ]
+                }
               }
             ]
           }
@@ -2822,14 +2827,15 @@ paths:
       description: Replaces the full structured configuration. Requires `config` and `expected_revision` from GET.
         Edit the full returned object because omitted sections can get defaults. Saving reserializes INI, so use
         `/config/raw` to retain comments. The server validates the candidate and host networking compatibility,
-        and snapshots before a change. Reloadable panel settings apply live, while VPN profile changes require restart.
+        and snapshots before a change. Compatible VPN profile and panel settings can apply live. Check `requires_restart` for pending settings.
       x-qeli-ru:
         summary: 'Сохранить настройки. JSON: config и expected_revision. Применение выполняется отдельно'
         description: Заменяет структурированную конфигурацию целиком. Требуются `config` и `expected_revision` из
           GET. Меняйте нужные поля в полной полученной структуре, поскольку пропущенные части могут заполниться
           значениями по умолчанию. При сохранении сервер заново сериализует INI, поэтому для комментариев используйте
           `/config/raw`. Сервер проверяет кандидата, совместимость с сетью хоста и сохраняет снимок перед изменением.
-          Штатные настройки панели применяются сразу, профиль VPN — после перезапуска.
+          Совместимые настройки VPN и панели могут применяться на ходу. Поле `requires_restart` показывает,
+          нужен ли перезапуск для остальных изменений.
       x-qeli-examples:
         requestEn: |-
           umask 077
@@ -2846,9 +2852,12 @@ paths:
         response: |-
           {
             "ok": true,
+            "hot_applied": null,
+            "warning": null,
+            "requires_restart": false,
             "needs_full_restart": false,
             "web_settings_applied": true,
-            "message": "config saved — web/panel settings applied live; restart to apply profile/bind/tun changes",
+            "message": "Configuration saved. The running VPN settings are current.",
             "path": "/etc/qeli/server.conf",
             "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "snapshot": "1796724000-aaaaaaaaaaaa.conf"
@@ -3043,6 +3052,9 @@ paths:
         response: |-
           {
             "ok": true,
+            "hot_applied": null,
+            "warning": null,
+            "requires_restart": true,
             "profile": {
               "name": "plain",
               "enabled": true,
@@ -3177,6 +3189,9 @@ paths:
         response: |-
           {
             "ok": true,
+            "hot_applied": null,
+            "warning": null,
+            "requires_restart": true,
             "needs_full_restart": false,
             "web_settings_applied": true,
             "message": "raw config saved (comments preserved) — web/panel settings applied live; restart to apply profile/bind/tun changes",
@@ -3260,13 +3275,13 @@ paths:
       summary: 'Restore a snapshot. JSON: expected_revision. Apply separately'
       description: Restores snapshot `id`. Pass `rev` from current GET `/config`, since revision checking applies
         to the file being replaced. The current INI is captured in `rollback_snapshot` if it changes. Old snapshots
-        must pass current config and host-network checks. Restart as indicated to apply profile changes.
+        must pass current config and host-network checks. Compatible settings can apply immediately. Check `requires_restart` before restarting.
       x-qeli-ru:
         summary: 'Восстановить снимок. JSON: expected_revision. Применение выполняется отдельно'
         description: Восстанавливает снимок `id`. Передайте `rev` из текущего GET `/config`, поскольку проверяется
           ревизия заменяемого файла. Текущий INI сохраняется в `rollback_snapshot`, если меняется. Старый снимок
-          проходит текущую проверку конфигурации и сети, иначе возвращается ошибка. Для профилей нужен соответствующий
-          перезапуск.
+          проходит текущую проверку конфигурации и сети, иначе возвращается ошибка. Совместимые настройки могут примениться
+          сразу. Необходимость перезапуска показывает `requires_restart`.
       x-qeli-examples:
         requestEn: |-
           qapi POST /config/history/1796724000-aaaaaaaaaaaa.conf/restore \
@@ -3277,6 +3292,9 @@ paths:
         response: |-
           {
             "ok": true,
+            "hot_applied": null,
+            "warning": null,
+            "requires_restart": true,
             "message": "Configuration snapshot restored — restart to apply it.",
             "web_settings_applied": true,
             "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -7608,10 +7626,10 @@ paths:
       - Catalog, status and metrics
       x-qeli-alias-for: /api/v1/logs/operations
       summary: "Read administrative operations"
-      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available."
+      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available. Entries may include details with masked before and after values."
       x-qeli-ru:
         summary: "Журнал действий администратора"
-        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить."
+        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить. details может содержать значения до и после изменения с маскировкой секретов."
       security:
       - panelSession: []
       - panelBasic: []
@@ -7629,7 +7647,12 @@ paths:
                 "action": "Update user",
                 "target": "gateway-a",
                 "status": 200,
-                "accepted": true
+                "accepted": true,
+                "details": {
+                  "changes": [
+                    {"field": "enabled", "before": "false", "after": "true", "redacted": false}
+                  ]
+                }
               }
             ]
           }
@@ -7835,6 +7858,29 @@ components:
                 x-qeli-ru: ID чата или публичное имя Telegram либо хост и необязательный порт webhook. В старых снимках поле может отсутствовать.
               result: {enum: [delivered, http_error, network_error, discarded]}
               http_status: {type: [integer, 'null'], minimum: 100, maximum: 999}
+    HotProfileApplication:
+      type: object
+      required: [reservations, dns, admission, requires_restart]
+      properties:
+        reservations:
+          type: integer
+          minimum: 0
+          description: Number of active profiles whose reservations were updated.
+          x-qeli-ru: Число активных профилей, в которых обновились резервы адресов.
+        dns:
+          type: integer
+          minimum: 0
+          description: Number of active profiles whose DNS proxy settings were updated.
+          x-qeli-ru: Число активных профилей, в которых обновились настройки DNS-прокси.
+        admission:
+          type: integer
+          minimum: 0
+          description: Number of active profiles whose connection admission limits were updated.
+          x-qeli-ru: Число активных профилей, в которых обновились лимиты приёма соединений.
+        requires_restart:
+          type: boolean
+          description: The worker still has pending VPN profile changes.
+          x-qeli-ru: У воркера остались неприменённые настройки профилей VPN.
     OperationJournal:
       type: object
       required: [ok, entries]
@@ -7853,6 +7899,26 @@ components:
               target: {type: [string, 'null']}
               status: {type: integer, minimum: 100, maximum: 999}
               accepted: {type: [boolean, 'null']}
+              details:
+                type: object
+                required: [changes]
+                description: Recorded changes for supported operations. Sensitive values are masked. Older entries and operations without a recorded difference may omit it.
+                x-qeli-ru: Изменения поддерживаемых операций. Секреты маскируются. У старых записей и операций без записанной разницы поле может отсутствовать.
+                properties:
+                  target: {type: string}
+                  truncated: {type: boolean, default: false}
+                  unavailable: {type: boolean, default: false}
+                  changes:
+                    type: array
+                    maxItems: 32
+                    items:
+                      type: object
+                      required: [field, before, after, redacted]
+                      properties:
+                        field: {type: string}
+                        before: {type: [string, 'null']}
+                        after: {type: [string, 'null']}
+                        redacted: {type: boolean}
               outcome:
                 type: string
                 enum: [saved_unconfirmed, published_unconfirmed, partial_restore]
@@ -11907,7 +11973,24 @@ components:
                   type:
                   - string
                   - 'null'
+                hot_applied:
+                  anyOf:
+                  - $ref: '#/components/schemas/HotProfileApplication'
+                  - type: 'null'
+                  description: Result of applying compatible VPN settings, or null when no live application report is available.
+                  x-qeli-ru: Результат применения совместимых настроек VPN на ходу либо null, если отчёта нет.
+                warning:
+                  type: [string, 'null']
+                  description: Publication warning when durability could not be confirmed, or null.
+                  x-qeli-ru: Предупреждение, если запись на диск не удалось подтвердить, либо null.
+                requires_restart:
+                  type: boolean
+                  description: Whether any saved changes still require a restart. Follow needs_full_restart when present.
+                  x-qeli-ru: Нужно ли перезапустить Qeli для оставшихся изменений. Учитывайте needs_full_restart, если это поле есть.
               required:
+              - hot_applied
+              - warning
+              - requires_restart
               - ok
               - needs_full_restart
               - web_settings_applied
@@ -11918,9 +12001,12 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            hot_applied: null
+            warning: null
+            requires_restart: false
             needs_full_restart: false
             web_settings_applied: true
-            message: config saved — web/panel settings applied live; restart to apply profile/bind/tun changes
+            message: Configuration saved. The running VPN settings are current.
             path: /etc/qeli/server.conf
             revision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
             snapshot: 1796724000-aaaaaaaaaaaa.conf
@@ -12038,7 +12124,24 @@ components:
                   type: boolean
                 message:
                   type: string
+                hot_applied:
+                  anyOf:
+                  - $ref: '#/components/schemas/HotProfileApplication'
+                  - type: 'null'
+                  description: Result of applying compatible VPN settings, or null when no live application report is available.
+                  x-qeli-ru: Результат применения совместимых настроек VPN на ходу либо null, если отчёта нет.
+                warning:
+                  type: [string, 'null']
+                  description: Publication warning when durability could not be confirmed, or null.
+                  x-qeli-ru: Предупреждение, если запись на диск не удалось подтвердить, либо null.
+                requires_restart:
+                  type: boolean
+                  description: Whether any saved changes still require a restart. Follow needs_full_restart when present.
+                  x-qeli-ru: Нужно ли перезапустить Qeli для оставшихся изменений. Учитывайте needs_full_restart, если это поле есть.
               required:
+              - hot_applied
+              - warning
+              - requires_restart
               - ok
               - profile
               - sid
@@ -12051,6 +12154,9 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            hot_applied: null
+            warning: null
+            requires_restart: true
             profile:
               name: plain
               enabled: true
@@ -12141,7 +12247,24 @@ components:
                   type:
                   - string
                   - 'null'
+                hot_applied:
+                  anyOf:
+                  - $ref: '#/components/schemas/HotProfileApplication'
+                  - type: 'null'
+                  description: Result of applying compatible VPN settings, or null when no live application report is available.
+                  x-qeli-ru: Результат применения совместимых настроек VPN на ходу либо null, если отчёта нет.
+                warning:
+                  type: [string, 'null']
+                  description: Publication warning when durability could not be confirmed, or null.
+                  x-qeli-ru: Предупреждение, если запись на диск не удалось подтвердить, либо null.
+                requires_restart:
+                  type: boolean
+                  description: Whether any saved changes still require a restart. Follow needs_full_restart when present.
+                  x-qeli-ru: Нужно ли перезапустить Qeli для оставшихся изменений. Учитывайте needs_full_restart, если это поле есть.
               required:
+              - hot_applied
+              - warning
+              - requires_restart
               - ok
               - needs_full_restart
               - web_settings_applied
@@ -12152,6 +12275,9 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            hot_applied: null
+            warning: null
+            requires_restart: true
             needs_full_restart: false
             web_settings_applied: true
             message: raw config saved (comments preserved) — web/panel settings applied live; restart to apply profile/bind/tun
@@ -12223,7 +12349,24 @@ components:
                   - 'null'
                 needs_full_restart:
                   type: boolean
+                hot_applied:
+                  anyOf:
+                  - $ref: '#/components/schemas/HotProfileApplication'
+                  - type: 'null'
+                  description: Result of applying compatible VPN settings, or null when no live application report is available.
+                  x-qeli-ru: Результат применения совместимых настроек VPN на ходу либо null, если отчёта нет.
+                warning:
+                  type: [string, 'null']
+                  description: Publication warning when durability could not be confirmed, or null.
+                  x-qeli-ru: Предупреждение, если запись на диск не удалось подтвердить, либо null.
+                requires_restart:
+                  type: boolean
+                  description: Whether any saved changes still require a restart. Follow needs_full_restart when present.
+                  x-qeli-ru: Нужно ли перезапустить Qeli для оставшихся изменений. Учитывайте needs_full_restart, если это поле есть.
               required:
+              - hot_applied
+              - warning
+              - requires_restart
               - ok
               - message
               - web_settings_applied
@@ -12234,6 +12377,9 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            hot_applied: null
+            warning: null
+            requires_restart: true
             message: Configuration snapshot restored — restart to apply it.
             web_settings_applied: true
             revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
