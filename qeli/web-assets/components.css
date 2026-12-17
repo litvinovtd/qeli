@@ -140,7 +140,7 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 
 /* Compact sidebar console: preferences first, server status and logout below. */
 .sidebar-footer { flex:none; padding:.75rem; }
-.sidebar-console { min-width:0; padding:.625rem; gap:.5rem; border:1px solid var(--line); border-radius:14px; background:var(--bg-card); }
+.sidebar-console { min-width:0; padding:.625rem; gap:.5rem; border:0; border-radius:14px; background:var(--bg-card); }
 .sidebar-control-row { min-width:0; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:.375rem; }
 .sidebar-control-label { min-width:0; display:flex; align-items:center; gap:.375rem; color:var(--txt-mut); font-size:.6875rem; }
 .sidebar-control-label svg { width:.875rem; height:.875rem; flex:none; }
