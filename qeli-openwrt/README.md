@@ -885,17 +885,18 @@ feed. CI точного среза, проверки архитектур и с�
 
 ### 0.8.7 candidate source pin
 
-The feed pins `d7705951c9038c2c17d1ad42e7a7107d1a6d131e`.
-Two OpenWrt SDK 24.10.4 Git exports with empty download directories and distinct
-private mirror URLs produced the same `qeli-0.8.7.tar.zst` (36,581,666 bytes),
-SHA-256 `61a99bb1685a86e90448e002d15db0f621458f0ea19795bb875176c620680c33`.
-The SDK `prepare` output was compared with the pinned tree (3,965 tracked files).
-The public source URL is unchanged. This qualifies the source archive, not an
-IPK build or a router upgrade.
+The feed pins `7ed5af8d41c908c3922d050aa03f485253e278f0`.
+Two stock OpenWrt SDK 24.10.4 Git exports with empty download directories and
+distinct private mirror URLs produced the same `qeli-0.8.7.tar.zst`
+(36,699,617 bytes), SHA-256 `ab827fc8bddce4ae5e77925a749f0a3c26860a6f9d4cb7b38a83fe1a87da5579`.
+SDK `prepare` output matched the pinned tree (3,967 tracked
+files). The public source URL is unchanged. This qualifies the source archive,
+not an IPK build or an in-device update.
 
-Два экспорта SDK дали одинаковый исходный архив, а `prepare` сверил 3965 файлов
-с закреплённым коммитом. Публичный URL не менялся. Это проверка исходников,
-а не готового IPK или обновления физического роутера.
+Два экспорта SDK дали одинаковый исходный архив, а `prepare` сверил
+3967 файлов с закреплённым коммитом. Публичный URL прежний.
+Это проверка исходников, а не готового IPK или обновления роутера.
+
 
 ### 0.8.6 candidate source pin
 

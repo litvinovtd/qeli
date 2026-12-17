@@ -19,16 +19,16 @@ PKG_RELEASE:=1
 # same qeli/ tree as the release candidate when cutting a version.
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/litvinovtd/qeli.git
-PKG_SOURCE_VERSION:=d7705951c9038c2c17d1ad42e7a7107d1a6d131e
+PKG_SOURCE_VERSION:=7ed5af8d41c908c3922d050aa03f485253e278f0
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
 # Hash the SDK-generated source archive. Git fallback may only warn on a
 # mismatch, so prepare AND compile verify it below before unpack/Cargo.
 # At release-cut pin the immutable source commit, run SDK download, then
 # make package/qeli/check FIXUP=1 and verify the actual Source archive filename.
-# Source archive generated twice and hash-verified with SDK24.10.4 for 0.8.6.
+# Source archive generated twice and hash-verified with SDK24.10.4 for 0.8.7.
 # Publish the pinned commit to PKG_SOURCE_URL before using the public feed.
 # Re-qualify the cut if qeli/ changes; see the OpenWrt README audit section.
-PKG_MIRROR_HASH:=61a99bb1685a86e90448e002d15db0f621458f0ea19795bb875176c620680c33
+PKG_MIRROR_HASH:=ab827fc8bddce4ae5e77925a749f0a3c26860a6f9d4cb7b38a83fe1a87da5579
 PKG_MAINTAINER:=Alexandr
 PKG_LICENSE:=AGPL-3.0-only
 PKG_LICENSE_FILES:=LICENSE
