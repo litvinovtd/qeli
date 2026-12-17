@@ -63,6 +63,27 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 :root .dui-btn.qeli-inline-action { height:auto; min-height:0; border:0; padding:0; border-radius:0; background:transparent; color:inherit; font:inherit; justify-content:inherit; }
 :root .dui-btn.modal-close,:root .dui-btn.btn-remove-field,:root .dui-btn.btn-copy { width:2rem; min-width:2rem; padding:0; }
 :root .dui-menu.row-action-menu { gap:0; }
+/* Menu entries share one popover surface, with no individual button frames. */
+:root .dui-menu.row-action-menu .dui-btn {
+  --dui-btn-bg:transparent; --dui-btn-border:transparent;
+  border:0; background:transparent; box-shadow:none; padding:0 .65rem;
+}
+:root .dui-menu.row-action-menu .dui-btn:is(:hover,:focus-visible):not(:disabled) { background:var(--bg-card-2); }
+
+/* Method rows are full-width compact choices, rather than inline text actions. */
+:root .dui-btn.api-method-button {
+  display:flex; align-items:center; justify-content:flex-start; gap:.625rem;
+  width:100%; height:auto; min-height:2rem; padding:.1875rem .55rem;
+  border:1px solid transparent; border-radius:8px; background:transparent;
+  color:var(--txt-mut); font-weight:400; text-align:left; white-space:normal;
+}
+:root .dui-btn.api-method-button:hover:not(:disabled) { color:var(--txt); background:var(--bg-2); }
+:root .dui-btn.api-method-button[aria-current=true] {
+  color:var(--txt); border-color:color-mix(in srgb,var(--blue) 33%,var(--line));
+  background:color-mix(in srgb,var(--blue) 12%,var(--bg-card));
+}
+.api-method-button .api-path { min-width:0; }
+
 :root .dui-btn.panel-nav-toggle { width:2rem; height:2rem; min-height:2rem; }
 :root .dui-textarea.code-editor { min-height:calc(100vh - 300px); border-radius:0; background:var(--log-bg); }
 :root .dui-file-input::file-selector-button { height:2rem; font-size:.75rem; background:var(--bg-card-2); color:var(--txt); }

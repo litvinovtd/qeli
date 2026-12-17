@@ -121,7 +121,7 @@
       <ul role="list" class="api-method-list" x-show="filteredMethods.length">
         <template x-for="entry in filteredMethods" :key="methodKey(entry)">
           <li>
-            <button type="button" class="api-method-button dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" :aria-current="isSelected(entry) ? 'true' : null"
+            <button type="button" class="api-method-button dui-btn dui-btn-sm dui-btn-ghost" :aria-current="isSelected(entry) ? 'true' : null"
                     @click="selectMethod(entry)">
               <span class="api-verb" :data-method="entry.method" x-text="entry.method" data-i18n-skip></span>
               <code class="api-path" x-text="relativePath(entry)" data-i18n-skip></code>
