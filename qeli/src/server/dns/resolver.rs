@@ -463,7 +463,8 @@ pub(crate) async fn resolve(
         .upstream
         .iter()
         .take(crate::config::server::DNS_MAX_UPSTREAMS)
-        .filter_map(|address| address.parse().ok().map(|ip| SocketAddr::new(ip, 53)))
+        .filter_map(|address| crate::config::server::dns_upstream_ip(address))
+        .map(|ip| SocketAddr::new(ip, 53))
         .collect();
     resolve_with_upstreams(transport, cache, cfg, pref, blocklist, query, &upstreams).await
 }

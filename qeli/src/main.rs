@@ -663,6 +663,17 @@ async fn run_cli(cli: Cli, startup: Option<qeli::StartupConfig>) -> anyhow::Resu
                 // so `check-config` and a real start agree.
                 #[cfg(target_os = "linux")]
                 server::validate_profiles(&cfg)?;
+                for profile in cfg.profiles.iter().filter(|p| p.enabled && p.dns.enabled) {
+                    let upstreams = profile
+                        .dns
+                        .upstream
+                        .iter()
+                        .filter_map(|entry| config::server::dns_upstream_ip(entry))
+                        .map(|ip| ip.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    println!("Profile '{}': DNS upstreams: {upstreams}", profile.name);
+                }
                 if let Some(source) = &server_source {
                     source.validate_firewall_mode_trust(&cfg)?;
                     source.validate_users_file_trust(&cfg)?;
@@ -1532,7 +1543,7 @@ fn share_link(
         let hash = qeli::crypto::hash_password(plaintext.as_bytes())
             .map_err(|e| anyhow::anyhow!("hashing failed: {}", e))?;
         let encrypted = qeli::crypto::secret::encrypt_password(&plaintext).ok();
-        let usage = server::usage::UsageStore::load_read_only(server::usage::USAGE_PATH);
+        let usage = server::usage::UsageStore::load_read_only(&server::usage::runtime_path()?);
         let warning = server::share::persist_password(
             &server_cfg,
             user,

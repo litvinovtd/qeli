@@ -32,6 +32,18 @@ use zeroize::Zeroize;
 pub(crate) mod server_identity;
 
 #[cfg(all(
+    unix,
+    any(
+        test,
+        all(
+            feature = "transport-core-ffi",
+            any(target_os = "android", target_os = "macos", target_os = "ios")
+        )
+    )
+))]
+mod socket_protect;
+
+#[cfg(all(
     target_os = "linux",
     feature = "experimental-roaming",
     any(feature = "server", feature = "experimental-peer-client")
@@ -1170,7 +1182,18 @@ struct PendingSocketProtect {
     delivered: bool,
 }
 
+#[cfg(any(test, unix))]
 const MAX_PENDING_SOCKET_PROTECT: usize = 8;
+
+#[cfg(feature = "experimental-roaming")]
+const MAX_PENDING_PATH_SOCKETS: usize = 8;
+
+struct PendingPathSocket {
+    generation: u64,
+    candidate_id: u64,
+    _socket: socket2::Socket,
+    delivered: bool,
+}
 
 /// State owned by one future transport/data-plane instance.
 ///
@@ -1189,6 +1212,7 @@ pub struct ClientCore {
     pending_server_identity: BTreeMap<u64, tokio::sync::oneshot::Sender<Result<(), String>>>,
     pending_path_command:
         BTreeMap<u64, tokio::sync::oneshot::Sender<Result<(), PathCommandFailure>>>,
+    pending_path_sockets: BTreeMap<u64, PendingPathSocket>,
     last_plan_generation: u64,
     path_candidate: Option<PathCandidate>,
     queued_path_candidate: Option<QueuedPathCandidate>,
@@ -1275,6 +1299,7 @@ impl ClientCore {
             pending_socket_protect: BTreeMap::new(),
             pending_server_identity: BTreeMap::new(),
             pending_path_command: BTreeMap::new(),
+            pending_path_sockets: BTreeMap::new(),
             last_plan_generation: 0,
             path_candidate: None,
             queued_path_candidate: None,
@@ -1901,7 +1926,7 @@ impl ClientCore {
     /// The caller retains ownership of `fd` and must keep it open until the returned receiver
     /// resolves or is cancelled by stop/free. The event sequence is the one-shot request ID;
     /// a platform must acknowledge exactly that value after its synchronous `protect(fd)` call.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn request_socket_protect(
         &mut self,
         fd: i32,
@@ -1921,6 +1946,7 @@ impl ClientCore {
         self.request_socket_protect_inner(socket.as_raw_fd(), Some(socket))
     }
 
+    #[cfg(any(test, unix))]
     fn request_socket_protect_inner(
         &mut self,
         fd: i32,
@@ -1998,6 +2024,28 @@ impl ClientCore {
         // For an owned request, a late ACK after a dial timeout is successful cleanup.
         // Its duplicate closes here; duplicate ACKs still fail as stale above.
         Ok(())
+    }
+
+    #[cfg(all(
+        unix,
+        any(
+            test,
+            all(
+                feature = "transport-core-ffi",
+                any(target_os = "android", target_os = "macos", target_os = "ios")
+            )
+        )
+    ))]
+    fn cancel_socket_protect(&mut self, sequence: u64) {
+        if let Some(pending) = self.pending_socket_protect.get_mut(&sequence) {
+            if pending.delivered {
+                // The platform may still be using the duplicated descriptor.
+                pending.sender.take();
+            } else {
+                self.pending_socket_protect.remove(&sequence);
+                self.events.retain(|event| event.sequence != sequence);
+            }
+        }
     }
 
     fn clear_socket_protect_requests(&mut self) {
@@ -2264,6 +2312,7 @@ impl ClientCore {
         };
         self.events.remove(position);
         self.pending_path_command.remove(&sequence);
+        self.pending_path_sockets.remove(&sequence);
         true
     }
 
@@ -2271,6 +2320,8 @@ impl ClientCore {
         self.events
             .retain(|event| !matches!(event.kind, EventKind::PathCommand | EventKind::PathRefresh));
         self.pending_path_command.clear();
+        self.pending_path_sockets
+            .retain(|_, pending| pending.delivered);
     }
 
     /// Return the only candidate which has crossed PREPARE_PATH successfully and is not
@@ -2408,9 +2459,47 @@ impl ClientCore {
         Ok(self.push_path_refresh_event(generation))
     }
 
-    /// Ask the platform to bind/protect a core-owned candidate socket to the prepared path.
-    /// The descriptor remains owned by the transport and is only borrowed for the platform
-    /// call represented by the emitted event.
+    /// The platform receives a duplicate so a cancelled dial cannot recycle the event fd.
+    /// Keep a delivered duplicate through stop or supersession until its matching ACK.
+    #[cfg(feature = "experimental-roaming")]
+    #[allow(dead_code)] // The platform path controllers are feature- and target-specific.
+    pub(crate) fn request_owned_candidate_socket_binding(
+        &mut self,
+        generation: u64,
+        candidate_id: u64,
+        socket: &socket2::Socket,
+    ) -> Result<
+        (
+            u64,
+            tokio::sync::oneshot::Receiver<Result<(), PathCommandFailure>>,
+        ),
+        CoreError,
+    > {
+        if self.pending_path_sockets.len() >= MAX_PENDING_PATH_SOCKETS {
+            return Err(CoreError::Platform(
+                "too many unacknowledged path socket bindings".into(),
+            ));
+        }
+        let socket = socket
+            .try_clone()
+            .map_err(|error| CoreError::Platform(error.to_string()))?;
+        let fd = carrier::candidate_socket_handle(&socket)
+            .map_err(|error| CoreError::Platform(error.to_string()))?;
+        let (sequence, receiver) =
+            self.request_candidate_socket_binding(generation, candidate_id, fd)?;
+        self.pending_path_sockets.insert(
+            sequence,
+            PendingPathSocket {
+                generation,
+                candidate_id,
+                _socket: socket,
+                delivered: false,
+            },
+        );
+        Ok((sequence, receiver))
+    }
+
+    /// Emit the bind command for a socket whose event descriptor already has an owner.
     #[allow(dead_code)]
     pub(crate) fn request_candidate_socket_binding(
         &mut self,
@@ -2438,10 +2527,16 @@ impl ClientCore {
         if candidate.candidate_id != candidate_id || candidate.update.generation != generation {
             return Err(CoreError::StaleRequest { got: candidate_id });
         }
-        if candidate.phase != PathCandidatePhase::Prepared || candidate.pending_sequence.is_some() {
+        // One binding at a time. If dialing the acknowledged socket fails before
+        // transport proof, a fresh socket may use the same prepared route transaction.
+        if !matches!(
+            candidate.phase,
+            PathCandidatePhase::Prepared | PathCandidatePhase::Bound
+        ) || candidate.pending_sequence.is_some()
+        {
             return Err(CoreError::InvalidState {
                 state: self.state,
-                operation: "bind candidate socket before PREPARE_PATH acknowledgement",
+                operation: "bind candidate socket without an available prepared path",
             });
         }
         self.require_event_slots(1)?;
@@ -2560,6 +2655,17 @@ impl ClientCore {
         outcome: PathCommandOutcome,
         reason: Option<&str>,
     ) -> Result<(), CoreError> {
+        if let Some(pending) = self.pending_path_sockets.get(&request_sequence) {
+            if !pending.delivered
+                || pending.generation != generation
+                || pending.candidate_id != candidate_id
+            {
+                return Err(CoreError::StaleRequest {
+                    got: request_sequence,
+                });
+            }
+            self.pending_path_sockets.remove(&request_sequence);
+        }
         self.ensure_path_transactions_enabled()?;
         self.validate_active_path_generation(generation)?;
         let candidate = self
@@ -2734,11 +2840,22 @@ impl ClientCore {
             .events
             .iter()
             .position(|event| event.kind == EventKind::PathCommand)?;
-        self.events.remove(position)
+        let event = self.events.remove(position)?;
+        self.mark_path_socket_delivered(&event);
+        Some(event)
+    }
+
+    fn mark_path_socket_delivered(&mut self, event: &ClientEvent) {
+        if event.kind == EventKind::PathCommand {
+            if let Some(pending) = self.pending_path_sockets.get_mut(&event.sequence) {
+                pending.delivered = true;
+            }
+        }
     }
 
     pub fn poll_event(&mut self) -> Option<ClientEvent> {
         let event = self.events.pop_front()?;
+        self.mark_path_socket_delivered(&event);
         if event.kind == EventKind::SocketProtect {
             if let Some(pending) = self.pending_socket_protect.get_mut(&event.sequence) {
                 pending.delivered = true;
@@ -2878,7 +2995,7 @@ impl ClientCore {
 
     // Shared transport adapters consume parsed config through this internal accessor;
     // credentials stay out of the public API.
-    #[allow(dead_code)]
+    #[cfg(any(test, all(target_os = "linux", feature = "client")))]
     pub(crate) fn config(&self) -> &ClientConfig {
         &self.config
     }
@@ -3891,6 +4008,41 @@ mod tests {
         core.ack_network_plan(generation, true, None).unwrap();
         assert_eq!(core.poll_event().unwrap().state, ClientState::Running);
         core
+    }
+
+    #[cfg(all(unix, feature = "experimental-roaming"))]
+    #[test]
+    fn delivered_path_socket_survives_stop_until_matching_late_ack() {
+        use std::{io::Read, os::unix::net::UnixStream, time::Duration};
+        let mut core = running_path_core(41);
+        let id = core
+            .submit_path_update(&path_update(41, 1, "wifi"))
+            .unwrap();
+        let prepare = path_command(&mut core, PathCommandAction::PreparePath);
+        core.ack_path_command(41, id, prepare.sequence, PathCommandOutcome::Accepted, None)
+            .unwrap();
+        let (dialer, mut peer) = UnixStream::pair().unwrap();
+        let dialer = socket2::Socket::from(dialer);
+        let (sequence, waiter) = core
+            .request_owned_candidate_socket_binding(41, id, &dialer)
+            .unwrap();
+        path_command(&mut core, PathCommandAction::BindSocket);
+        drop(waiter);
+        drop(dialer);
+        core.stop().unwrap();
+        assert!(core
+            .ack_path_command(41, id + 1, sequence, PathCommandOutcome::Accepted, None)
+            .is_err());
+        peer.set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        assert!(matches!(
+            peer.read(&mut [0]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ));
+        assert!(core
+            .ack_path_command(41, id, sequence, PathCommandOutcome::Accepted, None)
+            .is_err());
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     }
 
     #[cfg(feature = "experimental-roaming")]

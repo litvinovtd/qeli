@@ -57,6 +57,14 @@ fn spawn(
     profile: &str,
     future: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Option<tokio::task::AbortHandle> {
+    admit(shared, profile, |tasks| tasks.spawn(future))
+}
+
+fn admit<T>(
+    shared: &std::sync::Mutex<ProfileTasksInner>,
+    profile: &str,
+    start: impl FnOnce(&mut JoinSet<()>) -> T,
+) -> Option<T> {
     let mut inner = shared
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -70,7 +78,7 @@ fn spawn(
     while let Some(result) = inner.tasks.try_join_next() {
         report_result(profile, result, &mut inner.failures);
     }
-    Some(inner.tasks.spawn(future))
+    Some(start(&mut inner.tasks))
 }
 
 impl ProfileTasks {
@@ -98,6 +106,19 @@ impl ProfileTasks {
         F: std::future::Future<Output = ()> + Send + 'static,
     {
         spawn(&self.inner, &self.profile, future).is_some()
+    }
+
+    pub(crate) fn spawn_blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<tokio::sync::oneshot::Receiver<T>> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        admit(&self.inner, &self.profile, |tasks| {
+            tasks.spawn_blocking(move || {
+                let _ = reply.send(work());
+            })
+        })?;
+        Some(result)
     }
 
     pub(crate) fn abort_all(&self) {

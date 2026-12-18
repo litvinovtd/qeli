@@ -350,7 +350,15 @@ fn backup_preflight(config_path: &str, until: Instant) -> Result<BackupPlan, (St
     archive_budget(until).map_err(internal)?;
     let config = crate::config::parse_server_config(&current_raw)
         .map_err(|error| conflict(error.to_string()))?;
-    let critical_paths = critical_backup_paths(&config, config_path).map_err(conflict)?;
+    let mut critical_paths = critical_backup_paths(&config, config_path).map_err(conflict)?;
+    let usage_path =
+        crate::server::usage::runtime_path().map_err(|error| conflict(error.to_string()))?;
+    if !file_is_missing(&usage_path) {
+        critical_paths.push(CriticalBackupPath {
+            archive_path: managed_archive_path(&usage_path, "usage counters").map_err(conflict)?,
+            reason: "active usage counters required to retain download quotas",
+        });
+    }
     let users_path =
         managed_archive_path(&config.auth.users_file, "users database").map_err(conflict)?;
     // Both an empty first-run database and inline-only accounts can start

@@ -1019,9 +1019,9 @@ fn profile_from(s: &Section) -> ProfileConfig {
         .str_or("routing.post_down", &base.routing.post_down)
         .to_string();
     p.routing.advertised_routes = routes_from(s);
-    // dns
+    // DNS uses the effective TUN address unless the operator supplied a listener.
     p.dns.enabled = s.bool_or("dns.enabled", base.dns.enabled);
-    p.dns.listen = s.str_or("dns.listen", &base.dns.listen).to_string();
+    p.dns.listen = s.str_or("dns.listen", &p.tun.address).to_string();
     p.dns.listen_ipv6 = s
         .get("dns.listen_ipv6")
         .filter(|value| !value.trim().is_empty())

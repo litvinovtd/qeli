@@ -502,12 +502,15 @@ pub struct SessionMap {
     pub by_address: HashMap<std::net::IpAddr, Arc<SessionShared>>,
     /// Join token → tunnel IP, for attaching secondary bonded streams.
     pub by_token: HashMap<[u8; crate::server::handler::JOIN_TOKEN_LEN], std::net::IpAddr>,
+    #[cfg(feature = "experimental-roaming")]
+    by_id: HashMap<u64, std::net::IpAddr>,
     /// Subnets/addresses behind clients (OpenVPN `iroute`): inbound traffic whose
     /// destination is NOT a pool IP is longest-prefix-matched here, so the server can
     /// route to a client's extra address / LAN, not only its assigned tunnel IP.
     /// Registered at auth from the user's `client_subnets`, removed when the session
     /// ends. Consulted ONLY after a `by_ip` miss (#13).
     pub client_routes: Vec<ClientRoute>,
+    inter_profile_routes: Option<inter_profile::ProfileRoutes>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -634,6 +637,8 @@ impl SessionMap {
             self.by_address.insert(address, session.clone());
         }
         self.by_token.insert(session.token, primary);
+        #[cfg(feature = "experimental-roaming")]
+        self.by_id.insert(session.session_id, primary);
         previous
     }
 
@@ -641,6 +646,10 @@ impl SessionMap {
     pub fn remove(&mut self, primary: std::net::IpAddr) -> Option<Arc<SessionShared>> {
         let session = self.by_ip.remove(&primary)?;
         self.by_token.remove(&session.token);
+        #[cfg(feature = "experimental-roaming")]
+        if self.by_id.get(&session.session_id) == Some(&primary) {
+            self.by_id.remove(&session.session_id);
+        }
         for address in session.assigned_addresses() {
             if self
                 .by_address
@@ -653,6 +662,14 @@ impl SessionMap {
         #[cfg(feature = "experimental-peer-control")]
         peer_control::retire(self, session.session_id);
         Some(session)
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    fn get_by_session_id(&self, id: u64) -> Option<&Arc<SessionShared>> {
+        self.by_id
+            .get(&id)
+            .and_then(|address| self.by_ip.get(address))
+            .filter(|session| session.session_id == id)
     }
 
     pub fn get_by_address(&self, address: std::net::IpAddr) -> Option<&Arc<SessionShared>> {
@@ -795,6 +812,13 @@ impl SessionMap {
             .map(|route| route.session.session_id)
     }
 
+    fn register_client_route(&mut self, route: ClientRoute) {
+        if let Some(index) = self.inter_profile_routes.as_mut() {
+            index.insert(route.cidr.parse().expect("canonical client route"));
+        }
+        self.client_routes.push(route);
+    }
+
     /// Remove and return the CIDRs of a client's kernel-programmed inbound iroutes (#13)
     /// when its
     /// session leaves `by_ip`. EVERY eviction path must call this — then tear down the
@@ -813,6 +837,11 @@ impl SessionMap {
             .filter(|r| r.client_ip == client_ip && r.prefix > 0)
             .map(|r| r.cidr.clone())
             .collect();
+        if let Some(index) = self.inter_profile_routes.as_mut() {
+            for cidr in &cidrs {
+                index.remove(cidr.parse().expect("canonical client route"));
+            }
+        }
         self.client_routes.retain(|r| r.client_ip != client_ip);
         cidrs
     }
@@ -887,8 +916,25 @@ mod client_route_tests {
             by_ip: HashMap::new(),
             by_address: HashMap::new(),
             by_token: HashMap::new(),
+            #[cfg(feature = "experimental-roaming")]
+            by_id: HashMap::new(),
             client_routes: Vec::new(),
+            inter_profile_routes: None,
         }
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    #[test]
+    fn indexed_session_id_tracks_reconnect_and_removal() {
+        let mut map = empty_map();
+        let address = "10.0.0.2".parse().unwrap();
+        map.insert(session(1, address));
+        assert_eq!(map.get_by_session_id(1).unwrap().session_id, 1);
+        map.insert(session(2, address));
+        assert!(map.get_by_session_id(1).is_none());
+        assert_eq!(map.get_by_session_id(2).unwrap().session_id, 2);
+        map.remove(address);
+        assert!(map.get_by_session_id(2).is_none());
     }
 
     #[test]
@@ -1254,7 +1300,6 @@ pub struct ProfileRuntime {
     pub pool: Arc<Mutex<pool::IpPool>>,
     pub sessions: Arc<RwLock<SessionMap>>,
     /// Once true, scanning this generation's session routes may find an iroute.
-    has_client_subnets: std::sync::atomic::AtomicBool,
     /// Weak handles keep the forwarder from owning its own sending end.
     cross_forward: std::sync::OnceLock<Vec<mpsc::WeakSender<ServerForwardPacket>>>,
     #[cfg(feature = "experimental-peer-control")]
@@ -1696,6 +1741,7 @@ pub struct ServerState {
     pub users_db: Arc<RwLock<UsersDb>>,
     // Serialize signal-driven and acknowledged reloads through session reconciliation.
     users_reload_lock: Mutex<()>,
+    users_reload_io: Arc<tokio::sync::Semaphore>,
     last_users_reload_failed: std::sync::atomic::AtomicBool,
     /// Valid representative Argon2 hashes for unknown-user verification. Rebuilt only when
     /// the users database changes, so hostile unknown logins cannot scan and parse every PHC
@@ -1826,6 +1872,7 @@ pub(crate) fn test_api_state(
         ),
         users_db: Arc::new(RwLock::new(UsersDb::default())),
         users_reload_lock: Mutex::new(()),
+        users_reload_io: Arc::new(tokio::sync::Semaphore::new(1)),
         last_users_reload_failed: Default::default(),
         dummy_password_hashes: Arc::new(RwLock::new(Vec::new())),
         config_path: Mutex::new(Some(config_path.to_string_lossy().into_owned())),
@@ -2407,8 +2454,7 @@ const MAX_TUN_QUEUES: usize = 256;
 
 fn validate_configured_interface(profile: &str, key: &str, value: &str) -> anyhow::Result<()> {
     let name = value.trim();
-    // Empty and the historical `eth0` default both mean auto-detect in server/nat.rs.
-    if name.is_empty() || name == "eth0" {
+    if name.is_empty() {
         return Ok(());
     }
     if name.len() > MAX_IFNAME_LEN
@@ -2662,11 +2708,14 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
             );
         }
         if config.firewall.is_managed() && p.routing.nat.enabled {
-            validate_configured_interface(
-                &p.name,
-                "routing.nat.interface",
-                &p.routing.nat.interface,
-            )?;
+            if let Some(name) = nat::nat44_interface(&p.routing.nat.interface) {
+                anyhow::ensure!(
+                    !name.is_empty(),
+                    "profile '{}': missing interface after if:",
+                    p.name
+                );
+                validate_configured_interface(&p.name, "routing.nat.interface", name)?;
+            }
         }
         if p.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Off
             && (config.firewall.is_managed()
@@ -3606,285 +3655,7 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 );
             }
         }
-        // dns.upstream entries are only validated lazily, per-query (`parse::<SocketAddr>()`
-        // then `continue` on error in dns.rs), so a malformed resolver was accepted at load
-        // with no warning and then silently skipped — and if EVERY upstream is bad, DNS just
-        // fails with nothing logged. Warn at load (matching pool.exclude's lenient style) so
-        // a typo is visible instead of silent. Left non-fatal: one bad entry among good ones
-        // still resolves.
-        if p.dns.enabled {
-            let mut usable = 0usize;
-            let mut upstream_addresses = std::collections::HashSet::new();
-            for up in &p.dns.upstream {
-                let ip = match up.trim().parse::<std::net::IpAddr>() {
-                    Ok(ip) => ip,
-                    Err(_) => {
-                        log::warn!(
-                            "profile '{}': dns.upstream '{}' is not a valid IP address — this \
-                             resolver will be skipped at query time",
-                            p.name,
-                            up
-                        );
-                        continue;
-                    }
-                };
-                if ip.is_unspecified() || ip.is_multicast() {
-                    log::warn!(
-                        "profile '{}': dns.upstream '{}' is not a reachable resolver address — \
-                         it will be skipped at query time",
-                        p.name,
-                        up
-                    );
-                    continue;
-                }
-                if !upstream_addresses.insert(ip) {
-                    anyhow::bail!(
-                        "profile '{}': duplicate dns.upstream address '{}'",
-                        p.name,
-                        ip
-                    );
-                }
-                usable += 1;
-            }
-            // One bad entry among good ones is a warning; ALL of them bad is a resolver that
-            // can never answer anything. Since clients are handed this proxy as their DNS,
-            // that is a black hole for every name they look up — and the old behaviour was to
-            // start anyway and fail each query in silence. (Audit 2026-07-29, #22.)
-            // An EXPLICIT `dns.upstream =` replaces the defaults with an empty list, and the
-            // proxy then abandons every query — clients are handed a resolver that answers
-            // nothing. Empty is not "use the defaults"; it is "I configured none".
-            // (Audit 2026-07-31, §8.)
-            // Bounds the proxy actually needs. `dns.port = 0` binds an EPHEMERAL port the
-            // operator never chose and cannot redirect to (`--to-ports 0` is meaningless), and
-            // `dns.timeout_secs = 0` makes every upstream wait expire instantly — both parsed
-            // cleanly and failed later, or not visibly at all. (Audit 2026-08-01, §3.)
-            if p.dns.port == 0 {
-                anyhow::bail!(
-                    "profile '{}': dns.port = 0 would bind an ephemeral port nothing can be                      pointed at — set 53, or a fixed port",
-                    p.name
-                );
-            }
-            if p.dns.timeout_secs == 0 {
-                anyhow::bail!(
-                    "profile '{}': dns.timeout_secs = 0 gives every upstream query a zero                      deadline, so the proxy can never answer",
-                    p.name
-                );
-            }
-            if p.dns.timeout_secs > crate::config::server::DNS_MAX_TIMEOUT_SECS {
-                anyhow::bail!(
-                    "profile '{}': dns.timeout_secs = {} exceeds the maximum {} seconds",
-                    p.name,
-                    p.dns.timeout_secs,
-                    crate::config::server::DNS_MAX_TIMEOUT_SECS
-                );
-            }
-            if p.dns.upstream.len() > crate::config::server::DNS_MAX_UPSTREAMS {
-                anyhow::bail!(
-                    "profile '{}': dns.upstream has {} entries; maximum is {}",
-                    p.name,
-                    p.dns.upstream.len(),
-                    crate::config::server::DNS_MAX_UPSTREAMS
-                );
-            }
-            if p.dns.cache_size > crate::config::server::DNS_MAX_CACHE_ENTRIES {
-                anyhow::bail!(
-                    "profile '{}': dns.cache_size = {} exceeds the maximum {} entries",
-                    p.name,
-                    p.dns.cache_size,
-                    crate::config::server::DNS_MAX_CACHE_ENTRIES
-                );
-            }
-            if p.dns.blocklist.len() > crate::config::server::DNS_MAX_BLOCKLIST_ENTRIES {
-                anyhow::bail!(
-                    "profile '{}': dns.blocklist has {} entries; maximum is {}",
-                    p.name,
-                    p.dns.blocklist.len(),
-                    crate::config::server::DNS_MAX_BLOCKLIST_ENTRIES
-                );
-            }
-            let mut blocked_domains = std::collections::HashSet::new();
-            for raw in &p.dns.blocklist {
-                let Some(domain) = crate::config::server::normalize_blocklist_domain(raw) else {
-                    anyhow::bail!(
-                        "profile '{}': dns.blocklist entry {:?} is not a valid ASCII DNS name \
-                         (labels 1..=63 bytes, total <=253; wildcard syntax is not supported)",
-                        p.name,
-                        raw
-                    );
-                };
-                if !blocked_domains.insert(domain.clone()) {
-                    anyhow::bail!(
-                        "profile '{}': duplicate dns.blocklist domain '{}'",
-                        p.name,
-                        domain
-                    );
-                }
-            }
-            // On IPv4/dual profiles `dns.listen` is handed to clients as their resolver AND
-            // bound locally. IPv6-only profiles deliberately ignore this legacy/default IPv4
-            // field and use `dns.listen_ipv6` below.
-            if p.tun.ip_mode != crate::config::server::IpMode::Ipv6 {
-                match p.dns.listen.trim().parse::<std::net::IpAddr>() {
-                    Ok(ip) if ip.is_unspecified() || ip.is_multicast() => anyhow::bail!(
-                        "profile '{}': dns.listen = {} is not an address a client can query — use                      the profile's tun address",
-                        p.name,
-                        p.dns.listen
-                    ),
-                    // A loopback address is bindable HERE and meaningless THERE. This value is
-                    // pushed to clients as their resolver, and `127.0.0.1` inside the tunnel means
-                    // the CLIENT's own loopback — so every lookup goes to whatever is (or is not)
-                    // listening on the client machine, and the profile's resolver is never asked.
-                    // It binds cleanly on the server, which is exactly why it was worth catching
-                    // here rather than leaving to fail as "DNS just doesn't work".
-                    // (Audit 2026-08-01, §P2.)
-                    Ok(ip) if ip.is_loopback() => anyhow::bail!(
-                        "profile '{}': dns.listen = {} is a loopback address — clients are handed \
-                     this as their resolver, and inside the tunnel it points at their OWN \
-                     loopback, not at this server. Use the profile's tun address ({}).",
-                        p.name,
-                        p.dns.listen,
-                        p.tun.address
-                    ),
-                    // The primary field remains IPv4. IPv6 has its own explicit listen key, so a
-                    // literal here is ambiguous in dual mode and ignored in IPv6-only mode.
-                    Ok(ip) if ip.is_ipv6() => anyhow::bail!(
-                        "profile '{}': dns.listen = {} is IPv6 — put the IPv6 resolver address in \
-                     dns.listen_ipv6; keep dns.listen equal to the IPv4 tun.address ({})",
-                        p.name,
-                        p.dns.listen,
-                        p.tun.address
-                    ),
-                    Ok(std::net::IpAddr::V4(address)) => {
-                        if tunnel_address.is_some_and(|tunnel_address| address != tunnel_address) {
-                            anyhow::bail!(
-                                "profile '{}': dns.listen {} must equal tun.address {} — it is the only IPv4 address configured on the server TUN",
-                                p.name,
-                                address,
-                                tunnel_address.expect("IPv4 DNS comparison has an IPv4 tunnel")
-                            );
-                        }
-                    }
-                    Ok(std::net::IpAddr::V6(_)) => unreachable!(),
-                    Err(_) => anyhow::bail!(
-                        "profile '{}': dns.listen = '{}' is not an IP address",
-                        p.name,
-                        p.dns.listen
-                    ),
-                }
-            }
-            // A non-default dns.port is only usable because the tunnel bridges 53 to it with
-            // an iptables REDIRECT — clients cannot address any other port. Without iptables
-            // there is nothing to bridge with, and every client would be handed a resolver it
-            // cannot reach. Say so at load instead of at the first DNS lookup.
-            // (Audit 2026-07-31.)
-            if p.dns.port != 53 {
-                if p.tun.ip_mode != crate::config::server::IpMode::Ipv6 && !nat::available() {
-                    anyhow::bail!(
-                        "profile '{}': dns.port = {} needs iptables for the IPv4 53 -> {} redirect. Set dns.port = 53, or install iptables.",
-                        p.name,
-                        p.dns.port,
-                        p.dns.port
-                    );
-                }
-                if p.tun.ip_mode != crate::config::server::IpMode::Ipv4
-                    && p.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Manual
-                    && nat::ip6tables_path().is_none()
-                {
-                    anyhow::bail!(
-                        "profile '{}': dns.port = {} needs ip6tables for the IPv6 53 -> {} redirect. Set dns.port = 53, or install ip6tables.",
-                        p.name,
-                        p.dns.port,
-                        p.dns.port
-                    );
-                }
-            }
-            if p.dns.upstream.is_empty() {
-                anyhow::bail!(
-                    "profile '{}': dns.enabled = true but dns.upstream is empty — the DNS proxy                      would abandon every query while clients are pushed to use it. Set at least                      one IP upstream, or dns.enabled = false.",
-                    p.name
-                );
-            }
-            if usable == 0 && !p.dns.upstream.is_empty() {
-                anyhow::bail!(
-                    "profile '{}': none of the {} dns.upstream entries is a usable IP address \
-                     (all are invalid, unspecified or multicast) — the DNS proxy \
-                     would answer nothing while clients are pushed to use it",
-                    p.name,
-                    p.dns.upstream.len()
-                );
-            }
-        }
-        if p.dns.enabled && p.tun.ip_mode != crate::config::server::IpMode::Ipv4 {
-            if let Some(raw) = p.dns.listen_ipv6.as_deref() {
-                let value = raw.trim();
-                let address = value.parse::<std::net::Ipv6Addr>().map_err(|error| {
-                    anyhow::anyhow!(
-                        "profile '{}': dns.listen_ipv6 = '{}' is not a bare IPv6 address: {}",
-                        p.name,
-                        value,
-                        error
-                    )
-                })?;
-                crate::config::server::validate_tunnel_ipv6_address("dns.listen_ipv6", address)
-                    .map_err(|error| anyhow::anyhow!("profile '{}': {}", p.name, error))?;
-                if let Some(subnet) = ipv6_subnet {
-                    if !subnet.contains_assignable(address) {
-                        anyhow::bail!(
-                            "profile '{}': dns.listen_ipv6 {} is outside pool.ipv6.cidr {}",
-                            p.name,
-                            address,
-                            p.pool.ipv6.cidr
-                        );
-                    }
-                }
-                if tunnel_ipv6_address != Some(address) {
-                    anyhow::bail!(
-                        "profile '{}': dns.listen_ipv6 {} must equal tun.ipv6_address — it is the only IPv6 address configured on the server TUN",
-                        p.name,
-                        address
-                    );
-                }
-            } else {
-                anyhow::bail!(
-                    "profile '{}': dns.enabled in dual/IPv6 mode requires dns.listen_ipv6",
-                    p.name
-                );
-            }
-        }
-        // The FIRST push_servers entry is what clients are told to use as their resolver, so
-        // a typo there silently deprives every client of DNS (the client strict-validates the
-        // pushed value and then has nothing left to use). Validate all of them: a later entry
-        // being wrong is a latent trap for the day the first one is removed.
-        for ps in &p.dns.push_servers {
-            let ip = ps.trim().parse::<std::net::IpAddr>().map_err(|_| {
-                anyhow::anyhow!(
-                    "profile '{}': dns.push_servers entry '{}' is not a valid IP address — it is handed to clients as their resolver",
-                    p.name,
-                    ps
-                )
-            })?;
-            if ip.is_unspecified() || ip.is_multicast() || ip.is_loopback() {
-                anyhow::bail!(
-                    "profile '{}': dns.push_servers entry '{}' is not a resolver address reachable by tunnel clients",
-                    p.name,
-                    ps
-                );
-            }
-            if ip.is_ipv6() && p.tun.ip_mode == crate::config::server::IpMode::Ipv4 {
-                anyhow::bail!(
-                    "profile '{}': IPv6 dns.push_servers entry '{}' requires tun.ip_mode = dual or ipv6",
-                    p.name,
-                    ps
-                );
-            }
-            if ip.is_ipv4() && p.tun.ip_mode == crate::config::server::IpMode::Ipv6 {
-                anyhow::bail!(
-                    "profile '{}': IPv4 dns.push_servers entry '{}' is unreachable in an IPv6-only tunnel",
-                    p.name,
-                    ps
-                );
-            }
-        }
+        validate_profile_dns(p, tunnel_address, ipv6_subnet, tunnel_ipv6_address)?;
 
         // DHCP is an UNAUTHENTICATED service and gets the same bind rule as the resolver.
         //
@@ -3919,6 +3690,297 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
     // validated one profile at a time. Running it here makes check-config, panel save/restart,
     // supervisor start and direct worker start all reject the same memory overcommit.
     let _ = server_udp_buffer_budget(config)?;
+    Ok(())
+}
+
+fn validate_dns_policy(name: &str, dns: &crate::config::server::DnsConfig) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        matches!(dns.upstream_protocol.as_str(), "udp" | "tcp"),
+        "profile '{name}': invalid DNS upstream protocol"
+    );
+    let mut usable = 0usize;
+    let mut upstream_addresses = std::collections::HashSet::new();
+    for up in &dns.upstream {
+        let ip = match up.trim().parse::<std::net::IpAddr>() {
+            Ok(ip) => ip,
+            Err(_) => {
+                log::warn!(
+                    "profile '{}': dns.upstream '{}' is not a valid IP address — this \
+                     resolver will be skipped at query time",
+                    name,
+                    up
+                );
+                continue;
+            }
+        };
+        if ip.is_unspecified() || ip.is_multicast() {
+            log::warn!(
+                "profile '{}': dns.upstream '{}' is not a reachable resolver address — \
+                 it will be skipped at query time",
+                name,
+                up
+            );
+            continue;
+        }
+        if !upstream_addresses.insert(ip) {
+            anyhow::bail!(
+                "profile '{}': duplicate dns.upstream address '{}'",
+                name,
+                ip
+            );
+        }
+        usable += 1;
+    }
+    // One bad entry among good ones is a warning; ALL of them bad is a resolver that
+    // can never answer anything. Since clients are handed this proxy as their DNS,
+    // that is a black hole for every name they look up — and the old behaviour was to
+    // start anyway and fail each query in silence. (Audit 2026-07-29, #22.)
+    // An EXPLICIT `dns.upstream =` replaces the defaults with an empty list, and the
+    // proxy then abandons every query — clients are handed a resolver that answers
+    // nothing. Empty is not "use the defaults"; it is "I configured none".
+    // (Audit 2026-07-31, §8.)
+    // Bounds the proxy actually needs. `dns.port = 0` binds an EPHEMERAL port the
+    // operator never chose and cannot redirect to (`--to-ports 0` is meaningless), and
+    // `dns.timeout_secs = 0` makes every upstream wait expire instantly — both parsed
+    // cleanly and failed later, or not visibly at all. (Audit 2026-08-01, §3.)
+    if dns.timeout_secs == 0 {
+        anyhow::bail!(
+            "profile '{}': dns.timeout_secs = 0 gives every upstream query a zero                      deadline, so the proxy can never answer",
+            name
+        );
+    }
+    if dns.timeout_secs > crate::config::server::DNS_MAX_TIMEOUT_SECS {
+        anyhow::bail!(
+            "profile '{}': dns.timeout_secs = {} exceeds the maximum {} seconds",
+            name,
+            dns.timeout_secs,
+            crate::config::server::DNS_MAX_TIMEOUT_SECS
+        );
+    }
+    if dns.upstream.len() > crate::config::server::DNS_MAX_UPSTREAMS {
+        anyhow::bail!(
+            "profile '{}': dns.upstream has {} entries; maximum is {}",
+            name,
+            dns.upstream.len(),
+            crate::config::server::DNS_MAX_UPSTREAMS
+        );
+    }
+    if dns.cache_size > crate::config::server::DNS_MAX_CACHE_ENTRIES {
+        anyhow::bail!(
+            "profile '{}': dns.cache_size = {} exceeds the maximum {} entries",
+            name,
+            dns.cache_size,
+            crate::config::server::DNS_MAX_CACHE_ENTRIES
+        );
+    }
+    if dns.blocklist.len() > crate::config::server::DNS_MAX_BLOCKLIST_ENTRIES {
+        anyhow::bail!(
+            "profile '{}': dns.blocklist has {} entries; maximum is {}",
+            name,
+            dns.blocklist.len(),
+            crate::config::server::DNS_MAX_BLOCKLIST_ENTRIES
+        );
+    }
+    let mut blocked_domains = std::collections::HashSet::new();
+    for raw in &dns.blocklist {
+        let Some(domain) = crate::config::server::normalize_blocklist_domain(raw) else {
+            anyhow::bail!(
+                "profile '{}': dns.blocklist entry {:?} is not a valid ASCII DNS name \
+                 (labels 1..=63 bytes, total <=253; wildcard syntax is not supported)",
+                name,
+                raw
+            );
+        };
+        if !blocked_domains.insert(domain.clone()) {
+            anyhow::bail!(
+                "profile '{}': duplicate dns.blocklist domain '{}'",
+                name,
+                domain
+            );
+        }
+    }
+    if dns.upstream.is_empty() {
+        anyhow::bail!(
+            "profile '{}': dns.enabled = true but dns.upstream is empty — the DNS proxy                      would abandon every query while clients are pushed to use it. Set at least                      one IP upstream, or dns.enabled = false.",
+            name
+        );
+    }
+    if usable == 0 && !dns.upstream.is_empty() {
+        anyhow::bail!(
+            "profile '{}': none of the {} dns.upstream entries is a usable IP address \
+             (all are invalid, unspecified or multicast) — the DNS proxy \
+             would answer nothing while clients are pushed to use it",
+            name,
+            dns.upstream.len()
+        );
+    }
+    Ok(())
+}
+
+fn validate_profile_dns(
+    p: &ProfileConfig,
+    tunnel_address: Option<std::net::Ipv4Addr>,
+    ipv6_subnet: Option<crate::config::server::Ipv6PoolSubnet>,
+    tunnel_ipv6_address: Option<std::net::Ipv6Addr>,
+) -> anyhow::Result<()> {
+    if p.dns.enabled {
+        validate_dns_policy(&p.name, &p.dns)?;
+        if p.dns.port == 0 {
+            anyhow::bail!(
+                "profile '{}': dns.port = 0 would bind an ephemeral port nothing can be                      pointed at — set 53, or a fixed port",
+                p.name
+            );
+        }
+        // On IPv4/dual profiles `dns.listen` is handed to clients as their resolver AND
+        // bound locally. IPv6-only profiles deliberately ignore this legacy/default IPv4
+        // field and use `dns.listen_ipv6` below.
+        if p.tun.ip_mode != crate::config::server::IpMode::Ipv6 {
+            match p.dns.listen.trim().parse::<std::net::IpAddr>() {
+                Ok(ip) if ip.is_unspecified() || ip.is_multicast() => anyhow::bail!(
+                    "profile '{}': dns.listen = {} is not an address a client can query — use                      the profile's tun address",
+                    p.name,
+                    p.dns.listen
+                ),
+                // A loopback address is bindable HERE and meaningless THERE. This value is
+                // pushed to clients as their resolver, and `127.0.0.1` inside the tunnel means
+                // the CLIENT's own loopback — so every lookup goes to whatever is (or is not)
+                // listening on the client machine, and the profile's resolver is never asked.
+                // It binds cleanly on the server, which is exactly why it was worth catching
+                // here rather than leaving to fail as "DNS just doesn't work".
+                // (Audit 2026-08-01, §P2.)
+                Ok(ip) if ip.is_loopback() => anyhow::bail!(
+                    "profile '{}': dns.listen = {} is a loopback address — clients are handed \
+                 this as their resolver, and inside the tunnel it points at their OWN \
+                 loopback, not at this server. Use the profile's tun address ({}).",
+                    p.name,
+                    p.dns.listen,
+                    p.tun.address
+                ),
+                // The primary field remains IPv4. IPv6 has its own explicit listen key, so a
+                // literal here is ambiguous in dual mode and ignored in IPv6-only mode.
+                Ok(ip) if ip.is_ipv6() => anyhow::bail!(
+                    "profile '{}': dns.listen = {} is IPv6 — put the IPv6 resolver address in \
+                 dns.listen_ipv6; keep dns.listen equal to the IPv4 tun.address ({})",
+                    p.name,
+                    p.dns.listen,
+                    p.tun.address
+                ),
+                Ok(std::net::IpAddr::V4(address)) => {
+                    if tunnel_address.is_some_and(|tunnel_address| address != tunnel_address) {
+                        anyhow::bail!(
+                            "profile '{}': dns.listen {} must equal tun.address {} — it is the only IPv4 address configured on the server TUN",
+                            p.name,
+                            address,
+                            tunnel_address.expect("IPv4 DNS comparison has an IPv4 tunnel")
+                        );
+                    }
+                }
+                Ok(std::net::IpAddr::V6(_)) => unreachable!(),
+                Err(_) => anyhow::bail!(
+                    "profile '{}': dns.listen = '{}' is not an IP address",
+                    p.name,
+                    p.dns.listen
+                ),
+            }
+        }
+        // A non-default dns.port is only usable because the tunnel bridges 53 to it with
+        // an iptables REDIRECT — clients cannot address any other port. Without iptables
+        // there is nothing to bridge with, and every client would be handed a resolver it
+        // cannot reach. Say so at load instead of at the first DNS lookup.
+        // (Audit 2026-07-31.)
+        if p.dns.port != 53 {
+            if p.tun.ip_mode != crate::config::server::IpMode::Ipv6 && !nat::available() {
+                anyhow::bail!(
+                    "profile '{}': dns.port = {} needs iptables for the IPv4 53 -> {} redirect. Set dns.port = 53, or install iptables.",
+                    p.name,
+                    p.dns.port,
+                    p.dns.port
+                );
+            }
+            if p.tun.ip_mode != crate::config::server::IpMode::Ipv4
+                && p.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Manual
+                && nat::ip6tables_path().is_none()
+            {
+                anyhow::bail!(
+                    "profile '{}': dns.port = {} needs ip6tables for the IPv6 53 -> {} redirect. Set dns.port = 53, or install ip6tables.",
+                    p.name,
+                    p.dns.port,
+                    p.dns.port
+                );
+            }
+        }
+    }
+    if p.dns.enabled && p.tun.ip_mode != crate::config::server::IpMode::Ipv4 {
+        if let Some(raw) = p.dns.listen_ipv6.as_deref() {
+            let value = raw.trim();
+            let address = value.parse::<std::net::Ipv6Addr>().map_err(|error| {
+                anyhow::anyhow!(
+                    "profile '{}': dns.listen_ipv6 = '{}' is not a bare IPv6 address: {}",
+                    p.name,
+                    value,
+                    error
+                )
+            })?;
+            crate::config::server::validate_tunnel_ipv6_address("dns.listen_ipv6", address)
+                .map_err(|error| anyhow::anyhow!("profile '{}': {}", p.name, error))?;
+            if let Some(subnet) = ipv6_subnet {
+                if !subnet.contains_assignable(address) {
+                    anyhow::bail!(
+                        "profile '{}': dns.listen_ipv6 {} is outside pool.ipv6.cidr {}",
+                        p.name,
+                        address,
+                        p.pool.ipv6.cidr
+                    );
+                }
+            }
+            if tunnel_ipv6_address != Some(address) {
+                anyhow::bail!(
+                    "profile '{}': dns.listen_ipv6 {} must equal tun.ipv6_address — it is the only IPv6 address configured on the server TUN",
+                    p.name,
+                    address
+                );
+            }
+        } else {
+            anyhow::bail!(
+                "profile '{}': dns.enabled in dual/IPv6 mode requires dns.listen_ipv6",
+                p.name
+            );
+        }
+    }
+    // The FIRST push_servers entry is what clients are told to use as their resolver, so
+    // a typo there silently deprives every client of DNS (the client strict-validates the
+    // pushed value and then has nothing left to use). Validate all of them: a later entry
+    // being wrong is a latent trap for the day the first one is removed.
+    for ps in &p.dns.push_servers {
+        let ip = ps.trim().parse::<std::net::IpAddr>().map_err(|_| {
+            anyhow::anyhow!(
+                "profile '{}': dns.push_servers entry '{}' is not a valid IP address — it is handed to clients as their resolver",
+                p.name,
+                ps
+            )
+        })?;
+        if ip.is_unspecified() || ip.is_multicast() || ip.is_loopback() {
+            anyhow::bail!(
+                "profile '{}': dns.push_servers entry '{}' is not a resolver address reachable by tunnel clients",
+                p.name,
+                ps
+            );
+        }
+        if ip.is_ipv6() && p.tun.ip_mode == crate::config::server::IpMode::Ipv4 {
+            anyhow::bail!(
+                "profile '{}': IPv6 dns.push_servers entry '{}' requires tun.ip_mode = dual or ipv6",
+                p.name,
+                ps
+            );
+        }
+        if ip.is_ipv4() && p.tun.ip_mode == crate::config::server::IpMode::Ipv6 {
+            anyhow::bail!(
+                "profile '{}': IPv4 dns.push_servers entry '{}' is unreachable in an IPv6-only tunnel",
+                p.name,
+                ps
+            );
+        }
+    }
     Ok(())
 }
 
@@ -4497,6 +4559,7 @@ pub async fn run_worker(cfg_path: &str) -> anyhow::Result<()> {
 
 /// CLI process boundary: this entry point installs the process shutdown monitor.
 /// Library callers retain their existing signal/cleanup and quarantine contracts.
+#[deprecated(note = "use run_worker_process_with_startup instead")]
 pub async fn run_worker_process(cfg_path: &str) -> anyhow::Result<()> {
     run_worker_process_with_startup(cfg_path, None).await
 }
@@ -4516,7 +4579,7 @@ async fn run_worker_inner(
 ) -> anyhow::Result<()> {
     // Install handlers before creating control/profile tasks or changing host networking.
     use tokio::signal::unix::{signal, SignalKind};
-    let mut sighup = signal(SignalKind::hangup())
+    let sighup = signal(SignalKind::hangup())
         .map_err(|e| anyhow::anyhow!("failed to install SIGHUP handler: {}", e))?;
     let mut sigterm = signal(SignalKind::terminate())
         .map_err(|e| anyhow::anyhow!("failed to install SIGTERM handler: {}", e))?;
@@ -4665,6 +4728,7 @@ async fn run_worker_inner(
         config_command_trust,
         users_db,
         users_reload_lock: Mutex::new(()),
+        users_reload_io: Arc::new(tokio::sync::Semaphore::new(1)),
         last_users_reload_failed: Default::default(),
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
@@ -4682,7 +4746,7 @@ async fn run_worker_inner(
             managed_firewall,
         )),
         metrics: Arc::new(metrics::MetricsState::new()),
-        usage: Arc::new(usage::UsageStore::load(usage::USAGE_PATH)?),
+        usage: Arc::new(usage::UsageStore::load(&usage::runtime_path()?)?),
         live_web,
         udp_buffer_budget,
     });
@@ -4756,6 +4820,12 @@ async fn run_worker_inner(
         true,
         udp_drop_report(state.clone(), worker_services.subscribe()),
     );
+    let reload = run_sighup_loop(state.clone(), sighup, worker_services.subscribe());
+    worker_services.spawn("worker SIGHUP reload", true, async move {
+        if let Err(error) = reload.await {
+            log::error!("{error}");
+        }
+    });
     let mut trace_shutdown = worker_services.subscribe();
     worker_services.spawn("packet trace", false, async move {
         tokio::select! {
@@ -4829,60 +4899,47 @@ async fn run_worker_inner(
     // systemd stop us) both shut down gracefully so we can tear down host NAT;
     // SIGUSR1 dumps the packet trace, when one is armed (no-op otherwise).
 
-    let mut via_signal = false;
-    let mut fatal_reason: Option<String> = None;
     // Arm before stop diagnostics: even the first logger call may block.
     let arm_shutdown = || {
         if let Some(budget) = process_budget.as_deref() {
             budget.arm();
         }
     };
-    loop {
-        tokio::select! {
-            joined = profile_set.join_next() => {
-                arm_shutdown();
-                let reason = match joined {
-                    Some(Ok(Ok(()))) => "a profile supervisor ended unexpectedly".to_string(),
-                    Some(Ok(Err(error))) => format!("a profile supervisor failed: {error}"),
-                    Some(Err(e)) => format!("a profile supervisor failed: {e}"),
-                    None => "no profile supervisors remain".to_string(),
-                };
-                log::error!("{reason}");
-                fatal_reason = Some(reason);
-                break;
-            },
-            reason = worker_services.next_failure() => {
-                arm_shutdown();
-                log::error!("{reason}");
-                fatal_reason = Some(reason);
-                break;
-            },
-            control = control_fatal_rx.recv() => {
-                arm_shutdown();
-                let reason = control
-                    .unwrap_or_else(|| "control server task disappeared".to_string());
-                log::error!("{reason}");
-                fatal_reason = Some(reason);
-                break;
-            },
-            _ = sigint.recv() => {
-                arm_shutdown();
-                log::info!("Received SIGINT, stopping server...");
-                via_signal = true;
-                break;
-            }
-            _ = sigterm.recv() => {
-                arm_shutdown();
-                log::info!("Received SIGTERM, stopping server...");
-                via_signal = true;
-                break;
-            }
-            _ = sighup.recv() => {
-                log::info!("SIGHUP received — reloading configuration");
-                reload_on_sighup(&state).await;
-            }
+    let (via_signal, fatal_reason) = tokio::select! {
+        joined = profile_set.join_next() => {
+            arm_shutdown();
+            let reason = match joined {
+                Some(Ok(Ok(()))) => "a profile supervisor ended unexpectedly".to_string(),
+                Some(Ok(Err(error))) => format!("a profile supervisor failed: {error}"),
+                Some(Err(e)) => format!("a profile supervisor failed: {e}"),
+                None => "no profile supervisors remain".to_string(),
+            };
+            log::error!("{reason}");
+            (false, Some(reason))
+        },
+        reason = worker_services.next_failure() => {
+            arm_shutdown();
+            log::error!("{reason}");
+            (false, Some(reason))
+        },
+        control = control_fatal_rx.recv() => {
+            arm_shutdown();
+            let reason = control
+                .unwrap_or_else(|| "control server task disappeared".to_string());
+            log::error!("{reason}");
+            (false, Some(reason))
+        },
+        _ = sigint.recv() => {
+            arm_shutdown();
+            log::info!("Received SIGINT, stopping server...");
+            (true, None)
         }
-    }
+        _ = sigterm.recv() => {
+            arm_shutdown();
+            log::info!("Received SIGTERM, stopping server...");
+            (true, None)
+        }
+    };
 
     if let Some(budget) = process_budget.as_deref() {
         budget.arm();
@@ -5445,7 +5502,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("failed to install SIGTERM handler: {}", e))?;
     let mut sigint = signal(SignalKind::interrupt())
         .map_err(|e| anyhow::anyhow!("failed to install SIGINT handler: {}", e))?;
-    let mut sighup = signal(SignalKind::hangup())
+    let sighup = signal(SignalKind::hangup())
         .map_err(|e| anyhow::anyhow!("failed to install SIGHUP handler: {}", e))?;
     // Validate the config parses and has at least one profile before starting.
     let (config_content, config_command_trust) = crate::config_source::load(cfg_path)?.into_parts();
@@ -5509,6 +5566,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         config_command_trust,
         users_db,
         users_reload_lock: Mutex::new(()),
+        users_reload_io: Arc::new(tokio::sync::Semaphore::new(1)),
         last_users_reload_failed: Default::default(),
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
@@ -5529,7 +5587,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         // READ-ONLY on purpose: the worker owns this file. The supervisor only serves
         // /api/usage (which calls reload() first), and a writable handle here rolled the
         // file back to its startup snapshot via Drop on every clean shutdown. (K3)
-        usage: Arc::new(usage::UsageStore::load_read_only(usage::USAGE_PATH)),
+        usage: Arc::new(usage::UsageStore::load_read_only(&usage::runtime_path()?)),
         live_web,
         udp_buffer_budget,
     });
@@ -5539,20 +5597,10 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     let notifications = notify::start()?;
     let mut services = crate::server_supervisor::SupervisorServices::new();
 
-    let reload_state = state.clone();
-    let mut reload_shutdown = services.subscribe();
-    services.spawn("supervisor SIGHUP reload", async move {
-        loop {
-            tokio::select! {
-                biased;
-                _ = crate::server_supervisor::wait_for_shutdown(&mut reload_shutdown) => return Ok(()),
-                received = sighup.recv() => {
-                    anyhow::ensure!(received.is_some(), "supervisor SIGHUP stream closed");
-                    reload_on_sighup(&reload_state).await;
-                }
-            }
-        }
-    });
+    services.spawn(
+        "supervisor SIGHUP reload",
+        run_sighup_loop(state.clone(), sighup, services.subscribe()),
+    );
 
     // Web panel — the always-up control plane.
     //
@@ -5843,68 +5891,104 @@ fn changed_live_profile_settings(
         .collect()
 }
 
-/// Handle SIGHUP: re-read the config file from disk and hot-reload everything
-/// that can be swapped without dropping live tunnels — the users database and
-/// the brute-force thresholds. Changes to profiles (bind/tun/transport) require
-/// a full restart and are reported, not silently ignored.
+const USERS_RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn run_sighup_loop(
+    state: Arc<ServerState>,
+    mut sighup: tokio::signal::unix::Signal,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    loop {
+        tokio::select! {
+            biased;
+            _ = crate::server_supervisor::wait_for_shutdown(&mut shutdown) => return Ok(()),
+            received = sighup.recv() => {
+                anyhow::ensure!(received.is_some(), "SIGHUP stream closed");
+                tokio::select! {
+                    biased;
+                    _ = crate::server_supervisor::wait_for_shutdown(&mut shutdown) => return Ok(()),
+                    _ = reload_on_sighup(&state) => {}
+                }
+            }
+        }
+    }
+}
+
+/// Keep admission with the actual blocking operation, including after a timeout.
+async fn reload_read<T: Send + 'static>(
+    permits: Arc<tokio::sync::Semaphore>,
+    deadline: tokio::time::Instant,
+    read: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    let permit = tokio::time::timeout_at(deadline, permits.acquire_owned()).await??;
+    anyhow::ensure!(
+        tokio::time::Instant::now() < deadline,
+        "reload read deadline elapsed"
+    );
+    tokio::time::timeout_at(
+        deadline,
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            read()
+        }),
+    )
+    .await??
+}
+
+fn read_reload_config(
+    path: &str,
+) -> anyhow::Result<(ServerConfig, crate::config_source::CommandTrust)> {
+    let (text, trust) = crate::config_source::load(path)?.into_parts();
+    let (config, findings) = crate::config::parse_server_config_reporting(&text)?;
+    anyhow::ensure!(
+        findings.is_empty(),
+        "{} unreadable settings:\n  {}",
+        findings.len(),
+        findings.join("\n  ")
+    );
+    validate_profiles(&config)?;
+    Ok((config, trust))
+}
+
 async fn reload_on_sighup(state: &Arc<ServerState>) -> bool {
-    let _reload_guard = state.users_reload_lock.lock().await;
-    let applied = reload_on_sighup_inner(state).await;
+    let deadline = tokio::time::Instant::now() + USERS_RELOAD_TIMEOUT;
+    let Ok(_reload_guard) = tokio::time::timeout_at(deadline, state.users_reload_lock.lock()).await
+    else {
+        log::warn!("SIGHUP: another reload is still running");
+        return false;
+    };
+    let applied = reload_on_sighup_inner(state, deadline).await;
     state
         .last_users_reload_failed
         .store(!applied, std::sync::atomic::Ordering::Release);
     applied
 }
 
-async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
-    let cfg_path = {
-        let guard = state.config_path.lock().await;
-        match guard.clone() {
-            Some(p) => p,
-            None => {
-                log::warn!("SIGHUP: no config path recorded, cannot reload");
+async fn reload_on_sighup_inner(state: &Arc<ServerState>, deadline: tokio::time::Instant) -> bool {
+    let Ok(config_path) = tokio::time::timeout_at(deadline, state.config_path.lock()).await else {
+        log::warn!("SIGHUP: config path lock timed out");
+        return false;
+    };
+    let path = config_path.clone();
+    drop(config_path);
+    let Some(path) = path else {
+        log::warn!("SIGHUP: no config path recorded, cannot reload");
+        return false;
+    };
+    let (new_config, new_trust) =
+        match reload_read(state.users_reload_io.clone(), deadline, move || {
+            read_reload_config(&path)
+        })
+        .await
+        {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                log::error!(
+                    "SIGHUP: cannot prepare configuration: {error:#} — keeping current auth state"
+                );
                 return false;
             }
-        }
-    };
-
-    // Like startup, reload rejects every parser finding. A rejected reload keeps
-    // the currently running configuration and reports the problem to the operator.
-    let (new_config, new_trust) = match crate::config_source::load(&cfg_path)
-        .map(|snapshot| snapshot.into_parts())
-        .map_err(|e| anyhow::anyhow!("{}", e))
-        .and_then(|(text, trust)| {
-            crate::config::parse_server_config_reporting(&text)
-                .map(|(config, findings)| (config, findings, trust))
-        }) {
-        Ok((config, findings, trust)) if findings.is_empty() => (config, trust),
-        Ok((_, findings, _)) => {
-            log::error!(
-                "SIGHUP: refusing to apply '{}' — {} problem(s) whose defaults would be \
-                 substituted silently; keeping the running config:\n  {}",
-                cfg_path,
-                findings.len(),
-                findings.join("\n  ")
-            );
-            return false;
-        }
-        Err(e) => {
-            log::error!(
-                "SIGHUP: failed to re-read config '{}': {} — keeping current config",
-                cfg_path,
-                e
-            );
-            return false;
-        }
-    };
-
-    // Validate the complete candidate before changing either live auth component.
-    // Startup/check-config reject bad profile values and malformed users; SIGHUP
-    // must not apply a new brute-force policy when either half is invalid.
-    if let Err(error) = validate_profiles(&new_config) {
-        log::error!("SIGHUP: invalid server configuration: {error} — keeping current auth state");
-        return false;
-    }
+        };
     if new_config.auth.users_file != state.config.auth.users_file {
         log::error!(
             "SIGHUP: auth.users_file changed from '{}' to '{}' — restart required; keeping current auth state",
@@ -5939,33 +6023,50 @@ async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
     {
         auth_config.profiles = worker_auth_profiles(&state.config, &new_config);
     }
-    let mut auth = state.live_auth_config.write().await;
-    let db = match load_users_db_for_runtime(&auth_config) {
-        Ok(db) => db,
-        Err(error) => {
-            log::error!(
-                "SIGHUP: failed to reload users from '{}': {} — keeping current auth state",
-                new_config.auth.users_file,
-                crate::config::users::users_error_message(&error)
-            );
-            return false;
-        }
+    let Ok(mut auth) = tokio::time::timeout_at(deadline, state.live_auth_config.write()).await
+    else {
+        log::warn!("SIGHUP: auth state lock timed out");
+        return false;
     };
+    let (db, dummy_password_hashes) =
+        match reload_read(state.users_reload_io.clone(), deadline, move || {
+            let db = load_users_db_for_runtime(&auth_config)?;
+            let hashes = handler::dummy_password_hash_candidates(&db);
+            Ok((db, hashes))
+        })
+        .await
+        {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                log::error!(
+                    "SIGHUP: failed to reload users from '{}': {} — keeping current auth state",
+                    new_config.auth.users_file,
+                    crate::config::users::users_error_message(&error)
+                );
+                return false;
+            }
+        };
 
     // 1. Reload the users database (add/disable users, change routes/limits/
     //    allowed-profiles). Union of the users file (what the panel/add-client
     //    write) and inline [user:*], file wins — so a panel edit always applies
     //    even when the config also carries inline users.
     let count = db.users.len();
-    let dummy_password_hashes = handler::dummy_password_hash_candidates(&db);
-    {
-        // Same lock order as the control writers: auth lease, then users database.
-        // A writer sees either the old accepted auth generation or the new one,
-        // never the startup inline users merged into a newly reloaded database.
+    let publish = async {
+        // Obtain every guard before publishing any part of the new auth generation.
         let mut users = state.users_db.write().await;
+        let mut hashes = state.dummy_password_hashes.write().await;
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
         *auth = new_config.auth.clone();
         *users = db;
-        *state.dummy_password_hashes.write().await = dummy_password_hashes;
+        *hashes = dummy_password_hashes;
+        true
+    };
+    if !matches!(tokio::time::timeout_at(deadline, publish).await, Ok(true)) {
+        log::warn!("SIGHUP: cannot publish users before reload deadline");
+        return false;
     }
     drop(auth);
     log::info!("SIGHUP: reloaded users database ({} users)", count);
@@ -6611,6 +6712,46 @@ async fn run_profile(
 }
 
 #[cfg(test)]
+mod reload_io_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn timed_out_reload_keeps_its_blocking_reader_slot_until_io_finishes() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (release, stalled) = std::sync::mpsc::channel();
+        let deadline = || tokio::time::Instant::now() + Duration::from_millis(100);
+        let attempt = tokio::spawn(reload_read(gate.clone(), deadline(), move || {
+            let _ = ready.send(());
+            stalled.recv()?;
+            Ok(())
+        }));
+        tokio::time::timeout(Duration::from_secs(2), started)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(attempt.await.unwrap().is_err());
+        assert_eq!(gate.available_permits(), 0);
+        assert!(reload_read::<()>(gate.clone(), deadline(), || panic!(
+            "duplicate read admitted"
+        ))
+        .await
+        .is_err());
+        release.send(()).unwrap();
+        assert_eq!(
+            reload_read(
+                gate,
+                tokio::time::Instant::now() + Duration::from_secs(2),
+                || Ok(42)
+            )
+            .await
+            .unwrap(),
+            42
+        );
+    }
+}
+
+#[cfg(test)]
 mod deferred_profile_tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -7035,6 +7176,151 @@ fn profile_dns_bind_error(
     )
 }
 
+async fn start_profile_dns(
+    state: &ServerState,
+    profile: &ProfileRuntime,
+    config: &ProfileConfig,
+    ifname: &str,
+    teardown: &mut ProfileTeardown,
+    services: &mut tokio::task::JoinSet<anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    use crate::config::server::{IpMode, Ipv6RoutingMode};
+    if !config.dns.enabled {
+        return Ok(());
+    }
+    let family = config.tun.ip_mode;
+    let ipv6 =
+        || {
+            config.dns.listen_ipv6.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("profile '{}': missing dns.listen_ipv6", config.name)
+            })
+        };
+    let mut listeners = Vec::with_capacity(2);
+    if family != IpMode::Ipv6 {
+        listeners.push((
+            &*config.dns.listen,
+            &*config.pool.cidr,
+            Ipv6RoutingMode::Off,
+        ));
+    }
+    if family != IpMode::Ipv4 {
+        listeners.push((ipv6()?, &*config.pool.ipv6.cidr, config.routing.ipv6.mode));
+    }
+    for (listen, pool, mode) in listeners {
+        let port = config.dns.port;
+        if let Some(lease) = setup_profile_dns_firewall(
+            state.config.firewall,
+            &config.name,
+            ifname,
+            pool,
+            listen,
+            port,
+            mode,
+        )
+        .await?
+        {
+            teardown.dns_input_leases.push(lease);
+        }
+        let redirects = state.config.firewall.is_managed() && mode != Ipv6RoutingMode::Manual;
+        let bind_error = |transport, error| {
+            profile_dns_bind_error(&config.name, transport, listen, port, redirects, error)
+        };
+        let udp = dns::bind_dns_proxy_at(&config.dns, listen)
+            .await
+            .map_err(|error| bind_error("UDP", error))?;
+        let tcp = dns::bind_dns_proxy_tcp_at(&config.dns, listen)
+            .await
+            .map_err(|error| bind_error("TCP", error))?;
+        let label = format!("profile '{}' DNS on {listen}:{port}", config.name);
+        let tcp_label = label.clone();
+        let policy = profile.dns_policy.clone();
+        let tasks = profile.tasks.clone();
+        let tcp_policy = policy.clone();
+        let tcp_tasks = tasks.clone();
+        services.spawn(async move {
+            dns::run_dns_proxy_tcp(tcp_policy, tcp, tcp_tasks)
+                .await
+                .map_err(|error| anyhow::anyhow!("{tcp_label} (TCP): {error}"))
+        });
+        services.spawn(async move {
+            dns::run_dns_proxy(policy, udp, tasks)
+                .await
+                .map_err(|error| anyhow::anyhow!("{label} (UDP): {error}"))
+        });
+    }
+    Ok(())
+}
+
+async fn start_profile_dhcp(
+    profile: &ProfileRuntime,
+    pcfg: &ProfileConfig,
+    ifname: &str,
+    profile_subnet: Option<crate::config::server::PoolSubnet>,
+    dhcp_journal: Option<pool::DhcpJournal>,
+    service_set: &mut tokio::task::JoinSet<anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    let name = &pcfg.name;
+    let tasks = &profile.tasks;
+    // DHCP server (per-profile)
+    if pcfg.dhcp.enabled {
+        let journal = dhcp_journal.expect("an enabled DHCP server has an IPv4 lease journal");
+        // Same helper `validate_profiles` uses, so the runtime cannot resolve a different
+        // pool than the one that was validated. (Audit 2026-07-27, C9.)
+        let server_ip: std::net::Ipv4Addr = pcfg
+            .tun
+            .address
+            .parse()
+            .map_err(|e| anyhow::anyhow!("profile '{}': invalid tun.address: {}", name, e))?;
+        let (pool_start, pool_end) =
+            crate::config::server::dhcp_pool_bounds(&pcfg.dhcp, &pcfg.pool.cidr, server_ip)
+                .map_err(|e| anyhow::anyhow!("profile '{}': {}", name, e))?;
+        let subnet_mask = profile_subnet
+            .expect("DHCPv4 is rejected for IPv6-only profiles")
+            .netmask;
+        let dhcp_listen = dhcp_bind_spec(pcfg)?;
+
+        let dhcp_server = dhcp::DhcpServer::new(
+            server_ip,
+            subnet_mask,
+            server_ip,
+            profile.dns_policy.clone(),
+            pcfg.dhcp.domain_name.clone(),
+            pcfg.dhcp.lease_time_secs,
+            pool_start,
+            pool_end,
+            profile.pool.clone(),
+        )
+        .with_journal(journal, tasks.clone());
+        // BIND FIRST, before the profile is allowed to claim it serves DHCP. This used to be
+        // spawn-and-forget with the bind inside the task, so a taken port, a bad address or a
+        // refused `set_broadcast` left the profile "running" while every client connected and
+        // never got a lease — the cause a single ERROR line in the journal. Same treatment as
+        // the DNS proxy. (Audit 2026-08-01, §2.)
+        let dhcp_socket = match dhcp::DhcpServer::bind(&dhcp_listen, ifname).await {
+            Ok(s) => s,
+            Err(e) => anyhow::bail!(
+                "profile '{}': {e}. Clients of this profile would get no lease at all. Free the \
+                 port (`ss -lunp | grep ':67 '`) or set dhcp.enabled = false.",
+                name
+            ),
+        };
+        log::info!(
+            "DHCP server for profile '{}' starting on {} (interface '{}'; Linux receives broadcast on device-scoped UDP/67)",
+            name,
+            dhcp_listen,
+            ifname
+        );
+        let label = format!("profile '{name}' DHCP server on {dhcp_listen}");
+        service_set.spawn(async move {
+            Arc::new(dhcp_server)
+                .run(&dhcp_listen, dhcp_socket)
+                .await
+                .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
+        });
+    }
+    Ok(())
+}
+
 async fn run_profile_generation(
     state: Arc<ServerState>,
     pcfg: ProfileConfig,
@@ -7431,9 +7717,14 @@ async fn run_profile_generation(
             by_ip: HashMap::new(),
             by_address: HashMap::new(),
             by_token: HashMap::new(),
+            #[cfg(feature = "experimental-roaming")]
+            by_id: HashMap::new(),
             client_routes: Vec::new(),
+            inter_profile_routes: state
+                .inter_profile_policy
+                .as_ref()
+                .and_then(|policy| policy.profile_routes(&name)),
         })),
-        has_client_subnets: Default::default(),
         cross_forward: Default::default(),
         #[cfg(feature = "experimental-peer-control")]
         peer_users: state.users_db.clone(),
@@ -8200,201 +8491,17 @@ async fn run_profile_generation(
         .cross_forward
         .set(direct_out_txs.iter().map(mpsc::Sender::downgrade).collect());
 
-    // DNS proxy (per-profile)
-    if pcfg.dns.enabled {
-        let mut primary_dns_cfg = pcfg.dns.clone();
-        let primary_dns_pool = if pcfg.tun.ip_mode == crate::config::server::IpMode::Ipv6 {
-            primary_dns_cfg.listen =
-                pcfg.dns.listen_ipv6.clone().ok_or_else(|| {
-                    anyhow::anyhow!("profile '{}': missing dns.listen_ipv6", name)
-                })?;
-            pcfg.pool.ipv6.cidr.as_str()
-        } else {
-            pcfg.pool.cidr.as_str()
-        };
-        // A manual IPv6 profile leaves DNS INPUT/REDIRECT rules to the administrator
-        // too. Managed IPv6 and IPv4 still require verified access before advertising DNS.
-        if let Some(lease) = setup_profile_dns_firewall(
-            state.config.firewall,
-            &name,
-            &ifname,
-            primary_dns_pool,
-            &primary_dns_cfg.listen,
-            primary_dns_cfg.port,
-            pcfg.routing.ipv6.mode,
-        )
-        .await?
-        {
-            teardown.dns_input_leases.push(lease);
-        }
+    start_profile_dns(&state, &profile, &pcfg, &ifname, teardown, service_set).await?;
 
-        let name_dns = name.clone();
-        let dns_listen = crate::util::join_host_port(&primary_dns_cfg.listen, primary_dns_cfg.port);
-        // BIND FIRST, before the profile is allowed to advertise this resolver. The bind used
-        // to live inside the detached task below, so a taken port surfaced as a log line while
-        // the tunnel came up and pushed clients an address nothing was listening on — the
-        // commonest trigger being a host resolver on `0.0.0.0:53`, which covers the TUN address
-        // too. Failing the profile here is the difference between "DNS is misconfigured, and it
-        // says so" and "the internet is broken for every client, silently".
-        // (Audit 2026-08-01, §4.)
-        let primary_dns_redirects = state.config.firewall.is_managed()
-            && (pcfg.tun.ip_mode != crate::config::server::IpMode::Ipv6
-                || pcfg.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Manual);
-        let primary_bind_error = |transport, error: anyhow::Error| {
-            profile_dns_bind_error(
-                &name,
-                transport,
-                &primary_dns_cfg.listen,
-                primary_dns_cfg.port,
-                primary_dns_redirects,
-                error,
-            )
-        };
-        let dns_socket = dns::bind_dns_proxy(&primary_dns_cfg)
-            .await
-            .map_err(|error| primary_bind_error("UDP", error))?;
-        // The TCP half, bound with the same fail-early treatment. RFC 7766 requires a resolver
-        // to serve TCP, and it is where a client goes after a truncated UDP answer — so a
-        // missing listener is not a degraded mode, it is a resolver that cannot answer anything
-        // large. (Audit 2026-08-01, §10.)
-        let dns_tcp = dns::bind_dns_proxy_tcp(&primary_dns_cfg)
-            .await
-            .map_err(|error| primary_bind_error("TCP", error))?;
-        // Both transports and families use the same policy generation.
-        {
-            let policy = profile.dns_policy.clone();
-            let dns_tasks = tasks.clone();
-            let label = format!("profile '{name}' DNS proxy (TCP)");
-            service_set.spawn(async move {
-                dns::run_dns_proxy_tcp(policy, dns_tcp, dns_tasks)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
-            });
-        }
-        let dns_tasks = tasks.clone();
-        let label = format!("profile '{name_dns}' DNS proxy (UDP) on {dns_listen}");
-        let policy = profile.dns_policy.clone();
-        service_set.spawn(async move {
-            dns::run_dns_proxy(policy, dns_socket, dns_tasks)
-                .await
-                .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
-        });
-        if pcfg.tun.ip_mode == crate::config::server::IpMode::Dual {
-            let listen_ipv6 =
-                pcfg.dns.listen_ipv6.clone().ok_or_else(|| {
-                    anyhow::anyhow!("profile '{}': missing dns.listen_ipv6", name)
-                })?;
-            if let Some(lease) = setup_profile_dns_firewall(
-                state.config.firewall,
-                &name,
-                &ifname,
-                &pcfg.pool.ipv6.cidr,
-                &listen_ipv6,
-                pcfg.dns.port,
-                pcfg.routing.ipv6.mode,
-            )
-            .await?
-            {
-                teardown.dns_input_leases.push(lease);
-            }
-            let mut ipv6_dns_cfg = pcfg.dns.clone();
-            ipv6_dns_cfg.listen = listen_ipv6.clone();
-            let ipv6_dns_redirects = state.config.firewall.is_managed()
-                && pcfg.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Manual;
-            let ipv6_bind_error = |transport, error: anyhow::Error| {
-                profile_dns_bind_error(
-                    &name,
-                    transport,
-                    &listen_ipv6,
-                    ipv6_dns_cfg.port,
-                    ipv6_dns_redirects,
-                    error,
-                )
-            };
-            let udp = dns::bind_dns_proxy(&ipv6_dns_cfg)
-                .await
-                .map_err(|error| ipv6_bind_error("UDP", error))?;
-            let tcp = dns::bind_dns_proxy_tcp(&ipv6_dns_cfg)
-                .await
-                .map_err(|error| ipv6_bind_error("TCP", error))?;
-            {
-                let policy = profile.dns_policy.clone();
-                let dns_tasks = tasks.clone();
-                let label = format!("profile '{name}' IPv6 DNS proxy (TCP)");
-                service_set.spawn(async move {
-                    dns::run_dns_proxy_tcp(policy, tcp, dns_tasks)
-                        .await
-                        .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
-                });
-            }
-            let dns_tasks = tasks.clone();
-            let label = format!("profile '{name}' IPv6 DNS proxy (UDP) on {listen_ipv6}");
-            let policy = profile.dns_policy.clone();
-            service_set.spawn(async move {
-                dns::run_dns_proxy(policy, udp, dns_tasks)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
-            });
-        }
-    }
-
-    // DHCP server (per-profile)
-    if pcfg.dhcp.enabled {
-        let journal = dhcp_journal.expect("an enabled DHCP server has an IPv4 lease journal");
-        // Same helper `validate_profiles` uses, so the runtime cannot resolve a different
-        // pool than the one that was validated. (Audit 2026-07-27, C9.)
-        let server_ip: std::net::Ipv4Addr = pcfg
-            .tun
-            .address
-            .parse()
-            .map_err(|e| anyhow::anyhow!("profile '{}': invalid tun.address: {}", name, e))?;
-        let (pool_start, pool_end) =
-            crate::config::server::dhcp_pool_bounds(&pcfg.dhcp, &pcfg.pool.cidr, server_ip)
-                .map_err(|e| anyhow::anyhow!("profile '{}': {}", name, e))?;
-        let subnet_mask = profile_subnet
-            .expect("DHCPv4 is rejected for IPv6-only profiles")
-            .netmask;
-        let dhcp_listen = dhcp_bind_spec(&pcfg)?;
-
-        let dhcp_server = dhcp::DhcpServer::new(
-            server_ip,
-            subnet_mask,
-            server_ip,
-            profile.dns_policy.clone(),
-            pcfg.dhcp.domain_name.clone(),
-            pcfg.dhcp.lease_time_secs,
-            pool_start,
-            pool_end,
-            profile.pool.clone(),
-        )
-        .with_journal(journal);
-        // BIND FIRST, before the profile is allowed to claim it serves DHCP. This used to be
-        // spawn-and-forget with the bind inside the task, so a taken port, a bad address or a
-        // refused `set_broadcast` left the profile "running" while every client connected and
-        // never got a lease — the cause a single ERROR line in the journal. Same treatment as
-        // the DNS proxy. (Audit 2026-08-01, §2.)
-        let dhcp_socket = match dhcp::DhcpServer::bind(&dhcp_listen, &ifname).await {
-            Ok(s) => s,
-            Err(e) => anyhow::bail!(
-                "profile '{}': {e}. Clients of this profile would get no lease at all. Free the \
-                 port (`ss -lunp | grep ':67 '`) or set dhcp.enabled = false.",
-                name
-            ),
-        };
-        log::info!(
-            "DHCP server for profile '{}' starting on {} (interface '{}'; Linux receives broadcast on device-scoped UDP/67)",
-            name,
-            dhcp_listen,
-            ifname
-        );
-        let label = format!("profile '{name}' DHCP server on {dhcp_listen}");
-        service_set.spawn(async move {
-            Arc::new(dhcp_server)
-                .run(&dhcp_listen, dhcp_socket)
-                .await
-                .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
-        });
-    }
+    start_profile_dhcp(
+        &profile,
+        &pcfg,
+        &ifname,
+        profile_subnet,
+        dhcp_journal,
+        service_set,
+    )
+    .await?;
 
     // Listeners (#12): the primary bind + any extra `listen` specs, all sharing this ONE
     // profile (TUN / pool / identity / users). Each runs its own accept loop concurrently.
@@ -9999,6 +10106,20 @@ pool.cidr = 10.{net}.0.0/24
             validate_profiles(&cfg(true, 0)).is_err(),
             "and still rejected when DNS is on"
         );
+    }
+
+    #[test]
+    fn implicit_dns_listener_follows_the_configured_tun_address() {
+        let input = "[profile:custom]\ntun.address = 10.77.0.1\npool.cidr = 10.77.0.0/24\ndns.enabled = true\n";
+        let config = crate::config::parse_server_config(input).unwrap();
+        assert_eq!(config.profiles[0].dns.listen, "10.77.0.1");
+        validate_profiles(&config).unwrap();
+        let explicit =
+            crate::config::parse_server_config(&format!("{input}dns.listen = 10.9.0.1\n")).unwrap();
+        assert!(validate_profiles(&explicit)
+            .unwrap_err()
+            .to_string()
+            .contains("must equal tun.address"));
     }
 
     #[test]

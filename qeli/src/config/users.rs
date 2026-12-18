@@ -196,6 +196,8 @@ fn validate_users_instance_names(doc: &crate::config::format::IniDoc) -> anyhow:
     Ok(())
 }
 
+const MAX_USERS_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 impl UsersDb {
     /// Validate access-control values that cannot be represented by the INI
     /// parser's scalar type checks. A typo here must refuse the database rather
@@ -252,8 +254,9 @@ impl UsersDb {
     }
 
     pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let content = std::fs::read_to_string(path.as_ref())?;
-        Self::parse_strict(&content, path)
+        let (contents, _) =
+            crate::config_source::load_bounded(path.as_ref(), MAX_USERS_FILE_BYTES)?.into_parts();
+        Self::parse_strict(&contents, path)
     }
 
     pub fn find_user(&self, username: &str) -> Option<&UserEntry> {
@@ -274,7 +277,12 @@ impl UsersDb {
     /// всем. `write_atomic` сохраняет права исходного файла (0600 не расширяется).
     pub fn save(&self, path: impl AsRef<Path>) -> anyhow::Result<()> {
         self.validate_network_fields()?;
-        crate::util::write_atomic_private(path, self.to_ini_string().as_bytes())
+        let contents = self.to_ini_string();
+        anyhow::ensure!(
+            contents.len() as u64 <= MAX_USERS_FILE_BYTES,
+            "users database exceeds {MAX_USERS_FILE_BYTES} bytes"
+        );
+        crate::util::write_atomic_private(path, contents.as_bytes())
     }
 
     /// Apply one change to the users file as a cross-process read-modify-write.
@@ -318,61 +326,19 @@ impl UsersDb {
         // empty DB, because the `save()` below would then persist that empty DB over the
         // real users file — wiping every account. Distinguish NotFound (ok → default)
         // from any other read/parse error (abort the write, leave the file untouched).
-        let mut db = match std::fs::read_to_string(path) {
-            Ok(content) => {
-                let doc = crate::config::format::IniDoc::parse(&content).map_err(|e| {
-                    anyhow::anyhow!(
-                        "refusing to modify the users DB: '{}' is present but unparseable ({e}) \
-                         — not overwriting it with an empty database",
-                        path.display()
-                    )
-                })?;
-                // The WRITE path must be at least as strict as the load path.
-                //
-                // `load()` refuses a file with unreadable values, because a limit that will
-                // not parse falls back to 0 and 0 means NO LIMIT. This path only checked that
-                // the file was syntactically parseable — so a file the server would refuse to
-                // start on could still be opened here through the panel or `add-client`,
-                // silently converted (`max_sessions = ten` → 0), and then written BACK by the
-                // `save()` below. The unreadable value would be gone from the file and the
-                // restriction gone with it, having passed through the one code path that
-                // holds the write lock. A read-only refusal on one side and a rewrite on the
-                // other is worse than either being lenient. (Audit 2026-08-02, §3 of the
-                // follow-up.)
-                // ORDER MATTERS, and getting it wrong makes both checks silently vacuous:
-                // `bad_values` and the read-tracking behind `unread_keys` are populated BY the
-                // readers inside `from_ini`, so asking a freshly-parsed document reports
-                // nothing at all. The load path above has always done this correctly; this one
-                // asked first and answered into the void, which is worse than not checking —
-                // it looks checked.
-                validate_users_instance_names(&doc)?;
-                let db = UsersDb::from_ini(&doc);
-                let bad = doc.bad_values();
-                if !bad.is_empty() {
-                    anyhow::bail!(
-                        "refusing to modify the users DB: '{}' has {} unreadable value(s), and \
-                         saving would replace them with defaults that mean NO LIMIT:\n  {}",
-                        path.display(),
-                        bad.len(),
-                        bad.join("\n  ")
-                    );
-                }
-                // Same reasoning as the value check above, and the same reason it belongs on
-                // the WRITE path too: a misspelled key is invisible to the codec that rewrites
-                // this file, so saving would drop the line and take the operator's last clue
-                // with it.
-                reject_unread_keys(&doc, path)?;
-                db.validate_network_fields()?;
-                db
+        let mut db = match Self::load(path) {
+            Ok(db) => db,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                UsersDb::default()
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => UsersDb::default(),
-            Err(e) => {
-                return Err(anyhow::anyhow!(
-                    "refusing to modify the users DB: cannot read '{}' ({e}) — not \
-                     overwriting it with an empty database",
-                    path.display()
-                ));
-            }
+            Err(error) => anyhow::bail!(
+                "refusing to modify the users DB at '{}': {error:#}",
+                path.display()
+            ),
         };
         db.validate_access_controls()?;
         let out = change(&mut db)?;

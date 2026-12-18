@@ -5,6 +5,7 @@ use crate::config::server::DnsConfig;
 use crate::dns_resolver::{apply_udp_size_limit, resolve, DnsTransport};
 pub(crate) use crate::dns_resolver::{compile_blocklist, new_cache};
 pub use crate::dns_resolver::{DnsBlocklist, DnsCache};
+use crate::listener_retry::ReceiveRetry;
 use crate::profile_tasks::ProfileTasks;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -27,6 +28,7 @@ const MAX_INFLIGHT: usize = 512;
 /// resolver that does not exist. Names then simply stopped resolving with nothing pointing at
 /// the cause. Binding here lets the caller fail the profile BEFORE it advertises a resolver it
 /// cannot provide. (Audit 2026-08-01, §4.)
+#[cfg(test)]
 pub async fn bind_dns_proxy(dns_cfg: &DnsConfig) -> anyhow::Result<UdpSocket> {
     bind_dns_proxy_at(dns_cfg, &dns_cfg.listen).await
 }
@@ -46,6 +48,7 @@ pub async fn bind_dns_proxy_at(dns_cfg: &DnsConfig, listen: &str) -> anyhow::Res
 /// would have turned every oversized answer into a failed lookup, which is why the UDP path
 /// used to forward answers whole regardless of size. Binding it is what makes the TC path in
 /// `apply_udp_size_limit` truthful. (Audit 2026-08-01, §10.)
+#[cfg(test)]
 pub async fn bind_dns_proxy_tcp(dns_cfg: &DnsConfig) -> anyhow::Result<TcpListener> {
     bind_dns_proxy_tcp_at(dns_cfg, &dns_cfg.listen).await
 }
@@ -67,19 +70,30 @@ pub(crate) async fn run_dns_proxy_tcp(
     listener: TcpListener,
     tasks: ProfileTasks,
 ) -> anyhow::Result<()> {
+    run_dns_proxy_tcp_with_capacity(policy, listener, tasks, MAX_INFLIGHT).await
+}
+
+async fn run_dns_proxy_tcp_with_capacity(
+    policy: watch::Sender<Arc<QueryPolicy>>,
+    listener: TcpListener,
+    tasks: ProfileTasks,
+    capacity: usize,
+) -> anyhow::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     // The same in-flight bound as UDP, for the same reason: a flood must be refused rather
     // than parked. TCP additionally bounds itself by the accept queue.
-    let sem = Arc::new(Semaphore::new(MAX_INFLIGHT));
+    let sem = Arc::new(Semaphore::new(capacity));
+    let mut retry = ReceiveRetry::default();
     loop {
         let (mut stream, _peer) = match listener.accept().await {
-            Ok(v) => v,
-            Err(e) => {
-                log::warn!("DNS proxy (tcp) accept error: {} — continuing", e);
+            Ok(value) => value,
+            Err(error) => {
+                retry.failed("DNS TCP accept", error).await?;
                 continue;
             }
         };
+        retry.received();
         let Ok(permit) = sem.clone().try_acquire_owned() else {
             continue; // at capacity: dropping the connection is the bound
         };
@@ -156,16 +170,16 @@ pub(crate) async fn run_dns_proxy(
     // ONE buffer for the whole accept loop, so the ceiling costs 64 KiB per profile, once.
     // (Audit 2026-08-01, §10.)
     let mut buf = vec![0u8; 65_535];
+    let mut retry = ReceiveRetry::default();
     loop {
         let (n, src) = match socket.recv_from(&mut buf).await {
             Ok(v) => v,
-            Err(e) => {
-                // A transient recv error must not tear down the whole DNS proxy for the
-                // profile (mirrors the UDP data-plane worker's log-and-continue).
-                log::warn!("DNS proxy recv error: {} — continuing", e);
+            Err(error) => {
+                retry.failed("DNS UDP receive", error).await?;
                 continue;
             }
         };
+        retry.received();
         // A valid DNS message has at least the 12-byte header.
         if n < 12 {
             continue;
@@ -302,6 +316,15 @@ mod tests {
 
     impl Proxy {
         async fn start(listen: &str, upstream: Vec<String>, timeout_secs: u64) -> Self {
+            Self::with_capacity(listen, upstream, timeout_secs, MAX_INFLIGHT).await
+        }
+
+        async fn with_capacity(
+            listen: &str,
+            upstream: Vec<String>,
+            timeout_secs: u64,
+            capacity: usize,
+        ) -> Self {
             let mut cfg = DnsConfig {
                 enabled: true,
                 listen: listen.into(),
@@ -326,9 +349,12 @@ mod tests {
             services
                 .services
                 .spawn(run_dns_proxy(policy.clone(), udp, tasks.clone()));
-            services
-                .services
-                .spawn(run_dns_proxy_tcp(policy.clone(), tcp, tasks.clone()));
+            services.services.spawn(run_dns_proxy_tcp_with_capacity(
+                policy.clone(),
+                tcp,
+                tasks.clone(),
+                capacity,
+            ));
             Self {
                 addr,
                 cfg,
@@ -631,15 +657,16 @@ mod tests {
 
     #[tokio::test]
     async fn tcp_capacity_is_bounded_and_recovers_after_disconnect() {
-        let mut proxy = Proxy::start("127.0.0.1", vec![], 30).await;
+        const CAPACITY: u16 = 4;
+        let mut proxy = Proxy::with_capacity("127.0.0.1", vec![], 30, CAPACITY.into()).await;
         let mut connections = Vec::new();
-        for id in 0..MAX_INFLIGHT {
+        for id in 0..CAPACITY {
             let mut client = TcpStream::connect(proxy.addr).await.unwrap();
             client
-                .write_all(&framed(&query(id as u16, "blocked.test")))
+                .write_all(&framed(&query(id, "blocked.test")))
                 .await
                 .unwrap();
-            assert_blocked(&read_answer(&mut client).await, id as u16);
+            assert_blocked(&read_answer(&mut client).await, id);
             connections.push(client);
         }
         let mut refused = TcpStream::connect(proxy.addr).await.unwrap();

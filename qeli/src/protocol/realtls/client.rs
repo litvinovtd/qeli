@@ -190,18 +190,6 @@ pub async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
     client_handshake_inner(stream, ephemeral, session_id, sni, false, "", 0).await
 }
 
-/// REALITY-TLS handshake with a single-segment, X25519-only ClientHello.
-/// Intended for paths whose DPI drops the tail of the browser-sized hybrid
-/// ClientHello before the server can read the REALITY discriminator.
-pub async fn client_handshake_compact<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-    ephemeral: Keypair,
-    session_id: [u8; 32],
-    sni: &str,
-) -> io::Result<EstablishedTls> {
-    client_handshake_inner(stream, ephemeral, session_id, sni, true, "", 0).await
-}
-
 /// REALITY-TLS handshake with optional ClientHello write splitting. The bytes
 /// on the TCP stream remain a standards-compliant ClientHello. Writes and their
 /// timing change; the network stack still chooses the actual segment boundaries.

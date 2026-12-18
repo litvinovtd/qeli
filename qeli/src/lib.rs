@@ -20,6 +20,10 @@ pub mod logging;
 mod outbound_status;
 pub mod util;
 
+#[cfg(any(test, all(target_os = "linux", feature = "server")))]
+#[path = "server/listener_retry.rs"]
+mod listener_retry;
+
 // Resolver wire/cache/upstream code has no Linux dependencies. Compile it in host tests
 // too; GUI native release libraries keep it excluded and Linux owns the socket lifecycle.
 #[cfg(any(test, all(target_os = "linux", feature = "server")))]

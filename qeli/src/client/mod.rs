@@ -1440,13 +1440,13 @@ impl CorePathController {
     pub(crate) fn bind_candidate_socket(
         &self,
         candidate: &PreparedPathCandidate,
-        socket_fd: i64,
+        socket: &socket2::Socket,
     ) -> anyhow::Result<PathAckFuture> {
         let (_, receiver) = self.with_core(|core| {
-            core.request_candidate_socket_binding(
+            core.request_owned_candidate_socket_binding(
                 candidate.update.generation,
                 candidate.candidate_id,
-                socket_fd,
+                socket,
             )
         })?;
         Ok(path_ack_future(receiver, "BIND_SOCKET"))
@@ -1511,6 +1511,7 @@ impl Drop for CandidateRpfLease {
 
 #[cfg(all(feature = "experimental-roaming", target_os = "linux"))]
 struct PreparedLinuxPath {
+    connected_peer: Option<std::net::SocketAddr>,
     routes: route::LinuxPreparedPathRoutes,
     // Held only while the old /32 carrier bypass can make the new path asymmetric.
     _rpf: Option<CandidateRpfLease>,
@@ -1521,7 +1522,6 @@ pub(crate) struct LinuxPathController {
     core: Arc<std::sync::Mutex<ClientCore>>,
     shared: CorePathController,
     tunnel_interface: String,
-    server_port: u16,
     prepared_routes: std::sync::Mutex<Option<PreparedLinuxPath>>,
     route_owner: std::sync::Mutex<Option<route::RouteScope>>,
     same_network_nat_failure_tx: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<()>>>,
@@ -1530,16 +1530,11 @@ pub(crate) struct LinuxPathController {
 
 #[cfg(all(feature = "experimental-roaming", target_os = "linux"))]
 impl LinuxPathController {
-    fn new(
-        core: Arc<std::sync::Mutex<ClientCore>>,
-        tunnel_interface: String,
-        server_port: u16,
-    ) -> Self {
+    fn new(core: Arc<std::sync::Mutex<ClientCore>>, tunnel_interface: String) -> Self {
         Self {
             shared: CorePathController::new(core.clone()),
             core,
             tunnel_interface,
-            server_port,
             prepared_routes: std::sync::Mutex::new(None),
             route_owner: std::sync::Mutex::new(None),
             same_network_nat_failure_tx: std::sync::Mutex::new(None),
@@ -1625,6 +1620,7 @@ impl LinuxPathController {
                 };
                 *current = Some(PreparedLinuxPath {
                     routes: prepared,
+                    connected_peer: None,
                     _rpf: rpf,
                 });
                 Ok(())
@@ -1667,14 +1663,9 @@ impl LinuxPathController {
                 {
                     anyhow::bail!("COMMIT_PATH does not match the prepared Linux candidate");
                 }
-                let address = command
-                    .path
-                    .compatible_resolved_addresses()
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("COMMIT_PATH has no compatible carrier address")
-                    })?;
+                let peer = prepared.connected_peer.ok_or_else(|| {
+                    anyhow::anyhow!("COMMIT_PATH has no connected carrier socket")
+                })?;
                 let previous_carriers = active_carrier_ips();
                 // Exit-node forwarding is WAN-dependent, unlike the qeli carrier itself.
                 // Refresh each active inner family's current default uplink before publishing
@@ -1684,9 +1675,9 @@ impl LinuxPathController {
                 prepared.routes.commit_with(&previous_carriers, || {
                     gateway::refresh_exit_paths_if_active(&self.tunnel_interface)
                 })?;
-                mark_carrier_candidates_pinned(&[address]);
+                mark_carrier_candidates_pinned(&[peer.ip()]);
                 // Fresh Direct Peer reservations need the UDP observer on the committed path.
-                note_connected_socket(std::net::SocketAddr::new(address, self.server_port));
+                note_connected_socket(peer);
                 #[cfg(feature = "experimental-peer-client")]
                 peer_socket::primary_path_committed();
                 *current = None;
@@ -1846,13 +1837,41 @@ impl PathController for LinuxPathController {
     fn bind_candidate_socket(
         &self,
         candidate: &PreparedPathCandidate,
-        socket_fd: i64,
+        socket: &socket2::Socket,
     ) -> anyhow::Result<PathAckFuture> {
         let _dispatch =
             crate::util::lock_or_recover(&self.dispatch_lock, "client::linux_path_dispatch");
-        let result = self.shared.bind_candidate_socket(candidate, socket_fd)?;
+        let result = self.shared.bind_candidate_socket(candidate, socket)?;
         self.dispatch_pending(PathCommandAction::BindSocket, candidate.candidate_id)?;
         Ok(result)
+    }
+
+    fn note_candidate_connected(
+        &self,
+        candidate: &PreparedPathCandidate,
+        peer: std::net::SocketAddr,
+    ) -> anyhow::Result<()> {
+        let mut current =
+            crate::util::lock_or_recover(&self.prepared_routes, "client::linux_prepared_routes");
+        let prepared = current
+            .as_mut()
+            .filter(|prepared| {
+                prepared.routes.candidate_id == candidate.candidate_id
+                    && prepared.routes.generation == candidate.update.generation
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!("candidate disappeared before recording its connected peer")
+            })?;
+        anyhow::ensure!(
+            prepared
+                .routes
+                .routes
+                .iter()
+                .any(|route| route.remote == peer.ip()),
+            "connected carrier {peer} has no prepared bypass"
+        );
+        prepared.connected_peer = Some(peer);
+        Ok(())
     }
 
     fn commit_candidate_path(
@@ -1900,8 +1919,15 @@ pub(crate) trait PathController: Send + Sync {
     fn bind_candidate_socket(
         &self,
         candidate: &PreparedPathCandidate,
-        socket_fd: i64,
+        socket: &socket2::Socket,
     ) -> anyhow::Result<PathAckFuture>;
+    fn note_candidate_connected(
+        &self,
+        _candidate: &PreparedPathCandidate,
+        _peer: std::net::SocketAddr,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn commit_candidate_path(
         &self,
         candidate: &PreparedPathCandidate,
@@ -2463,7 +2489,6 @@ impl LinuxCoreAdapter {
         let path_controller = Arc::new(LinuxPathController::new(
             core.clone(),
             config.tun.name.clone(),
-            config.server.port,
         ));
         let counters = Arc::new(RuntimeCounters::default());
         let (identity_verifier, identity_worker) = if config.auth.server_public_key.is_none() {
@@ -4044,96 +4069,15 @@ fn tcp_carrier_bind_address(
     ))
 }
 
-#[cfg(all(target_os = "linux", feature = "experimental-roaming"))]
-async fn connect_tcp_path_candidate(
-    config: &crate::config::client::ClientConfig,
-    total: Duration,
-    label: &str,
-    candidate: &PreparedPathCandidate,
-    path_controller: &dyn PathController,
-) -> anyhow::Result<TcpStream> {
-    let deadline = tokio::time::Instant::now() + total;
-    // The core accepts one BIND_SOCKET for one prepared candidate. Use the first validated,
-    // family-compatible address exactly as native adapters do; another address needs a fresh
-    // PathUpdate/candidate rather than silently binding a different fd outside the transaction.
-    let remote_ip = candidate
-        .update
-        .compatible_resolved_addresses()
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("candidate path has no compatible carrier address"))?;
-    let remote = std::net::SocketAddr::new(remote_ip, config.server.port);
-    let socket = crate::transport_core::carrier::open_candidate_for(config, remote_ip)?;
-    let binding = path_controller.bind_candidate_socket(
-        candidate,
-        crate::transport_core::carrier::candidate_socket_handle(&socket)?,
-    )?;
-    tokio::time::timeout(total.min(PATH_ACK_TIMEOUT), binding)
-        .await
-        .map_err(|_| anyhow::anyhow!("BIND_SOCKET acknowledgement timed out"))??;
-    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-    if remaining.is_zero() {
-        anyhow::bail!("{label} candidate connect deadline expired after BIND_SOCKET");
-    }
-    match crate::transport_core::carrier::connect_to(socket, config, remote, remaining).await? {
-        crate::transport_core::carrier::ConnectedCarrier::Tcp(stream) => {
-            log::info!(
-                "{label} connected candidate {} through {}",
-                candidate.candidate_id,
-                remote
-            );
-            Ok(stream)
-        }
-        crate::transport_core::carrier::ConnectedCarrier::Udp(_) => {
-            anyhow::bail!("{label} candidate unexpectedly produced a UDP carrier")
-        }
-    }
-}
+#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+mod roaming_dial;
+#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+mod udp_handover;
 
 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-pub(crate) async fn connect_udp_path_candidate(
-    config: &crate::config::client::ClientConfig,
-    total: Duration,
-    candidate: &PreparedPathCandidate,
-    path_controller: &dyn PathController,
-) -> anyhow::Result<UdpSocket> {
-    let deadline = tokio::time::Instant::now() + total;
-    // PREPARE_PATH supplied addresses resolved through this exact physical network. Like TCP,
-    // one candidate owns one BIND_SOCKET transaction, so do not silently try a second address
-    // with an fd the platform already bound to the first network generation.
-    let remote_ip = candidate
-        .update
-        .compatible_resolved_addresses()
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("candidate path has no compatible carrier address"))?;
-    let remote = std::net::SocketAddr::new(remote_ip, config.server.port);
-    let socket = crate::transport_core::carrier::open_candidate_for(config, remote_ip)?;
-    let binding = path_controller.bind_candidate_socket(
-        candidate,
-        crate::transport_core::carrier::candidate_socket_handle(&socket)?,
-    )?;
-    tokio::time::timeout(total.min(PATH_ACK_TIMEOUT), binding)
-        .await
-        .map_err(|_| anyhow::anyhow!("BIND_SOCKET acknowledgement timed out"))??;
-    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-    if remaining.is_zero() {
-        anyhow::bail!("UDP candidate connect deadline expired after BIND_SOCKET");
-    }
-    match crate::transport_core::carrier::connect_to(socket, config, remote, remaining).await? {
-        crate::transport_core::carrier::ConnectedCarrier::Udp(socket) => {
-            log::info!(
-                "UDP connected candidate {} through {}",
-                candidate.candidate_id,
-                remote
-            );
-            Ok(socket)
-        }
-        crate::transport_core::carrier::ConnectedCarrier::Tcp(_) => {
-            anyhow::bail!("UDP candidate unexpectedly produced a TCP carrier")
-        }
-    }
-}
+pub(crate) use roaming_dial::connect_tcp_path_candidate;
+#[cfg(all(test, feature = "experimental-roaming", any(unix, windows)))]
+use roaming_dial::connect_udp_path_candidate;
 
 #[cfg(target_os = "linux")]
 async fn connect_tcp_candidates(
@@ -4282,6 +4226,7 @@ mod linux_candidate_dialer_tests {
 
     struct RecordingPathController {
         bound: Arc<AtomicBool>,
+        binds: std::sync::atomic::AtomicUsize,
     }
 
     impl PathController for RecordingPathController {
@@ -4296,9 +4241,10 @@ mod linux_candidate_dialer_tests {
         fn bind_candidate_socket(
             &self,
             _candidate: &PreparedPathCandidate,
-            socket_fd: i64,
+            socket: &socket2::Socket,
         ) -> anyhow::Result<PathAckFuture> {
-            assert!(socket_fd >= 0);
+            assert!(crate::transport_core::carrier::candidate_socket_handle(socket)? >= 0);
+            self.binds.fetch_add(1, Ordering::Relaxed);
             self.bound.store(true, Ordering::Release);
             Ok(Box::pin(async { Ok(()) }))
         }
@@ -4347,6 +4293,7 @@ mod linux_candidate_dialer_tests {
         let bound = Arc::new(AtomicBool::new(false));
         let controller = RecordingPathController {
             bound: bound.clone(),
+            binds: Default::default(),
         };
         let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
 
@@ -4360,6 +4307,62 @@ mod linux_candidate_dialer_tests {
         .await
         .unwrap();
         assert!(bound.load(Ordering::Acquire));
+        assert_eq!(
+            stream.peer_addr().unwrap().ip(),
+            "127.0.0.1".parse::<std::net::IpAddr>().unwrap()
+        );
+        accept.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tcp_candidate_dials_the_second_address_with_a_fresh_binding() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = crate::config::parse_client_config_strict(&format!(
+            "[qeli]\nserver = 198.51.100.99:{port}\nproto = tcp\nuser = test\npass = secret\nkey = 1111111111111111111111111111111111111111111111111111111111111111\nmode = fake-tls\n"
+        ))
+        .unwrap();
+        let candidate = PreparedPathCandidate {
+            candidate_id: 9,
+            update: PathUpdate {
+                generation: 7,
+                update_id: 3,
+                platform_path_id: "test-loopback".into(),
+                reason: PathUpdateReason::ManualProbe,
+                network_token: None,
+                interface_index: Some(1),
+                local_addresses: vec!["127.0.0.1".into()],
+                resolved_addresses: vec![
+                    PathResolution {
+                        address: "127.0.0.2".into(),
+                        ttl_secs: 10,
+                    },
+                    PathResolution {
+                        address: "127.0.0.1".into(),
+                        ttl_secs: 10,
+                    },
+                ],
+                flags: PathUpdateFlags::default(),
+            },
+        };
+        let bound = Arc::new(AtomicBool::new(false));
+        let controller = RecordingPathController {
+            bound: bound.clone(),
+            binds: Default::default(),
+        };
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+
+        let stream = connect_tcp_path_candidate(
+            &config,
+            Duration::from_secs(2),
+            "test TCP",
+            &candidate,
+            &controller,
+        )
+        .await
+        .unwrap();
+        assert!(bound.load(Ordering::Acquire));
+        assert_eq!(controller.binds.load(Ordering::Relaxed), 2);
         assert_eq!(
             stream.peer_addr().unwrap().ip(),
             "127.0.0.1".parse::<std::net::IpAddr>().unwrap()
@@ -4395,6 +4398,7 @@ mod linux_candidate_dialer_tests {
         let bound = Arc::new(AtomicBool::new(false));
         let controller = RecordingPathController {
             bound: bound.clone(),
+            binds: Default::default(),
         };
 
         let socket =
@@ -6950,6 +6954,93 @@ where
     stream_sender
 }
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows"
+))]
+fn effective_data_obfuscation(
+    local: &crate::config::client::ClientObfuscationConfig,
+    pushed: Option<&crate::config::PushedObf>,
+) -> crate::config::client::ClientObfuscationConfig {
+    let mut selected = local.clone();
+    if let Some(pushed) = pushed {
+        selected.padding = pushed.padding.clone();
+        selected.heartbeat = pushed.heartbeat.clone();
+        selected.traffic_normalization = pushed.traffic_normalization.clone();
+        selected.traffic_shaping = pushed.traffic_shaping.clone();
+    }
+    selected
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows"
+))]
+struct TcpBonding {
+    target: usize,
+    stable_stream_width: Option<u32>,
+    token_bytes: Vec<u8>,
+    bonding: bool,
+    bonded_uplink_pool: Option<crate::transport_core::buffer_pool::BufferPool>,
+    uplink_queue_capacity: usize,
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows"
+))]
+fn prepare_tcp_bonding(
+    max_streams: u32,
+    resume: bool,
+    session_token: &str,
+    recordizer: Option<&crate::protocol::recordizer::RuntimeConfig>,
+) -> anyhow::Result<TcpBonding> {
+    // Stream-bonding plan. `max_streams` is the server's hard ceiling.
+    let target = if max_streams > 1 {
+        max_streams as usize
+    } else {
+        1
+    };
+    // TCP_RESUME_V2 gives both peers the same stable logical-slot namespace. Keep that fixed
+    // width for flow placement even while the live carrier set temporarily shrinks or grows.
+    let stable_stream_width = resume.then(|| u32::try_from(target).unwrap_or(u32::MAX).max(1));
+    let token_bytes = hex_to_bytes(session_token);
+    let bonding = target > 1 && !token_bytes.is_empty();
+    // Snapshot bonded packets into one fixed pool before queuing them. Queues must
+    // release TUN buffers (and FIFO Wintun ring reservations) even when one writer
+    // is blocked. One 4 MiB budget serves all streams; there is no fallback allocation.
+    let bonded_uplink_pool = if bonding {
+        let (buffer_count, slot_bytes) = bonded_uplink_pool_layout(recordizer);
+        Some(crate::transport_core::buffer_pool::BufferPool::new(
+            buffer_count,
+            slot_bytes,
+        )?)
+    } else {
+        None
+    };
+    let uplink_queue_capacity = bonded_uplink_pool.as_ref().map_or(4096, |pool| {
+        crate::transport_core::buffer_pool::bonded_queue_capacity(pool.buffer_count(), max_streams)
+    });
+
+    Ok(TcpBonding {
+        target,
+        stable_stream_width,
+        token_bytes,
+        bonding,
+        bonded_uplink_pool,
+        uplink_queue_capacity,
+    })
+}
+
 pub(crate) async fn run_tcp_tunnel<S>(
     mut stream: S,
     connector: StreamConnector<S>,
@@ -7098,13 +7189,7 @@ where
     // (padding / heartbeat / traffic-normalization) overridden by whatever the
     // server pushed, so the two ends always agree without the client carrying
     // them in its config.
-    let mut eff_obf = config.obfuscation.clone();
-    if let Some(po) = pushed_obf.as_ref() {
-        eff_obf.padding = po.padding.clone();
-        eff_obf.heartbeat = po.heartbeat.clone();
-        eff_obf.traffic_normalization = po.traffic_normalization.clone();
-        eff_obf.traffic_shaping = po.traffic_shaping.clone();
-    }
+    let eff_obf = effective_data_obfuscation(&config.obfuscation, pushed_obf.as_ref());
 
     // Bound once: the TUN is brought up with it, and it is reported to the server below so
     // the server's downlink respects it too (#13).
@@ -7139,34 +7224,19 @@ where
         })
         .transpose()
         .map_err(|error| anyhow::anyhow!("invalid negotiated recordizer: {error}"))?;
-    // Stream-bonding plan. `max_streams` is the server's hard ceiling.
-    let target = if max_streams > 1 {
-        max_streams as usize
-    } else {
-        1
-    };
-    // TCP_RESUME_V2 gives both peers the same stable logical-slot namespace. Keep that fixed
-    // width for flow placement even while the live carrier set temporarily shrinks or grows.
-    let stable_stream_width = tcp_resume
-        .as_ref()
-        .map(|_| u32::try_from(target).unwrap_or(u32::MAX).max(1));
-    let token_bytes = hex_to_bytes(&session_token);
-    let bonding = target > 1 && !token_bytes.is_empty();
-    // Snapshot bonded packets into one fixed pool before queuing them. Queues must
-    // release TUN buffers (and FIFO Wintun ring reservations) even when one writer
-    // is blocked. One 4 MiB budget serves all streams; there is no fallback allocation.
-    let bonded_uplink_pool = if bonding {
-        let (buffer_count, slot_bytes) = bonded_uplink_pool_layout(recordizer.as_ref());
-        Some(crate::transport_core::buffer_pool::BufferPool::new(
-            buffer_count,
-            slot_bytes,
-        )?)
-    } else {
-        None
-    };
-    let uplink_queue_capacity = bonded_uplink_pool.as_ref().map_or(4096, |pool| {
-        crate::transport_core::buffer_pool::bonded_queue_capacity(pool.buffer_count(), max_streams)
-    });
+    let TcpBonding {
+        target,
+        stable_stream_width,
+        token_bytes,
+        bonding,
+        bonded_uplink_pool,
+        uplink_queue_capacity,
+    } = prepare_tcp_bonding(
+        max_streams,
+        tcp_resume.is_some(),
+        &session_token,
+        recordizer.as_ref(),
+    )?;
 
     let mut plan = build_network_plan(config, core.next_generation(), &network)?;
     #[cfg(target_os = "linux")]
@@ -11682,58 +11752,6 @@ fn begin_udp_carrier_failure_recovery(
 }
 
 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-struct UdpClientLiveCandidate {
-    prepared: PreparedPathCandidate,
-    epoch: u64,
-    socket: Arc<crate::protocol::obfs::ObfsUdp>,
-    receive_task: crate::transport_core::tasks::TaskHandle,
-    udp_buffer: UdpBufferController,
-}
-
-#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-impl UdpClientLiveCandidate {
-    fn new(
-        prepared: PreparedPathCandidate,
-        epoch: u64,
-        socket: Arc<crate::protocol::obfs::ObfsUdp>,
-        receive_task: crate::transport_core::tasks::TaskHandle,
-        udp_buffer: UdpBufferController,
-    ) -> Self {
-        Self {
-            prepared,
-            epoch,
-            socket,
-            receive_task,
-            udp_buffer,
-        }
-    }
-
-    fn prepared(&self) -> &PreparedPathCandidate {
-        &self.prepared
-    }
-
-    fn into_active(
-        self,
-    ) -> (
-        PreparedPathCandidate,
-        Arc<crate::protocol::obfs::ObfsUdp>,
-        crate::transport_core::tasks::TaskHandle,
-        UdpBufferController,
-    ) {
-        (
-            self.prepared,
-            self.socket,
-            self.receive_task,
-            self.udp_buffer,
-        )
-    }
-
-    async fn stop(mut self) {
-        self.receive_task.finish().await;
-    }
-}
-
-#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
 async fn send_udp_path_transmit(
     socket: &crate::protocol::obfs::ObfsUdp,
     client_tx: &mut PacketCodec,
@@ -11834,6 +11852,38 @@ async fn abort_failed_udp_handover(
 
 #[cfg(all(test, feature = "experimental-roaming", any(unix, windows)))]
 mod udp_wifi_handover_tests;
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows"
+))]
+fn udp_path_reports(
+    budget: Option<u16>,
+    mtu: Option<u16>,
+    build: Option<&[u8]>,
+) -> impl Iterator<Item = (&'static str, std::borrow::Cow<'_, [u8]>)> {
+    use std::borrow::Cow;
+    [
+        budget.map(|budget| {
+            (
+                "UDP payload budget",
+                Cow::Owned(crate::protocol::ctrl::udp_payload_budget_report(budget)),
+            )
+        }),
+        mtu.map(|mtu| {
+            (
+                "UDP MTU report",
+                Cow::Owned(crate::protocol::ctrl::mtu_report(mtu)),
+            )
+        }),
+        build.map(|build| ("client version", Cow::Borrowed(build))),
+    ]
+    .into_iter()
+    .flatten()
+}
 
 #[cfg(target_os = "linux")]
 async fn connect_and_run_udp(
@@ -12524,13 +12574,7 @@ pub(crate) async fn run_udp_tunnel(
     #[cfg(not(all(feature = "experimental-roaming", any(unix, windows))))]
     let observe_udp_path_updates = false;
 
-    let mut eff_obf = config.obfuscation.clone();
-    if let Some(po) = pushed_obf.as_ref() {
-        eff_obf.padding = po.padding.clone();
-        eff_obf.heartbeat = po.heartbeat.clone();
-        eff_obf.traffic_normalization = po.traffic_normalization.clone();
-        eff_obf.traffic_shaping = po.traffic_shaping.clone();
-    }
+    let eff_obf = effective_data_obfuscation(&config.obfuscation, pushed_obf.as_ref());
 
     log::info!("UDP: Auth OK, assigned IP: {}", client_ip);
     // The complete push journal is attached below after path-MTU probing, so every
@@ -13169,26 +13213,29 @@ pub(crate) async fn run_udp_tunnel(
             tasks.clone(),
         ));
     }
-    let (_candidate_connect_tx, mut candidate_connect_rx) =
-        mpsc::channel::<(PreparedPathCandidate, anyhow::Result<UdpSocket>)>(1);
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let mut candidate_connect_task: Option<crate::transport_core::tasks::TaskHandle> = None;
+    let (_candidate_connect_tx, mut candidate_connect_rx) =
+        mpsc::channel::<roaming_dial::UdpDialResult>(1);
+    #[cfg(not(all(feature = "experimental-roaming", any(unix, windows))))]
+    let (_candidate_connect_tx, mut candidate_connect_rx) = mpsc::channel::<()>(1);
     let mut candidate_tick = tokio::time::interval(Duration::from_millis(100));
     candidate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     candidate_tick.tick().await;
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let candidate_config = Arc::new(config.clone());
-    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let mut live_udp_candidate: Option<UdpClientLiveCandidate> = None;
-    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let mut udp_candidate_started = tokio::time::Instant::now();
+    let mut handover = udp_handover::UdpHandover::new(
+        config,
+        tasks.clone(),
+        _candidate_connect_tx,
+        received_tx.clone(),
+        receive_queue.clone(),
+        obfs_key,
+        runtime_counters.udp.clone(),
+    );
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
     let mut draining_udp_path: Option<UdpClientDrainingPath> = None;
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
     let mut same_network_nat_recovery =
         crate::transport_core::udp_roaming_client::UdpClientNatRecoveryPolicy::default();
-    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let mut early_candidate_data = ClientUdpEarlyDataQueue::default();
     let mut committed_early_data = std::collections::VecDeque::<ClientUdpReceivedDatagram>::new();
 
     #[cfg(target_os = "linux")]
@@ -13374,131 +13421,11 @@ pub(crate) async fn run_udp_tunnel(
                         draining.epoch
                     );
                 }
-                let superseded = live_udp_candidate.as_ref().and_then(|candidate| {
-                    (!path_controller
-                        .as_deref()
-                        .expect("enabled UDP handover retains path controller")
-                        .candidate_is_current(candidate.prepared()))
-                    .then_some(candidate.prepared().candidate_id)
-                });
-                if let Some(candidate_id) = superseded {
-                    let candidate = live_udp_candidate
-                        .take()
-                        .expect("superseded candidate was present");
-                    udp_roaming
-                        .as_mut()
-                        .expect("negotiated UDP handover retains roaming state")
-                        .abort_candidate(candidate_id);
-                    candidate.stop().await;
-                    log::info!(
-                        "UDP candidate {} superseded before validation completed",
-                        candidate_id
-                    );
-                }
-                if live_udp_candidate.is_some() {
-                    let retry = udp_roaming
-                        .as_mut()
-                        .expect("negotiated UDP handover retains roaming state")
-                        .retransmit_due(std::time::Instant::now());
-                    match retry {
-                        Ok(Some(transmit)) => {
-                            let candidate_socket = live_udp_candidate
-                                .as_ref()
-                                .expect("candidate checked above")
-                                .socket
-                                .clone();
-                            if let Err(error) = send_udp_path_transmit(
-                                &candidate_socket,
-                                &mut client_tx,
-                                &mut quic_pn,
-                                &transmit,
-                            )
-                            .await
-                            {
-                                let reason = format!("UDP candidate retransmit failed: {error}");
-                                let candidate = live_udp_candidate
-                                    .take()
-                                    .expect("candidate checked above");
-                                let prepared = candidate.prepared().clone();
-                                udp_roaming
-                                    .as_mut()
-                                    .expect("negotiated UDP handover retains roaming state")
-                                    .abort_candidate(prepared.candidate_id);
-                                candidate.stop().await;
-                                if abort_failed_udp_handover(
-                                    path_controller
-                                        .as_deref()
-                                        .expect("enabled UDP handover retains path controller"),
-                                    &prepared,
-                                    &reason,
-                                    last_rx_inst > udp_candidate_started,
-                                )
-                                .await {
-                                    break 'udp;
-                                }
-                                log::warn!(
-                                    "UDP path candidate {} failed: {}",
-                                    prepared.candidate_id,
-                                    error
-                                );
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            let reason = format!("UDP candidate validation expired: {error}");
-                            let candidate = live_udp_candidate
-                                .take()
-                                .expect("state candidate has a live socket candidate");
-                            let prepared = candidate.prepared().clone();
-                            udp_roaming
-                                .as_mut()
-                                .expect("negotiated UDP handover retains roaming state")
-                                .abort_candidate(prepared.candidate_id);
-                            candidate.stop().await;
-                            if abort_failed_udp_handover(
-                                path_controller
-                                    .as_deref()
-                                    .expect("enabled UDP handover retains path controller"),
-                                &prepared,
-                                &reason,
-                                last_rx_inst > udp_candidate_started,
-                            )
-                            .await {
-                                break 'udp;
-                            }
-                            log::warn!(
-                                "UDP path candidate {} expired: {}",
-                                prepared.candidate_id,
-                                error
-                            );
-                        }
-                    }
-                } else if candidate_connect_task.is_none() {
-                    let path_controller = path_controller
-                        .as_ref()
-                        .expect("enabled UDP handover retains path controller");
-                    if let Some(candidate) = path_controller.prepared_candidate() {
-                        udp_candidate_started = tokio::time::Instant::now();
-                        let config = candidate_config.clone();
-                        let controller = path_controller.clone();
-                        let outcome_tx = _candidate_connect_tx.clone();
-                        candidate_connect_task = Some(tasks.spawn_owned(async move {
-                            let timeout = Duration::from_secs(
-                                config.server.connection_timeout_secs.max(1),
-                            );
-                            let result = connect_udp_path_candidate(
-                                &config,
-                                timeout,
-                                &candidate,
-                                controller.as_ref(),
-                            )
-                            .await;
-                            let _ = outcome_tx.send((candidate, result)).await;
-                        }));
-                    }
-                }
-                if live_udp_candidate.is_none() {
-                    early_candidate_data.clear();
+                let controller = path_controller.as_ref().expect("enabled UDP handover retains path controller");
+                let roaming = udp_roaming.as_mut().expect("negotiated UDP handover retains roaming state");
+                let transmit = udp_handover::CandidateTransmit { codec: &mut client_tx, packet_number: &mut quic_pn };
+                if handover.tick(controller, roaming, transmit, last_rx_inst).await {
+                    break 'udp;
                 }
                 }
             }
@@ -13506,141 +13433,13 @@ pub(crate) async fn run_udp_tunnel(
             connected = candidate_connect_rx.recv(), if udp_handover_enabled => {
                 let _ = &connected;
                 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-                {
-                let Some((prepared, result)) = connected else { continue; };
-                if let Some(mut task) = candidate_connect_task.take() {
-                    task.finish().await;
-                }
-                let raw_candidate = match result {
-                    Ok(socket) => socket,
-                    Err(error) => {
-                        let reason = format!("UDP candidate connect failed: {error}");
-                        if abort_failed_udp_handover(
-                            path_controller
-                                .as_deref()
-                                .expect("enabled UDP handover retains path controller"),
-                            &prepared,
-                            &reason,
-                            last_rx_inst > udp_candidate_started,
-                        )
-                        .await {
-                            break 'udp;
-                        }
-                        log::warn!(
-                            "UDP path candidate {} connect failed: {}",
-                            prepared.candidate_id,
-                            error
-                        );
-                        continue;
-                    }
-                };
-                if !path_controller
-                    .as_deref()
-                    .expect("enabled UDP handover retains path controller")
-                    .candidate_is_current(&prepared)
-                {
-                    log::info!(
-                        "UDP candidate {} superseded while its socket was connecting",
-                        prepared.candidate_id
-                    );
-                    drop(raw_candidate);
-                    continue;
-                }
-                // The candidate keeps its controller/reservation through COMMIT; resetting it
-                // would lose FORCE state and could shrink a socket back to the OS ceiling.
-                let candidate_udp_buffer = UdpBufferController::configure_candidate(
-                    &raw_candidate,
-                    UdpBufferPolicy {
-                        send_bytes: config.performance.send_buffer_size,
-                        receive_bytes: config.performance.recv_buffer_size,
-                        automatic_receive: config.performance.recv_buffer_auto,
-                        client: true,
-                        max_receive_bytes: AUTO_MAX_RECV_BYTES,
-                    },
-                    runtime_counters.udp.clone(),
-                    "client UDP candidate",
-                    &udp_buffer,
-                );
-                let candidate_socket = Arc::new(crate::protocol::obfs::ObfsUdp::new(
-                    raw_candidate,
-                    obfs_key,
-                ));
-                let transmit = match udp_roaming
-                    .as_mut()
-                    .expect("negotiated UDP handover retains roaming state")
-                    .begin_candidate(prepared.candidate_id, rand::random(), std::time::Instant::now())
-                {
-                    Ok(transmit) => transmit,
-                    Err(error) => {
-                        let reason = format!("UDP candidate state rejected BIND: {error}");
-                        if abort_failed_udp_handover(
-                            path_controller
-                                .as_deref()
-                                .expect("enabled UDP handover retains path controller"),
-                            &prepared,
-                            &reason,
-                            last_rx_inst > udp_candidate_started,
-                        )
-                        .await {
-                            break 'udp;
-                        }
-                        continue;
-                    }
-                };
-                let epoch = udp_roaming
-                    .as_ref()
-                    .and_then(|roaming| roaming.candidate_epoch())
-                    .expect("begin_candidate publishes its epoch");
-                early_candidate_data.begin(epoch);
-                let receive_task = spawn_client_udp_receive_pump(
-                    candidate_socket.clone(),
-                    epoch,
-                    received_tx.clone(),
-                    &tasks,
-                    receive_queue.clone(),
-                );
-                live_udp_candidate = Some(UdpClientLiveCandidate::new(
-                    prepared.clone(),
-                    epoch,
-                    candidate_socket.clone(),
-                    receive_task,
-                    candidate_udp_buffer,
-                ));
-                if let Err(error) = send_udp_path_transmit(
-                    &candidate_socket,
-                    &mut client_tx,
-                    &mut quic_pn,
-                    &transmit,
-                )
-                .await
-                {
-                    let reason = format!("UDP PATH_INIT send failed: {error}");
-                    udp_roaming
-                        .as_mut()
-                        .expect("negotiated UDP handover retains roaming state")
-                        .abort_candidate(prepared.candidate_id);
-                    if let Some(candidate) = live_udp_candidate.take() {
-                        candidate.stop().await;
-                    }
-                    if abort_failed_udp_handover(
-                        path_controller
-                            .as_deref()
-                            .expect("enabled UDP handover retains path controller"),
-                        &prepared,
-                        &reason,
-                        last_rx_inst > udp_candidate_started,
-                    )
-                    .await {
+                if let Some(connected) = connected {
+                    let controller = path_controller.as_ref().expect("enabled UDP handover retains path controller");
+                    let roaming = udp_roaming.as_mut().expect("negotiated UDP handover retains roaming state");
+                    let transmit = udp_handover::CandidateTransmit { codec: &mut client_tx, packet_number: &mut quic_pn };
+                    if handover.connected(controller, roaming, transmit, connected, &udp_buffer, last_rx_inst).await {
                         break 'udp;
                     }
-                } else {
-                    log::info!(
-                        "UDP PATH_INIT sent for candidate {} ({}) at epoch {}",
-                        prepared.candidate_id,
-                        prepared.update.platform_path_id,
-                        epoch
-                    );
-                }
                 }
             }
             _ = tokio::time::sleep_until(mux_deadline),
@@ -13683,9 +13482,7 @@ pub(crate) async fn run_udp_tunnel(
                                 let path_controller = path_controller
                                     .as_deref()
                                     .expect("enabled UDP handover retains path controller");
-                                let candidate_in_flight = live_udp_candidate.is_some()
-                                    || candidate_connect_task.is_some()
-                                    || path_controller.prepared_candidate().is_some();
+                                let candidate_in_flight = handover.has_pending_path(path_controller);
                                 if begin_udp_carrier_failure_recovery(
                                     &mut same_network_nat_recovery,
                                     udp_roaming
@@ -14021,9 +13818,7 @@ pub(crate) async fn run_udp_tunnel(
                                 let path_controller = path_controller
                                     .as_deref()
                                     .expect("enabled UDP handover retains path controller");
-                                let candidate_in_flight = live_udp_candidate.is_some()
-                                    || candidate_connect_task.is_some()
-                                    || path_controller.prepared_candidate().is_some();
+                                let candidate_in_flight = handover.has_pending_path(path_controller);
                                 if begin_udp_carrier_failure_recovery(
                                     &mut same_network_nat_recovery,
                                     udp_roaming
@@ -14106,9 +13901,7 @@ pub(crate) async fn run_udp_tunnel(
                         if !udp_message_too_large(&error) && udp_handover_enabled {
                             let path_controller = path_controller.as_deref()
                                 .expect("enabled UDP handover retains path controller");
-                            let candidate_in_flight = live_udp_candidate.is_some()
-                                || candidate_connect_task.is_some()
-                                || path_controller.prepared_candidate().is_some();
+                            let candidate_in_flight = handover.has_pending_path(path_controller);
                             if begin_udp_carrier_failure_recovery(&mut same_network_nat_recovery,
                                 udp_roaming.as_ref().expect("enabled UDP handover retains roaming state"),
                                 path_controller, candidate_in_flight, "data send") {
@@ -14159,15 +13952,14 @@ pub(crate) async fn run_udp_tunnel(
                 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
                 let receive_path = classify_client_udp_receive_path(
                     active_path_epoch,
-                    live_udp_candidate
-                        .as_ref()
+                    handover.live()
                         .map(|candidate| candidate.epoch),
                     draining_path_epoch,
                     recv_buf.path_epoch,
                 );
                 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
                 if receive_path == ClientUdpReceivePath::Candidate {
-                    let candidate_matches = live_udp_candidate.as_ref().is_some_and(|candidate| {
+                    let candidate_matches = handover.live().is_some_and(|candidate| {
                         candidate.epoch == recv_buf.path_epoch
                             && path_controller
                                 .as_deref()
@@ -14202,7 +13994,7 @@ pub(crate) async fn run_udp_tunnel(
                         if !data_frag_enabled {
                             continue;
                         }
-                        if !early_candidate_data.push(recv_buf) {
+                        if !handover.early_data.push(recv_buf) {
                             log::error!(
                                 "UDP candidate DATA_FRAG reorder window exceeded; reconnecting"
                             );
@@ -14224,7 +14016,7 @@ pub(crate) async fn run_udp_tunnel(
                         Ok(Some(control)) => control,
                         Ok(None) => {
                             recv_buf.authenticated_plaintext = Some(packet.into_plaintext());
-                            if !early_candidate_data.push(recv_buf) {
+                            if !handover.early_data.push(recv_buf) {
                                 log::error!(
                                     "UDP candidate DATA reorder window exceeded; reconnecting"
                                 );
@@ -14252,31 +14044,12 @@ pub(crate) async fn run_udp_tunnel(
                         Ok(action) => action,
                         Err(error) => {
                             log::debug!("UDP candidate state rejected control: {error}");
-                            let candidate_id = live_udp_candidate
-                                .as_ref()
-                                .expect("candidate receive retains live socket")
-                                .prepared()
-                                .candidate_id;
-                            let state_still_matches = udp_roaming
-                                .as_ref()
-                                .and_then(|roaming| roaming.candidate_id())
-                                == Some(candidate_id);
-                            if !state_still_matches {
-                                let candidate = live_udp_candidate
-                                    .take()
-                                    .expect("candidate receive retains live socket");
-                                let prepared = candidate.prepared().clone();
-                                candidate.stop().await;
+                            let candidate = handover.live().expect("candidate receive retains live socket");
+                            let roaming = udp_roaming.as_mut().expect("candidate receive retains roaming state");
+                            if roaming.candidate_id() != Some(candidate.prepared().candidate_id) {
+                                let controller = path_controller.as_ref().expect("candidate receive retains path controller");
                                 let reason = format!("UDP candidate state expired: {error}");
-                                if abort_failed_udp_handover(
-                                    path_controller
-                                        .as_deref()
-                                        .expect("candidate receive retains path controller"),
-                                    &prepared,
-                                    &reason,
-                                    last_rx_inst > udp_candidate_started,
-                                )
-                                .await {
+                                if handover.reject_live(roaming, controller, last_rx_inst, &reason, false).await {
                                     break 'udp;
                                 }
                             }
@@ -14285,8 +14058,7 @@ pub(crate) async fn run_udp_tunnel(
                     };
                     match action {
                         crate::transport_core::udp_roaming_client::UdpClientPathAction::Transmit(transmit) => {
-                            let candidate_socket = live_udp_candidate
-                                .as_ref()
+                            let candidate_socket = handover.live()
                                 .expect("candidate action retains live socket")
                                 .socket
                                 .clone();
@@ -14299,31 +14071,15 @@ pub(crate) async fn run_udp_tunnel(
                             .await
                             {
                                 let reason = format!("UDP PATH_RESPONSE send failed: {error}");
-                                let candidate = live_udp_candidate
-                                    .take()
-                                    .expect("candidate action retains live socket");
-                                let prepared = candidate.prepared().clone();
-                                udp_roaming
-                                    .as_mut()
-                                    .expect("candidate action retains roaming state")
-                                    .abort_candidate(prepared.candidate_id);
-                                candidate.stop().await;
-                                if abort_failed_udp_handover(
-                                    path_controller
-                                        .as_deref()
-                                        .expect("enabled UDP handover retains path controller"),
-                                    &prepared,
-                                    &reason,
-                                    last_rx_inst > udp_candidate_started,
-                                )
-                                .await {
+                                let controller = path_controller.as_ref().expect("candidate response retains path controller");
+                                let roaming = udp_roaming.as_mut().expect("candidate response retains roaming state");
+                                if handover.reject_live(roaming, controller, last_rx_inst, &reason, false).await {
                                     break 'udp;
                                 }
                             }
                         }
                         crate::transport_core::udp_roaming_client::UdpClientPathAction::CommitReady(commit) => {
-                            let candidate = live_udp_candidate
-                                .as_mut()
+                            let candidate = handover.live_mut()
                                 .expect("commit action retains live socket");
                             let prepared = candidate.prepared().clone();
                             if commit.candidate_id() != candidate.prepared().candidate_id
@@ -14337,14 +14093,8 @@ pub(crate) async fn run_udp_tunnel(
                                 .expect("candidate commit retains path controller")
                                 .candidate_is_current(&prepared)
                             {
-                                let candidate = live_udp_candidate
-                                    .take()
-                                    .expect("superseded commit candidate was present");
-                                udp_roaming
-                                    .as_mut()
-                                    .expect("superseded commit retains roaming state")
-                                    .abort_candidate(prepared.candidate_id);
-                                candidate.stop().await;
+                                let roaming = udp_roaming.as_mut().expect("superseded commit retains roaming state");
+                                handover.discard_live(roaming).await;
                                 log::info!(
                                     "UDP candidate {} superseded before platform commit",
                                     prepared.candidate_id
@@ -14424,9 +14174,7 @@ pub(crate) async fn run_udp_tunnel(
                                     *roaming.active_transmit_cid(),
                                     *roaming.active_receive_cid(),
                                 );
-                            let candidate = live_udp_candidate
-                                .take()
-                                .expect("committed candidate retains live socket");
+                            let candidate = handover.take_live();
                             let (prepared, next_socket, next_receive_task, next_udp_buffer) = candidate.into_active();
                             if let Some(mut previous) = draining_udp_path.take() {
                                 previous.receive_task.finish().await;
@@ -14445,7 +14193,7 @@ pub(crate) async fn run_udp_tunnel(
                             udp_buffer.relabel(socket.raw_socket(), "client UDP migrated");
                             udp_framing = next_framing;
                             let Some(mut buffered) =
-                                early_candidate_data.take_committed(commit.epoch())
+                                handover.early_data.take_committed(commit.epoch())
                             else {
                                 log::error!(
                                     "UDP candidate reorder buffer epoch mismatch after commit"
@@ -14484,26 +14232,14 @@ pub(crate) async fn run_udp_tunnel(
                             candidate_id,
                             code,
                         } => {
-                            let candidate = live_udp_candidate.take();
-                            let Some(candidate) = candidate else { continue; };
-                            if candidate.prepared().candidate_id != candidate_id {
-                                continue;
+                            if handover.live().is_some_and(|candidate| candidate.prepared().candidate_id == candidate_id) {
+                                let controller = path_controller.as_ref().expect("peer abort retains path controller");
+                                let roaming = udp_roaming.as_mut().expect("peer abort retains roaming state");
+                                let reason = format!("server rejected UDP candidate with code {code}");
+                                if handover.reject_live(roaming, controller, last_rx_inst, &reason, false).await {
+                                    break 'udp;
+                                }
                             }
-                            let prepared = candidate.prepared().clone();
-                            candidate.stop().await;
-                            let reason = format!("server rejected UDP candidate with code {code}");
-                            if abort_failed_udp_handover(
-                                path_controller
-                                    .as_deref()
-                                    .expect("enabled UDP handover retains path controller"),
-                                &prepared,
-                                &reason,
-                                last_rx_inst > udp_candidate_started,
-                            )
-                            .await {
-                                break 'udp;
-                            }
-                            log::warn!("UDP candidate {} rejected by server", candidate_id);
                         }
                     }
                     continue;
@@ -15021,23 +14757,11 @@ pub(crate) async fn run_udp_tunnel(
                 // idempotent, and CLIENT_INFO is self-reported diagnostics rather than policy.
                 if control_report_resends > 0 {
                     control_report_resends -= 1;
-                    if let Some(budget) = udp_payload_budget_report_value {
-                        let frame = crate::protocol::ctrl::udp_payload_budget_report(budget);
+                    for (label, frame) in udp_path_reports(
+                        udp_payload_budget_report_value, mtu_report_value, client_info_frame.as_deref(),
+                    ) {
                         if let Err(error) = send_udp_control!(&frame) {
-                            log::debug!(
-                                "could not recordize UDP payload budget report retry: {error}"
-                            );
-                        }
-                    }
-                    if let Some(mtu) = mtu_report_value {
-                        let frame = crate::protocol::ctrl::mtu_report(mtu);
-                        if let Err(error) = send_udp_control!(&frame) {
-                            log::debug!("could not recordize UDP MTU report retry: {error}");
-                        }
-                    }
-                    if let Some(frame) = client_info_frame.as_ref() {
-                        if let Err(error) = send_udp_control!(frame) {
-                            log::debug!("could not recordize client version retry: {error}");
+                            log::debug!("could not recordize {label} retry: {error}");
                         }
                     }
                 }
@@ -15081,9 +14805,7 @@ pub(crate) async fn run_udp_tunnel(
                             let path_controller = path_controller
                                 .as_deref()
                                 .expect("enabled UDP handover retains path controller");
-                            let candidate_in_flight = live_udp_candidate.is_some()
-                                || candidate_connect_task.is_some()
-                                || path_controller.prepared_candidate().is_some();
+                            let candidate_in_flight = handover.has_pending_path(path_controller);
                             let decision = same_network_nat_recovery.on_receive_timeout(
                                 active_epoch,
                                 candidate_in_flight,
@@ -15147,42 +14869,15 @@ pub(crate) async fn run_udp_tunnel(
         feature = "experimental-peer-client"
     ))]
     direct_paths.shutdown().await;
-    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let connect_was_in_flight = candidate_connect_task.is_some();
     // Join candidate connect and path-monitor workers before inspecting/rolling back the
     // platform candidate. No background task may publish a later path or keep receiving.
     connection_tasks.finish().await;
     udp_receive_task.finish().await;
     result = finish_pending_management(core, &management_rx, result);
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    if let Some(candidate) = live_udp_candidate.take() {
-        let prepared = candidate.prepared().clone();
-        if let Some(roaming) = udp_roaming.as_mut() {
-            roaming.abort_candidate(prepared.candidate_id);
-        }
-        candidate.stop().await;
-        abort_udp_platform_candidate(
-            path_controller
-                .as_deref()
-                .expect("live UDP candidate retains path controller"),
-            &prepared,
-            "UDP tunnel actor stopped before candidate commit",
-        )
+    handover
+        .shutdown(path_controller.as_deref(), udp_roaming.as_mut())
         .await;
-    } else if connect_was_in_flight {
-        // Cancellation may land after BIND_SOCKET but before the connect task reports its
-        // result. Query the generation-scoped controller and roll back that exact candidate.
-        if let Some(controller) = path_controller.as_deref() {
-            if let Some(prepared) = controller.prepared_candidate() {
-                abort_udp_platform_candidate(
-                    controller,
-                    &prepared,
-                    "UDP tunnel actor stopped during candidate connect",
-                )
-                .await;
-            }
-        }
-    }
 
     let pump_shutdown = async move {
         drop(tun_write_tx);
@@ -16571,7 +16266,7 @@ mod udp_task_shutdown_tests {
             &tasks.spawner(),
             test_receive_queue(),
         );
-        let candidate = UdpClientLiveCandidate::new(
+        let candidate = udp_handover::LiveCandidate::for_test(
             prepared(7),
             1,
             candidate_socket.clone(),
@@ -16612,7 +16307,7 @@ mod udp_task_shutdown_tests {
             &tasks.spawner(),
             test_receive_queue(),
         );
-        let candidate = UdpClientLiveCandidate::new(
+        let candidate = udp_handover::LiveCandidate::for_test(
             prepared(8),
             1,
             new_socket.clone(),

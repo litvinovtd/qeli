@@ -168,8 +168,8 @@ public sealed partial class VpnTunnel
     private void BindRoamingCandidate(NativePathCommand command)
     {
         RoamingCandidate candidate = GetCandidate(command);
-        if (candidate.Bound)
-            throw new InvalidOperationException("macOS roaming candidate socket is already bound");
+        // A failed dial can bind a fresh socket within the same prepared path.
+        candidate.Bound = false;
         uint interfaceIndex = command.Path.InterfaceIndex
             ?? throw new InvalidOperationException("macOS roaming BIND has no interface index");
         long socket = command.SocketHandle

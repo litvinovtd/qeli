@@ -1788,9 +1788,6 @@ where
                     &tun_tx.profile_policy,
                 ));
                 if sessions.client_routes.len() > route_count {
-                    profile
-                        .has_client_subnets
-                        .store(true, std::sync::atomic::Ordering::Release);
                     server_state
                         .profile_iroutes_seen
                         .store(true, std::sync::atomic::Ordering::Release);
@@ -4693,26 +4690,6 @@ pub fn build_handshake_records(
     })
 }
 
-/// Build the server's auth-proof message. In `hide_identity`
-/// (require_client_key_proof) mode the static public key is NOT put on the wire
-/// — only the proof; otherwise `static_pub‖proof` for TOFU clients.
-pub fn build_server_auth_msg(
-    static_kp: &crate::crypto::StaticKeypair,
-    client_pub: &crate::crypto::PublicKey,
-    ephemeral_shared: &[u8; 32],
-    transcript_hash: &[u8; 32],
-    hide_identity: bool,
-) -> Vec<u8> {
-    build_server_auth_msg_with_capabilities(
-        static_kp,
-        client_pub,
-        ephemeral_shared,
-        transcript_hash,
-        hide_identity,
-        crate::protocol::capabilities::implemented_server_capabilities(),
-    )
-}
-
 pub fn build_server_auth_msg_with_capabilities(
     static_kp: &crate::crypto::StaticKeypair,
     client_pub: &crate::crypto::PublicKey,
@@ -6217,7 +6194,7 @@ pub(super) fn register_client_subnets(
         if !is_default {
             programmed.push(r.cidr.clone());
         }
-        sessions.client_routes.push(r);
+        sessions.register_client_route(r);
     }
     programmed
 }

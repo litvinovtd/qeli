@@ -496,8 +496,12 @@ else
   check "TCP handover capability stayed disabled for the baseline" \
     "! grep -q 'TCP make-before-break negotiated' $WORK/client.log"
 fi
-check "initial carrier bypass uses path A" \
-  "ip netns exec $CLI_NS ip route show 10.40.3.2 | grep -q '^10.40.3.2 via 10.40.1.1 dev qrm-a'"
+# The TUN exists before the client finishes installing its carrier bypass.
+if wait_for 25 "ip netns exec $CLI_NS ip route show 10.40.3.2 | grep -q '^10.40.3.2 via 10.40.1.1 dev qrm-a'"; then
+  ok "initial carrier bypass uses path A"
+else
+  bad "initial carrier bypass uses path A"
+fi
 check "tunnel works before route change" \
   "ip netns exec $CLI_NS ping -c3 -W1 10.88.0.1"
 

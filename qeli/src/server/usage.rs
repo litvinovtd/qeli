@@ -16,9 +16,44 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Sidecar file (qeli-owned, lives beside the config). Re-read by the panel.
+/// Resolve the same sidecar in the worker, supervisor and CLI. Keep the existing
+/// location on upgrade unless the service explicitly selects a different file.
 #[cfg(all(target_os = "linux", feature = "server"))]
-pub const USAGE_PATH: &str = "/etc/qeli/usage.json";
+pub fn runtime_path() -> anyhow::Result<String> {
+    resolve_path(std::env::var_os("QELI_USAGE_FILE"))
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "server")))]
+fn resolve_path(value: Option<std::ffi::OsString>) -> anyhow::Result<String> {
+    let Some(value) = value.filter(|value| !value.is_empty()) else {
+        return Ok("/etc/qeli/usage.json".into());
+    };
+    let value = value
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("QELI_USAGE_FILE is not valid UTF-8"))?;
+    let path = std::path::Path::new(&value);
+    anyhow::ensure!(
+        path.is_absolute() && path.file_name().is_some(),
+        "QELI_USAGE_FILE must name an absolute file path"
+    );
+    Ok(value)
+}
+
+#[cfg(test)]
+#[test]
+fn usage_path_keeps_existing_data_by_default_and_accepts_an_explicit_file() {
+    assert_eq!(resolve_path(None).unwrap(), "/etc/qeli/usage.json");
+    assert_eq!(
+        resolve_path(Some("".into())).unwrap(),
+        "/etc/qeli/usage.json"
+    );
+    assert!(resolve_path(Some("usage.json".into())).is_err());
+    let path = std::env::temp_dir().join("site-a").join("usage.json");
+    assert_eq!(
+        std::path::PathBuf::from(resolve_path(Some(path.clone().into_os_string())).unwrap()),
+        path
+    );
+}
 
 pub fn now_unix() -> i64 {
     SystemTime::now()

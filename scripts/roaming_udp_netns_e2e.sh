@@ -373,7 +373,8 @@ timeout = 5
 [logging]
 level = info
 EOF
-CLIENT_ENV=()
+# Each namespace creates a fresh server identity at the same endpoint.
+CLIENT_ENV=("QELI_KNOWN_HOSTS=$WORK/client-known-hosts" "QELI_DEVICE_ID_FILE=$WORK/client-device-id")
 if [ "$CASE" = commit-race ]; then
   REAL_IP=$(command -v ip)
   mkdir -p "$WORK/bin"
@@ -401,13 +402,13 @@ fi
 exec "$REAL_IP" "$@"
 EOF
   chmod 755 "$WORK/bin/ip"
-  CLIENT_ENV=(env "PATH=$WORK/bin:$PATH" "QELI_TEST_REAL_IP=$REAL_IP" \
+  CLIENT_ENV+=("PATH=$WORK/bin:$PATH" "QELI_TEST_REAL_IP=$REAL_IP" \
     "QELI_TEST_COMMIT_DELAY_INTERFACE=qru-b" "QELI_TEST_COMMIT_DELAY_REMOTE=10.41.3.2" \
     "QELI_TEST_COMMIT_DELAY_WAITING=$WORK/commit-race-waiting" \
     "QELI_TEST_COMMIT_DELAY_RELEASE=$WORK/commit-race-release" \
     "QELI_TEST_COMMIT_DELAY_DONE=$WORK/commit-race-done")
 fi
-ip netns exec "$CLI_NS" "${CLIENT_ENV[@]}" "$BIN" client -c "$WORK/client.conf" >"$WORK/client.log" 2>&1 &
+ip netns exec "$CLI_NS" env "${CLIENT_ENV[@]}" "$BIN" client -c "$WORK/client.conf" >"$WORK/client.log" 2>&1 &
 CLIENT_JOB_PID=$!
 wait_for 100 "ip netns exec $CLI_NS ip link show qru0" || bad "client tunnel device did not come up"
 check "client $DEVICE_TYPE device has the requested kernel kind" \
@@ -418,8 +419,12 @@ CLIENT_PID=$(ip netns pids "$CLI_NS" 2>/dev/null | head -n1)
 TUN_IFINDEX=$(ip netns exec "$CLI_NS" cat /sys/class/net/qru0/ifindex 2>/dev/null || true)
 check "UDP roaming capability was negotiated" \
   "grep -q 'UDP make-before-break negotiated' $WORK/client.log"
-check "initial carrier bypass uses path A" \
-  "ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -q '^10.41.3.2 via 10.41.1.1 dev qru-a'"
+# The TUN exists before the client finishes installing its carrier bypass.
+if wait_for 25 "ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -q '^10.41.3.2 via 10.41.1.1 dev qru-a'"; then
+  ok "initial carrier bypass uses path A"
+else
+  bad "initial carrier bypass uses path A"
+fi
 check "tunnel works before route change" \
   "ip netns exec $CLI_NS ping -c3 -W1 10.89.0.1"
 

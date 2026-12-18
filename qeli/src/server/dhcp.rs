@@ -61,6 +61,8 @@ pub struct DhcpServer {
     pool_range: RangeInclusive<u32>,
     shared_pool: Arc<Mutex<IpPool>>,
     journal: Option<Arc<DhcpJournal>>,
+    journal_gate: Arc<tokio::sync::Mutex<()>>,
+    journal_tasks: Option<crate::profile_tasks::ProfileTasks>,
     /// Per-client-MAC rate limit on inbound DHCP packets. DHCP is unauthenticated,
     /// so a single source spraying DISCOVERs could otherwise churn the shared pool
     /// or drown the recv loop. Excess packets from one source are dropped silently.
@@ -90,6 +92,8 @@ impl DhcpServer {
             pool_range: u32::from(pool_start)..=u32::from(pool_end),
             shared_pool,
             journal: None,
+            journal_gate: Arc::new(tokio::sync::Mutex::new(())),
+            journal_tasks: None,
             // 60 packets per 10s window per complete client MAC: comfortably above a
             // legitimate DISCOVER/REQUEST handshake (a few packets) while capping
             // an unauthenticated flood from any single address.
@@ -97,8 +101,13 @@ impl DhcpServer {
         }
     }
 
-    pub(crate) fn with_journal(mut self, journal: DhcpJournal) -> Self {
+    pub(crate) fn with_journal(
+        mut self,
+        journal: DhcpJournal,
+        tasks: crate::profile_tasks::ProfileTasks,
+    ) -> Self {
         self.journal = Some(Arc::new(journal));
+        self.journal_tasks = Some(tasks);
         self
     }
 
@@ -109,8 +118,19 @@ impl DhcpServer {
         let Some(journal) = self.journal.clone() else {
             return Ok(change(&mut *self.shared_pool.lock().await));
         };
-        let mut pool = self.shared_pool.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || pool.persist_dhcp_change(&journal, change)).await?
+        let writer = self.journal_gate.clone().lock_owned().await;
+        let pool = self.shared_pool.clone();
+        let tasks = self
+            .journal_tasks
+            .as_ref()
+            .expect("journal has a profile task owner");
+        let result = tasks
+            .spawn_blocking(move || {
+                let _writer = writer;
+                journal.persist_change(&pool, change)
+            })
+            .ok_or_else(|| anyhow::anyhow!("DHCP journal is shutting down"))?;
+        result.await?
     }
 
     /// Preserve all six hardware-address bytes; IPv6 keys avoid prefix collisions
@@ -191,6 +211,7 @@ impl DhcpServer {
         let mut buf = vec![0u8; 65_535];
         let mut reaper = time::interval(Duration::from_secs(Self::OFFER_RESERVATION_SECS));
         reaper.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut retry = crate::listener_retry::ReceiveRetry::default();
 
         loop {
             log::trace!("DHCP waiting for packet...");
@@ -204,12 +225,12 @@ impl DhcpServer {
                 received = socket.recv_from(&mut buf) => {
                     let (n, src) = match received {
                         Ok(v) => v,
-                        Err(e) => {
-                            // A transient recv error must not kill the profile DHCP service.
-                            log::warn!("DHCP recv error: {} — continuing", e);
+                        Err(error) => {
+                            retry.failed("DHCP receive", error).await?;
                             continue;
                         }
                     };
+                    retry.received();
                     log::debug!("DHCP received {} bytes from {}", n, src);
                     if let Err(e) = self.handle_packet(&buf[..n], &socket, &src).await {
                         log::debug!("DHCP error from {}: {}", src, e);
@@ -951,7 +972,10 @@ mod tests {
         let server = test_server(3_600);
         let journal =
             DhcpJournal::open(state_dir, "fixture", &mut *server.shared_pool.lock().await)?;
-        Ok(server.with_journal(journal))
+        Ok(server.with_journal(
+            journal,
+            crate::profile_tasks::ProfileTasks::new("dhcp-test"),
+        ))
     }
 
     #[tokio::test]

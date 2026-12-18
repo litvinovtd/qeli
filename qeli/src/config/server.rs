@@ -2036,7 +2036,7 @@ fn default_cidr() -> String {
     "10.9.0.0/24".into()
 }
 fn default_nat_iface() -> String {
-    "eth0".into()
+    String::new()
 }
 /// The in-tunnel resolver listens on the tunnel gateway, so this tracks
 /// [`default_tun_addr`] — a mismatch would push clients a resolver that answers nowhere.
@@ -2046,6 +2046,15 @@ fn default_dns_listen() -> String {
 fn default_dns_port() -> u16 {
     53
 }
+/// Convert an upstream entry into the address used by the resolver.
+pub fn dns_upstream_ip(value: &str) -> Option<std::net::IpAddr> {
+    value
+        .trim()
+        .parse::<std::net::IpAddr>()
+        .ok()
+        .filter(|ip| !ip.is_unspecified() && !ip.is_multicast())
+}
+
 fn default_upstream() -> Vec<String> {
     vec!["1.1.1.1".into(), "8.8.8.8".into()]
 }

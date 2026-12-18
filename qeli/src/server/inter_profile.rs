@@ -6,7 +6,7 @@ use super::{ProfileRuntime, SessionMap};
 use crate::config::server::{parse_inter_profile_pair, IpMode, Ipv6RoutingMode, ServerConfig};
 use crate::config::users::UsersDb;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -28,7 +28,92 @@ pub(super) struct Policy {
     has_iroutes: Arc<AtomicBool>,
     isolate: bool,
     pools: Vec<(String, Vec<ipnet::IpNet>)>,
+    pool_index: PrefixTable<Vec<String>>,
+    route_index: Arc<std::sync::RwLock<PrefixTable<HashMap<String, usize>>>>,
     pairs: Vec<[PeerBinding; 2]>,
+}
+
+/// Lookup work is bounded by the distinct prefix lengths, independently of profile count.
+struct PrefixTable<T>(BTreeMap<u8, HashMap<IpAddr, T>>);
+
+impl<T: Default> PrefixTable<T> {
+    fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn entry(&mut self, network: ipnet::IpNet) -> &mut T {
+        self.0
+            .entry(network.prefix_len())
+            .or_default()
+            .entry(network.network())
+            .or_default()
+    }
+
+    fn matching(&self, address: IpAddr) -> impl Iterator<Item = &T> {
+        self.0.iter().rev().filter_map(move |(&prefix, values)| {
+            let network = ipnet::IpNet::new(address, prefix).ok()?.network();
+            values.get(&network)
+        })
+    }
+}
+
+/// One contribution to the shared catalog, owned by a specific profile generation.
+/// The catalog only selects candidate profiles; each session is rechecked under its own map.
+pub(super) struct ProfileRoutes {
+    profile: String,
+    current: HashSet<ipnet::IpNet>,
+    index: Arc<std::sync::RwLock<PrefixTable<HashMap<String, usize>>>>,
+}
+
+impl ProfileRoutes {
+    pub(super) fn insert(&mut self, network: ipnet::IpNet) {
+        if network.prefix_len() == 0 || !self.current.insert(network) {
+            return;
+        }
+        let mut index = self
+            .index
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *index
+            .entry(network)
+            .entry(self.profile.clone())
+            .or_default() += 1;
+    }
+
+    pub(super) fn remove(&mut self, network: ipnet::IpNet) {
+        if !self.current.remove(&network) {
+            return;
+        }
+        let mut index = self
+            .index
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prefix = network.prefix_len();
+        let bucket = index.0.get_mut(&prefix).expect("registered prefix");
+        let names = bucket
+            .get_mut(&network.network())
+            .expect("registered network");
+        if let Some(count) = names.get_mut(&self.profile) {
+            *count -= 1;
+            if *count == 0 {
+                names.remove(&self.profile);
+            }
+        }
+        if names.is_empty() {
+            bucket.remove(&network.network());
+        }
+        if bucket.is_empty() {
+            index.0.remove(&prefix);
+        }
+    }
+}
+
+impl Drop for ProfileRoutes {
+    fn drop(&mut self) {
+        while let Some(network) = self.current.iter().next().copied() {
+            self.remove(network);
+        }
+    }
 }
 
 pub(super) enum Foreign {
@@ -44,7 +129,7 @@ impl Policy {
         has_iroutes: Arc<AtomicBool>,
         users: &UsersDb,
     ) -> Self {
-        let pools = config
+        let pools: Vec<(String, Vec<ipnet::IpNet>)> = config
             .profiles
             .iter()
             .filter(|p| p.enabled)
@@ -65,6 +150,12 @@ impl Policy {
                 (p.name.clone(), pools)
             })
             .collect();
+        let mut pool_index = PrefixTable::<Vec<String>>::new();
+        for (profile, networks) in &pools {
+            for &network in networks {
+                pool_index.entry(network).push(profile.clone());
+            }
+        }
         let pairs = config
             .inter_profile_allow
             .iter()
@@ -88,8 +179,27 @@ impl Policy {
             has_iroutes,
             isolate: config.isolate_profiles,
             pools,
+            pool_index,
+            route_index: Arc::new(std::sync::RwLock::new(PrefixTable::new())),
             pairs,
         }
+    }
+
+    pub(super) fn profile_routes(&self, name: &str) -> Option<ProfileRoutes> {
+        (self.isolate && self.pools.len() > 1).then(|| ProfileRoutes {
+            profile: name.to_owned(),
+            current: HashSet::new(),
+            index: self.route_index.clone(),
+        })
+    }
+
+    fn route_profiles(&self, address: IpAddr) -> HashSet<String> {
+        self.route_index
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .matching(address)
+            .flat_map(|names| names.keys().cloned())
+            .collect()
     }
 
     pub(super) fn allows(&self, source: (&str, &str, &str), target: (&str, &str, &str)) -> bool {
@@ -107,9 +217,11 @@ impl Policy {
         }
         let found = self.foreign_pool(local, address);
         if found.is_none()
-            && (self.pools.iter().any(|(name, pools)| {
-                name == local && pools.iter().any(|net| net.contains(&address))
-            }) || !self.has_iroutes.load(Ordering::Acquire))
+            && (self
+                .pool_index
+                .matching(address)
+                .any(|names| names.iter().any(|name| name == local))
+                || !self.has_iroutes.load(Ordering::Acquire))
         {
             // A pool (including its gateway and unleased addresses) is
             // never superseded by an iroute belonging to a different profile.
@@ -137,53 +249,57 @@ impl Policy {
             return Some(Foreign::Blocked);
         }
 
-        // The source profile is the routing context. If it has an actual
-        // local owner (not a /0 exit), a remote claim cannot shadow it,
-        // even when that claim is more specific.
-        let local_profile = registry.read().await.get(local).cloned();
-        if let Some(profile) = local_profile {
-            if profile.has_client_subnets.load(Ordering::Acquire)
-                && peer_at(&*profile.sessions.read().await, address).is_some()
-            {
+        let matching = self.route_profiles(address);
+        if matching.is_empty() {
+            return None;
+        }
+        // Take one registry snapshot, then release it before reading any sessions.
+        let (source, targets) = {
+            let profiles = registry.read().await;
+            let source = if matching.contains(local) {
+                profiles.get(local).cloned()
+            } else {
+                None
+            };
+            let targets = matching
+                .iter()
+                .filter(|name| name.as_str() != local)
+                .filter_map(|name| profiles.get(name).cloned())
+                .collect::<Vec<_>>();
+            (source, targets)
+        };
+        // A live local claim wins even over a more specific foreign prefix.
+        if let Some(profile) = source {
+            if peer_at(&*profile.sessions.read().await, address).is_some() {
                 return None;
             }
         }
 
         let mut result = None;
-        // Do not hold the registry lock while acquiring a session lock. Avoid
-        // walking session maps altogether for profiles that have never had iroutes.
-        for (name, _) in &self.pools {
-            if name == local {
-                continue;
-            }
-            let profile = registry.read().await.get(name).cloned();
-            if let Some(profile) = profile {
-                if !profile.has_client_subnets.load(Ordering::Acquire) {
-                    continue;
+        for profile in targets {
+            let session = {
+                let sessions = profile.sessions.read().await;
+                sessions
+                    .source_route_lookup(address)
+                    .filter(|session| sessions.is_current_owner(session))
+                    .cloned()
+            };
+            if let Some(session) = session {
+                if result.is_some() {
+                    return Some(Foreign::Blocked);
                 }
-                let session = {
-                    let sessions = profile.sessions.read().await;
-                    sessions
-                        .source_route_lookup(address)
-                        .filter(|session| sessions.is_current_owner(session))
-                        .cloned()
-                };
-                if let Some(session) = session {
-                    if result.is_some() {
-                        return Some(Foreign::Blocked);
-                    }
-                    result = Some(Foreign::Peer(profile, session));
-                }
+                result = Some(Foreign::Peer(profile, session));
             }
         }
         result
     }
 
     fn foreign_pool(&self, local: &str, address: IpAddr) -> Option<&str> {
-        self.pools.iter().find_map(|(name, pools)| {
-            (name != local && pools.iter().any(|network| network.contains(&address)))
-                .then_some(name.as_str())
-        })
+        self.pool_index
+            .matching(address)
+            .flatten()
+            .find(|name| name.as_str() != local)
+            .map(String::as_str)
     }
 
     pub(super) fn owns_foreign_pool_address(&self, local: &str, address: IpAddr) -> bool {
@@ -230,6 +346,44 @@ pub(super) struct Handoff {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_routes_keep_overlapping_owners_and_forget_retired_generations() {
+        let index = Arc::new(std::sync::RwLock::new(PrefixTable::new()));
+        let make = |name: &str| ProfileRoutes {
+            profile: name.into(),
+            current: HashSet::new(),
+            index: index.clone(),
+        };
+        let mut old = make("old");
+        let mut replacement = make("old");
+        let mut other = make("other");
+        let broad = "192.0.2.0/24".parse().unwrap();
+        let narrow = "192.0.2.128/25".parse().unwrap();
+        let target = "192.0.2.129".parse().unwrap();
+        old.insert(broad);
+        replacement.insert(broad);
+        other.insert(narrow);
+        other.insert("::/0".parse().unwrap());
+        drop(old);
+        let matches = |ip| {
+            index
+                .read()
+                .unwrap()
+                .matching(ip)
+                .flat_map(|names| names.keys().cloned())
+                .collect::<HashSet<_>>()
+        };
+        assert_eq!(
+            matches(target),
+            HashSet::from(["old".into(), "other".into()])
+        );
+        assert!(matches("2001:db8::1".parse().unwrap()).is_empty());
+        replacement.remove(broad);
+        assert_eq!(matches(target), HashSet::from(["other".into()]));
+        drop(other);
+        assert!(matches(target).is_empty());
+    }
 
     #[tokio::test]
     async fn policy_reserves_both_families_and_matches_only_the_named_pair() {

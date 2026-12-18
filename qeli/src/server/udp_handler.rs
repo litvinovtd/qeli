@@ -1161,7 +1161,6 @@ fn acknowledge_downlink_mtu_probe(
     }
 }
 
-#[allow(dead_code)] // session_id retained for symmetry with the TCP session model
 #[allow(clippy::too_many_arguments)]
 async fn forward_udp_uplink_packet(
     packet: ServerTunPacket,
@@ -1196,9 +1195,7 @@ async fn forward_udp_uplink_packet(
                         .sessions
                         .read()
                         .await
-                        .by_ip
-                        .values()
-                        .find(|session| session.session_id == session_id)
+                        .get_by_session_id(session_id)
                         .cloned()
                 };
                 if let Some(session) = session {
@@ -3242,9 +3239,7 @@ async fn handle_udp_roaming_ingress(
                     .sessions
                     .read()
                     .await
-                    .by_ip
-                    .values()
-                    .find(|session| session.session_id == lookup.session_id())
+                    .get_by_session_id(lookup.session_id())
                     .cloned()
             };
             if let Some(session) = session {
@@ -4310,6 +4305,33 @@ async fn handle_udp_datagram(
     }
 }
 
+struct UdpCredentials<'a> {
+    client_key_proof: [u8; 32],
+    device_id: Option<[u8; crate::protocol::DEVICE_ID_LEN]>,
+    capabilities: Option<crate::protocol::capabilities::ClientCapabilities>,
+    username: &'a str,
+    password: &'a str,
+}
+
+fn parse_udp_credentials(plaintext: &[u8]) -> anyhow::Result<UdpCredentials<'_>> {
+    let (proof, auth) = plaintext
+        .split_first_chunk::<32>()
+        .ok_or_else(|| anyhow::anyhow!("missing client key proof"))?;
+    let (device_id, auth) = handler::split_device_id(auth);
+    let (capabilities, credentials) =
+        crate::protocol::capabilities::split_client_capabilities(auth)?;
+    let (username, password) = std::str::from_utf8(credentials)?
+        .split_once(':')
+        .ok_or_else(|| anyhow::anyhow!("missing credentials separator"))?;
+    Ok(UdpCredentials {
+        client_key_proof: *proof,
+        device_id,
+        capabilities,
+        username,
+        password,
+    })
+}
+
 #[allow(clippy::too_many_arguments)] // auth dispatch threads the shared UDP state
 async fn handle_udp_auth(
     server_state: &Arc<ServerState>,
@@ -4328,39 +4350,21 @@ async fn handle_udp_auth(
     tasks: super::ProfileTasks,
 ) {
     let pcfg = &profile.config;
-    // Auth plaintext: [client_key_proof:32]([0x00][device_id:16])?[username:password]
-    if plaintext.len() < 32 {
-        sessions.write().await.remove(&addr);
-        return;
-    }
-    let mut client_key_proof = [0u8; 32];
-    client_key_proof.copy_from_slice(&plaintext[..32]);
-    let (device_id, auth_bytes) = handler::split_device_id(&plaintext[32..]);
-    let (capabilities, creds) =
-        match crate::protocol::capabilities::split_client_capabilities(auth_bytes) {
-            Ok(value) => value,
-            Err(error) => {
-                log::warn!("UDP: invalid client capability extension from {addr}: {error}");
-                sessions.write().await.remove(&addr);
-                return;
-            }
-        };
-    let auth_str = match String::from_utf8(creds.to_vec()) {
-        Ok(s) => s,
-        Err(_) => {
-            let mut sessions_guard = sessions.write().await;
-            sessions_guard.remove(&addr);
+    let UdpCredentials {
+        client_key_proof,
+        device_id,
+        capabilities,
+        username,
+        password,
+    } = match parse_udp_credentials(plaintext) {
+        Ok(credentials) => credentials,
+        Err(error) => {
+            log::debug!("UDP: malformed AUTH from {addr}: {error}");
+            sessions.write().await.remove(&addr);
             return;
         }
     };
-    let (username, password) = match auth_str.split_once(':') {
-        Some((u, p)) => (u.to_string(), p.to_string()),
-        None => {
-            let mut sessions_guard = sessions.write().await;
-            sessions_guard.remove(&addr);
-            return;
-        }
-    };
+    let username = username.to_owned();
 
     log::info!(
         "AUTH attempt UDP from {}: user={} on profile '{}'",
@@ -4399,7 +4403,7 @@ async fn handle_udp_auth(
             "UDP",
             &client_key_proof,
             &username,
-            &password,
+            password,
             &static_shared,
             &ephemeral_shared,
             &transcript_hash,
@@ -5364,9 +5368,6 @@ async fn handle_udp_auth(
             &tun_tx.profile_policy,
         );
         if sess_map.client_routes.len() > route_count {
-            profile
-                .has_client_subnets
-                .store(true, std::sync::atomic::Ordering::Release);
             server_state
                 .profile_iroutes_seen
                 .store(true, std::sync::atomic::Ordering::Release);

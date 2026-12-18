@@ -26,6 +26,8 @@ ReadWritePaths=/etc/qeli
 ProtectHome=true
 PrivateTmp=true
 StateDirectory=qeli
+# QELI_USAGE_FILE can point to a dedicated absolute path via a service override.
+# Move usage.json while the service is stopped before switching an existing instance.
 RuntimeDirectory=qeli
 RuntimeDirectoryMode=0700
 LogsDirectory=qeli

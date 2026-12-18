@@ -69,6 +69,11 @@ fn update_field<T: PartialEq + Clone>(active: &mut T, previous: &T, next: &T) {
 
 fn merge_dns(active: &ProfileConfig, previous: &ProfileConfig, next: &ProfileConfig) -> DnsConfig {
     let mut dns = active.dns.clone();
+    // The disabled configuration does not validate resolver policy. Leave the running
+    // listener's policy intact while enabling or disabling it is pending restart.
+    if dns.enabled != next.dns.enabled {
+        return dns;
+    }
     let old = &previous.dns;
     let new = &next.dns;
     update_field(&mut dns.upstream, &old.upstream, &new.upstream);
@@ -85,6 +90,9 @@ fn merge_dns(active: &ProfileConfig, previous: &ProfileConfig, next: &ProfileCon
         || super::dhcp::ipv4_dns_servers(new).count() <= super::dhcp::MAX_DNS_SERVERS;
     if same_dns_listener(active, next) && can_advertise_dns {
         update_field(&mut dns.push_servers, &old.push_servers, &new.push_servers);
+    }
+    if dns.enabled && dns != active.dns && super::validate_dns_policy(&active.name, &dns).is_err() {
+        return active.dns.clone();
     }
     dns
 }
@@ -120,6 +128,26 @@ mod tests {
             merge_dns(&active, &active, &candidate).push_servers,
             active.dns.push_servers
         );
+    }
+
+    #[test]
+    fn pending_dns_shutdown_keeps_the_serving_policy() {
+        let mut active = ProfileConfig::baseline();
+        active.dns.enabled = true;
+        let mut candidate = active.clone();
+        candidate.dns.enabled = false;
+        candidate.dns.upstream.clear();
+        candidate.dns.timeout_secs = 0;
+        assert_eq!(merge_dns(&active, &active, &candidate), active.dns);
+        // A subsequent edit before restart still uses the active listener state.
+        let mut edited = candidate.clone();
+        edited.dns.upstream = vec!["192.0.2.53".into()];
+        assert_eq!(merge_dns(&active, &candidate, &edited), active.dns);
+
+        edited.dns.enabled = true;
+        edited.dns.timeout_secs = 10;
+        let applied = merge_dns(&active, &candidate, &edited);
+        assert_eq!(applied, edited.dns);
     }
 
     #[test]
