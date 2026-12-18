@@ -10,6 +10,9 @@ enum TunnelPhase: String, Codable, Sendable {
     case disconnecting
     case error
 
+    var widgetIsConnected: Bool { self == .connected }
+    var widgetActionConnects: Bool { !isActive }
+
     var isActive: Bool {
         switch self {
         case .preparing, .connecting, .connected, .reconnecting, .waiting, .disconnecting: return true
@@ -117,6 +120,11 @@ struct TunnelSnapshot: Codable, Equatable, Sendable {
     /// rather than using a default, so a non-optional field would make every snapshot written
     /// by an older build fail to decode. Optional decodes to nil instead.
     var pushed: PushedFacts?
+
+    func confirmsWidgetConnection(systemConnected: Bool, requestedProfileID: UUID?) -> Bool {
+        guard let requestedProfileID else { return false }
+        return systemConnected && phase.widgetIsConnected && profileID == requestedProfileID
+    }
 
     var uptime: TimeInterval {
         connectedAt.map { max(0, Date().timeIntervalSince($0)) } ?? 0

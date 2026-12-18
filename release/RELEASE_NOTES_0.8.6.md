@@ -6,6 +6,8 @@
 
 Qeli 0.8.6 добавляет экспериментальный **Direct Peer** для устройств и шлюзов локальных сетей в одном профиле. При включении режима на сервере и у обоих клиентов Qeli согласует прямой путь по уже выданным VPN-адресам. Настройка адресов партнёров вручную не требуется. Пока канал проверяется или недоступен, трафик идёт через сервер по тем же маршрутам TUN. По умолчанию Direct Peer выключен.
 
+**Docker.** До первого стабильного выпуска тег `latest` следует за новейшим опубликованным предварительным релизом после проверки исходного коммита, архитектур и подписи образа. После первого стабильного выпуска `latest` следует за новейшим стабильным релизом. Чтобы закрепить эту версию, используйте `ghcr.io/litvinovtd/qeli:0.8.6`.
+
 ### Прямая связь и подсети за шлюзами
 
 - **При обновлении:** для прямого TCP/UDP обновите сервер и оба клиента. У нового протокола нет расширения ALPN: версия и политика шифрования подтверждаются внутри TLS. Если хотя бы один участник использует прежний протокол, трафик продолжает идти через сервер.
@@ -21,7 +23,7 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
   в профилях IPv4 и dual-stack. В серверном INI ему соответствует
   `routing.peer_direct_lan = true` в секции `[profile:<имя>]`. Сохраните изменения
   и перезапустите обработчик VPN (**Применить и перезапустить** в панели).
-  Сервер устанавливает маршруты пакетами с бюджетом 16 КиБ на учётную запись. Для прямого разрешения `PEER_LAN_V2` действует отдельный бюджет 4 КиБ, до 792 IPv4-префиксов на пару. Старые шлюзы сохраняют `PEER_LAN_V1` для коротких списков. Если полный список не согласован, трафик этой пары идёт через сервер.
+  Сервер устанавливает маршруты пакетами с бюджетом 16 КиБ на учётную запись. Для прямого разрешения `PEER_LAN_V2` действует отдельный бюджет 4 КиБ, до 792 IPv4-префиксов на пару. `PEER_LAN_V1` используется в совместимой паре шлюзов, когда у каждого до восьми подходящих префиксов. Для более длинных списков и для связи VPN-клиента с подсетью за шлюзом применяется V2. При несовместимой версии Direct Peer или невозможности согласовать полное разрешение трафик идёт через сервер.
 - В редакторах профилей Android, iOS, macOS, Windows, веб-панели и LuCI можно включить прямую связь и её продление в простое, если эти параметры поддерживает установленное ядро. Оба переключателя по умолчанию выключены. В Android, macOS, Windows и веб-панели они теперь выровнены. Для продления проверенной VPN-пары в простое включите `peer_direct_idle` на обоих клиентах и переподключитесь.
 - Разрешение для подсетей продлевается в простое после проверки прямого пути. Qeli восстанавливает прямой путь после обрыва, переотправляет части согласования LAN V2, а неотправленные пакеты по возможности возвращает в серверный канал. Истечение или отзыв разрешения прекращает прямой обмен.
 - В панели виден путь по каждому направлению, счётчики, действующие шифры и причины отказов. Администратор может временно перевести отдельную пару на сервер или запретить прямой обмен для учётной записи. Прямые байты не входят в счётчик серверной пересылки. Android пишет смену пути в журнал. Android и iOS показывают недавний прямой трафик в свойствах соединения.
@@ -32,7 +34,7 @@ Qeli 0.8.6 добавляет экспериментальный **Direct Peer**
 - На Linux Qeli проверяет новый сокет перед заменой остановившегося основного TCP при поддержке TCP resume. При смене сети общий UDP-транспорт может восстановить сессию обычным переподключением. Android удерживает одну физическую сеть на попытку подключения и отвергает устаревшие подтверждения переноса пути.
 - Windows ждёт рабочий адрес и маршрут до сервера после потери связи и точнее сообщает ошибки Winsock. Журнал настройки адаптера больше не содержит прогресс PowerShell в CLIXML. Экземпляры Windows GUI в одном сеансе пользователя делят значок трея, из которого можно открыть окно и управлять соединением выбранного экземпляра. При уходе владельца значок переходит оставшемуся экземпляру.
 - В macOS появился график трафика за 120 секунд и отдельное копирование IPv4/IPv6 туннеля. Windows показывает легенду графика одной строкой. Оба клиента аккуратнее обрабатывают временный IPv4 `169.254.x.x` при восстановлении пути.
-- Обновлены зависимости Rust, Gradle и лицензионные пакеты. В Docker до первого стабильного выпуска `latest` следует за новейшей опубликованной prerelease. После появления stable он выбирает новейшую стабильную версию. Перед переключением проверяются исходный коммит, архитектуры и подпись образа.
+- Обновлены зависимости Rust, Gradle и лицензионные пакеты.
 
 - Android раньше отклоняет слишком большие записи зашифрованного хранилища профилей. Для поддерживаемых архитектур OpenWrt сборка проверяет наличие Direct Peer в закреплённых исходниках.
 
@@ -78,6 +80,8 @@ kill switch ещё не выполнен.
 
 Qeli 0.8.6 adds experimental **Direct Peer** for devices and local network gateways on the same profile. When the server and both clients opt in, Qeli authorizes direct paths using their assigned VPN addresses. You can enable the feature without configuring individual peer addresses. Traffic uses server forwarding over the same TUN routes while a direct path is being verified or is unavailable. Direct Peer is off by default.
 
+**Docker.** Until the first stable release, `latest` follows the newest published prerelease after verifying the source commit, architectures, and image signature. After the first stable release, `latest` follows the newest stable release. To pin this version, use `ghcr.io/litvinovtd/qeli:0.8.6`.
+
 ### Direct paths and subnets behind gateways
 
 - **When upgrading:** update the server and both clients for direct TCP/UDP. The new protocol omits ALPN and confirms the version and cipher policy inside TLS. If any participant uses the previous protocol, traffic still goes through the server.
@@ -92,7 +96,7 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and local network gatew
   It is available for IPv4 and dual-stack profiles. In the server INI, set
   `routing.peer_direct_lan = true` in the relevant `[profile:<name>]` section.
   Save and restart the VPN worker (**Apply & Restart** in the panel).
-  The server batches route installation, with a 16 KiB budget per account. The separate `PEER_LAN_V2` grant budget is 4 KiB, up to 792 IPv4 prefixes across the pair. Older gateways use `PEER_LAN_V1` for short lists. If the full list cannot be negotiated, the pair uses server forwarding.
+  The server batches route installation, with a 16 KiB budget per account. The separate `PEER_LAN_V2` grant budget is 4 KiB, up to 792 IPv4 prefixes across the pair. A compatible gateway pair uses `PEER_LAN_V1` when each gateway has at most eight eligible prefixes. Larger lists and VPN-client-to-subnet grants use V2. Traffic uses server forwarding if the Direct Peer versions are incompatible or the peers cannot negotiate a complete grant.
 - Profile editors on Android, iOS, macOS, Windows, the web panel and LuCI expose Direct Peer and idle renewal when their core supports the options. Both switches are off by default. They are now aligned in Android, macOS, Windows and the web panel. Enable `peer_direct_idle` on both clients and reconnect to keep a verified VPN pair authorized while idle.
 - Gateways renew subnet grants while idle after verifying a direct path. Qeli recovers direct paths after an outage, retries LAN V2 grant parts, and returns unsent packets to the server path when possible. Expiry or revocation ends direct exchange.
 - The panel shows each direction's reported path, counters, ciphers, and refusal reasons. Administrators can pause a pair or require server forwarding for an account. Direct bytes are excluded from server forwarding totals. Android logs direct path transitions. Android and iOS show recent direct traffic in connection properties.
@@ -103,7 +107,7 @@ Qeli 0.8.6 adds experimental **Direct Peer** for devices and local network gatew
 - On Linux, Qeli verifies a new socket before replacing a stalled main TCP connection when TCP resume is supported. The shared UDP transport can reconnect after a physical network change. Android binds a connection attempt to one physical network and rejects stale path commits.
 - Windows waits for a usable address and route to the server after a path loss and reports the failing Winsock stage. Adapter sharing logs omit PowerShell CLIXML progress. Windows GUI instances in the same user session share a tray icon, with controls for opening, connecting, and disconnecting individual instances. Another instance takes over the icon when its owner exits.
 - macOS adds a 120-second traffic graph and copyable IPv4/IPv6 tunnel addresses. The Windows chart legend fits on one line. Both clients handle temporary `169.254.x.x` IPv4 addresses during path recovery.
-- Rust dependencies, Gradle, and license bundles were updated. Docker `latest` follows the newest published prerelease until the first stable release, then follows the newest stable release. Promotion verifies the source commit, architectures, and image signature.
+- Rust dependencies, Gradle, and license bundles were updated.
 
 - Android rejects oversized encrypted profile records earlier. For supported OpenWrt targets, the build checks that the pinned source includes Direct Peer.
 

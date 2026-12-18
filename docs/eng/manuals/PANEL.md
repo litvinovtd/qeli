@@ -1,7 +1,7 @@
 # qeli web panel — installation & usage
 
-> **Documentation status:** current development tree **0.8.6**; planned full-IPv6 release **0.8.6**;
-> package version covered by this guide **0.8.6**.
+> **Documentation status:** current development tree **0.8.7**; planned full-IPv6 release **0.8.7**;
+> package version covered by this guide **0.8.7**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -277,10 +277,15 @@ retransmissions and the latest candidate outcome. The bitrate is measured on the
 TCP carrier.
 
 **Status** shows worker availability, the last update, active sessions,
-profiles needing attention and packets dropped by the server. Find a profile by
+profiles needing attention and packets dropped by the server in the last 60 seconds. Find a profile by
 name, address, port or protocol. Select **Needs attention** to show profiles with
-warnings and enabled profiles whose worker is unavailable. Traffic and drops
-cover the current sessions. **No active sessions** describes the session count.
+warnings and enabled profiles whose worker is unavailable. The loss warning clears
+when there are no drops in the 60-second window, even if sessions are still open.
+The window includes drops from closed sessions. Critical errors do not expire on
+a timer; the running total for current sessions remains in the profile overview.
+**No active sessions** describes the session count.
+An enabled profile whose listeners are not ready appears as unavailable even if
+the worker is serving other profiles.
 The address and port come from the saved configuration. **Direct pairs** counts
 each pair of active client sessions once if at least one direction has a fresh
 report of a direct UDP or TCP path. A dash means the metric is unavailable.
@@ -293,6 +298,8 @@ can inspect effective policy, paths and grants and pause or resume a pair.
 
 The page polls every five seconds and suspends background polling in a hidden
 browser tab. On a read error, the page marks the retained snapshot as stale.
+When polling is paused or the loss snapshot expires, the last-60-seconds card
+shows a dash and old losses no longer put a profile in **Needs attention**.
 While the worker is unavailable, live counters show a dash.
 
 The status API and the Status page share asynchronous iptables discovery. If the tool is
@@ -346,7 +353,7 @@ the control socket and take effect immediately.
 The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* card.
 
 - **Backup** (`GET /api/backup`) — the browser downloads
-  `qeli-backup-<unixtime>.tar.gz`: a `tar czf` of the whole **`/etc/qeli`** directory —
+  `qeli-backup-<unixtime>.tar.gz`: a portable archive of managed files under **`/etc/qeli`** —
   the server config, the users file, the **per-profile identity keys**,
   `usage.json`, `notify.ini`, the client profiles and the panel's TLS cert. Leftovers
   from earlier restores (`.pre-restore-*`, `.restore-*`) are
@@ -356,11 +363,20 @@ The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* 
   on your machine. If any critical file (identity, `server.conf`, the users database)
   turned out to be unreadable, the download is **refused** with an
   explanation rather than handing you an archive that only looks complete.
-  The active config, external users database, per-profile identity keys and explicit TLS
-  files of an **enabled HTTPS panel** must all use normal absolute paths below
-  `/etc/qeli`. Custom filenames and subdirectories there are supported. If any active path is relative or outside that managed
-  root, both panel backup and restore are refused with HTTP 409 instead of silently producing
-  or applying a partial archive; use a manual backup that includes every external path.
+  The active config, users database, existing identity keys and enabled HTTPS panel
+  TLS files need absolute paths within `/etc/qeli`. Take a manual backup when critical
+  files live elsewhere. A disabled profile with no identity key on disk can be backed up and restored
+  without one. A server with users or groups only in
+  the main INI and no external database gets an empty users file in the archive.
+  The live tree is untouched during download, and the empty file keeps the same
+  effective user list after restore. An existing database is included in full.
+
+  The portable archive omits top-level files and subtrees used by retained or live
+  routing hooks. Back up these dependencies separately. To restore on a different
+  machine, install the hooks and their dependencies locally before using the panel
+  archive. If a protected subtree also contains a required managed file, the panel
+  declines the download and asks for a manual backup. Both download and upload
+  enforce 16 MiB compressed, 64 MiB expanded and 5,000 tar entries.
   > **The archive holds secrets.** Private identity keys, argon2 password hashes, the
   > reversibly-encrypted `password_enc` values and client profiles with a plaintext
   > password in them. Treat it as key material — encrypted storage, not a shared drive and
@@ -383,14 +399,17 @@ The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* 
   > fallback without `StateDirectory` is `/etc/qeli/.session_key`, and only then is it
   > included. In practice: after restoring onto a different machine, every panel login has
   > to be done again. Not data loss, but not something to discover mid-incident either.
-- **Restore** (`POST /api/restore`) — pick a `.tar.gz`; the panel warns that the current
-  config, users and identity keys will be **overwritten** and uploads the file as the
-  request body. The **request-body ceiling is 16 MiB** (`DefaultBodyLimit` in
-  `qeli/src/web/api/mod.rs`); anything larger is rejected. Before extracting, the archive
-  is vetted: the expanded size must stay under 64 MiB and 5000 entries (decompression-bomb
-  guard), every path must sit strictly under `qeli/` (no leading `/`, no `..`), and only
-  regular files and directories are accepted — symlinks, hardlinks and special entries are
-  refused.
+- **Restore** (`POST /api/restore`) — choose a `.tar.gz` and then a restore mode.
+  **Restore as overlay** replaces files carried by the archive and keeps other
+  files on disk. **Restore exactly** also removes files absent from the archive,
+  including nested files such as outgoing client profiles. Both modes replace
+  the entire archived users database. Accounts created after the backup can be
+  lost in either mode. Exact restore preserves hidden operational entries,
+  writer lock files and routing hook dependencies. Cancel, Escape, the close
+  button and clicking outside the dialog dismiss it without uploading.
+  Every archive entry must be a regular file or a directory under `qeli/`.
+  A path component consisting of `..` is forbidden. Names such as
+  `site..east.conf` are supported.
 - **A restore is reversible.** Before publishing anything the server snapshots the
   current state to `/etc/qeli/.pre-restore-<tag>.tgz` (`0600`, the newest 5 are kept). If
   the snapshot can't be taken the restore is **refused** — otherwise the change would be
@@ -409,9 +428,9 @@ The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* 
   not published over active ones. A manual SSH editor does not take this lock:
   do not edit the INI concurrently with a panel or CLI save.
 
-The restored active INI requires all profile identities: managed paths below
-`/etc/qeli` must be supplied as regular 32-byte files, including overlay mode.
-Missing keys are never replaced by newly generated identities. Enabled HTTPS
+Each enabled profile in the restored INI requires its identity key. A disabled
+profile can be restored without a key when the archive has none. Included managed keys must be
+regular 32-byte files, including in overlay mode. Enabled HTTPS
 requires a complete readable matching PEM pair; managed paths are checked in
 staging, external paths against existing server files. Missing or corrupt
 dependencies are rejected before publication. Archive UID/GID values are ignored:
@@ -419,8 +438,9 @@ extraction creates files as the server user. Nested `.lock` files retain their
 inodes and do not prevent `exact` restore.
 
 Backup/Restore preparation shares 60 seconds across config-lock admission, all tar
-commands and preflight. Portable gzip is limited to 16 MiB, pre-restore gzip to 64 MiB;
-timeout/overflow never yields a partial archive. An unreadable file makes the rollback
+commands and preflight. Portable gzip is limited to 16 MiB compressed, 64 MiB expanded
+and 5,000 entries. The separate pre-restore gzip is limited to 64 MiB compressed.
+Exceeding the size or time limit stops the operation before publication. An unreadable file makes the rollback
 snapshot fail and prevents publication. Once publication starts, filesystem operations
 finish under the lock; no hard filesystem I/O deadline is promised. Cancelling a request
 does not cancel a running restore. A duplicate restore immediately receives HTTP 409,
@@ -730,12 +750,30 @@ direct subnet routing and configure both gateways using the
 [Direct Peer guide](DIRECT-PEER.md#direct-routing-between-ipv4-networks-behind-linux-gateways).
 
 ### Users & groups
+
+- **IP reservations.** Create the account, then open its **IP reservations** tab. Set
+  an IPv4 and/or IPv6 address from each server profile's pool. An empty field uses
+  dynamic assignment for that family unless a legacy account address is set.
+  A `dual` profile can reserve both. **Save reservations** writes the same
+  `pool.reservation.<user>` and `pool.ipv6.reservation.<user>` entries as
+  **Configuration → IP address pool**, without restarting the server or saving
+  other account settings. The two editors show one record per **server profile + login**,
+  not two independent reservations. Add, change, or remove an address in either editor.
+  If the other editor is already open, use **Reload reservations** in the user editor
+  or **Reload** in Configuration to see the saved values. A stale editor cannot
+  overwrite the new INI. Restart the server to apply the saved addresses.
+- On the **Networks and routes** tab, allowed networks restrict access, per-user
+  routes override advertised profile routes, and `iroute` points to networks
+  behind the client. A tunnel-address reservation does not create or change them.
 - **Create/edit:** enter the password in **plaintext** — the server hashes it
   (argon2id) and stores a reversibly-encrypted copy (for config re-issue, below).
-  Fields: bandwidth limit and read-only legacy burst, optional static IPv4 and IPv6 addresses, group, max sessions,
+  Fields: bandwidth limit and read-only legacy burst, group, max sessions,
   **allowed profiles** (interface isolation), allowed networks and **per-user routes**.
-  Clearing either static-address field or the group really removes the stored value; the API
-  distinguishes an omitted field (leave unchanged) from `null`/blank (clear it).
+  Clearing the group removes the stored value. The editor preserves legacy
+  account addresses. To migrate them, save matching reservations in the relevant
+  profiles and restart the server to apply them. Then clear the old address through
+  `PUT /api/users/{username}` with the current `expected_revision` and `null` for
+  the corresponding `static_ip` or `static_ipv6` field.
 - **Groups** (`/api/groups`) — named templates kept in the same users file next to the
   users (a `[group:<name>]` section) carrying three fields: `bandwidth_limit_mbps`,
   `max_sessions`, `allowed_networks`. A member inherits whichever field it does not set
@@ -789,23 +827,28 @@ The quota bar appears when a cap is set. Quota, expiry and counter reset are ava
   file (which holds password hashes and is rewritten on every CRUD), so accounting never
   risks it. The worker writes it atomically; the panel re-reads it on every `/api/usage`
   request and marks who is currently online.
-- **How it accrues.** The worker's usage sweep runs **every 10 s**, reads each live
-  session's byte counters and folds only the delta since the last pass into the lifetime
-  total (idempotent per `session_id`) — so no per-packet work is added to the hot path.
-- **The cap counts DOWNLOAD only** — `used_down` (server→client); 1 GB =
-  1,000,000,000 bytes, `0` = unlimited. Upload (`used_up`) is tracked and displayed but
-  **never capped**, so a user cannot be locked out by sending.
-- **What happens over quota.** A new login is refused at authentication
-  (`AUTH DENIED … download quota exhausted`), and **the same sweep drops the live
-  session**: it is disconnected, its pool IP is released, the log records
-  `usage: disconnected … over quota / expired`, and a *Quota breach* notification fires
-  (throttled to once an hour per user so a reconnect loop can't spam). A reached expiry
-  is handled identically.
-- **Setting and resetting** (`POST /api/usage/{username}/limit` and `…/reset`) go through
-  the worker over the control socket, so the authoritative users DB is edited and the file
-  saved. An invalid number is rejected with an error instead of quietly becoming
-  "unlimited" / "never expires". A reset zeroes **both** directions and leaves the cap and
-  expiry alone.
+- **How it accrues.** TCP and UDP count the size of inner packets accepted into
+  the server's outbound queue, including their inner IP headers. Padding,
+  encryption, outer headers and management frames are excluded. The counter
+  measures queue acceptance and does not attest to delivery. Direct Peer
+  traffic that bypasses the server is outside the server's usage counters.
+  Previously stored totals carry forward.
+- **Connection count.** Each successful VPN authentication counts once, including
+  a session that stays idle. Adding a bonded stream or changing the WAN path
+  does not add a connection. After a successful login or traffic collection,
+  the service updates the user's last-seen timestamp.
+- **Download cap.** The cap applies to server-to-client bytes. Upload is recorded
+  separately. A value of 0 means unlimited. Authentication checks the current
+  download counters, including bytes since the last sweep.
+- **Quota and expiry on active connections.** The worker checks active sessions
+  every 10 seconds, independently of saving the sidecar. Before removing a
+  session it checks the current limit, usage, expiry and access again. The
+  worker revokes routing before attempting to deliver the final reason to
+  clients. The entire notification batch shares a two-second deadline.
+- **Changing limits and resetting totals.** These operations run in the worker.
+  A reset clears both directions and keeps the configured cap, expiry and
+  connection count. New traffic during the save counts toward the next total.
+  If publication fails before the file is replaced, the previous totals remain.
 
 ### Issuing a config (Share / QR) — no password needed
 The **Share/QR** button on a user. Give only the public host (pre-filled from
@@ -865,8 +908,9 @@ internal reconnect loop does not reload the file.
 - The TUN device, unless you set one, is auto-assigned: the lowest free `vpnN` that is
   claimed neither by another client profile nor by an interface that already exists on the
   host (including a server profile's TUN).
-- Each tunnel's log: `/var/log/qeli/client-<name>.log`, appended across reconnects/connects and
-  trimmed from the oldest half after 4 MiB.
+- Each tunnel writes to `/var/log/qeli/client-<name>.log`. The active log rotates
+  during operation at 4 MiB, with up to three archives. Download exports the active
+  file. Older entries are available on the server in `.log.1` through `.log.3`.
 - Structured diagnostics: beside the control socket, `client-<name>.status.json` (`0600`). It
   contains only state/retry, negotiated `NetworkPlan` and TX/RX/UDP counters — never credentials.
 
@@ -876,10 +920,13 @@ connect, disconnect, or delete the selected profile.
 **Connect / Disconnect.** Connect spawns `qeli client -c <file>` as a child of the
 supervisor (inheriting its privileges, so it can bring up its TUN and routes). Disconnect
 sends SIGTERM — the client restores DNS and routes and exits; if it hasn't left after 5 s
-it is SIGKILLed. **Delete** checks the INI revision before disconnecting, then
-removes the profile and its log. A stale page leaves the tunnel running and the
-file intact; refresh the list. Direct Delete API calls require the
-X-Qeli-Revision header from the profile list. A
+it is SIGKILLed. If network cleanup cannot be confirmed, the supervisor remembers
+the failure. A repeated Disconnect or Delete reports it even after the process
+has exited. For a client-owned TUN, a subsequent start that completes network
+recovery and then shuts down successfully clears that failure. **Delete** checks
+the INI revision before stopping the profile. It reports any auxiliary file it
+could not remove after deleting the profile. The API requires the
+`X-Qeli-Revision` header from the profile list. A
 profile with `autostart = true` is connected when the supervisor starts. Autostart
 reads only a stable client INI up to 256 KiB; a file that changes during reading
 or exceeds the limit is skipped.
@@ -896,10 +943,14 @@ the Rust client's structured status: **● Connected**, **◌ Connecting…**, *
 retrying** (the process is alive but the tunnel is looping on reconnect — e.g.
 `reality-tls` with no short_id) or **○ Disconnected**. **Details** shows carrier/tunnel
 addresses, MTU, DNS, effective routes, full-tunnel/kill-switch/multipath decisions and
-TX/RX/UDP buffer/drop counters. The short log tail remains a human audit trail and a
-compatibility fallback for a client process started by an older binary. A
-structured status file over 64 KiB or changed during reading is ignored,
-leaving the log fallback.
+TX/RX/UDP buffer/drop counters. The supervisor confirms **Connected** from a
+fresh status for the current process. It checks freshness using the server clock.
+Log lines remain available for diagnosis. Reports stay within 64 KiB. When
+needed, Qeli omits some details while retaining the connection state.
+
+The form understands INI keys in either case. A successful save returns the
+revision of the written INI. Changes entered while a save is in progress remain
+in the editor and use that revision on the next save.
 
 ### Panel source and visual checks
 `python3 scripts/check_panel.py` is a dependency-free CI gate for shared control styling,
@@ -987,15 +1038,43 @@ event and result for automatic and test deliveries. Filter by channel or see
 both together. The worker and supervisor each hold 20 outcomes per channel in
 memory. Telegram displays the chat ID or public handle. Webhook displays the
 host and any non-default port. Credentials, URL paths and queries are excluded.
-The optional worker availability alerts fire after 30 seconds without a response
-and when the worker responds again.
+The optional worker availability alerts work with the web panel disabled. They
+report 30 seconds without a response and subsequent recovery. The panel keeps
+the supervisor's history available if the worker has not returned its history
+within two seconds.
 
 Open **Notifications** and choose **Telegram** or **Webhook**. Set a destination,
 select the events and turn on **Automatic notifications** for the relevant
 channel. The server name in **Shared settings** applies to both channels.
 **Send test** uses the current fields for the selected channel, including unsaved
 values. You can run a test with automatic notifications off. The result appears
-next to the button. **Save changes** applies the settings of both channels.
+next to the button and refreshes the delivery history. If a history read is
+already in progress, the panel reads it again when that request completes.
+**Save changes** applies the settings of both channels.
+
+Under **Server log rules**, add rules for the selected channel. Choose an exact
+level (`ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE`) or **Any level**.
+Leave the regular expression empty to forward every message of that level.
+For example, `(?i)timeout|reconnect` matches either word regardless of case.
+Rules match the first 8 KiB of the message body, and each record is sent at most once per
+channel even if several rules match. The log level set for Qeli still applies.
+Rules forward new server log records from the supervisor and VPN worker as they
+are written. Each delivered message includes up to 2 KiB of log text. Notification
+delivery logs are excluded to avoid repeated alerts.
+
+You can add rules up to the existing 64 KiB size limit of `notify.ini`.
+An invalid expression prevents saving. If you enter one in the settings file
+manually, Qeli pauses log forwarding for the affected channel until you fix it.
+Ordinary notifications use a separate delivery queue and continue to work.
+The history labels these notifications **Log entry**. **Dropped log messages**
+counts records skipped before filtering when the queue fills or when their rules
+or destination changed while they were waiting.
+
+For manual setup add one repeatable `log_filter = level:pattern` line per rule
+under `[telegram]` or `[webhook]`. For example, `log_filter = error:` forwards
+all errors and `log_filter = "warn:(?i)timeout|reconnect"` filters warnings.
+Webhook receives `event: "log_entry"` with `level` and `target` in addition
+to the usual fields.
 
 Settings live in `/etc/qeli/notify.ini`. Both channels are off by default. Delivery is
 best-effort and does not block the VPN data plane. Outbound TLS certificates are verified.
@@ -1014,6 +1093,7 @@ token = ""
 chat_id = ""
 on_server_start = true
 on_quota_breach = true
+on_access_revoked = false
 on_login_lockout = true
 on_auth_lockout = true
 on_restore = true
@@ -1044,8 +1124,14 @@ the page and review the new values before saving again.
   user hit their data cap or their expiry), *Panel login lockout* (an IP locked after
   too many failed **panel** logins), **VPN auth IP lockout** (an IP locked by
   brute-force protection after repeated wrong **VPN** login/password), *Config
-  restored*. Quota/VPN-auth alerts have a one-hour per-key cooldown; panel lockouts use ten minutes.
-  Opt-in connect/disconnect alerts use ten seconds per user and event type.
+  restored*. **VPN access revoked** (`on_access_revoked`, off by default) reports
+  an active session removed when its account loses access to the profile.
+  Webhooks receive `access_revoked` for that event. `quota_breach` covers the
+  traffic limit and expiry. Revocation alerts are coalesced for ten seconds per
+  account and profile. Quota/VPN-auth alerts have a one-hour per-key cooldown.
+  Panel lockouts use ten minutes, and connect/disconnect alerts use ten seconds
+  per user and event type. Before reverting to older software that does not
+  recognize `on_access_revoked`, remove that key from both channel sections if present.
 - The panel displays a masked Telegram token after saving. Leaving the field
   blank keeps the token while the channel is enabled. Saving the channel in the
   disabled state removes the token.
@@ -1057,6 +1143,9 @@ An event sent to both channels uses two slots. A full queue drops new automatic 
 intervals. A panel probe gets an explicit error instead. Its **10-second total timeout
 includes queue wait**; timeout or handler cancellation cancels unsent work. Each automatic
 HTTP send also has a ten-second timeout after admission to the active group.
+Qeli tries up to four validated public addresses when TCP connection fails, with
+two seconds per attempt within the same send deadline. When both IP families are
+available, the second attempt uses the other family. A POST uses one connection.
 
 Event details and the displayed server name are clipped at UTF-8 boundaries to 2048 and
 256 bytes respectively. Webhook bodies are capped at 32 KiB. URL/token/chat id longer
@@ -1094,9 +1183,12 @@ unsupported. HTTPS verifies certificates and names against the bundled root stor
 When `[web] update_check = true`, the panel shows a dismissible **"Update available"**
 banner if a newer qeli release exists on GitHub. The check runs in the **operator's
 browser** (like the marketing site) — not the server process — so there is no
-server-side beacon; it sends nothing identifying and never downloads anything. The
-banner offers a **copy-paste update command** matched to the install type (`.deb`:
-download → verify SHA256 → `dpkg -i` → restart; Docker: `docker pull`) — you run it.
+server-side beacon; the browser only fetches release metadata. For `.deb` and Docker
+deployments, the banner and `qeli version --check` show the command for the
+[server updater](OPERATIONS.md#3-upgrades-and-rollback). Run it from the updater directory
+on the Linux host. The updater chooses the host architecture, verifies the package's
+checksum, or recreates the original Compose service and checks its running image.
+For a locally built image, follow the [Docker build and update instructions](../../../release/docker/README.md).
 Default OFF. (Desktop/mobile clients have their own opt-in check in Settings; the CLI
 has `qeli version --check`.) See "Update check" in [CONFIG.md](CONFIG.md).
 

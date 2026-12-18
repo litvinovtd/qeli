@@ -7,6 +7,23 @@ pub mod mlkem;
 pub mod reality;
 pub mod secret;
 
+/// Keep the existing TLS provider and key-share order across rustls updates.
+///
+/// The legacy REALITY wire path uses X25519, and changing the shared ring
+/// provider would also change the Direct Peer and HTTPS build requirements.
+/// Compact REALITY's hybrid key exchange is implemented separately.
+#[cfg(any(feature = "server", feature = "experimental-peer-client"))]
+pub(crate) fn tls_ring_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::ring::{self, kx_group};
+
+    // rustls 0.23.48 deprecates ring for lack of native PQ algorithms.
+    // Retain it explicitly until a provider migration is qualified.
+    #[allow(deprecated)]
+    let mut provider = ring::default_provider();
+    provider.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+    provider
+}
+
 pub use auth::{
     build_server_auth_message, build_server_proof_only, compute_client_key_proof,
     handshake_transcript_hash, parse_pubkey_hex, verify_server_auth_message,
@@ -53,6 +70,16 @@ pub fn hash_password(password: &[u8]) -> Result<String, argon2::password_hash::E
 
     let hash: argon2::PasswordHash = password_hasher().hash_password(password)?;
     Ok(hash.to_string())
+}
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn verify_password(password: &str, hash: &str) -> bool {
+    use argon2::{Argon2, PasswordHash, PasswordVerifier};
+    PasswordHash::new(hash).is_ok_and(|parsed| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok()
+    })
 }
 
 #[cfg(test)]

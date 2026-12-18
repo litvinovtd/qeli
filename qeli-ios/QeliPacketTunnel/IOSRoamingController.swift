@@ -163,18 +163,17 @@ enum IOSRoamingSocket {
         guard !text.contains("%") else { return nil }
         var ipv4 = in_addr()
         if text.withCString({ inet_pton(AF_INET, $0, &ipv4) }) == 1 {
-            let value = UInt32(bigEndian: ipv4.s_addr)
-            guard value != 0, value != UInt32.max, value >> 24 != 127,
-                  value >> 28 != 14, value & 0xffff_0000 != 0xa9fe_0000 else { return nil }
-            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-            guard inet_ntop(AF_INET, &ipv4, &buffer, socklen_t(buffer.count)) != nil else {
-                return nil
-            }
-            return String(cString: buffer)
+            return canonicalUsableIPv4(ipv4)
         }
         var ipv6 = in6_addr()
         if text.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1 {
             let bytes = withUnsafeBytes(of: &ipv6) { Array($0) }
+            if bytes.prefix(10).allSatisfy({ $0 == 0 }), bytes[10] == 0xff, bytes[11] == 0xff {
+                withUnsafeMutableBytes(of: &ipv4.s_addr) {
+                    $0.copyBytes(from: bytes[12..<16])
+                }
+                return canonicalUsableIPv4(ipv4)
+            }
             let loopback = bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1
             let linkLocal = bytes.count >= 2 && bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80
             guard bytes.contains(where: { $0 != 0 }), bytes.first != 0xff,
@@ -186,6 +185,18 @@ enum IOSRoamingSocket {
             return String(cString: buffer).lowercased()
         }
         return nil
+    }
+
+    private static func canonicalUsableIPv4(_ address: in_addr) -> String? {
+        var ipv4 = address
+        let value = UInt32(bigEndian: ipv4.s_addr)
+        guard value != 0, value != UInt32.max, value >> 24 != 127,
+              value >> 28 != 14, value & 0xffff_0000 != 0xa9fe_0000 else { return nil }
+        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &ipv4, &buffer, socklen_t(buffer.count)) != nil else {
+            return nil
+        }
+        return String(cString: buffer)
     }
 
     static func bind(

@@ -1,3 +1,4 @@
+pub(crate) mod auth_routes;
 pub mod capabilities;
 pub mod control_v2;
 pub mod ctrl;

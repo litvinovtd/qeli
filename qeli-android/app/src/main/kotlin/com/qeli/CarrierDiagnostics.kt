@@ -31,9 +31,11 @@ internal object CarrierDiagnostics {
     val peerCounters = listOf(
         "udp_tx_bytes", "udp_rx_bytes", "tcp_tx_bytes", "tcp_rx_bytes", "relay_admitted_bytes",
     )
+    val peerRouteFields = listOf("last_routed_path", "last_direct_tx_path")
+    const val PEER_RECOVERY_DROPS = "recovery_queue_full_drops"
     private val peerPaths = mapOf(
-        "udp" to setOf("udp_verified"),
-        "tcp" to setOf("udp_unavailable_tcp_verified"),
+        "udp" to setOf("udp_verified", "tcp_unavailable_udp_verified", "udp_only"),
+        "tcp" to setOf("udp_unavailable_tcp_verified", "tcp_preferred", "tcp_only"),
         "server" to setOf("no_verified_direct_path", "no_live_grant"),
         "shutdown" to setOf("session_closed"),
     )
@@ -45,6 +47,13 @@ internal object CarrierDiagnostics {
         // The peer address and any future native fields do not belong in reports.
         JSONObject().put("path", path).put("reason", reason).apply {
             for (key in peerCounters) put(key, number(input, key))
+            for (key in peerRouteFields) {
+                val route = input.opt(key)
+                if (route == "udp" || route == "tcp" || (key == "last_routed_path" && route == "server")) {
+                    put(key, route)
+                }
+            }
+            runCatching { number(input, PEER_RECOVERY_DROPS) }.getOrNull()?.let { put(PEER_RECOVERY_DROPS, it) }
         }
     }.getOrNull()
 
@@ -143,6 +152,12 @@ internal class CarrierDiagnosticsSampler {
         }
     }
 
+    private fun peerDetails(row: JSONObject): String {
+        val keys = CarrierDiagnostics.peerCounters + CarrierDiagnostics.peerRouteFields +
+            CarrierDiagnostics.PEER_RECOVERY_DROPS
+        return keys.filter(row::has).joinToString(" ") { key -> "$key=${row.get(key)}" }
+    }
+
     private fun samplePeerActivity(snapshot: JSONObject, sameRun: Boolean, now: Long): DirectPeerActivity? {
         val rows = snapshot.optJSONArray("peer_direct_peers")
         if (!snapshot.getBoolean("runtime_available") || snapshot.getBoolean("finished") ||
@@ -209,8 +224,7 @@ internal class CarrierDiagnosticsSampler {
         val peerPath = peer?.let { it.getString("path") to it.getString("reason") }
         if (peer != null && peerPath != null && (currentRun != lastPeerRun || peerPath != lastPeerPath)) {
             val (path, reason) = peerPath
-            val totals = CarrierDiagnostics.peerCounters.joinToString(" ") { key -> "$key=${peer.getLong(key)}" }
-            lines += "peer payload path=$path reason=$reason $totals"
+            lines += "peer payload path=$path reason=$reason ${peerDetails(peer)}"
         }
         val nextAutomaticPaths = mutableMapOf<Long, Pair<String, String>>()
         snapshot.optJSONArray("peer_direct_peers")?.let { peers ->
@@ -221,8 +235,7 @@ internal class CarrierDiagnosticsSampler {
                 val reason = row.getString("reason")
                 nextAutomaticPaths[id] = path to reason
                 if (currentRun != lastPeerRun || lastAutomaticPaths[id] != (path to reason)) {
-                    val totals = CarrierDiagnostics.peerCounters.joinToString(" ") { key -> "$key=${row.getLong(key)}" }
-                    lines += "peer payload path=$path reason=$reason peer_id=$id $totals"
+                    lines += "peer payload path=$path reason=$reason peer_id=$id ${peerDetails(row)}"
                 }
             }
         }

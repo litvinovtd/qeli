@@ -75,6 +75,8 @@ enum Commands {
     Worker {
         #[arg(short, long, default_value = "/etc/qeli/server.conf")]
         config: PathBuf,
+        #[arg(long, hide = true)]
+        startup_snapshot: bool,
     },
     /// Validate a config file and exit — no listeners, no TUN, no service.
     ///
@@ -93,12 +95,22 @@ enum Commands {
     Client {
         #[arg(short, long, default_value = "/etc/qeli/client.conf")]
         config: PathBuf,
+        #[arg(long, hide = true)]
+        startup_snapshot: bool,
     },
     /// List currently connected clients
     #[command(name = "list-clients")]
     ListClients {
         #[arg(long, default_value_t = qeli::server::control::control_socket_path())]
         socket: String,
+    },
+    /// Verify that the supervised VPN worker has started all enabled profiles.
+    ServerReady {
+        #[arg(long)]
+        supervisor_pid: i32,
+        /// Override the control socket configured in the supervisor's environment.
+        #[arg(long)]
+        socket: Option<String>,
     },
     /// Forcefully disconnect a user
     Kick {
@@ -363,31 +375,36 @@ fn manage_api_token(action: ApiTokenCommand) -> anyhow::Result<()> {
 /// any error — the real parse later will surface config problems.
 fn peek_logging(path: &PathBuf) -> (String, Option<String>, String, String) {
     if let Ok(source) = server::read_config_source(path) {
-        // The only config format is flat INI: read its `[logging]` section.
-        if let Ok(doc) = config::format::IniDoc::parse(source.text()) {
-            if let Some(log) = doc.section("logging") {
-                let level = log.get_or("level", "info").to_string();
-                let file = log
-                    .get("file")
-                    .filter(|f| !f.is_empty())
-                    .map(str::to_string)
-                    .and_then(
-                        |path| match source.require_trusted_file_output("logging.file") {
-                            Ok(()) => Some(path),
-                            Err(error) => {
-                                eprintln!("qeli: ignoring logging.file — {error}");
-                                None
-                            }
-                        },
-                    );
-                let time_format = log.get_or("time_format", "datetime").to_string();
-                return (
-                    level,
-                    file,
-                    time_format,
-                    log.get_or("format", "plain").to_string(),
-                );
-            }
+        return peek_config_logging(source.text(), || {
+            source.require_trusted_file_output("logging.file")
+        });
+    }
+    peek_config_logging("", || Ok(()))
+}
+
+fn peek_config_logging(
+    text: &str,
+    trust_file: impl FnOnce() -> anyhow::Result<()>,
+) -> (String, Option<String>, String, String) {
+    if let Ok(doc) = config::format::IniDoc::parse(text) {
+        if let Some(log) = doc.section("logging") {
+            let level = log.get_or("level", "info").to_string();
+            let file = log
+                .get("file")
+                .filter(|file| !file.is_empty())
+                .and_then(|path| match trust_file() {
+                    Ok(()) => Some(path.to_owned()),
+                    Err(error) => {
+                        eprintln!("qeli: ignoring logging.file — {error}");
+                        None
+                    }
+                });
+            return (
+                level,
+                file,
+                log.get_or("time_format", "datetime").to_string(),
+                log.get_or("format", "plain").to_string(),
+            );
         }
     }
     (
@@ -402,15 +419,29 @@ fn main() -> anyhow::Result<()> {
     #[cfg(all(feature = "jemalloc", not(debug_assertions)))]
     std::hint::black_box(&RELEASE_ALLOCATOR);
     let cli = Cli::parse();
+    let startup = match &cli.command {
+        Commands::Worker {
+            startup_snapshot: true,
+            ..
+        } => Some(qeli::StartupConfig::from_stdin(false)?),
+        Commands::Client {
+            startup_snapshot: true,
+            ..
+        } => Some(qeli::StartupConfig::from_stdin(true)?),
+        _ => None,
+    };
     let mut builder = if matches!(&cli.command, Commands::Client { .. }) {
         tokio::runtime::Builder::new_current_thread()
     } else {
         tokio::runtime::Builder::new_multi_thread()
     };
-    builder.enable_all().build()?.block_on(run_cli(cli))
+    builder
+        .enable_all()
+        .build()?
+        .block_on(run_cli(cli, startup))
 }
 
-async fn run_cli(cli: Cli) -> anyhow::Result<()> {
+async fn run_cli(cli: Cli, startup: Option<qeli::StartupConfig>) -> anyhow::Result<()> {
     // Legal inspection must not read configs, initialize tracing or change network state.
     if let Commands::Licenses { file, export, list } = &cli.command {
         embedded_licenses::run(file.as_deref(), export.as_deref(), *list)?;
@@ -420,9 +451,19 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
     // Configure logging from the config's `logging` section (level + optional
     // file) so server/client logs land where the operator expects.
     let (level, log_file, time_format, log_format) = match &cli.command {
-        Commands::Server { config } | Commands::Worker { config } => peek_logging(config),
-        Commands::Client { config } => {
-            let (level, file, time) = qeli::client::peek_logging(config);
+        Commands::Server { config } | Commands::Worker { config, .. } => match &startup {
+            Some(startup) => peek_config_logging(startup.text(), || {
+                startup
+                    .command_trust()
+                    .map_err(|reason| anyhow::anyhow!("{reason}"))
+            }),
+            None => peek_logging(config),
+        },
+        Commands::Client { config, .. } => {
+            let (level, file, time) = match &startup {
+                Some(startup) => client::peek_startup_logging(startup),
+                None => client::peek_logging(config),
+            };
             (level, file, time, "plain".to_string())
         }
         _ => (
@@ -454,7 +495,7 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
             }
         }
 
-        Commands::Worker { config } => {
+        Commands::Worker { config, .. } => {
             log::info!(
                 "Starting data-plane worker with config: {}",
                 config.display()
@@ -464,11 +505,11 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                 let config_str = config.to_str().ok_or_else(|| {
                     anyhow::anyhow!("config path is not valid UTF-8: {}", config.display())
                 })?;
-                server::run_worker_process(config_str).await?;
+                server::run_worker_process_with_startup(config_str, startup).await?;
             }
         }
 
-        Commands::Client { config } => {
+        Commands::Client { config, .. } => {
             log::info!("Qeli client version={}", env!("CARGO_PKG_VERSION"));
             log::info!("Starting client with config: {}", config.display());
             #[cfg(target_os = "linux")]
@@ -476,7 +517,10 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                 let config_str = config.to_str().ok_or_else(|| {
                     anyhow::anyhow!("config path is not valid UTF-8: {}", config.display())
                 })?;
-                client::run_client(config_str).await?;
+                match startup {
+                    Some(startup) => client::run_client_from_startup(config_str, startup).await?,
+                    None => client::run_client(config_str).await?,
+                }
             }
         }
 
@@ -487,6 +531,19 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                     server::control::send_command(&socket, r#"{"cmd":"list-clients"}"#).await?;
                 print_list_clients(&resp)?;
             }
+        }
+
+        Commands::ServerReady {
+            supervisor_pid,
+            socket,
+        } => {
+            #[cfg(target_os = "linux")]
+            println!(
+                "{}",
+                server::control::ready_worker_pid(supervisor_pid, socket.as_deref()).await?
+            );
+            #[cfg(not(target_os = "linux"))]
+            anyhow::bail!("Server readiness is available on Linux");
         }
 
         Commands::Kick { username, socket } => {
@@ -607,6 +664,7 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                 #[cfg(target_os = "linux")]
                 server::validate_profiles(&cfg)?;
                 if let Some(source) = &server_source {
+                    source.validate_firewall_mode_trust(&cfg)?;
                     source.validate_users_file_trust(&cfg)?;
                     source.validate_tls_paths_trust(&cfg)?;
                     for profile in &cfg.profiles {
@@ -763,7 +821,10 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                     "Rotated identity for profile '{}'.\nNew server public key:\n  {}",
                     profile, hex
                 );
-                eprintln!("Restart qeli for the new key to take effect, then set this value as\n  auth.server_public_key on clients of profile '{}' (else they get SERVER KEY MISMATCH).", profile);
+                eprintln!(
+                    "Restart qeli for the new key to take effect, then set this value as\n  auth.server_public_key on clients of profile '{}' (else they get SERVER KEY MISMATCH).",
+                    profile
+                );
             }
         }
 
@@ -857,7 +918,7 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                     match server::update::check_latest().await {
                         Ok(rel) if rel.is_newer => {
                             println!("Update available: {} → {}", rel.tag, rel.url);
-                            print_update_command(&rel);
+                            print_update_command();
                         }
                         Ok(_) => println!("You are on the latest version."),
                         Err(e) => {
@@ -1016,7 +1077,7 @@ fn repair_service_state_ownership() -> anyhow::Result<()> {
                 return Err(anyhow::anyhow!(
                     "cannot inspect {}: {error}",
                     path.display()
-                ))
+                ));
             }
         }
     }
@@ -1164,7 +1225,9 @@ fn read_password_arg(password: Option<String>, from_stdin: bool) -> anyhow::Resu
         line.pop();
     }
     if line.is_empty() {
-        anyhow::bail!("--password-stdin: stdin was empty — pipe the password in, e.g. `printf %s 's3cret' | qeli …`");
+        anyhow::bail!(
+            "--password-stdin: stdin was empty — pipe the password in, e.g. `printf %s 's3cret' | qeli …`"
+        );
     }
     Ok(Some(line))
 }
@@ -1185,7 +1248,7 @@ fn add_client(
     host: Option<String>,
     config: PathBuf,
 ) -> anyhow::Result<()> {
-    use config::users::{UserEntry, UsersDb};
+    use config::users::UserEntry;
 
     // Resolve the users file from the server config.
     let source = server::read_config_source(&config)
@@ -1194,63 +1257,20 @@ fn add_client(
     let users_file = server_cfg.auth.users_file.clone();
     source.validate_users_file_trust(&server_cfg)?;
 
-    // Resolve and validate the optional link target before hashing or appending the user. An
-    // unusable IPv6 endpoint must not leave behind an account after the command ultimately
-    // fails to produce a client configuration.
-    let prepared_link = if link {
-        let raw_host = host.as_deref().ok_or_else(|| {
-            anyhow::anyhow!("--link requires --host (the server's public address)")
-        })?;
-        let profile_index = match link_profile.as_deref() {
-            Some(name) => server_cfg
-                .profiles
-                .iter()
-                .position(|profile| profile.name == name)
-                .ok_or_else(|| anyhow::anyhow!("profile '{}' not found", name))?,
-            None => {
-                if server_cfg.profiles.is_empty() {
-                    anyhow::bail!("no profiles defined in {}", config.display());
-                }
-                0
-            }
-        };
-        let profile = &server_cfg.profiles[profile_index];
-        let (host, port) = config::share::supported_public_endpoint(raw_host, profile.bind.port)
-            .map_err(anyhow::Error::msg)?;
-        Some((profile_index, host, port))
-    } else {
-        None
-    };
-    if let Some((profile_index, _, _)) = &prepared_link {
-        source.validate_identity_key_trust(&server_cfg.profiles[*profile_index])?;
-    }
-
-    // Load the existing users DB, or start an empty one when the file doesn't exist yet
-    // (first user on a fresh install). Read only — the actual append happens under the
-    // cross-process lock below, on a freshly re-read copy; this one is just for the
-    // duplicate-name check and for deriving defaults.
-    let db = if std::path::Path::new(&users_file).exists() {
-        UsersDb::load(&users_file)
-            .map_err(|e| anyhow::anyhow!("cannot load users file {}: {}", users_file, e))?
-    } else {
-        UsersDb {
-            users: Vec::new(),
-            groups: std::collections::HashMap::new(),
-        }
-    };
+    let db = server::load_users_db_for_runtime(&server_cfg)?;
     if db.users.iter().any(|u| u.username == username) {
-        anyhow::bail!("user '{}' already exists in {}", username, users_file);
+        anyhow::bail!(
+            "user '{}' already exists in the users configuration",
+            username
+        );
     }
+    server_cfg.ensure_inter_profile_account_unreferenced(&username)?;
 
     // Use the supplied password or generate a strong random one to print once.
     let (plaintext, generated) = match password {
         Some(p) if !p.is_empty() => (p, false),
         _ => (generate_password(20), true),
     };
-
-    // Argon2id hash with a fresh random salt (same scheme as the web API).
-    let password_hash = qeli::crypto::hash_password(plaintext.as_bytes())
-        .map_err(|e| anyhow::anyhow!("hashing failed: {}", e))?;
 
     let profile_list: Vec<String> = profiles
         .as_deref()
@@ -1262,13 +1282,10 @@ fn add_client(
         })
         .unwrap_or_default();
 
-    let entry = UserEntry {
+    let mut entry = UserEntry {
         username: username.clone(),
         created_at: UserEntry::creation_time_now(),
-        password_hash,
-        // Reversibly-encrypted copy so the panel can re-issue this user's config/QR
-        // later without the plaintext (best-effort; None if the panel key is absent).
-        password_enc: qeli::crypto::secret::encrypt_password(&plaintext).ok(),
+        usage_id: Some(UserEntry::new_usage_id()),
         static_ip,
         static_ipv6,
         enabled: true,
@@ -1276,53 +1293,48 @@ fn add_client(
         profiles: profile_list,
         ..Default::default()
     };
-    // Append under the cross-process lock, re-reading the file first. Pushing onto the
-    // copy loaded earlier and writing the whole thing back raced a RUNNING server: the
-    // worker holds its own copy and rewrites the file on any control-socket change, so a
-    // client added here could be silently reverted minutes later (seen in the lab).
-    let (_, added) = qeli::config::users::UsersDb::update_locked(&users_file, |fresh| {
-        // Re-check on the just-read state: the name may have appeared since.
-        if fresh.users.iter().any(|u| u.username == entry.username) {
-            return Ok(false);
-        }
-        fresh.users.push(entry);
+    let uri = if link {
+        let endpoint = host.as_deref().ok_or_else(|| {
+            anyhow::anyhow!("--link requires --host (the server's public address)")
+        })?;
+        let profile = cli_share_profile(&server_cfg, link_profile.as_deref(), &entry)?;
+        let (_, port) = config::share::supported_public_endpoint(endpoint, profile.bind.port)
+            .map_err(anyhow::Error::msg)?;
+        source.validate_identity_key_trust(profile)?;
+        let key = server::load_or_generate_profile_key(profile)?;
+        Some(server::share::build_uri(
+            profile,
+            endpoint,
+            &username,
+            &plaintext,
+            key.public.as_bytes(),
+            Some(format!("{}-{port}", profile.name)),
+        )?)
+    } else {
+        None
+    };
+    entry.password_hash = qeli::crypto::hash_password(plaintext.as_bytes())
+        .map_err(|e| anyhow::anyhow!("hashing failed: {e}"))?;
+    // Keep a recoverable copy for panel reissue when the panel key is available.
+    entry.password_enc = qeli::crypto::secret::encrypt_password(&plaintext).ok();
 
-        // Validate the exact effective file+inline union while the cross-process lock is
-        // held. This prevents a concurrent add from creating a duplicate fixed address and
-        // keeps CLI, panel, check-config and runtime startup on the same gate.
-        let mut effective = fresh.clone();
-        let file_users: std::collections::HashSet<String> = effective
-            .users
-            .iter()
-            .map(|user| user.username.clone())
-            .collect();
-        for inline in &server_cfg.auth.users {
-            if !file_users.contains(&inline.username) {
-                effective.users.push(inline.clone());
-            }
-        }
-        for (name, group) in &server_cfg.auth.groups {
-            effective
-                .groups
-                .entry(name.clone())
-                .or_insert_with(|| group.clone());
-        }
-        if let Err(error) = qeli::server::validate_static_address_sources(&server_cfg, &effective) {
-            fresh.users.pop();
-            return Err(error);
-        }
-        Ok(true)
-    })
-    .map_err(|e| anyhow::anyhow!("cannot write users file {}: {}", users_file, e))?;
-    let added: bool = added.map_err(|error| {
-        anyhow::anyhow!("client address validation failed; users file was not changed: {error}")
-    })?;
-    if !added {
-        anyhow::bail!(
+    let added = qeli::config::users::UsersDb::update_locked_checked(&users_file, |fresh| {
+        // Re-check on the just-read state: the name may have appeared since.
+        anyhow::ensure!(
+            fresh.users.iter().all(|u| u.username != entry.username),
             "user '{}' already exists in {} (added concurrently)",
             username,
             users_file
         );
+        fresh.users.push(entry);
+        server::effective_users_from_external(&server_cfg, fresh.clone())?;
+        Ok(())
+    });
+    if let Err(error) = added {
+        if !qeli::util::atomic_write_was_published(&error) {
+            anyhow::bail!("cannot write users file {users_file}: {error}");
+        }
+        eprintln!("Users file was saved, but durability could not be confirmed: {error}");
     }
 
     println!("Added client '{}' to {}", username, users_file);
@@ -1335,34 +1347,8 @@ fn add_client(
     eprintln!("Reload/restart qeli for the new user to take effect.");
 
     // Optional qeli:// share link (QR-friendly) for one-shot phone import.
-    if let Some((profile_index, host, port)) = prepared_link {
-        let profile = &server_cfg.profiles[profile_index];
-        let kp = server::load_or_generate_profile_key(profile)?;
-        let server_key: String = kp
-            .public
-            .as_bytes()
-            .iter()
-            .map(|b| format!("{:02x}", b))
-            .collect();
-        // Profile-dependent fields come from the shared builder (see
-        // `ClientLink::for_profile`) — the panel's /api/share and `share-link` use the
-        // same one, so the three cannot drift apart.
-        let link = config::share::ClientLink::for_profile(
-            profile,
-            host,
-            port,
-            username,
-            plaintext,
-            server_key,
-            // URL-safe label (only RFC 3986 unreserved chars) so the qeli:// fragment
-            // stays human-readable — e.g. `#reality-tls-443` rather than the
-            // percent-encoded `#reality-tls%20%28443%29`.
-            Some(format!("{}-{}", profile.name, port)),
-        );
-        println!(
-            "\nShare link (qeli://) — scan as QR or paste into the app:\n{}",
-            link.to_uri()
-        );
+    if let Some(uri) = uri {
+        println!("\nShare link (qeli://) — paste into the app:\n{uri}");
     }
 
     Ok(())
@@ -1445,16 +1431,35 @@ fn set_web_password(
     Ok(())
 }
 
-/// Generate a random alphanumeric password of `len` characters.
 #[cfg(target_os = "linux")]
-/// Implement `qeli share-link`: re-issue an EXISTING user's `qeli://` config without
-/// retyping the password — the CLI counterpart of the panel's share/QR button, sharing its
-/// exact semantics (and, via [`ClientLink::for_profile`], its exact link contents).
-///
-/// The password comes from `password_enc`, the reversibly-encrypted copy written next to
-/// the Argon2 hash at creation. The hash alone is one-way, so a user without that copy
-/// (created before it existed, or after the panel key changed) cannot be re-issued at all —
-/// only reset, which is destructive and therefore opt-in via `--reset`.
+fn cli_share_profile<'a>(
+    config: &'a config::server::ServerConfig,
+    name: Option<&str>,
+    user: &config::users::UserEntry,
+) -> anyhow::Result<&'a config::server::ProfileConfig> {
+    let profile = if let Some(name) = name {
+        config
+            .profiles
+            .iter()
+            .find(|profile| profile.name == name)
+            .ok_or_else(|| anyhow::anyhow!("profile '{name}' not found"))?
+    } else {
+        let mut allowed = config
+            .profiles
+            .iter()
+            .filter(|profile| user.allowed_on_profile(&profile.name));
+        allowed
+            .clone()
+            .find(|profile| profile.enabled)
+            .or_else(|| allowed.next())
+            .ok_or_else(|| anyhow::anyhow!("no profile available for '{}'", user.username))?
+    };
+    server::share::check_access(user, &profile.name)?;
+    Ok(profile)
+}
+
+/// Implement `qeli share-link`: re-issue an existing user's `qeli://` config without
+/// retyping the password. Password resets are opt-in via `--reset`.
 #[cfg(target_os = "linux")]
 fn share_link(
     username: String,
@@ -1467,26 +1472,17 @@ fn share_link(
     let source = server::read_config_source(&config)
         .map_err(|e| anyhow::anyhow!("cannot read {}: {}", config.display(), e))?;
     let server_cfg: config::server::ServerConfig = config::parse_server_config(source.text())?;
+    source.validate_users_file_trust(&server_cfg)?;
+    let db = server::load_users_db_for_runtime(&server_cfg)?;
+    let user = db
+        .users
+        .iter()
+        .find(|user| user.username == username)
+        .ok_or_else(|| {
+            anyhow::anyhow!("user '{}' not found in the users configuration", username)
+        })?;
 
-    let profile = match &profile_name {
-        Some(name) => server_cfg
-            .profiles
-            .iter()
-            .find(|p| &p.name == name)
-            .ok_or_else(|| {
-                let loaded: Vec<&str> = server_cfg
-                    .profiles
-                    .iter()
-                    .map(|p| p.name.as_str())
-                    .collect();
-                anyhow::anyhow!("profile '{}' not found (have: {})", name, loaded.join(", "))
-            })?,
-        None => server_cfg
-            .profiles
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("no profiles defined in {}", config.display()))?,
-    };
-
+    let profile = cli_share_profile(&server_cfg, profile_name.as_deref(), user)?;
     source.validate_identity_key_trust(profile)?;
 
     // Host: --host wins, else web.public_host — the same fallback the panel uses, so an
@@ -1501,23 +1497,10 @@ fn share_link(
         })?;
     // Validate before password recovery/reset. A malformed or unsupported endpoint must never
     // rotate a user's credentials and only then discover that no usable link can be emitted.
-    let (host, port) = config::share::supported_public_endpoint(&host, profile.bind.port)
+    let (_, port) = config::share::supported_public_endpoint(&host, profile.bind.port)
         .map_err(anyhow::Error::msg)?;
 
-    let users_file = server_cfg.auth.users_file.clone();
-    let db = config::users::UsersDb::load(&users_file)
-        .map_err(|e| anyhow::anyhow!("cannot read users file {}: {}", users_file, e))?;
-    let enc = db
-        .users
-        .iter()
-        .find(|u| u.username == username)
-        .ok_or_else(|| anyhow::anyhow!("user '{}' not found in {}", username, users_file))?
-        .password_enc
-        .clone();
-
-    let recovered = enc
-        .as_deref()
-        .and_then(|e| qeli::crypto::secret::decrypt_password(e).ok());
+    let recovered = server::share::recover_password(user);
     let (plaintext, was_reset) = match recovered {
         Some(p) => (p, false),
         None if !reset => anyhow::bail!(
@@ -1526,72 +1509,57 @@ fn share_link(
              is currently using will stop working.",
             username
         ),
-        None => {
-            source.validate_users_file_trust(&server_cfg)?;
-            let new_pw = generate_password(20);
-            let hash = qeli::crypto::hash_password(new_pw.as_bytes())
-                .map_err(|e| anyhow::anyhow!("hashing failed: {}", e))?;
-            let enc2 = qeli::crypto::secret::encrypt_password(&new_pw).ok();
-            // Re-read under the cross-process lock and edit THERE: a running worker holds
-            // its own copy and rewrites the file on any control-socket change, so writing
-            // back a copy loaded earlier could silently revert it — and the field at stake
-            // is a password, i.e. the two ends would disagree on the user's credentials.
-            let (_, found) =
-                config::users::UsersDb::update_locked(&users_file, |fresh| {
-                    match fresh.users.iter_mut().find(|u| u.username == username) {
-                        Some(u) => {
-                            u.password_hash = hash;
-                            u.password_enc = enc2;
-                            true
-                        }
-                        None => false,
-                    }
-                })
-                .map_err(|e| anyhow::anyhow!("cannot write users file {}: {}", users_file, e))?;
-            if !found {
-                anyhow::bail!(
-                    "user '{}' disappeared from {} while resetting",
-                    username,
-                    users_file
-                );
-            }
-            (new_pw, true)
+        None if !profile.enabled => {
+            anyhow::bail!(
+                "enable profile '{}' before resetting the password",
+                profile.name
+            );
         }
+        None => (generate_password(20), true),
     };
 
-    let kp = server::load_or_generate_profile_key(profile)?;
-    let server_key: String = kp
-        .public
-        .as_bytes()
-        .iter()
-        .map(|b| format!("{:02x}", b))
-        .collect();
-    let link = config::share::ClientLink::for_profile(
+    let key = server::load_or_generate_profile_key(profile)?;
+    let uri = server::share::build_uri(
         profile,
-        host,
-        port,
-        username.clone(),
-        plaintext,
-        server_key,
-        label.or_else(|| Some(format!("{}-{}", profile.name, port))),
-    );
+        &host,
+        &username,
+        &plaintext,
+        key.public.as_bytes(),
+        label.or_else(|| Some(format!("{}-{port}", profile.name))),
+    )?;
 
     if was_reset {
+        let hash = qeli::crypto::hash_password(plaintext.as_bytes())
+            .map_err(|e| anyhow::anyhow!("hashing failed: {}", e))?;
+        let encrypted = qeli::crypto::secret::encrypt_password(&plaintext).ok();
+        let usage = server::usage::UsageStore::load_read_only(server::usage::USAGE_PATH);
+        let warning = server::share::persist_password(
+            &server_cfg,
+            user,
+            &profile.name,
+            hash,
+            encrypted,
+            &usage,
+        )
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "cannot write users file {}: {e}",
+                server_cfg.auth.users_file
+            )
+        })?;
+        if let Some(warning) = warning {
+            eprintln!("{warning}");
+        }
         println!(
-            "Password RESET for '{}' — the previous config no longer works.\nNew password: {}",
-            username, link.pass
+            "Password saved for '{username}'. It takes effect when the server reloads the users database.\nNew password: {plaintext}"
         );
-        // The running worker keeps users in memory; unlike the panel we have no control
-        // channel to it, so say plainly what makes the change live.
         println!("Reload the running server to apply: systemctl reload qeli  (or restart it)");
     }
-    println!(
-        "\nShare link (qeli://) — scan as QR or paste into the app:\n{}",
-        link.to_uri()
-    );
+    println!("\nShare link (qeli://) — paste into the app:\n{uri}");
     Ok(())
 }
 
+/// Generate a random alphanumeric password of `len` characters.
 fn generate_password(len: usize) -> String {
     use rand::prelude::*;
     const CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
@@ -1601,40 +1569,15 @@ fn generate_password(len: usize) -> String {
         .collect()
 }
 
-/// Print a copy-paste update command matching how this server was installed. qeli
-/// never runs it — the operator does. When the release publishes `SHA256SUMS`, the
-/// command verifies the download before installing.
+/// Direct the operator to the updater for the installed deployment.
 #[cfg(target_os = "linux")]
-fn print_update_command(rel: &server::update::LatestRelease) {
-    match server::update::install_kind() {
-        "docker" => {
-            println!("\nUpdate (Docker):");
-            println!("  docker pull ghcr.io/litvinovtd/qeli:latest \\");
-            println!("    && docker restart qeli   # or recreate your container");
-        }
-        "deb" => match &rel.deb_url {
-            Some(deb) => {
-                let name = deb.rsplit('/').next().unwrap_or("qeli.deb");
-                println!("\nUpdate (.deb) — verify the download, then install:");
-                println!("  cd /tmp \\");
-                println!("    && curl -fsSLO \"{}\" \\", deb);
-                match &rel.sha_url {
-                    Some(sha) => {
-                        println!("    && curl -fsSLO \"{}\" \\", sha);
-                        println!("    && sha256sum --ignore-missing -c SHA256SUMS \\");
-                    }
-                    None => println!(
-                        "    # (no SHA256SUMS published for this release — checksum skipped)"
-                    ),
-                }
-                println!(
-                    "    && sudo dpkg -i \"{}\" && sudo systemctl restart qeli",
-                    name
-                );
-            }
-            None => println!("\nDownload it from the release page above."),
-        },
-        _ => println!("\nDownload it from the release page above."),
+fn print_update_command() {
+    if let Some(command) = server::update::update_command(server::update::install_kind()) {
+        println!("\nOn the Linux host, from the directory containing the Qeli updater:");
+        println!("  {command}");
+        println!("Instructions: https://github.com/litvinovtd/qeli/blob/main/docs/eng/manuals/OPERATIONS.md#3-upgrades-and-rollback");
+    } else {
+        println!("\nDownload it from the release page above.");
     }
 }
 
@@ -1793,6 +1736,59 @@ fn format_bytes(bytes: u64) -> String {
 mod tests {
     use super::{validate_service_unit, validate_service_user};
     use qeli_core::config::set_section_keys;
+
+    #[test]
+    fn cli_share_failures_leave_inline_users_and_external_file_untouched() {
+        let dir = std::env::temp_dir().join(format!(
+            "qeli-cli-share-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let config = dir.join("server.conf");
+        let users = dir.join("users.conf");
+        let key = dir.join("profile.key");
+        let ini = format!(
+            "[auth]\nusers_file={}\n[profile:tcp]\nbind.port=443\nidentity_key={}\n\
+             [user:alice]\npassword_hash=original\nprofiles=tcp\n",
+            users.display(),
+            key.display(),
+        );
+        std::fs::write(&config, &ini).unwrap();
+        std::fs::write(&key, "corrupt").unwrap();
+        let host = || Some("fixture.invalid".to_owned());
+        let add = |name: &str, password: String, link| {
+            super::add_client(
+                name.to_owned(),
+                Some(password),
+                None,
+                None,
+                None,
+                0,
+                link,
+                None,
+                host(),
+                config.clone(),
+            )
+        };
+        assert!(add("alice", "fixture-password".into(), false)
+            .unwrap_err()
+            .to_string()
+            .contains("already exists"));
+        assert!(add("bob", "fixture-password".into(), true).is_err());
+        let share =
+            |label| super::share_link("alice".into(), host(), None, label, true, config.clone());
+        let error = share(None).unwrap_err().to_string();
+        assert!(error.contains("key"), "{error}");
+        std::fs::write(&key, [7; 32]).unwrap();
+        let error = add("bob", "x".repeat(1500), true).unwrap_err().to_string();
+        assert!(error.contains("AUTH datagram"), "{error}");
+        let error = share(Some(" ".repeat(90_000))).unwrap_err().to_string();
+        assert!(error.contains("256 KiB"), "{error}");
+        assert!(!users.exists());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), ini);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn untrusted_logging_file_is_ignored_before_logger_initialization() {

@@ -211,8 +211,8 @@ struct LiveUdpMtuProbe {
     path_epoch: u64,
     budget_revision: u64,
     confirmation: bool,
-    // Linux can forget an ICMP-learned PMTU when its route exception expires.
-    // Keep the lower limit for this connected carrier, including between searches.
+    // Keep the lowest kernel observation within a search. A later growth search
+    // starts from a fresh observation, so a temporary route exception can expire.
     path_mtu_ceiling: Option<u32>,
 }
 
@@ -232,8 +232,11 @@ impl LiveUdpMtuProbe {
     }
 
     fn reset_path(&mut self) {
-        self.clear();
-        self.path_mtu_ceiling = None;
+        *self = Self::default();
+    }
+
+    fn refresh_growth_ceiling(&mut self, observed: Option<u32>) {
+        self.path_mtu_ceiling = observed;
     }
 
     fn start(&mut self, candidates: impl IntoIterator<Item = i32>) {
@@ -2051,6 +2054,8 @@ struct ClientStatusReporter {
 #[derive(Clone)]
 struct ClientDiagnosticState {
     profile: String,
+    attempt: Option<String>,
+    network_recovered: bool,
     state: String,
     generation: u64,
     reconnects: u64,
@@ -2082,7 +2087,12 @@ impl ClientStatusReporter {
                 if let Some(parent) = path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                if let Ok(encoded) = serde_json::to_vec(&body) {
+                let encoded = if body.get("profile").is_some() {
+                    crate::outbound_status::encode(body)
+                } else {
+                    serde_json::to_vec(&body).map(Some)
+                };
+                if let Ok(Some(encoded)) = encoded {
                     if let Err(error) = crate::util::write_atomic_private(&path, &encoded) {
                         log::debug!(
                             "cannot publish client diagnostics {}: {error}",
@@ -2104,6 +2114,8 @@ impl ClientStatusReporter {
                 sender,
                 state: Arc::new(std::sync::Mutex::new(ClientDiagnosticState {
                     profile,
+                    attempt: std::env::var("QELI_CLIENT_ATTEMPT").ok(),
+                    network_recovered: false,
                     state: "created".to_string(),
                     generation: 0,
                     reconnects: 0,
@@ -2277,6 +2289,9 @@ impl ClientStatusReporter {
         let body = serde_json::json!({
             "schema": 1,
             "profile": current.profile,
+            "attempt": current.attempt,
+            "device": self.device,
+            "network_recovered": current.network_recovered,
             "state": current.state,
             "updated_at_ms": updated_at_ms,
             "generation": current.generation,
@@ -2320,7 +2335,7 @@ impl ClientStatusReporter {
         let body = {
             let mut body = body;
             if let Some(stats) = body["stats"].as_object_mut() {
-                counters.add_peer_diagnostics(stats, usize::MAX);
+                counters.add_peer_diagnostics(stats, 64);
             }
             body
         };
@@ -2365,12 +2380,16 @@ impl LinuxCoreAdapter {
     /// All startup file work and capability probes run on the admitted worker.
     fn load_startup(
         config_path: &str,
+        startup: Option<(crate::config_source::ConfigSnapshot, u32)>,
     ) -> anyhow::Result<(
         Self,
         crate::config::client::ClientConfig,
         crate::config_source::CommandTrust,
     )> {
-        let (snapshot, mode) = crate::config_source::load_client(config_path)?;
+        let (snapshot, mode) = match startup {
+            Some(startup) => startup,
+            None => crate::config_source::load_client(config_path)?,
+        };
         let (contents, trust) = snapshot.into_parts();
         let (mut adapter, config) = Self::new(&contents)?;
         adapter.hook_context = Some(ClientHookContext::new(&config, config_path));
@@ -3103,11 +3122,28 @@ async fn wait_for_shutdown(shutdown: &AtomicBool, wakeup: &tokio::sync::Notify) 
 /// are not governed by this Linux runtime entry point.
 #[cfg(target_os = "linux")]
 pub async fn run_client(config_path: &str) -> anyhow::Result<()> {
+    run_client_with_config(config_path, None).await
+}
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub async fn run_client_from_startup(
+    config_path: &str,
+    startup: crate::StartupConfig,
+) -> anyhow::Result<()> {
+    run_client_with_config(config_path, Some((startup.snapshot, startup.mode))).await
+}
+
+#[cfg(target_os = "linux")]
+async fn run_client_with_config(
+    config_path: &str,
+    startup: Option<(crate::config_source::ConfigSnapshot, u32)>,
+) -> anyhow::Result<()> {
     let mut client_tasks = crate::client_tasks::Owner::acquire()?;
     reset_carrier_candidates(0);
     DELIBERATE_CYCLE.store(false, Ordering::Release);
     let mut final_report = None;
-    let mut result = run_client_inner(config_path, &mut client_tasks, &mut final_report).await;
+    let mut result =
+        run_client_inner(config_path, startup, &mut client_tasks, &mut final_report).await;
     if let Some(report) = final_report.as_mut() {
         if let Some(worker) = report.identity_worker.as_mut() {
             result = crate::client_cleanup::with_cleanup_error(result, worker.finish().await);
@@ -3140,6 +3176,7 @@ struct ClientFinalReport {
 #[cfg(target_os = "linux")]
 async fn run_client_inner(
     config_path: &str,
+    startup: Option<(crate::config_source::ConfigSnapshot, u32)>,
     client_tasks: &mut crate::client_tasks::Owner,
     final_report: &mut Option<ClientFinalReport>,
 ) -> anyhow::Result<()> {
@@ -3168,7 +3205,7 @@ async fn run_client_inner(
     let _network_lease;
     let startup_path = config_path.to_string();
     let loaded = network_task::prepared(
-        async move { Ok(move || LinuxCoreAdapter::load_startup(&startup_path)) },
+        async move { Ok(move || LinuxCoreAdapter::load_startup(&startup_path, startup)) },
         wait_for_shutdown(&shutdown_requested, &shutdown_wakeup),
     )
     .await?;
@@ -3296,6 +3333,13 @@ async fn run_client_inner(
         return Ok(());
     };
     _network_lease = lease;
+    // Attached devices keep their existing routes. Their old state is not
+    // certified by the normal startup recovery of a client-owned interface.
+    if !attach_existing {
+        if let Ok(mut status) = core_adapter.diagnostics.state.lock() {
+            status.network_recovered = true;
+        }
+    }
     // A stop during admitted recovery still observes its errors, but successful
     // recovery must not proceed to hooks, firewall preparation or a new connection.
     if shutdown_requested.load(Ordering::Acquire) {
@@ -4659,6 +4703,9 @@ type SlotProbeRequest = Arc<std::sync::Mutex<Option<crate::protocol::tcp_slot_pr
 
 #[derive(Clone)]
 struct StreamPump {
+    legacy_socket_batch_mode: Option<&'static str>,
+    recordizer_socket_batch: bool,
+    recordizer_batch_raw: bool,
     #[cfg(feature = "experimental-roaming")]
     slot_probe: Option<SlotProbeRequest>,
     framing: Framing,
@@ -6145,6 +6192,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: crate::protocol::obfs::CarrierWriteControl + Unpin + Send + 'static,
 {
+    let framed_payload_progress = write_half.framed_payload_progress();
     let progress = write_half.write_progress();
     let mut write_half = crate::protocol::stream_io::StallGuard::observing(write_half, progress);
     let write_progress = write_half.progress();
@@ -6468,6 +6516,7 @@ where
                 Duration::from_millis(cfg.shaping.idle_gap_max_ms),
             )
             .map(|deadline| u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX));
+            let raw_batch_progress = write_progress.clone();
             // Supervise the entire pump, including blocked writes and pacing.
             let health = async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(5));
@@ -6521,10 +6570,56 @@ where
                 .recordizer
                 .clone()
                 .map(crate::protocol::recordizer::Recordizer::new);
-            let ledger_capacity = cfg.recordizer.as_ref()
-                .map_or(1, crate::protocol::recordizer::pending_packet_capacity);
+            use crate::protocol::stream_io::{legacy_socket_bulk, LegacySocketBatch, LEGACY_SOCKET_BATCH_MAX};
+            let legacy_socket_batch_mode = cfg.legacy_socket_batch_mode.filter(|_| !shaping_on);
+            let legacy_socket_batch = legacy_socket_batch_mode.is_some();
+            let batch_progress = framed_payload_progress.as_ref().or_else(|| {
+                (legacy_socket_batch_mode == Some("FakeTLS") || cfg.recordizer_batch_raw)
+                    .then_some(&raw_batch_progress)
+            });
+            let mut legacy_writes = LegacySocketBatch::for_mode(legacy_socket_batch_mode);
+            if let Some(mode) = legacy_socket_batch_mode {
+                log::info!("{mode} legacy socket batching enabled (client)");
+            }
+            use crate::protocol::stream_io::RecordizerSocketBatch;
+            let recordizer_socket_batch = cfg.recordizer_socket_batch && !shaping_on;
+            let mut mux_writes = RecordizerSocketBatch::default();
+            if recordizer_socket_batch {
+                log::info!("Recordizer opportunistic socket batching enabled (client)");
+            }
+            let ledger_capacity = cfg.recordizer.as_ref().map_or(
+                if legacy_socket_batch { LEGACY_SOCKET_BATCH_MAX } else { 1 },
+                crate::protocol::recordizer::pending_packet_capacity,
+            );
+            let ledger_capacity = if recordizer_socket_batch {
+                ledger_capacity.saturating_mul(RecordizerSocketBatch::MAX_RECORDS)
+            } else {
+                ledger_capacity
+            };
             let mut in_flight = InFlight::new(carrier_metrics, ledger_capacity);
             'writer: loop {
+                macro_rules! flush_recordizer_writes {
+                    (@send) => {{
+                        let pending = mux_writes.has_records();
+                        if pending && mux_writes.flush_for_carrier(&mut write_half, batch_progress,
+                            |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
+                        {
+                            if batch_progress.is_none() { in_flight.invalidate(); }
+                            break 'writer;
+                        }
+                        pending
+                    }};
+                    () => {
+                        if flush_recordizer_writes!(@send) {
+                            last_tx_ms = base.elapsed().as_millis() as u64;
+                            heartbeat_deadline = tokio::time::Instant::now()
+                                + crate::protocol::randomized_heartbeat_delay(
+                                    cfg.heartbeat_interval,
+                                    Duration::from_millis(cfg.hb_jitter),
+                                );
+                        }
+                    }
+                }
                 let mux_deadline = recordizer
                     .as_ref()
                     .and_then(|mux| mux.deadline())
@@ -6585,12 +6680,69 @@ where
                                 }
                             }
                         }
+                        if legacy_socket_batch && legacy_socket_bulk(pt.as_ref()) {
+                            while packets.len() + 1 < LEGACY_SOCKET_BATCH_MAX && terminal_rx.is_empty() {
+                                let Ok(next) = out_rx.try_recv() else { break };
+                                let bulk = legacy_socket_bulk(next.as_ref());
+                                packets.push(next);
+                                if !bulk { break; }
+                            }
+                            if !packets.is_empty() {
+                                for QueuedUplink { packet, ticket } in std::iter::once(pt).chain(packets) {
+                                    let data_len = packet.as_ref().len();
+                                    let bulk = legacy_socket_bulk(packet.as_ref());
+                                    let encrypted = encrypt_client_payload(
+                                        &mut tx, packet.as_ref(), cfg.tun_mtu, &cfg,
+                                        &mut wire_record, &mut padding,
+                                    );
+                                    drop(packet);
+                                    if (!bulk || !encrypted) && legacy_writes.flush_for_carrier(
+                                        &mut write_half, batch_progress, |bytes| in_flight.finish_bytes(bytes, true),
+                                    ).await.is_err() {
+                                        if batch_progress.is_none() { in_flight.invalidate(); }
+                                        break 'writer;
+                                    }
+                                    if let Some(ticket) = ticket { in_flight.push(ticket); }
+                                    if encrypted {
+                                        total_tx.fetch_add(data_len as u64, Ordering::Relaxed);
+                                        if bulk {
+                                            legacy_writes.push(&wire_record, data_len);
+                                        } else {
+                                            if write_half.write_all_flush(&wire_record).await.is_err() {
+                                                break 'writer;
+                                            }
+                                            in_flight.finish_bytes(data_len, true);
+                                        }
+                                    } else {
+                                        in_flight.finish_bytes(data_len, false);
+                                    }
+                                }
+                                if legacy_writes.flush_for_carrier(&mut write_half, batch_progress, |bytes| in_flight.finish_bytes(bytes, true)).await.is_err()
+                                {
+                                    if batch_progress.is_none() { in_flight.invalidate(); }
+                                    break 'writer;
+                                }
+                                last_tx_ms = base.elapsed().as_millis() as u64;
+                                heartbeat_deadline = tokio::time::Instant::now()
+                                    + crate::protocol::randomized_heartbeat_delay(
+                                        cfg.heartbeat_interval,
+                                        Duration::from_millis(cfg.hb_jitter),
+                                    );
+                                continue 'writer;
+                            }
+                        }
                         let batch_len = packets.len() + 1;
+                        let mut group_mux = recordizer_socket_batch;
                         for (batch_index, pt) in std::iter::once(pt).chain(packets).enumerate() {
                         let QueuedUplink { packet: pt, ticket } = pt;
                         if let Some(ticket) = ticket { in_flight.push(ticket); }
                         let data_len = pt.as_ref().len();
                         if let Some(mux) = recordizer.as_mut() {
+                            if group_mux && crate::protocol::control_v2::is_control_v2(pt.as_ref()) {
+                                flush_recordizer_writes!();
+                                // A control may share this drain's pending envelope.
+                                group_mux = false;
+                            }
                             let ready = mux.push(pt.as_ref(), std::time::Instant::now());
                             drop(pt);
                             let mut payloads = match ready {
@@ -6601,6 +6753,7 @@ where
                                 Err(error) => {
                                     // A rejected push can have mutated pending mux
                                     // state; stop claiming exact completion thereafter.
+                                    flush_recordizer_writes!();
                                     in_flight.invalidate();
                                     log::debug!("TCP recordizer dropped a packet: {error}");
                                     if opportunistic { break 'writer; }
@@ -6610,9 +6763,13 @@ where
                             if batch_index + 1 == batch_len {
                                 if let Some(payload) = mux.finish_ready_batch() { payloads.push(payload); }
                             }
-                            for payload in payloads {
+                            let payload_count = payloads.len();
+                            for (payload_index, payload) in payloads.into_iter().enumerate() {
                                 let payload_bytes = crate::protocol::recordizer::encoded_payload_len(&payload);
-                                if payload_bytes.is_none() { in_flight.invalidate(); }
+                                if payload_bytes.is_none() {
+                                    flush_recordizer_writes!();
+                                    in_flight.invalidate();
+                                }
                                 if !encrypt_client_payload(
                                     &mut tx,
                                     &payload,
@@ -6621,9 +6778,19 @@ where
                                     &mut wire_record,
                                     &mut padding,
                                 ) {
+                                    flush_recordizer_writes!();
                                     if let Some(bytes) = payload_bytes { in_flight.finish_bytes(bytes, false); }
                                     continue;
                                 }
+                                if let Some(bytes) = payload_bytes.filter(|bytes| {
+                                    group_mux && terminal_rx.is_empty() && *bytes >= 256
+                                        && (mux_writes.has_records() || batch_index + 1 < batch_len
+                                            || payload_index + 1 < payload_count)
+                                }) {
+                                    if mux_writes.push(&wire_record, bytes) { flush_recordizer_writes!(); }
+                                    continue;
+                                }
+                                flush_recordizer_writes!(@send);
                                 if !write_client_wire_record(
                                     &mut write_half,
                                     &mut tx,
@@ -6676,6 +6843,7 @@ where
                             }
                         }
                     }
+                        flush_recordizer_writes!();
 
                         }
                     _ = tokio::time::sleep_until(mux_deadline),
@@ -6855,6 +7023,7 @@ where
         dns_port,
         dns_servers,
         routes_json,
+        confirm: _,
         pushed_obf,
         session_token,
         max_streams,
@@ -6960,11 +7129,13 @@ where
         .as_ref()
         .and_then(|pushed| pushed.recordizer.as_ref())
         .map(|config| {
-            crate::protocol::recordizer::RuntimeConfig::from_config(
+            let runtime = crate::protocol::recordizer::RuntimeConfig::from_config(
                 config,
                 crate::protocol::packet::MAX_TUNNEL_MTU,
                 validated_tun_mtu.saturating_add(64),
-            )
+            )?;
+            runtime.validate_tunnel_mtu(validated_tun_mtu)?;
+            Ok::<_, anyhow::Error>(runtime)
         })
         .transpose()
         .map_err(|error| anyhow::anyhow!("invalid negotiated recordizer: {error}"))?;
@@ -7216,7 +7387,7 @@ where
         negotiated_family_mode,
         tun_mtu as usize,
         runtime_counters.clone(),
-        config.routing.peer_direct_transport,
+        &config.routing,
     );
     let cancel = core.cancel_token();
     // Keep one timer across select iterations. Recreating `sleep(100ms)` inside the loop
@@ -7309,6 +7480,33 @@ where
         crate::protocol::control_v2::Reassembler::new(),
     ));
     let pump = StreamPump {
+        recordizer_batch_raw: config.obfuscation.mode == "fake-tls",
+        recordizer_socket_batch: framing == Framing::Tls
+            && crate::protocol::stream_io::recordizer_socket_batch_carrier(
+                &config.obfuscation.mode,
+                &config.obfuscation.fronting,
+                config.obfuscation.awg.enabled,
+            )
+            && !eff_obf.traffic_normalization.enabled
+            && recordizer.as_ref().is_some_and(|mux| mux.opportunistic)
+            && pushed_obf
+                .as_ref()
+                .is_some_and(|p| p.tcp_recordizer_socket_batch)
+            && crate::protocol::stream_io::recordizer_socket_batch_client_allowed(),
+        legacy_socket_batch_mode: crate::protocol::stream_io::legacy_socket_batch_mode(
+            &config.obfuscation.mode,
+            config.obfuscation.awg.enabled,
+        )
+        .filter(|_| {
+            framing == Framing::Tls
+                && (config.obfuscation.mode != "obfs"
+                    || config.obfuscation.fronting == "websocket")
+                && !eff_obf.traffic_normalization.enabled
+                && recordizer.is_none()
+                // No mux does not imply server policy=off: prefer may fall back.
+                && pushed_obf.as_ref().is_some_and(|p| p.tcp_legacy_socket_batch)
+                && crate::protocol::stream_io::legacy_socket_batch_allowed()
+        }),
         #[cfg(feature = "experimental-roaming")]
         slot_probe: (tcp_resume.is_some() && config.server.local_port == 0)
             .then(|| Arc::new(std::sync::Mutex::new(None))),
@@ -8142,7 +8340,7 @@ where
                     runtime_counters.tx_packets.fetch_add(1, Ordering::Relaxed);
                     runtime_counters.tx_bytes.fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
                     #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
-                    if direct_paths.try_send(ip_packet.as_ref()) { continue; }
+                    if direct_paths.try_send(ip_packet.as_ref(), true) { continue; }
                 }
                 // Pin by flow hash, lazily dropping any dead stream (closed channel)
                 // and re-pinning onto a live one. Resume-capable sessions hash over the
@@ -9103,12 +9301,17 @@ async fn probe_udp_mtu(
     // Every challenge gets an independent 128-bit token. A random start followed by a
     // predictable increment would let one observed response predict later rungs.
 
+    let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(16);
+    // Keep time for two independent confirmations even if refinement used its budget.
+    let discovery_deadline = startup_deadline - Duration::from_secs(6);
+    let mut reply_timeout = Duration::from_secs(1);
+
     // One rung: send up to twice, accept only an ACK echoing this token AND this size.
     //
     // Requiring the echoed SIZE as well as the id is what stops a stale or forged ACK for a
     // different rung from pinning the client to an MTU the path cannot carry.
     macro_rules! try_mtu {
-        ($m:expr) => {{
+        ($m:expr, $phase_deadline:expr) => {{
             let m: i32 = $m;
             let probe_token: u128 = rand::rng().random();
             let probe_size = (m as usize + UDP_RECORD_PROBE_OVERHEAD) as u16;
@@ -9123,19 +9326,29 @@ async fn probe_udp_mtu(
                         &mut wrapped,
                     );
                     let mut ok = false;
-                    for _ in 0..2u8 {
+                    for attempt in 0..2u8 {
+                        if probe_state
+                            .path_mtu_ceiling
+                            .is_some_and(|mtu| m as usize + outer_overhead > mtu as usize)
+                        {
+                            break;
+                        }
+                        let sent_at = tokio::time::Instant::now();
+                        let deadline = (sent_at + reply_timeout).min($phase_deadline);
+                        if sent_at >= deadline {
+                            break;
+                        }
                         // Keep PMTU learned during startup, including an asynchronous
                         // ICMP update delivered while waiting for the probe echo.
-                        let sent = socket.send(pkt).await;
+                        let sent = tokio::time::timeout_at(deadline, socket.send(pkt)).await;
                         probe_state.observe_socket_mtu(socket);
-                        if sent.is_err() {
+                        if !matches!(sent, Ok(Ok(_))) {
                             break;
                         }
                         // Cover, heartbeat, a delayed ACK for an older rung, or any other
                         // service datagram may already be queued on this socket. Keep reading
                         // inside ONE fixed deadline instead of spending the whole attempt on
                         // whichever datagram happened to arrive first.
-                        let deadline = tokio::time::Instant::now() + Duration::from_millis(220);
                         loop {
                             match tokio::time::timeout_at(deadline, socket.recv(&mut buf)).await {
                                 Ok(Ok(n)) if n > 0 => {
@@ -9143,7 +9356,17 @@ async fn probe_udp_mtu(
                                     if parse_mtu_probe_v2_ack(payload)
                                         == Some((probe_token, probe_size))
                                     {
-                                        ok = true;
+                                        let now = tokio::time::Instant::now();
+                                        if now < deadline {
+                                            ok = true;
+                                            if attempt == 0 {
+                                                reply_timeout =
+                                                    crate::protocol::pmtu::adapt_reply_timeout(
+                                                        reply_timeout,
+                                                        now.duration_since(sent_at),
+                                                    );
+                                            }
+                                        }
                                         break;
                                     }
                                     // KICK is terminal even while startup PMTU owns the UDP
@@ -9217,7 +9440,10 @@ async fn probe_udp_mtu(
     let mut found: Option<i32> = None;
     let mut failed_above: Option<i32> = None;
     for m in ladder {
-        if try_mtu!(m) {
+        if tokio::time::Instant::now() >= discovery_deadline {
+            break;
+        }
+        if try_mtu!(m, discovery_deadline) {
             found = Some(m);
             break;
         }
@@ -9237,10 +9463,13 @@ async fn probe_udp_mtu(
     if let (Some(lo0), Some(hi0)) = (found, failed_above) {
         let (mut lo, mut hi) = (lo0, hi0);
         for _ in 0..MTU_REFINE_MAX_PROBES {
+            if tokio::time::Instant::now() >= discovery_deadline {
+                break;
+            }
             let Some(mid) = mtu_refine_step(lo, hi) else {
                 break;
             };
-            if try_mtu!(mid) {
+            if try_mtu!(mid, discovery_deadline) {
                 lo = mid;
             } else {
                 hi = mid;
@@ -9257,7 +9486,7 @@ async fn probe_udp_mtu(
     // widening decision from stale/reordered carrier frames. If confirmation is lost or blocked,
     // fail closed to the conservative DATA_FRAG budget (or legacy IP-fragmentation fallback).
     if let Some(candidate) = found {
-        if !try_mtu!(candidate) || !try_mtu!(candidate) {
+        if !try_mtu!(candidate, startup_deadline) || !try_mtu!(candidate, startup_deadline) {
             log::warn!(
                 "path-MTU probe: final candidate {candidate} did not pass independent confirmation"
             );
@@ -9642,6 +9871,31 @@ mod mtu_ladder_tests {
 
     #[tokio::test]
     async fn pppoe_probe_uses_exact_outer_budget_with_small_inner_mtu() {
+        let certified = probe_mtu_fixture(std::time::Duration::ZERO, 1492).await;
+        assert_eq!(certified, 1403);
+        assert_eq!(
+            super::udp_payload_budget_for_probe(certified, 13, 0) + 28,
+            1492
+        );
+        assert_eq!(
+            super::udp_inner_mtu_after_probe(
+                1365,
+                certified,
+                true,
+                crate::transport_core::NetworkFamilyMode::Ipv4,
+                false
+            ),
+            1365
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_pmtu_certifies_full_budget_at_600ms_rtt() {
+        let certified = probe_mtu_fixture(std::time::Duration::from_millis(600), 1500).await;
+        assert_eq!(super::udp_payload_budget_for_probe(certified, 13, 0), 1472);
+    }
+
+    async fn probe_mtu_fixture(reply_delay: std::time::Duration, path_mtu: usize) -> i32 {
         use crate::protocol::obfs::ObfsUdp;
         use crate::protocol::udp_frag::{mtu_probe_v2_ack_datagram, parse_mtu_probe_v2_request};
         use crate::transport_core::udp_client_framing::UdpClientFraming;
@@ -9658,8 +9912,11 @@ mod mtu_ladder_tests {
             let mut bytes = [0u8; 2048];
             loop {
                 let n = peer.recv(&mut bytes).await.unwrap();
-                if n + 13 + 28 <= 1492 {
+                if n + 13 + 28 <= path_mtu {
                     if let Some((token, size)) = parse_mtu_probe_v2_request(&bytes[..n]) {
+                        if !reply_delay.is_zero() {
+                            tokio::time::sleep(reply_delay).await;
+                        }
                         peer.send(&mtu_probe_v2_ack_datagram(token, size))
                             .await
                             .unwrap();
@@ -9692,25 +9949,10 @@ mod mtu_ladder_tests {
         .await;
         responder.abort();
         let _ = responder.await;
-        let certified = result
+        result
             .expect("bounded probe")
             .unwrap()
-            .expect("path certified");
-        assert_eq!(certified, 1403);
-        assert_eq!(
-            super::udp_payload_budget_for_probe(certified, 13, 0) + 28,
-            1492
-        );
-        assert_eq!(
-            super::udp_inner_mtu_after_probe(
-                1365,
-                certified,
-                true,
-                crate::transport_core::NetworkFamilyMode::Ipv4,
-                false
-            ),
-            1365
-        );
+            .expect("path certified")
     }
 
     #[test]
@@ -9733,7 +9975,7 @@ mod mtu_ladder_tests {
     }
 
     #[test]
-    fn live_probe_keeps_lower_kernel_pmtu_until_path_replacement() {
+    fn live_probe_rechecks_the_kernel_ceiling_for_a_new_growth_search() {
         let mut probe = super::LiveUdpMtuProbe::default();
         let wrapper_len = 13;
         let payload = |mtu| {
@@ -9747,6 +9989,8 @@ mod mtu_ladder_tests {
         probe.clear();
         assert_eq!(payload(probe.remember_path_mtu(None)), 1452);
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1452);
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1472);
 
         probe.reset_path();
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1472);
@@ -10944,7 +11188,6 @@ mod udp_control_recordizer_tests {
             delay_min: Duration::from_millis(25),
             delay_max: Duration::from_millis(25),
             max_packets: 1,
-            max_queue_bytes: 512,
             max_payload_bytes: 512,
             small_min_ratio: 1.0,
             small_max_ratio: 1.0,
@@ -12166,12 +12409,50 @@ pub(crate) async fn run_udp_tunnel(
         dns_port,
         dns_servers,
         routes_json: routes_json_udp,
+        confirm,
         pushed_obf,
         session_token: _,
         max_streams: max_streams_udp,
         adaptive: adaptive_udp,
         udp_roaming_session_id: _udp_roaming_session_id,
     } = parse_auth_ok(&response_str)?;
+    if confirm {
+        use crate::protocol::auth_routes::{ACK, COMMIT};
+        let ack = client_tx.encrypt_packet(ACK, &[])?;
+        'confirm: loop {
+            let wire = if quic_enabled {
+                quic_pn += 1;
+                wrap_quic_short(&ack, &connection_id, quic_pn - 1)
+            } else {
+                ack.clone()
+            };
+            let now = tokio::time::Instant::now();
+            anyhow::ensure!(now < hs_deadline, "UDP AuthOK confirmation timed out");
+            tokio::time::timeout_at(hs_deadline, socket.send(&wire)).await??;
+            let round_deadline = (now + HS_RETRANSMIT_INTERVAL).min(hs_deadline);
+            while let Ok(received) =
+                tokio::time::timeout_at(round_deadline, socket.recv(&mut recv_buf)).await
+            {
+                let packet = &recv_buf[..received?];
+                let unwrapped;
+                let packet = if quic_enabled {
+                    let Ok(frame) = unwrap_quic(packet) else {
+                        continue;
+                    };
+                    unwrapped = frame.payload;
+                    unwrapped.as_slice()
+                } else {
+                    packet
+                };
+                if client_rx
+                    .decrypt_packet(packet)
+                    .is_ok_and(|reply| reply == COMMIT)
+                {
+                    break 'confirm;
+                }
+            }
+        }
+    }
     #[cfg(feature = "experimental-roaming")]
     let udp_roaming_session_id = if crate::protocol::capabilities::udp_roaming_negotiated(
         server_capabilities,
@@ -12460,10 +12741,11 @@ pub(crate) async fn run_udp_tunnel(
     let udp_recordizer_runtime = udp_recordizer_config
         .as_ref()
         .map(|config| {
-            crate::protocol::recordizer::RuntimeConfig::from_config(
+            crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                 config,
                 mux_payload_budget,
-                crate::protocol::packet::MAX_TUNNEL_MTU,
+                tun_mtu as usize,
+                data_frag_enabled,
             )
         })
         .transpose()
@@ -12624,7 +12906,7 @@ pub(crate) async fn run_udp_tunnel(
         negotiated_family_mode,
         tun_mtu as usize,
         runtime_counters.clone(),
-        config.routing.peer_direct_transport,
+        &config.routing,
     );
     let cancel = core.cancel_token();
     // Persistent for the same reason as the TCP cancellation tick: high packet rates must
@@ -12835,7 +13117,10 @@ pub(crate) async fn run_udp_tunnel(
         live_mtu_probe.observe_socket_mtu(&socket);
     }
     let mut udp_budget_revision = 0u64;
-    let mut next_mtu_growth = tokio::time::Instant::now() + crate::protocol::pmtu::GROW_INTERVAL;
+    let mut next_mtu_growth = tokio::time::Instant::now();
+    if initial_probe_confirmed {
+        next_mtu_growth += crate::protocol::pmtu::GROW_INTERVAL;
+    }
     let mut last_pmtu_data_activity = tokio::time::Instant::now();
     let mut live_mtu_due = tokio::time::interval(UDP_MTU_REPROBE_INTERVAL);
     live_mtu_due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -12929,12 +13214,6 @@ pub(crate) async fn run_udp_tunnel(
         if send_budget_changed || next_mux_budget < mux_payload_budget {
             let previous = uplink_udp_payload_budget;
             if send_budget_changed {
-                if live_mtu_reprobe_enabled && effective_payload_budget < previous {
-                    let ip_udp_overhead = if socket.peer_is_ipv6() { 48 } else { 28 };
-                    live_mtu_probe.remember_path_mtu(
-                        u32::try_from(effective_payload_budget + ip_udp_overhead).ok(),
-                    );
-                }
                 uplink_udp_payload_budget = effective_payload_budget;
                 udp_budget_revision = udp_budget_revision.wrapping_add(1);
                 live_mtu_probe.clear();
@@ -12955,14 +13234,15 @@ pub(crate) async fn run_udp_tunnel(
                 if let (Some(mux), Some(config)) =
                     (udp_tx_recordizer.as_mut(), udp_recordizer_config.as_ref())
                 {
-                    let runtime = match crate::protocol::recordizer::RuntimeConfig::from_config(
+                    let runtime = match crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                         config,
                         next_mux_budget,
-                        crate::protocol::packet::MAX_TUNNEL_MTU,
+                        tun_mtu as usize,
+                        data_frag_enabled,
                     ) {
                         Ok(runtime) => runtime,
                         Err(error) => {
-                            result = Err(error.into());
+                            result = Err(error);
                             break 'udp;
                         }
                     };
@@ -13432,13 +13712,10 @@ pub(crate) async fn run_udp_tunnel(
             }
 
             _ = live_mtu_due.tick(), if live_mtu_reprobe_enabled => {
-                // A long growth ladder must not postpone confirmation of the working size.
-                if live_mtu_probe.is_active() && live_mtu_probe.confirmation {
-                    continue;
-                }
+                // Growth has its own absolute deadline. An ordinary confirmation
+                // tick must not discard a partially refined bracket.
                 if live_mtu_probe.is_active() {
-                    live_mtu_probe.clear();
-                    finish_mtu_probe(&socket, keep_df_after_live_probe);
+                    continue;
                 }
                 // Do not keep idle phones awake solely for PMTU. The first user packet after
                 // idle resets this timer below, so stale confirmation is checked promptly.
@@ -13451,7 +13728,12 @@ pub(crate) async fn run_udp_tunnel(
                 let socket_mtu = crate::protocol::pmtu::socket_path_mtu(
                     socket.raw_socket(), socket.peer_is_ipv6(),
                 );
-                let path_mtu_ceiling = live_mtu_probe.remember_path_mtu(socket_mtu);
+                if grow {
+                    live_mtu_probe.refresh_growth_ceiling(socket_mtu);
+                } else {
+                    live_mtu_probe.remember_path_mtu(socket_mtu);
+                }
+                let path_mtu_ceiling = live_mtu_probe.path_mtu_ceiling;
                 let mut candidates: Vec<i32> = if grow {
                     next_mtu_growth = now + crate::protocol::pmtu::GROW_INTERVAL;
                     let outer_overhead = UDP_RECORD_PROBE_OVERHEAD + wrapper + 8
@@ -13511,6 +13793,14 @@ pub(crate) async fn run_udp_tunnel(
             }
 
             _ = live_mtu_tick.tick(), if live_mtu_reprobe_enabled && live_mtu_probe.is_active() => {
+                if last_pmtu_data_activity.elapsed() > UDP_MTU_REPROBE_INTERVAL {
+                    if live_mtu_probe.search.is_discovering() {
+                        next_mtu_growth = tokio::time::Instant::now();
+                    }
+                    live_mtu_probe.clear();
+                    finish_mtu_probe(&socket, keep_df_after_live_probe);
+                    continue;
+                }
                 if let Some((probe_token, candidate)) =
                     live_mtu_probe.next_send(tokio::time::Instant::now())
                 {
@@ -13565,22 +13855,22 @@ pub(crate) async fn run_udp_tunnel(
                     break;
                 };
                 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-                if udp_handover_enabled {
+                let server_path_pending = if udp_handover_enabled {
                     let active_epoch = udp_roaming
                         .as_ref()
                         .expect("enabled UDP handover retains roaming state")
                         .active_epoch();
                     let now = std::time::Instant::now();
-                    if same_network_nat_recovery.recovery_pending(active_epoch, now) {
-                        // The old carrier is known dead. Bound memory/CPU by dropping current
-                        // uplink while PATH_INIT/COMMIT establishes the replacement socket.
-                        continue;
-                    }
                     if same_network_nat_recovery.recovery_expired(active_epoch, now) {
                         log::warn!("UDP replacement-path grace expired; reconnecting");
                         break;
                     }
-                }
+                    same_network_nat_recovery.recovery_pending(active_epoch, now)
+                } else {
+                    false
+                };
+                #[cfg(not(all(feature = "experimental-roaming", any(unix, windows))))]
+                let server_path_pending = false;
                 if !is_supported_inner_packet(ip_packet.as_ref(), negotiated_family_mode) {
                     unsupported_inner_drops = unsupported_inner_drops.saturating_add(1);
                     udp_buffer.note_internal_drop(InternalDrop::Unsupported);
@@ -13609,7 +13899,12 @@ pub(crate) async fn run_udp_tunnel(
                     runtime_counters.tx_packets.fetch_add(1, Ordering::Relaxed);
                     runtime_counters.tx_bytes.fetch_add(ip_packet.len() as u64, Ordering::Relaxed);
                     #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
-                    if direct_paths.try_send(ip_packet.as_ref()) { continue; }
+                    if direct_paths.try_send(ip_packet.as_ref(), !server_path_pending) { continue; }
+                }
+                if server_path_pending {
+                    // The old server path is unusable until PATH_INIT/COMMIT completes.
+                    // Packets accepted by an authorized direct peer have already left this loop.
+                    continue;
                 }
                 last_activity = tokio::time::Instant::now();
                 last_tx_inst = last_activity;
@@ -13677,7 +13972,7 @@ pub(crate) async fn run_udp_tunnel(
                             .tx_bytes
                             .fetch_add(next_packet.len() as u64, Ordering::Relaxed);
                         #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
-                        if direct_paths.try_send(next_packet.as_ref()) { continue; }
+                        if direct_paths.try_send(next_packet.as_ref(), true) { continue; }
                         last_activity = tokio::time::Instant::now();
                         last_tx_inst = last_activity;
                         heartbeat_deadline = tokio::time::Instant::now()
@@ -14165,7 +14460,8 @@ pub(crate) async fn run_udp_tunnel(
                                 if manual_udp_payload_size.is_some() { "manual" } else { "fallback" }, Some("path_changed"));
                             data_record_budget = next_record_budget;
                             max_empty_record_padding = next_padding_budget;
-                            udp_payload_budget_report_value = None;
+                            udp_payload_budget_report_value = live_mtu_reprobe_enabled
+                                .then_some(next_payload_budget as u16);
                             keep_df_after_live_probe = manual_udp_payload_size.is_some();
                             live_mtu_probe.reset_path();
                             if manual_udp_payload_size.is_some() && !begin_mtu_probe(&socket) {
@@ -14311,10 +14607,11 @@ pub(crate) async fn run_udp_tunnel(
                                         if let (Some(mux), Some(config)) =
                                             (udp_tx_recordizer.as_mut(), udp_recordizer_config.as_ref())
                                         {
-                                            let runtime = crate::protocol::recordizer::RuntimeConfig::from_config(
+                                            let runtime = crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                                                 config,
                                                 new_mux_budget,
-                                                crate::protocol::packet::MAX_TUNNEL_MTU,
+                                                tun_mtu as usize,
+                                                data_frag_enabled,
                                             )
                                             .expect("validated UDP recordizer configuration");
                                             mux.raise_runtime(runtime).expect(
@@ -15986,6 +16283,9 @@ mod tcp_task_shutdown_tests {
             None,
             tasks.spawner(),
             StreamPump {
+                legacy_socket_batch_mode: None,
+                recordizer_socket_batch: false,
+                recordizer_batch_raw: false,
                 #[cfg(feature = "experimental-roaming")]
                 slot_probe: None,
                 framing: Framing::Raw,
@@ -16532,6 +16832,8 @@ mod compact_pq_secondary_tests {
 // Keep Linux-only CLI wiring after shared code to preserve other targets' source locations.
 #[cfg(target_os = "linux")]
 mod logging_bootstrap;
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub use logging_bootstrap::peek_startup_logging;
 #[cfg(target_os = "linux")]
 pub use logging_bootstrap::{peek_logging, read_config_text};
 

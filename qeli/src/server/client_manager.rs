@@ -9,8 +9,14 @@
 //! the panel's status view. `kill_on_drop` is a safety net if the supervisor dies.
 
 use std::collections::HashMap;
+use std::io;
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
@@ -19,11 +25,74 @@ pub const CLIENTS_DIR: &str = "/etc/qeli/clients";
 /// Per-process handle for a running tunnel.
 pub struct ClientManager {
     /// profile name -> running child. Absent = not connected.
-    running: Mutex<HashMap<String, Arc<Mutex<Child>>>>,
+    running: Mutex<HashMap<String, Arc<Mutex<ManagedClient>>>>,
+    allow_outbound: bool,
+    cleanup: std::sync::Mutex<HashMap<String, CleanupFailure>>,
     /// Closes admission and preserves the first shutdown deadline across cancelled waiters.
     shutdown_deadline: std::sync::OnceLock<tokio::time::Instant>,
     shutdown_failures: std::sync::Mutex<crate::server_shutdown::Failures>,
     shutdown_waiter: Mutex<()>,
+}
+
+const LOG_LIMIT: u64 = 4 * 1024 * 1024;
+
+struct ManagedClient {
+    child: Child,
+    attempt: String,
+    device: String,
+    capture: Option<LogCapture>,
+    stopping: bool,
+}
+
+#[derive(Clone)]
+struct CleanupFailure {
+    device: String,
+    error: String,
+}
+
+pub(crate) struct ClientObservation {
+    pub running: bool,
+    pub attempt: Option<String>,
+    pub cleanup_error: Option<String>,
+}
+
+struct LogCapture {
+    reader: UnixStream,
+    task: tokio::task::JoinHandle<io::Result<u64>>,
+}
+
+impl LogCapture {
+    fn start(command: &mut Command, path: &Path) -> io::Result<Self> {
+        let mut log = crate::logging::RotatingLog::open_with_limit(path, LOG_LIMIT)?;
+        let (reader, writer) = UnixStream::pair()?;
+        let mut input = reader.try_clone()?;
+        command
+            .stdout(Stdio::from(OwnedFd::from(writer.try_clone()?)))
+            .stderr(Stdio::from(OwnedFd::from(writer)));
+        let task = tokio::task::spawn_blocking(move || io::copy(&mut input, &mut log));
+        Ok(Self { reader, task })
+    }
+
+    async fn finish(&mut self) -> anyhow::Result<()> {
+        // After the child exits, EOF drains its last log records. A descendant
+        // may retain a writer, so interrupt the reader after a bounded grace.
+        if let Ok(result) = tokio::time::timeout(Duration::from_secs(1), &mut self.task).await {
+            result??;
+            return Ok(());
+        }
+        self.reader.shutdown(Shutdown::Read)?;
+        let result = tokio::time::timeout(Duration::from_secs(1), &mut self.task)
+            .await
+            .map_err(|_| anyhow::anyhow!("client log capture is still draining"))?;
+        result??;
+        Ok(())
+    }
+}
+
+impl Drop for LogCapture {
+    fn drop(&mut self) {
+        let _ = self.reader.shutdown(Shutdown::Read);
+    }
 }
 
 impl Default for ClientManager {
@@ -34,8 +103,14 @@ impl Default for ClientManager {
 
 impl ClientManager {
     pub fn new() -> Self {
+        Self::with_outbound(true)
+    }
+
+    pub(crate) fn with_outbound(allow_outbound: bool) -> Self {
         ClientManager {
             running: Mutex::new(HashMap::new()),
+            allow_outbound,
+            cleanup: std::sync::Mutex::new(HashMap::new()),
             shutdown_deadline: std::sync::OnceLock::new(),
             shutdown_failures: std::sync::Mutex::new(Default::default()),
             shutdown_waiter: Mutex::new(()),
@@ -127,93 +202,120 @@ impl ClientManager {
         }
     }
 
-    /// Is this profile's tunnel currently up? (Reaps the child if it has exited.)
-    pub async fn is_running(&self, name: &str) -> bool {
-        let mut map = self.running.lock().await;
-        match map.get_mut(name) {
-            Some(child) => match child.try_lock().map(|mut child| child.try_wait()) {
-                Ok(Ok(Some(_))) => {
-                    map.remove(name); // exited — drop the dead handle
-                    false
+    pub(crate) async fn observation(&self, name: &str) -> ClientObservation {
+        let mut running = self.running.lock().await;
+        let (alive, attempt, reap) = match running.get(name) {
+            Some(owned) => match owned.try_lock() {
+                Ok(mut process) => {
+                    let alive = match process.child.try_wait() {
+                        Ok(Some(status)) => {
+                            self.remember_failed_exit(name, &process.device, status);
+                            false
+                        }
+                        _ => true,
+                    };
+                    let reap = !alive
+                        && !process.stopping
+                        && process
+                            .capture
+                            .as_ref()
+                            .is_none_or(|capture| capture.task.is_finished());
+                    (
+                        alive,
+                        (alive && !process.stopping).then(|| process.attempt.clone()),
+                        reap,
+                    )
                 }
-                Ok(Ok(None)) => true, // still running
-                _ => true,
+                // During graceful stop there can be no fresh readiness confirmation.
+                Err(_) => (true, None, false),
             },
-            None => false,
+            None => (false, None, false),
+        };
+        if reap {
+            running.remove(name);
         }
+        ClientObservation {
+            running: alive,
+            attempt,
+            cleanup_error: self.cleanup_failure(name).map(|failure| failure.error),
+        }
+    }
+
+    pub async fn is_running(&self, name: &str) -> bool {
+        self.observation(name).await.running
+    }
+
+    fn cleanup_failure(&self, name: &str) -> Option<CleanupFailure> {
+        crate::util::lock_or_recover(&self.cleanup, "outbound client cleanup")
+            .get(name)
+            .cloned()
     }
 
     /// Bring up the tunnel for `name`. No-op if already connected.
     pub async fn connect(&self, name: &str) -> anyhow::Result<()> {
+        self.connect_if_revision(name, None).await
+    }
+
+    pub(crate) async fn connect_if_revision(
+        &self,
+        name: &str,
+        expected_revision: Option<&str>,
+    ) -> anyhow::Result<()> {
         self.check_admission()?;
         if !Self::valid_name(name) {
             anyhow::bail!("invalid client profile name");
         }
         let path = Self::profile_path(name);
-        if !std::path::Path::new(&path).exists() {
-            anyhow::bail!("client profile '{name}' does not exist");
-        }
-        // Hold the running lock across the "already up?" check AND the insert below, so two
-        // concurrent connect() calls (panel + autostart, or a double-click) can't both see
-        // "not running" and spawn two `qeli client` processes fighting over the same TUN.
         let mut running = self.running.lock().await;
         self.check_admission()?;
-        if let Some(child) = running.get_mut(name) {
-            match child.try_lock().map(|mut child| child.try_wait()) {
-                Ok(Ok(Some(_))) => {
-                    running.remove(name); // exited — respawn below
+        if let Some(owned) = running.get(name).cloned() {
+            {
+                let Ok(mut process) = owned.try_lock() else {
+                    anyhow::bail!("client tunnel '{name}' is stopping");
+                };
+                match process.child.try_wait()? {
+                    Some(status) => {
+                        if process
+                            .capture
+                            .as_ref()
+                            .is_some_and(|capture| !capture.task.is_finished())
+                        {
+                            anyhow::bail!("client log capture is still draining");
+                        }
+                        self.remember_failed_exit(name, &process.device, status);
+                    }
+                    None if process.stopping => anyhow::bail!("client tunnel '{name}' is stopping"),
+                    None => return Ok(()),
                 }
-                _ => return Ok(()), // still running (or unknown) — no-op
             }
+            running.remove(name);
         }
+        let (snapshot, mode) = crate::config_source::load_client(&path)?;
+        let (raw, trust) = snapshot.into_parts();
+        let raw = zeroize::Zeroizing::new(raw);
+        anyhow::ensure!(
+            expected_revision.is_none_or(|revision| super::config_revision(&raw) == revision),
+            "The client profile changed. Reload and review it before connecting."
+        );
+        let config = crate::config::parse_client_config_strict(&raw)?;
+        if let Some(previous) = self.cleanup_failure(name) {
+            anyhow::ensure!(
+                previous.device == config.tun.name && !config.tun.attach_existing,
+                "client tunnel '{name}' has unconfirmed cleanup on {}; recover the same client-owned interface",
+                previous.device,
+            );
+        }
+        let device = config.tun.name.clone();
+        let startup = crate::config_source::seal_startup(&raw, &trust, mode)?;
         let exe = std::env::current_exe()
             .map_err(|e| anyhow::anyhow!("cannot resolve current_exe: {e}"))?;
         let log = Self::log_path(name);
-        // Ensure the log directory exists — the server may log to journald/stderr and
-        // never create /var/log/qeli, in which case opening the client log (and thus
-        // starting the tunnel) failed with "No such file or directory" and the panel
-        // showed neither a connection nor a log.
-        if let Some(dir) = std::path::Path::new(&log).parent() {
-            std::fs::create_dir_all(dir).map_err(|e| {
-                anyhow::anyhow!("cannot create client log dir {}: {e}", dir.display())
-            })?;
-        }
-        // APPEND, not truncate. Truncating destroyed the evidence at the worst possible
-        // moment: a tunnel dies, the operator opens the panel and presses "Connect", and
-        // the log explaining WHY it died is wiped before it can be read. Keeping history
-        // costs a bounded amount of disk — trim from the front when the file has grown
-        // past the cap, so an old log cannot fill the partition either.
-        // (Audit 2026-07-27, S5.)
-        const CLIENT_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
-        if let Ok(meta) = std::fs::metadata(&log) {
-            if meta.len() > CLIENT_LOG_MAX_BYTES {
-                // Keep the most recent half; a client log is read tail-first anyway.
-                if let Ok(existing) = std::fs::read(&log) {
-                    let keep_from = existing.len().saturating_sub(existing.len() / 2);
-                    // Resume at a line boundary so the first retained line isn't a fragment.
-                    let cut = existing[keep_from..]
-                        .iter()
-                        .position(|&b| b == b'\n')
-                        .map(|i| keep_from + i + 1)
-                        .unwrap_or(keep_from);
-                    let _ = std::fs::write(&log, &existing[cut..]);
-                }
-            }
-        }
-        let logfile = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .map_err(|e| anyhow::anyhow!("cannot open client log {log}: {e}"))?;
-        let errfile = logfile
-            .try_clone()
-            .map_err(|e| anyhow::anyhow!("cannot dup client log fd: {e}"))?;
-        // Never attribute the previous process's negotiated plan to a fresh attempt. The new
-        // child publishes `created` immediately after strict config parsing succeeds.
+        // Bind status snapshots to this exact execution. Keep old logs for diagnosis only.
+        let attempt = format!("{:032x}", rand::random::<u128>());
         let status = Self::status_path(name);
         match std::fs::remove_file(&status) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => anyhow::bail!(
                 "cannot remove stale client status {} before starting '{}': {}",
                 status,
@@ -221,26 +323,62 @@ impl ClientManager {
                 error
             ),
         }
-        let child = Command::new(&exe)
+        let mut command = Command::new(&exe);
+        command
             .arg("client")
             .arg("-c")
             .arg(&path)
-            // Logs remain the human audit trail; this bounded sidecar is the stable contract
-            // consumed by the panel. It contains no credentials or transport keys.
-            .env("QELI_CLIENT_STATUS", Self::status_path(name))
+            .arg("--startup-snapshot")
+            .env("QELI_CLIENT_STATUS", status)
             .env("QELI_CLIENT_PROFILE", name)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(logfile))
-            .stderr(Stdio::from(errfile))
-            .kill_on_drop(true) // safety net: don't orphan the tunnel if we drop
+            .env("QELI_CLIENT_ATTEMPT", &attempt)
+            .stdin(Stdio::from(startup))
+            .kill_on_drop(true);
+        let capture = LogCapture::start(&mut command, Path::new(&log))?;
+        let child = command
             .spawn()
             .map_err(|e| anyhow::anyhow!("failed to start client '{name}': {e}"))?;
         log::info!("Client tunnel '{name}' started (pid {:?})", child.id());
-        running.insert(name.to_string(), Arc::new(Mutex::new(child)));
+        let client = ManagedClient {
+            child,
+            attempt,
+            device,
+            capture: Some(capture),
+            stopping: false,
+        };
+        running.insert(name.to_string(), Arc::new(Mutex::new(client)));
         Ok(())
     }
 
+    fn remember_failed_exit(&self, name: &str, device: &str, status: std::process::ExitStatus) {
+        if let Err(error) = check_client_exit(name, status) {
+            self.remember_cleanup_failure(name, device, error.to_string());
+        }
+    }
+
+    fn remember_cleanup_failure(&self, name: &str, device: &str, error: String) {
+        crate::util::lock_or_recover(&self.cleanup, "outbound client cleanup")
+            .entry(name.into())
+            .or_insert_with(|| CleanupFailure {
+                device: device.into(),
+                error,
+            });
+    }
+
+    pub(crate) fn auxiliary_paths(name: &str) -> Vec<String> {
+        let log = Self::log_path(name);
+        let mut paths = vec![Self::status_path(name)];
+        paths.extend((1..=crate::logging::ARCHIVE_COUNT).map(|n| format!("{log}.{n}")));
+        paths.push(format!("{log}.lock"));
+        paths.push(log);
+        paths
+    }
+
     fn check_admission(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.allow_outbound,
+            "outbound client profiles are unavailable with [server] firewall = external"
+        );
         if self.shutdown_deadline.get().is_some() {
             anyhow::bail!("client manager is shutting down; new tunnels are not admitted");
         }
@@ -255,20 +393,80 @@ impl ClientManager {
             .get()
             .copied()
             .unwrap_or_else(|| tokio::time::Instant::now() + std::time::Duration::from_secs(5));
-        let Some(owned) = self.running.lock().await.get(name).cloned() else {
-            return Ok(());
-        };
-        let mut child = owned.lock().await;
-        let result = stop_client(name, &mut child, deadline).await;
-        if child.id().is_none() {
-            let mut running = self.running.lock().await;
-            if running
+        let owned = self.running.lock().await.get(name).cloned();
+        match owned {
+            None => match self.cleanup_failure(name) {
+                Some(failure) => anyhow::bail!("{}", failure.error),
+                None => Ok(()),
+            },
+            Some(owned) => self.stop_owned(name, &owned, deadline).await,
+        }
+    }
+
+    async fn stop_owned(
+        &self,
+        name: &str,
+        owned: &Arc<Mutex<ManagedClient>>,
+        deadline: tokio::time::Instant,
+    ) -> anyhow::Result<()> {
+        let mut process = owned.lock().await;
+        {
+            // Multiple stop requests can have captured the same child. A late
+            // waiter must not update the outcome for a replacement process.
+            let running = self.running.lock().await;
+            if !running
                 .get(name)
-                .is_some_and(|current| Arc::ptr_eq(current, &owned))
+                .is_some_and(|current| Arc::ptr_eq(current, owned))
             {
-                running.remove(name);
+                return match self.cleanup_failure(name) {
+                    Some(failure) => Err(anyhow::anyhow!("{}", failure.error)),
+                    None => Ok(()),
+                };
             }
         }
+        process.stopping = true;
+        let stopped = stop_client(name, &mut process.child, deadline).await;
+        if process.child.id().is_some() {
+            return stopped;
+        }
+        if let Err(error) = &stopped {
+            self.remember_cleanup_failure(name, &process.device, error.to_string());
+        }
+        if let Some(capture) = process.capture.as_mut() {
+            match capture.finish().await {
+                Err(error) if !capture.task.is_finished() => return Err(error),
+                result => {
+                    process.capture = None;
+                    if let Err(error) = result {
+                        log::warn!("Client tunnel '{name}' log capture failed: {error}");
+                    }
+                }
+            }
+        }
+        let mut running = self.running.lock().await;
+        let result = if stopped.is_ok() {
+            if let Some(previous) = self.cleanup_failure(name) {
+                let recovered = crate::outbound_status::read(&Self::status_path(name), name)
+                    .is_some_and(|status| {
+                        status["attempt"].as_str() == Some(process.attempt.as_str())
+                            && status["device"].as_str() == Some(previous.device.as_str())
+                            && status["state"] == "stopped"
+                            && status["network_recovered"] == true
+                    });
+                if recovered {
+                    crate::util::lock_or_recover(&self.cleanup, "outbound client cleanup")
+                        .remove(name);
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!("{}", previous.error))
+                }
+            } else {
+                Ok(())
+            }
+        } else {
+            stopped
+        };
+        running.remove(name);
         result
     }
 
@@ -304,20 +502,7 @@ impl ClientManager {
         let mut pending: Vec<_> = owned
             .iter()
             .map(|(name, owned)| {
-                let stop = async {
-                    let mut child = owned.lock().await;
-                    let result = stop_client(name, &mut child, deadline).await;
-                    if child.id().is_none() {
-                        let mut running = self.running.lock().await;
-                        if running
-                            .get(name)
-                            .is_some_and(|current| Arc::ptr_eq(current, owned))
-                        {
-                            running.remove(name);
-                        }
-                    }
-                    result
-                };
+                let stop = self.stop_owned(name, owned, deadline);
                 (name, Some(Box::pin(stop)))
             })
             .collect();
@@ -375,22 +560,36 @@ async fn stop_client(
             anyhow::bail!("client tunnel '{name}' exceeded shutdown grace; forced termination cannot confirm cleanup");
         }
     };
-    if !status.success() {
-        anyhow::bail!("client tunnel '{name}' exited with {status}; cleanup was not confirmed");
-    }
+    check_client_exit(name, status)?;
     log::info!("Client tunnel '{name}' stopped");
+    Ok(())
+}
+
+fn check_client_exit(name: &str, status: std::process::ExitStatus) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        status.success(),
+        "client tunnel '{name}' exited with {status}; cleanup was not confirmed"
+    );
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ClientManager;
+    use super::{ClientManager, LogCapture, ManagedClient, LOG_LIMIT};
     use std::sync::Arc;
     use tokio::sync::Mutex;
 
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::process::{Child, Command};
+
+    #[tokio::test]
+    async fn external_server_does_not_spawn_outbound_clients() {
+        let manager = ClientManager::with_outbound(false);
+        let error = manager.connect("fixture").await.unwrap_err();
+        assert!(error.to_string().contains("firewall = external"));
+        assert!(manager.running.lock().await.is_empty());
+    }
 
     async fn ready_child(script: &str) -> Child {
         let mut child = Command::new("sh")
@@ -411,6 +610,97 @@ mod tests {
         child
     }
 
+    fn fixture_child(child: Child) -> Arc<Mutex<ManagedClient>> {
+        Arc::new(Mutex::new(ManagedClient {
+            child,
+            attempt: "fixture".into(),
+            device: "fixture0".into(),
+            capture: None,
+            stopping: false,
+        }))
+    }
+
+    #[tokio::test]
+    async fn failed_stop_remains_failed_after_child_has_been_reaped() {
+        let manager = ClientManager::new();
+        let child = ready_child("trap '' TERM; echo ready; exec sleep 30").await;
+        manager
+            .running
+            .lock()
+            .await
+            .insert("forced".into(), fixture_child(child));
+        manager.request_shutdown_with_grace(Duration::ZERO);
+        let first = manager.disconnect("forced").await.unwrap_err().to_string();
+        assert!(first.contains("forced termination"), "{first}");
+        let status = manager.observation("forced").await;
+        assert!(!status.running);
+        assert_eq!(status.cleanup_error.as_deref(), Some(first.as_str()));
+        assert_eq!(
+            manager.disconnect("forced").await.unwrap_err().to_string(),
+            first
+        );
+    }
+
+    #[tokio::test]
+    async fn observation_preserves_an_unsolicited_exit_failure_before_reaping() {
+        let manager = ClientManager::new();
+        for (name, code) in [("failed", "23"), ("clean", "0")] {
+            let mut child = Command::new("sh")
+                .args(["-c", &format!("exit {code}")])
+                .spawn()
+                .unwrap();
+            child.wait().await.unwrap();
+            manager
+                .running
+                .lock()
+                .await
+                .insert(name.into(), fixture_child(child));
+        }
+        let failed = manager.observation("failed").await;
+        assert!(!failed.running);
+        assert!(!manager.running.lock().await.contains_key("failed"));
+        let error = failed.cleanup_error.unwrap();
+        assert!(error.contains("23"), "{error}");
+        assert_eq!(
+            manager.disconnect("failed").await.unwrap_err().to_string(),
+            error
+        );
+        assert!(manager.observation("clean").await.cleanup_error.is_none());
+        manager.disconnect("clean").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn managed_log_rotates_while_the_process_is_alive() {
+        let directory =
+            std::env::temp_dir().join(format!("qeli-capture-{}", rand::random::<u64>()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("client.log");
+        let archive = directory.join("client.log.1");
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                "head -c 5000000 /dev/zero; printf 'last stderr\n' >&2; exec sleep 30",
+            ])
+            .kill_on_drop(true);
+        let mut capture = LogCapture::start(&mut command, &path).unwrap();
+        let mut child = command.spawn().unwrap();
+        drop(command);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !archive.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(std::fs::metadata(&archive).unwrap().len() <= LOG_LIMIT);
+        assert!(std::fs::metadata(&path).unwrap().len() <= LOG_LIMIT);
+        child.kill().await.unwrap();
+        capture.finish().await.unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[tokio::test]
     async fn shutdown_signals_all_children_with_one_grace_and_reports_forced_kill() {
         let manager = ClientManager::new();
@@ -420,7 +710,7 @@ mod tests {
                 .running
                 .lock()
                 .await
-                .insert(name.into(), Arc::new(Mutex::new(child)));
+                .insert(name.into(), fixture_child(child));
         }
         let started = tokio::time::Instant::now();
         let error = manager
@@ -455,7 +745,7 @@ mod tests {
             .running
             .lock()
             .await
-            .insert("one".into(), Arc::new(Mutex::new(child)));
+            .insert("one".into(), fixture_child(child));
         let stopping = tokio::time::timeout(Duration::from_millis(20), manager.disconnect("one"));
         let observe = async {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -468,7 +758,7 @@ mod tests {
         let (cancelled, ()) = tokio::join!(stopping, observe);
         assert!(cancelled.is_err());
         let owned = manager.running.lock().await.get("one").unwrap().clone();
-        assert_eq!(owned.lock().await.id(), pid);
+        assert_eq!(owned.lock().await.child.id(), pid);
         manager
             .shutdown_with_grace(Duration::ZERO)
             .await
@@ -483,8 +773,8 @@ mod tests {
         failed.wait().await.unwrap();
         let pending = ready_child("trap '' TERM; echo ready; exec sleep 30").await;
         manager.running.lock().await.extend([
-            ("failed".into(), Arc::new(Mutex::new(failed))),
-            ("pending".into(), Arc::new(Mutex::new(pending))),
+            ("failed".into(), fixture_child(failed)),
+            ("pending".into(), fixture_child(pending)),
         ]);
         assert!(tokio::time::timeout(
             Duration::from_millis(20),
@@ -524,7 +814,7 @@ mod tests {
             .running
             .lock()
             .await
-            .insert("clean".into(), Arc::new(Mutex::new(child)));
+            .insert("clean".into(), fixture_child(child));
         manager.shutdown_all().await.unwrap();
         manager.shutdown_all().await.unwrap();
         assert!(manager.running.lock().await.is_empty());
@@ -578,7 +868,7 @@ mod tests {
             .running
             .lock()
             .await
-            .insert("one".into(), Arc::new(Mutex::new(child)));
+            .insert("one".into(), fixture_child(child));
         let (release_worker, worker_wait) = tokio::sync::oneshot::channel();
         let (clients_done, clients_wait) = tokio::sync::oneshot::channel();
         let stopping_manager = &manager;

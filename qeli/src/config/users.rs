@@ -31,7 +31,7 @@ pub struct UserRoute {
     pub metric: Option<u32>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq)]
 pub struct UserEntry {
     // Scalar / scalar-array fields first, then sub-tables (bandwidth, metadata,
     // routes) — required so the struct serializes to valid TOML.
@@ -40,6 +40,10 @@ pub struct UserEntry {
     /// never inferred from a file mtime or from the first panel view/edit.
     #[serde(default)]
     pub created_at: Option<u64>,
+    /// Persistent discriminator for usage accounting. Legacy records without it
+    /// retain their username-keyed totals.
+    #[serde(skip)]
+    pub usage_id: Option<String>,
     /// Never sent over the JSON API (`/api/users`, `/api/config`) — same treatment as
     /// `password_enc`. The users file is written by the hand-rolled INI codec, not serde,
     /// so skipping serialization does NOT drop the hash from disk.
@@ -115,7 +119,7 @@ pub struct BandwidthLimit {
     pub burst_mbps: u32,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct GroupTemplate {
     pub bandwidth_limit_mbps: Option<u32>,
     pub max_sessions: Option<u32>,
@@ -198,6 +202,13 @@ impl UsersDb {
     /// than reach the runtime's deny-all fallback and unexpectedly lock a user out.
     pub fn validate_access_controls(&self) -> anyhow::Result<()> {
         for user in &self.users {
+            if let Some(id) = &user.usage_id {
+                anyhow::ensure!(
+                    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                    "user '{}': usage_id must contain 32 hexadecimal digits",
+                    user.username
+                );
+            }
             validate_allowed_networks(&user.allowed_networks, &format!("user {:?}", user.username))
                 .map_err(anyhow::Error::msg)?;
         }
@@ -566,6 +577,19 @@ fn default_enabled() -> bool {
 }
 
 impl UserEntry {
+    pub fn new_usage_id() -> String {
+        format!("{:032x}", rand::random::<u128>())
+    }
+
+    pub fn usage_account_key(&self) -> std::borrow::Cow<'_, str> {
+        match &self.usage_id {
+            // Usernames forbid control characters, so the prefix separates these
+            // keys from every legacy username in an existing usage sidecar.
+            Some(id) => format!("\0{}:{}", self.username, id.to_ascii_lowercase()).into(),
+            None => self.username.as_str().into(),
+        }
+    }
+
     /// Capture once at account creation, not on load, edit or password rotation.
     pub fn creation_time_now() -> Option<u64> {
         std::time::SystemTime::now()

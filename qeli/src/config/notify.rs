@@ -3,8 +3,7 @@ use super::format::{IniDoc, Section};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Which events a single channel sends. Defaults to all-on, so a freshly enabled
-/// channel notifies everything until the admin trims it.
+/// Which events a single channel sends. Individual events can be opt-in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelEvents {
@@ -12,6 +11,8 @@ pub struct ChannelEvents {
     pub on_server_start: bool,
     #[serde(default = "d_true")]
     pub on_quota_breach: bool,
+    #[serde(default)]
+    pub on_access_revoked: bool,
     #[serde(default = "d_true")]
     pub on_login_lockout: bool,
     #[serde(default = "d_true")]
@@ -35,6 +36,7 @@ impl Default for ChannelEvents {
         Self {
             on_server_start: true,
             on_quota_breach: true,
+            on_access_revoked: false,
             on_login_lockout: true,
             on_auth_lockout: true,
             on_restore: true,
@@ -43,6 +45,138 @@ impl Default for ChannelEvents {
             on_worker_unavailable: false,
             on_worker_recovered: false,
         }
+    }
+}
+
+/// A rule matches the selected level (or every emitted level) and its message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Any,
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+impl LogLevel {
+    const ALL: [Self; 6] = [
+        Self::Any,
+        Self::Error,
+        Self::Warn,
+        Self::Info,
+        Self::Debug,
+        Self::Trace,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+
+    fn from_record(level: log::Level) -> Self {
+        match level {
+            log::Level::Error => Self::Error,
+            log::Level::Warn => Self::Warn,
+            log::Level::Info => Self::Info,
+            log::Level::Debug => Self::Debug,
+            log::Level::Trace => Self::Trace,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogFilter {
+    pub level: LogLevel,
+    #[serde(default)]
+    pub pattern: String,
+}
+
+pub(crate) struct LogMatcher([Option<regex::RegexSet>; 6]);
+
+impl LogMatcher {
+    pub(crate) fn compile(filters: &[LogFilter]) -> anyhow::Result<Self> {
+        let mut patterns: [Vec<&str>; 6] = std::array::from_fn(|_| Vec::new());
+        for (index, filter) in filters.iter().enumerate() {
+            if filter.pattern.chars().any(char::is_control) {
+                anyhow::bail!(
+                    "rule {} contains a control character; use a regex escape",
+                    index + 1
+                );
+            }
+            patterns[filter.level as usize].push(&filter.pattern);
+        }
+        let mut sets = std::array::from_fn(|_| None);
+        for (index, patterns) in patterns.into_iter().enumerate() {
+            if !patterns.is_empty() {
+                sets[index] = Some(
+                    regex::RegexSetBuilder::new(patterns)
+                        .size_limit(1024 * 1024)
+                        .build()
+                        .map_err(|error| {
+                            anyhow::anyhow!("{}: {error}", LogLevel::ALL[index].as_str())
+                        })?,
+                );
+            }
+        }
+        Ok(Self(sets))
+    }
+
+    pub(crate) fn accepts(&self, level: log::Level) -> bool {
+        self.0[LogLevel::Any as usize].is_some()
+            || self.0[LogLevel::from_record(level) as usize].is_some()
+    }
+
+    pub(crate) fn matches(&self, level: log::Level, message: &str) -> bool {
+        [LogLevel::Any, LogLevel::from_record(level)]
+            .iter()
+            .any(|level| {
+                self.0[*level as usize]
+                    .as_ref()
+                    .is_some_and(|set| set.is_match(message))
+            })
+    }
+}
+
+fn read_log_filters(section: &Section) -> anyhow::Result<Vec<LogFilter>> {
+    section
+        .all("log_filter")
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let (level, pattern) = value.split_once(':').unwrap_or((value, ""));
+            let level = LogLevel::ALL
+                .into_iter()
+                .find(|item| item.as_str() == level.trim())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "invalid {} log filter level in rule {}",
+                        section.kind,
+                        index + 1
+                    )
+                })?;
+            Ok(LogFilter {
+                level,
+                pattern: pattern.to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn write_log_filters(section: &mut Section, filters: &[LogFilter]) {
+    for filter in filters {
+        section.set(
+            "log_filter",
+            format!("{}:{}", filter.level.as_str(), filter.pattern),
+        );
     }
 }
 
@@ -66,11 +200,15 @@ pub struct NotifyConfig {
     #[serde(default)]
     pub telegram_events: ChannelEvents,
     #[serde(default)]
+    pub telegram_log_filters: Vec<LogFilter>,
+    #[serde(default)]
     pub webhook_enabled: bool,
     #[serde(default)]
     pub webhook_url: String,
     #[serde(default)]
     pub webhook_events: ChannelEvents,
+    #[serde(default)]
+    pub webhook_log_filters: Vec<LogFilter>,
 }
 
 fn d_true() -> bool {
@@ -81,6 +219,7 @@ impl ChannelEvents {
     fn read(&mut self, section: &Section) {
         self.on_server_start = section.bool_or("on_server_start", self.on_server_start);
         self.on_quota_breach = section.bool_or("on_quota_breach", self.on_quota_breach);
+        self.on_access_revoked = section.bool_or("on_access_revoked", self.on_access_revoked);
         self.on_login_lockout = section.bool_or("on_login_lockout", self.on_login_lockout);
         self.on_auth_lockout = section.bool_or("on_auth_lockout", self.on_auth_lockout);
         self.on_restore = section.bool_or("on_restore", self.on_restore);
@@ -94,6 +233,10 @@ impl ChannelEvents {
     fn write(&self, section: &mut Section) {
         section.set("on_server_start", self.on_server_start.to_string());
         section.set("on_quota_breach", self.on_quota_breach.to_string());
+        // Preserve the old sidecar format until an operator opts into the new event.
+        if self.on_access_revoked {
+            section.set("on_access_revoked", "true");
+        }
         section.set("on_login_lockout", self.on_login_lockout.to_string());
         section.set("on_auth_lockout", self.on_auth_lockout.to_string());
         section.set("on_restore", self.on_restore.to_string());
@@ -112,6 +255,12 @@ impl ChannelEvents {
 
 impl NotifyConfig {
     pub fn from_ini(raw: &str) -> anyhow::Result<Self> {
+        let config = Self::parse_ini(raw)?;
+        config.validate_log_filters()?;
+        Ok(config)
+    }
+
+    fn parse_ini(raw: &str) -> anyhow::Result<Self> {
         let doc = IniDoc::parse(raw)?;
         if doc.sections.is_empty() {
             anyhow::bail!("notification config requires an INI section");
@@ -132,11 +281,13 @@ impl NotifyConfig {
                     config.telegram_token = section.str_or("token", "").to_string();
                     config.telegram_chat_id = section.str_or("chat_id", "").to_string();
                     config.telegram_events.read(section);
+                    config.telegram_log_filters = read_log_filters(section)?;
                 }
                 "webhook" => {
                     config.webhook_enabled = section.bool_or("enabled", false);
                     config.webhook_url = section.str_or("url", "").to_string();
                     config.webhook_events.read(section);
+                    config.webhook_log_filters = read_log_filters(section)?;
                 }
                 _ => anyhow::bail!("unknown notification section {}", section.header()),
             }
@@ -152,6 +303,17 @@ impl NotifyConfig {
         Ok(config)
     }
 
+    fn validate_log_filters(&self) -> anyhow::Result<()> {
+        for (channel, filters) in [
+            ("Telegram", &self.telegram_log_filters),
+            ("Webhook", &self.webhook_log_filters),
+        ] {
+            LogMatcher::compile(filters)
+                .map_err(|error| anyhow::anyhow!("Invalid {channel} log filters: {error}"))?;
+        }
+        Ok(())
+    }
+
     pub fn to_ini_string(&self) -> anyhow::Result<String> {
         let mut doc = IniDoc::new();
         let mut general = Section::new("notify", None);
@@ -162,13 +324,18 @@ impl NotifyConfig {
         telegram.set("token", &self.telegram_token);
         telegram.set("chat_id", &self.telegram_chat_id);
         self.telegram_events.write(&mut telegram);
+        write_log_filters(&mut telegram, &self.telegram_log_filters);
         doc.push(telegram);
         let mut webhook = Section::new("webhook", None);
         webhook.set("enabled", self.webhook_enabled.to_string());
         webhook.set("url", &self.webhook_url);
         self.webhook_events.write(&mut webhook);
+        write_log_filters(&mut webhook, &self.webhook_log_filters);
         doc.push(webhook);
         let raw = doc.to_string();
+        if raw.len() as u64 > MAX_NOTIFY_INI_BYTES {
+            anyhow::bail!("notification INI exceeds {MAX_NOTIFY_INI_BYTES} bytes");
+        }
         if Self::from_ini(&raw)? != *self {
             anyhow::bail!("notification settings contain unsupported control characters");
         }
@@ -194,7 +361,7 @@ fn load_path_unlocked(path: &Path) -> anyhow::Result<(NotifyConfig, String)> {
                 .map_err(|reason| anyhow::anyhow!("untrusted notification INI: {reason}"))?;
             #[cfg(not(unix))]
             let _ = trust;
-            let config = NotifyConfig::from_ini(&raw)?;
+            let config = NotifyConfig::parse_ini(&raw)?;
             Ok((config, raw))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -213,6 +380,14 @@ fn load_path_unlocked(path: &Path) -> anyhow::Result<(NotifyConfig, String)> {
 
 /// Return parsed settings and the exact INI bytes from one stable file snapshot.
 pub fn load_path_with_raw(path: &Path) -> anyhow::Result<(NotifyConfig, String)> {
+    let (config, raw) = load_editable_path_with_raw(path)?;
+    config.validate_log_filters()?;
+    Ok((config, raw))
+}
+
+/// Read trusted settings even when a log rule needs repair. Publication still
+/// validates every rule, while runtime activates each channel's rules independently.
+pub(crate) fn load_editable_path_with_raw(path: &Path) -> anyhow::Result<(NotifyConfig, String)> {
     let _guard = IO_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     load_path_unlocked(path)
 }
@@ -283,6 +458,7 @@ mod tests {
                 on_restore: false,
                 ..Default::default()
             },
+            ..Default::default()
         }
     }
     fn directory(tag: &str) -> std::path::PathBuf {
@@ -290,6 +466,70 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
+    #[test]
+    fn access_revocation_is_opt_in_and_legacy_sidecars_keep_working() {
+        let mut config = NotifyConfig::from_ini("[telegram]\nenabled=false\n").unwrap();
+        assert!(!config.telegram_events.on_access_revoked);
+        assert!(!config
+            .to_ini_string()
+            .unwrap()
+            .contains("on_access_revoked"));
+        config.telegram_events.on_access_revoked = true;
+        let raw = config.to_ini_string().unwrap();
+        assert!(raw.contains("on_access_revoked"));
+        assert_eq!(NotifyConfig::from_ini(&raw).unwrap(), config);
+    }
+
+    #[test]
+    fn log_filters_roundtrip_and_match_exact_levels_or_any() {
+        let raw = r#"[telegram]
+log_filter = "warn:(?i)reconnect\s+needed"
+log_filter = error:
+[webhook]
+log_filter = "any:^client #[0-9]+:"
+"#;
+        let config = NotifyConfig::from_ini(raw).unwrap();
+        assert_eq!(
+            NotifyConfig::from_ini(&config.to_ini_string().unwrap()).unwrap(),
+            config
+        );
+        let telegram = LogMatcher::compile(&config.telegram_log_filters).unwrap();
+        let webhook = LogMatcher::compile(&config.webhook_log_filters).unwrap();
+        assert!(telegram.matches(log::Level::Warn, "Reconnect needed"));
+        assert!(!telegram.matches(log::Level::Info, "Reconnect needed"));
+        assert!(telegram.matches(log::Level::Error, "anything"));
+        assert!(webhook.matches(log::Level::Info, "client #123: ready"));
+        assert!(!webhook.matches(log::Level::Error, "anything"));
+        assert!(NotifyConfig::from_ini("[webhook]\nlog_filter=warn:[")
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid Webhook log filters"));
+    }
+
+    #[test]
+    fn trusted_invalid_regex_is_repairable_without_losing_event_settings() {
+        let dir = directory("invalid-regex");
+        let path = dir.join("notify.ini");
+        let initial =
+            "[telegram]\nenabled=true\nchat_id=123\n[webhook]\nenabled=true\nlog_filter=warn:[\n";
+        std::fs::write(&path, initial).unwrap();
+        assert!(load_path(&path).is_err());
+        let (mut editable, raw) = load_editable_path_with_raw(&path).unwrap();
+        assert!(editable.telegram_enabled && editable.webhook_enabled);
+        assert!(
+            editable.telegram_events.on_auth_lockout && editable.webhook_events.on_quota_breach
+        );
+        assert!(LogMatcher::compile(&editable.webhook_log_filters).is_err());
+        assert!(save_path_if_unchanged(&path, &editable, &raw).is_err());
+        editable.webhook_log_filters.clear();
+        assert!(matches!(
+            save_path_if_unchanged(&path, &editable, &raw).unwrap(),
+            ConditionalSave::Saved(_)
+        ));
+        assert_eq!(load_path(&path).unwrap(), editable);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn settings_and_secrets_survive_ini_roundtrip() {
         let config = fixture();

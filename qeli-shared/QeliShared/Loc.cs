@@ -105,8 +105,8 @@ public static class Loc
         ["UpdateChecking"] = ("Checking…", "Проверка…"),
         ["UpdateAvailable"] = ("Update available: {0}", "Доступна новая версия: {0}"),
         ["UpToDate"] = ("You have the latest version", "У вас последняя версия"),
-        ["UpdateCheckConnect"] = ("Connect first to check for updates privately",
-                                  "Сначала подключитесь, чтобы проверить обновления приватно"),
+        ["UpdateCheckConnect"] = ("Update checks require a full tunnel with kill switch and tunnel DNS",
+                                  "Для проверки обновлений нужен полный туннель с kill switch и DNS через VPN"),
         ["UpdateCheckFailed"] = ("Could not check for updates", "Не удалось проверить обновления"),
         ["UpdateOpenPage"] = ("Open the release page", "Открыть страницу релиза"),
 

@@ -198,7 +198,7 @@ the remote subnets you need to reach. The server accepts up to 16 KiB of `client
 entries per account. The direct grant has a separate budget.
 [Account routing](CONFIG.md#1-client_subnet-per-user-server--a-subnet-behind-a-client-openvpn-iroute).
 
-Traffic starts on the relay. In `auto` mode, the client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. When each side has at most eight eligible prefixes, the server uses the original `PEER_LAN_V1` grant. Larger lists use `PEER_LAN_V2` when the server and both gateways support it. The complete grant has a 4 KiB budget, including control fields, and can carry up to 792 eligible IPv4 prefixes across the two gateways combined. Qeli sends it in authenticated parts that may arrive out of order. A gateway checks the entire grant before using any of its prefixes. When V2 is unavailable or the full grant exceeds the budget, the traffic between the pair's subnets uses the server. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes are excluded from direct grants. Server forwarding still requires working routes and the applicable profile policy.
+Traffic starts on the relay. In `auto` mode, the client then prefers verified UDP, followed by verified TCP and server forwarding. Failover uses the same TUN routes. Both endpoints validate the granted LANs on send and receive. The server uses `PEER_LAN_V1` for a compatible gateway pair when each gateway has at most eight eligible IPv4 prefixes. Larger lists require `PEER_LAN_V2` support on the server and both gateways. The complete grant has a 4 KiB budget, including control fields, and can carry up to 792 eligible IPv4 prefixes across the two gateways combined. Qeli sends it in authenticated parts that may arrive out of order. A gateway checks the entire grant before using any of its prefixes. A pair that requires V2 uses server forwarding between its subnets if V2 is unavailable or the complete grant exceeds the budget. Overlapping ranges, public IPv4 prefixes, IPv6 LANs and default routes are excluded from direct grants. Server forwarding still requires working routes and the applicable profile policy.
 
 After starting a profile, the server waits 30 seconds before issuing LAN grants. This lets any grants still held by gateways from the previous profile instance expire. After a revocation, the server waits for the old grant to expire before assigning a conflicting prefix to a different gateway. Unrelated pairs can negotiate during that interval. A successful reload can disable LAN grants. Enabling them requires a worker restart.
 
@@ -206,11 +206,11 @@ In a LAN-enabled profile, the server spaces new IPv4 invitations at least 250 ms
 
 ### A VPN client and a subnet behind one gateway
 
-The server, regular client, and gateway must support a mixed Direct Peer grant. Both participants need an IPv4 VPN address. On the server, use `routing.client_to_client = true`, `routing.peer_direct = true`, and `routing.peer_direct_lan = true`. Set `peer_direct = true` on both clients.
+The server, regular client, and gateway must support a mixed Direct Peer grant. This grant uses the `PEER_LAN_V2` format even for a single subnet. Both participants need an IPv4 VPN address. On the server, use `routing.client_to_client = true`, `routing.peer_direct = true`, and `routing.peer_direct_lan = true`. Set `peer_direct = true` on both clients.
 
 1. Set `client_subnet = 192.168.3.0/24` on the OpenWrt account. Set `forward = true` on the gateway, and allow forwarding between the VPN and LAN in its firewall. The direct path requires forwarding to the LAN without NAT.
 2. Give the regular client a route to `192.168.3.0/24`, for example with `route = 192.168.3.0/24` on its account and `pull_routes` enabled. Only the gateway needs a `client_subnet` entry. If OpenWrt is not the LAN's default router, add a return route to the VPN pool via OpenWrt on that router.
-3. Reconnect and contact a LAN host. Traffic uses server forwarding while Qeli verifies the direct path. Once verified, the selected transport policy applies. After a cold start, the VPN addresses can connect directly during the LAN safety hold. When the hold ends or an overlapping prefix is removed, the server renegotiates an eligible VPN pair with the routed grant. Server forwarding carries traffic during renegotiation. Older clients continue to use server forwarding for the mixed pair. To renew in idle periods, enable `peer_direct_idle = true` on both participants.
+3. Reconnect and contact a LAN host. Traffic uses server forwarding while Qeli verifies the direct path. Once verified, the selected transport policy applies. After a cold start, the VPN addresses can connect directly during the LAN safety hold. When the hold ends or an overlapping prefix is removed, the server renegotiates an eligible VPN pair with the routed grant. Server forwarding carries traffic during renegotiation. Clients using the previous Direct Peer protocol reach the subnet through the server. Once the direct path is verified, the LAN grant renews automatically while idle. To keep a verified VPN-address pair renewing while idle before the LAN grant is negotiated, set `peer_direct_idle = true` on both clients.
 
 The grant binds the regular client's current VPN address to the private IPv4 prefixes that the gateway owns unambiguously. Both clients check these addresses on send and receive. The **Subnet routes** planner prepares reciprocal routes for two or more gateways. For a single gateway, add the regular client's route in its account settings.
 
@@ -218,7 +218,7 @@ The end-to-end test uses two independent NATs and the kill switch. At cold start
 
 ### Idle renewal and path recovery
 
-After the first successful bidirectional check over UDP or TCP, both gateways request LAN grant renewals even without application traffic. Each grant lasts up to 30 seconds. The server renews it while both sessions remain active and the profile policy permits direct forwarding. Both gateways need idle renewal support. The existing direct-peer settings cover it. Control messages keep the main tunnel active, and probes check direct reachability and help maintain NAT mappings.
+After the first successful bidirectional check over UDP or TCP, both gateways request LAN grant renewals even without application traffic. Each grant lasts up to 30 seconds. The server renews it while both sessions remain active and the profile policy permits direct forwarding. The `peer_direct_idle` option applies to pairs between VPN addresses. Control messages keep the main tunnel active, and probes check direct reachability and help maintain NAT mappings.
 
 Renewal requests take precedence over optional NAT observation. When both peers support the new control messages, a ready lane moves to three-second probes after five seconds without payload. Active or recovering lanes probe about once per second. A pair with mixed versions retains one-second probes. Server grant renewal uses a separate timer.
 
@@ -290,6 +290,17 @@ regardless of `peer_direct_idle`.
 ### Direct transport selection
 
 `peer_direct = true` enables direct connections. Set `peer_direct_transport` in the `[qeli]` section to choose a policy for that device.
+
+Direct UDP starts by verifying that the path can carry a 1280-byte **inner
+IP packet** in one datagram. The test includes Qeli's record overhead, so it
+uses a 1323-byte UDP payload at the usual TUN MTU. After the baseline check,
+each sender automatically probes for the largest useful payload up to its
+TUN packet size plus framing and the peer's receive limit. A new or older
+peer uses a 1200-byte UDP payload until larger datagrams are confirmed.
+
+Set `peer_direct_udp_pmtu = false` in the `[qeli]` section to stop searching
+above the 1280-byte inner baseline. Direct UDP still verifies that baseline.
+The TUN MTU and main server connection use their existing settings.
 
 | Value | Preference order |
 |---|---|
@@ -376,7 +387,10 @@ On Linux, use the client log at `info` level or run the client with `QELI_CLIENT
 | `peer payload path=udp` or `path=tcp` | The preferred verified path. Compare `*_tx_bytes` on the sender with `*_rx_bytes` on the receiver. They count direct socket sends and TUN queue admission, without an application acknowledgement. |
 | `peer payload path=server reason=no_live_grant` | Check consent on both sides, the VPN addresses, the pin, build support and both account policies. |
 | `peer payload path=server reason=no_verified_direct_path` | Check the peer port, firewalls, NAT, TCP reachability and outer IP family on the physical network. For cipher conflicts compare the two clients' policies with the worker's active policy. |
-| `relay_admitted_bytes` | Eligible bytes directed to the ordinary path, counted before queue admission. This does not confirm delivery at the server or peer. |
+| `last_routed_path` | The latest direct queue to accept a packet, or `server` when a packet was handed to the ordinary path. |
+| `last_direct_tx_path` | The direct UDP or TCP socket that most recently completed a local payload send. |
+| `relay_admitted_bytes` | Bytes handed to the ordinary path, including packets accepted by the queue that recovers unsent direct traffic. |
+| `recovery_queue_full_drops` | Unsent direct packets dropped because the queue feeding the ordinary path was full. |
 
 On Android and iOS, open **Connection properties**. **Direct Peer** appears
 when the connected profile has `peer_direct = true`. It shows recent direct

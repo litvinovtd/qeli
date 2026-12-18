@@ -104,7 +104,11 @@ or reject it before packet flow starts.
 
 ## 4. IPv6 egress from the server
 
-`routing.ipv6.mode` has four values.
+`routing.ipv6.mode` has four values. The firewall actions below apply to
+`[server] firewall = managed`. With [`firewall = external`](CONFIG.md#server-firewall-ownership),
+Qeli does not require `ip6tables`: `off` blocks transit inside Qeli, and
+`route`/`nat66` keep their saved values without installing rules.
+Use `manual` when the administrator owns IPv6 forwarding.
 
 | Mode | Qeli responsibility | `routing.ipv6.ndp_proxy` |
 |---|---|---|
@@ -267,10 +271,14 @@ static_ipv6 = 2001:db8:1200:10::10
 client_subnet = 2001:db8:1200:20::/64
 ```
 
-The `client_subnet` may be a separate delegated network; its Linux route exists only while the
-session is active. Do not assign `pool.ipv6.cidr` to the server WAN or add a competing connected
-route there: the profile TUN must remain the only owner of that route, while only the upstream
-side performs NDP.
+A `client_subnet` can be a separate delegated network. Qeli installs its
+Linux route when the session becomes active and removes its own route when the
+session ends. A distinguishable administrator route for the same prefix is
+preserved. If the selectors cannot distinguish the routes, Qeli reports that
+cleanup could not complete.
+
+Keep `pool.ipv6.cidr` on the profile TUN. Assigning the same subnet to the
+server WAN creates a competing connected route.
 
 ##### Complete scenario: a public on-link `/64` for clients
 
@@ -443,19 +451,19 @@ routing.ipv6.interface = ens3
 In a dual-stack profile, `routing.nat.enabled = true` may independently keep NAT44 enabled
 for IPv4. That key does not enable NAT66 or alter routed IPv6.
 
-Dynamic addresses are allocated from the complete `pool.ipv6.cidr`. Assign a fixed address
-for stable public reachability, DNS records, or inbound services in `users.conf`:
+Dynamic addresses come from the available part of `pool.ipv6.cidr`. Reserve an IPv6
+address in the server profile for a stable address, DNS record, or inbound service:
 
 ```ini
-[user:alice]
-static_ipv6 = 2001:db8:1200:10::100
+[profile:main]
+pool.ipv6.reservation.alice = 2001:db8:1200:10::100
 ```
 
-The same value can be set under **Users / Static IPv6**, with
-`qeli add-client --static-ipv6 2001:db8:1200:10::100`, or through
-`pool.ipv6.reservation.alice`. It must be a unique address inside `pool.ipv6.cidr`. A fixed
-address is effectively single-session: a new session for that user evicts the previous
-holder.
+The same record can be edited in **Users → IP reservations** or
+**Configuration → IP address pool**. It applies to the selected profile, keeps
+the address out of dynamic allocation even when the owner is offline, and takes
+effect after a server restart. It must be unique and inside `pool.ipv6.cidr`.
+A newly admitted session using it can replace the previous holder on that profile.
 
 For a strict IPv6 full tunnel on the client:
 
@@ -583,7 +591,9 @@ pool.reservation.alice = 10.19.0.100
 pool.ipv6.reservation.alice = fd71:e1:8000:102::100
 ```
 
-Or in the user database:
+In `dual` mode, set both keys for the same login to assign both addresses in
+one session when IPv6 is negotiated. The legacy user database fields still work,
+but do not keep the addresses out of dynamic allocation on their own:
 
 ```ini
 [user:alice]
@@ -619,7 +629,7 @@ Quick Start creates Internet IPv6 through `nat66`. Configure `route`, `manual` o
 ```bash
 ip -6 addr show scope global
 ip -6 route show default
-# Managed off/route/nat66 only; manual uses the administrator-managed firewall.
+# Only with firewall = managed and off/route/nat66; skip for external or manual.
 command -v ip6tables
 sudo ip6tables -S
 ```
@@ -730,16 +740,20 @@ automatically. Return clients to `ipv6 = auto` or `off`. Restart the profile/ser
 server data-plane change.
 
 
-#### NDP responder changes in 0.8.3
+#### NDP responder startup and recovery
 
-The NA source is a usable IPv6 address assigned to the uplink, preferably
-link-local, otherwise another usable assigned unicast address. Target remains the client's address.
-Tentative, optimistic, deprecated and DAD-failed addresses are excluded in the
-worker network namespace. `required` now also requires a usable source;
-`auto` reports startup failure and continues without proxying. Runtime address
-loss pauses advertisements; source changes are refreshed once per second.
-A replaced interface index or MAC stops the responder instead of using stale
-link identity.
+The NA source is a usable IPv6 address assigned to the uplink. Automatic
+selection prefers link-local addresses. The target is the client's address.
+The responder excludes tentative, optimistic, deprecated and DAD-failed
+addresses in the worker's network namespace.
+
+`required` needs a usable source before starting the profile. In `auto`, the
+profile stays up and Qeli retries every two seconds after a failed bind or a
+stopped responder. This covers a source address assigned after startup and an
+uplink recreated under the selected interface name. If the interface stays
+present and loses its usable source, the responder pauses advertisements and
+checks the addresses once per second. In `auto`, Qeli reopens the NDP sockets
+after a change of interface index or MAC.
 
 Ownership includes completed admission: kernel routes and primary AuthOK must
 commit before an address is eligible. Exact leases precede non-default delegated
@@ -758,12 +772,17 @@ appropriate router/switch multicast policy).
 
 One unsolicited all-nodes NA is attempted for a newly admitted known address or
 changed owner/source binding: at most 16 per second per profile, sharing the
-4096/s response budget. Pending work is bounded by the target limit. There is
-no periodic reannouncement option. Solicited proxy replies use S=1,O=0; DAD and
-appearance announcements use S=0,O=0. R=0 describes the advertised client-host
-role, rather than blindly advertising the proxy host as a router. Arbitrary
-R/S/O overrides are not exposed. Unsolicited NA is an optimization, not a
-reachability guarantee or replacement for normal Neighbor Discovery.
+4096/s response budget. Pending work is bounded by the target limit.
+`routing.ipv6.ndp_proxy_announce_interval_secs` enables periodic refresh for
+concrete addresses. Set it to 0 (the default) to disable periodic refresh, or
+10–86400 seconds since the last successful NA. The same target and rate
+limits apply, and delegated prefixes are never enumerated.
+
+Solicited replies use S=1. DAD replies and unsolicited announcements use S=0.
+The Router bit defaults to 0 and can be set with `routing.ipv6.ndp_proxy_router`.
+`routing.ipv6.ndp_proxy_override` sets the Override bit only on unsolicited
+announcements. The bit stays clear on solicited and DAD replies. Normal
+Neighbor Discovery still handles reachability.
 See [RFC 4861 §4.4](https://www.rfc-editor.org/rfc/rfc4861.html#section-4.4) and
 [§7.2.8](https://www.rfc-editor.org/rfc/rfc4861.html#section-7.2.8).
 The `manual` mode still leaves routing, firewall and forwarding to the administrator.

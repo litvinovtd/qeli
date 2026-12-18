@@ -18,11 +18,20 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "notify/log_forward.rs"]
+mod log_forward;
+#[cfg(target_os = "linux")]
+pub(crate) use log_forward::capture as capture_log;
+
 /// Sidecar config file (qeli-owned, beside the main config).
 pub const NOTIFY_PATH: &str = "/etc/qeli/notify.ini";
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_CONNECT_ATTEMPTS: usize = 4;
 const MAX_DELIVERIES: usize = 128; // Includes waiting and active requests, across both channels.
 const MAX_ACTIVE: usize = 8;
+const MAX_LOG_DELIVERIES: usize = 64;
+const MAX_ACTIVE_LOG_DELIVERIES: usize = 2;
 const MAX_DETAIL: usize = 2048;
 const MAX_SERVER_NAME: usize = 256;
 const MAX_PAYLOAD: usize = 32 * 1024;
@@ -32,19 +41,25 @@ static DELIVERY: OnceLock<Mutex<Weak<DeliveryQueue>>> = OnceLock::new();
 /// normal shutdown joins them, and a later generation can register a fresh service.
 pub struct Runtime {
     queue: Arc<DeliveryQueue>,
+    log_queue: Arc<DeliveryQueue>,
+    logs: log_forward::LogForwarder,
 }
 impl Runtime {
     pub fn request_shutdown(&self) {
+        self.logs.stop();
         self.queue.request_shutdown();
+        self.log_queue.request_shutdown();
     }
 
     pub async fn shutdown(&self) {
-        self.queue.shutdown().await;
+        self.request_shutdown();
+        tokio::join!(self.queue.shutdown(), self.log_queue.shutdown());
     }
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.queue.abort();
+        self.log_queue.abort();
     }
 }
 pub fn start() -> anyhow::Result<Runtime> {
@@ -58,7 +73,18 @@ pub fn start() -> anyhow::Result<Runtime> {
     );
     let queue = Arc::new(DeliveryQueue::new(MAX_DELIVERIES, MAX_ACTIVE, SEND_TIMEOUT));
     *slot = Arc::downgrade(&queue);
-    Ok(Runtime { queue })
+    drop(slot);
+    let log_queue = Arc::new(DeliveryQueue::new(
+        MAX_LOG_DELIVERIES,
+        MAX_ACTIVE_LOG_DELIVERIES,
+        SEND_TIMEOUT,
+    ));
+    let logs = log_forward::LogForwarder::start(Arc::downgrade(&log_queue));
+    Ok(Runtime {
+        queue,
+        log_queue,
+        logs,
+    })
 }
 fn delivery_queue() -> Option<Arc<DeliveryQueue>> {
     DELIVERY
@@ -128,10 +154,16 @@ impl Delivery {
     }
 
     async fn send(self) -> Result<u16, String> {
-        match self {
-            Self::Telegram { token, chat, text } => send_telegram(&token, &chat, &text).await,
-            Self::Webhook { url, body } => send_webhook(&url, &body).await,
-        }
+        log_forward::SENDING_NOTIFICATION
+            .scope((), async move {
+                match self {
+                    Self::Telegram { token, chat, text } => {
+                        send_telegram(&token, &chat, &text).await
+                    }
+                    Self::Webhook { url, body } => send_webhook(&url, &body).await,
+                }
+            })
+            .await
     }
 }
 fn telegram_delivery(cfg: &NotifyConfig, text: String) -> Result<Delivery, String> {
@@ -179,6 +211,39 @@ fn event_deliveries(
     }
     deliveries
 }
+fn log_deliveries(
+    cfg: &NotifyConfig,
+    entry: &log_forward::LogEntry,
+    telegram: bool,
+    webhook: bool,
+) -> Vec<Result<Delivery, String>> {
+    let name = bounded_text(&cfg.server_name, MAX_SERVER_NAME);
+    let detail = bounded_text(&entry.message, MAX_DETAIL);
+    let level = entry.level.as_str();
+    let text = format!(
+        "{}{} {}: {}",
+        server_prefix(name),
+        level,
+        entry.target,
+        detail
+    );
+    let mut deliveries = Vec::with_capacity(2);
+    if telegram {
+        deliveries.push(telegram_delivery(cfg, text.clone()));
+    }
+    if webhook {
+        deliveries.push(webhook_delivery(
+            cfg,
+            serde_json::json!({
+                "event": "log_entry", "server": name, "detail": detail, "text": text,
+                "ts": entry.timestamp, "level": level, "target": entry.target,
+            })
+            .to_string(),
+        ));
+    }
+    deliveries
+}
+
 /// Metadata that changes on content replacement and, on Unix, chmod/chown/inode changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStampValue {
@@ -200,13 +265,14 @@ struct FileStampValue {
     inode: u64,
 }
 type FileStamp = Option<FileStampValue>;
-type NotifyCache = OnceLock<Mutex<Option<(FileStamp, NotifyConfig)>>>;
+type NotifyCache = OnceLock<Mutex<Option<(FileStamp, Arc<NotifyConfig>)>>>;
 static NOTIFY_CACHE: NotifyCache = OnceLock::new();
 
 #[derive(Clone, Copy)]
 pub enum Event {
     ServerStart,
     QuotaBreach,
+    AccessRevoked,
     LoginLockout,
     AuthLockout,
     Restore,
@@ -221,6 +287,7 @@ impl Event {
         match self {
             Event::ServerStart => "server_start",
             Event::QuotaBreach => "quota_breach",
+            Event::AccessRevoked => "access_revoked",
             Event::LoginLockout => "login_lockout",
             Event::AuthLockout => "auth_lockout",
             Event::Restore => "restore",
@@ -234,6 +301,7 @@ impl Event {
         match self {
             Event::ServerStart => "\u{1F7E2} qeli server started",
             Event::QuotaBreach => "\u{26D4} Quota breach",
+            Event::AccessRevoked => "VPN access revoked",
             Event::LoginLockout => "\u{1F512} Panel login lockout",
             Event::AuthLockout => "\u{1F6AB} VPN auth IP lockout",
             Event::Restore => "\u{267B} Config restored from backup",
@@ -247,6 +315,7 @@ impl Event {
         match self {
             Event::ServerStart => c.on_server_start,
             Event::QuotaBreach => c.on_quota_breach,
+            Event::AccessRevoked => c.on_access_revoked,
             Event::LoginLockout => c.on_login_lockout,
             Event::AuthLockout => c.on_auth_lockout,
             Event::Restore => c.on_restore,
@@ -258,10 +327,115 @@ impl Event {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AccountDisconnect {
+    AccessRevoked,
+    OverQuota,
+    Expired,
+}
+
+impl AccountDisconnect {
+    pub(super) fn from_policy(revoked: bool, over_quota: bool, expired: bool) -> Option<Self> {
+        if revoked {
+            Some(Self::AccessRevoked)
+        } else if over_quota {
+            Some(Self::OverQuota)
+        } else if expired {
+            Some(Self::Expired)
+        } else {
+            None
+        }
+    }
+
+    fn event(self) -> Event {
+        match self {
+            Self::AccessRevoked => Event::AccessRevoked,
+            Self::OverQuota | Self::Expired => Event::QuotaBreach,
+        }
+    }
+
+    pub(super) fn detail(self) -> &'static str {
+        match self {
+            Self::AccessRevoked => "access revoked",
+            Self::OverQuota => "over data quota",
+            Self::Expired => "subscription expired",
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn fire_enforced_disconnect(user: &str, profile: &str, reason: AccountDisconnect) {
+    let event = reason.event();
+    let detail = reason.detail();
+    let message = format!("user '{user}' on profile '{profile}' — {detail}");
+    match reason {
+        AccountDisconnect::AccessRevoked => {
+            fire_throttled(
+                &format!("access-revoked:{profile}:{user}"),
+                10,
+                event,
+                &message,
+            );
+        }
+        AccountDisconnect::OverQuota | AccountDisconnect::Expired => {
+            fire_throttled(&format!("quota:{user}"), 3600, event, &message);
+        }
+    }
+}
+
+#[derive(Default)]
+struct WorkerOutage {
+    unavailable_since: Option<tokio::time::Instant>,
+    alerted: bool,
+}
+
+impl WorkerOutage {
+    fn observe(&mut self, now: tokio::time::Instant, responsive: bool) -> Option<Event> {
+        if responsive {
+            self.unavailable_since = None;
+            std::mem::take(&mut self.alerted).then_some(Event::WorkerRecovered)
+        } else {
+            let since = *self.unavailable_since.get_or_insert(now);
+            if !self.alerted && now.duration_since(since) >= Duration::from_secs(30) {
+                self.alerted = true;
+                Some(Event::WorkerUnavailable)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Check the control socket independently of the web dashboard and metrics sampler.
+#[cfg(target_os = "linux")]
+pub(super) async fn monitor_worker(mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    let socket = super::control::control_socket_path();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut health = WorkerOutage::default();
+    while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
+        let reply = tokio::select! {
+            biased;
+            _ = crate::server_supervisor::wait_for_shutdown(&mut shutdown) => return,
+            reply = super::control::query_worker_readiness(&socket, None) => reply,
+        };
+        match health.observe(tokio::time::Instant::now(), reply.is_some()) {
+            Some(Event::WorkerUnavailable) => fire(
+                Event::WorkerUnavailable,
+                "The VPN worker did not respond for at least 30 seconds.",
+            ),
+            Some(Event::WorkerRecovered) => {
+                fire(Event::WorkerRecovered, "The VPN worker responds again.")
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Read the sidecar without hiding an I/O or parse failure. The panel uses this path so a
 /// failed GET can never be followed by a PUT layered over empty defaults that erases secrets.
 pub fn load_checked_with_raw() -> Result<(NotifyConfig, String), String> {
-    crate::config::notify::load_path_with_raw(std::path::Path::new(NOTIFY_PATH))
+    crate::config::notify::load_editable_path_with_raw(std::path::Path::new(NOTIFY_PATH))
         .map_err(|error| format!("cannot load {NOTIFY_PATH}: {error}"))
 }
 
@@ -328,7 +502,7 @@ fn file_stamp() -> FileStamp {
 /// session hot path. Stat-and-maybe-read is far cheaper than read-and-parse, and an
 /// operator editing `notify.ini` (or the panel saving it) still takes effect within one
 /// event because the metadata changes. (Audit 2026-07-27, S2.)
-pub fn load_cached() -> NotifyConfig {
+fn load_cached() -> Arc<NotifyConfig> {
     let stamp = file_stamp();
     let cell = NOTIFY_CACHE.get_or_init(|| Mutex::new(None));
     let mut g = cell.lock().unwrap_or_else(|p| p.into_inner());
@@ -337,7 +511,7 @@ pub fn load_cached() -> NotifyConfig {
             return cfg.clone();
         }
     }
-    let cfg = load();
+    let cfg = Arc::new(load());
     *g = Some((stamp, cfg.clone()));
     cfg
 }
@@ -468,7 +642,25 @@ fn record_delivery(
 
 pub(crate) fn delivery_history() -> serde_json::Value {
     let channels = crate::util::lock_or_recover(&DELIVERY_HISTORY, "notify::snapshot");
-    serde_json::json!({"telegram": &channels[0], "webhook": &channels[1]})
+    serde_json::json!({
+        "telegram": &channels[0], "webhook": &channels[1], "log_discarded": log_forward::discarded(),
+    })
+}
+
+/// Collect worker history without allowing a stuck control socket to hide the supervisor.
+pub(crate) async fn delivery_snapshot(
+    worker_reply: impl std::future::Future<Output = Option<serde_json::Value>>,
+) -> serde_json::Value {
+    let reply = tokio::time::timeout(Duration::from_secs(2), worker_reply)
+        .await
+        .ok()
+        .flatten();
+    let worker = reply
+        .as_ref()
+        .filter(|reply| reply.get("ok").and_then(serde_json::Value::as_bool) == Some(true))
+        .and_then(|reply| reply.get("message")?.as_str())
+        .and_then(|payload| serde_json::from_str::<serde_json::Value>(payload).ok());
+    serde_json::json!({"ok": true, "supervisor": delivery_history(), "worker": worker})
 }
 
 fn record_send_result(
@@ -490,7 +682,15 @@ pub fn fire(event: Event, detail: &str) {
     let Some(queue) = delivery_queue() else {
         return;
     };
-    for delivery in event_deliveries(&load_cached(), event, detail) {
+    enqueue(
+        &queue,
+        event.id(),
+        event_deliveries(&load_cached(), event, detail),
+    );
+}
+
+fn enqueue(queue: &DeliveryQueue, event: &'static str, deliveries: Vec<Result<Delivery, String>>) {
+    for delivery in deliveries {
         match delivery {
             Ok(delivery) => {
                 let (channel, recipient) = delivery.history_destination();
@@ -498,7 +698,7 @@ pub fn fire(event: Event, detail: &str) {
                 if queue
                     .try_spawn(async move {
                         let outcome = delivery.send().await;
-                        record_send_result(channel, event.id(), queued_recipient, &outcome);
+                        record_send_result(channel, event, queued_recipient, &outcome);
                         match outcome {
                             Ok(code) if !(200..300).contains(&code) => {
                                 log::warn!("notify {channel}: delivery rejected with HTTP {code}");
@@ -509,7 +709,7 @@ pub fn fire(event: Event, detail: &str) {
                     })
                     .is_err()
                 {
-                    record_delivery(channel, event.id(), recipient, "discarded", None);
+                    record_delivery(channel, event, recipient, "discarded", None);
                 }
             }
             Err(error) => log::warn!("notify: invalid delivery: {error}"),
@@ -606,8 +806,11 @@ async fn http_post_inner(url: &str, content_type: &str, body: &[u8]) -> Result<u
     // SSRF guard: resolve the host and dial a validated PUBLIC address. Checking
     // the RESOLVED ip (not just the hostname) also defeats DNS rebinding to an
     // internal target (cloud metadata 169.254.169.254, localhost, LAN).
-    let addr = resolve_public(&host, port).await?;
-    let stream = tokio::net::TcpStream::connect(addr)
+    let addrs = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|_| "cannot resolve host".to_string())?;
+    let candidates = public_candidates(addrs)?;
+    let stream = connect_candidates(candidates, tokio::net::TcpStream::connect)
         .await
         .map_err(|e| format!("connect {host}:{port}: {e}"))?;
     let authority = host_header(&host, port, https);
@@ -674,32 +877,71 @@ fn ip_is_forbidden(ip: &std::net::IpAddr) -> bool {
     }
 }
 
-/// Resolve `host:port` and return the first PUBLIC socket address. Errors if the
-/// host does not resolve or resolves only to forbidden (SSRF) addresses. The
-/// error text is deliberately generic so it can't be used to probe which
-/// internal host/port is reachable.
-async fn resolve_public(host: &str, port: u16) -> Result<std::net::SocketAddr, String> {
-    let addrs = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|_| "cannot resolve host".to_string())?;
-    let mut resolved = false;
-    for a in addrs {
-        resolved = true;
-        if !ip_is_forbidden(&a.ip()) {
-            return Ok(a);
+/// Validate each resolved address and give the other address family an early chance.
+fn public_candidates(
+    addrs: impl IntoIterator<Item = std::net::SocketAddr>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let mut addrs = addrs.into_iter().peekable();
+    if addrs.peek().is_none() {
+        return Err("host did not resolve".into());
+    }
+    let mut candidates: Vec<std::net::SocketAddr> = Vec::with_capacity(MAX_CONNECT_ATTEMPTS);
+    let mut alternate = None;
+    for addr in addrs.filter(|addr| !ip_is_forbidden(&addr.ip())) {
+        if alternate.is_none()
+            && candidates
+                .first()
+                .is_some_and(|first| first.is_ipv4() != addr.is_ipv4())
+        {
+            alternate = Some(addr);
+            continue;
+        }
+        if candidates.len() < MAX_CONNECT_ATTEMPTS
+            && alternate != Some(addr)
+            && !candidates.contains(&addr)
+        {
+            candidates.push(addr);
+        }
+        if alternate.is_some() && candidates.len() == MAX_CONNECT_ATTEMPTS {
+            break;
         }
     }
-    if resolved {
-        Err("refused: destination resolves to a private/loopback/link-local address".into())
-    } else {
-        Err("host did not resolve".into())
+    if candidates.is_empty() {
+        return Err(
+            "refused: destination resolves to a private/loopback/link-local address".into(),
+        );
     }
+    if let Some(addr) = alternate {
+        candidates.insert(1, addr);
+        candidates.truncate(MAX_CONNECT_ATTEMPTS);
+    }
+    Ok(candidates)
+}
+
+async fn connect_candidates<T, F>(
+    candidates: Vec<std::net::SocketAddr>,
+    mut dial: impl FnMut(std::net::SocketAddr) -> F,
+) -> std::io::Result<T>
+where
+    F: std::future::Future<Output = std::io::Result<T>>,
+{
+    let mut last_error = std::io::Error::other("no usable destination address");
+    // All attempts share the outer send deadline. Once a socket is connected the
+    // POST uses only that connection, so a response failure cannot duplicate delivery.
+    for addr in candidates {
+        match tokio::time::timeout(CONNECT_TIMEOUT, dial(addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => last_error = error,
+            Err(error) => last_error = std::io::Error::new(std::io::ErrorKind::TimedOut, error),
+        }
+    }
+    Err(last_error)
 }
 
 pub(crate) fn tls_connector() -> Result<tokio_rustls::TlsConnector, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::crypto::tls_ring_provider());
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("tls config: {e}"))?
@@ -732,32 +974,45 @@ fn build_request(authority: &str, path: &str, content_type: &str, body: &[u8]) -
     req
 }
 
-/// Read just enough of the response to parse the status line.
+/// Skip informational responses and read through the final response headers.
+/// One byte budget covers all response heads.
 async fn read_status<S: tokio::io::AsyncRead + Unpin>(s: &mut S) -> Result<u16, String> {
     let mut out: Vec<u8> = Vec::with_capacity(512);
     let mut tmp = [0u8; 512];
-    while out.len() < 4096 {
+    let mut start = 0;
+    loop {
+        let response = &out[start..];
+        if let Some(header_end) = response.windows(4).position(|w| w == b"\r\n\r\n") {
+            let line_end = response.windows(2).position(|w| w == b"\r\n").unwrap();
+            let code = parse_status_line(&response[..line_end])?;
+            if (200..600).contains(&code) {
+                return Ok(code);
+            }
+            if !(100..200).contains(&code) || code == 101 {
+                return Err("unsupported HTTP response status".into());
+            }
+            start += header_end + 4;
+            continue;
+        }
         let remaining = tmp.len().min(4096 - out.len());
+        if remaining == 0 {
+            return Err("HTTP response headers exceed the size limit".into());
+        }
         let n = s
             .read(&mut tmp[..remaining])
             .await
             .map_err(|e| format!("read: {e}"))?;
         if n == 0 {
-            break;
+            return Err("incomplete HTTP response headers".into());
         }
         out.extend_from_slice(&tmp[..n]);
-        if out.windows(2).any(|w| w == b"\r\n") {
-            break;
-        }
     }
+}
+
+fn parse_status_line(line: &[u8]) -> Result<u16, String> {
     // Never reflect remote bytes: an endpoint can echo the URL token or body
     // into a malformed status line, which is then shown by the panel or logged.
-    let line_end = out
-        .windows(2)
-        .position(|w| w == b"\r\n")
-        .ok_or_else(|| "invalid HTTP response status".to_string())?;
-    let line = std::str::from_utf8(&out[..line_end])
-        .map_err(|_| "invalid HTTP response status".to_string())?;
+    let line = std::str::from_utf8(line).map_err(|_| "invalid HTTP response status".to_string())?;
     let mut fields = line.splitn(3, ' ');
     let version = fields.next().unwrap_or("");
     let code = fields.next().unwrap_or("");
@@ -768,13 +1023,8 @@ async fn read_status<S: tokio::io::AsyncRead + Unpin>(s: &mut S) -> Result<u16, 
     {
         return Err("invalid HTTP response status".into());
     }
-    let code = code
-        .parse::<u16>()
-        .map_err(|_| "invalid HTTP response status".to_string())?;
-    if !(200..600).contains(&code) {
-        return Err("unsupported HTTP response status".into());
-    }
-    Ok(code)
+    code.parse::<u16>()
+        .map_err(|_| "invalid HTTP response status".to_string())
 }
 
 /// Split `scheme://host[:port][/path]` → (https?, host, port, path).
@@ -848,6 +1098,130 @@ pub(crate) fn parse_url(url: &str) -> Result<(bool, String, u16, String), String
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn stalled_worker_does_not_hide_supervisor_history() {
+        let start = tokio::time::Instant::now();
+        let reply = delivery_snapshot(std::future::pending()).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+        assert_eq!(reply["ok"], true);
+        assert!(reply["supervisor"]["telegram"]["recent"].is_array());
+        assert!(reply["worker"].is_null());
+        let worker = serde_json::json!({"webhook": {"recent": []}});
+        let reply = delivery_snapshot(std::future::ready(Some(serde_json::json!({
+            "ok": true, "message": worker.to_string(),
+        }))))
+        .await;
+        assert_eq!(reply["worker"], worker);
+    }
+
+    #[test]
+    fn journal_webhook_carries_structured_level_and_target() {
+        let cfg = NotifyConfig {
+            webhook_enabled: true,
+            webhook_url: "https://fixture.invalid/hook".into(),
+            ..NotifyConfig::default()
+        };
+        let entry = log_forward::LogEntry {
+            generation: 0,
+            level: log::Level::Warn,
+            target: "qeli::fixture".into(),
+            message: "VPN reconnect".into(),
+            timestamp: 123,
+        };
+        let mut jobs = log_deliveries(&cfg, &entry, false, true);
+        let Delivery::Webhook { body, .. } = jobs.remove(0).unwrap() else {
+            panic!("expected webhook")
+        };
+        let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["event"], "log_entry");
+        assert_eq!(payload["level"], "WARN");
+        assert_eq!(payload["target"], "qeli::fixture");
+        assert_eq!(payload["detail"], "VPN reconnect");
+        assert_eq!(payload["ts"], 123);
+    }
+
+    #[test]
+    fn worker_monitor_notifies_once_per_outage_and_recovers() {
+        let start = tokio::time::Instant::now();
+        let mut health = WorkerOutage::default();
+        for (elapsed, responsive, expected) in [
+            (0, false, None),
+            (29, false, None),
+            (29, true, None),
+            (30, false, None),
+            (59, false, None),
+            (60, false, Some("worker_unavailable")),
+            (90, false, None),
+            (91, true, Some("worker_recovered")),
+            (92, true, None),
+        ] {
+            let event = health.observe(start + Duration::from_secs(elapsed), responsive);
+            assert_eq!(event.map(Event::id), expected);
+        }
+    }
+
+    #[test]
+    fn access_revocation_has_an_independent_opt_in_and_webhook_id() {
+        use AccountDisconnect::*;
+        assert_eq!(AccountDisconnect::from_policy(false, false, false), None);
+        for (revoked, over, expired, reason, id) in [
+            (true, false, false, AccessRevoked, "access_revoked"),
+            (true, true, true, AccessRevoked, "access_revoked"),
+            (false, true, false, OverQuota, "quota_breach"),
+            (false, false, true, Expired, "quota_breach"),
+        ] {
+            let actual = AccountDisconnect::from_policy(revoked, over, expired).unwrap();
+            assert_eq!(actual, reason);
+            assert_eq!(actual.event().id(), id);
+        }
+
+        let mut cfg = NotifyConfig {
+            webhook_enabled: true,
+            webhook_url: "https://fixture.invalid/hooks".into(),
+            ..Default::default()
+        };
+        assert!(event_deliveries(&cfg, Event::AccessRevoked, "revoked").is_empty());
+        cfg.webhook_events.on_access_revoked = true;
+        let mut deliveries = event_deliveries(&cfg, Event::AccessRevoked, "revoked");
+        let Delivery::Webhook { body, .. } = deliveries.remove(0).unwrap() else {
+            panic!("expected webhook");
+        };
+        let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["event"], "access_revoked");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_public_ipv6_falls_back_to_public_ipv4() {
+        let first = "[2606:4700::1111]:443".parse().unwrap();
+        let next = "8.8.8.8:443".parse().unwrap();
+        let candidates = public_candidates([
+            "127.0.0.1:443".parse().unwrap(),
+            first,
+            first,
+            "[2001:4860::8888]:443".parse().unwrap(),
+            next,
+        ])
+        .unwrap();
+        assert_eq!(&candidates[..2], &[first, next]);
+        let mut attempts = Vec::new();
+        let start = tokio::time::Instant::now();
+        let connected = connect_candidates(candidates, |addr| {
+            attempts.push(addr);
+            async move {
+                if addr == first {
+                    std::future::pending::<()>().await;
+                }
+                Ok(addr)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(connected, next);
+        assert_eq!(attempts, [first, next]);
+        assert_eq!(start.elapsed(), CONNECT_TIMEOUT);
+        assert!(public_candidates(["127.0.0.1:443".parse().unwrap()]).is_err());
+    }
+
     #[test]
     fn parse_url_variants() {
         assert_eq!(
@@ -898,18 +1272,22 @@ mod tests {
             b"malformed echoed-bot-secret\r\n".as_slice(),
             b"anything 200 echoed-bot-secret\r\n",
             b"HTTP/1.1 200 OK",
+            b"HTTP/1.1 204 No Content\r\n",
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n",
             b"HTTP/1.1 20 OK\r\n",
             b"HTTP/1.1 999 echoed-bot-secret\r\n",
             b"HTTP/1.1 100 Continue\r\n",
+            b"HTTP/1.1 103 Early Hints\r\n\r\n",
+            b"HTTP/1.1 101 Switching Protocols\r\n\r\nHTTP/1.1 200 OK\r\n",
             b"HTTP/1.1 200\r\n",
         ] {
             let error = read_status(&mut &response[..]).await.unwrap_err();
             assert!(!error.contains("echoed-bot-secret"), "{error}");
         }
         for (response, expected) in [
-            ("HTTP/1.1 204 \r\n", 204),
-            ("HTTP/1.0 503 Unavailable\r\n", 503),
-            ("HTTP/1.1 302 Found\r\n", 302),
+            ("HTTP/1.1 204 \r\n\r\n", 204),
+            ("HTTP/1.0 503 Unavailable\r\nConnection: close\r\n\r\n", 503),
+            ("HTTP/1.1 302 Found\r\n\r\n", 302),
         ] {
             assert_eq!(
                 read_status(&mut response.as_bytes()).await.unwrap(),
@@ -918,13 +1296,19 @@ mod tests {
         }
         let (mut tx, mut rx) = tokio::io::duplex(32);
         let writer = tokio::spawn(async move {
-            for byte in b"HTTP/1.1 201 Created\r\n" {
+            for byte in b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </fixture>\r\n\r\nHTTP/1.1 201 Created\r\n\r\n" {
                 tx.write_all(&[*byte]).await.unwrap();
                 tokio::task::yield_now().await;
             }
         });
         assert_eq!(read_status(&mut rx).await.unwrap(), 201);
         writer.await.unwrap();
+
+        let oversized = format!(
+            "HTTP/1.1 103 Early Hints\r\nLink: {}\r\n\r\nHTTP/1.1 204 No Content\r\n",
+            "x".repeat(4096)
+        );
+        assert!(read_status(&mut oversized.as_bytes()).await.is_err());
     }
 
     #[test]
@@ -1133,6 +1517,19 @@ mod tests {
     async fn process_owner_bounds_panel_probes_closes_and_can_restart() {
         let runtime = start().unwrap();
         assert!(start().is_err(), "only one process owner");
+        for _ in 0..MAX_LOG_DELIVERIES {
+            runtime.log_queue.try_spawn(std::future::pending()).unwrap();
+        }
+        assert!(runtime.log_queue.try_spawn(std::future::pending()).is_err());
+        assert_eq!(
+            runtime
+                .queue
+                .request(async { Ok(204) }, SEND_TIMEOUT)
+                .await
+                .unwrap(),
+            204,
+        );
+        runtime.log_queue.abort();
         // Fill admission with fake pending jobs. The probe must be rejected before send.
         // Even if admission regresses, the existing SSRF guard rejects this numeric
         // loopback destination, so this test cannot contact an external service.

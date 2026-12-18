@@ -1,7 +1,7 @@
 # Qeli — installation & getting started (step by step)
 
-> **Documentation status:** current development tree **0.8.6**; planned full-IPv6 release **0.8.6**;
-> package version covered by this guide **0.8.6**.
+> **Documentation status:** current development tree **0.8.7**; planned full-IPv6 release **0.8.7**;
+> package version covered by this guide **0.8.7**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -178,7 +178,7 @@ For memory limits and socket checks, see [CONFIG — network tuning](CONFIG.md).
 
 #### A.1. Download the package **into `/tmp`**
 
-The download command works once `v0.8.6` is published. To install a candidate,
+The download command works once `v0.8.7` is published. To install a candidate,
 copy your existing package into `/tmp`. Use `dpkg --print-architecture` to choose
 `amd64` or `arm64` and use that suffix in the commands below.
 
@@ -187,14 +187,14 @@ home directory:
 
 ```bash
 cd /tmp
-curl -fLO https://github.com/litvinovtd/qeli/releases/download/v0.8.6/qeli_0.8.6_amd64.deb
-# or copy it from your workstation:  scp qeli_0.8.6_amd64.deb root@server:/tmp/
+curl -fLO https://github.com/litvinovtd/qeli/releases/download/v0.8.7/qeli_0.8.7_amd64.deb
+# or copy it from your workstation:  scp qeli_0.8.7_amd64.deb root@server:/tmp/
 ```
 
 > **Why `/tmp`.** `apt` downloads and unpacks as the unprivileged `_apt` user, which cannot
 > read `/root` or home directories. Installing from `/root` still works, but prints:
 > ```
-> N: Download is performed unsandboxed as root as file '/root/qeli_0.8.6_amd64.deb'
+> N: Download is performed unsandboxed as root as file '/root/qeli_0.8.7_amd64.deb'
 >    couldn't be accessed by user '_apt'. - pkgAcquire::Run (13: Permission denied)
 > ```
 > It is only a warning (apt falls back to running as root), but from `/tmp` it never appears.
@@ -202,14 +202,14 @@ curl -fLO https://github.com/litvinovtd/qeli/releases/download/v0.8.6/qeli_0.8.6
 #### A.2. Install
 
 ```bash
-sudo apt install /tmp/qeli_0.8.6_amd64.deb     # installs and pulls dependencies
+sudo apt install /tmp/qeli_0.8.7_amd64.deb     # installs and pulls dependencies
 ```
 
 Give a **full path** (or `./name.deb`) — without a slash apt looks for a repository package
 of that name instead. If apt is unavailable:
 
 ```bash
-sudo dpkg -i /tmp/qeli_0.8.6_amd64.deb
+sudo dpkg -i /tmp/qeli_0.8.7_amd64.deb
 sudo apt-get -f install -y          # pull the dependencies (iproute2, iptables, libcap2-bin)
 ```
 
@@ -230,7 +230,7 @@ What the package does:
   `qeli set-service-user`. Answer non-interactively (automation / preseed) with:
   ```bash
   echo "qeli qeli/run-as select root" | sudo debconf-set-selections
-  sudo apt install /tmp/qeli_0.8.6_amd64.deb
+  sudo apt install /tmp/qeli_0.8.7_amd64.deb
   ```
   Changeable at any time afterwards — `sudo qeli set-service-user root|qeli` (§10.4),
   where the trade-offs of `root` are spelled out.
@@ -376,6 +376,16 @@ included. Build/run instructions, compose example and caveats:
 
 > 🐳 **[release/docker/README.md](../../../release/docker/README.md)**
 
+If the host or router owns NAT and forwarding, Qeli 0.8.7+ can use
+`[server] firewall = external` in the mounted server config. See the
+[Docker setup](../../../release/docker/README.md#e-leave-the-server-firewall-to-the-host)
+and the [MikroTik steps](../../../release/docker/README.md#use-the-routeros-firewall-instead-of-qelis).
+Keep the desired `tun.ip_mode` (`ipv4`, `dual`, or `ipv6`). The mode does not
+change the tunnel address family or the [inter-profile isolation policy](CONFIG.md#peer-isolation-across-profiles).
+
+See the [RouterOS command example](#routeros-routing-and-nat-example) for the return route, forwarding, and NAT.
+
+
 For upgrades preserve both volumes: `/etc/qeli` (INI, users and identity) and `/var/lib/qeli` (client state). Before replacement record the running container image ID, retain the previous image and back up data. After recreation check logs, client connection and tunnel traffic; Running alone does not establish VPN readiness. On failure restore the saved image with the same volumes. Current compose provides no automatic rollback/HEALTHCHECK. Manual branch publication uses a SHA tag. `latest` follows the newest published stable release, or the newest published prerelease if no stable release exists yet. It moves only after all three platforms pass checks and the image provenance is verified.
 
 With Docker you can skip the rest of this guide's install/systemd steps; profile and
@@ -400,6 +410,80 @@ user management below (CLI or web panel) still apply inside the container.
 > restart, while panel-socket changes (`web.bind`/`web.port`/`web.tls*`/`web.enabled`) need
 > the container recreated from outside — see §6.11 in
 > [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+#### RouterOS routing and NAT example
+
+This example uses VPN pool `10.9.0.0/24`, container address `172.18.0.2`, LAN
+`192.168.88.0/24`, and an existing `WAN` interface list. Substitute your own
+addresses. If `veth-qeli` is a bridge port, use that bridge for `in-interface`.
+The container address must be reachable from RouterOS. IPv4 forwarding between
+TUN and veth must already be enabled inside the container; RouterOS NAT does not
+enable it there.
+The IPv6 LAN example below does not require NAT66.
+
+The return route is needed even with NAT: after reversing the translation,
+RouterOS must know how to deliver the packet to the VPN client via the container.
+
+```routeros
+/ip/route/add dst-address=10.9.0.0/24 gateway=172.18.0.2 comment="Qeli return route"
+```
+
+Add only the `forward` permits you need and move them before any `drop` rules
+that would otherwise block this traffic. Keep your existing `established,related`
+permit for replies; if it is absent, allow return traffic for these connections.
+Add the WAN permit only if VPN clients need internet access.
+
+```routeros
+/ip/firewall/filter/add chain=forward action=accept connection-state=new in-interface=veth-qeli src-address=10.9.0.0/24 dst-address=192.168.88.0/24 comment="Qeli to LAN"
+/ip/firewall/filter/add chain=forward action=accept connection-state=new in-interface=veth-qeli src-address=10.9.0.0/24 out-interface-list=WAN comment="Qeli to WAN"
+```
+
+For internet access, if an existing source NAT rule does not already cover this pool:
+
+```routeros
+/ip/firewall/nat/add chain=srcnat action=masquerade src-address=10.9.0.0/24 out-interface-list=WAN comment="Qeli WAN NAT"
+```
+
+For LAN-only access, skip the WAN permit and `masquerade`. If the MikroTik
+is not the LAN hosts' gateway, their gateway also needs a return route to the
+VPN pool via the MikroTik. Qeli port forwarding (`dstnat`), if clients connect
+to the router's address, is configured separately.
+
+For IPv6 LAN access, use `tun.ip_mode = dual` or `ipv6` and
+`routing.ipv6.mode = manual`. Give the veth an IPv6 address and set its
+`gateway6` to the RouterOS IPv6 address on the same subnet. Enable IPv6
+forwarding inside the container through your platform; enabling it on the
+router does not enable it in the container. For VPN prefix `fd42:9::/64`,
+container address `fd42:18::2` and LAN prefix `fd42:88::/64`:
+
+```routeros
+/ipv6/route/add dst-address=fd42:9::/64 gateway=fd42:18::2 comment="Qeli IPv6 return route"
+/ipv6/firewall/filter/add chain=forward action=accept connection-state=new in-interface=veth-qeli src-address=fd42:9::/64 dst-address=fd42:88::/64 comment="Qeli IPv6 to LAN"
+```
+
+Keep the IPv6 `established,related` rule and the ICMPv6 rules your network
+needs. As with IPv4, if another router is the LAN gateway, add a return route
+there too. For IPv6 internet access, use a VPN prefix routed by the upstream;
+the ULA prefix in this example is for private networks.
+
+Verified on **MikroTik CHR 7.25.3**: `managed` failed to start without
+`SO_NETNS_COOKIE`; both TCP and UDP tunnels worked with `external`. With the
+return routes and `srcnat` on CHR, ping and `iperf3` reached a separate lab
+host through the tunnel. Replies did not reach clients before the routes were
+added. IPv4 forwarding was already enabled inside the test container; public
+internet access was not tested.
+
+The 0.8.7 test on the same CHR also passed with IPv6-only and dual-stack
+TUNs. Allowed inter-profile pairs exchanged traffic in both directions;
+unlisted pairs were blocked. Both TUN modes reached a separate IPv6 LAN host
+after forwarding was enabled in the container and the return routes were
+added in RouterOS. IPv6-only here refers to the tunnel: the client-to-server
+transport used IPv4.
+
+With tunnel MTUs of 1500/1472 and 1280, the originating client also received
+the IPv4 or IPv6 ICMP MTU error without kernel forwarding between profiles.
+Conflicting IPv4 and IPv6 `client_subnet` routes were absent from the container
+routing table; non-overlapping routes were installed.
 
 ---
 
@@ -724,9 +808,12 @@ allowed_networks = 10.9.0.0/24, 192.168.1.0/24
 # in [profile:tcp]
 # let clients see each other inside the tunnel
 routing.client_to_client = true
-# pin an IP to a user (alternative to user.static_ip)
+# reserve an IP for this login on this profile
 pool.reservation.alice = 10.9.0.100
 ```
+
+Edit the same record from **Users → IP reservations** or
+**Configuration → IP address pool**. There is no need to enter it twice.
 
 ### 7.7. DNS over the tunnel
 
@@ -780,6 +867,17 @@ dns.push_servers = ""
 3. Tap the connect ring. Done.
 
 Full-tunnel and "route local networks" are toggles in the app.
+
+On Android, the home-screen widget and Quick Settings tile control the active
+profile and refresh when the VPN state changes. A tap keeps the action shown
+when the control was drawn. If that action no longer applies, the control
+refreshes. You can connect with notifications disabled on Android 13 and later.
+Android VPN consent is still required. The shortcut tries to open Qeli if it needs VPN
+consent or profile setup, or if Android refuses a background start.
+**Settings → Auto-connect on app launch** applies to a fresh launch from the app
+icon. A `qeli://` link opens the import confirmation. **Auto-connect on device
+boot** requires an active profile and existing VPN consent. If Android refuses
+the service start, Qeli records the failure under `QeliEntry` in Logcat.
 
 The timestamp shape in the log pane is **Settings → Log timestamp** (the same five
 variants as the server's `[logging] time_format`: date and time / RFC 3339 in UTC / time
@@ -1438,4 +1536,4 @@ rm -rf ./data                                                 # the mounted /etc
 > Found an inaccuracy or have a setup question — open an issue/discussion in the
 > repository. Full documentation map — in the [README](../README.md).
 
-Linux server workers require `SO_NETNS_COOKIE` and a trusted `STATE_DIRECTORY` (normally `/var/lib/qeli`). Preserve that directory across restarts: `server-firewall.state` supports exact cleanup after SIGKILL, including deleted INI profiles. Stop the previous worker before upgrading. [Firewall recovery](OPERATIONS.md#server-firewall-recovery).
+Managed Linux server workers require `SO_NETNS_COOKIE` and a trusted `STATE_DIRECTORY` (normally `/var/lib/qeli`). Preserve that directory across restarts: `server-firewall.state` supports exact cleanup after SIGKILL, including deleted INI profiles. Stop the previous worker before upgrading. [Firewall recovery](OPERATIONS.md#server-firewall-recovery). [External mode](CONFIG.md#server-firewall-ownership) does not require the cookie but still checks the journals in that directory.

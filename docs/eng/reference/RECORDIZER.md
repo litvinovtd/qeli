@@ -51,6 +51,102 @@ In `reality-tls`, both required and off retain genuine TLS/H2. A
 `legacy packet-per-record` message refers to Recordizer, not disabling H2, TLS or
 encryption. Check `PACKET_MUX_V1 active`, not just the INI setting.
 
+## Legacy TCP FakeTLS socket batching (0.8.7)
+
+[TCP FakeTLS socket batching: 0.8.7 A/B](../reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md): TCP/UDP, CPU, RTT and drops; why the default is limited to Linux with `Recordizer off`.
+
+With an explicit `obf.recordizer.policy = off`, Linux can send up to four ready
+encrypted legacy records in one socket write operation. Record format and order
+stay the same: Recordizer is still off. The writer does not wait for more packets
+and sends a partial group immediately. Short packets (including typical TCP ACKs)
+and control messages are not grouped.
+
+This applies to TCP FakeTLS without AWG, traffic shaping or normalization, including
+padding, fragmentation and legacy Reality over FakeTLS (`tcp-reality`, not
+`tcp-reality-tls`). Genuine Reality-TLS/H2, UDP, other transports, `required` and
+`prefer` (even when it falls back to legacy) are unchanged. Grouping applies on the
+Linux sending side; the client enables it only after an authenticated server offer.
+An older server does not advertise it.
+
+To disable this on both ends for new connections, set `QELI_LEGACY_SOCKET_BATCH=0`
+in the server environment and restart it. Setting it only in the Linux client
+environment and restarting that client disables grouping only for its writes. This is not an
+INI key. The `info` log entry `FakeTLS legacy socket batching enabled` confirms
+that the write path was selected, not the size of any particular group.
+
+Fewer write operations can lower CPU usage and improve throughput. Sends can become
+burstier: TUN drops and tail RTT can rise at saturation. There is no accumulation
+timer, but this does not guarantee unchanged p99 or TCP segment timing.
+
+TCP carrier diagnostics count each complete record accepted by the local socket,
+even if a later record in the same group stalls. The counters describe local
+I/O. They cannot establish peer delivery.
+
+### Opt-in TCP OBFS and OBFS-AWG socket batching
+
+In builds that support it, **`QELI_OBFS_SOCKET_BATCH=1`** enables batching for
+Linux TCP OBFS with `obf.obfs_fronting = websocket`, including OBFS-AWG. The server
+profile must explicitly set `obf.recordizer.policy = off`. The path is not
+enabled for `prefer` (including legacy fallback) or `required`. UDP, genuine
+Reality-TLS/H2, and profiles with traffic shaping or normalization are unchanged.
+If the variable is omitted or set to `0`, OBFS batching is off; the FakeTLS
+default is unchanged.
+
+Set the variable in the **server process environment**, not in the INI. For a
+manual launch:
+
+```bash
+QELI_OBFS_SOCKET_BATCH=1 qeli server --config /etc/qeli/server.conf
+```
+
+For `systemd`, add this via `systemctl edit qeli.service`:
+
+```ini
+[Service]
+Environment="QELI_OBFS_SOCKET_BATCH=1"
+```
+
+Restart the server (`systemctl restart qeli.service`) and reconnect clients.
+A compatible client receives permission in the authenticated server reply; it
+does not need a separate opt-in. If the server also has
+`QELI_LEGACY_SOCKET_BATCH=0`, that switch takes precedence and disables batching
+at both ends for new sessions. Setting it only on a client disables only that
+client's grouped writes. To disable **only OBFS**, remove `QELI_OBFS_SOCKET_BATCH`
+from the server environment or set it to `0`, then restart. Check the log for
+`OBFS legacy socket batching enabled` or `OBFS-AWG legacy socket batching enabled`.
+
+For both legacy and opportunistic Recordizer writes over WebSocket, diagnostics
+count complete Qeli records carried in fully written data frames. WebSocket
+headers, masking and control frames do not count as tunnel payload. If a later
+frame stalls, previously completed records remain in the local completion count.
+
+### Socket batching of ready Recordizer records (opportunistic)
+
+`QELI_RECORDIZER_SOCKET_BATCH=1` in the **server environment** enables separate
+socket batching for Linux TCP FakeTLS, OBFS, and OBFS-AWG. OBFS requires WebSocket
+fronting, and traffic shaping and normalization must be off. The session must
+actually negotiate `PACKET_MUX_V1` in `opportunistic` mode: both `required` and
+`prefer` work when negotiation succeeds. Legacy fallback, `off`, `timed`, genuine
+Reality-TLS/H2 and UDP are unchanged.
+
+The writer sends up to four ready encrypted mux records from the current drain
+in one write operation and immediately flushes any remainder. It adds no timer
+and changes neither record format nor IP packet aggregation. A control record or
+server bandwidth cap breaks grouping in the current drain. Burstier writes at
+saturation can affect p99 and TUN drops.
+
+The option is off by default. With `systemd`, add
+`Environment="QELI_RECORDIZER_SOCKET_BATCH=1"` to the `qeli.service` override,
+restart the server, and reconnect clients. The server advertises the permission
+in an authenticated reply; compatible clients need no separate opt-in. Removing
+the variable or setting `QELI_RECORDIZER_SOCKET_BATCH=0` on the server disables
+grouping at both ends for new sessions. Setting `0` on the client alone disables
+only that client's grouped writes. This is not an INI key and is independent
+of `QELI_LEGACY_SOCKET_BATCH` and `QELI_OBFS_SOCKET_BATCH`. The log entry
+`Recordizer opportunistic socket batching enabled` confirms path selection;
+`Recordizer socket batching wrote multiple ready records` confirms an actual
+write with multiple records.
+
 ## Aggregation and limits
 
 In `timed`, the first packet starts a flush deadline. A record may also become ready when its

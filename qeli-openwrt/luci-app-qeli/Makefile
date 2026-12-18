@@ -5,7 +5,7 @@ LUCI_TITLE:=LuCI support for the qeli VPN client
 # The UI framework and imported fs module are runtime requirements.
 LUCI_DEPENDS:=+luci-base +qeli +rpcd-mod-ucode +ucode-mod-fs
 LUCI_PKGARCH:=all
-PKG_VERSION:=0.8.6
+PKG_VERSION:=0.8.7
 PKG_RELEASE:=1
 LUCI_MAINTAINER:=Alexandr
 LUCI_URL:=https://github.com/litvinovtd/qeli

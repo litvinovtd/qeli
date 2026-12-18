@@ -81,7 +81,9 @@ x-qeli-guide:
 
       Add `page` (starts at 1) or `per_page` (1–200, default 50) to `GET /users` or `GET /clients`. The response adds `pagination` with `page`, `per_page`, `total` and `pages`. Omitting both parameters preserves the full-list response. An out-of-range page is empty. Results can move between requests as users or sessions change.
 
-      Get the user's `revision` from `GET /users/{username}`. Pass it as `expected_revision` on PUT or as the `X-Qeli-Revision` header on DELETE. A stale revision yields HTTP 200 with `ok:false`, `kind:"user_revision_conflict"` and `current_revision` (null when the account is gone). Fetch and reconcile the latest record before retrying. PUT returns the saved revision. Requests without the revision still work.
+      During a rolling upgrade, a worker that supports pagination can supply session totals through multiple page reads. Pages are live and can change between reads. The panel retries once when it detects a duplicate session or a changed total. A 0.8.6 worker sends one full list over its 8 MiB control channel. Upgrade the worker before loading larger lists.
+
+      Get the user's `revision` from `GET /users/{username}`. Pass it as `expected_revision` on PUT or as the `X-Qeli-Revision` header on DELETE, enable, disable, quota changes and usage resets. A stale revision yields HTTP 200 with `ok:false` and `kind:"user_revision_conflict"`. Fetch and reconcile the latest record before retrying. PUT and quota changes return the saved revision. Requests without the revision still work.
 
       ## Running examples
 
@@ -189,9 +191,12 @@ x-qeli-guide:
       | `kind` | HTTP and operation | Meaning and action |
       |---|---|---|
       | `config_revision_required` | 200, revision-protected configuration writes and existing outgoing profiles | The write needs a revision from the corresponding GET. If an import would overwrite an existing profile name, choose a new name or edit the existing profile. |
-      | `config_conflict` | 200, revision-protected server, notification, lockout and outgoing profile settings | The checked state changed. Read the current object, reconcile changes and submit its fresh revision. `current_revision` can be null for a deleted outgoing profile. |
+      | `config_conflict` | 200, revision-protected server, notification, lockout and outgoing profile settings, and revision-checked restarts | The checked state changed. Read the current object, reconcile changes and submit its fresh revision. `current_revision` can be null for a deleted outgoing profile. |
       | `invalid_user_revision` | 200, PUT or DELETE of `/users/{username}` | The supplied revision is malformed. Use the opaque `revision` from the account's GET. |
       | `user_revision_conflict` | 200, PUT or DELETE of `/users/{username}` | The account changed or was removed. Read it again before retrying. `current_revision:null` indicates that the account is absent. |
+      | `token_revision_conflict` | 409, PUT or DELETE of `/api/tokens` | The selected token changed or was revoked. Reload the list and review the current token before retrying. |
+      | `user_revision_required` | 200, POST `/share` | A password reset requires the account revision from GET or the preceding share response. |
+      | `group_revision_conflict` | 200, PUT or DELETE of `/groups/{name}` | The group changed, was removed, or already exists. Read `/groups` before retrying. |
       | `full_restart_required` | 200, `POST /server/restart` | A setting read only at startup changed. Apply it with a full Qeli process restart. |
       | `polkit_missing` | 200, `POST /server/full-restart` | Polkit denied the panel process permission to restart the unit. Have an administrator check the policy for the service user and unit. |
       | `no_systemd` | 200, `POST /server/full-restart` | Qeli is outside a supported systemd environment. Restart using the process manager for the installation. |
@@ -203,7 +208,7 @@ x-qeli-guide:
 
       1. Read the object from its GET endpoint. Server INI, notifications and individual outgoing profiles each use their own revisions. Set `rev` from the endpoint specified in the example, such as `rev=$(qapi GET /config | jq -er 'select(.ok).revision')`.
       2. Send that string as `expected_revision`. Missing or stale revisions yield `config_revision_required` or `config_conflict` in `kind`, respectively. Reload, compare and prepare a fresh request. Deletion of an outgoing profile uses the `X-Qeli-Revision` header.
-      3. When `needs_full_restart:true`, restart the entire Qeli process. In other cases, a worker restart applies profile changes. `web_settings_applied` reports immediate reload of supported panel settings. `snapshot` or `rollback_snapshot` holds the saved snapshot ID or `null`.
+      3. Check `requires_restart` after saving or restoring. If it is false, no restart is needed. If `needs_full_restart:true`, restart the entire Qeli process. Otherwise restart the worker. After Quick Start, use GET `/config` to check `needs_full_restart` if a restart is required. `hot_applied` reports VPN changes that were applied live. `web_settings_applied` reports immediate reload of supported panel settings. `snapshot` or `rollback_snapshot` holds the saved snapshot ID or `null`.
 
       A revision conflict can return HTTP 200 with the following body.
 
@@ -283,7 +288,7 @@ x-qeli-guide:
 
       ### Outgoing webhook events
 
-      An enabled webhook receives a POST with `Content-Type: application/json`. Normal events contain `event`, `server`, `detail`, `text`, and `ts`. The timestamp is Unix seconds. IDs `server_start`, `quota_breach`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable`, and `worker_recovered` correspond to the `on_*` switches. A test sends `event:"test"` without `detail`. A receiver HTTP 2xx indicates a successful test. The destination must be reachable and redirects are not followed. Destination validation blocks private, loopback and link-local addresses.
+      An enabled webhook receives a POST with `Content-Type: application/json`. Normal events contain `event`, `server`, `detail`, `text`, and `ts`. The timestamp is Unix seconds. IDs `server_start`, `quota_breach`, `access_revoked`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable`, and `worker_recovered` correspond to the `on_*` switches. `quota_breach` covers traffic limits and expiry. The opt-in `access_revoked` event reports removal of a live session after account access to its profile was revoked. Worker alerts also work with the panel disabled. Per-channel server log rules emit `log_entry` with additional `level` and `target` fields. A test sends `event:"test"` without `detail`. A receiver HTTP 2xx indicates a successful test. The destination must be reachable and redirects are not followed. Destination validation blocks private, loopback and link-local addresses. Before sending the POST, Qeli tries up to four validated public addresses within the delivery deadline.
 
       ```json
       {
@@ -341,7 +346,9 @@ x-qeli-guide:
 
       Передайте `page` (с 1) или `per_page` (1–200, по умолчанию 50) в `GET /users` или `GET /clients`. В ответ добавится `pagination` с полями `page`, `per_page`, `total` и `pages`. Без обоих параметров возвращается полный список. За последней страницей список пуст. Между запросами порядок записей на страницах может измениться при добавлении или удалении пользователей и сессий.
 
-      Возьмите `revision` из `GET /users/{username}`. Передайте её как `expected_revision` для PUT или в заголовке `X-Qeli-Revision` для DELETE. Устаревшая ревизия даёт HTTP 200 с `ok:false`, `kind:"user_revision_conflict"` и `current_revision` (null, если запись удалена). Прочитайте актуальную запись и сверяйте её перед повтором. PUT возвращает сохранённую ревизию. Запросы без ревизии продолжают работать.
+      При поэтапном обновлении панель может собирать сводку из нескольких страниц, если VPN-обработчик поддерживает пагинацию. Состав страниц может меняться между запросами. При обнаружении повторяющейся сессии или изменения общего количества панель повторяет чтение один раз. Обработчик 0.8.6 передаёт полный список одним ответом через канал с лимитом 8 МиБ. Для более крупных списков обновите обработчик.
+
+      Возьмите `revision` из `GET /users/{username}`. Передайте её как `expected_revision` для PUT или в заголовке `X-Qeli-Revision` при удалении, включении, отключении, изменении квоты и сбросе счётчика трафика. Устаревшая ревизия даёт HTTP 200 с `ok:false` и `kind:"user_revision_conflict"`. Перед повтором перечитайте актуальную запись. PUT и изменение квоты возвращают сохранённую ревизию. Запросы без ревизии продолжают работать.
 
       ## Запуск примеров
 
@@ -449,9 +456,12 @@ x-qeli-guide:
       | `kind` | HTTP и операция | Значение и действие |
       |---|---|---|
       | `config_revision_required` | 200, запись настроек с проверкой ревизии и изменение существующего исходящего профиля | Для записи нужна ревизия из соответствующего GET. Если импорт использует занятое имя профиля, выберите новое имя или откройте существующий профиль для редактирования. |
-      | `config_conflict` | 200, запись настроек сервера, уведомлений, блокировки входа или исходящих профилей с проверкой ревизии | Состояние изменилось. Перечитайте объект, сверьте правки и отправьте актуальную ревизию. Для удалённого исходящего профиля `current_revision` может быть null. |
+      | `config_conflict` | 200, запись настроек сервера, уведомлений, блокировки входа или исходящих профилей и перезапуск с проверкой ревизии | Состояние изменилось. Перечитайте объект, сверьте правки и отправьте актуальную ревизию. Для удалённого исходящего профиля `current_revision` может быть null. |
       | `invalid_user_revision` | 200, PUT или DELETE для `/users/{username}` | Передана некорректная ревизия. Возьмите поле `revision` из GET этой учётной записи. |
       | `user_revision_conflict` | 200, PUT или DELETE для `/users/{username}` | Учётная запись изменилась или была удалена. Перечитайте её перед повтором. `current_revision:null` означает, что записи уже нет. |
+      | `token_revision_conflict` | 409, PUT или DELETE для `/api/tokens` | Выбранный токен заменён или отозван. Обновите список и проверьте актуальный токен перед повтором. |
+      | `user_revision_required` | 200, POST `/share` | Для сброса пароля нужна ревизия записи из GET или предыдущего ответа на запрос ссылки. |
+      | `group_revision_conflict` | 200, PUT или DELETE для `/groups/{name}` | Группа изменилась, была удалена или уже существует. Прочитайте `/groups` перед повтором. |
       | `full_restart_required` | 200, `POST /server/restart` | Изменились настройки, которые Qeli читает при запуске. Примените их полным перезапуском процесса. |
       | `polkit_missing` | 200, `POST /server/full-restart` | Polkit запретил панели перезапуск службы. Администратору следует проверить правило для пользователя и службы Qeli. |
       | `no_systemd` | 200, `POST /server/full-restart` | Qeli работает вне поддерживаемой среды systemd. Перезапустите процесс средствами этой установки. |
@@ -463,7 +473,7 @@ x-qeli-guide:
 
       1. Прочитайте объект через соответствующий GET. Для серверного INI, уведомлений и отдельных исходящих профилей ревизии независимы. Берите `rev` из указанного в примере метода, например `rev=$(qapi GET /config | jq -er 'select(.ok).revision')`.
       2. Передайте полученную строку как `expected_revision`. При её отсутствии или конфликте придёт соответственно `config_revision_required` или `config_conflict` в поле `kind`. Перечитайте объект, сравните изменения и заново подготовьте запрос. Удаление исходящего профиля использует заголовок `X-Qeli-Revision`.
-      3. Если ответ содержит `needs_full_restart:true`, понадобится перезапустить весь Qeli. В остальных случаях для изменения профиля используется перезапуск воркера. `web_settings_applied` показывает результат немедленного применения поддерживаемых настроек панели. `snapshot` или `rollback_snapshot` содержит идентификатор сохранённой копии либо `null`.
+      3. После сохранения или восстановления проверьте `requires_restart`. Если поле равно false, перезапуск не нужен. Если `needs_full_restart:true`, перезапустите весь Qeli, иначе достаточно перезапустить воркер. Если быстрый старт требует перезапуска, проверьте `needs_full_restart` через GET `/config`. `hot_applied` показывает настройки VPN, применённые на ходу. `web_settings_applied` показывает результат немедленного применения поддерживаемых настроек панели. `snapshot` или `rollback_snapshot` содержит идентификатор сохранённой копии либо `null`.
 
       Пример ответа при конфликте ревизии. HTTP-статус при этом 200.
 
@@ -543,7 +553,7 @@ x-qeli-guide:
 
       ### Исходящие события Webhook
 
-      Включённый Webhook получает POST с `Content-Type: application/json`. Поля обычного события — `event`, `server`, `detail`, `text`, `ts`. `ts` в Unix-секундах. Идентификаторы `server_start`, `quota_breach`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable` и `worker_recovered` соответствуют переключателям `on_*`. Тест отправляет `event:"test"` без `detail`. HTTP 2xx получателя означает успех теста. Требуется доступный адрес получателя, перенаправления не выполняются. Приватные, loopback и link-local назначения блокируются проверкой назначения.
+      Включённый Webhook получает POST с `Content-Type: application/json`. Поля обычного события — `event`, `server`, `detail`, `text`, `ts`. `ts` в Unix-секундах. Идентификаторы `server_start`, `quota_breach`, `access_revoked`, `login_lockout`, `auth_lockout`, `restore`, `client_connect`, `client_disconnect`, `worker_unavailable` и `worker_recovered` соответствуют переключателям `on_*`. `quota_breach` относится к лимиту трафика и сроку подписки. Событие `access_revoked` включается отдельно и сообщает о завершении активной сессии после отзыва доступа к её профилю. Уведомления о состоянии обработчика работают при выключенной панели. Правила журнала сервера отправляют `log_entry` с дополнительными полями `level` и `target`. Тест отправляет `event:"test"` без `detail`. HTTP 2xx получателя означает успех теста. Требуется доступный адрес получателя, перенаправления не выполняются. Приватные, loopback и link-local назначения блокируются проверкой назначения. До отправки POST Qeli пробует до четырёх проверенных публичных адресов в пределах таймаута доставки.
 
       ```json
       {
@@ -607,18 +617,24 @@ paths:
       summary: Check VPN worker readiness
       description: Checks the data-plane worker over its local control socket with a two-second deadline.
         HTTP 200 requires at least one enabled profile and all enabled listeners to be ready.
+        If present, `config_revision` identifies the exact INI the worker loaded at startup.
+        Compare `worker_pid` and `supervisor_instance` with the restart acknowledgment to confirm replacement.
+        A responding worker with no enabled profiles still returns 503 with `enabled_profiles:false`.
         For end-to-end availability use a client test.
         Monitoring, VPN operator and administrator tokens can call the versioned route.
       x-qeli-ru:
         summary: Проверить готовность обработчика VPN
         description: Панель проверяет сокет управления обработчика VPN с таймаутом две секунды.
           HTTP 200 возвращается, если включён хотя бы один профиль и все включённые профили готовы принимать подключения.
+          Поле `config_revision` содержит ревизию INI, с которой запустился обработчик. У прежних версий поля может не быть.
+          Для подтверждения замены сравните `worker_pid` и `supervisor_instance` с ответом на запрос перезапуска.
+          Работающий обработчик без включённых профилей возвращает 503 с `enabled_profiles:false`.
           Прохождение трафика проверяется с клиента.
           Версионный маршрут доступен токенам мониторинга, оператора VPN и администратора.
       x-qeli-examples:
         requestEn: qapi GET /ready
         requestRu: qapi GET /ready
-        response: '{"ok":true,"worker_ok":true}'
+        response: '{"ok":true,"worker_ok":true,"worker_pid":1251,"supervisor_instance":"83d9036f041bafba67d696575c64b527","config_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","enabled_profiles":true}'
         responseLanguage: json
         additionalResponses:
         - language: json
@@ -642,17 +658,31 @@ paths:
       tags:
       - Catalog, status and metrics
       summary: Read the version, worker health, profiles and connection count
-      description: Reports supervisor health, profiles from the current server INI, and active sessions. `version`
+      description: Reports supervisor health, running profile settings (or saved settings when unavailable), and active sessions. `version`
         is the Qeli version and `install_kind` is `deb`, `docker`, or `other`. Check `worker_ok` and `warnings`
-        for VPN monitoring. `ok` can remain `true` and session counters can be zero when the worker is down. `roaming`
+        for VPN monitoring. `session_totals_available:false` means the session counters are unknown, even when
+        `worker_ok:true`. Older panel versions can omit this field. `roaming`
         exposes worker-lifetime counters, `runtime_available`, and `feature_compiled` (`null` without a worker report).
+        `config_revision` is the supervisor's startup INI revision. `restart_id` and `restart_error` report the latest
+        accepted full restart by default. Pass `?restart_id=…` to select one request in the current supervisor's
+        history of up to 32 requests. Both fields are null when that request is unknown.
+        For each profile, `settings_source` identifies where the settings came from, `runtime_available`
+        confirms a worker snapshot, and `pending_restart` is null if the comparison is unknown.
+        This last field can be true even if the public fields are unchanged.
       x-qeli-ru:
         summary: Версия, состояние VPN-процесса, профили и число подключений
-        description: Обзор супервизора, профилей из текущего серверного INI и текущих сессий. `version` обозначает
+        description: Обзор супервизора, рабочих настроек профилей (или сохранённых, если рабочие недоступны) и текущих сессий. `version` обозначает
           версию Qeli, `install_kind` принимает `deb`, `docker`, `other`. Для мониторинга VPN проверяйте `worker_ok`
-          и `warnings`. При недоступном воркере `ok` может оставаться `true`, а счётчики сессий будут нулевыми.
+          и `warnings`. При `session_totals_available:false` счётчики сессий неизвестны, даже если `worker_ok:true`.
+          В прежних версиях панели этого поля может не быть.
           `roaming` содержит накопительные счётчики воркера и признаки `runtime_available` и `feature_compiled`
           (`null`, если без ответа воркера).
+          `config_revision` — ревизия INI, с которой запустился супервизор. `restart_id` и `restart_error`
+          по умолчанию относятся к последнему принятому запросу полного перезапуска. Укажите `?restart_id=…`,
+          чтобы выбрать запрос из истории текущего супервизора (до 32 запросов). Если запрос неизвестен, оба поля равны null.
+          В каждом профиле `settings_source` указывает источник настроек, `runtime_available` подтверждает
+          снимок воркера, а `pending_restart` равно null, если сравнение пока невозможно. Последнее поле
+          может быть true, даже если публичные поля не изменились.
       x-qeli-examples:
         requestEn: qapi GET /status
         requestRu: qapi GET /status
@@ -660,7 +690,12 @@ paths:
           {
             "ok": true,
             "worker_ok": true,
-            "version": "0.8.6",
+            "session_totals_available": true,
+            "supervisor_instance": "83d9036f041bafba67d696575c64b527",
+            "config_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "restart_id": null,
+            "restart_error": null,
+            "version": "0.8.7",
             "hostname": "vpn-1",
             "update_check": false,
             "install_kind": "deb",
@@ -670,6 +705,9 @@ paths:
                 "name": "main",
                 "enabled": true,
                 "client_count": 1,
+                "settings_source": "running",
+                "runtime_available": true,
+                "pending_restart": false,
                 "bind": {"transport":"udp","address":"0.0.0.0","port":8448,"listen":[]},
                 "roaming": {
                   "name": "main",
@@ -701,6 +739,13 @@ paths:
             "warnings": []
           }
         responseLanguage: json
+      parameters:
+      - name: restart_id
+        in: query
+        required: false
+        description: Limit the reported restart result to this full-restart request.
+        x-qeli-ru: Показать результат конкретного запроса полного перезапуска.
+        schema: {type: string}
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Status'
@@ -719,13 +764,15 @@ paths:
       description: Latest sample from the 1 Hz sampler. `t` is Unix seconds, memory fields are bytes, and `load`
         covers 1, 5, and 15 minutes. `proc` describes the VPN worker, `net` the host interfaces, and `conns` the
         worker sockets. Startup can return `{"ok":true,"warming_up":true}` and `disk_pct` can be `null`. Tunnel
-        upload is client → server and download is server → client.
+        upload is client → server and download is server → client. `worker_responding` reports control-channel
+        reachability. If `session_totals_available` is false, tunnel rates and client count are unknown.
       x-qeli-ru:
         summary: Сведения о системе сервера
         description: Последний снимок с частотой 1 Гц. `t` в Unix-секундах, память в байтах, `load` за 1, 5 и 15
           минут. `proc` относится к VPN-воркеру, `net` к интерфейсам хоста, `conns` к его сокетам. При старте возможен
           `{"ok":true,"warming_up":true}`, `disk_pct` может быть `null`. `up_mbps` — клиент → сервер, `down_mbps`
-          — сервер → клиент.
+          — сервер → клиент. `worker_responding` показывает, отвечает ли обработчик. При
+          `session_totals_available:false` скорость внутри туннеля и число клиентов неизвестны.
       x-qeli-examples:
         requestEn: qapi GET /system
         requestRu: qapi GET /system
@@ -746,7 +793,9 @@ paths:
             "conns": {"tcp":4,"udp":1},
             "up_mbps": 2.4,
             "down_mbps": 8.1,
-            "clients": 1
+            "clients": 1,
+            "worker_responding": true,
+            "session_totals_available": true
           }
         responseLanguage: json
       responses:
@@ -796,13 +845,16 @@ paths:
       summary: Read recent server log entries
       description: '`lines` is an unsigned integer, defaults to 200, and is capped at 2,000 returned lines. `filter`
         is a case-insensitive substring with a 1,024-byte limit. Matching is restricted to up to 4 MiB at the end
-        of the file and results are chronological. If `logging.file` is unset, the response explains how to view
-        the system journal.'
+        of the file and results are chronological. The panel reads the file opened by the running supervisor.
+        A saved `logging.file` change takes effect after a full restart. If the supervisor logs to stderr,
+        the response explains how to view the system journal.'
       x-qeli-ru:
         summary: Последние записи журнала сервера
         description: '`lines` — целое без знака, по умолчанию 200, максимум возвращается 2 000. `filter` — подстрока
           без учёта регистра, до 1 024 байт. Сервер ищет в хвосте файла до 4 МиБ и возвращает строки в хронологическом
-          порядке. Если `logging.file` отсутствует, ответ содержит пояснение об использовании системного журнала.'
+          порядке. Панель читает файл, открытый запущенным супервизором. Изменение `logging.file` вступает в
+          силу после полного перезапуска. Если супервизор пишет в stderr, ответ поясняет, как открыть
+          системный журнал.'
       x-qeli-examples:
         requestEn: qapi GET '/logs?lines=50&filter=started'
         requestRu: qapi GET '/logs?lines=50&filter=started'
@@ -844,27 +896,96 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/v1/logs/operations:
+    get:
+      operationId: get-api-v1-logs-operations
+      tags:
+      - Catalog, status and metrics
+      summary: "Read administrative operations"
+      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available. Entries may include details with masked before and after values. Requires an administrator token."
+      x-qeli-ru:
+        summary: "Журнал действий администратора"
+        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить. details может содержать значения до и после изменения с маскировкой секретов. Нужен токен администратора."
+      x-qeli-examples:
+        requestEn: "qapi GET '/logs/operations'"
+        requestRu: "qapi GET '/logs/operations'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "entries": [
+              {
+                "at": 1790000000,
+                "actor": "automation",
+                "action": "Update user",
+                "target": "gateway-a",
+                "status": 200,
+                "accepted": true,
+                "details": {
+                  "changes": [
+                    {"field": "enabled", "before": "false", "after": "true", "redacted": false}
+                  ]
+                }
+              }
+            ]
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/OperationJournal'
+                - $ref: '#/components/schemas/ApiFailure'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/v1/transport/health:
     get:
       operationId: get-api-v1-transport-health
       tags:
       - Transport and Direct Peer
       summary: Read transport health and diagnostics
-      description: Combines on-disk settings with current session state. `status` is `disabled`, `unavailable`,
-        `ready`, or `active`. `active_profiles` counts profiles with sessions. `dropped` aggregates several causes
-        across current sessions. `generated_at_ms` is Unix milliseconds. `advertised_routes` is a route count. `udp_receive_queue`
-        can be `null` when metrics are unavailable. With `worker_ok:false`, zeros do not establish that there were
-        no drops. `direct_pairs` counts unique pairs of active client sessions with a live grant and a fresh direct
+      description: Reports running profile settings and current session state. `status` is `disabled`, `unavailable`,
+        `ready`, or `active`. `listeners_ready` reflects the worker's per-profile readiness and is `null`
+        when it cannot be verified or the profile is disabled. `active_profiles` counts profiles with sessions.
+        `dropped` aggregates several causes
+        across current sessions. `dropped_last_60s` counts new drops for enabled profiles, including closed
+        sessions. It is `null` if unavailable; the summary is `null` if any enabled profile's count is unavailable.
+        `generated_at_ms` is Unix milliseconds. `advertised_routes` is a route count. `udp_receive_queue`
+        can be `null` when metrics are unavailable. If `session_totals_available` is false, the session totals
+        and zero values are unknown. Treat `ready` as no active sessions only when totals are available.
+        `direct_pairs` counts unique pairs of active client sessions with a live grant and a fresh direct
         UDP or TCP report in at least one direction. It is `null` if unavailable.
+        `settings_source` is `running` for a worker snapshot and `saved` otherwise.
+        `pending_restart` distinguishes pending, applied and unknown; `saved_enabled` is null if the
+        profile no longer exists on disk. `saved_settings` shows the saved public settings when they
+        are pending and the profile still exists. `packet_path` exposes worker-side counters when available.
       x-qeli-ru:
         summary: Состояние и диагностика транспортов
-        description: Соединяет настройки на диске с состоянием текущих сессий. `status` принимает `disabled`, `unavailable`,
-          `ready`, `active`. `active_profiles` считает профили с сессиями. `dropped` относится к текущим сессиям
-          и включает несколько причин. `generated_at_ms` — Unix-миллисекунды. `advertised_routes` здесь число маршрутов.
-          `udp_receive_queue` может быть `null` при недоступности метрик. При `worker_ok:false` нулевые значения
-          не подтверждают отсутствие потерь. `direct_pairs` считает уникальные пары активных клиентских сессий
+        description: Показывает настройки работающего воркера и состояние текущих сессий. `status` принимает `disabled`, `unavailable`,
+          `ready`, `active`. `listeners_ready` отражает готовность профиля в воркере; если её нельзя
+          проверить или профиль выключен, возвращается `null`. `active_profiles` считает профили с сессиями.
+          `dropped` относится к текущим сессиям
+          и включает несколько причин. `dropped_last_60s` считает новые отбрасывания в активированных
+          профилях, в том числе из завершившихся сессий. При недоступной метрике возвращается `null`;
+          сводка тоже возвращает `null`, если счётчик недоступен хотя бы для одного активированного профиля.
+          `generated_at_ms` — Unix-миллисекунды. `advertised_routes` здесь число маршрутов.
+          `udp_receive_queue` может быть `null` при недоступности метрик. При `session_totals_available:false`
+          сводные значения неизвестны. Статус `ready` означает отсутствие активных сессий только при доступной сводке.
+          `direct_pairs` считает уникальные пары активных клиентских сессий
           с действующим разрешением и свежим отчётом о прямом UDP или TCP хотя бы в одном направлении.
           При недоступности метрики возвращается `null`.
+          `settings_source` равно `running` при наличии снимка воркера, иначе `saved`.
+          `pending_restart` различает ожидающие, применённые и неизвестные изменения. Если профиля
+          больше нет на диске, `saved_enabled` равно null. `saved_settings` показывает публичные
+          сохранённые настройки при ожидающем перезапуске, если профиль ещё есть в INI.
+          `packet_path` содержит счётчики воркера, если они доступны.
       x-qeli-examples:
         requestEn: qapi GET /transport/health
         requestRu: qapi GET /transport/health
@@ -872,6 +993,7 @@ paths:
           {
             "ok": true,
             "worker_ok": true,
+            "session_totals_available": true,
             "generated_at_ms": 1796724000000,
             "summary": {
               "profiles": 1,
@@ -880,18 +1002,34 @@ paths:
               "alerts": 0,
               "bytes_sent": 420000,
               "bytes_recv": 180000,
-              "dropped": 0
+              "dropped": 0,
+              "dropped_last_60s": 0
             },
             "profiles": [
               {
                 "name": "main",
                 "status": "active",
+                "listeners_ready": true,
+                "settings_source": "running",
+                "runtime_available": true,
+                "pending_restart": false,
+                "saved_enabled": true,
+                "saved_settings": null,
+                "packet_path": {
+                  "worker_pid": 321,
+                  "drops": {"kernel":0,"pool":0,"queue":0,"oversize":0,"unsupported":0,"tun_write":0},
+                  "fragmentation": {"fragmented_records":0,"fragments_created":0},
+                  "buffers": [{"requested_receive_bytes":4194304,"receive_normalized_bytes":4194304,"receive_budget_limited":false}],
+                  "tun": {"pool_budget_bytes":16777216,"reader_queue_peak":4,"writer_queue_peak":2}
+                },
+                "roaming": {"enabled": false},
                 "sessions": 2,
                 "direct_pairs": 1,
                 "streams": 2,
                 "bytes_sent": 420000,
                 "bytes_recv": 180000,
                 "dropped": 0,
+                "dropped_last_60s": 0,
                 "udp_receive_queue": null,
                 "alerts": [],
                 "endpoint": {"transport":"udp","address":"0.0.0.0","port":8448,"additional_listeners":[]},
@@ -959,6 +1097,212 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/v1/transport/tcp:
+    get:
+      operationId: get-api-v1-transport-tcp
+      tags:
+      - Transport and Direct Peer
+      summary: "Read TCP session diagnostics"
+      description: "Read per-socket Linux TCP samples for the session ID returned by /api/v1/clients. Requires an administrator token."
+      x-qeli-ru:
+        summary: "Диагностика TCP-сессии"
+        description: "Замеры сокетов Linux для идентификатора сессии из /api/v1/clients. Нужен токен администратора."
+      x-qeli-examples:
+        requestEn: "qapi GET '/transport/tcp?profile=main&session=480'"
+        requestRu: "qapi GET '/transport/tcp?profile=main&session=480'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "diagnostics": {
+              "slots": [
+                {
+                  "slot": 0,
+                  "age_ms": 300,
+                  "rtt_us": 16000,
+                  "min_rtt_us": 14000,
+                  "acked_bytes_per_second": 6200000,
+                  "pending_bytes": 1440,
+                  "retransmissions": 2
+                }
+              ],
+              "outcome": {
+                "slot": 0,
+                "committed": false,
+                "age_secs": 42
+              }
+            }
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/TcpDiagnostics'
+                - $ref: '#/components/schemas/ApiFailure'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: profile
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: session
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/SessionId'
+        description: Decimal session ID from GET /api/v1/clients.
+        x-qeli-ru: Десятичный идентификатор сессии из GET /api/v1/clients.
+  /api/v1/transport/office-routes/preview:
+    post:
+      operationId: post-api-v1-transport-office-routes-preview
+      tags:
+      - Transport and Direct Peer
+      summary: "Preview reciprocal subnet routes"
+      description: "Calculate missing routes for gateways restricted to the same profile. The preview checks address overlaps and does not commit changes. Requires an administrator token."
+      x-qeli-ru:
+        summary: "Проверить маршруты подсетей"
+        description: "Рассчитать встречные маршруты шлюзов одного профиля и проверить адресные пересечения перед сохранением. Нужен токен администратора."
+      x-qeli-examples:
+        requestEn: |-
+          qapi POST /transport/office-routes/preview \
+            --json '{"profile":"main","gateways":["gateway-a","gateway-b"]}'
+        requestRu: |-
+          qapi POST /transport/office-routes/preview \
+            --json '{"profile":"main","gateways":["gateway-a","gateway-b"]}'
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "updates": [
+              {
+                "username": "gateway-a",
+                "previously_inherited": false,
+                "added": [
+                  "192.168.20.0/24"
+                ],
+                "routes": [
+                  {
+                    "cidr": "192.168.20.0/24",
+                    "gateway": null,
+                    "metric": null
+                  }
+                ]
+              }
+            ]
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/OfficeRoutePreview'
+                - $ref: '#/components/schemas/ApiFailure'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/MediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OfficeRoutePreviewRequest'
+      x-qeli-body-limit-bytes: 16777216
+  /api/v1/transport/office-routes/apply:
+    post:
+      operationId: post-api-v1-transport-office-routes-apply
+      tags:
+      - Transport and Direct Peer
+      summary: "Save the reviewed subnet routes"
+      description: "Save all updates atomically. Send the same profile and gateway order as in preview, with the returned revision. If the plan changed, run preview again. When a write reports published:true, read back the current state before retrying. Requires an administrator token."
+      x-qeli-ru:
+        summary: "Сохранить проверенные маршруты подсетей"
+        description: "Сохранить все изменения атомарно. Передайте тот же профиль, тот же порядок шлюзов и ревизию предварительного расчёта. Если план изменился, повторите расчёт. При published:true перечитайте текущее состояние перед повтором записи. Нужен токен администратора."
+      x-qeli-examples:
+        requestEn: |-
+          (
+            request='{"profile":"main","gateways":["gateway-a","gateway-b"]}'
+            plan=$(qapi POST /transport/office-routes/preview --json "$request") &&
+              body=$(jq -ce --argjson request "$request" '
+                select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$")) |
+                $request + {expected_revision:.}
+              ' <<<"$plan") &&
+              qapi POST /transport/office-routes/apply --json "$body"
+          )
+        requestRu: |-
+          (
+            request='{"profile":"main","gateways":["gateway-a","gateway-b"]}'
+            plan=$(qapi POST /transport/office-routes/preview --json "$request") &&
+              body=$(jq -ce --argjson request "$request" '
+                select(.ok == true) | .revision | strings | select(test("^[a-f0-9]{64}$")) |
+                $request + {expected_revision:.}
+              ' <<<"$plan") &&
+              qapi POST /transport/office-routes/apply --json "$body"
+          )
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "updated": 1,
+            "reload_requested": true
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/OfficeRouteApply'
+                - $ref: '#/components/schemas/ApiFailure'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/MediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OfficeRouteApplyRequest'
+      x-qeli-body-limit-bytes: 16777216
   /api/v1/transport/peers:
     get:
       operationId: get-api-v1-transport-peers
@@ -1219,6 +1563,18 @@ paths:
         description: Server profile name.
         x-qeli-ru: Имя серверного профиля.
         example: main
+      - name: search
+        in: query
+        required: false
+        schema: {type: string}
+        description: Case-insensitive substring in the username, primary VPN address, peer, profile, client version or platform. Up to 1024 UTF-8 bytes.
+        x-qeli-ru: Поиск без учёта регистра по имени пользователя, основному VPN-адресу, пиру, профилю, версии или платформе клиента. До 1024 байт UTF-8.
+      - name: sort
+        in: query
+        required: false
+        schema: {type: string, enum: [uptime_desc, username_asc, profile_asc, traffic_desc, drops_desc]}
+        description: Sort matching sessions before pagination. Traffic is the sum of bytes in both directions.
+        x-qeli-ru: Сортировка совпавших сессий до пагинации. Трафик считается суммой байтов в обоих направлениях.
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Clients'
@@ -1294,20 +1650,19 @@ paths:
       operationId: post-api-v1-clients-username-bandwidth
       tags:
       - Sessions, traffic and quotas
-      summary: Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the cap. Optional
+      summary: Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the personal override. Optional
         profile filters the live update
-      description: Changes the live session limit and persists the account-wide limit in users INI. Optional `profile`
-        only narrows the immediate change to live sessions. v1 requires integer `mbps` from 0 to 4,294,967,295.
-        Zero clears the per-user cap, and group policy can apply when recalculated. A write failure can leave the
-        live limit changed. The older panel path treats omitted or `null` `mbps` as zero.
+      description: Saves the account-wide limit in users INI before updating the selected live sessions. Optional
+        `profile` limits the immediate update to that profile. v1 requires an integer `mbps` from 0 to 4,294,967,295.
+        Zero removes the personal override and immediately applies any inherited group limit.
+        The panel route treats omitted or `null` `mbps` as zero.
       x-qeli-ru:
         summary: Сохранить лимит скорости учётной записи и применить его к активным сессиям. Передайте mbps или
-          0, чтобы снять лимит. Параметр profile ограничивает применение к активным сессиям
-        description: Меняет лимит живых сессий и сохраняет лимит учётной записи глобально в users INI. Необязательный
-          `profile` ограничивает только немедленное применение к живым сессиям. `mbps` обязателен для v1, целое
-          от 0 до 4 294 967 295. Ноль снимает индивидуальное ограничение, при последующем расчёте может применяться
-          политика группы. При ошибке сохранения живой лимит уже может быть изменён. В старом пути панели пропуск
-          `mbps` или `null` трактуется как ноль.
+          0, чтобы снять индивидуальное ограничение. Параметр profile ограничивает применение к активным сессиям
+        description: Сохраняет лимит учётной записи в users INI перед применением к выбранным активным сессиям.
+          Необязательный `profile` ограничивает немедленное применение этим профилем. Для v1 требуется целое
+          `mbps` от 0 до 4 294 967 295. Ноль снимает индивидуальное ограничение и сразу применяет лимит группы,
+          если он задан. Маршрут панели трактует пропуск `mbps` или `null` как ноль.
       x-qeli-examples:
         requestEn: |-
           qapi POST /clients/alice/bandwidth \
@@ -1409,12 +1764,16 @@ paths:
       summary: 'Change the traffic quota or expiry. JSON: data_limit_gb, expire_at (Unix seconds or null)'
       description: Patches quota or expiry. Supply at least one of the two keys. `data_limit_gb` is unsigned, with
         `0` unlimited. `expire_at` is positive Unix seconds or `null` for no expiry. Omitted keys are preserved
-        and unknown keys rejected. The worker performs the change and saves users INI.
+        and unknown keys rejected. The worker performs the change and saves users INI. If the saved
+        `auth.users_file` differs from the path active in the worker, the request fails until the worker
+        applies the new path after restart.
       x-qeli-ru:
         summary: 'Изменить квоту трафика или срок действия. JSON: data_limit_gb, expire_at (Unix-время или null)'
         description: Частично меняет квоту или срок действия. Передайте хотя бы один из двух ключей. `data_limit_gb`
           — целое без знака, `0` без квоты. `expire_at` — положительные Unix-секунды или `null` без срока. Пропущенный
           ключ сохраняется. Лишние ключи отклоняются. Операцию выполняет воркер и сохраняет users INI.
+          Если сохранённый путь `auth.users_file` отличается от действующего в воркере, запрос завершится
+          ошибкой до перезапуска воркера и применения нового пути.
       x-qeli-examples:
         requestEn: |-
           qapi POST /usage/alice/limit \
@@ -1425,7 +1784,8 @@ paths:
         response: |-
           {
             "ok": true,
-            "message": "limits for 'alice' updated"
+            "message": "limits for 'alice' updated",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           }
         responseLanguage: json
       parameters:
@@ -1437,6 +1797,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
       requestBody:
         required: true
         content:
@@ -1469,11 +1837,13 @@ paths:
       - Sessions, traffic and quotas
       summary: Reset a user's lifetime traffic counter
       description: Resets lifetime traffic accounting. Quota and expiry remain in place. The worker persists the
-        accounting change. Check `/usage` before retrying after a failure.
+        accounting change. With `X-Qeli-Revision`, the worker checks the active account revision before resetting.
+        A stale revision returns `user_revision_conflict` in `kind`. Check `/usage` before retrying after a failure.
       x-qeli-ru:
         summary: Обнулить накопленный счётчик трафика пользователя
         description: Сбрасывает накопленный расход. Квота и срок действия сохраняются. Запрос выполняется на воркере,
-          который сохраняет состояние учёта. Перед повтором после сбоя проверьте `/usage`.
+          который сохраняет состояние учёта. При передаче `X-Qeli-Revision` воркер проверяет ревизию активной учётной записи.
+          Устаревшая ревизия даёт `user_revision_conflict` в поле `kind`. Перед повтором после сбоя проверьте `/usage`.
       x-qeli-examples:
         requestEn: qapi POST /usage/alice/reset
         requestRu: qapi POST /usage/alice/reset
@@ -1492,6 +1862,13 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+        description: Account revision from `GET /users/{username}`.
+        x-qeli-ru: Ревизия учётной записи из `GET /users/{username}`.
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1UsageUsernameReset'
@@ -1743,13 +2120,13 @@ paths:
       summary: List VPN users and groups
       description: Reads the effective union of external users INI and inline server sections. An external entry
         wins when names match. `groups` is an object keyed by group name. The password hash and encrypted password
-        copy are excluded from responses. See the user schema below.
+        copy are excluded from responses. Each row includes a revision for edits and deletions.
          Supply `page` or `per_page` to page the results. Lists are sorted by username and include the full `groups` object.
       x-qeli-ru:
         summary: Список пользователей VPN и групп
         description: Читает эффективное объединение внешнего users INI и встроенных секций серверного файла. Внешняя
           запись имеет приоритет при совпадении имени. `groups` — объект, ключи которого имена групп. Хеш и зашифрованная
-          копия пароля из ответа исключены. Схема пользователя приведена ниже.
+          копия пароля из ответа исключены. Каждая запись содержит ревизию для изменений и удаления.
            Передайте `page` или `per_page`, чтобы получить страницу. Пользователи сортируются по имени, `groups` возвращается целиком.
       x-qeli-examples:
         requestEn: qapi GET '/users?page=1&per_page=50'
@@ -1760,6 +2137,7 @@ paths:
             "users": [
               {
                 "username": "alice",
+                "revision": "01b966acc0a0c33cdbc7f02a5bd6bc08a0dc49bcb4e87c2891eba4b52506de28",
                 "created_at": 1796724000,
                 "static_ip": "10.77.0.2",
                 "static_ipv6": null,
@@ -1810,14 +2188,14 @@ paths:
       tags:
       - Users and groups
       summary: Create a VPN user. JSON includes username and password
-      description: Creates an entry in users INI and requests a worker reload. `username` is 1–64 ASCII letters,
+      description: Creates an entry in users INI and waits for the worker to confirm it. `username` is 1–64 ASCII letters,
         digits, `.`, `_`, or `-`. Supply `password` or an Argon2 `password_hash`. With plaintext Qeli stores a hash
         and, if encryption is available, a recoverable copy for link issuance. A hash-only entry supports login
         and can require a password reset for link issuance. See the optional fields below. Duplicate names return
         an error.
       x-qeli-ru:
         summary: Создать пользователя VPN. В JSON передаются username и password
-        description: Создаёт учётную запись в users INI, запрашивает перечитывание воркером. `username` — 1–64 символа
+        description: Создаёт учётную запись в users INI и ожидает подтверждения от воркера. `username` — 1–64 символа
           ASCII из букв, цифр, `.`, `_`, `-`. Требуется `password` или готовый Argon2 `password_hash`. При обычном
           пароле Qeli сохраняет хеш и, если доступно шифрование, копию для повторной выдачи ссылки. Хеш без пароля
           позволяет войти, но для выдачи ссылки может понадобиться сброс. Необязательные поля и значения см. ниже.
@@ -1929,13 +2307,17 @@ paths:
       - Users and groups
       summary: Update the supplied attributes of a VPN user
       description: Partial update. Omitted fields are preserved. `null` or an empty string clears `static_ip`, `static_ipv6`,
-        or `group`. For arrays, `[]` replaces the existing list. `reload_requested` says whether a reload was queued.
+        or `group`. For arrays, `[]` replaces the existing list. Success confirms that the VPN worker loaded the
+        saved revision. If the file was saved but the worker could not confirm the change, HTTP 200 carries
+        `ok:false`, `saved:true` and the saved `revision`. Read the account before retrying.
         The method keeps `username` and `created_at` intact. `expected_revision` enables an atomic revision check. Quota and expiry use `/usage/{username}/limit`.
       x-qeli-ru:
         summary: Обновить переданные поля пользователя VPN
         description: Частичное обновление. Пропущенные поля сохраняются. Явный `null` или пустая строка очищает
-          `static_ip`, `static_ipv6`, `group`. Для массивов `[]` заменяет прежний список. `reload_requested` показывает,
-          поставлено ли перечитывание в очередь. `username` и `created_at` изменяются вне этого метода, квота и
+          `static_ip`, `static_ipv6`, `group`. Для массивов `[]` заменяет прежний список. Успех подтверждает, что воркер
+          загрузил сохранённую ревизию. Если запись сохранена на диске и воркер не подтвердил изменение, HTTP 200
+          содержит `ok:false`, `saved:true` и сохранённую `revision`. Перед повтором перечитайте учётную запись.
+          `username` и `created_at` изменяются вне этого метода, квота и
           срок меняются отдельным методом `/usage/{username}/limit`. Передайте `expected_revision` для атомарной проверки ревизии.
       x-qeli-examples:
         requestEn: |-
@@ -1962,6 +2344,10 @@ paths:
             "reload_requested": true
           }
         responseLanguage: json
+        additionalResponses:
+        - language: json
+          status: 200
+          value: '{"ok":false,"saved":true,"revision":"01b966acc0a0c33cdbc7f02a5bd6bc08a0dc49bcb4e87c2891eba4b52506de28","error":"User settings saved. VPN worker did not confirm the change."}'
       parameters:
       - name: username
         in: path
@@ -2007,11 +2393,13 @@ paths:
       - Users and groups
       summary: Delete a VPN user
       description: Deletes an external entry. If the name also exists in an inline server INI section, deletion
-        is refused. The removed account’s sessions end after the worker accepts the reload. Pass `X-Qeli-Revision` to make deletion conditional.
+        is refused. Success confirms that the worker loaded the deletion and revoked the account’s sessions.
+        A deletion saved without worker confirmation returns `saved:true`. Pass `X-Qeli-Revision` to make deletion conditional.
       x-qeli-ru:
         summary: Удалить пользователя VPN
         description: Удаляет внешнюю запись. Если имя определено также или только во встроенной секции серверного
-          INI, удаление отклоняется. После принятого воркером перечитывания сессии удалённой учётной записи завершаются. Для условного удаления передайте `X-Qeli-Revision`.
+          INI, удаление отклоняется. Успех подтверждает, что воркер загрузил изменение и завершил сессии.
+          Если удаление сохранено без подтверждения воркером, ответ содержит `saved:true`. Для условного удаления передайте `X-Qeli-Revision`.
       x-qeli-examples:
         requestEn: |-
           (
@@ -2066,11 +2454,11 @@ paths:
       tags:
       - Users and groups
       summary: Enable a VPN user
-      description: Persists `enabled=true` and requests a reload. Future logins still depend on profile access,
+      description: Persists `enabled=true` and waits for the worker to confirm it. Future logins still depend on profile access,
         quotas and other policy.
       x-qeli-ru:
         summary: Включить пользователя VPN
-        description: Сохраняет `enabled=true` и запрашивает перечитывание. Это разрешает дальнейшую авторизацию
+        description: Сохраняет `enabled=true` и ожидает подтверждения от воркера. Это разрешает дальнейшую авторизацию
           при соблюдении профиля, квот и других условий.
       x-qeli-examples:
         requestEn: qapi POST /users/alice/enable
@@ -2091,6 +2479,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1UsersUsernameEnable'
@@ -2108,12 +2504,12 @@ paths:
       tags:
       - Users and groups
       summary: Disable a VPN user
-      description: Persists `enabled=false`, requests a reload and asks the worker to disconnect live sessions.
-        The file write can succeed while the worker is down.
+      description: Persists `enabled=false` and waits for the worker to confirm the new account state and revoke active sessions.
+        If the worker cannot confirm the change after the write, the response includes `saved:true`.
       x-qeli-ru:
         summary: Отключить пользователя VPN
-        description: Сохраняет `enabled=false`, запрашивает перечитывание и отключение открытых сессий. Успех записи
-          возможен даже при недоступном воркере.
+        description: Сохраняет `enabled=false` и ожидает подтверждения нового состояния и отключения активных сессий.
+          Если воркер не подтвердил изменение после записи, ответ содержит `saved:true`.
       x-qeli-examples:
         requestEn: qapi POST /users/alice/disable
         requestRu: qapi POST /users/alice/disable
@@ -2133,6 +2529,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1UsersUsernameDisable'
@@ -2150,12 +2554,12 @@ paths:
       tags:
       - Users and groups
       summary: Save a user's bandwidth settings
-      description: Writes persistent parameters to users INI and requests a reload. Both fields are integers from
+      description: Writes persistent parameters to users INI and waits for worker confirmation. Both fields are integers from
         0 to 4,294,967,295. Omission or `null` resets the field to `0`, so send both when saving. `burst_mbps` is
         stored for compatibility. There is no separate burst enforcement.
       x-qeli-ru:
         summary: Сохранить настройки скорости пользователя
-        description: Меняет постоянные параметры в users INI и запрашивает перечитывание. Оба поля — целые 0–4 294
+        description: Меняет постоянные параметры в users INI и ожидает подтверждения от воркера. Оба поля — целые 0–4 294
           967 295. Пропуск или `null` сбрасывает соответствующее поле в `0`, поэтому при сохранении укажите оба.
           `burst_mbps` сохраняется для совместимости. Отдельный burst-лимит не применяется.
       x-qeli-examples:
@@ -2256,11 +2660,12 @@ paths:
       - Users and groups
       summary: List VPN group templates
       description: Reads effective group templates. Unset group fields are `null`. Groups provide inherited limits
-        and ACLs. Account membership is set separately.
+        and ACLs. Account membership is set separately. The `revisions` object maps group names to revisions.
       x-qeli-ru:
         summary: Список шаблонов групп VPN
         description: Читает эффективные шаблоны групп. Поля группы, которым не задано значение, имеют `null`. Группа
-          задаёт наследуемые лимиты и ACL. Учётные записи назначаются в группу отдельно.
+          задаёт наследуемые лимиты и ACL. Учётные записи назначаются в группу отдельно. Объект `revisions`
+          содержит ревизии по именам групп.
       x-qeli-examples:
         requestEn: qapi GET /groups
         requestRu: qapi GET /groups
@@ -2288,13 +2693,15 @@ paths:
       description: Creates or fully replaces a template. Name length is up to 128 bytes, without control characters
         or surrounding whitespace. `bandwidth_limit_mbps`, `max_sessions`, and `allowed_networks` are optional.
         Omission or `null` clears a value, while `[]` stores an explicit empty list. Limits are integers from 0
-        to 4,294,967,295. Networks are IPs or CIDRs.
+        to 4,294,967,295. Networks are IPs or CIDRs. Pass the group's `expected_revision` to replace that
+        version, or explicit null to require creation. Success confirms that the worker loaded the saved template.
       x-qeli-ru:
         summary: Создать или обновить шаблон группы VPN
         description: Создаёт или целиком заменяет шаблон. Имя до 128 байт, без управляющих символов и внешних пробелов.
           Необязательны `bandwidth_limit_mbps`, `max_sessions` и `allowed_networks`. Пропуск или `null` очищает
           значение, `[]` сохраняет явный пустой список. Лимиты — целые 0–4 294 967 295. Список состоит из IP или
-          CIDR.
+          CIDR. Передайте ревизию группы в `expected_revision` для обновления этой версии или явный null для
+          создания новой группы. Успех подтверждает, что воркер загрузил сохранённый шаблон.
       x-qeli-examples:
         requestEn: |-
           qapi PUT /groups/vpn-gateways \
@@ -2322,7 +2729,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/GroupTemplate'
+              $ref: '#/components/schemas/GroupTemplateWrite'
             example:
               bandwidth_limit_mbps: 25
               max_sessions: 1
@@ -2349,13 +2756,13 @@ paths:
       tags:
       - Users and groups
       summary: Delete a VPN group template
-      description: Deletes an external group and requests a reload. Deletion is blocked if the name is also defined
-        in server INI. User records remain, so check the effective limits after removing the template.
+      description: Deletes an external group and waits for the worker to confirm its removal. The group must be
+        unused by accounts and absent from the inline server INI. Pass `X-Qeli-Revision` to delete the reviewed version.
       x-qeli-ru:
         summary: Удалить шаблон группы VPN
-        description: Удаляет внешнюю группу и запрашивает перечитывание. Защита запрещает удалять имя, которое определено
-          также в серверном INI. Записи пользователей остаются, поэтому проверьте, какие ограничения будут действовать
-          после удаления шаблона.
+        description: Удаляет внешнюю группу и ожидает подтверждения от воркера. Группа должна быть свободна
+          от ссылок из учётных записей и отсутствовать во встроенных секциях server INI. Передайте
+          `X-Qeli-Revision` для условного удаления просмотренной версии.
       x-qeli-examples:
         requestEn: qapi DELETE /groups/vpn-gateways
         requestRu: qapi DELETE /groups/vpn-gateways
@@ -2374,6 +2781,13 @@ paths:
         description: Group name.
         x-qeli-ru: Имя группы.
         example: vpn-gateways
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          $ref: '#/components/schemas/UserRevision'
+        description: Group revision from `GET /groups`.
+        x-qeli-ru: Ревизия группы из `GET /groups`.
       responses:
         '200':
           $ref: '#/components/responses/DeleteApiV1GroupsName'
@@ -2444,14 +2858,15 @@ paths:
       description: Replaces the full structured configuration. Requires `config` and `expected_revision` from GET.
         Edit the full returned object because omitted sections can get defaults. Saving reserializes INI, so use
         `/config/raw` to retain comments. The server validates the candidate and host networking compatibility,
-        and snapshots before a change. Reloadable panel settings apply live, while VPN profile changes require restart.
+        and snapshots before a change. Compatible VPN profile and panel settings can apply live. Check `requires_restart` for pending settings.
       x-qeli-ru:
         summary: 'Сохранить настройки. JSON: config и expected_revision. Применение выполняется отдельно'
         description: Заменяет структурированную конфигурацию целиком. Требуются `config` и `expected_revision` из
           GET. Меняйте нужные поля в полной полученной структуре, поскольку пропущенные части могут заполниться
           значениями по умолчанию. При сохранении сервер заново сериализует INI, поэтому для комментариев используйте
           `/config/raw`. Сервер проверяет кандидата, совместимость с сетью хоста и сохраняет снимок перед изменением.
-          Штатные настройки панели применяются сразу, профиль VPN — после перезапуска.
+          Совместимые настройки VPN и панели могут применяться на ходу. Поле `requires_restart` показывает,
+          нужен ли перезапуск для остальных изменений.
       x-qeli-examples:
         requestEn: |-
           umask 077
@@ -2468,9 +2883,12 @@ paths:
         response: |-
           {
             "ok": true,
+            "hot_applied": null,
+            "warning": null,
+            "requires_restart": false,
             "needs_full_restart": false,
             "web_settings_applied": true,
-            "message": "config saved — web/panel settings applied live; restart to apply profile/bind/tun changes",
+            "message": "Configuration saved. The running VPN settings are current.",
             "path": "/etc/qeli/server.conf",
             "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "snapshot": "1796724000-aaaaaaaaaaaa.conf"
@@ -2665,6 +3083,9 @@ paths:
         response: |-
           {
             "ok": true,
+            "hot_applied": null,
+            "warning": null,
+            "requires_restart": true,
             "profile": {
               "name": "plain",
               "enabled": true,
@@ -2799,6 +3220,9 @@ paths:
         response: |-
           {
             "ok": true,
+            "hot_applied": null,
+            "warning": null,
+            "requires_restart": true,
             "needs_full_restart": false,
             "web_settings_applied": true,
             "message": "raw config saved (comments preserved) — web/panel settings applied live; restart to apply profile/bind/tun changes",
@@ -2882,13 +3306,13 @@ paths:
       summary: 'Restore a snapshot. JSON: expected_revision. Apply separately'
       description: Restores snapshot `id`. Pass `rev` from current GET `/config`, since revision checking applies
         to the file being replaced. The current INI is captured in `rollback_snapshot` if it changes. Old snapshots
-        must pass current config and host-network checks. Restart as indicated to apply profile changes.
+        must pass current config and host-network checks. Compatible settings can apply immediately. Check `requires_restart` before restarting.
       x-qeli-ru:
         summary: 'Восстановить снимок. JSON: expected_revision. Применение выполняется отдельно'
         description: Восстанавливает снимок `id`. Передайте `rev` из текущего GET `/config`, поскольку проверяется
           ревизия заменяемого файла. Текущий INI сохраняется в `rollback_snapshot`, если меняется. Старый снимок
-          проходит текущую проверку конфигурации и сети, иначе возвращается ошибка. Для профилей нужен соответствующий
-          перезапуск.
+          проходит текущую проверку конфигурации и сети, иначе возвращается ошибка. Совместимые настройки могут примениться
+          сразу. Необходимость перезапуска показывает `requires_restart`.
       x-qeli-examples:
         requestEn: |-
           qapi POST /config/history/1796724000-aaaaaaaaaaaa.conf/restore \
@@ -2899,6 +3323,9 @@ paths:
         response: |-
           {
             "ok": true,
+            "hot_applied": null,
+            "warning": null,
+            "requires_restart": true,
             "message": "Configuration snapshot restored — restart to apply it.",
             "web_settings_applied": true,
             "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2947,22 +3374,40 @@ paths:
       - Server lifecycle, identity and access provisioning
       summary: Request a VPN worker restart. Check readiness with GET /ready
       description: 'Validates on-disk configuration and queues a VPN worker restart. The supervisor and panel stay
-        up while VPN sessions reconnect. Check `/status` and target profiles after the transition. A startup-only
-        change returns `kind: full_restart_required`.'
+        up while VPN sessions reconnect. The acknowledgment includes the previous `worker_pid` (0 if absent)
+        and `supervisor_instance`. Poll `/ready` for a different worker PID from the same supervisor. A startup-only
+        change returns `kind: full_restart_required`. A stale `expected_revision` returns `kind: config_conflict`.
+        The replacement uses the checked configuration snapshot. Compare its `config_revision` with the
+        revision from the acknowledgment.'
       x-qeli-ru:
         summary: Запросить перезапуск VPN-процесса. Проверить готовность через GET /ready
         description: 'Проверяет конфигурацию на диске и ставит перезапуск VPN-воркера в очередь. Супервизор и панель
-          остаются, VPN-сессии поднимаются заново. Проверяйте `/status` и нужные профили после переходного периода.
-          При изменении настроек, читаемых только при запуске супервизора, ответ содержит `kind: full_restart_required`.'
+          остаются, VPN-сессии поднимаются заново. Ответ содержит прежний `worker_pid` (0, если его нет) и
+          `supervisor_instance`. Через `/ready` проверьте, что у того же супервизора появился новый PID обработчика.
+          При изменении настроек, читаемых только при запуске супервизора, ответ содержит `kind: full_restart_required`.
+          Устаревший `expected_revision` возвращает `kind: config_conflict`. Сверьте `config_revision` нового обработчика
+          с ревизией из ответа на запрос. Новый воркер запускается с проверенным снимком конфигурации.'
       x-qeli-examples:
         requestEn: qapi POST /server/restart
         requestRu: qapi POST /server/restart
         response: |-
           {
             "ok": true,
-            "message": "worker restarting"
+            "message": "worker restarting",
+            "worker_pid": 1247,
+            "supervisor_instance": "83d9036f041bafba67d696575c64b527",
+            "config_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "enabled_profiles": true
           }
         responseLanguage: json
+      requestBody:
+        required: false
+        description: Pass the saved INI revision to refuse restart if the file changed. An empty body preserves existing behavior.
+        x-qeli-ru: Передайте ревизию сохранённого INI, чтобы отменить перезапуск, если файл изменился. Пустое тело сохраняет прежнее поведение.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestartRequest'
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ServerRestart'
@@ -2979,14 +3424,19 @@ paths:
       - Server lifecycle, identity and access provisioning
       summary: Request a full Qeli restart on supported installations
       description: Asks systemd to restart the entire Qeli process, including the panel. Success acknowledges the
-        request. Late failures appear in `/status` warnings if the old process stays up. Possible kinds include
-        `polkit_missing`, `no_systemd`, and `no_systemctl`. Check the panel address after a listener or `base_path`
-        change.
+        request. Poll `/status?restart_id=<restart_id>` using the returned ID. Late failures appear as
+        `restart_error` and in `warnings` while the old process stays up. The delayed dispatch rechecks the
+        accepted revision. Confirm a different `supervisor_instance` and the same `config_revision` in both
+        `/status` and `/ready`. Possible kinds include `config_conflict`, `polkit_missing`, `no_systemd`, and
+        `no_systemctl`. Check the panel address after a listener or `base_path` change.
       x-qeli-ru:
         summary: Запросить полный перезапуск Qeli на поддерживаемой установке
-        description: 'Просит systemd перезапустить весь Qeli, включая панель. Успех означает принятие запроса. Поздний
-          сбой отображается в `warnings` метода `/status`, если старый процесс продолжает работать. Возможны `kind:
-          polkit_missing`, `no_systemd` и `no_systemctl`. Проверьте адрес панели после изменения listener или `base_path`.'
+        description: Просит systemd перезапустить весь Qeli, включая панель. Успех означает принятие запроса.
+          Для проверки используйте `/status?restart_id=<restart_id>` с ID из ответа. Пока старый процесс работает,
+          поздний сбой отображается в `restart_error` и `warnings`. Перед вызовом systemd сервер повторно проверяет
+          принятую ревизию. Сверьте смену `supervisor_instance` и совпадение `config_revision` в `/status` и `/ready`.
+          Возможны `config_conflict`, `polkit_missing`, `no_systemd` и `no_systemctl`.
+          Проверьте адрес панели после изменения listener или `base_path`.
       x-qeli-examples:
         requestEn: qapi POST /server/full-restart
         requestRu: qapi POST /server/full-restart
@@ -2994,9 +3444,20 @@ paths:
           {
             "ok": true,
             "unit": "qeli.service",
+            "restart_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "config_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "supervisor_instance": "83d9036f041bafba67d696575c64b527",
             "message": "full restart requested — the panel will reconnect in a few seconds"
           }
         responseLanguage: json
+      requestBody:
+        required: false
+        description: Pass the saved INI revision to refuse restart if the file changed. An empty body preserves existing behavior.
+        x-qeli-ru: Передайте ревизию сохранённого INI, чтобы отменить перезапуск, если файл изменился. Пустое тело сохраняет прежнее поведение.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestartRequest'
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ServerFullRestart'
@@ -3096,17 +3557,20 @@ paths:
       description: Issues a `qeli://` URI and QR SVG (`null` when SVG is unavailable). All input values are strings.
         `user` is required; `profile` defaults to `default`. `host` is a hostname/IP with an optional port; use
         `[address]:port` for IPv6 with a port. Omitting host uses `web.public_host`. `label` is optional. An unrecoverable
-        password returns `needs_reset:true`. Pass the string `"allow_reset":"true"` for an explicit reset. A successful
+        password returns `needs_reset:true` and `user_revision`. For an explicit reset, send `"allow_reset":"true"`
+        and that revision in `expected_user_revision`. A successful
         reset returns `reset:true` and `new_password`, and old credentials stop working for new logins. URI, QR
-        and password are credentials.
+        and password are credentials. The operation journal records the actor, user and outcome of issuance or reset.
       x-qeli-ru:
         summary: Создать ссылку подключения для пользователя и профиля. Ответ содержит данные доступа к VPN
         description: Выпускает `qeli://` и SVG QR-кода (`null`, когда SVG недоступен). Все входные значения — строки.
           Обязателен `user`; `profile` по умолчанию `default`. `host` — имя/IP, можно указать порт, для IPv6 с портом
           используйте `[адрес]:порт`. Если `host` пропущен, берётся `web.public_host`. `label` необязателен. При
-          невосстанавливаемом пароле `needs_reset:true`. Для явного сброса передайте строку `"allow_reset":"true"`.
+          невосстанавливаемом пароле ответ содержит `needs_reset:true` и `user_revision`. Для явного сброса
+          передайте строку `"allow_reset":"true"` и эту ревизию в `expected_user_revision`.
           Успешный сброс вернёт `reset:true` и `new_password`, прежние реквизиты перестанут действовать для новых
-          входов. URI, QR и пароль являются данными доступа.
+          входов. URI, QR и пароль являются данными доступа. Журнал действий фиксирует инициатора, пользователя
+          и результат выдачи ссылки или сброса пароля.
       x-qeli-examples:
         requestEn: |-
           qapi POST /share \
@@ -3230,6 +3694,7 @@ paths:
               "telegram_events": {
                 "on_server_start": true,
                 "on_quota_breach": true,
+                "on_access_revoked": false,
                 "on_login_lockout": true,
                 "on_auth_lockout": true,
                 "on_restore": true,
@@ -3241,6 +3706,7 @@ paths:
               "webhook_events": {
                 "on_server_start": true,
                 "on_quota_breach": true,
+                "on_access_revoked": false,
                 "on_login_lockout": true,
                 "on_auth_lockout": true,
                 "on_restore": true,
@@ -3270,7 +3736,8 @@ paths:
         `webhook_events`, and `clear_token`. An empty token keeps the previous value while Telegram remains enabled.
         `clear_token:true` clears it, as does saving Telegram disabled. Enabled Telegram requires token and chat
         ID, up to 512 and 128 bytes respectively. An enabled webhook needs an allowed URL up to 4,096 bytes. Event
-        objects are boolean patches with the keys shown in GET.
+        objects are boolean patches with the keys shown in GET. Each supplied `telegram_log_filters` or `webhook_log_filters`
+        array replaces that channel's rules. Omit the field to keep its rules or send an empty array to clear them.
       x-qeli-ru:
         summary: Сохранить настройки уведомлений с expected_revision
         description: Частично обновляет настройки. Возьмите `rev` из GET `/notify`. Передаются `server_name`, `telegram_enabled`,
@@ -3278,14 +3745,15 @@ paths:
           `clear_token` по необходимости. Пустая строка токена сохраняет старое значение при включённом Telegram.
           `clear_token:true` очищает токен, выключение Telegram при сохранении тоже его удаляет. Для включённого
           Telegram нужны токен и chat ID до 512 и 128 байт. Для включённого Webhook нужен допустимый URL до 4 096
-          байт. Поля событий — частично обновляемые булевы объекты из примера GET.
+          байт. Поля событий — частично обновляемые булевы объекты из примера GET. Массив `telegram_log_filters`
+          или `webhook_log_filters` заменяет список правил канала. Пропущенное поле сохраняет список, пустой массив очищает.
       x-qeli-examples:
         requestEn: |-
           qapi PUT /notify \
-            --json "$(jq -cn --arg revision "$rev" '{expected_revision:$revision,webhook_enabled:true,webhook_url:"https://hooks.example.com/qeli"}')"
+            --json "$(jq -cn --arg revision "$rev" '{expected_revision:$revision,webhook_enabled:true,webhook_url:"https://hooks.example.com/qeli",webhook_log_filters:[{level:"error"},{level:"warn",pattern:"(?i)timeout"}]}')"
         requestRu: |-
           qapi PUT /notify \
-            --json "$(jq -cn --arg revision "$rev" '{expected_revision:$revision,webhook_enabled:true,webhook_url:"https://hooks.example.com/qeli"}')"
+            --json "$(jq -cn --arg revision "$rev" '{expected_revision:$revision,webhook_enabled:true,webhook_url:"https://hooks.example.com/qeli",webhook_log_filters:[{level:"error"},{level:"warn",pattern:"(?i)timeout"}]}')"
         response: |-
           {
             "ok": true,
@@ -3298,6 +3766,7 @@ paths:
               "telegram_events": {
                 "on_server_start": true,
                 "on_quota_breach": true,
+                "on_access_revoked": false,
                 "on_login_lockout": true,
                 "on_auth_lockout": true,
                 "on_restore": true,
@@ -3309,6 +3778,7 @@ paths:
               "webhook_events": {
                 "on_server_start": true,
                 "on_quota_breach": true,
+                "on_access_revoked": false,
                 "on_login_lockout": true,
                 "on_auth_lockout": true,
                 "on_restore": true,
@@ -3329,6 +3799,10 @@ paths:
               expected_revision: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
               webhook_enabled: true
               webhook_url: https://hooks.example.com/qeli
+              webhook_log_filters:
+              - level: error
+              - level: warn
+                pattern: '(?i)timeout'
       responses:
         '200':
           $ref: '#/components/responses/PutApiV1Notify'
@@ -3345,6 +3819,61 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
       x-qeli-body-limit-bytes: 16777216
+  /api/v1/notify/deliveries:
+    get:
+      operationId: get-api-v1-notify-deliveries
+      tags:
+      - Notifications
+      summary: "Read notification delivery history"
+      description: "Up to 20 automatic or test delivery outcomes per channel and process, newest first. The timestamp is the outcome time. Telegram recipients are chat IDs or public handles. Webhook recipients show the host and non-default port. The worker history is null when unavailable or after two seconds without a reply. Requires an administrator token."
+      x-qeli-ru:
+        summary: "История отправки уведомлений"
+        description: "До 20 результатов автоматических и пробных отправок на канал и процесс, от новых к старым. Время относится к результату попытки. Для Telegram указан ID чата или публичное имя, для webhook — хост и нестандартный порт. Если история обработчика недоступна или ответа нет две секунды, worker равен null. Нужен токен администратора."
+      x-qeli-examples:
+        requestEn: "qapi GET '/notify/deliveries'"
+        requestRu: "qapi GET '/notify/deliveries'"
+        responseLanguage: json
+        response: |-
+          {
+            "ok": true,
+            "supervisor": {
+              "telegram": {
+                "last_success": 1790000000,
+                "discarded": 0,
+                "recent": [
+                  {
+                    "at": 1790000000,
+                    "event": "worker_recovered",
+                    "recipient": "-1001234567890",
+                    "result": "delivered",
+                    "http_status": 200
+                  }
+                ]
+              },
+              "webhook": {
+                "last_success": null,
+                "discarded": 0,
+                "recent": []
+              }
+            },
+            "worker": null
+          }
+      responses:
+        '200':
+          description: The operation result as JSON. Check ok before using the payload.
+          x-qeli-ru: Результат в JSON. Проверьте ok перед чтением данных.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/NotificationDeliveries'
+                - $ref: '#/components/schemas/ApiFailure'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/v1/notify/test:
     post:
       operationId: post-api-v1-notify-test
@@ -3410,17 +3939,20 @@ paths:
       - Backups and restore
       summary: Download a gzip-compressed configuration archive
       description: Downloads a tar.gz with top-level `qeli/`. It includes managed files under `/etc/qeli`, including
-        config, users, identity keys and client INI. Treat the archive as secret material. Editor history and rollback
-        snapshots are excluded from the portable archive. By default, the state directory with API tokens and the
-        password decryption key is outside the archive root. Critical paths outside the managed root yield HTTP
-        409. Success returns archive bytes, and errors can be plain text.
+        config, users, identity keys and client INI. Treat the archive as secret material. The portable archive excludes
+        editor history, rollback snapshots and routing hook dependencies. Limits are 16 MiB compressed, 64 MiB
+        expanded and 5,000 entries. An inline-only users configuration gets an empty external users file in the
+        archive. A disabled profile may omit a key that has never been created. By default, the state directory with API tokens and the
+        password decryption key is outside the archive root. Archive incompatibility and critical paths outside the managed root yield HTTP 409. Success returns archive bytes, and errors can be plain text.
       x-qeli-ru:
         summary: Скачать архив конфигурации в формате tar.gz
         description: Скачивает tar.gz с верхним каталогом `qeli/`. В архив входят управляемые файлы `/etc/qeli`,
           включая конфигурацию, пользователей, identity-ключи и клиентские INI. Секреты в архиве требуют защищённого
-          хранения. В переносную копию не входят история редактора и служебные снимки отката. Каталог состояния
-          с токенами API и ключом расшифровки паролей штатно находится вне корня архива. Критичные пути вне управляемого
-          корня дают HTTP 409. Успешный ответ содержит архив, ошибки могут быть текстовыми.
+          хранения. В переносную копию не входят история редактора, служебные снимки отката и зависимости
+          хуков маршрутизации. Лимиты архива — 16 МиБ сжатых данных, 64 МиБ после распаковки и 5 000 записей.
+          Если пользователи заданы только в INI, архив получает пустой файл внешней базы. Отключённый
+          профиль может не иметь ещё не созданного ключа. Каталог состояния
+          с токенами API и ключом расшифровки паролей штатно находится вне корня архива. Несовместимый архив и критичные пути вне управляемого корня дают HTTP 409. Успешный ответ содержит архив, ошибки могут быть текстовыми.
       x-qeli-examples:
         requestEn: |-
           qapi GET /backup \
@@ -3454,20 +3986,25 @@ paths:
       summary: 'Restore a configuration archive. Send the tar.gz bytes. Query: exact=true additionally removes files
         absent from the archive'
       description: Send tar.gz bytes as the body. The limits are 16 MiB compressed, 64 MiB uncompressed, and 5,000
-        entries. `exact` accepts `true/false`, `1/0`, or `yes/no`. The default overlays archived files. `exact=true`
-        additionally removes managed files absent from the archive, with exceptions for local operational state.
+        entries. `exact` accepts `true/false`, `1/0`, or `yes/no`. The default replaces files carried by the archive
+        and keeps other files on disk. Both modes replace the entire archived users database.
+        `exact=true` also removes absent managed files, including nested files, and preserves local operational
+        state and routing hook dependencies.
         The server validates the archive and takes a local snapshot first. Restart after success. HTTP 400 covers
         rejected archive or input, 409 covers conflicts or contention, and 500 covers server faults. If `publication_started:true`,
         some files may be on disk. Check `rollback_snapshot` and current state before retrying.
+        The five-snapshot retention limit also applies to failed publications and preserves the snapshot in the response.
       x-qeli-ru:
         summary: Восстановить конфигурацию из tar.gz. Параметр exact=true также удаляет файлы, которых нет в архиве
         description: Передайте байты tar.gz как тело. До 16 МиБ сжатых данных, до 64 МиБ после распаковки и не более
           5 000 записей. `exact` в query принимает `true/false`, `1/0`, `yes/no`. По умолчанию файлы из архива накладываются
-          поверх текущих. `exact=true` дополнительно удаляет отсутствующие в архиве управляемые файлы, с исключениями
-          для локального служебного состояния. Перед записью сервер проверяет архив и сохраняет локальный снимок.
+          поверх текущих. Оба режима заменяют базу пользователей из архива целиком. `exact=true` дополнительно удаляет
+          отсутствующие в архиве управляемые файлы, в том числе вложенные, и сохраняет локальное служебное состояние
+          и зависимости хуков маршрутизации. Перед записью сервер проверяет архив и сохраняет локальный снимок.
           После успеха требуется перезапуск. HTTP 400 означает отклонённый архив или запрос, 409 — конфликт или
           занятость, 500 — серверную ошибку. Если вернулся `publication_started:true`, часть изменений могла попасть
-          на диск. Проверьте `rollback_snapshot` и текущее состояние до повтора.
+          на диск. Проверьте `rollback_snapshot` и текущее состояние до повтора. При ошибке публикации также действует
+          лимит в пять снимков. Снимок из текущего ответа сохраняется.
       x-qeli-examples:
         requestEn: |-
           qapi POST /restore \
@@ -3478,7 +4015,7 @@ paths:
         response: |-
           {
             "ok": true,
-            "message": "restored 6 file(s) into /etc/qeli (pre-restore backup saved to /etc/qeli/.pre-restore-1796724000-2311-1.tgz). This is an OVERLAY — files that exist now but are NOT in the archive were left in place, so anything created after the backup survives. Re-run with `?exact=1` for a true rollback. Restart the server to apply."
+            "message": "restored 6 file(s) into /etc/qeli (pre-restore backup saved to /etc/qeli/.pre-restore-1796724000-2311-1.tgz). OVERLAY restore — files in the archive replaced their live copies. Files absent from the archive were kept. User records are not merged. Restart the server to apply."
           }
         responseLanguage: json
       parameters:
@@ -3532,13 +4069,17 @@ paths:
       description: Lists profiles this Qeli server runs as a client. `connected` means the process is alive, while
         `state` is `up`, `connecting`, `error`, or `down`. `tun_ip` can appear after connection. `diagnostics` contains
         the client status snapshot when available, including the last snapshot after the process stops. `log_tail`
-        contains recent lines. Unparseable INI can yield `invalid:true` and `server:"?"`.
+        contains recent lines. Only a fresh snapshot from the current process can report `up`. The
+        server sets `diagnostics_stale` when freshness can be evaluated and reports unconfirmed shutdown
+        cleanup in `cleanup_error`. Unparseable INI can yield `invalid:true` and `server:"?"`.
       x-qeli-ru:
         summary: Исходящие туннели и их текущее состояние
         description: Список профилей, которые этот Qeli-сервер сам запускает как клиент. `connected` сообщает, жив
           ли процесс, а `state` — `up`, `connecting`, `error` или `down`. `tun_ip` может появиться после подключения.
           `diagnostics` содержит снимок состояния клиента при наличии, в том числе последний снимок после остановки.
-          `log_tail` — последние строки. При нечитаемом INI возможны `invalid:true` и `server:"?"`.
+          `log_tail` — последние строки. Для `up` нужен свежий снимок текущего процесса. Сервер
+          отмечает устаревший снимок в `diagnostics_stale` и сообщает о неподтверждённой очистке
+          после остановки в `cleanup_error`. При нечитаемом INI возможны `invalid:true` и `server:"?"`.
       x-qeli-examples:
         requestEn: qapi GET /client/profiles
         requestRu: qapi GET /client/profiles
@@ -3583,14 +4124,16 @@ paths:
       description: Creates or replaces a profile. Send `name` and a nonempty `raw` string with complete INI, or
         use the form fields described below. An edit requires `expected_revision` from profile GET. Omit the revision
         for creation. Existing profiles cannot be overwritten without a revision. Qeli may add a device name to
-        the INI. With `requires_reconnect:true`, the running process keeps using its previous configuration until
+        the INI. The response includes the written `revision` for the next edit. With `requires_reconnect:true`,
+        the running process keeps using its previous configuration until
         reconnected.
       x-qeli-ru:
         summary: Сохранить профиль исходящего туннеля
         description: Создаёт профиль или сохраняет замену. Передайте `name` и непустую строку `raw` с полным INI
           либо поля формы, описанные ниже. При редактировании нужна `expected_revision` из GET профиля. При создании
           ревизию опустите. Если имя уже существует, запись без ревизии отклоняется. Qeli может дописать имя устройства
-          в INI. При `requires_reconnect:true` текущий процесс продолжает пользоваться прежней конфигурацией до
+          в INI. Метод возвращает записанную `revision` для следующей правки. При `requires_reconnect:true`
+          текущий процесс продолжает пользоваться прежней конфигурацией до
           повторного подключения.
       x-qeli-examples:
         requestEn: |-
@@ -3603,6 +4146,7 @@ paths:
           {
             "ok": true,
             "name": "branch",
+            "revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
             "requires_reconnect": false
           }
         responseLanguage: json
@@ -3863,11 +4407,13 @@ paths:
       - Server-side outgoing tunnels
       summary: Start an outgoing tunnel profile
       description: Starts the outgoing tunnel process. Poll `/client/profiles` for `state:"up"` to confirm readiness.
-        Connection errors appear in diagnostics and logs.
+        Connection errors appear in diagnostics and logs. Send the reviewed profile's revision in
+        `X-Qeli-Revision` to refuse a launch if its saved configuration changed.
       x-qeli-ru:
         summary: Подключить исходящий туннель
         description: Запускает процесс исходящего туннеля. Для подтверждения готовности опрашивайте `/client/profiles`
-          до `state:"up"`. Ошибки подключения доступны в диагностике и журнале.
+          до `state:"up"`. Ошибки подключения доступны в диагностике и журнале. Заголовок
+          `X-Qeli-Revision` позволяет отклонить запуск, если сохранённая конфигурация изменилась.
       x-qeli-examples:
         requestEn: qapi POST /client/profiles/branch/connect
         requestRu: qapi POST /client/profiles/branch/connect
@@ -3886,6 +4432,12 @@ paths:
         description: Outgoing profile name.
         x-qeli-ru: Имя исходящего профиля.
         example: branch
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+        description: Revision of the outgoing profile reviewed before connecting.
+        x-qeli-ru: Ревизия исходящего профиля, проверенная перед подключением.
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ClientProfilesNameConnect'
@@ -4269,11 +4821,13 @@ paths:
       - Panel-only methods
       summary: Rotate a token
       description: Rotates the named token. Once saved, the previous token fails new authentication checks and the
-        response contains the only copy of the new token. An unknown name returns 400.
+        response contains the only copy of the new token. Use `expected_revision` from the token list to
+        refuse a stale operation (409). An unknown name without a revision returns 400.
       x-qeli-ru:
         summary: Перевыпустить токен
         description: Перевыпускает токен указанного имени. С момента записи старый токен перестаёт проходить новые
-          проверки, ответ содержит единственную копию нового значения. Для несуществующего имени возвращается 400.
+          проверки, ответ содержит единственную копию нового значения. Передайте `expected_revision`
+          из списка токенов, чтобы устаревшие операции отклонялись с 409. Без ревизии для несуществующего имени возвращается 400.
       x-qeli-examples:
         requestEn: |-
           qpanel PUT /tokens \
@@ -4294,12 +4848,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TokenName'
+              $ref: '#/components/schemas/TokenMutation'
             example:
               name: vpn-monitoring
       responses:
         '200':
           $ref: '#/components/responses/PutApiTokens'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -4321,11 +4877,13 @@ paths:
       - Panel-only methods
       summary: Revoke a token
       description: Revokes the named token. Send `name` in the DELETE JSON body. Subsequent requests with the old
-        token are rejected. Revoking a missing name returns 400.
+        token are rejected. Use `expected_revision` from the token list to refuse a stale operation (409).
+        Revoking a missing name without a revision returns 400.
       x-qeli-ru:
         summary: Отозвать токен
         description: Отзывает указанный токен. `name` передаётся в JSON-теле DELETE. Последующие запросы со старым
-          токеном отклоняются. Отзыв отсутствующего имени возвращает 400.
+          токеном отклоняются. Передайте `expected_revision` из списка токенов, чтобы устаревшие операции
+          отклонялись с 409. Отзыв отсутствующего имени без ревизии возвращает 400.
       x-qeli-examples:
         requestEn: |-
           qpanel DELETE /tokens \
@@ -4345,12 +4903,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TokenName'
+              $ref: '#/components/schemas/TokenMutation'
             example:
               name: vpn-monitoring
       responses:
         '200':
           $ref: '#/components/responses/DeleteApiTokens'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -4416,12 +4976,18 @@ paths:
       summary: Check VPN worker readiness
       description: Checks the data-plane worker over its local control socket with a two-second deadline.
         HTTP 200 requires at least one enabled profile and all enabled listeners to be ready.
+        If present, `config_revision` identifies the exact INI the worker loaded at startup.
+        Compare `worker_pid` and `supervisor_instance` with the restart acknowledgment to confirm replacement.
+        A responding worker with no enabled profiles still returns 503 with `enabled_profiles:false`.
         For end-to-end availability use a client test.
         Monitoring, VPN operator and administrator tokens can call the versioned route.
       x-qeli-ru:
         summary: Проверить готовность обработчика VPN
         description: Панель проверяет сокет управления обработчика VPN с таймаутом две секунды.
           HTTP 200 возвращается, если включён хотя бы один профиль и все включённые профили готовы принимать подключения.
+          Поле `config_revision` содержит ревизию INI, с которой запустился обработчик. У прежних версий поля может не быть.
+          Для подтверждения замены сравните `worker_pid` и `supervisor_instance` с ответом на запрос перезапуска.
+          Работающий обработчик без включённых профилей возвращает 503 с `enabled_profiles:false`.
           Прохождение трафика проверяется с клиента.
           Версионный маршрут доступен токенам мониторинга, оператора VPN и администратора.
       x-qeli-alias-for: /api/v1/ready
@@ -4453,6 +5019,13 @@ paths:
       security:
       - panelSession: []
       - panelBasic: []
+      parameters:
+      - name: restart_id
+        in: query
+        required: false
+        description: Limit the reported restart result to this full-restart request.
+        x-qeli-ru: Показать результат конкретного запроса полного перезапуска.
+        schema: {type: string}
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Status'
@@ -4658,6 +5231,18 @@ paths:
         '429':
           $ref: '#/components/responses/LockedOut'
       parameters:
+      - name: search
+        in: query
+        required: false
+        schema: {type: string}
+        description: Case-insensitive substring in the username, primary VPN address, peer, profile, client version or platform. Up to 1024 UTF-8 bytes.
+        x-qeli-ru: Поиск без учёта регистра по имени пользователя, основному VPN-адресу, пиру, профилю, версии или платформе клиента. До 1024 байт UTF-8.
+      - name: sort
+        in: query
+        required: false
+        schema: {type: string, enum: [uptime_desc, username_asc, profile_asc, traffic_desc, drops_desc]}
+        description: Sort matching sessions before pagination. Traffic is the sum of bytes in both directions.
+        x-qeli-ru: Сортировка совпавших сессий до пагинации. Трафик считается суммой байтов в обоих направлениях.
       - name: page
         in: query
         required: false
@@ -4730,13 +5315,13 @@ paths:
       operationId: post-api-clients-username-bandwidth
       tags:
       - Sessions, traffic and quotas
-      summary: Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the cap. Optional
+      summary: Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the personal override. Optional
         profile filters the live update
       description: Panel route for the operation documented at `POST /api/v1/clients/{username}/bandwidth`. Omitted
         or null mbps is treated as zero by the panel route.
       x-qeli-ru:
         summary: Сохранить лимит скорости учётной записи и применить его к активным сессиям. Передайте mbps или
-          0, чтобы снять лимит. Параметр profile ограничивает применение к активным сессиям
+          0, чтобы снять индивидуальное ограничение. Параметр profile ограничивает применение к активным сессиям
         description: Маршрут панели для операции `POST /api/v1/clients/{username}/bandwidth`. В маршруте панели
           отсутствующий mbps или null трактуется как ноль.
       x-qeli-alias-for: /api/v1/clients/{username}/bandwidth
@@ -4838,6 +5423,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
       requestBody:
         required: true
         content:
@@ -4882,6 +5475,13 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+        description: Account revision from `GET /users/{username}`.
+        x-qeli-ru: Ревизия учётной записи из `GET /users/{username}`.
   /api/blocked:
     get:
       operationId: get-api-blocked
@@ -5294,6 +5894,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
   /api/users/{username}/disable:
     post:
       operationId: post-api-users-username-disable
@@ -5328,6 +5936,14 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        description: Apply the change only if the account matches this revision.
+        x-qeli-ru: Применяет изменение только при совпадении ревизии учётной записи.
   /api/users/{username}/bandwidth:
     post:
       operationId: post-api-users-username-bandwidth
@@ -5410,6 +6026,115 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+  /api/users/{username}/ip-reservations:
+    put:
+      operationId: put-api-users-username-ip-reservations
+      tags:
+      - Users and groups
+      summary: Save a user's per-profile IP reservations
+      description: Requires the current configuration revision from `GET /api/config` and the account revision
+        from `GET /api/users`. Set an IPv4 or IPv6 address, or use `null` to remove that reservation.
+        Each profile and family pair may appear only once. The profile must be enabled and allowed for the account.
+        An accepted update is saved to disk. Active sessions keep their addresses. New connections use the updated
+        reservations for compatible pools. Changes for pending pools are reported by requires_restart. The whole update is rejected if a new address is
+        held by DHCP or another VPN user. If either revision has changed, reload both before retrying.
+        Validation and revision errors use HTTP 200 with `ok:false`.
+      x-qeli-ru:
+        summary: Сохранить зарезервированные IP-адреса пользователя по профилям
+        description: Нужны текущая ревизия конфигурации из `GET /api/config` и ревизия пользователя из `GET /api/users`.
+          Укажите IPv4, IPv6 либо `null` для удаления резервации. Каждую пару «профиль и семейство» указывайте только один раз.
+          Профиль должен быть включён и разрешён пользователю. Активные сессии сохраняют свои адреса.
+          Изменения в действующих пулах применяются при следующем подключении. Если пул ещё не применён, ответ содержит requires_restart.
+          Если адрес занят DHCP или другим пользователем VPN, весь запрос отклоняется.
+          Если ревизия изменилась, перечитайте обе перед повторной записью. Ошибки проверки и конфликты ревизий возвращаются как HTTP 200 с `ok:false`.
+      x-qeli-examples:
+        requestEn: |-
+          qpanel PUT /users/alice/ip-reservations \
+            --json '{"expected_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_user_revision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","edits":[{"profile":"main","family":"ipv4","address":"10.77.0.5"},{"profile":"main","family":"ipv6","address":null}]}'
+        requestRu: |-
+          qpanel PUT /users/alice/ip-reservations \
+            --json '{"expected_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_user_revision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","edits":[{"profile":"main","family":"ipv4","address":"10.77.0.5"},{"profile":"main","family":"ipv6","address":null}]}'
+        response: |-
+          {
+            "ok": true,
+            "applied": true,
+            "changed": true,
+            "requires_restart": false,
+            "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "snapshot": "1796724000-aaaaaaaaaaaa.conf"
+          }
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: username
+        in: path
+        required: true
+        schema: {type: string}
+        description: VPN account name.
+        x-qeli-ru: Имя учётной записи VPN.
+        example: alice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_revision, expected_user_revision, edits]
+              properties:
+                expected_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                expected_user_revision:
+                  $ref: '#/components/schemas/UserRevision'
+                edits:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [profile, family, address]
+                    properties:
+                      profile: {type: string, minLength: 1}
+                      family: {type: string, enum: [ipv4, ipv6]}
+                      address: {type: [string, 'null']}
+      responses:
+        '200':
+          description: Reservations saved, unchanged, or refused by validation.
+          x-qeli-ru: Резервации сохранены, не изменились или отклонены при проверке.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  required: [ok, applied, changed, requires_restart, revision]
+                  properties:
+                    ok: {const: true}
+                    applied:
+                      type: boolean
+                      description: At least one edited profile could accept its reservations live.
+                      x-qeli-ru: Зарезервированные адреса можно применить сразу хотя бы в одном изменённом профиле.
+                    changed: {type: boolean}
+                    requires_restart:
+                      type: boolean
+                      description: One or more edited profiles need a restart for their saved addresses to take effect.
+                      x-qeli-ru: Для применения сохранённых адресов в одном или нескольких профилях нужен перезапуск.
+                    revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                    snapshot: {type: [string, 'null']}
+                    warning: {type: string}
+                - $ref: '#/components/schemas/ApiFailure'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/MediaType'
+        '429':
+          $ref: '#/components/responses/LockedOut'
+      x-qeli-body-limit-bytes: 16777216
   /api/groups:
     get:
       operationId: get-api-groups
@@ -5476,7 +6201,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/GroupTemplate'
+              $ref: '#/components/schemas/GroupTemplateWrite'
             example:
               bandwidth_limit_mbps: 25
               max_sessions: 1
@@ -5516,6 +6241,13 @@ paths:
         description: Group name.
         x-qeli-ru: Имя группы.
         example: vpn-gateways
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          $ref: '#/components/schemas/UserRevision'
+        description: Group revision from `GET /groups`.
+        x-qeli-ru: Ревизия группы из `GET /groups`.
   /api/config:
     get:
       operationId: get-api-config
@@ -5890,6 +6622,14 @@ paths:
       security:
       - panelSession: []
       - panelBasic: []
+      requestBody:
+        required: false
+        description: Pass the saved INI revision to refuse restart if the file changed. An empty body preserves existing behavior.
+        x-qeli-ru: Передайте ревизию сохранённого INI, чтобы отменить перезапуск, если файл изменился. Пустое тело сохраняет прежнее поведение.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestartRequest'
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ServerRestart'
@@ -5913,6 +6653,14 @@ paths:
       security:
       - panelSession: []
       - panelBasic: []
+      requestBody:
+        required: false
+        description: Pass the saved INI revision to refuse restart if the file changed. An empty body preserves existing behavior.
+        x-qeli-ru: Передайте ревизию сохранённого INI, чтобы отменить перезапуск, если файл изменился. Пустое тело сохраняет прежнее поведение.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestartRequest'
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ServerFullRestart'
@@ -6513,6 +7261,12 @@ paths:
         description: Outgoing profile name.
         x-qeli-ru: Имя исходящего профиля.
         example: branch
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+        description: Revision of the outgoing profile reviewed before connecting.
+        x-qeli-ru: Ревизия исходящего профиля, проверенная перед подключением.
   /api/client/profiles/{name}/disconnect:
     post:
       operationId: post-api-client-profiles-name-disconnect
@@ -6623,7 +7377,8 @@ paths:
     get:
       operationId: get-api-transport-tcp
       tags:
-      - Panel-only methods
+      - Transport and Direct Peer
+      x-qeli-alias-for: /api/v1/transport/tcp
       summary: "Read TCP session diagnostics"
       description: "Read per-socket Linux TCP samples for the session ID returned by /api/clients."
       x-qeli-ru:
@@ -6693,7 +7448,8 @@ paths:
     post:
       operationId: post-api-transport-office-routes-preview
       tags:
-      - Panel-only methods
+      - Transport and Direct Peer
+      x-qeli-alias-for: /api/v1/transport/office-routes/preview
       summary: "Preview reciprocal subnet routes"
       description: "Calculate missing routes for gateways restricted to the same profile. The preview checks address overlaps and does not commit changes."
       x-qeli-ru:
@@ -6766,7 +7522,8 @@ paths:
     post:
       operationId: post-api-transport-office-routes-apply
       tags:
-      - Panel-only methods
+      - Transport and Direct Peer
+      x-qeli-alias-for: /api/v1/transport/office-routes/apply
       summary: "Save the reviewed subnet routes"
       description: "Save all updates atomically. Send the same profile and gateway order as in preview, with the returned revision. If the plan changed, run preview again. When a write reports published:true, read back the current state before retrying."
       x-qeli-ru:
@@ -6838,12 +7595,13 @@ paths:
     get:
       operationId: get-api-notify-deliveries
       tags:
-      - Panel-only methods
+      - Notifications
+      x-qeli-alias-for: /api/v1/notify/deliveries
       summary: "Read notification delivery history"
-      description: "Up to 20 automatic or test delivery outcomes per channel and process, newest first. The timestamp is the outcome time. Telegram recipients are chat IDs or public handles. Webhook recipients show the host and non-default port. The worker history is null when unavailable."
+      description: "Up to 20 automatic or test delivery outcomes per channel and process, newest first. The timestamp is the outcome time. Telegram recipients are chat IDs or public handles. Webhook recipients show the host and non-default port. The worker history is null when unavailable or after two seconds without a reply."
       x-qeli-ru:
         summary: "История отправки уведомлений"
-        description: "До 20 результатов автоматических и пробных отправок на канал и процесс, от новых к старым. Время относится к результату попытки. Для Telegram указан ID чата или публичное имя, для webhook — хост и нестандартный порт. Если история обработчика недоступна, worker равен null."
+        description: "До 20 результатов автоматических и пробных отправок на канал и процесс, от новых к старым. Время относится к результату попытки. Для Telegram указан ID чата или публичное имя, для webhook — хост и нестандартный порт. Если история обработчика недоступна или ответа нет две секунды, worker равен null."
       security:
       - panelSession: []
       - panelBasic: []
@@ -6896,12 +7654,13 @@ paths:
     get:
       operationId: get-api-logs-operations
       tags:
-      - Panel-only methods
+      - Catalog, status and metrics
+      x-qeli-alias-for: /api/v1/logs/operations
       summary: "Read administrative operations"
-      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available."
+      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available. Entries may include details with masked before and after values."
       x-qeli-ru:
         summary: "Журнал действий администратора"
-        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить."
+        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить. details может содержать значения до и после изменения с маскировкой секретов."
       security:
       - panelSession: []
       - panelBasic: []
@@ -6919,7 +7678,12 @@ paths:
                 "action": "Update user",
                 "target": "gateway-a",
                 "status": 200,
-                "accepted": true
+                "accepted": true,
+                "details": {
+                  "changes": [
+                    {"field": "enabled", "before": "false", "after": "true", "redacted": false}
+                  ]
+                }
               }
             ]
           }
@@ -6979,6 +7743,10 @@ components:
       type: http
       scheme: basic
   schemas:
+    RestartRequest:
+      type: object
+      properties:
+        expected_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
     SessionId:
       type: string
       pattern: '^[0-9]{1,20}$'
@@ -7090,6 +7858,11 @@ components:
       type: object
       required: [telegram, webhook]
       properties:
+        log_discarded:
+          type: integer
+          minimum: 0
+          description: Log messages dropped by the process before filtering when its capture queue was full.
+          x-qeli-ru: Записи журнала, отброшенные до фильтрации из-за переполнения очереди.
         telegram:
           $ref: '#/components/schemas/DeliveryChannel'
         webhook:
@@ -7116,6 +7889,29 @@ components:
                 x-qeli-ru: ID чата или публичное имя Telegram либо хост и необязательный порт webhook. В старых снимках поле может отсутствовать.
               result: {enum: [delivered, http_error, network_error, discarded]}
               http_status: {type: [integer, 'null'], minimum: 100, maximum: 999}
+    HotProfileApplication:
+      type: object
+      required: [reservations, dns, admission, requires_restart]
+      properties:
+        reservations:
+          type: integer
+          minimum: 0
+          description: Number of active profiles whose reservations were updated.
+          x-qeli-ru: Число активных профилей, в которых обновились резервы адресов.
+        dns:
+          type: integer
+          minimum: 0
+          description: Number of active profiles whose DNS proxy settings were updated.
+          x-qeli-ru: Число активных профилей, в которых обновились настройки DNS-прокси.
+        admission:
+          type: integer
+          minimum: 0
+          description: Number of active profiles whose connection admission limits were updated.
+          x-qeli-ru: Число активных профилей, в которых обновились лимиты приёма соединений.
+        requires_restart:
+          type: boolean
+          description: The worker still has pending VPN profile changes.
+          x-qeli-ru: У воркера остались неприменённые настройки профилей VPN.
     OperationJournal:
       type: object
       required: [ok, entries]
@@ -7134,6 +7930,31 @@ components:
               target: {type: [string, 'null']}
               status: {type: integer, minimum: 100, maximum: 999}
               accepted: {type: [boolean, 'null']}
+              details:
+                type: object
+                required: [changes]
+                description: Recorded changes for supported operations. Sensitive values are masked. Older entries and operations without a recorded difference may omit it.
+                x-qeli-ru: Изменения поддерживаемых операций. Секреты маскируются. У старых записей и операций без записанной разницы поле может отсутствовать.
+                properties:
+                  target: {type: string}
+                  truncated: {type: boolean, default: false}
+                  unavailable: {type: boolean, default: false}
+                  changes:
+                    type: array
+                    maxItems: 32
+                    items:
+                      type: object
+                      required: [field, before, after, redacted]
+                      properties:
+                        field: {type: string}
+                        before: {type: [string, 'null']}
+                        after: {type: [string, 'null']}
+                        redacted: {type: boolean}
+              outcome:
+                type: string
+                enum: [saved_unconfirmed, published_unconfirmed, partial_restore]
+                description: A change reached disk or publication began before an error.
+                x-qeli-ru: Изменение попало на диск или началась публикация до ошибки.
     UserRevision:
       type: string
       pattern: '^[a-f0-9]{64}$'
@@ -7168,10 +7989,20 @@ components:
           - type: 'null'
         published:
           type: boolean
+        saved:
+          type: boolean
+          description: The account or group change was saved to disk and worker confirmation is pending or unavailable.
+          x-qeli-ru: Изменение пользователя или группы сохранено на диске, подтверждение от воркера не получено.
+        revision:
+          $ref: '#/components/schemas/UserRevision'
+          description: Saved account revision when a user update has saved true.
+          x-qeli-ru: Ревизия учётной записи после обновления с полем saved true.
         reload_requested:
           type: boolean
         needs_reset:
           type: boolean
+        user_revision:
+          $ref: '#/components/schemas/UserRevision'
         publication_started:
           type: boolean
         rollback_snapshot:
@@ -7231,6 +8062,15 @@ components:
             items:
               type: string
           - type: 'null'
+    GroupTemplateWrite:
+      allOf:
+      - $ref: '#/components/schemas/GroupTemplate'
+      - type: object
+        properties:
+          expected_revision:
+            anyOf:
+            - $ref: '#/components/schemas/UserRevision'
+            - type: 'null'
     BandwidthLimit:
       type: object
       properties:
@@ -7251,6 +8091,10 @@ components:
       properties:
         username:
           type: string
+        revision:
+          $ref: '#/components/schemas/UserRevision'
+          description: Revision of the account in a user list response.
+          x-qeli-ru: Ревизия учётной записи в списке пользователей.
         created_at:
           anyOf:
           - type: integer
@@ -7493,6 +8337,9 @@ components:
           type: boolean
         on_quota_breach:
           type: boolean
+        on_access_revoked:
+          type: boolean
+          default: false
         on_login_lockout:
           type: boolean
         on_auth_lockout:
@@ -7509,6 +8356,21 @@ components:
         on_worker_recovered:
           type: boolean
           default: false
+    NotificationLogFilter:
+      type: object
+      additionalProperties: false
+      required: [level]
+      properties:
+        level:
+          type: string
+          enum: [any, error, warn, info, debug, trace]
+          description: A specific server log level or all emitted levels.
+          x-qeli-ru: Точный уровень журнала сервера или все записываемые уровни.
+        pattern:
+          type: string
+          default: ''
+          description: Rust regular expression matched against the log message. Empty matches every message.
+          x-qeli-ru: Регулярное выражение Rust для текста сообщения. Пустое соответствует любому сообщению.
     NotificationSettings:
       type: object
       properties:
@@ -7520,12 +8382,20 @@ components:
           type: string
         telegram_events:
           $ref: '#/components/schemas/NotificationEvents'
+        telegram_log_filters:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationLogFilter'
         webhook_enabled:
           type: boolean
         webhook_url:
           type: string
         webhook_events:
           $ref: '#/components/schemas/NotificationEvents'
+        webhook_log_filters:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationLogFilter'
         telegram_token_set:
           type: boolean
         telegram_token_hint:
@@ -7541,12 +8411,20 @@ components:
           type: string
         telegram_events:
           $ref: '#/components/schemas/NotificationEvents'
+        telegram_log_filters:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationLogFilter'
         webhook_enabled:
           type: boolean
         webhook_url:
           type: string
         webhook_events:
           $ref: '#/components/schemas/NotificationEvents'
+        webhook_log_filters:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationLogFilter'
         telegram_token:
           type: string
           writeOnly: true
@@ -7607,6 +8485,7 @@ components:
           enum:
           - server_start
           - quota_breach
+          - access_revoked
           - login_lockout
           - auth_lockout
           - restore
@@ -7614,12 +8493,18 @@ components:
           - client_disconnect
           - worker_unavailable
           - worker_recovered
+          - log_entry
           - test
         server:
           type: string
         detail:
           type: string
         text:
+          type: string
+        level:
+          type: string
+          enum: [ERROR, WARN, INFO, DEBUG, TRACE]
+        target:
           type: string
         ts:
           type: integer
@@ -7629,13 +8514,19 @@ components:
       - server
       - text
       - ts
-      if:
-        properties:
-          event:
-            const: test
-      else:
-        required:
-        - detail
+      allOf:
+      - if:
+          properties:
+            event:
+              const: test
+        else:
+          required: [detail]
+      - if:
+          properties:
+            event:
+              const: log_entry
+        then:
+          required: [level, target]
     TokenName:
       type: object
       properties:
@@ -7645,6 +8536,14 @@ components:
           maxLength: 64
       required:
       - name
+    TokenMutation:
+      allOf:
+      - $ref: '#/components/schemas/TokenName'
+      - type: object
+        properties:
+          expected_revision:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{43}$'
     TokenIssue:
       allOf:
       - $ref: '#/components/schemas/TokenName'
@@ -7777,7 +8676,9 @@ components:
           type: string
         allow_reset:
           type: string
-          description: Only the string "true" opts in to rotation.
+          description: The string "true" opts in to rotation and requires expected_user_revision.
+        expected_user_revision:
+          $ref: '#/components/schemas/UserRevision'
       required:
       - user
       additionalProperties:
@@ -7824,6 +8725,20 @@ components:
           pattern: ^[0-9a-f]{64}$
         config:
           $ref: '#/components/schemas/ServerConfigInput'
+        profile_renames:
+          type: array
+          maxItems: 32
+          description: Explicit renames from the saved profile name to its name in config. Preserve the key path and previous ACL names. Changes take effect after a worker restart.
+          x-qeli-ru: Явные переименования из сохранённой конфигурации в новую с сохранением пути ключа и прежних имён для прав. Применяются после перезапуска воркера.
+          items:
+            type: object
+            additionalProperties: false
+            required: [from, to]
+            properties:
+              from:
+                type: string
+              to:
+                type: string
       required:
       - expected_revision
       - config
@@ -8051,6 +8966,20 @@ components:
     ServerConfig:
       type: object
       properties:
+        firewall:
+          $ref: '#/components/schemas/ServerFirewallMode'
+        isolate_profiles:
+          type: boolean
+          default: false
+          description: Opt in to VPN peer isolation between profiles in the Qeli data plane. Omission retains legacy routing.
+          x-qeli-ru: Явно включить изоляцию клиентов разных профилей на уровне Qeli. Без ключа сохраняется прежняя маршрутизация.
+        inter_profile_allow:
+          type: array
+          maxItems: 256
+          items:
+            type: string
+          description: Bidirectional exceptions in profile/user <-> profile/user form.
+          x-qeli-ru: Двусторонние исключения в формате профиль/логин <-> профиль/логин.
         profiles:
           type: array
           items:
@@ -8061,6 +8990,11 @@ components:
           $ref: '#/components/schemas/LoggingConfig'
         web:
           $ref: '#/components/schemas/WebConfig'
+    ServerFirewallMode:
+      type: string
+      enum: [managed, external]
+      description: Server startup firewall ownership; the default is managed.
+      x-qeli-ru: Владелец фаервола при запуске сервера; по умолчанию managed.
     ProfileConfig:
       type: object
       properties:
@@ -8070,6 +9004,14 @@ components:
           type:
           - string
           - 'null'
+        previous_names:
+          type: array
+          maxItems: 32
+          readOnly: true
+          items:
+            type: string
+          description: Previous profile names retained for restricted user ACLs.
+          x-qeli-ru: Прежние имена профиля, сохранённые для пользовательских прав.
         enabled:
           type: boolean
         bind:
@@ -8745,6 +9687,8 @@ components:
     ServerConfigInput:
       type: object
       properties:
+        firewall:
+          $ref: '#/components/schemas/ServerFirewallMode'
         profiles:
           type: array
           items:
@@ -8901,6 +9845,214 @@ components:
           maximum: 9223372036854775807
         brute_force:
           $ref: '#/components/schemas/BruteForceConfig'
+    ProfileSettingsSource:
+      type: string
+      enum: [running, saved]
+      description: Running worker snapshot, or saved INI values when that snapshot is unavailable.
+      x-qeli-ru: Снимок работающего воркера либо настройки из INI, если снимок недоступен.
+    ProfilePendingRestart:
+      type: [boolean, 'null']
+      description: True if saved and running settings differ, false if applied, and null if comparison is unavailable.
+      x-qeli-ru: True при расхождении, false если настройки применены, null если сравнение невозможно.
+    TransportPacketPath:
+      type: object
+      additionalProperties: false
+      description: Worker packet-processing metrics; individual groups may be null.
+      x-qeli-ru: Метрики обработки пакетов воркером; отдельные группы могут быть null.
+      properties:
+        worker_pid: {type: [integer, 'null'], minimum: 0}
+        drops:
+          type: [object, 'null']
+          properties:
+            kernel: {type: integer, minimum: 0}
+            pool: {type: integer, minimum: 0}
+            queue: {type: integer, minimum: 0}
+            oversize: {type: integer, minimum: 0}
+            unsupported: {type: integer, minimum: 0}
+            tun_write: {type: integer, minimum: 0}
+        fragmentation:
+          type: [object, 'null']
+          properties:
+            fragmented_records: {type: integer, minimum: 0}
+            fragments_created: {type: integer, minimum: 0}
+        buffers:
+          type: [array, 'null']
+          maxItems: 32
+          items:
+            type: object
+            properties:
+              requested_receive_bytes: {type: integer, minimum: 0}
+              receive_normalized_bytes: {type: [integer, 'null'], minimum: 0}
+              receive_budget_limited: {type: boolean}
+        tun:
+          type: [object, 'null']
+          properties:
+            pool_budget_bytes: {type: integer, minimum: 0}
+            reader_queue_peak: {type: integer, minimum: 0}
+            writer_queue_peak: {type: integer, minimum: 0}
+    TransportProfileSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        endpoint:
+          type: object
+          properties:
+            transport:
+              type: string
+            address:
+              type: string
+            port:
+              type: integer
+              minimum: 0
+            additional_listeners:
+              type: array
+              items:
+                type: string
+        tunnel:
+          type: object
+          properties:
+            device:
+              type: string
+            ip_mode:
+              type: string
+            address:
+              type: string
+            pool:
+              type: string
+            ipv4_address:
+              type: string
+            ipv6_address:
+              type:
+              - string
+              - 'null'
+            ipv4_pool:
+              type: string
+            ipv6_pool:
+              type: string
+            mtu:
+              type: integer
+              minimum: 0
+            queues:
+              type: integer
+              minimum: 0
+            tx_queue_len:
+              type: integer
+              minimum: 0
+        routing:
+          type: object
+          properties:
+            nat:
+              type: boolean
+            nat_interface:
+              type: string
+            ipv6_mode:
+              type: string
+            ipv6_interface:
+              type: string
+            ipv6_ndp_proxy:
+              type: string
+            ipv6_ndp_proxy_interface:
+              type: string
+            client_to_client:
+              type: boolean
+            peer_direct:
+              type: boolean
+            peer_direct_lan:
+              type: boolean
+            peer_direct_cipher:
+              $ref: '#/components/schemas/PeerCipher'
+            advertised_routes:
+              type: integer
+              minimum: 0
+        dns:
+          type: object
+          properties:
+            enabled:
+              type: boolean
+            listen:
+              type: string
+            listen_ipv6:
+              type:
+              - string
+              - 'null'
+            port:
+              type: integer
+              minimum: 0
+            upstream_protocol:
+              type: string
+            upstreams:
+              type: array
+              items:
+                type: string
+            push_servers:
+              type: array
+              items:
+                type: string
+        wire:
+          type: object
+          properties:
+            mode:
+              type: string
+            fronting:
+              type: string
+            padding:
+              type: boolean
+            fragmentation:
+              type: boolean
+            heartbeat:
+              type: boolean
+            heartbeat_interval_ms:
+              type: integer
+              minimum: 0
+            shaping:
+              type: boolean
+            stealth:
+              type: boolean
+            quic:
+              type: boolean
+            multipath:
+              type: boolean
+            multipath_adaptive:
+              type: boolean
+            max_streams:
+              type: integer
+              minimum: 0
+        buffers:
+          type: object
+          properties:
+            tcp_send:
+              type: integer
+              minimum: 0
+            tcp_recv:
+              type: integer
+              minimum: 0
+            udp_send:
+              type: integer
+              minimum: 0
+            udp_recv:
+              type: integer
+              minimum: 0
+            udp_recv_auto:
+              type: boolean
+            tun_read:
+              type: integer
+              minimum: 0
+        limits:
+          type: object
+          properties:
+            max_clients:
+              type: integer
+              minimum: 0
+            handshake_timeout_secs:
+              type: integer
+              minimum: 0
+            idle_timeout_secs:
+              type: integer
+              minimum: 0
+        roaming:
+          type: object
+          properties:
+            enabled: {type: boolean}
     QueueSnapshot:
       type: object
       properties:
@@ -9182,7 +10334,11 @@ components:
             properties:
               ok: {const: true}
               worker_ok: {const: true}
-          example: {ok: true, worker_ok: true}
+              worker_pid: {type: [integer, 'null'], minimum: 1}
+              supervisor_instance: {type: string}
+              config_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+              enabled_profiles: {const: true}
+          example: {ok: true, worker_ok: true, worker_pid: 1251, supervisor_instance: 83d9036f041bafba67d696575c64b527, enabled_profiles: true}
     WorkerUnavailable:
       description: The worker is unavailable or enabled profiles are not ready. An unavailable token store can also cause HTTP 503.
       x-qeli-ru: Обработчик недоступен или включённые профили ещё не готовы. Недоступное хранилище токенов также может вернуть HTTP 503.
@@ -9195,6 +10351,10 @@ components:
               properties:
                 worker_ok: {type: boolean}
                 kind: {enum: [worker_unavailable, profiles_not_ready]}
+                worker_pid: {type: [integer, 'null'], minimum: 1}
+                supervisor_instance: {type: string}
+                config_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                enabled_profiles: {type: boolean}
           examples:
             workerUnavailable:
               value: {ok: false, worker_ok: false, kind: worker_unavailable, error: data-plane worker unavailable}
@@ -9354,6 +10514,16 @@ components:
                 const: true
               worker_ok:
                 type: boolean
+              firewall:
+                $ref: '#/components/schemas/ServerFirewallMode'
+              session_totals_available:
+                type: boolean
+              supervisor_instance:
+                type: string
+              config_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+              restart_id: {type: [string, 'null']}
+              restart_error:
+                type: [string, 'null']
               version:
                 type: string
               hostname:
@@ -9369,6 +10539,16 @@ components:
               client_count:
                 type: integer
                 minimum: 0
+              bytes_sent:
+                type: integer
+                minimum: 0
+                description: Total bytes sent to all active clients.
+                x-qeli-ru: Всего байтов отправлено всем активным клиентам.
+              bytes_recv:
+                type: integer
+                minimum: 0
+                description: Total bytes received from all active clients.
+                x-qeli-ru: Всего байтов получено от всех активных клиентов.
               profiles:
                 type: array
                 items:
@@ -9383,6 +10563,14 @@ components:
                       minimum: 0
                     bind:
                       $ref: '#/components/schemas/BindConfig'
+                    settings_source:
+                      $ref: '#/components/schemas/ProfileSettingsSource'
+                    runtime_available:
+                      type: boolean
+                      description: True when the profile settings came from the running worker.
+                      x-qeli-ru: "True, если настройки профиля получены от работающего воркера."
+                    pending_restart:
+                      $ref: '#/components/schemas/ProfilePendingRestart'
                     roaming:
                       type: object
                       properties:
@@ -9462,7 +10650,7 @@ components:
           example:
             ok: true
             worker_ok: true
-            version: 0.8.6
+            version: 0.8.7
             hostname: vpn-1
             update_check: false
             install_kind: deb
@@ -9476,6 +10664,9 @@ components:
                 address: 0.0.0.0
                 port: 8448
                 listen: []
+              settings_source: running
+              runtime_available: true
+              pending_restart: false
               roaming:
                 name: main
                 enabled: false
@@ -9572,6 +10763,10 @@ components:
                 clients:
                   type: integer
                   minimum: 0
+                worker_responding:
+                  type: boolean
+                session_totals_available:
+                  type: boolean
               required:
               - ok
               - t
@@ -9713,6 +10908,8 @@ components:
                   const: true
                 worker_ok:
                   type: boolean
+                session_totals_available:
+                  type: boolean
                 generated_at_ms:
                   type: integer
                   minimum: 0
@@ -9740,6 +10937,9 @@ components:
                     dropped:
                       type: integer
                       minimum: 0
+                    dropped_last_60s:
+                      type: [integer, 'null']
+                      minimum: 0
                 profiles:
                   type: array
                   items:
@@ -9754,6 +10954,30 @@ components:
                         - unavailable
                         - ready
                         - active
+                      listeners_ready:
+                        type: [boolean, 'null']
+                      settings_source:
+                        $ref: '#/components/schemas/ProfileSettingsSource'
+                      runtime_available:
+                        type: boolean
+                        description: True when the profile settings came from the running worker.
+                        x-qeli-ru: "True, если настройки профиля получены от работающего воркера."
+                      pending_restart:
+                        $ref: '#/components/schemas/ProfilePendingRestart'
+                      saved_enabled:
+                        type: [boolean, 'null']
+                        description: Whether the saved profile is enabled; null if it is absent from the INI.
+                        x-qeli-ru: Включён ли сохранённый профиль; null, если его нет в INI.
+                      saved_settings:
+                        anyOf:
+                        - $ref: '#/components/schemas/TransportProfileSettings'
+                        - type: 'null'
+                        description: Saved public settings when a restart is pending and the profile still exists on disk.
+                        x-qeli-ru: Публичные настройки из INI при ожидающем перезапуске, если профиль ещё существует.
+                      packet_path:
+                        anyOf:
+                        - $ref: '#/components/schemas/TransportPacketPath'
+                        - type: 'null'
                       sessions:
                         type: integer
                         minimum: 0
@@ -9772,6 +10996,9 @@ components:
                       dropped:
                         type: integer
                         minimum: 0
+                      dropped_last_60s:
+                        type: [integer, 'null']
+                        minimum: 0
                       udp_receive_queue:
                         anyOf:
                         - $ref: '#/components/schemas/QueueSnapshot'
@@ -9787,166 +11014,29 @@ components:
                               - info
                               - warning
                               - critical
+                            code:
+                              type: string
                             message:
                               type: string
                           required:
                           - severity
                           - message
                       endpoint:
-                        type: object
-                        properties:
-                          transport:
-                            type: string
-                          address:
-                            type: string
-                          port:
-                            type: integer
-                            minimum: 0
-                          additional_listeners:
-                            type: array
-                            items:
-                              type: string
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/endpoint'
                       tunnel:
-                        type: object
-                        properties:
-                          device:
-                            type: string
-                          ip_mode:
-                            type: string
-                          address:
-                            type: string
-                          pool:
-                            type: string
-                          ipv4_address:
-                            type: string
-                          ipv6_address:
-                            type:
-                            - string
-                            - 'null'
-                          ipv4_pool:
-                            type: string
-                          ipv6_pool:
-                            type: string
-                          mtu:
-                            type: integer
-                            minimum: 0
-                          queues:
-                            type: integer
-                            minimum: 0
-                          tx_queue_len:
-                            type: integer
-                            minimum: 0
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/tunnel'
                       routing:
-                        type: object
-                        properties:
-                          nat:
-                            type: boolean
-                          nat_interface:
-                            type: string
-                          ipv6_mode:
-                            type: string
-                          ipv6_interface:
-                            type: string
-                          ipv6_ndp_proxy:
-                            type: string
-                          ipv6_ndp_proxy_interface:
-                            type: string
-                          client_to_client:
-                            type: boolean
-                          peer_direct:
-                            type: boolean
-                          peer_direct_lan:
-                            type: boolean
-                          peer_direct_cipher:
-                            $ref: '#/components/schemas/PeerCipher'
-                          advertised_routes:
-                            type: integer
-                            minimum: 0
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/routing'
                       dns:
-                        type: object
-                        properties:
-                          enabled:
-                            type: boolean
-                          listen:
-                            type: string
-                          listen_ipv6:
-                            type:
-                            - string
-                            - 'null'
-                          port:
-                            type: integer
-                            minimum: 0
-                          upstream_protocol:
-                            type: string
-                          upstreams:
-                            type: array
-                            items:
-                              type: string
-                          push_servers:
-                            type: array
-                            items:
-                              type: string
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/dns'
                       wire:
-                        type: object
-                        properties:
-                          mode:
-                            type: string
-                          fronting:
-                            type: string
-                          padding:
-                            type: boolean
-                          fragmentation:
-                            type: boolean
-                          heartbeat:
-                            type: boolean
-                          heartbeat_interval_ms:
-                            type: integer
-                            minimum: 0
-                          shaping:
-                            type: boolean
-                          stealth:
-                            type: boolean
-                          quic:
-                            type: boolean
-                          multipath:
-                            type: boolean
-                          multipath_adaptive:
-                            type: boolean
-                          max_streams:
-                            type: integer
-                            minimum: 0
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/wire'
                       buffers:
-                        type: object
-                        properties:
-                          tcp_send:
-                            type: integer
-                            minimum: 0
-                          tcp_recv:
-                            type: integer
-                            minimum: 0
-                          udp_send:
-                            type: integer
-                            minimum: 0
-                          udp_recv:
-                            type: integer
-                            minimum: 0
-                          udp_recv_auto:
-                            type: boolean
-                          tun_read:
-                            type: integer
-                            minimum: 0
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/buffers'
                       limits:
-                        type: object
-                        properties:
-                          max_clients:
-                            type: integer
-                            minimum: 0
-                          handshake_timeout_secs:
-                            type: integer
-                            minimum: 0
-                          idle_timeout_secs:
-                            type: integer
-                            minimum: 0
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/limits'
+                      roaming:
+                        $ref: '#/components/schemas/TransportProfileSettings/properties/roaming'
               required:
               - ok
               - worker_ok
@@ -9957,6 +11047,7 @@ components:
           example:
             ok: true
             worker_ok: true
+            session_totals_available: true
             generated_at_ms: 1796724000000
             summary:
               profiles: 1
@@ -9966,15 +11057,25 @@ components:
               bytes_sent: 420000
               bytes_recv: 180000
               dropped: 0
+              dropped_last_60s: 0
             profiles:
             - name: main
               status: active
+              listeners_ready: true
+              settings_source: running
+              runtime_available: true
+              pending_restart: false
+              saved_enabled: true
+              saved_settings: null
+              packet_path: null
+              roaming: {enabled: false}
               sessions: 2
               direct_pairs: 1
               streams: 2
               bytes_sent: 420000
               bytes_recv: 180000
               dropped: 0
+              dropped_last_60s: 0
               udp_receive_queue: null
               alerts: []
               endpoint:
@@ -10299,6 +11400,11 @@ components:
                       online_sessions:
                         type: integer
                         minimum: 0
+                      active_addresses:
+                        type: array
+                        description: Unique VPN addresses assigned to the account's active sessions.
+                        x-qeli-ru: Уникальные VPN-адреса активных сессий этой учётной записи.
+                        items: {type: string}
               required:
               - ok
               - usage
@@ -10329,13 +11435,18 @@ components:
                   const: true
                 message:
                   type: string
+                revision:
+                  type: string
+                  pattern: '^[a-f0-9]{64}$'
               required:
               - ok
               - message
+              - revision
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
             message: limits for 'alice' updated
+            revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     PostApiV1UsageUsernameReset:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -10866,6 +11977,10 @@ components:
                   type: object
                   additionalProperties:
                     $ref: '#/components/schemas/GroupTemplate'
+                revisions:
+                  type: object
+                  additionalProperties:
+                    $ref: '#/components/schemas/UserRevision'
               required:
               - ok
               - groups
@@ -10998,7 +12113,24 @@ components:
                   type:
                   - string
                   - 'null'
+                hot_applied:
+                  anyOf:
+                  - $ref: '#/components/schemas/HotProfileApplication'
+                  - type: 'null'
+                  description: Result of applying compatible VPN settings, or null when no live application report is available.
+                  x-qeli-ru: Результат применения совместимых настроек VPN на ходу либо null, если отчёта нет.
+                warning:
+                  type: [string, 'null']
+                  description: Publication warning when durability could not be confirmed, or null.
+                  x-qeli-ru: Предупреждение, если запись на диск не удалось подтвердить, либо null.
+                requires_restart:
+                  type: boolean
+                  description: Whether any saved changes still require a restart. Follow needs_full_restart when present.
+                  x-qeli-ru: Нужно ли перезапустить Qeli для оставшихся изменений. Учитывайте needs_full_restart, если это поле есть.
               required:
+              - hot_applied
+              - warning
+              - requires_restart
               - ok
               - needs_full_restart
               - web_settings_applied
@@ -11009,9 +12141,12 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            hot_applied: null
+            warning: null
+            requires_restart: false
             needs_full_restart: false
             web_settings_applied: true
-            message: config saved — web/panel settings applied live; restart to apply profile/bind/tun changes
+            message: Configuration saved. The running VPN settings are current.
             path: /etc/qeli/server.conf
             revision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
             snapshot: 1796724000-aaaaaaaaaaaa.conf
@@ -11129,7 +12264,24 @@ components:
                   type: boolean
                 message:
                   type: string
+                hot_applied:
+                  anyOf:
+                  - $ref: '#/components/schemas/HotProfileApplication'
+                  - type: 'null'
+                  description: Result of applying compatible VPN settings, or null when no live application report is available.
+                  x-qeli-ru: Результат применения совместимых настроек VPN на ходу либо null, если отчёта нет.
+                warning:
+                  type: [string, 'null']
+                  description: Publication warning when durability could not be confirmed, or null.
+                  x-qeli-ru: Предупреждение, если запись на диск не удалось подтвердить, либо null.
+                requires_restart:
+                  type: boolean
+                  description: Whether any saved changes still require a restart. Follow needs_full_restart when present.
+                  x-qeli-ru: Нужно ли перезапустить Qeli для оставшихся изменений. Учитывайте needs_full_restart, если это поле есть.
               required:
+              - hot_applied
+              - warning
+              - requires_restart
               - ok
               - profile
               - sid
@@ -11142,6 +12294,9 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            hot_applied: null
+            warning: null
+            requires_restart: true
             profile:
               name: plain
               enabled: true
@@ -11232,7 +12387,24 @@ components:
                   type:
                   - string
                   - 'null'
+                hot_applied:
+                  anyOf:
+                  - $ref: '#/components/schemas/HotProfileApplication'
+                  - type: 'null'
+                  description: Result of applying compatible VPN settings, or null when no live application report is available.
+                  x-qeli-ru: Результат применения совместимых настроек VPN на ходу либо null, если отчёта нет.
+                warning:
+                  type: [string, 'null']
+                  description: Publication warning when durability could not be confirmed, or null.
+                  x-qeli-ru: Предупреждение, если запись на диск не удалось подтвердить, либо null.
+                requires_restart:
+                  type: boolean
+                  description: Whether any saved changes still require a restart. Follow needs_full_restart when present.
+                  x-qeli-ru: Нужно ли перезапустить Qeli для оставшихся изменений. Учитывайте needs_full_restart, если это поле есть.
               required:
+              - hot_applied
+              - warning
+              - requires_restart
               - ok
               - needs_full_restart
               - web_settings_applied
@@ -11243,6 +12415,9 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            hot_applied: null
+            warning: null
+            requires_restart: true
             needs_full_restart: false
             web_settings_applied: true
             message: raw config saved (comments preserved) — web/panel settings applied live; restart to apply profile/bind/tun
@@ -11314,7 +12489,24 @@ components:
                   - 'null'
                 needs_full_restart:
                   type: boolean
+                hot_applied:
+                  anyOf:
+                  - $ref: '#/components/schemas/HotProfileApplication'
+                  - type: 'null'
+                  description: Result of applying compatible VPN settings, or null when no live application report is available.
+                  x-qeli-ru: Результат применения совместимых настроек VPN на ходу либо null, если отчёта нет.
+                warning:
+                  type: [string, 'null']
+                  description: Publication warning when durability could not be confirmed, or null.
+                  x-qeli-ru: Предупреждение, если запись на диск не удалось подтвердить, либо null.
+                requires_restart:
+                  type: boolean
+                  description: Whether any saved changes still require a restart. Follow needs_full_restart when present.
+                  x-qeli-ru: Нужно ли перезапустить Qeli для оставшихся изменений. Учитывайте needs_full_restart, если это поле есть.
               required:
+              - hot_applied
+              - warning
+              - requires_restart
               - ok
               - message
               - web_settings_applied
@@ -11325,6 +12517,9 @@ components:
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            hot_applied: null
+            warning: null
+            requires_restart: true
             message: Configuration snapshot restored — restart to apply it.
             web_settings_applied: true
             revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -11344,6 +12539,10 @@ components:
                   const: true
                 message:
                   type: string
+                worker_pid: {type: integer, minimum: 0}
+                supervisor_instance: {type: string}
+                config_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                enabled_profiles: {type: boolean}
               required:
               - ok
               - message
@@ -11351,6 +12550,9 @@ components:
           example:
             ok: true
             message: worker restarting
+            worker_pid: 1247
+            supervisor_instance: 83d9036f041bafba67d696575c64b527
+            enabled_profiles: true
     PostApiV1ServerFullRestart:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -11366,6 +12568,9 @@ components:
                   type: string
                 message:
                   type: string
+                supervisor_instance: {type: string}
+                config_revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+                restart_id: {type: string, pattern: '^[0-9a-f]{32}$'}
               required:
               - ok
               - unit
@@ -11375,6 +12580,7 @@ components:
             ok: true
             unit: qeli.service
             message: full restart requested — the panel will reconnect in a few seconds
+            supervisor_instance: 83d9036f041bafba67d696575c64b527
     GetApiV1Identity:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -11512,6 +12718,7 @@ components:
               telegram_events:
                 on_server_start: true
                 on_quota_breach: true
+                on_access_revoked: false
                 on_login_lockout: true
                 on_auth_lockout: true
                 on_restore: true
@@ -11522,6 +12729,7 @@ components:
               webhook_events:
                 on_server_start: true
                 on_quota_breach: true
+                on_access_revoked: false
                 on_login_lockout: true
                 on_auth_lockout: true
                 on_restore: true
@@ -11560,6 +12768,7 @@ components:
               telegram_events:
                 on_server_start: true
                 on_quota_breach: true
+                on_access_revoked: false
                 on_login_lockout: true
                 on_auth_lockout: true
                 on_restore: true
@@ -11570,6 +12779,7 @@ components:
               webhook_events:
                 on_server_start: true
                 on_quota_breach: true
+                on_access_revoked: false
                 on_login_lockout: true
                 on_auth_lockout: true
                 on_restore: true
@@ -11636,9 +12846,8 @@ components:
           example:
             ok: true
             message: restored 6 file(s) into /etc/qeli (pre-restore backup saved to /etc/qeli/.pre-restore-1796724000-2311-1.tgz).
-              This is an OVERLAY — files that exist now but are NOT in the archive were left in place, so anything
-              created after the backup survives. Re-run with `?exact=1` for a true rollback. Restart the server
-              to apply.
+              OVERLAY restore — files in the archive replaced their live copies. Files absent from the archive
+              were kept. User records are not merged. Restart the server to apply.
     GetApiV1ClientProfiles:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -11695,6 +12904,10 @@ components:
                         type: boolean
                       tun_ip:
                         type: string
+                      diagnostics_stale:
+                        type: boolean
+                      cleanup_error:
+                        type: string
                       diagnostics:
                         type: object
                         properties:
@@ -11729,6 +12942,8 @@ components:
                             type:
                             - object
                             - 'null'
+                          details_truncated:
+                            type: boolean
                           stats:
                             type: object
               required:
@@ -11766,16 +12981,21 @@ components:
                   const: true
                 name:
                   type: string
+                revision:
+                  type: string
+                  pattern: ^[0-9a-f]{64}$
                 requires_reconnect:
                   type: boolean
               required:
               - ok
               - name
+              - revision
               - requires_reconnect
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
             name: branch
+            revision: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
             requires_reconnect: false
     PostApiV1ClientImport:
       description: Response from Qeli.
@@ -12056,6 +13276,9 @@ components:
                     issued_at:
                       type: integer
                       minimum: 0
+                    revision:
+                      type: string
+                      pattern: '^[A-Za-z0-9_-]{43}$'
             required:
             - ok
             - tokens

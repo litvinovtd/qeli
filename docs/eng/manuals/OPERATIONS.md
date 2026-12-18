@@ -4,8 +4,8 @@ Separate scenario: [client → A → B chain](../scenarios/CHAINED-SERVERS.md) i
 with a startup section and checks of each server's own Internet access. Repeated INI
 hooks, restarts and reboots passed [17 scenarios](../reports/CHAINED-SERVERS-HOOKS-2026-10-30.md).
 
-> **Documentation status:** current development tree **0.8.6**; planned full-IPv6 release **0.8.6**;
-> package version covered by this guide **0.8.6**.
+> **Documentation status:** current development tree **0.8.7**; planned full-IPv6 release **0.8.7**;
+> package version covered by this guide **0.8.7**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -116,9 +116,20 @@ the right things by itself:
 sudo ./update-qeli-server.sh
 ```
 
-The updater holds a transaction lock in root-owned0700 `/run/qeli-updater`. A second updater refuses while the first is running. It selects the host architecture's release package, checks SHA256SUMS, validates Package/Version/Architecture and installs it. A restart failure, missing/zero MainPID or changed MainPID during the2+3-second observation enters rollback; an active stable supervisor does not establish VPN readiness.
+The updater holds a transaction lock in the private `/run/qeli-updater`
+directory. It checks the package architecture, version and checksum. After the
+restart it requires two consecutive samples from the same supervisor and VPN
+worker. `qeli server-ready --supervisor-pid PID` checks all enabled listeners
+over the local control socket, even when the panel is disabled. A current worker
+can also confirm an intentional configuration with all profiles disabled.
 
-It saves the old binary and uses the previous package from root-owned0700 `/var/cache/qeli` for rollback, matching the installed Debian version including revision. A package downgrade must report the expected configured dpkg identity and pass the same health check. If no usable old package exists or downgrade fails, binary-only restoration is the last resort: it warns that dpkg may still record the newer version. Recovery returns nonzero because the update failed. Reinstall the previous package to reconcile metadata; do not treat a restored binary as a complete downgrade.
+If the update fails, the updater reinstalls the previous package from
+`/var/cache/qeli`. A same-version reinstall replaces its cache entry only
+after readiness is confirmed. Rollback uses the same readiness check and
+returns a nonzero exit code to report the failed update. If only a binary
+backup is available, the updater restores it and warns that dpkg may still
+record the newer package. The probe requires `server-ready` in the candidate or
+installed package. Older workers that support `ready` can still be checked after rollback.
 
 `QELI_FORCE=1` reinstalls even the current version. For an offline package:
 
@@ -133,7 +144,7 @@ SHA256SUMS from the same release establish integrity against its metadata, not i
 To verify a downloaded amd64 package before manual installation, use GitHub CLI against this repository. The filename below refers to the version covered by this guide; availability depends on publication. Failed verification means the package has not passed this provenance check.
 
 ```bash
-gh attestation verify qeli_0.8.6_amd64.deb --repo litvinovtd/qeli
+gh attestation verify qeli_0.8.7_amd64.deb --repo litvinovtd/qeli
 ```
 
 The [0.8.6 certification matrix](../../../release/certification/0.8.6.json)
@@ -218,13 +229,12 @@ Select the container tag in `image:`; it is not inferred
 from the version of an installed `.deb` or APK.
 See [release/docker/README.md](../../../release/docker/README.md) for details.
 
-> **`update-qeli-server.sh` does handle Docker — with one caveat.** It finds the container
-> under either name, `qeli` or `qeli-server` (the latter is what the bundled compose
-> creates), pulls **the image the container actually runs**, and recreates it with
-> `docker compose up -d` — a plain `docker restart` would keep the old image. But when that
-> image is local (`qeli:latest`, no registry) there is nothing to pull, so the script
-> **stops with an explanation** instead of reporting an update that never happened. Rebuild
-> with the command above in that case.
+> The updater finds `qeli` or `qeli-server` and pulls the configured image.
+> For Compose it recovers the original project, directory, files and service
+> from the container labels. After recreating the service, it verifies that
+> the running container uses the pulled image ID. It refuses a changed
+> Compose image or a locally built image without a registry. Rebuild local
+> images manually.
 
 > **The client role in Docker needs `dns = off`.** `/etc/resolv.conf` is a bind mount in
 > the container, so the default `dns = tunnel` fails with EBUSY and reconnect-loops. The

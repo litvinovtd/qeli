@@ -11,12 +11,26 @@ mod notify;
 mod offices;
 mod paths;
 mod preflight;
+mod profile_config;
 mod share;
 mod status;
 mod system;
 mod transport;
 mod usage;
 mod users;
+pub(crate) use config::save_user_ip_reservations;
+// Request-local journal context crosses the blocking transaction and worker boundaries.
+pub(crate) use super::audit::changes::{
+    capture as capture_audit, inherit as inherit_audit, receive as receive_audit,
+    request as request_audit, update_users as audited_users_update,
+};
+pub(crate) use super::audit::retain_audited_response;
+pub(crate) use hash::bounded_hash;
+pub(crate) use profile_config::{
+    worker_publish as publish_profile_config, worker_restart_required as profile_restart_required,
+    Request as ProfileConfigRequest,
+};
+pub(crate) use users::{check_user_revision, gen_password, user_revision, UserRevisionConflict};
 pub(in crate::web) mod v1;
 
 use crate::server::ServerState;
@@ -29,37 +43,7 @@ use std::sync::Arc;
 
 pub(super) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, Copy)]
-struct Pagination {
-    page: u32,
-    per_page: u32,
-}
-
-impl Pagination {
-    fn optional(page: Option<u32>, per_page: Option<u32>) -> Result<Option<Self>, &'static str> {
-        if page.is_none() && per_page.is_none() {
-            return Ok(None);
-        }
-        let page = page.unwrap_or(1);
-        let per_page = per_page.unwrap_or(50);
-        if page == 0 || !(1..=200).contains(&per_page) {
-            return Err("page must be at least 1 and per_page must be between 1 and 200");
-        }
-        Ok(Some(Self { page, per_page }))
-    }
-
-    fn apply<T>(self, rows: Vec<T>) -> (Vec<T>, Value) {
-        let total = rows.len();
-        let per_page = self.per_page as usize;
-        let offset = (self.page as usize - 1).saturating_mul(per_page).min(total);
-        let page_rows = rows.into_iter().skip(offset).take(per_page).collect();
-        (
-            page_rows,
-            json!({"page": self.page, "per_page": self.per_page,
-            "total": total, "pages": total.div_ceil(per_page)}),
-        )
-    }
-}
+use crate::server::control::Pagination;
 
 #[cfg(test)]
 #[test]
@@ -80,6 +64,17 @@ fn pagination_only_changes_explicitly_paged_requests() {
     let (rows, metadata) = far.apply(vec!["alice"]);
     assert!(rows.is_empty());
     assert_eq!(metadata["total"], 1);
+}
+
+/// Keep filesystem transactions off the async executor. A separate permit pool
+/// lets a panel write await its worker reply while control-socket writes progress.
+async fn user_transaction<F>(transaction: F) -> Result<F::Output, String>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    crate::server::control::run_user_transaction(&WRITES, transaction).await
 }
 
 /// Mutation endpoints must distinguish a missing field from a malformed body.
@@ -150,6 +145,10 @@ pub fn routes() -> Router<Arc<ServerState>> {
         .route("/users", post(users::create_user))
         .route("/users/{username}", get(users::get_user))
         .route("/users/{username}/peer-policy", get(users::peer_policy))
+        .route(
+            "/users/{username}/ip-reservations",
+            put(config::put_user_ip_reservations),
+        )
         .route("/users/{username}", put(users::update_user))
         .route("/users/{username}", delete(users::delete_user))
         .route("/users/{username}/enable", post(users::enable_user))
@@ -249,10 +248,25 @@ pub(super) async fn current_server_config(
 pub(super) async fn current_server_config_with_revision(
     state: &Arc<ServerState>,
 ) -> Result<(crate::config::server::ServerConfig, String), String> {
+    current_server_config_snapshot(state)
+        .await
+        .map(|(config, revision, _)| (config, revision))
+}
+
+pub(super) async fn current_server_config_snapshot(
+    state: &Arc<ServerState>,
+) -> Result<
+    (
+        crate::config::server::ServerConfig,
+        String,
+        Option<crate::server::ConfigSourceSnapshot>,
+    ),
+    String,
+> {
     let path = state.config_path.lock().await.clone();
     let Some(path) = path else {
         let raw = state.config.to_ini_string();
-        return Ok((state.config.clone(), config::config_revision(&raw)));
+        return Ok((state.config.clone(), config::config_revision(&raw), None));
     };
     let source = crate::server::read_config_source(&path)
         .map_err(|error| format!("cannot read current server config '{}': {error}", path))?;
@@ -267,6 +281,9 @@ pub(super) async fn current_server_config_with_revision(
         ));
     }
     source
+        .validate_firewall_mode_trust(&config)
+        .map_err(|error| error.to_string())?;
+    source
         .validate_users_file_trust(&config)
         .map_err(|error| error.to_string())?;
     source
@@ -277,7 +294,7 @@ pub(super) async fn current_server_config_with_revision(
             .validate_identity_key_trust(profile)
             .map_err(|error| error.to_string())?;
     }
-    Ok((config, config::config_revision(source.text())))
+    Ok((config, config::config_revision(source.text()), Some(source)))
 }
 
 /// Load exactly the users union the data-plane will use for this config: the external

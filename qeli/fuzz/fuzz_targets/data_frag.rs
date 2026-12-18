@@ -83,21 +83,21 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(limited.push(&parts[0], &key).unwrap(), None);
         }
         let excess = fragment_record(&pressure, &key, u64::MAX, 16 * 1024).unwrap();
+        // Capacity pressure evicts the oldest other partial, not the incoming record.
+        assert_eq!(limited.push(&excess[0], &key), Ok(None));
         assert_eq!(
-            limited.push(&excess[0], &key),
-            Err(DataFragError::ResourceLimit)
+            limited.push(&excess[1], &key).unwrap().as_deref(),
+            Some(pressure.as_slice())
         );
-        // Exceeding the byte cap drops this partial, releasing one slot and its bytes.
-        assert_eq!(
-            limited.push(&pending[0][1], &key),
-            Err(DataFragError::ResourceLimit)
-        );
-        for parts in pending.iter().skip(1) {
+        // Admitting and completing the new record evicted the two oldest
+        // partials at the record and byte caps, while later records survived.
+        assert_eq!(limited.push(&pending[0][1], &key), Ok(None));
+        assert_eq!(limited.push(&pending[1][1], &key), Ok(None));
+        for parts in pending.iter().skip(2) {
             assert_eq!(
                 limited.push(&parts[1], &key).unwrap().as_deref(),
                 Some(pressure.as_slice())
             );
         }
-        complete(&mut limited, &excess, &key, &pressure, false);
     }
 });

@@ -487,6 +487,26 @@ class TransportCoreEventTest {
     }
 
     @Test
+    fun encodesMappedIpv4AsCanonicalPathAddresses() {
+        val payload = org.json.JSONObject(
+            TransportCoreEventCodec.encodePathUpdate(
+                generation = 12,
+                updateId = 4,
+                platformPathId = "android:456",
+                reason = "wake",
+                networkToken = "456",
+                interfaceIndex = 9,
+                localAddresses = listOf("::ffff:192.0.2.30"),
+                resolvedAddresses = listOf("::ffff:c633:6414", "2001:db8::20"),
+            )
+        )
+        assertEquals("192.0.2.30", payload.getJSONArray("local_addresses").getString(0))
+        val resolved = payload.getJSONArray("resolved_addresses")
+        assertEquals("198.51.100.20", resolved.getJSONObject(0).getString("address"))
+        assertEquals("2001:db8::20", resolved.getJSONObject(1).getString("address"))
+    }
+
+    @Test
     fun encodesGenerationScopedWakePathUpdate() {
         val payload = org.json.JSONObject(
             TransportCoreEventCodec.encodePathUpdate(

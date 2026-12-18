@@ -1,4 +1,5 @@
 use crate::config::users::{GroupTemplate, UserEntry, UserRoute, UsersDb};
+use crate::server::control::{ExpectedUserState, UserStateRequest};
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
 use axum::extract::{Path, Query, State};
@@ -298,6 +299,41 @@ pub(super) async fn reload_worker(state: &Arc<ServerState>) -> bool {
     false
 }
 
+async fn confirm_worker_state(
+    state: &Arc<ServerState>,
+    username: &str,
+    users_file: String,
+    expected: ExpectedUserState,
+) -> anyhow::Result<()> {
+    crate::server::control::supervised_command(
+        state,
+        json!({
+            "cmd": "reload-user-state",
+            "username": username,
+            "user_state": UserStateRequest { users_file, expected },
+        }),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn confirm_saved_change(
+    state: &Arc<ServerState>,
+    username: &str,
+    users_file: String,
+    expected: ExpectedUserState,
+    message: String,
+) -> Json<Value> {
+    match confirm_worker_state(state, username, users_file, expected).await {
+        Ok(()) => Json(json!({"ok": true, "message": message})),
+        Err(error) => Json(json!({
+            "ok": false,
+            "saved": true,
+            "error": format!("{message} on disk. VPN worker did not confirm the change: {error}")
+        })),
+    }
+}
+
 /// Distinguish a pre-publication refusal from a published but unsynced INI.
 /// Refresh the panel and request worker reload after publication even when the
 /// API returns failure: the file now contains the candidate's permissions.
@@ -331,33 +367,25 @@ pub(super) async fn users_write_failure(
     json!({"ok": false, "error": message, "published": published, "reload_requested": reload_requested})
 }
 
-/// Send a command to the worker's control socket (for live effects on active
-/// sessions: kick / set-bandwidth). Best-effort — ignored if the worker is down.
-async fn worker_control(cmd: Value) {
-    let _ = crate::server::control::send_command(
-        &crate::server::control::control_socket_path(),
-        &cmd.to_string(),
-    )
-    .await;
-}
-
 #[derive(serde::Deserialize)]
 pub struct UserListQuery {
     page: Option<u32>,
     per_page: Option<u32>,
 }
 
-fn user_revision(user: &UserEntry) -> String {
+pub(crate) fn user_revision(user: &UserEntry) -> String {
     // Include password updates even though the public JSON deliberately omits
     // credentials. Canonicalize maps so a fresh parse has the same revision.
     let mut public = json!(user);
     public.sort_all_objects();
-    super::config::config_revision(
-        &json!([public, &user.password_hash, &user.password_enc]).to_string(),
-    )
+    let mut revision = vec![public, json!(user.password_hash), json!(user.password_enc)];
+    if let Some(id) = &user.usage_id {
+        revision.push(json!(id));
+    }
+    super::config::config_revision(&json!(revision).to_string())
 }
 
-fn valid_user_revision(revision: &str) -> bool {
+pub(super) fn valid_user_revision(revision: &str) -> bool {
     revision.len() == 64
         && revision
             .bytes()
@@ -390,20 +418,31 @@ fn user_revision_is_stable_and_checks_credential_changes() {
     assert!(check_user_revision(None, Some(&entry)).is_ok());
 }
 
-fn invalid_user_revision() -> Json<Value> {
+pub(super) fn invalid_user_revision() -> Json<Value> {
     Json(
         json!({"ok": false, "kind": "invalid_user_revision", "error": "Expected a valid user revision"}),
     )
 }
 
+pub(super) fn user_revision_header(headers: &HeaderMap) -> Result<Option<&str>, Json<Value>> {
+    match headers.get("x-qeli-revision").map(|value| value.to_str()) {
+        None => Ok(None),
+        Some(Ok(revision)) if valid_user_revision(revision) => Ok(Some(revision)),
+        _ => Err(invalid_user_revision()),
+    }
+}
+
+pub(crate) const USER_REVISION_CONFLICT: &str =
+    "The user changed or was removed. Reload and review before retrying.";
+
 #[derive(Debug, thiserror::Error)]
-#[error("The user changed or was removed. Reload and review before retrying.")]
-struct UserRevisionConflict {
+#[error("{USER_REVISION_CONFLICT}")]
+pub(crate) struct UserRevisionConflict {
     current: Option<String>,
 }
 
 impl UserRevisionConflict {
-    fn response(&self) -> Json<Value> {
+    pub(super) fn response(&self) -> Json<Value> {
         Json(
             json!({"ok": false, "kind": "user_revision_conflict", "error": self.to_string(),
             "current_revision": self.current}),
@@ -411,7 +450,7 @@ impl UserRevisionConflict {
     }
 }
 
-fn check_user_revision(
+pub(crate) fn check_user_revision(
     expected: Option<&str>,
     current: Option<&UserEntry>,
 ) -> Result<(), UserRevisionConflict> {
@@ -422,6 +461,16 @@ fn check_user_revision(
         }
     }
     Ok(())
+}
+
+fn listed_users(rows: Vec<UserEntry>) -> Vec<Value> {
+    rows.into_iter()
+        .map(|user| {
+            let mut item = json!(user);
+            item["revision"] = json!(user_revision(&user));
+            item
+        })
+        .collect()
 }
 
 pub async fn list_users(
@@ -441,11 +490,11 @@ pub async fn list_users(
         users.users.sort_by(|a, b| a.username.cmp(&b.username));
         let (rows, page) = pagination.apply(users.users);
         return Ok(Json(
-            json!({ "ok": true, "users": rows, "groups": users.groups, "pagination": page }),
+            json!({ "ok": true, "users": listed_users(rows), "groups": users.groups, "pagination": page }),
         ));
     }
     Ok(Json(
-        json!({ "ok": true, "users": users.users, "groups": users.groups }),
+        json!({ "ok": true, "users": listed_users(users.users), "groups": users.groups }),
     ))
 }
 
@@ -502,6 +551,15 @@ pub async fn create_user(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Json(body): Json<serde_json::Value>,
+) -> Result<Json<Value>, AuthError> {
+    super::user_transaction(create_user_transaction(state, body))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn create_user_transaction(
+    state: Arc<ServerState>,
+    body: Value,
 ) -> Result<Json<Value>, AuthError> {
     if let Err(error) = validate_user_body(&body) {
         return Ok(Json(super::err_json(error)));
@@ -574,6 +632,9 @@ pub async fn create_user(
             username
         ))));
     }
+    if let Err(error) = config.ensure_inter_profile_account_unreferenced(&username) {
+        return Ok(Json(super::err_json(error.to_string())));
+    }
     if let Some(ip) = static_ip.as_deref() {
         if let Err(e) = validate_static_ip(ip) {
             return Ok(Json(super::err_json(e)));
@@ -636,6 +697,7 @@ pub async fn create_user(
         username: username.clone(),
         // Read-only API metadata: do not accept a caller-supplied creation date.
         created_at: UserEntry::creation_time_now(),
+        usage_id: Some(UserEntry::new_usage_id()),
         password_hash,
         password_enc,
         enabled: body["enabled"].as_bool().unwrap_or(true),
@@ -665,7 +727,8 @@ pub async fn create_user(
     // rewrites it on any control-socket change), and writing it back verbatim reverted
     // whatever it had missed. Re-check the name there too — it may have appeared since.
     let users_file = config.auth.users_file.clone();
-    let taken = match UsersDb::update_locked_checked(&users_file, |db| {
+    let revision = user_revision(&new_user);
+    let taken = match super::audited_users_update(&users_file, &config, |db| {
         let taken = db.users.iter().any(|u| u.username == new_user.username);
         if !taken {
             db.users.push(new_user);
@@ -692,10 +755,14 @@ pub async fn create_user(
         ))));
     }
     drop(users);
-    reload_worker(&state).await;
-    Ok(Json(
-        json!({"ok": true, "message": format!("user '{}' created", username)}),
-    ))
+    Ok(confirm_saved_change(
+        &state,
+        &username,
+        users_file,
+        ExpectedUserState::Revision { revision },
+        format!("user '{username}' created"),
+    )
+    .await)
 }
 
 /// Copy onto `slot` only the fields that differ between `before` (the entry as this
@@ -768,6 +835,16 @@ pub async fn update_user(
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
     Json(body): Json<serde_json::Value>,
+) -> Result<Json<Value>, AuthError> {
+    super::user_transaction(update_user_transaction(state, username, body))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn update_user_transaction(
+    state: Arc<ServerState>,
+    username: String,
+    body: Value,
 ) -> Result<Json<Value>, AuthError> {
     if let Err(error) = validate_user_body(&body) {
         return Ok(Json(super::err_json(error)));
@@ -955,7 +1032,7 @@ pub async fn update_user(
             // entry against its pre-edit state and copy over ONLY what this request
             // actually changed, leaving every other field at whatever the file now holds.
             let users_file = config.auth.users_file.clone();
-            let applied = match UsersDb::update_locked_checked(&users_file, |db| {
+            let applied = match super::audited_users_update(&users_file, &config, |db| {
                 let current = db
                     .users
                     .iter()
@@ -998,21 +1075,40 @@ pub async fn update_user(
                     username
                 ))));
             }
-            let revision = users
-                .users
-                .iter()
-                .find(|u| u.username == username)
-                .map(user_revision);
+            let revision = user_revision(
+                users
+                    .users
+                    .iter()
+                    .find(|user| user.username == username)
+                    .expect("updated user is present"),
+            );
             drop(users);
-            // Reload applies live policy without rewriting the just-published INI.
-            let reload_queued = reload_worker(&state).await;
+            if let Err(error) = confirm_worker_state(
+                &state,
+                &username,
+                users_file,
+                ExpectedUserState::Revision {
+                    revision: revision.clone(),
+                },
+            )
+            .await
+            {
+                return Ok(Json(json!({
+                    "ok": false,
+                    "saved": true,
+                    "revision": revision,
+                    "error": format!("User settings saved. VPN worker did not confirm the change: {error}")
+                })));
+            }
             if let Some(disabled) = body["peer_direct_disabled"].as_bool() {
-                log::info!("Panel direct peer account policy saved: user='{}' disabled={disabled} worker_reload_queued={reload_queued}",
-                    crate::util::log_identity(&username));
+                log::info!(
+                    "Panel direct peer account policy applied: user='{}' disabled={disabled}",
+                    crate::util::log_identity(&username)
+                );
             }
             Ok(Json(
                 json!({"ok": true, "message": format!("user '{}' updated", username),
-                    "revision": revision, "reload_requested": reload_queued}),
+                    "revision": revision, "reload_requested": true}),
             ))
         }
         None => Ok(Json(super::err_json(format!(
@@ -1028,21 +1124,33 @@ pub async fn delete_user(
     Path(username): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
-    let expected_revision = match headers.get("x-qeli-revision").map(|value| value.to_str()) {
-        None => None,
-        Some(Ok(revision)) if valid_user_revision(revision) => Some(revision),
-        Some(_) => return Ok(invalid_user_revision()),
+    super::user_transaction(delete_user_transaction(state, username, headers))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn delete_user_transaction(
+    state: Arc<ServerState>,
+    username: String,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AuthError> {
+    let expected_revision = match user_revision_header(&headers) {
+        Ok(expected) => expected,
+        Err(reply) => return Ok(reply),
     };
     let _config_write_guard = state.config_write_lock.lock().await;
     let config = match super::current_server_config(&state).await {
         Ok(config) => config,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    if let Err(error) = config.ensure_inter_profile_account_unreferenced(&username) {
+        return Ok(Json(super::err_json(error.to_string())));
+    }
     let users_file = config.auth.users_file.clone();
     let mut users = state.users_db.write().await;
     // Delete on a freshly re-read copy: this process's snapshot may predate changes the
     // worker made over the control socket, and writing it back verbatim reverted them.
-    let outcome = UsersDb::update_locked_checked(&users_file, |db| {
+    let outcome = super::audited_users_update(&users_file, &config, |db| {
         let current = db
             .users
             .iter()
@@ -1090,7 +1198,20 @@ pub async fn delete_user(
     };
     if removed {
         drop(users);
-        reload_worker(&state).await;
+        if let Err(error) = confirm_worker_state(
+            &state,
+            &username,
+            users_file,
+            ExpectedUserState::Deleted { deleted: true },
+        )
+        .await
+        {
+            return Ok(Json(json!({
+                "ok": false,
+                "saved": true,
+                "error": format!("Account removed from disk. VPN worker did not confirm the deletion: {error}")
+            })));
+        }
         Ok(Json(
             json!({"ok": true, "message": format!("user '{}' deleted", username)}),
         ))
@@ -1106,31 +1227,36 @@ pub async fn enable_user(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
-    set_user_enabled(&state, &username, true).await
+    super::user_transaction(async move { set_user_enabled(&state, &username, true, headers).await })
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
 }
 
 pub async fn disable_user(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
-    // Disable in the authoritative users INI file.
-    let result = set_user_enabled(&state, &username, false).await?;
-
-    // also kick the user's active sessions in the worker if just disabled
-    if result["ok"].as_bool().unwrap_or(false) {
-        worker_control(json!({"cmd": "kick", "username": username})).await;
-    }
-
-    Ok(result)
+    super::user_transaction(
+        async move { set_user_enabled(&state, &username, false, headers).await },
+    )
+    .await
+    .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
 }
 
 async fn set_user_enabled(
     state: &Arc<ServerState>,
     username: &str,
     enabled: bool,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
+    let expected = match user_revision_header(&headers) {
+        Ok(expected) => expected,
+        Err(reply) => return Ok(reply),
+    };
     let _config_write_guard = state.config_write_lock.lock().await;
     let config = match super::current_server_config(state).await {
         Ok(config) => config,
@@ -1139,31 +1265,25 @@ async fn set_user_enabled(
     let users_file = config.auth.users_file.clone();
     let mut users = state.users_db.write().await;
     // Flip the flag on a freshly re-read copy (see delete_user).
-    let outcome = UsersDb::update_locked_checked(&users_file, |db| {
-        let found = match db.users.iter_mut().find(|u| u.username == username) {
-            Some(u) => {
-                u.enabled = enabled;
-                true
-            }
-            None => match config.auth.users.iter().find(|u| u.username == username) {
-                Some(inline) => {
-                    let mut entry = inline.clone();
-                    entry.enabled = enabled;
-                    db.users.push(entry);
-                    true
-                }
-                None => false,
-            },
-        };
+    let outcome = super::audited_users_update(&users_file, &config, |db| {
+        let user = crate::server::control::external_or_inline_user(db, &config, username);
+        check_user_revision(expected, user.as_deref())?;
+        let revision = user.map(|user| {
+            user.enabled = enabled;
+            user_revision(user)
+        });
         let effective = super::effective_users_from_external(&config, db.clone())?;
-        Ok((found, effective))
+        Ok((revision, effective))
     });
-    let found = match outcome {
-        Ok((_fresh, (found, effective))) => {
+    let revision = match outcome {
+        Ok((_fresh, (revision, effective))) => {
             *users = effective;
-            found
+            revision
         }
         Err(e) => {
+            if let Some(conflict) = e.downcast_ref::<UserRevisionConflict>() {
+                return Ok(conflict.response());
+            }
             log::error!("Failed to save users file after set_enabled: {}", e);
             drop(users);
             return Ok(Json(
@@ -1171,20 +1291,223 @@ async fn set_user_enabled(
             ));
         }
     };
-    match found {
-        true => {
+    match revision {
+        Some(revision) => {
             let status = if enabled { "enabled" } else { "disabled" };
             drop(users);
-            reload_worker(state).await;
+            if let Err(error) = confirm_worker_state(
+                state,
+                username,
+                users_file,
+                ExpectedUserState::Revision { revision },
+            )
+            .await
+            {
+                return Ok(Json(json!({
+                    "ok": false,
+                    "saved": true,
+                    "enabled": enabled,
+                    "error": format!("Account status saved. VPN worker did not confirm the change: {error}")
+                })));
+            }
             Ok(Json(
                 json!({"ok": true, "message": format!("user '{}' {}", username, status), "enabled": enabled}),
             ))
         }
-        false => Ok(Json(super::err_json(format!(
+        None => Ok(Json(super::err_json(format!(
             "user '{}' not found",
             username
         )))),
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn saved_revoke_is_pending_without_a_worker_confirmation() {
+    let dir = std::env::temp_dir().join(format!(
+        "qeli-panel-disable-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let config_path = dir.join("server.conf");
+    let users_path = dir.join("users.conf");
+    let ini = format!(
+        "[auth]\nusers_file={}\n[profile:p]\nbind.port=443\n",
+        users_path.display()
+    );
+    let config = crate::config::parse_server_config(&ini).unwrap();
+    std::fs::write(&config_path, ini).unwrap();
+    std::fs::write(
+        &users_path,
+        "[user:alice]\npassword_hash=original\nenabled=true\n",
+    )
+    .unwrap();
+    let state = crate::server::test_api_state(config, &config_path);
+    let mut stale = HeaderMap::new();
+    stale.insert("x-qeli-revision", "a".repeat(64).parse().unwrap());
+    let reply = set_user_enabled(&state, "alice", false, stale)
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(reply["kind"], "user_revision_conflict");
+    assert!(UsersDb::load(&users_path).unwrap().users[0].enabled);
+
+    let reply = set_user_enabled(&state, "alice", false, HeaderMap::new())
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["saved"], true);
+    assert!(!UsersDb::load(&users_path).unwrap().users[0].enabled);
+    let reply = delete_user_transaction(state, "alice".into(), HeaderMap::new())
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["saved"], true);
+    assert!(UsersDb::load(&users_path).unwrap().users.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn named_peer_exceptions_block_account_deletion_and_name_reuse() {
+    let dir = crate::api_tokens::tests::TestDirectory::new();
+    let config_path = dir.path().join("server.conf");
+    let users_path = dir.path().join("users.conf");
+    let ini = format!(
+        "[server]\nisolate_profiles=true\ninter_profile_allow=office/alice <-> backup/bob\n\
+         [auth]\nusers_file={}\n[profile:office]\n[profile:backup]\n",
+        users_path.display()
+    );
+    std::fs::write(&config_path, &ini).unwrap();
+    let before = "[user:alice]\npassword_hash=original\nenabled=true\n";
+    std::fs::write(&users_path, before).unwrap();
+    let state = crate::server::test_api_state(
+        crate::config::parse_server_config(&ini).unwrap(),
+        &config_path,
+    );
+    let deletion = delete_user_transaction(state.clone(), "alice".into(), HeaderMap::new())
+        .await
+        .unwrap()
+        .0;
+    let replacement = create_user_transaction(
+        state,
+        json!({"username": "bob", "password": "test-fixture", "enabled": true}),
+    )
+    .await
+    .unwrap()
+    .0;
+    for reply in [deletion, replacement] {
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("office/alice <-> backup/bob"));
+    }
+    assert_eq!(std::fs::read_to_string(&users_path).unwrap(), before);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn saved_account_and_group_changes_are_pending_without_worker_confirmation() {
+    let dir = crate::api_tokens::tests::TestDirectory::new();
+    let config_path = dir.path().join("server.conf");
+    let users_path = dir.path().join("users.conf");
+    let ini = format!(
+        "[auth]\nusers_file={}\n[profile:p]\nbind.port=443\n",
+        users_path.display()
+    );
+    std::fs::write(&config_path, &ini).unwrap();
+    let state = crate::server::test_api_state(
+        crate::config::parse_server_config(&ini).unwrap(),
+        &config_path,
+    );
+    let reply = create_user_transaction(
+        state.clone(),
+        json!({"username": "alice", "password": "test-fixture", "enabled": true}),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(
+        (reply["ok"].as_bool(), reply["saved"].as_bool()),
+        (Some(false), Some(true)),
+        "{reply}"
+    );
+    assert!(UsersDb::load(&users_path)
+        .unwrap()
+        .find_user("alice")
+        .is_some());
+
+    let reply = set_user_bandwidth_transaction(
+        state.clone(),
+        "alice".into(),
+        json!({"limit_mbps": 25, "burst_mbps": 30}),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(
+        (reply["ok"].as_bool(), reply["saved"].as_bool()),
+        (Some(false), Some(true)),
+        "{reply}"
+    );
+    let users = UsersDb::load(&users_path).unwrap();
+    let alice = users.find_user("alice").unwrap();
+    assert_eq!(
+        (alice.bandwidth.limit_mbps, alice.bandwidth.burst_mbps),
+        (25, 30)
+    );
+
+    let reply = upsert_group_transaction(state.clone(), "staff".into(), json!({"max_sessions": 2}))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(
+        (reply["ok"].as_bool(), reply["saved"].as_bool()),
+        (Some(false), Some(true)),
+        "{reply}"
+    );
+    assert_eq!(
+        UsersDb::load(&users_path).unwrap().groups["staff"].max_sessions,
+        Some(2)
+    );
+    let revision = group_revision(&UsersDb::load(&users_path).unwrap().groups["staff"]);
+    let before = std::fs::read(&users_path).unwrap();
+    for precondition in [Value::Null, json!("a".repeat(64))] {
+        let reply = upsert_group_transaction(
+            state.clone(),
+            "staff".into(),
+            json!({"expected_revision": precondition, "max_sessions": 10}),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(reply["kind"], "group_revision_conflict");
+        assert_eq!(reply["current_revision"], revision);
+        assert_eq!(std::fs::read(&users_path).unwrap(), before);
+    }
+    let refused = delete_group_transaction(state.clone(), "staff".into(), Some("a".repeat(64)))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(refused["kind"], "group_revision_conflict");
+    assert_eq!(std::fs::read(&users_path).unwrap(), before);
+    let reply = delete_group_transaction(state, "staff".into(), Some(revision))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(
+        (reply["ok"].as_bool(), reply["saved"].as_bool()),
+        (Some(false), Some(true)),
+        "{reply}"
+    );
+    assert!(!UsersDb::load(&users_path)
+        .unwrap()
+        .groups
+        .contains_key("staff"));
 }
 
 pub async fn set_user_bandwidth(
@@ -1192,6 +1515,16 @@ pub async fn set_user_bandwidth(
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
     Json(body): Json<serde_json::Value>,
+) -> Result<Json<Value>, AuthError> {
+    super::user_transaction(set_user_bandwidth_transaction(state, username, body))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn set_user_bandwidth_transaction(
+    state: Arc<ServerState>,
+    username: String,
+    body: Value,
 ) -> Result<Json<Value>, AuthError> {
     if let Err(error) = super::require_json_object(&body) {
         return Ok(Json(super::err_json(error)));
@@ -1214,61 +1547,42 @@ pub async fn set_user_bandwidth(
     let users_file = config.auth.users_file.clone();
     let mut users = state.users_db.write().await;
     // Apply on a freshly re-read copy (see create_user).
-    let outcome: Result<bool, String> = {
-        match UsersDb::update_locked_checked(&users_file, |db| {
-            let found = match db.users.iter_mut().find(|u| u.username == username) {
-                Some(user) => {
-                    user.bandwidth.limit_mbps = limit_mbps;
-                    user.bandwidth.burst_mbps = burst_mbps;
-                    true
-                }
-                None => match config.auth.users.iter().find(|u| u.username == username) {
-                    Some(inline) => {
-                        let mut entry = inline.clone();
-                        entry.bandwidth.limit_mbps = limit_mbps;
-                        entry.bandwidth.burst_mbps = burst_mbps;
-                        db.users.push(entry);
-                        true
-                    }
-                    None => false,
-                },
-            };
-            let effective = super::effective_users_from_external(&config, db.clone())?;
-            Ok((found, effective))
-        }) {
-            Ok((_fresh, (found, effective))) => {
-                *users = effective;
-                Ok(found)
-            }
-            Err(e) => {
-                log::error!("Failed to save users file after set-bandwidth: {}", e);
-                drop(users);
-                return Ok(Json(
-                    users_write_failure(&state, &config, &users_file, e).await,
-                ));
-            }
+    let revision = match super::audited_users_update(&users_file, &config, |db| {
+        let revision =
+            crate::server::control::external_or_inline_user(db, &config, &username).map(|user| {
+                user.bandwidth.limit_mbps = limit_mbps;
+                user.bandwidth.burst_mbps = burst_mbps;
+                user_revision(user)
+            });
+        let effective = super::effective_users_from_external(&config, db.clone())?;
+        Ok((revision, effective))
+    }) {
+        Ok((_fresh, (revision, effective))) => {
+            *users = effective;
+            revision
+        }
+        Err(e) => {
+            log::error!("Failed to save users file after set-bandwidth: {}", e);
+            drop(users);
+            return Ok(Json(
+                users_write_failure(&state, &config, &users_file, e).await,
+            ));
         }
     };
     drop(users);
-
-    match outcome {
-        Ok(true) => {}
-        Ok(false) => {
-            return Ok(Json(super::err_json(format!(
-                "user '{}' not found",
-                username
-            ))))
-        }
-        Err(msg) => return Ok(Json(super::err_json(msg))),
-    }
-
-    // Reload applies the persisted effective limit live. A second set-bandwidth
-    // writer used to overwrite an explicitly supplied burst with its CLI default.
-    reload_worker(&state).await;
-
-    Ok(Json(
-        json!({"ok": true, "message": format!("bandwidth for '{}' set to {} Mbps (burst {})", username, limit_mbps, burst_mbps)}),
-    ))
+    let Some(revision) = revision else {
+        return Ok(Json(super::err_json(format!(
+            "user '{username}' not found"
+        ))));
+    };
+    Ok(confirm_saved_change(
+        &state,
+        &username,
+        users_file,
+        ExpectedUserState::Revision { revision },
+        format!("bandwidth for '{username}' set to {limit_mbps} Mbps (burst {burst_mbps})"),
+    )
+    .await)
 }
 
 // ───────────────────────────── group templates ─────────────────────────────
@@ -1284,7 +1598,49 @@ pub async fn list_groups(
         Ok(current) => current,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    Ok(Json(json!({ "ok": true, "groups": users.groups })))
+    let revisions: std::collections::BTreeMap<_, _> = users
+        .groups
+        .iter()
+        .map(|(name, group)| (name, group_revision(group)))
+        .collect();
+    Ok(Json(
+        json!({ "ok": true, "groups": users.groups, "revisions": revisions }),
+    ))
+}
+
+fn group_revision(group: &GroupTemplate) -> String {
+    super::config::config_revision(&json!(group).to_string())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The group changed or was removed. Reload and review before retrying.")]
+struct GroupRevisionConflict {
+    current: Option<String>,
+}
+
+impl GroupRevisionConflict {
+    fn response(&self) -> Json<Value> {
+        Json(json!({
+            "ok": false,
+            "kind": "group_revision_conflict",
+            "error": self.to_string(),
+            "current_revision": self.current,
+        }))
+    }
+}
+
+/// Omitted preconditions preserve compatibility. Explicit null requires a new group.
+fn check_group_revision(
+    expected: Option<Option<&str>>,
+    current: Option<&GroupTemplate>,
+) -> Result<(), GroupRevisionConflict> {
+    if let Some(expected) = expected {
+        let current = current.map(group_revision);
+        if current.as_deref() != expected {
+            return Err(GroupRevisionConflict { current });
+        }
+    }
+    Ok(())
 }
 
 /// Create or update a group template by name.
@@ -1294,9 +1650,27 @@ pub async fn upsert_group(
     Path(name): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
+    super::user_transaction(upsert_group_transaction(state, name, body))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn upsert_group_transaction(
+    state: Arc<ServerState>,
+    name: String,
+    body: Value,
+) -> Result<Json<Value>, AuthError> {
     if let Err(error) = super::require_json_object(&body) {
         return Ok(Json(super::err_json(error)));
     }
+    let expected = match body.get("expected_revision") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(revision)) if valid_user_revision(revision) => {
+            Some(Some(revision.as_str()))
+        }
+        _ => return Ok(Json(super::err_json("Expected a valid group revision"))),
+    };
     if name.trim().is_empty() {
         return Ok(Json(super::err_json("group name required")));
     }
@@ -1345,12 +1719,21 @@ pub async fn upsert_group(
     // Install the validated candidate only after publication, or read it back
     // when directory fsync leaves durability uncertain.
     let users_file = config.auth.users_file.clone();
-    if let Err(e) = UsersDb::update_locked_checked(&users_file, |db| {
-        db.groups.insert(name.clone(), group);
+    if let Err(e) = super::audited_users_update(&users_file, &config, |db| {
+        check_group_revision(
+            expected,
+            db.groups
+                .get(&name)
+                .or_else(|| config.auth.groups.get(&name)),
+        )?;
+        db.groups.insert(name.clone(), group.clone());
         super::effective_users_from_external(&config, db.clone())
     })
     .map(|(_fresh, effective)| *users = effective)
     {
+        if let Some(conflict) = e.downcast_ref::<GroupRevisionConflict>() {
+            return Ok(conflict.response());
+        }
         log::error!("Failed to save users file after group upsert: {}", e);
         drop(users);
         return Ok(Json(
@@ -1358,16 +1741,40 @@ pub async fn upsert_group(
         ));
     }
     drop(users);
-    reload_worker(&state).await;
-    Ok(Json(
-        json!({"ok": true, "message": format!("group '{}' saved", name)}),
-    ))
+    let message = format!("group '{name}' saved");
+    Ok(confirm_saved_change(
+        &state,
+        "",
+        users_file,
+        ExpectedUserState::Group {
+            group_name: name,
+            expected_group: Some(group),
+        },
+        message,
+    )
+    .await)
 }
 
 pub async fn delete_group(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AuthError> {
+    let expected = match headers.get("x-qeli-revision").map(|value| value.to_str()) {
+        None => None,
+        Some(Ok(revision)) if valid_user_revision(revision) => Some(revision.to_owned()),
+        _ => return Ok(Json(super::err_json("Expected a valid group revision"))),
+    };
+    super::user_transaction(delete_group_transaction(state, name, expected))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+async fn delete_group_transaction(
+    state: Arc<ServerState>,
+    name: String,
+    expected: Option<String>,
 ) -> Result<Json<Value>, AuthError> {
     let _config_write_guard = state.config_write_lock.lock().await;
     let config = match super::current_server_config(&state).await {
@@ -1377,7 +1784,13 @@ pub async fn delete_group(
     let mut users = state.users_db.write().await;
     // Snapshot before mutating so a failed write can be undone (see create_user).
     let users_file = config.auth.users_file.clone();
-    let existed = match UsersDb::update_locked_checked(&users_file, |db| {
+    let existed = match super::audited_users_update(&users_file, &config, |db| {
+        check_group_revision(
+            expected.as_deref().map(Some),
+            db.groups
+                .get(&name)
+                .or_else(|| config.auth.groups.get(&name)),
+        )?;
         if config.auth.groups.contains_key(&name) {
             anyhow::bail!(
                 "group '{}' is defined inline in server.conf; remove that [group:*] section there",
@@ -1393,6 +1806,9 @@ pub async fn delete_group(
             existed
         }
         Err(e) => {
+            if let Some(conflict) = e.downcast_ref::<GroupRevisionConflict>() {
+                return Ok(conflict.response());
+            }
             log::error!("Failed to save users file after group delete: {}", e);
             drop(users);
             return Ok(Json(
@@ -1404,10 +1820,18 @@ pub async fn delete_group(
         return Ok(Json(super::err_json(format!("group '{}' not found", name))));
     }
     drop(users);
-    reload_worker(&state).await;
-    Ok(Json(
-        json!({"ok": true, "message": format!("group '{}' deleted", name)}),
-    ))
+    let message = format!("group '{name}' deleted");
+    Ok(confirm_saved_change(
+        &state,
+        "",
+        users_file,
+        ExpectedUserState::Group {
+            group_name: name,
+            expected_group: None,
+        },
+        message,
+    )
+    .await)
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ from urllib.parse import unquote
 from jsonschema import Draft202012Validator
 import yaml
 
-from build_api_docs import ASSETS, MARKDOWN, ROOT, ContractLoader, operations, verify_routes
+from build_api_docs import ASSETS, MARKDOWN, ROOT, ContractLoader, operations, render_page, verify_routes
 
 
 REVISION = "ab" * 32
@@ -56,6 +56,13 @@ class ApiDocsTests(unittest.TestCase):
         alias = operation.get("x-qeli-alias-for")
         original = self.methods[verb, alias] if alias else operation
         return original["x-qeli-examples"], alias
+
+    def test_both_portal_languages_render(self):
+        for language in ("en", "ru"):
+            with self.subTest(language=language):
+                html = render_page(self.spec, language, "test")
+                self.assertIn('id="get-api-clients"', html)
+                self.assertIn("restart_id", html)
 
     def test_routes_examples_and_schemas(self):
         verify_routes(self.spec)
@@ -132,16 +139,96 @@ class ApiDocsTests(unittest.TestCase):
                 documented = re.findall(r"^\| `([^\x60]+)` \| \d{3}\b", guide["usage"], re.M)
                 self.assertCountEqual(documented, runtime)
 
-    def test_new_panel_routes_document_session_ids_and_typed_request_errors(self):
+    def test_transport_health_distinguishes_recent_drops_from_current_session_totals(self):
+        for path in ("/api/v1/transport/health", "/api/transport/health"):
+            with self.subTest(path=path):
+                op = self.methods["get", path]
+                response = self.dereference(op["responses"]["200"])
+                validator = self.validator(response["content"]["application/json"]["schema"])
+                examples, _ = self.operation_example("get", path)
+                sample = json.loads(examples["response"])
+                for entry in (sample["summary"], sample["profiles"][0]):
+                    self.assertIn("dropped_last_60s", entry)
+                    entry["dropped"] = 81
+                    for count in (None, 0, 3):
+                        entry["dropped_last_60s"] = count
+                        validator.validate(sample)
+                    for invalid in (-1, "3"):
+                        entry["dropped_last_60s"] = invalid
+                        self.assertFalse(validator.is_valid(sample))
+                    entry["dropped_last_60s"] = 0
+
+    def test_profile_status_api_exposes_live_and_saved_settings(self):
+        for prefix in ("/api", "/api/v1"):
+            for suffix in ("/status", "/transport/health"):
+                with self.subTest(prefix=prefix, suffix=suffix):
+                    endpoint = prefix + suffix
+                    operation = self.methods["get", endpoint]
+                    definition = self.dereference(operation["responses"]["200"])
+                    schema = definition["content"]["application/json"]["schema"]
+                    response = json.loads(self.operation_example("get", endpoint)[0]["response"])
+                    row = response["profiles"][0]
+                    self.assertEqual(row["settings_source"], "running")
+                    self.assertIs(row["runtime_available"], True)
+                    self.assertIs(row["pending_restart"], False)
+                    validator = self.validator(schema)
+                    validator.validate(response)
+                    row.update(settings_source="saved", runtime_available=False, pending_restart=None)
+                    validator.validate(response)
+                    if suffix == "/transport/health":
+                        row.update(saved_enabled=True, pending_restart=True,
+                                   saved_settings={"dns": {"port": 53}, "roaming": {"enabled": False}})
+                        validator.validate(response)
+                        row["saved_settings"] = {"private_key": "must not be a public field"}
+                        self.assertFalse(validator.is_valid(response))
+                        row["saved_settings"] = None
+                        row["packet_path"]["buffers"][0]["receive_normalized_bytes"] = None
+                        validator.validate(response)
+                        row["packet_path"]["buffers"][0]["receive_normalized_bytes"] = -1
+                        self.assertFalse(validator.is_valid(response))
+                        row["packet_path"] = None
+                    row["pending_restart"] = "unknown"
+                    self.assertFalse(validator.is_valid(response))
+                    row["pending_restart"] = None
+                    row["settings_source"] = "unknown"
+                    self.assertFalse(validator.is_valid(response))
+
+    def test_ip_reservation_write_contract_requires_both_revisions(self):
+        route = self.methods["put", "/api/users/{username}/ip-reservations"]
+        self.assertNotIn(("put", "/api/v1/users/{username}/ip-reservations"), self.methods)
+        schema = route["requestBody"]["content"]["application/json"]["schema"]
+        validator = self.validator(schema)
+        body = {
+            "expected_revision": REVISION,
+            "expected_user_revision": "a" * 64,
+            "edits": [
+                {"profile": "main", "family": "ipv4", "address": "10.77.0.5"},
+                {"profile": "main", "family": "ipv6", "address": None},
+            ],
+        }
+        validator.validate(body)
+        for field in ("expected_revision", "expected_user_revision", "edits"):
+            self.assertFalse(validator.is_valid({key: value for key, value in body.items() if key != field}))
+        self.assertFalse(validator.is_valid({**body, "edits": []}))
+        self.assertFalse(validator.is_valid({**body, "edits": [{"profile": "main", "family": "ipv6"}]}))
+        response = self.dereference(route["responses"]["200"])
+        reply = self.validator(response["content"]["application/json"]["schema"])
+        for applied, requires_restart in ((True, False), (True, True), (False, True)):
+            reply.validate({"ok": True, "applied": applied, "changed": True,
+                            "requires_restart": requires_restart, "revision": REVISION})
+        reply.validate({"ok": False, "kind": "config_conflict", "error": "Configuration changed"})
+
+    def test_transport_routes_document_session_ids_and_typed_request_errors(self):
         response = self.dereference(self.methods["get", "/api/clients"]["responses"]["200"])
         schema = response["content"]["application/json"]["schema"]["oneOf"][0]
         session_id = schema["properties"]["clients"]["items"]["properties"]["session_id"]
         validator = self.validator(session_id)
         validator.validate("18446744073709551615")
         self.assertFalse(validator.is_valid(480))
-        for action in ("preview", "apply"):
-            method = self.methods["post", f"/api/transport/office-routes/{action}"]
-            self.assertTrue({"400", "401", "403", "413", "415", "422", "429"} <= method["responses"].keys())
+        for prefix, status in (("/api", "429"), ("/api/v1", "503")):
+            for action in ("preview", "apply"):
+                method = self.methods["post", f"{prefix}/transport/office-routes/{action}"]
+                self.assertTrue({"400", "401", "403", "413", "415", "422", status} <= method["responses"].keys())
 
     def test_webhook_event_contract(self):
         source = (ROOT / "qeli/src/server/notify.rs").read_text(encoding="utf-8")
@@ -151,7 +238,10 @@ class ApiDocsTests(unittest.TestCase):
         webhook = self.spec["webhooks"]["notification"]["post"]["requestBody"]["content"]["application/json"]
         self.check_content_examples({"application/json": webhook})
         declared = self.dereference(webhook["schema"])["properties"]["event"]["enum"]
-        self.assertCountEqual(declared, events | {"test"})
+        self.assertCountEqual(declared, events | {"test", "log_entry"})
+        event_settings = self.spec["components"]["schemas"]["NotificationEvents"]["properties"]
+        self.assertEqual(set(event_settings), {f"on_{event}" for event in events})
+        self.assertIs(event_settings["on_access_revoked"]["default"], False)
         validator = self.validator(webhook["schema"])
         payload = {"server": "test", "text": "test", "ts": 1796724000}
         for event in events:
@@ -159,6 +249,9 @@ class ApiDocsTests(unittest.TestCase):
                 validator.validate({**payload, "event": event, "detail": "fixture"})
                 self.assertFalse(validator.is_valid({**payload, "event": event}))
         validator.validate({**payload, "event": "test"})
+        entry = {**payload, "event": "log_entry", "detail": "timeout", "level": "WARN", "target": "qeli::fixture"}
+        validator.validate(entry)
+        self.assertFalse(validator.is_valid({key: value for key, value in entry.items() if key != "level"}))
         for guide in self.spec["x-qeli-guide"].values():
             webhook_text = next(line for line in guide["models"].splitlines() if 'event:"test"' in line)
             self.assertTrue(all(f"`{event}`" in webhook_text for event in events))
@@ -189,6 +282,15 @@ qapi() {
                     outcome = self.run_example(command, fixture, result, status)
                     self.assertEqual(outcome.returncode == 0, ready, outcome.stderr)
 
+    def test_user_update_documents_saved_revision_without_worker_confirmation(self):
+        operation = self.methods["put", "/api/v1/users/{username}"]
+        response = self.dereference(operation["responses"]["200"])
+        validator = self.validator(response["content"]["application/json"]["schema"])
+        pending = {"ok": False, "saved": True, "revision": REVISION, "error": "Worker unavailable"}
+        validator.validate(pending)
+        self.assertFalse(validator.is_valid({**pending, "saved": "true"}))
+        self.assertFalse(validator.is_valid({**pending, "revision": "invalid"}))
+
     def test_user_delete_and_office_apply_require_a_valid_revision(self):
         delete_fixture = """
 qapi() {
@@ -204,7 +306,7 @@ qapi() {
 }
 """
         office_fixture = """
-qpanel() {
+qapi() {
   if [[ $1 == POST && $2 == /transport/office-routes/preview && $3 == --json ]]; then
     test "$(jq -cS . <<<"$4")" = '{"gateways":["gateway-a","gateway-b"],"profile":"main"}' || return 92
     printf '%s\\n' "$QELI_DOC_REPLY"
@@ -219,12 +321,17 @@ qpanel() {
 """
         scenarios = [
             ("delete", "/api/v1/users/{username}", delete_fixture, "--header", "X-Qeli-Revision: " + REVISION),
-            ("post", "/api/transport/office-routes/apply", office_fixture, "--json",
+            ("post", "/api/v1/transport/office-routes/apply", office_fixture, "--json",
+             {**OFFICE_PLAN, "expected_revision": REVISION}),
+            ("post", "/api/transport/office-routes/apply", office_fixture + '\nqpanel() { qapi "$@"; }\n', "--json",
              {**OFFICE_PLAN, "expected_revision": REVISION}),
         ]
         for verb, path, fixture, argument, expected in scenarios:
-            examples, _ = self.operation_example(verb, path)
+            examples, alias = self.operation_example(verb, path)
             for lang in ("requestEn", "requestRu"):
+                command = examples[lang]
+                if alias:
+                    command = re.sub(r"\bqapi (?=GET|POST|PUT|DELETE)", "qpanel ", command)
                 for reply, status, accepted in [
                     ({"ok": True, "revision": REVISION}, 0, True),
                     ({"ok": True, "revision": REVISION}, 56, False),
@@ -233,7 +340,7 @@ qpanel() {
                     ({"ok": True}, 0, False),
                 ]:
                     with self.subTest(method=path, language=lang, reply=reply, transport=status):
-                        result = self.run_example(examples[lang], fixture, reply, status)
+                        result = self.run_example(command, fixture, reply, status)
                         self.assertEqual(result.returncode == 0, accepted, result.stderr)
                         if accepted:
                             option, value = result.stdout.splitlines()

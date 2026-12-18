@@ -4095,6 +4095,46 @@ mod tests {
 
     #[cfg(feature = "experimental-roaming")]
     #[test]
+    fn path_update_canonicalizes_mapped_addresses_before_preparing_a_candidate() {
+        let mut update: serde_json::Value =
+            serde_json::from_str(&path_update(9, 1, "mapped-ipv4")).unwrap();
+        update["local_addresses"] = serde_json::json!(["::ffff:192.0.2.10"]);
+        update["resolved_addresses"] = serde_json::json!([
+            {"address": "::ffff:198.51.100.21", "ttl_secs": 60},
+            {"address": "2001:db8::20", "ttl_secs": 30}
+        ]);
+        let mut core = running_path_core(9);
+        let mut invalid = update.clone();
+        invalid["resolved_addresses"][0]["address"] = serde_json::json!("::ffff:127.0.0.1");
+        let error = core.submit_path_update(&invalid.to_string()).unwrap_err();
+        assert!(error.to_string().contains("not usable"));
+        invalid["resolved_addresses"][0]["address"] = serde_json::json!("198.51.100.21");
+        invalid["resolved_addresses"][1]["address"] = serde_json::json!("::ffff:198.51.100.21");
+        let error = core.submit_path_update(&invalid.to_string()).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("duplicate resolved path address"));
+
+        let candidate = core.submit_path_update(&update.to_string()).unwrap();
+        update["local_addresses"][0] = serde_json::json!("192.0.2.10");
+        update["resolved_addresses"][0]["address"] = serde_json::json!("198.51.100.21");
+        assert_eq!(
+            core.submit_path_update(&update.to_string()).unwrap(),
+            candidate
+        );
+        let prepare = path_command(&mut core, PathCommandAction::PreparePath);
+        let path = prepare.path_command.unwrap().path;
+        assert_eq!(path.local_addresses, ["192.0.2.10"]);
+        assert_eq!(path.resolved_addresses[0].address, "198.51.100.21");
+        assert_eq!(path.resolved_addresses[0].ttl_secs, 60);
+        assert_eq!(
+            path.compatible_resolved_addresses(),
+            ["198.51.100.21".parse::<IpAddr>().unwrap()]
+        );
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    #[test]
     fn path_transaction_commits_without_replacing_running_data_plane() {
         let mut core = running_path_core(11);
         let candidate = core

@@ -27,9 +27,11 @@ set -euo pipefail
 umask 077
 # Only updater-owned downloads are removed; a supplied local package is retained.
 QELI_TMP_PATHS=()
+PROBE_DIR=""
 cleanup_tmp() {
   local p
   for p in "${QELI_TMP_PATHS[@]}"; do rm -f -- "$p" 2>/dev/null || true; done
+  if [ -n "$PROBE_DIR" ]; then rmdir -- "$PROBE_DIR" 2>/dev/null || true; fi
 }
 trap cleanup_tmp EXIT
 trap 'exit 130' INT
@@ -121,9 +123,10 @@ command -v qeli >/dev/null 2>&1 || command -v docker >/dev/null 2>&1 \
 # Strip a leading 'v' from a tag so v0.7.9 and 0.7.9 compare equal.
 norm(){ printf '%s' "$1" | sed 's/^v//'; }
 
+QBIN=/usr/bin/qeli
 CUR=""
-if command -v qeli >/dev/null 2>&1; then
-  CUR="$(qeli --version 2>/dev/null | awk '{print $2}')"
+if [ -x "$QBIN" ]; then
+  CUR="$("$QBIN" --version 2>/dev/null | awk '{print $2}')"
 fi
 PREV_PKG_VERSION="$(dpkg-query -W -f='${Version}' qeli 2>/dev/null || true)"
 echo "Installed version: ${CUR:-unknown}"
@@ -143,12 +146,74 @@ if ! dpkg -s qeli >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
   done
 fi
 if [ -n "$CONTAINER" ]; then
+  # PID 1 is Qeli in the shipped image. Support Compose init:true as well:
+  # in that case the Qeli supervisor is a direct child of the container init.
+  docker_service_ready() {
+    local container="$1" image="$2" helper="${3:-}" worker previous="" attempt input=/dev/null
+    local -a exec_args=(exec)
+    if [ -n "$helper" ]; then
+      exec_args+=(-i)
+      input="$helper"
+    fi
+    for ((attempt=0; attempt<15; attempt++)); do
+      [ "$(docker inspect -f '{{ .State.Running }} {{ .Image }}' "$container")" = "true $image" ] || return 1
+      if worker="$(docker "${exec_args[@]}" "$container" /bin/sh -ec '
+        probe=/usr/local/bin/qeli
+        if [ "$1" = legacy ]; then
+          umask 077
+          scratch=$(mktemp -d /tmp/qeli-ready.XXXXXXXX)
+          probe="$scratch/qeli"
+          trap '"'"'rm -f -- "$probe"; rmdir -- "$scratch"'"'"' EXIT
+          cat > "$probe"
+          chmod 700 "$probe"
+        fi
+        for pid in 1 $(cat /proc/1/task/1/children); do
+          if [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = qeli ]; then
+            "$probe" server-ready --supervisor-pid "$pid"
+            exit $?
+          fi
+        done
+        exit 1
+      ' sh "${helper:+legacy}" < "$input" 2>/dev/null)" && [[ "$worker" =~ ^[1-9][0-9]*$ ]]; then
+        if [ "$worker" = "$previous" ]; then
+          return 0
+        fi
+        previous="$worker"
+      else
+        previous=""
+      fi
+      sleep 2
+    done
+    return 1
+  }
+
+  # The 0.8.6 image already speaks the legacy worker "ready" protocol, but
+  # does not have the CLI command that authenticates its socket/PID. Run the
+  # new read-only probe in the restored container, never the old image on
+  # the host, and never treat a running container as a ready worker.
+  docker_rollback_ready() {
+    local container="$1" image="$2" candidate="$3" helper
+    if docker exec "$container" /usr/local/bin/qeli server-ready --help >/dev/null 2>&1; then
+      docker_service_ready "$container" "$image"
+      return
+    fi
+    helper="$(mktemp)" || return 1
+    QELI_TMP_PATHS+=("$helper")
+    docker run --rm --network none --read-only --entrypoint /bin/cat "$candidate" /usr/local/bin/qeli > "$helper" &&
+      [ -s "$helper" ] &&
+      docker_service_ready "$container" "$image" "$helper"
+  }
+
   # Pull the image the container ACTUALLY runs, not a hardcoded one. The bundled compose
   # references `qeli:latest`, built locally (release/docker/README.md) and present in no
   # registry — pulling ghcr.io/... and then recreating from the compose file made the pull
   # a no-op while the script still reported success.
-  IMG="$(docker inspect -f '{{ .Config.Image }}' "$CONTAINER" 2>/dev/null || true)"
-  [ -n "$IMG" ] || IMG="ghcr.io/${REPO}:latest"
+  IMG="$(docker inspect -f '{{ .Config.Image }}' "$CONTAINER")" \
+    || die "could not identify the image for '$CONTAINER'."
+  [ -n "$IMG" ] || die "container '$CONTAINER' has no recorded image."
+  running_img="$(docker inspect -f '{{ .Image }}' "$CONTAINER")" \
+    || die "could not identify the running image for '$CONTAINER'."
+  [ -n "$running_img" ] || die "container '$CONTAINER' has no running image ID."
 
   # Docker treats the part before the first `/` as a registry only when it contains a dot
   # or a colon (or is localhost). A bare `qeli:latest` is not from a registry: pulling it
@@ -168,31 +233,112 @@ See release/docker/README.md."
 
   log "Docker deployment detected ($CONTAINER) — pulling $IMG"
   docker pull "$IMG"
+  pulled_img="$(docker image inspect -f '{{ .Id }}' "$IMG")" || die "could not read the pulled image ID."
+  [ -n "$pulled_img" ] || die "the pulled image has no ID."
+  if [ "$running_img" = "$pulled_img" ] &&
+    ! docker exec "$CONTAINER" /usr/local/bin/qeli server-ready --help >/dev/null 2>&1; then
+    die "the container already runs the requested legacy image; it was left running because its VPN readiness cannot be verified by this updater."
+  fi
 
-  # A plain `docker restart` re-runs the SAME container from its ORIGINAL image — it does
-  # NOT pick up the image we just pulled. The container must be RECREATED. (S-09)
-  proj="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$CONTAINER" 2>/dev/null || true)"
-  workdir="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' "$CONTAINER" 2>/dev/null || true)"
-  if [ -n "$proj" ] && docker compose version >/dev/null 2>&1; then
-    log "Compose deployment ($proj) — recreating with docker compose up -d"
-    if [ -n "$workdir" ] && [ -d "$workdir" ]; then
-      ( cd "$workdir" && docker compose up -d )
-    else
-      docker compose -p "$proj" up -d
+  proj="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$CONTAINER")"
+  if [ -n "$proj" ] && [ "$proj" != '<no value>' ]; then
+    docker compose version >/dev/null 2>&1 || die "Docker Compose is required to update '$CONTAINER'."
+    workdir="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' "$CONTAINER")"
+    files="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CONTAINER")"
+    compose_service="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.service" }}' "$CONTAINER")"
+    env_files="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.environment_file" }}' "$CONTAINER")"
+    [ -d "$workdir" ] && [ -n "$files" ] && [[ "$proj" =~ ^[a-z0-9][a-z0-9_-]*$ && "$compose_service" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*$ ]] \
+      || die "original Compose directory, configuration files or service could not be recovered."
+    compose=(docker compose --project-name "$proj" --project-directory "$workdir")
+    IFS=, read -r -a config_paths <<< "$files"
+    [ "${#config_paths[@]}" -gt 0 ] || die "no original Compose files."
+    for path in "${config_paths[@]}"; do
+      [[ "$path" = /* && -f "$path" ]] || die "original Compose file is unavailable: $path"
+      compose+=(-f "$path")
+    done
+    if [ -n "$env_files" ] && [ "$env_files" != '<no value>' ]; then
+      IFS=, read -r -a env_paths <<< "$env_files"
+      for path in "${env_paths[@]}"; do
+        [[ "$path" = /* && -f "$path" ]] || die "original Compose env file is unavailable: $path"
+        compose+=(--env-file "$path")
+      done
     fi
-    echo "Done."
-    exit 0
+
+    cd "$workdir" || die "original Compose working directory is unavailable."
+    running_id="$(docker inspect -f '{{ .Id }}' "$CONTAINER")"
+    selected_id="$("${compose[@]}" ps -aq "$compose_service")" || die "could not resolve the original Compose service."
+    [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]] \
+      && [ -n "$running_id" ] && [ "$running_id" = "$(docker inspect -f '{{ .Id }}' "$selected_id")" ] \
+      || die "reloaded Compose configuration did not select '$CONTAINER'."
+    resolved_image="$("${compose[@]}" config --images "$compose_service")" \
+      || die "could not resolve the Compose service's image."
+    [ "$resolved_image" = "$IMG" ] || die "Compose no longer resolves '$compose_service' to '$IMG'."
+
+    compose_container_hash() {
+      docker inspect -f '{{ index .Config.Labels "com.docker.compose.config-hash" }}' "$1"
+    }
+
+    running_hash="$(compose_container_hash "$selected_id")" \
+      || die "could not read the running Compose service configuration hash."
+    [[ "$running_hash" =~ ^[0-9a-f]{64}$ ]] \
+      || die "the running container does not have a verifiable Compose service configuration hash."
+
+    compose_model_digest() {
+      local model service_hash
+      # Render first: some Compose versions omit service env_file values from
+      # config --hash on the original files. Hash the resolved service instead.
+      # The selected service can still carry a Compose profile in this model.
+      model="$("${compose[@]}" config "$compose_service")" || return 1
+      service_hash="$(printf '%s\n' "$model" | docker compose --project-name "$proj" \
+        --project-directory "$workdir" --profile '*' -f - config --hash "$compose_service")" || return 1
+      [ "$service_hash" = "$compose_service $running_hash" ] || return 1
+      printf '%s\n' "$model" | sha256sum
+    }
+
+    admitted_model="$(compose_model_digest)" \
+      || die "Compose service configuration differs from the running container or could not be verified."
+
+    # Compose's service hash excludes scaling. The selected service has exactly
+    # one container, so preserve that scale explicitly on upgrade and rollback.
+    compose_up=(up -d --no-deps --no-build --pull never --scale "$compose_service=1" "$compose_service")
+    log "Compose deployment ($proj) — recreating $compose_service"
+    if "${compose[@]}" "${compose_up[@]}" \
+      && selected_id="$("${compose[@]}" ps -aq "$compose_service")" \
+      && [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]] \
+      && [ "$(compose_container_hash "$selected_id")" = "$running_hash" ] \
+      && docker_service_ready "$selected_id" "$pulled_img"; then
+      echo "Done — $compose_service is running $pulled_img and the VPN worker is ready."
+      exit 0
+    fi
+
+    echo "Qeli is not running from the pulled image with a ready VPN worker." >&2
+    [ "$running_img" != "$pulled_img" ] \
+      || die "VPN readiness failed on the existing image '$running_img'."
+    # Keep the original file labels on the replacement container, but refuse
+    # another recreation if those files now resolve to a different project.
+    [ "$(compose_model_digest)" = "$admitted_model" ] \
+      || die "Compose configuration changed during the update; automatic rollback was refused."
+    if docker image tag "$running_img" "$IMG" \
+      && "${compose[@]}" "${compose_up[@]}" \
+      && selected_id="$("${compose[@]}" ps -aq "$compose_service")" \
+      && [[ "$selected_id" =~ ^[0-9a-f]{12,64}$ ]] \
+      && [ "$(compose_container_hash "$selected_id")" = "$running_hash" ]; then
+      if docker_rollback_ready "$selected_id" "$running_img" "$pulled_img"; then
+        die "Docker update failed — rolled back to '$running_img' and confirmed VPN readiness."
+      fi
+      die "Docker update failed — previous image selected, but VPN readiness could not be confirmed."
+    fi
+    die "Docker update failed — could not restore '$running_img' for '$compose_service'."
   fi
 
   # Non-compose: if the running container already IS the freshly pulled image, a restart
   # is all that's needed. Otherwise recreating requires the original `docker run` flags,
   # which cannot be reconstructed reliably — refuse to pretend a restart updated it. (S-09)
-  running_img="$(docker inspect -f '{{ .Image }}' "$CONTAINER" 2>/dev/null || true)"
-  pulled_img="$(docker image inspect -f '{{ .Id }}' "$IMG" 2>/dev/null || true)"
   if [ -n "$running_img" ] && [ "$running_img" = "$pulled_img" ]; then
     log "Container already runs the latest image — restarting"
     docker restart "$CONTAINER"
-    echo "Done — already on the newest image."
+    docker_service_ready "$CONTAINER" "$pulled_img" || die "VPN worker did not report readiness after restart."
+    echo "Done — already on the newest image and the VPN worker is ready."
     exit 0
   fi
   die "pulled a newer image, but '$CONTAINER' was not started from compose, so this script
@@ -207,7 +353,6 @@ fi
 ensure_deps
 HOST_DEB_ARCH="$(dpkg --print-architecture)"
 LATEST_TAG=""
-CLEANUP=0
 if [ -n "${QELI_DEB:-}" ] && [ -f "${QELI_DEB}" ]; then
   log "Using local .deb: $QELI_DEB"
   TMP_DEB="$QELI_DEB"
@@ -242,7 +387,7 @@ else
 
   log "Downloading the .deb"
   echo "  $DEB_URL"
-  TMP_DEB="$(mktemp --suffix=.deb)"; CLEANUP=1
+  TMP_DEB="$(mktemp --suffix=.deb)"
   QELI_TMP_PATHS+=("$TMP_DEB")
   curl -fL --retry 3 -o "$TMP_DEB" "$DEB_URL"
   DEB_NAME="$(basename "$DEB_URL")"
@@ -266,11 +411,9 @@ if [ -n "${SHA_URL:-}" ]; then
     if [ "$ALLOW_UNVERIFIED" = "1" ]; then
       echo "  WARNING: $DEB_NAME not listed in SHA256SUMS — installing anyway (QELI_ALLOW_UNVERIFIED=1)"
     else
-      [ "$CLEANUP" = "1" ] && rm -f "$TMP_DEB"
       die "$DEB_NAME is not listed in the release SHA256SUMS — refusing to install an unverifiable download. Set QELI_ALLOW_UNVERIFIED=1 to override."
     fi
   elif [ "$WANT" != "$GOT" ]; then
-    [ "$CLEANUP" = "1" ] && rm -f "$TMP_DEB"
     die "SHA256 mismatch for $DEB_NAME (want $WANT, got $GOT) — refusing to install."
   else
     echo "  SHA256 OK"
@@ -280,7 +423,6 @@ elif [ -z "${QELI_DEB:-}" ]; then
   if [ "$ALLOW_UNVERIFIED" = "1" ]; then
     echo "  WARNING: release has no SHA256SUMS — installing unverified (QELI_ALLOW_UNVERIFIED=1)"
   else
-    [ "$CLEANUP" = "1" ] && rm -f "$TMP_DEB"
     die "the release publishes no SHA256SUMS — cannot verify the download. Set QELI_ALLOW_UNVERIFIED=1 to override, or pass QELI_DEB=<path>."
   fi
 fi
@@ -294,11 +436,9 @@ if [ "${QELI_VERIFY_ATTESTATION:-0}" = "1" ] && [ -z "${QELI_DEB:-}" ]; then
   if command -v gh >/dev/null 2>&1; then
     echo "  verifying build attestation"
     gh attestation verify "$TMP_DEB" --repo "$REPO" >/dev/null 2>&1 \
-      || { [ "$CLEANUP" = "1" ] && rm -f "$TMP_DEB"
-           die "attestation verification FAILED for $DEB_NAME — this artifact was not attested by $REPO. Refusing to install."; }
+      || die "attestation verification FAILED for $DEB_NAME — this artifact was not attested by $REPO. Refusing to install."
     echo "  attestation OK"
   else
-    [ "$CLEANUP" = "1" ] && rm -f "$TMP_DEB"
     die "QELI_VERIFY_ATTESTATION=1 but the 'gh' CLI is not installed — cannot verify. Install gh, or unset the variable to rely on the SHA256 check alone."
   fi
 fi
@@ -356,7 +496,6 @@ OLD_PKG_CACHE="/var/lib/qeli/packages"
 if [ -e "$OLD_PKG_CACHE" ] || [ -L "$OLD_PKG_CACHE" ]; then
   echo "  ignoring legacy service-owned rollback cache: $OLD_PKG_CACHE" >&2
 fi
-QBIN="$(command -v qeli || true)"
 BAK=""
 if [ -n "$QBIN" ] && [ -f "$QBIN" ]; then
   BAK="${QBIN}.prev-${CUR:-unknown}"
@@ -374,13 +513,32 @@ else
   echo "  no cached .deb for ${CUR:-unknown} — a rollback would restore only the binary"
 fi
 
+# Keep a private copy of the new binary as a probe, even if a downgrade replaces /usr/bin/qeli.
+PROBE_DIR="$(mktemp -d "$UPDATE_LOCK_DIR/probe.XXXXXXXX")"
+CANDIDATE="$PROBE_DIR/qeli"
+QELI_TMP_PATHS+=("$CANDIDATE")
+extract_candidate() {
+  dpkg-deb --fsys-tarfile "$TMP_DEB" | tar -xOf - "$1" > "$CANDIDATE"
+}
+if ! extract_candidate ./usr/bin/qeli 2>/dev/null && ! extract_candidate usr/bin/qeli 2>/dev/null; then
+  die "cannot extract the Qeli binary from the candidate package."
+fi
+chmod 700 "$CANDIDATE"
+PROBE="$CANDIDATE"
+if ! "$PROBE" server-ready --help >/dev/null 2>&1; then
+  [ -n "$BAK" ] && "$BAK" server-ready --help >/dev/null 2>&1 \
+    || die "neither package provides the server-ready probe; update with a current Qeli package."
+  PROBE="$BAK"
+fi
+
 # ── 4. install the package (deps already satisfied from the first install) ──
 log "Installing the update"
 UPDATE_INSTALLED=0
-if apt-get install -y --no-install-recommends "$TMP_DEB" \
+if apt-get install -y --reinstall --no-install-recommends "$TMP_DEB" \
   || { dpkg -i "$TMP_DEB" || true; apt-get install -y --no-install-recommends -f; }; then
   INSTALLED="$(dpkg-query -W -f='${Status} ${Version} ${Architecture}' qeli 2>/dev/null || true)"
-  if [ "$INSTALLED" = "install ok installed ${DEB_VERSION} ${DEB_ARCH}" ]; then
+  if [ "$INSTALLED" = "install ok installed ${DEB_VERSION} ${DEB_ARCH}" ] \
+    && cmp -s "$QBIN" "$CANDIDATE"; then
     UPDATE_INSTALLED=1
   else
     echo "Package installation did not configure the requested qeli --version — attempting rollback." >&2
@@ -389,39 +547,47 @@ else
   echo "Package installation failed — attempting rollback." >&2
 fi
 
-# Keep the package we just installed so the NEXT update can downgrade back to it as a
-# package rather than only swapping the binary (see the note in section 3). Named from
-# what dpkg now records, so the lookup pattern above always finds it. (Audit 2026-07-27, O6)
-NEW_PKG_VER="$(dpkg-query -W -f='${Version}' qeli 2>/dev/null || true)"
-NEW_PKG_ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
-if [ "$UPDATE_INSTALLED" = 1 ] && [ -n "$NEW_PKG_VER" ]; then
-  # `install` creates root:root 0600 and does NOT follow a symlink at the destination,
-  # unlike the `cp -a` this replaced.
-  install -d -o root -g root -m 700 "$PKG_CACHE" 2>/dev/null || true
-  install -o root -g root -m 600 "$TMP_DEB" \
-      "${PKG_CACHE}/qeli_${NEW_PKG_VER}_${NEW_PKG_ARCH}.deb" 2>/dev/null \
-    || echo "  (could not cache the .deb — a future rollback will restore only the binary)"
-fi
-[ "$CLEANUP" = "1" ] && rm -f "$TMP_DEB"
-
-# ── 5. restart + health check; roll the old binary back on failure ──────────
-# `is-active` alone flips true momentarily even for a crash-restart loop, so a binary
-# that starts and immediately dies would look healthy and never roll back. Gate on the
-# MainPID being NON-ZERO and STABLE across a short window: if it changes (respawn) or
-# goes to 0 (dead), the update is unhealthy and we roll back. (S-19)
+# Require the same supervisor and ready worker on two consecutive samples.
+# The probe verifies the worker's PID and handles older workers after rollback.
 service_healthy() {
-  local pid0 pid1
+  local pid initial="" worker previous="" attempt
   sleep 2
-  pid0="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null)" || return 1
-  case "$pid0" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$pid0" -gt 0 ] || return 1
-  sleep 3
-  pid1="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null)" || return 1
-  systemctl is-active --quiet "$SERVICE" && [ "$pid0" = "$pid1" ]
+  for ((attempt=0; attempt<15; attempt++)); do
+    pid="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null)" || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    [ -z "$initial" ] || [ "$initial" = "$pid" ] || return 1
+    initial="$pid"
+    systemctl is-active --quiet "$SERVICE" || return 1
+    if worker="$("$PROBE" server-ready --supervisor-pid "$pid" 2>/dev/null)" \
+      && [[ "$worker" =~ ^[1-9][0-9]*$ ]]; then
+      if [ "$previous" = "$worker" ] \
+        && [ "$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null)" = "$pid" ]; then
+        return 0
+      fi
+      previous="$worker"
+    else
+      previous=""
+    fi
+    sleep 2
+  done
+  echo "VPN worker did not report stable readiness." >&2
+  return 1
 }
+
 log "Restarting ${SERVICE}"
 if [ "$UPDATE_INSTALLED" = 1 ] && systemctl restart "$SERVICE" && service_healthy; then
-  NEW="$(qeli --version 2>/dev/null | awk '{print $2}')"
+  # Publish the candidate cache entry only after readiness, including on a same-version reinstall.
+  if install -d -o root -g root -m 700 "$PKG_CACHE" \
+    && cache_temp="$(mktemp "$PKG_CACHE/.candidate.XXXXXXXX")"; then
+    QELI_TMP_PATHS+=("$cache_temp")
+    if ! { install -o root -g root -m 600 "$TMP_DEB" "$cache_temp" \
+      && mv -fT -- "$cache_temp" "$PKG_CACHE/qeli_${DEB_VERSION}_${DEB_ARCH}.deb"; }; then
+      echo "  (could not cache the .deb; a future rollback may need the binary backup)"
+    fi
+  else
+    echo "  (could not prepare the package cache)"
+  fi
+  NEW="$("$QBIN" --version 2>/dev/null | awk '{print $2}')"
   log "Done — ${CUR:-?} → ${NEW:-?}"
   [ -n "$LATEST_TAG" ] && echo "Release notes: https://github.com/${REPO}/releases/tag/${LATEST_TAG}"
   # keep only the most recent rollback binary; drop older ones
@@ -446,9 +612,10 @@ if [ -n "$PREV_DEB" ] && [ -f "$PREV_DEB" ]; then
   PREV_ARCH="$(dpkg-deb -f "$PREV_DEB" Architecture 2>/dev/null || true)"
   if [ "$PREV_NAME" = qeli ] && [ "$PREV_VERSION" = "${PREV_PKG_VERSION:-$CUR}" ] \
     && { [ "$PREV_ARCH" = "$HOST_DEB_ARCH" ] || [ "$PREV_ARCH" = all ]; } \
-    && apt-get install -y --allow-downgrades --no-install-recommends "$PREV_DEB" \
+    && apt-get install -y --allow-downgrades --reinstall --no-install-recommends "$PREV_DEB" \
     && [ "$(dpkg-query -W -f='${Status} ${Version} ${Architecture}' qeli 2>/dev/null || true)" \
-         = "install ok installed ${PREV_VERSION} ${PREV_ARCH}" ]; then
+         = "install ok installed ${PREV_VERSION} ${PREV_ARCH}" ] \
+    && { [ -z "$BAK" ] || cmp -s "$QBIN" "$BAK"; }; then
     ROLLED_BACK=1
   else
     echo "  package downgrade failed — falling back to the binary copy" >&2
@@ -461,11 +628,10 @@ if [ "$ROLLED_BACK" = "0" ] && [ -n "$BAK" ] && [ -f "$BAK" ]; then
   fi
 fi
 if [ "$ROLLED_BACK" != "0" ]; then
-  systemctl restart "$SERVICE" 2>/dev/null || true
-  if service_healthy; then
+  if systemctl restart "$SERVICE" && service_healthy; then
     if [ "$ROLLED_BACK" = "2" ]; then
       echo "" >&2
-      echo "WARNING: only the BINARY was rolled back — dpkg still records qeli ${NEW_PKG_VER:-<new>}." >&2
+      echo "WARNING: only the BINARY was rolled back — dpkg still records qeli ${DEB_VERSION}." >&2
       echo "         The next 'apt upgrade' or 'apt --fix-broken install' WILL restore the broken" >&2
       echo "         binary, and 'qeli --version' now disagrees with 'dpkg -s qeli'. Reinstall the" >&2
       echo "         previous package by hand as soon as you can:" >&2

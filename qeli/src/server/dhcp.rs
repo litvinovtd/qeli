@@ -1,9 +1,12 @@
-use crate::server::pool::{u32_from_ip, IpPool};
-use std::collections::{HashMap, HashSet};
-use std::net::{Ipv4Addr, SocketAddrV4};
+use crate::server::pool::{DhcpJournal, IpPool};
+use std::net::Ipv4Addr;
+#[cfg(target_os = "linux")]
+use std::net::SocketAddrV4;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::net::UdpSocket;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 use tokio::time::{self, Duration, MissedTickBehavior};
 
 const DHCP_SERVER_PORT: u16 = 67;
@@ -26,13 +29,6 @@ const DHCP_OPTION_RENEWAL_TIME: u8 = 58;
 const DHCP_OPTION_SERVER_ID: u8 = 54;
 const DHCP_OPTION_DOMAIN_NAME: u8 = 15;
 
-#[derive(Clone)]
-struct DhcpLease {
-    ip: Ipv4Addr,
-    mac: MacAddr,
-    expires_at: u64,
-}
-
 #[derive(Clone, Copy)]
 struct MacAddr([u8; 6]);
 
@@ -44,22 +40,27 @@ impl MacAddr {
     }
 }
 
+pub(super) const MAX_DNS_SERVERS: usize = 63;
+
+pub(super) fn ipv4_dns_servers(
+    config: &crate::config::server::DnsConfig,
+) -> impl Iterator<Item = Ipv4Addr> + '_ {
+    config
+        .push_servers
+        .iter()
+        .filter_map(|value| value.parse().ok())
+}
+
 pub struct DhcpServer {
     server_ip: Ipv4Addr,
     subnet_mask: Ipv4Addr,
     gateway: Ipv4Addr,
-    dns_servers: Vec<Ipv4Addr>,
+    dns_policy: tokio::sync::watch::Sender<Arc<super::dns::QueryPolicy>>,
     domain_name: String,
     lease_time_secs: u32,
-    pool_start: u32,
-    pool_end: u32,
-    leases: RwLock<Vec<Option<DhcpLease>>>,
-    /// Addresses reported as conflicting by a client. They are held out of dynamic allocation
-    /// for a bounded interval, then automatically become eligible again.
-    declined: RwLock<HashMap<Ipv4Addr, u64>>,
-    start_time: std::time::Instant,
-    /// Shared IP pool — DHCP allocates through it to prevent overlap with VPN sessions
+    pool_range: RangeInclusive<u32>,
     shared_pool: Arc<Mutex<IpPool>>,
+    journal: Option<Arc<DhcpJournal>>,
     /// Per-client-MAC rate limit on inbound DHCP packets. DHCP is unauthenticated,
     /// so a single source spraying DISCOVERs could otherwise churn the shared pool
     /// or drown the recv loop. Excess packets from one source are dropped silently.
@@ -68,49 +69,48 @@ pub struct DhcpServer {
 
 impl DhcpServer {
     #[allow(clippy::too_many_arguments)] // a DHCP server is configured by exactly these fields
-    pub fn new(
+    pub(super) fn new(
         server_ip: Ipv4Addr,
         subnet_mask: Ipv4Addr,
         gateway: Ipv4Addr,
-        dns_servers: Vec<Ipv4Addr>,
+        dns_policy: tokio::sync::watch::Sender<Arc<super::dns::QueryPolicy>>,
         domain_name: String,
         lease_time_secs: u32,
         pool_start: Ipv4Addr,
         pool_end: Ipv4Addr,
         shared_pool: Arc<Mutex<IpPool>>,
     ) -> Self {
-        let start = u32_from_ip(pool_start);
-        let end = u32_from_ip(pool_end);
-        // Defensive: `end < start` (a misconfig — run_profile rejects it up front)
-        // or an overflow at the very top of the v4 space must never panic/OOM the
-        // lease Vec. Clamp to a generous backstop so an absurd range can't exhaust
-        // memory either. A degenerate range yields an empty pool (hands out nothing)
-        // rather than crashing the worker.
-        const MAX_DHCP_POOL: usize = 1 << 20; // ~1M addresses
-        let pool_size = end
-            .checked_sub(start)
-            .map(|d| (d as usize).saturating_add(1).min(MAX_DHCP_POOL))
-            .unwrap_or(0);
-        let leases = vec![None; pool_size];
-
         DhcpServer {
             server_ip,
             subnet_mask,
             gateway,
-            dns_servers,
+            dns_policy,
             domain_name,
             lease_time_secs,
-            pool_start: start,
-            pool_end: end,
-            leases: RwLock::new(leases),
-            declined: RwLock::new(HashMap::new()),
-            start_time: std::time::Instant::now(),
+            pool_range: u32::from(pool_start)..=u32::from(pool_end),
             shared_pool,
+            journal: None,
             // 60 packets per 10s window per complete client MAC: comfortably above a
             // legitimate DISCOVER/REQUEST handshake (a few packets) while capping
             // an unauthenticated flood from any single address.
             recv_limiter: Mutex::new(crate::server::RateLimiter::new(60, 10)),
         }
+    }
+
+    pub(crate) fn with_journal(mut self, journal: DhcpJournal) -> Self {
+        self.journal = Some(Arc::new(journal));
+        self
+    }
+
+    async fn persist_lease_change<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut IpPool) -> Option<T> + Send + 'static,
+    ) -> anyhow::Result<Option<T>> {
+        let Some(journal) = self.journal.clone() else {
+            return Ok(change(&mut *self.shared_pool.lock().await));
+        };
+        let mut pool = self.shared_pool.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || pool.persist_dhcp_change(&journal, change)).await?
     }
 
     /// Preserve all six hardware-address bytes; IPv6 keys avoid prefix collisions
@@ -279,8 +279,8 @@ impl DhcpServer {
             requested_ip
         );
 
-        let offered_ip = match self.allocate_ip(&mac, requested_ip, true, true).await {
-            Some(ip) => ip,
+        let offered_ip = match self.allocate_ip(&mac, requested_ip, true).await? {
+            Some((ip, _)) => ip,
             None => {
                 log::error!("DHCP: no IP available in pool for allocation");
                 return Err(anyhow::anyhow!("no IP available"));
@@ -440,10 +440,15 @@ impl DhcpServer {
         // client restarts with DISCOVER. Previously the requested IP was echoed
         // straight into an ACK, letting a client claim any address it named.
         // REQUEST is exact: falling back would send a NAK while leaking the fallback lease.
-        let granted = self.allocate_ip(&mac, requested_ip, false, false).await;
+        let granted = self.allocate_ip(&mac, requested_ip, false).await?;
         match (requested_ip, granted) {
-            (Some(req), Some(ip)) if ip == req => {
-                let reply = self.build_reply(data, ip, DHCP_MSG_TYPE_ACK)?;
+            (Some(req), Some((ip, expires))) if ip == req => {
+                let lease_secs = expires
+                    .saturating_duration_since(Instant::now())
+                    .as_secs()
+                    .min(u64::from(self.lease_time_secs)) as u32;
+                anyhow::ensure!(lease_secs > 0, "DHCP lease expired before ACK");
+                let reply = self.build_lease_reply(data, ip, DHCP_MSG_TYPE_ACK, lease_secs)?;
                 socket.send_to(&reply, destination).await?;
                 log::info!(
                     "DHCP ACK {} to {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
@@ -458,7 +463,7 @@ impl DhcpServer {
             }
             (Some(req), granted) => {
                 log::warn!("DHCP NAK: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} requested {} but pool grants {:?}",
-                    mac.0[0], mac.0[1], mac.0[2], mac.0[3], mac.0[4], mac.0[5], req, granted);
+                    mac.0[0], mac.0[1], mac.0[2], mac.0[3], mac.0[4], mac.0[5], req, granted.map(|(ip, _)| ip));
                 let reply = self.build_nak(data);
                 socket.send_to(&reply, Self::nak_destination(data)).await?;
             }
@@ -480,8 +485,7 @@ impl DhcpServer {
             log::debug!("DHCP RELEASE without ciaddr ignored");
             return Ok(());
         }
-        self.release_client_address(&mac, ciaddr, false).await;
-        Ok(())
+        self.release_client_address(&mac, ciaddr, false).await
     }
 
     async fn handle_decline(&self, data: &[u8]) -> anyhow::Result<()> {
@@ -496,36 +500,37 @@ impl DhcpServer {
             log::debug!("DHCP DECLINE without requested address ignored");
             return Ok(());
         };
-        self.release_client_address(&mac, address, true).await;
-        Ok(())
+        self.release_client_address(&mac, address, true).await
     }
 
-    async fn release_client_address(&self, mac: &MacAddr, address: Ipv4Addr, quarantine: bool) {
-        const DECLINE_QUARANTINE_SECS: u64 = 600;
-        let key = Self::lease_key(mac);
-        let now = self.start_time.elapsed().as_secs();
-        let mut leases = self.leases.write().await;
-        let Some(slot) = leases.iter_mut().find(|slot| {
-            slot.as_ref()
-                .is_some_and(|lease| lease.mac.0 == mac.0 && lease.ip == address)
-        }) else {
+    async fn release_client_address(
+        &self,
+        mac: &MacAddr,
+        address: Ipv4Addr,
+        quarantine: bool,
+    ) -> anyhow::Result<()> {
+        let mac = mac.0;
+        let hold = quarantine.then(|| Duration::from_secs(Self::DECLINE_QUARANTINE_SECS));
+        if self
+            .persist_lease_change(move |pool| {
+                pool.release_dhcp(mac, address, Instant::now(), hold)
+                    .then_some(())
+            })
+            .await?
+            .is_none()
+        {
             log::warn!("DHCP: ignoring release/decline for unowned address {address}");
-            return;
-        };
-        *slot = None;
-
-        // Keep the lock order consistent with allocation: leases -> declined -> shared pool.
-        let mut declined = self.declined.write().await;
-        let mut pool = self.shared_pool.lock().await;
-        if pool.get_ip_by_username(&key) == Some(address) {
-            pool.release(&key);
+            return Ok(());
         }
         if quarantine {
-            declined.insert(address, now.saturating_add(DECLINE_QUARANTINE_SECS));
-            log::warn!("DHCP: {address} declined; quarantined for {DECLINE_QUARANTINE_SECS}s");
+            log::warn!(
+                "DHCP: {address} declined; quarantined for {}s",
+                Self::DECLINE_QUARANTINE_SECS
+            );
         } else {
             log::info!("DHCP: released {address}");
         }
+        Ok(())
     }
 
     /// Minimal DHCPNAK (message-type + server-id, yiaddr = 0.0.0.0). Sent when a
@@ -569,188 +574,40 @@ impl DhcpServer {
     /// and bounds what an unauthenticated packet can hold. (Audit 2026-08-04.)
     const OFFER_RESERVATION_SECS: u64 = 30;
 
-    fn lease_key(mac: &MacAddr) -> String {
-        format!(
-            "dhcp:{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-            mac.0[0], mac.0[1], mac.0[2], mac.0[3], mac.0[4], mac.0[5]
-        )
-    }
+    const DECLINE_QUARANTINE_SECS: u64 = 600;
 
     async fn reap_expired(&self) -> usize {
-        self.reap_expired_at(self.start_time.elapsed().as_secs())
+        self.shared_pool
+            .lock()
             .await
+            .reap_expired_dhcp(Instant::now())
     }
 
-    async fn reap_expired_at(&self, now_secs: u64) -> usize {
-        let mut leases = self.leases.write().await;
-        let mut expired_keys = Vec::new();
-        for slot in leases.iter_mut() {
-            if slot
-                .as_ref()
-                .is_some_and(|lease| now_secs >= lease.expires_at)
-            {
-                let lease = slot.take().expect("checked as Some");
-                expired_keys.push(Self::lease_key(&lease.mac));
-            }
-        }
-        self.declined
-            .write()
-            .await
-            .retain(|_, expires_at| now_secs < *expires_at);
-        if expired_keys.is_empty() {
-            return 0;
-        }
-        let count = expired_keys.len();
-        let mut pool = self.shared_pool.lock().await;
-        for key in expired_keys {
-            pool.release(&key);
-        }
-        count
-    }
-
-    /// `offer_only` = this came from a DISCOVER: reserve briefly instead of committing a
-    /// full lease. The REQUEST that follows re-runs the allocator and promotes it.
     async fn allocate_ip(
         &self,
         mac: &MacAddr,
         preferred: Option<Ipv4Addr>,
-        offer_only: bool,
-        allow_fallback: bool,
-    ) -> Option<Ipv4Addr> {
-        let hold_secs = if offer_only {
-            Self::OFFER_RESERVATION_SECS
-        } else {
-            self.lease_time_secs as u64
-        };
-        let mac_str = Self::lease_key(mac);
-        let now_secs = self.start_time.elapsed().as_secs();
-        self.reap_expired_at(now_secs).await;
-        let mut leases = self.leases.write().await;
-
-        // Reuse this MAC's active lease — but only if the SHARED POOL still agrees it is ours.
-        //
-        // The lease table and the pool are two records of the same fact, and only one of them
-        // was consulted here. The VPN static-IP path calls `IpPool::allocate_fixed`, which
-        // evicts any other holder of that address from `user_allocations` — and knows nothing
-        // about `self.leases`. So after a VPN user with `static_ip = <addr in the DHCP window>`
-        // connected, the pool said the address belonged to them while this table still said it
-        // belonged to the MAC, and the next DHCPREQUEST from that MAC got an ACK for it. Two
-        // hosts, one address: ingress goes to whoever holds `sessions.by_ip`, ARP fights in TAP
-        // mode, and the traffic accounting lands on the wrong user. `pool.release()` from the
-        // reaper or a VPN teardown produced the same divergence from the other side.
-        //
-        // Cross-checking the pool makes the pool authoritative and turns a stale lease into a
-        // fresh allocation instead of a collision. (Audit 2026-08-04.)
-        for slot in leases.iter_mut() {
-            let Some(lease) = slot else { continue };
-            if lease.mac.0 != mac.0 || now_secs >= lease.expires_at {
-                continue;
-            }
-            let still_ours = {
-                let pool = self.shared_pool.lock().await;
-                pool.get_ip_by_username(&mac_str) == Some(lease.ip)
-            };
-            if still_ours {
-                if !allow_fallback && preferred != Some(lease.ip) {
-                    return None;
-                }
-                let requested_expiry = now_secs.saturating_add(hold_secs);
-                // A repeated DISCOVER must not shorten an already committed lease to the
-                // 30-second offer hold; REQUEST promotes an offer and renews a full lease.
-                lease.expires_at = if offer_only {
-                    lease.expires_at.max(requested_expiry)
-                } else {
-                    requested_expiry
-                };
-                return Some(lease.ip);
-            }
-            log::info!(
-                "DHCP: lease for {} is stale — the shared pool no longer records it for this \
-                 MAC (a VPN static IP or a release took it). Re-allocating.",
-                lease.ip
-            );
-            *slot = None;
-            break;
+        offer: bool,
+    ) -> anyhow::Result<Option<(Ipv4Addr, Instant)>> {
+        let mac = mac.0;
+        let range = self.pool_range.clone();
+        if offer {
+            let mut pool = self.shared_pool.lock().await;
+            let now = Instant::now();
+            let lifetime = Duration::from_secs(Self::OFFER_RESERVATION_SECS);
+            return Ok(pool
+                .allocate_dhcp(mac, range, preferred, true, lifetime, now)
+                .map(|ip| (ip, now + lifetime)));
         }
-
-        // Try to honour the preferred IP if it falls in our DHCP range and is available
-        let quarantined: HashSet<u32> = self
-            .declined
-            .read()
-            .await
-            .keys()
-            .copied()
-            .map(u32_from_ip)
-            .collect();
-        if let Some(pref) = preferred {
-            let pref_u32 = u32_from_ip(pref);
-            if pref_u32 >= self.pool_start
-                && pref_u32 <= self.pool_end
-                && !quarantined.contains(&pref_u32)
-            {
-                let idx = (pref_u32 - self.pool_start) as usize;
-                if idx < leases.len() && leases[idx].is_none() {
-                    let mut pool = self.shared_pool.lock().await;
-                    // Ask for the requested address SPECIFICALLY. `allocate_fixed` returns it
-                    // or nothing, so a client re-requesting the address it already had keeps
-                    // it; anything else falls through to the windowed dynamic path below,
-                    // which is where the shared allocator is consulted at all.
-                    // `allocate_fixed_unclaimed`, NOT `allocate_fixed`. The latter EVICTS the
-                    // current holder and leaves it to the caller to tear that session down —
-                    // authority the static-IP path has and DHCP does not. A client naming an
-                    // address in Option 50 would otherwise take it straight off a live VPN
-                    // session, which kept using the same IP: two peers on one address.
-                    // (Audit 2026-08-02, §1.)
-                    if pool.get_ip_by_username(&mac_str).is_none()
-                        && pool.allocate_fixed_unclaimed(&mac_str, pref).is_some()
-                    {
-                        leases[idx] = Some(DhcpLease {
-                            ip: pref,
-                            mac: *mac,
-                            expires_at: now_secs.saturating_add(hold_secs),
-                        });
-                        return Some(pref);
-                    }
-                }
-            }
-        }
-
-        // Dynamic allocation, constrained to the DHCP window.
-        if !allow_fallback {
-            return None;
-        }
-
-        //
-        // This used to call the plain `pool.allocate()` and then reject anything outside the
-        // window — which did not just waste the call, it DEADLOCKED the service. The rejected
-        // address went back through `release`, `release` pushes onto the pool's `freed` list,
-        // and `freed` is exactly what the next `allocate` pops FIRST. Every DHCPDISCOVER
-        // therefore received the same out-of-window address, released it again, and reported
-        // "no IP available" while the configured window sat entirely free. Asking the pool for
-        // an address IN the window removes the reject-and-retry loop altogether.
-        // (Audit 2026-08-01, §1.)
-        let mut pool = self.shared_pool.lock().await;
-        if let Some(allocated) =
-            pool.allocate_in_range_excluding(&mac_str, self.pool_start, self.pool_end, &quarantined)
-        {
-            let alloc_u32 = u32_from_ip(allocated);
-            let alloc_idx = (alloc_u32 - self.pool_start) as usize;
-            if alloc_idx < leases.len() {
-                leases[alloc_idx] = Some(DhcpLease {
-                    ip: allocated,
-                    mac: *mac,
-                    expires_at: now_secs.saturating_add(hold_secs),
-                });
-                return Some(allocated);
-            }
-            // The window and the lease table are built from the same bounds, so this cannot
-            // happen — but handing out an address with no lease slot would leak it forever
-            // (nothing could ever expire it), so give it back rather than trust the invariant.
-            log::warn!("DHCP: {allocated} has no lease slot, releasing");
-            pool.release(&mac_str);
-        }
-
-        None
+        // Option 51 is rounded down at ACK time so disk latency cannot make
+        // the client's advertised lease outlast its reservation.
+        let lifetime = Duration::from_secs(u64::from(self.lease_time_secs) + 1);
+        self.persist_lease_change(move |pool| {
+            let now = Instant::now();
+            pool.allocate_dhcp(mac, range, preferred, false, lifetime, now)
+                .map(|ip| (ip, now + lifetime))
+        })
+        .await
     }
 
     fn build_reply(
@@ -759,8 +616,24 @@ impl DhcpServer {
         offered_ip: Ipv4Addr,
         msg_type: u8,
     ) -> anyhow::Result<Vec<u8>> {
+        self.build_lease_reply(request, offered_ip, msg_type, self.lease_time_secs)
+    }
+
+    fn build_lease_reply(
+        &self,
+        request: &[u8],
+        offered_ip: Ipv4Addr,
+        msg_type: u8,
+        lease_secs: u32,
+    ) -> anyhow::Result<Vec<u8>> {
+        let dns = self.dns_policy.borrow().config.clone();
+        let dns_servers = if dns.enabled {
+            vec![self.server_ip]
+        } else {
+            ipv4_dns_servers(&dns).collect::<Vec<_>>()
+        };
         anyhow::ensure!(
-            self.dns_servers.len() <= 63,
+            dns_servers.len() <= MAX_DNS_SERVERS,
             "DHCP supports at most 63 IPv4 DNS servers"
         );
         let mut reply = vec![0u8; 240];
@@ -790,22 +663,22 @@ impl DhcpServer {
         options.extend_from_slice(&[DHCP_OPTION_ROUTER, 4]);
         options.extend_from_slice(&self.gateway.octets());
 
-        if !self.dns_servers.is_empty() {
-            options.extend_from_slice(&[DHCP_OPTION_DNS, (4 * self.dns_servers.len()) as u8]);
-            for dns in &self.dns_servers {
+        if !dns_servers.is_empty() {
+            options.extend_from_slice(&[DHCP_OPTION_DNS, (4 * dns_servers.len()) as u8]);
+            for dns in dns_servers {
                 options.extend_from_slice(&dns.octets());
             }
         }
 
         options.extend_from_slice(&[DHCP_OPTION_LEASE_TIME, 4]);
-        options.extend_from_slice(&self.lease_time_secs.to_be_bytes());
+        options.extend_from_slice(&lease_secs.to_be_bytes());
 
-        let t1 = self.lease_time_secs / 2;
+        let t1 = lease_secs / 2;
         options.extend_from_slice(&[DHCP_OPTION_RENEWAL_TIME, 4]);
         options.extend_from_slice(&t1.to_be_bytes());
 
         // Widen before multiplying: saturation would place T2 before T1 on long leases.
-        let t2 = (u64::from(self.lease_time_secs) * 3 / 4) as u32;
+        let t2 = (u64::from(lease_secs) * 3 / 4) as u32;
         options.extend_from_slice(&[DHCP_OPTION_REBINDING_TIME, 4]);
         options.extend_from_slice(&t2.to_be_bytes());
 
@@ -936,6 +809,20 @@ impl DhcpServer {
 mod tests {
     use super::*;
 
+    impl DhcpServer {
+        async fn test_allocate_ip(
+            &self,
+            mac: &MacAddr,
+            preferred: Option<Ipv4Addr>,
+            offer: bool,
+        ) -> Option<Ipv4Addr> {
+            self.allocate_ip(mac, preferred, offer)
+                .await
+                .unwrap()
+                .map(|(ip, _)| ip)
+        }
+    }
+
     fn dhcp_base() -> Vec<u8> {
         let mut d = vec![0u8; 240];
         d[236..240].copy_from_slice(&[99, 130, 83, 99]); // magic cookie
@@ -1049,7 +936,9 @@ mod tests {
             Ipv4Addr::new(10, 9, 0, 1),
             Ipv4Addr::new(255, 255, 255, 0),
             Ipv4Addr::new(10, 9, 0, 1),
-            vec![],
+            tokio::sync::watch::Sender::new(
+                super::super::dns::QueryPolicy::new(Default::default()),
+            ),
             "qeli.test".into(),
             lease_time_secs,
             Ipv4Addr::new(10, 9, 0, 100),
@@ -1058,77 +947,156 @@ mod tests {
         )
     }
 
+    async fn journaled_test_server(state_dir: &std::path::Path) -> anyhow::Result<DhcpServer> {
+        let server = test_server(3_600);
+        let journal =
+            DhcpJournal::open(state_dir, "fixture", &mut *server.shared_pool.lock().await)?;
+        Ok(server.with_journal(journal))
+    }
+
+    #[tokio::test]
+    async fn worker_restart_restores_acknowledged_addresses_and_conflict_quarantine() {
+        use crate::config::server::IpMode;
+
+        let state_dir = crate::api_tokens::tests::TestDirectory::new();
+        let server = journaled_test_server(state_dir.path()).await.unwrap();
+        let client = MacAddr([2, 0, 0, 0, 0, 1]);
+        let conflict = MacAddr([2, 0, 0, 0, 0, 2]);
+        let offered = MacAddr([2, 0, 0, 0, 0, 3]);
+        let committed_ip = server.test_allocate_ip(&client, None, true).await.unwrap();
+        let conflict_ip = server
+            .test_allocate_ip(&conflict, None, true)
+            .await
+            .unwrap();
+        let offered_ip = server.test_allocate_ip(&offered, None, true).await.unwrap();
+        assert_eq!(
+            server
+                .test_allocate_ip(&client, Some(committed_ip), false)
+                .await,
+            Some(committed_ip)
+        );
+        server
+            .release_client_address(&conflict, conflict_ip, true)
+            .await
+            .unwrap();
+        drop(server);
+
+        let server = journaled_test_server(state_dir.path()).await.unwrap();
+        {
+            let mut pool = server.shared_pool.lock().await;
+            assert_eq!(pool.dhcp_lease(client.0).unwrap().0, committed_ip);
+            assert!(pool.dhcp_lease(offered.0).is_none());
+            for address in [committed_ip, conflict_ip] {
+                assert!(pool
+                    .allocate_for_mode("fixed", IpMode::Ipv4, Some(address), None)
+                    .is_err());
+            }
+            assert_eq!(
+                pool.allocate_for_mode("fixed", IpMode::Ipv4, Some(offered_ip), None)
+                    .unwrap()
+                    .ipv4,
+                Some(offered_ip),
+            );
+        }
+        assert_eq!(
+            server
+                .test_allocate_ip(&offered, Some(conflict_ip), false)
+                .await,
+            None
+        );
+        assert_eq!(
+            server
+                .test_allocate_ip(&client, Some(committed_ip), false)
+                .await,
+            Some(committed_ip)
+        );
+        server
+            .release_client_address(&client, committed_ip, false)
+            .await
+            .unwrap();
+        drop(server);
+
+        let restarted = journaled_test_server(state_dir.path()).await.unwrap();
+        assert!(restarted
+            .shared_pool
+            .lock()
+            .await
+            .dhcp_lease(client.0)
+            .is_none());
+        assert_eq!(
+            restarted
+                .test_allocate_ip(&offered, Some(committed_ip), false)
+                .await,
+            Some(committed_ip)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_dhcp_journal_publication_cannot_commit_an_offer() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let path = directory.path().join("state");
+        let server = journaled_test_server(&path).await.unwrap();
+        let client = MacAddr([2, 0, 0, 0, 0, 1]);
+        let address = server.test_allocate_ip(&client, None, true).await.unwrap();
+        let offer = server.shared_pool.lock().await.dhcp_lease(client.0);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o770)).unwrap();
+
+        assert!(server
+            .allocate_ip(&client, Some(address), false)
+            .await
+            .is_err());
+        assert_eq!(server.shared_pool.lock().await.dhcp_lease(client.0), offer);
+    }
+
     #[tokio::test]
     async fn request_promotes_offer_and_renews_existing_lease() {
         let server = test_server(3_600);
         let mac = MacAddr([0x02, 0, 0, 0, 0, 1]);
-        let offered = server.allocate_ip(&mac, None, true, true).await.unwrap();
-        let offered_expiry = server
-            .leases
-            .read()
-            .await
-            .iter()
-            .flatten()
-            .find(|lease| lease.mac.0 == mac.0)
-            .unwrap()
-            .expires_at;
-        assert_eq!(offered_expiry, DhcpServer::OFFER_RESERVATION_SECS);
+        let before_offer = Instant::now();
+        let offered = server.test_allocate_ip(&mac, None, true).await.unwrap();
+        let (_, offered_expiry) = server.shared_pool.lock().await.dhcp_lease(mac.0).unwrap();
+        let offer_period = Duration::from_secs(DhcpServer::OFFER_RESERVATION_SECS);
+        assert!(offered_expiry >= before_offer + offer_period);
+        assert!(offered_expiry <= Instant::now() + offer_period);
 
+        let before_request = Instant::now();
         assert_eq!(
-            server.allocate_ip(&mac, Some(offered), false, false).await,
+            server.test_allocate_ip(&mac, Some(offered), false).await,
             Some(offered)
         );
-        let committed_expiry = server
-            .leases
-            .read()
-            .await
-            .iter()
-            .flatten()
-            .find(|lease| lease.mac.0 == mac.0)
-            .unwrap()
-            .expires_at;
-        assert_eq!(committed_expiry, 3_600);
+        let (_, committed_expiry) = server.shared_pool.lock().await.dhcp_lease(mac.0).unwrap();
+        let lease_period = Duration::from_secs(3_601);
+        assert!(committed_expiry >= before_request + lease_period);
+        assert!(committed_expiry <= Instant::now() + lease_period);
 
-        // A later DISCOVER from the same client cannot shorten the committed lease.
         assert_eq!(
-            server.allocate_ip(&mac, None, true, true).await,
+            server.test_allocate_ip(&mac, None, true).await,
             Some(offered)
         );
-        let after_discover = server
-            .leases
-            .read()
-            .await
-            .iter()
-            .flatten()
-            .find(|lease| lease.mac.0 == mac.0)
-            .unwrap()
-            .expires_at;
-        assert_eq!(after_discover, committed_expiry);
+        assert_eq!(
+            server.shared_pool.lock().await.dhcp_lease(mac.0),
+            Some((offered, committed_expiry)),
+        );
+        let mut pool = server.shared_pool.lock().await;
+        assert_eq!(pool.reap_expired_dhcp(offered_expiry), 0);
+        assert_eq!(pool.dhcp_lease(mac.0), Some((offered, committed_expiry)));
     }
 
     #[tokio::test]
     async fn periodic_reaper_releases_expired_shared_pool_reservation() {
         let server = test_server(3_600);
         let mac = MacAddr([0x02, 0, 0, 0, 0, 2]);
-        let offered = server.allocate_ip(&mac, None, true, true).await.unwrap();
-        let key = DhcpServer::lease_key(&mac);
-        assert_eq!(
-            server.shared_pool.lock().await.get_ip_by_username(&key),
-            Some(offered)
-        );
-
-        assert_eq!(
-            server
-                .reap_expired_at(DhcpServer::OFFER_RESERVATION_SECS)
-                .await,
-            1
-        );
-        assert_eq!(
-            server.shared_pool.lock().await.get_ip_by_username(&key),
-            None
-        );
-        assert!(server.leases.read().await.iter().all(Option::is_none));
+        let offered = server.test_allocate_ip(&mac, None, true).await.unwrap();
+        let mut pool = server.shared_pool.lock().await;
+        let (leased, expires) = pool.dhcp_lease(mac.0).unwrap();
+        assert_eq!(leased, offered);
+        assert_eq!(pool.reap_expired_dhcp(expires), 1);
+        assert_eq!(pool.dhcp_lease(mac.0), None);
+        assert_eq!(pool.dhcp_lease_count(), 0);
     }
+
     #[tokio::test]
     async fn exact_request_rejection_does_not_consume_a_fallback_lease() {
         let server = test_server(3_600);
@@ -1136,57 +1104,148 @@ mod tests {
         let requester = MacAddr([0x02, 0, 0, 0, 0, 4]);
         let held = Ipv4Addr::new(10, 9, 0, 100);
         assert_eq!(
-            server.allocate_ip(&holder, Some(held), true, true).await,
+            server.test_allocate_ip(&holder, Some(held), true).await,
             Some(held)
         );
-
-        assert_eq!(
-            server
-                .allocate_ip(&requester, Some(held), false, false)
-                .await,
-            None
-        );
-        let requester_key = DhcpServer::lease_key(&requester);
-        assert_eq!(
-            server
-                .shared_pool
-                .lock()
-                .await
-                .get_ip_by_username(&requester_key),
-            None
-        );
-        assert_eq!(server.leases.read().await.iter().flatten().count(), 1);
-
-        assert_eq!(
-            server
-                .allocate_ip(&requester, Some(Ipv4Addr::new(192, 0, 2, 10)), false, false,)
-                .await,
-            None
-        );
-        assert_eq!(server.leases.read().await.iter().flatten().count(), 1);
+        for requested in [held, Ipv4Addr::new(192, 0, 2, 10)] {
+            assert_eq!(
+                server
+                    .test_allocate_ip(&requester, Some(requested), false)
+                    .await,
+                None
+            );
+            let pool = server.shared_pool.lock().await;
+            assert_eq!(pool.dhcp_lease(requester.0), None);
+            assert_eq!(pool.dhcp_lease_count(), 1);
+        }
     }
 
     #[tokio::test]
-    async fn release_returns_address_and_decline_quarantines_it() {
+    async fn release_reuses_address_and_decline_quarantines_it_in_the_shared_pool() {
+        use crate::config::server::IpMode;
+        use crate::server::pool::AddressAllocationError;
+
         let server = test_server(3_600);
         let first = MacAddr([0x02, 0, 0, 0, 0, 5]);
         let second = MacAddr([0x02, 0, 0, 0, 0, 6]);
         let third = MacAddr([0x02, 0, 0, 0, 0, 7]);
 
-        let released = server.allocate_ip(&first, None, false, true).await.unwrap();
-        server.release_client_address(&first, released, false).await;
+        let released = server.test_allocate_ip(&first, None, true).await.unwrap();
+        server
+            .release_client_address(&first, released, false)
+            .await
+            .unwrap();
         assert_eq!(
-            server.allocate_ip(&second, None, false, true).await,
+            server.test_allocate_ip(&second, None, true).await,
             Some(released)
         );
 
-        server.release_client_address(&second, released, true).await;
-        let replacement = server.allocate_ip(&third, None, false, true).await.unwrap();
+        server
+            .release_client_address(&second, released, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            server.test_allocate_ip(&third, Some(released), false).await,
+            None
+        );
+        let replacement = server.test_allocate_ip(&third, None, true).await.unwrap();
         assert_ne!(replacement, released);
-        assert!(server.declined.read().await.contains_key(&released));
 
-        server.reap_expired_at(600).await;
-        assert!(!server.declined.read().await.contains_key(&released));
+        let mut pool = server.shared_pool.lock().await;
+        assert_eq!(
+            pool.allocate_for_mode("static", IpMode::Ipv4, Some(released), None),
+            Err(AddressAllocationError::DhcpHeldIpv4(released)),
+        );
+        assert_ne!(
+            pool.allocate_for_mode("dynamic", IpMode::Ipv4, None, None)
+                .unwrap()
+                .ipv4,
+            Some(released),
+        );
+        pool.reap_expired_dhcp(Instant::now() + Duration::from_secs(600));
+        assert_eq!(
+            pool.allocate_for_mode("static", IpMode::Ipv4, Some(released), None)
+                .unwrap()
+                .ipv4,
+            Some(released),
+        );
+    }
+
+    #[tokio::test]
+    async fn static_vpn_cannot_replace_a_dhcp_offer_or_committed_lease() {
+        use crate::config::server::IpMode;
+        use crate::server::pool::AddressAllocationError;
+
+        let server = test_server(3_600);
+        let mac = MacAddr([0x02, 0, 0, 0, 0, 8]);
+        let address = server.test_allocate_ip(&mac, None, true).await.unwrap();
+        for commit in [false, true] {
+            if commit {
+                assert_eq!(
+                    server.test_allocate_ip(&mac, Some(address), false).await,
+                    Some(address)
+                );
+            }
+            let mut pool = server.shared_pool.lock().await;
+            assert_eq!(
+                pool.allocate_for_mode("static", IpMode::Ipv4, Some(address), None),
+                Err(AddressAllocationError::DhcpHeldIpv4(address)),
+            );
+            assert_eq!(pool.dhcp_lease(mac.0).unwrap().0, address);
+            assert_eq!(pool.get_ip_by_username("static"), None);
+        }
+        server
+            .release_client_address(&mac, address, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            server
+                .shared_pool
+                .lock()
+                .await
+                .allocate_for_mode("static", IpMode::Ipv4, Some(address), None)
+                .unwrap()
+                .ipv4,
+            Some(address),
+        );
+        assert_eq!(
+            server.test_allocate_ip(&mac, Some(address), false).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn dhcp_server_honors_a_requested_address_near_the_end_of_a_large_range() {
+        let gateway = Ipv4Addr::new(10, 96, 0, 1);
+        let last = Ipv4Addr::new(10, 127, 255, 254);
+        let config = crate::config::server::PoolConfig {
+            cidr: "10.96.0.0/11".into(),
+            ..Default::default()
+        };
+        let pool = IpPool::new_with_tun(&config, gateway).unwrap();
+        let server = DhcpServer::new(
+            gateway,
+            Ipv4Addr::new(255, 224, 0, 0),
+            gateway,
+            tokio::sync::watch::Sender::new(
+                super::super::dns::QueryPolicy::new(Default::default()),
+            ),
+            String::new(),
+            3_600,
+            Ipv4Addr::new(10, 96, 0, 2),
+            last,
+            Arc::new(Mutex::new(pool)),
+        );
+        let client = MacAddr([2, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            server.test_allocate_ip(&client, Some(last), true).await,
+            Some(last)
+        );
+        assert_eq!(
+            server.test_allocate_ip(&client, Some(last), false).await,
+            Some(last)
+        );
+        assert_eq!(server.shared_pool.lock().await.dhcp_lease_count(), 1);
     }
 
     #[test]
@@ -1272,17 +1331,10 @@ mod tests {
                 server.handle_packet(data, &socket, &src).await.is_err(),
                 "case {index}"
             );
-            assert!(
-                server.leases.read().await.iter().all(Option::is_none),
-                "case {index}"
-            );
+            let pool = server.shared_pool.lock().await;
             let mac = MacAddr::from_bytes(&data[28..34]);
-            assert!(server
-                .shared_pool
-                .lock()
-                .await
-                .get_ip_by_username(&DhcpServer::lease_key(&mac))
-                .is_none());
+            assert_eq!(pool.dhcp_lease_count(), 0, "case {index}");
+            assert!(pool.dhcp_lease(mac.0).is_none());
         }
     }
 
@@ -1313,9 +1365,46 @@ mod tests {
     }
 
     #[test]
+    fn dhcp_replies_use_the_current_dns_policy() {
+        let server = test_server(3600);
+        let answer = |message| {
+            let reply = server
+                .build_reply(&dhcp_base(), Ipv4Addr::new(10, 9, 0, 100), message)
+                .unwrap();
+            DhcpServer::find_dhcp_option(&reply, DHCP_OPTION_DNS).map(<[u8]>::to_vec)
+        };
+        let mut dns = crate::config::server::DnsConfig {
+            enabled: false,
+            push_servers: vec!["192.0.2.53".into()],
+            ..Default::default()
+        };
+        server
+            .dns_policy
+            .send_replace(super::super::dns::QueryPolicy::new(dns.clone()));
+        assert_eq!(answer(DHCP_MSG_TYPE_OFFER), Some(vec![6, 4, 192, 0, 2, 53]));
+        dns.push_servers = vec!["2001:db8::53".into(), "192.0.2.54".into()];
+        server
+            .dns_policy
+            .send_replace(super::super::dns::QueryPolicy::new(dns.clone()));
+        assert_eq!(answer(DHCP_MSG_TYPE_ACK), Some(vec![6, 4, 192, 0, 2, 54]));
+        dns.push_servers.clear();
+        server
+            .dns_policy
+            .send_replace(super::super::dns::QueryPolicy::new(dns));
+        assert_eq!(answer(DHCP_MSG_TYPE_ACK), None);
+    }
+
+    #[test]
     fn dns_option_length_never_wraps() {
-        let mut server = test_server(3600);
-        server.dns_servers = vec![Ipv4Addr::new(10, 9, 0, 1); 63];
+        let server = test_server(3600);
+        let mut dns = crate::config::server::DnsConfig {
+            enabled: false,
+            push_servers: vec!["10.9.0.1".into(); MAX_DNS_SERVERS],
+            ..Default::default()
+        };
+        server
+            .dns_policy
+            .send_replace(super::super::dns::QueryPolicy::new(dns.clone()));
         let reply = server
             .build_reply(
                 &dhcp_base(),
@@ -1325,7 +1414,10 @@ mod tests {
             .unwrap();
         assert_eq!(DhcpServer::find_dhcp_option(&reply, 6).unwrap().len(), 254);
         assert!(DhcpServer::find_dhcp_option(&reply, 51).is_some());
-        server.dns_servers.push(Ipv4Addr::new(10, 9, 0, 2));
+        dns.push_servers.push("10.9.0.2".into());
+        server
+            .dns_policy
+            .send_replace(super::super::dns::QueryPolicy::new(dns));
         assert!(server
             .build_reply(
                 &dhcp_base(),
@@ -1365,15 +1457,15 @@ mod tests {
                 .shared_pool
                 .lock()
                 .await
-                .allocate_fixed_unclaimed("vpn-session", reserved),
+                .allocate_fixed("vpn-session", reserved),
             Some(reserved)
         );
         for suffix in 1..=10 {
             let mac = MacAddr([2, 0, 0, 0, 0, suffix]);
-            assert!(server.allocate_ip(&mac, None, true, true).await.is_some());
+            assert!(server.test_allocate_ip(&mac, None, true).await.is_some());
         }
         assert!(server
-            .allocate_ip(&MacAddr([2, 0, 0, 0, 0, 11]), None, true, true)
+            .test_allocate_ip(&MacAddr([2, 0, 0, 0, 0, 11]), None, true)
             .await
             .is_none());
         assert_eq!(
@@ -1384,16 +1476,20 @@ mod tests {
                 .get_ip_by_username("vpn-session"),
             Some(reserved)
         );
-        assert_eq!(server.reap_expired_at(30).await, 10);
+        assert_eq!(
+            server.shared_pool.lock().await.reap_expired_dhcp(
+                Instant::now() + Duration::from_secs(DhcpServer::OFFER_RESERVATION_SECS)
+            ),
+            10,
+        );
         assert!(server
-            .allocate_ip(&MacAddr([2, 0, 0, 0, 0, 11]), None, true, true)
+            .test_allocate_ip(&MacAddr([2, 0, 0, 0, 0, 11]), None, true)
             .await
             .is_some());
         let mut empty = test_server(3600);
-        empty.pool_end = empty.pool_start - 1;
-        *empty.leases.get_mut() = Vec::new();
+        empty.pool_range = RangeInclusive::new(1, 0);
         assert!(empty
-            .allocate_ip(&MacAddr([2, 0, 0, 0, 0, 12]), None, true, true)
+            .test_allocate_ip(&MacAddr([2, 0, 0, 0, 0, 12]), None, true)
             .await
             .is_none());
     }

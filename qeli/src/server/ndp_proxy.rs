@@ -52,66 +52,104 @@ struct BoundNdpProxy {
     mac: [u8; 6],
 }
 
-/// Keep the responder's startup requirement independent from firewall ownership.
+pub(crate) enum NdpService {
+    Required(NdpProxy),
+    Auto {
+        interface: Option<String>,
+        policy: crate::config::server::Ipv6RoutingConfig,
+    },
+}
+
+const AUTO_RETRY: Duration = Duration::from_secs(2);
+const AUTO_WARNING_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Required mode must bind before the profile becomes ready. Auto mode owns a
+/// supervised retry loop, including when its uplink is unavailable at startup.
 pub(crate) async fn start(
     profile: &str,
     mode: crate::config::server::Ipv6NdpProxyMode,
     interface: Option<&str>,
     policy: &crate::config::server::Ipv6RoutingConfig,
-) -> anyhow::Result<Option<NdpProxy>> {
+) -> anyhow::Result<Option<NdpService>> {
     use crate::config::server::Ipv6NdpProxyMode;
-    if mode == Ipv6NdpProxyMode::Off {
-        return Ok(None);
-    }
-    let worker_profile = profile.to_owned();
-    let worker_interface = interface.map(str::to_owned);
-    let bound = crate::profile_teardown::blocking("qeli-profile-ndp-bind", move || {
-        start_with(
-            &worker_profile,
-            mode,
-            worker_interface.as_deref(),
-            BoundNdpProxy::bind,
-        )
-    })
-    .await??;
-    match bound {
-        None => Ok(None),
-        Some(bound) => match NdpProxy::register(bound, policy.clone()) {
-            Ok(proxy) => Ok(Some(proxy)),
-            Err(error) if mode == Ipv6NdpProxyMode::Auto => {
-                log::warn!("Profile '{profile}': IPv6 NDP proxy auto mode is unavailable: {error} — continuing without it");
-                Ok(None)
-            }
-            Err(error) => anyhow::bail!("profile '{profile}': routing.ipv6.ndp_proxy = required but the responder could not start: {error}"),
-        },
+    match mode {
+        Ipv6NdpProxyMode::Off => Ok(None),
+        Ipv6NdpProxyMode::Auto => Ok(Some(NdpService::Auto {
+            interface: interface.map(str::to_owned),
+            policy: policy.clone(),
+        })),
+        Ipv6NdpProxyMode::Required => bind_proxy(interface, policy, false)
+            .await
+            .map(|proxy| Some(NdpService::Required(proxy)))
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "profile '{profile}': routing.ipv6.ndp_proxy = required but the responder could not start: {error}"
+                )
+            }),
     }
 }
 
-fn start_with<T>(
-    profile: &str,
-    mode: crate::config::server::Ipv6NdpProxyMode,
+async fn bind_proxy(
     interface: Option<&str>,
-    bind: impl FnOnce(&str) -> anyhow::Result<T>,
-) -> anyhow::Result<Option<T>> {
-    use crate::config::server::Ipv6NdpProxyMode;
-    if mode == Ipv6NdpProxyMode::Off {
-        return Ok(None);
-    }
-    let result = interface
+    policy: &crate::config::server::Ipv6RoutingConfig,
+    retry_discovery: bool,
+) -> anyhow::Result<NdpProxy> {
+    let interface = interface
         .filter(|name| !name.trim().is_empty())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "no IPv6 uplink was detected; set routing.ipv6.ndp_proxy_interface explicitly"
-            )
-        })
-        .and_then(bind);
-    match result {
-        Ok(proxy) => Ok(Some(proxy)),
-        Err(error) if mode == Ipv6NdpProxyMode::Auto => {
-            log::warn!("Profile '{profile}': IPv6 NDP proxy auto mode is unavailable: {error} — continuing without it");
-            Ok(None)
+        .map(str::to_owned);
+    let lookup =
+        retry_discovery.then(|| (policy.ndp_proxy_interface.clone(), policy.interface.clone()));
+    let bound = crate::profile_teardown::blocking("qeli-profile-ndp-bind", move || {
+        let interface = interface
+            .or_else(|| {
+                let (explicit, configured) = lookup?;
+                super::nat::resolve_ndp_interface(&explicit, "", &configured)
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "no IPv6 uplink was detected; set routing.ipv6.ndp_proxy_interface explicitly"
+                )
+            })?;
+        BoundNdpProxy::bind(&interface)
+    })
+    .await??;
+    NdpProxy::register(bound, policy.clone())
+}
+
+impl NdpService {
+    pub(crate) async fn run(self, profile: Arc<ProfileRuntime>) -> anyhow::Result<()> {
+        match self {
+            Self::Required(proxy) => proxy.run(profile).await,
+            Self::Auto { interface, policy } => {
+                supervise_auto(&profile.name, || async {
+                    bind_proxy(interface.as_deref(), &policy, true)
+                        .await?
+                        .run(profile.clone())
+                        .await
+                })
+                .await
+            }
         }
-        Err(error) => anyhow::bail!("profile '{profile}': routing.ipv6.ndp_proxy = required but the responder could not start: {error}"),
+    }
+}
+
+async fn supervise_auto<F, Attempt>(profile: &str, mut attempt: F) -> anyhow::Result<()>
+where
+    F: FnMut() -> Attempt,
+    Attempt: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let mut last_warning = None::<tokio::time::Instant>;
+    loop {
+        let failure = match attempt().await {
+            Ok(()) => anyhow::anyhow!("responder stopped"),
+            Err(error) => error,
+        };
+        let now = tokio::time::Instant::now();
+        if last_warning.is_none_or(|last| now.duration_since(last) >= AUTO_WARNING_INTERVAL) {
+            log::warn!("Profile '{profile}': IPv6 NDP proxy auto mode is unavailable: {failure:#}; retrying");
+            last_warning = Some(now);
+        }
+        tokio::time::sleep(AUTO_RETRY).await;
     }
 }
 
@@ -243,7 +281,7 @@ impl NdpProxy {
         })
     }
 
-    pub(crate) async fn run(self, profile: Arc<ProfileRuntime>) -> anyhow::Result<()> {
+    async fn run(self, profile: Arc<ProfileRuntime>) -> anyhow::Result<()> {
         log::info!(
             "Profile '{}': session-aware IPv6 NDP proxy active on '{}' ({})",
             profile.name,
@@ -1025,45 +1063,67 @@ mod tests {
         }
     }
 
-    #[test]
-    fn required_ndp_refuses_missing_links_and_bind_failures_in_any_routing_mode() {
+    #[tokio::test]
+    async fn required_ndp_refuses_missing_links_and_auto_can_start_without_one() {
         use crate::config::server::Ipv6NdpProxyMode::{Auto, Off, Required};
-        let missing =
-            start_with::<()>("manual", Required, None, |_| panic!("no link to bind")).unwrap_err();
-        assert!(missing
-            .to_string()
-            .contains("set routing.ipv6.ndp_proxy_interface"));
-        let refused = start_with::<()>("manual", Required, Some("ens3"), |_| {
-            anyhow::bail!("fixture bind failure")
-        })
-        .unwrap_err();
-        assert!(refused
+        let policy = crate::config::server::Ipv6RoutingConfig::default();
+        let result = start("manual", Required, None, &policy).await;
+        let Err(error) = result else {
+            panic!("required NDP accepted a missing link");
+        };
+        assert!(error
             .to_string()
             .contains("required but the responder could not start"));
-        assert!(refused.to_string().contains("fixture bind failure"));
-        assert!(
-            start_with::<()>("manual", Auto, Some("ens3"), |_| anyhow::bail!(
-                "fixture bind failure"
-            ))
-            .unwrap()
-            .is_none()
-        );
-        assert!(start_with::<()>("manual", Off, Some("ens3"), |_| panic!(
-            "disabled responder"
-        ))
-        .unwrap()
-        .is_none());
-        assert_eq!(
-            start_with(
-                "manual",
-                Required,
-                Some("ens3"),
-                |link| Ok(link.to_string())
-            )
-            .unwrap()
-            .as_deref(),
-            Some("ens3")
-        );
+        assert!(error
+            .to_string()
+            .contains("set routing.ipv6.ndp_proxy_interface"));
+        let Err(error) = start("manual", Required, Some("invalid/interface"), &policy).await else {
+            panic!("required NDP accepted an invalid interface");
+        };
+        assert!(error
+            .to_string()
+            .contains("invalid NDP proxy interface name"));
+        assert!(matches!(
+            start("manual", Auto, None, &policy).await.unwrap(),
+            Some(NdpService::Auto {
+                interface: None,
+                ..
+            })
+        ));
+        assert!(start("manual", Off, None, &policy).await.unwrap().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn auto_retries_after_startup_failure_and_after_uplink_loss() {
+        let (events, mut next) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let mut attempts = 0;
+            supervise_auto("fixture", || {
+                attempts += 1;
+                events.send(attempts).unwrap();
+                async move {
+                    match attempts {
+                        1 => anyhow::bail!("no usable IPv6 source at startup"),
+                        2 => {
+                            tokio::time::sleep(Duration::from_secs(4)).await;
+                            anyhow::bail!("active uplink was replaced");
+                        }
+                        _ => std::future::pending().await,
+                    }
+                }
+            })
+            .await
+        });
+
+        let started = tokio::time::Instant::now();
+        assert_eq!(next.recv().await, Some(1));
+        assert_eq!(next.recv().await, Some(2));
+        assert_eq!(started.elapsed(), AUTO_RETRY);
+        assert_eq!(next.recv().await, Some(3));
+        assert_eq!(started.elapsed(), AUTO_RETRY * 2 + Duration::from_secs(4));
+        assert!(!task.is_finished());
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
     }
 
     fn solicitation(source: Ipv6Addr, target: Ipv6Addr, include_slla: bool) -> Vec<u8> {
@@ -1309,7 +1369,7 @@ mod native_network_view_tests {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            let proxy = runtime
+            let service = runtime
                 .block_on(start(
                     "native-view",
                     crate::config::server::Ipv6NdpProxyMode::Required,
@@ -1317,6 +1377,9 @@ mod native_network_view_tests {
                     &crate::config::server::Ipv6RoutingConfig::default(),
                 ))?
                 .expect("required NDP responder");
+            let NdpService::Required(proxy) = service else {
+                anyhow::bail!("required NDP returned an automatic responder");
+            };
             anyhow::ensure!(proxy.ifindex > 0 && proxy.mac == [2, 0x12, 0x34, 0x56, 0x78, 0x9c]);
             anyhow::ensure!(!std::path::Path::new(&format!("/sys/class/net/{name}")).exists());
             anyhow::ensure!(assigned_source(proxy.ifindex)? == "fe80::69".parse::<Ipv6Addr>()?);

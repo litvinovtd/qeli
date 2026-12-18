@@ -50,13 +50,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 // The app owns profile publication; the extension is a read-only consumer.
                 let archive = try ProfileStore().load(initializeIfMissing: false)
+                let configuration = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
                 let profileID = TunnelProfileSelection.resolve(
                     requested: options?["profileID"],
-                    configured: (protocolConfiguration as? NETunnelProviderProtocol)?
-                        .providerConfiguration?["profileID"]
+                    configured: configuration?["profileID"],
+                    binding: configuration?[TunnelProfileSelection.bindingKey],
+                    archiveActiveProfile: archive.activeProfileID
                 )
-                let configuredLogLevel = ((protocolConfiguration as? NETunnelProviderProtocol)?
-                    .providerConfiguration?["logLevel"] as? String)
+                let configuredLogLevel = configuration?["logLevel"] as? String
                 // A one-shot app request wins; automatic launches must carry the
                 // exact persisted provider UUID. Never fall back to a locally active
                 // profile when managed/provider configuration is missing or stale.

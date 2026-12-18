@@ -2,6 +2,7 @@
 
 import ast
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -267,23 +268,29 @@ class NativeRecipeTests(unittest.TestCase):
             ),
             (
                 "qeli/src/server/control.rs",
-                "async fn kick_user_on_profile",
-                "profile.pool.lock().await.release",
+                "async fn kick_user_on_profiles(",
+                "release_kicked_leases(profile, &kicked, &iroutes).await",
             ),
             (
                 "qeli/src/server/mod.rs",
-                "for (pname, ip, session_id, _over, _expired) in to_kick",
-                "profile.pool.lock().await.release",
+                "async fn enforce_usage_disconnects",
+                "pool.release(&session.device_key)",
             ),
         )
         for relative, start_marker, release_marker in cases:
             source = (root / relative).read_text(encoding="utf-8")
             start = source.index(start_marker)
-            release = source.index(release_marker, start)
-            admission = source.index("profile.admission.lock().await", start, release)
-            iroute = source.index("program_client_subnet_routes(", admission, release)
+            body = source[start:source.index("\n}", start)]
+            release = body.index(release_marker)
+            admission = body.index("profile.admission.lock().await")
             self.assertLess(admission, release, relative)
-            self.assertLess(iroute, release, relative)
+            if relative == "qeli/src/server/control.rs":
+                helper_start = source.index("async fn release_kicked_leases(")
+                helper = source[helper_start:source.index("\n}", helper_start)]
+                before_pool_release = helper[:helper.index("pool.release(&session.device_key)")]
+            else:
+                before_pool_release = body[admission:release]
+            self.assertIn("program_client_subnet_routes(", before_pool_release, relative)
 
         route_programmer = (root / "qeli/src/server/client_subnet_routes.rs").read_text(
             encoding="utf-8"
@@ -415,16 +422,23 @@ class NativeRecipeTests(unittest.TestCase):
         self.assertIn("Revoking the opt-in also revokes an already-running request", android_view)
 
         ios_model = (root / "qeli-ios/QeliIOS/AppModel.swift").read_text(encoding="utf-8")
-        disconnect = ios_model.split("private func disconnectManually() async", 1)[1].split(
-            "func ping(_ profile: Profile)", 1
-        )[0]
-        self.assertIn("try await tunnelManager.updateOnDemand", disconnect)
-        self.assertIn("await cancelUpdateCheckBeforeTunnelTeardown()", disconnect)
-        self.assertIn("tunnelManager.disconnect()", disconnect)
+        disconnect = self.swift_method(ios_model, "disconnectManually")
+        on_demand = self.swift_method(ios_model, "updateOnDemand")
+        self.assertIn("try await tunnelManager.updateOnDemand", on_demand)
+        self.assertLess(disconnect.index("try await updateOnDemand("),
+                        disconnect.index("try await connectionCommands.stop("))
+        self.assertLess(disconnect.index("await self.cancelUpdateCheckBeforeTunnelTeardown()"),
+                        disconnect.index("self.tunnelManager.disconnect()"))
+        sequence = (root / "qeli-ios/QeliCore/VPN/ConnectionCommandSequence.swift").read_text(
+            encoding="utf-8"
+        )
+        command = self.swift_method(sequence, "stop")
+        self.assertLess(command.index("await prepare()"), command.index("stopTunnel()"))
         self.assertNotIn("profile.configText", disconnect)
         self.assertIn("await task?.value", ios_model)
         self.assertIn("Turning the opt-in off revokes an in-flight", ios_model)
-        self.assertIn("updateChecksSuspendedForTunnelTeardown", ios_model)
+        self.assertIn("updateTeardownsInProgress", disconnect)
+        self.assertIn("updateTeardownsInProgress == 0", ios_model)
         ios_checker = (root / "qeli-ios/QeliIOS/Support/UpdateChecker.swift").read_text(
             encoding="utf-8"
         )
@@ -433,10 +447,13 @@ class NativeRecipeTests(unittest.TestCase):
         ios_manager = (root / "qeli-ios/QeliCore/VPN/TunnelManager.swift").read_text(
             encoding="utf-8"
         )
-        stop = ios_manager.split("func disconnect()", 1)[1].split(
-            "func refreshSnapshot()", 1
-        )[0]
+        stop = self.swift_method(ios_manager, "disconnect")
         self.assertLess(stop.index("publish(value)"), stop.index("stopVPNTunnel()"))
+
+    def swift_method(self, source, name):
+        match = re.search(rf"^    (?:private )?func {re.escape(name)}\(.*?^    }}", source, re.M | re.S)
+        self.assertIsNotNone(match, f"Swift method {name} is missing")
+        return match.group()
 
     def test_ios_profile_ping_does_not_probe_a_listener_on_the_inner_gateway(self):
         root = Path(__file__).parent.parent

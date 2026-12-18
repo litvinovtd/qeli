@@ -320,6 +320,10 @@ pub struct ClientRoutingConfig {
     #[cfg(feature = "experimental-peer-client")]
     #[serde(default)]
     pub peer_direct_idle: bool,
+    /// Find the maximum useful datagram size for each Direct UDP sending path.
+    #[cfg(feature = "experimental-peer-client")]
+    #[serde(default = "default_true")]
+    pub peer_direct_udp_pmtu: bool,
     #[cfg(feature = "experimental-peer-client")]
     #[serde(default)]
     pub peer_direct_transport: PeerDirectTransport,
@@ -900,6 +904,12 @@ impl ClientConfig {
             cfg.routing.peer_direct_idle = value
                 .parse::<bool>()
                 .map_err(|_| anyhow::anyhow!("peer_direct_idle must be true or false"))?;
+        }
+        #[cfg(feature = "experimental-peer-client")]
+        if let Some(value) = q.get("peer_direct_udp_pmtu") {
+            cfg.routing.peer_direct_udp_pmtu = value
+                .parse::<bool>()
+                .map_err(|_| anyhow::anyhow!("peer_direct_udp_pmtu must be true or false"))?;
         }
         #[cfg(feature = "experimental-peer-client")]
         if let Some(value) = q.get("peer_direct_transport") {
@@ -1840,6 +1850,10 @@ impl ClientConfig {
             q.set("peer_direct_idle", "true");
         }
         #[cfg(feature = "experimental-peer-client")]
+        if !self.routing.peer_direct_udp_pmtu {
+            q.set("peer_direct_udp_pmtu", "false");
+        }
+        #[cfg(feature = "experimental-peer-client")]
         if self.routing.peer_direct_transport != PeerDirectTransport::Auto {
             q.set(
                 "peer_direct_transport",
@@ -2285,6 +2299,13 @@ sni    = www.cloudflare.com
         );
         assert!(parse("peer_direct=auto").is_err());
         assert!(!auto.routing.peer_direct_idle);
+        assert!(auto.routing.peer_direct_udp_pmtu);
+        assert!(parse("peer_direct_udp_pmtu=auto").is_err());
+        let pmtu = parse("peer_direct=true\npeer_direct_udp_pmtu=false").unwrap();
+        assert!(!pmtu.routing.peer_direct_udp_pmtu);
+        assert!(pmtu
+            .to_ini_string()
+            .contains("peer_direct_udp_pmtu = false"));
         assert!(
             !parse("peer_direct_idle=false")
                 .unwrap()

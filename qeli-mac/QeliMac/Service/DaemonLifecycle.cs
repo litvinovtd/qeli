@@ -15,6 +15,8 @@ internal sealed class DaemonLifecycle(Func<VpnConfig?> load, Func<VpnConfig, boo
     private bool _startRefused;
     internal bool Started { get; private set; }
     internal bool CanPoll => Started && !_cleanupFailed;
+    // Lifecycle flags are owned by the daemon loop, not by transport callbacks.
+    internal bool CanIdle => !Started && !_needsCleanup && !_cleanupFailed;
     internal (VpnStatus status, string? extra) Snapshot { get { lock (_statusGate) return (_status, _extra); } }
     internal void Publish(Action<VpnStatus, string?> write)
     {
@@ -28,20 +30,23 @@ internal sealed class DaemonLifecycle(Func<VpnConfig?> load, Func<VpnConfig, boo
             _status = status; _extra = extra;
         }
     }
-    internal void Step(bool desired)
+    internal void Step(Func<bool> wantsConnection)
     {
-        if (!desired)
+        // A new connection request must still finish an already pending cleanup.
+        if (_cleanupFailed && !StopWithRetry("pending cleanup")) return;
+        if (!wantsConnection())
         {
             if (_needsCleanup && !StopWithRetry("user disconnect")) return;
             _startRefused = false;
             return;
         }
-        if (Started || _startRefused || _cleanupFailed) return;
+        if (Started || _startRefused) return;
         try
         {
             var profile = load();
             if (profile is null) { Observe(VpnStatus.Disconnected, "no profile configured"); return; }
             ProfileStorePayload.Validate(profile);
+            if (!wantsConnection()) return;
             _needsCleanup = true; // Retain partial Start ownership even if it throws/refuses.
             Observe(VpnStatus.Connecting, null);
             Started = start(profile);
@@ -64,7 +69,7 @@ internal sealed class DaemonLifecycle(Func<VpnConfig?> load, Func<VpnConfig, boo
             {
                 log($"Stopping tunnel ({reason}), attempt {attempt}/3");
                 stop();
-                Started = false; _needsCleanup = false;
+                Started = false; _needsCleanup = false; _startRefused = false;
                 lock (_statusGate) { _cleanupFailed = false; _status = VpnStatus.Disconnected; _extra = null; }
                 return true;
             }

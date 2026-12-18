@@ -11,6 +11,7 @@ was at the recorded date and are deliberately not updated as current guidance.
 
 | Document | Frozen context |
 |---|---|
+| [ROADMAP-HISTORY.md](plans/ROADMAP-HISTORY.md) | Historical priorities and results |
 | [REFACTOR-PLAN.md](plans/REFACTOR-PLAN.md) | Completed production-duplicate removal plan and log |
 | [DESIGN-remaining.md](plans/DESIGN-remaining.md) | June 2026 REALITY development snapshot |
 | [RELEASE-FIXES.md](plans/RELEASE-FIXES.md) | Historical stabilization plan for early pre-1.0 releases |

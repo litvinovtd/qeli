@@ -201,6 +201,7 @@ pub(super) async fn list(Extension(TokenStore(path)): Extension<TokenStore>) -> 
 #[derive(Deserialize)]
 pub(super) struct TokenName {
     name: String,
+    expected_revision: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -229,26 +230,47 @@ pub(super) async fn issue(store: Extension<TokenStore>, Json(input): Json<TokenI
             valid_for_days,
         },
     };
-    change(store.0, input.name, action).await
+    change(store.0, input.name, action, None).await
 }
 
 pub(super) async fn rotate(store: Extension<TokenStore>, Json(input): Json<TokenName>) -> Response {
-    change(store.0, input.name, api_tokens::Change::Rotate).await
+    change(
+        store.0,
+        input.name,
+        api_tokens::Change::Rotate,
+        input.expected_revision,
+    )
+    .await
 }
 
 pub(super) async fn revoke(store: Extension<TokenStore>, Json(input): Json<TokenName>) -> Response {
-    change(store.0, input.name, api_tokens::Change::Revoke).await
+    change(
+        store.0,
+        input.name,
+        api_tokens::Change::Revoke,
+        input.expected_revision,
+    )
+    .await
 }
 
-async fn change(store: TokenStore, name: String, action: api_tokens::Change) -> Response {
+async fn change(
+    store: TokenStore,
+    name: String,
+    action: api_tokens::Change,
+    expected_revision: Option<String>,
+) -> Response {
     let target = super::audit::Target(name.clone());
     let mut response = match tokio::task::spawn_blocking(move || {
-        api_tokens::change(&store.0, &name, action)
+        api_tokens::change_if_revision(&store.0, &name, action, expected_revision.as_deref())
     })
     .await
     {
         Ok(Ok(Some(token))) => Json(json!({"ok": true, "token": token})).into_response(),
         Ok(Ok(None)) => Json(json!({"ok": true})).into_response(),
+        Ok(Err(failure)) if failure.is::<api_tokens::TokenRevisionConflict>() => (
+            StatusCode::CONFLICT,
+            Json(json!({"ok": false, "kind": "token_revision_conflict", "error": failure.to_string()})),
+        ).into_response(),
         Ok(Err(failure)) => error(StatusCode::BAD_REQUEST, format!("{failure:#}")),
         Err(_) => error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -281,6 +303,16 @@ mod tests {
             (Method::DELETE, "/users/alice", false, true),
             (Method::POST, "/usage/alice/reset", false, true),
             (Method::GET, "/config/raw", false, false),
+            (Method::GET, "/transport/tcp", false, false),
+            (
+                Method::POST,
+                "/transport/office-routes/preview",
+                false,
+                false,
+            ),
+            (Method::POST, "/transport/office-routes/apply", false, false),
+            (Method::GET, "/logs/operations", false, false),
+            (Method::GET, "/notify/deliveries", false, false),
             (Method::POST, "/restore", false, false),
             (Method::POST, "/share", false, false),
             (Method::POST, "/users/alice/future-action", false, false),
@@ -366,19 +398,39 @@ mod tests {
         let (_, before) = request("GET", uri, None, None).await;
         assert!(before["user"].get("password_hash").is_none());
         let revision = before["revision"].as_str().unwrap();
+        assert_eq!(page["users"][0]["revision"], revision);
+        let listed = full["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["username"] == "alice")
+            .unwrap();
+        assert_eq!(listed["revision"], revision);
+        assert!(listed.get("password_enc").is_none());
         let edit = json!({"expected_revision": revision, "max_sessions": 2});
         let (_, saved) = request("PUT", uri, Some(edit.clone()), None).await;
-        assert_eq!(saved["ok"], true, "{saved}");
+        // This fixture has no VPN worker to confirm changes saved to disk.
+        let read_users = || crate::config::users::UsersDb::load(&users).unwrap();
+        assert_eq!(saved["ok"], false, "{saved}");
+        assert_eq!(saved["saved"], true, "{saved}");
         assert_ne!(saved["revision"], revision);
+        assert_eq!(read_users().find_user("alice").unwrap().max_sessions, 2);
         let (_, conflict) = request("PUT", uri, Some(edit), None).await;
         assert_eq!(conflict["kind"], "user_revision_conflict");
         assert_eq!(conflict["current_revision"], saved["revision"]);
         let (_, conflict) = request("DELETE", uri, None, Some(revision)).await;
         assert_eq!(conflict["kind"], "user_revision_conflict");
         let (_, legacy) = request("PUT", uri, Some(json!({"max_sessions": 3})), None).await;
-        assert_eq!(legacy["ok"], true, "{legacy}");
+        assert_eq!(legacy["ok"], false, "{legacy}");
+        assert_eq!(legacy["saved"], true, "{legacy}");
+        assert_ne!(legacy["revision"], saved["revision"]);
+        assert_eq!(read_users().find_user("alice").unwrap().max_sessions, 3);
         let (_, deleted) = request("DELETE", uri, None, legacy["revision"].as_str()).await;
-        assert_eq!(deleted["ok"], true, "{deleted}");
+        assert_eq!(deleted["ok"], false, "{deleted}");
+        assert_eq!(deleted["saved"], true, "{deleted}");
+        let remaining = read_users();
+        assert!(remaining.find_user("alice").is_none());
+        assert!(remaining.find_user("bob").is_some());
     }
 
     #[tokio::test]
@@ -754,6 +806,11 @@ mod tests {
             ("POST", "/api/v1/identity/tcp/rotate"),
             ("POST", "/api/v1/notify/test"),
             ("GET", "/api/v1/client/profiles"),
+            ("GET", "/api/v1/transport/tcp?profile=api&session=1"),
+            ("POST", "/api/v1/transport/office-routes/preview"),
+            ("POST", "/api/v1/transport/office-routes/apply"),
+            ("GET", "/api/v1/logs/operations"),
+            ("GET", "/api/v1/notify/deliveries"),
         ] {
             let response = call(method, endpoint, Some(cookie.clone()), None, None)
                 .await
@@ -773,6 +830,27 @@ mod tests {
         assert!(methods.iter().any(|entry| entry["path"]
             == "/api/v1/client/profiles/{name}/connect"
             && entry["method"] == "POST"));
+        for (method, endpoint) in [
+            ("GET", "/api/v1/transport/tcp"),
+            ("POST", "/api/v1/transport/office-routes/preview"),
+            ("POST", "/api/v1/transport/office-routes/apply"),
+            ("GET", "/api/v1/logs/operations"),
+            ("GET", "/api/v1/notify/deliveries"),
+        ] {
+            assert!(methods
+                .iter()
+                .any(|entry| entry["path"] == endpoint && entry["method"] == method));
+        }
+        let journal = call(
+            "GET",
+            "/api/v1/logs/operations",
+            None,
+            Some(token.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(journal.status(), StatusCode::OK);
         assert!(methods.iter().all(|entry| !entry["path"]
             .as_str()
             .unwrap()

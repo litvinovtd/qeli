@@ -191,10 +191,7 @@ public static class ServiceManager
         // Modern bootstrap/bootout — the legacy `load -w`/`unload -w` hang when invoked
         // outside an Aqua login session (e.g. under the osascript privilege trampoline).
         CheckedTool("/bin/launchctl", $"enable {ServiceTarget}");           // clear a disabled override (the legacy `-w`)
-        ServiceState.SetDesiredConnected(true);
-        var beforeInstall = StatusStamp();
-        LaunchctlChecked($"bootstrap system \"{PlistPath}\"", "Loading the daemon",
-                         () => StatusStamp() > beforeInstall);
+        StartDaemon("Loading the daemon");
     }
 
     public static void Uninstall()
@@ -225,7 +222,6 @@ public static class ServiceManager
         // thing to try when troubleshooting) and every later start hangs, with an error that
         // names launchctl and never mentions the missing directory.
         ServiceState.EnsureDir();
-        ServiceState.SetDesiredConnected(true);
         if (!File.Exists(PlistPath)) { Install(); return; }
         // Validate the path here too. This branch used to skip it, which made the security
         // check depend on whether a plist happened to exist — and launchd is about to run
@@ -235,9 +231,17 @@ public static class ServiceManager
         EnsureProtectedLocation(ExePath);
         RemoveLegacy();
         CheckedTool("/bin/launchctl", $"enable {ServiceTarget}");
-        var beforeStart = StatusStamp();
-        LaunchctlChecked($"bootstrap system \"{PlistPath}\"", "Starting the daemon",
-                         () => StatusStamp() > beforeStart);
+        StartDaemon("Starting the daemon");
+    }
+
+    private static void StartDaemon(string operation)
+    {
+        ServiceStatusTransition.RunWithConnectionIntent(ServiceState.DesiredConnected, ServiceState.SetDesiredConnected, () =>
+        {
+            // SetDesiredConnected writes a Connecting snapshot. Measure the daemon's next publication.
+            var beforeStart = StatusStamp();
+            LaunchctlChecked($"bootstrap system \"{PlistPath}\"", operation, () => StatusStamp() > beforeStart);
+        });
     }
 
     public static void Stop()

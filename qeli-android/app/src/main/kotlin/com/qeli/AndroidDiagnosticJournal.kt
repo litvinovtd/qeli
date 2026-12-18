@@ -17,6 +17,7 @@ import java.util.ArrayDeque
 
 internal data class JournalRecord(val entry: DiagnosticLogEntry, val epoch: Long, val sequence: Long)
 internal data class JournalSnapshot(val entries: List<DiagnosticLogEntry>, val epoch: Long, val throughSequence: Long)
+internal data class JournalClear(val persisted: CompletableDeferred<Long>, val completion: CompletableDeferred<Long>)
 
 /** One process-owned IO consumer. Producers never wait for disk or an unbounded executor queue. */
 internal class AndroidDiagnosticJournal private constructor(private val directory: File,
@@ -27,6 +28,8 @@ internal class AndroidDiagnosticJournal private constructor(private val director
         private const val BATCH_LIMIT = 32
         internal const val REPORT_LIMIT = 1024 * 1024
         internal const val REPORT_FILE = "qeli-last-error.json"
+        internal const val REPORT_PURGE_FILE = "qeli-last-error.purge"
+        internal const val DIAGNOSTIC_FILES_PURGE_FILE = "qeli-diagnostic-files.purge"
         private var instance: AndroidDiagnosticJournal? = null
         @Synchronized fun get(directory: File): AndroidDiagnosticJournal =
             instance ?: AndroidDiagnosticJournal(directory).also { instance = it }
@@ -40,7 +43,11 @@ internal class AndroidDiagnosticJournal private constructor(private val director
     private data class Append(val record: JournalRecord) : Command
     private class Control(val run: () -> Unit, val reject: () -> Unit, val essential: Boolean) : Command
     private val lock = Any()
+    private val journalPurge = File(directory, REPORT_PURGE_FILE)
+    private val filesPurge = File(directory, DIAGNOSTIC_FILES_PURGE_FILE)
     private val queue = ArrayDeque<Command>()
+    // Owned by the consumer. It must not append to an old log it cannot yet retire.
+    private val deferredAppends = ArrayDeque<DiagnosticLogEntry>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private var currentEpoch = 0L
@@ -53,9 +60,13 @@ internal class AndroidDiagnosticJournal private constructor(private val director
     private var dropped = 0L
     private var writeFailures = 0L
     private var pendingReportDelete: CompletableDeferred<Unit>? = null
+    private var reportDeleteRequired = false
+    private var pendingJournalEpoch: Long? = null
+    private var unpersistedJournalEpoch: Long? = null
     private var externalExportInProgress = false
     private data class Metrics(val snapshot: String?, val capturedAt: Long, val lastUnavailableAt: Long? = null)
     val epoch: Long get() = synchronized(lock) { currentEpoch }
+    val isClearAwaitingMarker: Boolean get() = synchronized(lock) { unpersistedJournalEpoch != null }
     val privacyRevision: Long get() = synchronized(lock) { reportFence }
     // A DocumentsProvider may ignore cancellation. Across Activity recreation, permit only
     // one blocking provider write, without blocking the journal consumer or VPN shutdown.
@@ -79,8 +90,20 @@ internal class AndroidDiagnosticJournal private constructor(private val director
                                     batch += (queue.removeFirst() as Append).record.entry
                                 }
                             }
-                            try { DiagnosticLogStore.appendBatch(directory, batch) }
-                            catch (_: Exception) { synchronized(lock) { writeFailures++ } }
+                            if (journalPurge.isFile && !DiagnosticLogStore.hasRetiredJournal(directory)) {
+                                var discarded = 0
+                                for (entry in batch) {
+                                    if (deferredAppends.size == BATCH_LIMIT) {
+                                        deferredAppends.removeFirst()
+                                        discarded++
+                                    }
+                                    deferredAppends.addLast(entry)
+                                }
+                                synchronized(lock) { dropped += discarded }
+                            } else {
+                                try { DiagnosticLogStore.appendBatch(directory, batch) }
+                                catch (_: Exception) { synchronized(lock) { writeFailures++ } }
+                            }
                         }
                     }
                 }
@@ -113,37 +136,107 @@ internal class AndroidDiagnosticJournal private constructor(private val director
     fun read(): CompletableDeferred<JournalSnapshot> = synchronized(lock) {
         val readEpoch = currentEpoch
         val through = sequence
-        control { JournalSnapshot(DiagnosticLogStore.read(directory), readEpoch, through) }
+        control {
+            val entries = if (journalPurgePending()) emptyList() else DiagnosticLogStore.read(directory)
+            JournalSnapshot(entries, readEpoch, through)
+        }
     }
 
     /** This privacy boundary invalidates queued reports as well as delayed Activity broadcasts. */
-    fun clearAll(): CompletableDeferred<Long> = synchronized(lock) {
+    fun clearAll(): JournalClear = synchronized(lock) {
         currentEpoch++
         reportFence++
         metrics = null
         discardQueuedControlsAndAppends()
         pendingReportDelete = null
+        reportDeleteRequired = true
         val clearEpoch = currentEpoch
-        control(essential = true) {
-            DiagnosticLogStore.clear(directory)
-            deleteReport()
+        pendingJournalEpoch = clearEpoch
+        unpersistedJournalEpoch = clearEpoch
+        val persisted = CompletableDeferred<Long>()
+        val completion = control(essential = true) {
+            // The UI can acknowledge the purge when a new process can recover it.
+            Files.createDirectories(directory.toPath())
+            // This is a new request. The previous retirement proves nothing
+            // about records that arrived after it.
+            DiagnosticLogStore.clearRetired(directory)
+            check(journalPurge.createNewFile() || journalPurge.isFile) { "Unable to record diagnostic cleanup" }
+            deferredAppends.clear()
+            synchronized(lock) {
+                if (unpersistedJournalEpoch == clearEpoch) unpersistedJournalEpoch = null
+                persisted.complete(clearEpoch)
+            }
+            deletePendingReport()
             clearEpoch
+        }
+        completion.invokeOnCompletion { failure ->
+            if (failure != null) {
+                synchronized(lock) {
+                    if (unpersistedJournalEpoch == clearEpoch) {
+                        unpersistedJournalEpoch = null
+                        if (pendingJournalEpoch == clearEpoch) pendingJournalEpoch = null
+                    }
+                }
+                persisted.completeExceptionally(failure)
+            }
+        }
+        JournalClear(persisted, completion)
+    }
+
+    fun initializeRetention(enabled: Boolean) = synchronized(lock) {
+        if (!retentionInitialized) {
+            if (enabled) {
+                control(essential = true) {
+                    if (journalPurge.isFile || filesPurge.isFile) {
+                        synchronized(lock) { reportDeleteRequired = true }
+                        deletePendingReport()
+                    }
+                }
+            }
+            setRetainLastError(enabled)
         }
     }
 
-    fun setRetainLastError(enabled: Boolean): CompletableDeferred<Unit> = synchronized(lock) {
-        if (retentionInitialized && retainError == enabled) return@synchronized CompletableDeferred(Unit)
-        retentionInitialized = true
-        retainError = enabled
-        reportFence++
-        if (enabled) CompletableDeferred(Unit) else {
-            // Privacy controls cannot be starved by repeated exports/reads. Dropped controls
-            // fail visibly; queued appends still retain their original order.
-            discardQueuedControls()
-            pendingReportDelete?.takeUnless { it.isCompleted } ?: control(essential = true) {
-                deleteReport()
-            }.also { pendingReportDelete = it }
+    fun setRetainLastError(
+        enabled: Boolean, persist: ((Boolean) -> Unit)? = null,
+    ): CompletableDeferred<Unit> = synchronized(lock) {
+        // Persist opt-out immediately. Persist a new opt-in only after purge succeeds,
+        // so an app restart cannot revive a report after a refused deletion.
+        if (!enabled) persist?.invoke(false)
+        if (!retentionInitialized || retainError != enabled) {
+            retentionInitialized = true
+            retainError = enabled
+            reportFence++
+            if (!enabled) reportDeleteRequired = true
         }
+        if (!reportDeleteRequired) {
+            if (enabled) persist?.invoke(true)
+            return@synchronized CompletableDeferred(Unit)
+        }
+        val deletion = pendingReportDelete?.takeUnless { it.isCompleted } ?: run {
+            // A failed deletion remains pending even if the user re-enables reports.
+            discardQueuedControls()
+            control(essential = true) { deletePendingReport() }.also { pendingReportDelete = it }
+        }
+        if (!enabled || persist == null) return@synchronized deletion
+
+        val fence = reportFence
+        val saved = CompletableDeferred<Unit>()
+        deletion.invokeOnCompletion { failure ->
+            synchronized(lock) {
+                val outcome = when {
+                    failure != null -> Result.failure(failure)
+                    !canReadReport(fence) -> Result.failure(IllegalStateException("Report preference was superseded"))
+                    else -> runCatching { persist(true) }
+                }
+                if (outcome.isFailure && reportFence == fence) {
+                    retainError = false
+                    reportFence++
+                }
+                outcome.fold(saved::complete, saved::completeExceptionally)
+            }
+        }
+        saved
     }
 
     /** A failed connection retains its ordinary journal regardless of the disconnect preference.
@@ -159,11 +252,11 @@ internal class AndroidDiagnosticJournal private constructor(private val director
             if (clearLog) metrics = null
             control(essential = true) {
                 try {
-                    if (capture && synchronized(lock) { retainError && reportFence == captureFence }) {
+                    if (capture && synchronized(lock) { canReadReport(captureFence) }) {
                         val report = report(DiagnosticLogStore.read(directory), sessionId, "terminal_error", capturedMetrics)
                         // The single consumer serializes a subsequently requested deletion after
                         // this write. The fence also avoids capture if clear/opt-out raced the read.
-                        if (synchronized(lock) { retainError && reportFence == captureFence }) writeReport(report)
+                        if (synchronized(lock) { canReadReport(captureFence) }) writeReport(report)
                     }
                 } finally { if (clearLog) DiagnosticLogStore.clear(directory) }
                 finishEpoch
@@ -173,13 +266,16 @@ internal class AndroidDiagnosticJournal private constructor(private val director
     fun exportCurrent(): CompletableDeferred<String> = synchronized(lock) {
         val capturedMetrics = metrics
         val session = activeSession
-        control { report(DiagnosticLogStore.read(directory), session, "current", capturedMetrics) }
+        control {
+            check(!journalPurgePending()) { "Diagnostic journal cleanup is pending" }
+            report(DiagnosticLogStore.read(directory), session, "current", capturedMetrics)
+        }
     }
 
     fun exportLastError(): CompletableDeferred<String?> = synchronized(lock) {
         val fence = reportFence
         control {
-            if (!synchronized(lock) { retainError && reportFence == fence }) null else {
+            if (!synchronized(lock) { canReadReport(fence) }) null else {
                 val file = File(directory, REPORT_FILE)
                 if (!file.exists()) null else {
                     val bytes = file.inputStream().use { BoundedInput.read(it, REPORT_LIMIT) }
@@ -187,7 +283,7 @@ internal class AndroidDiagnosticJournal private constructor(private val director
                         // Saved files are produced only by this codec; reject corruption/version drift.
                         String(bytes, Charsets.UTF_8).takeIf {
                             file.length() <= REPORT_LIMIT && JSONObject(it).optInt("schema") == 1 &&
-                                synchronized(lock) { retainError && reportFence == fence }
+                                synchronized(lock) { canReadReport(fence) }
                         }
                     } finally { bytes.fill(0) }
                 }
@@ -243,11 +339,56 @@ internal class AndroidDiagnosticJournal private constructor(private val director
         catch (_: Exception) { Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
     }
 
-    private fun deleteReport() {
-        listOf(REPORT_FILE, "$REPORT_FILE.tmp").forEach { name ->
-            val file = File(directory, name)
-            check(!file.exists() || file.delete()) { "Unable to delete diagnostic report" }
+    private fun journalPurgePending(): Boolean =
+        synchronized(lock) { pendingJournalEpoch != null } ||
+            (journalPurge.isFile && !DiagnosticLogStore.hasRetiredJournal(directory))
+
+    // The marker is authoritative even when startup recovery could not finish.
+    private fun canReadReport(fence: Long): Boolean =
+        retainError && !reportDeleteRequired && reportFence == fence && !journalPurgePending() &&
+            !journalPurge.isFile && !filesPurge.isFile
+
+    private fun deletePendingReport() {
+        val journalEpoch = synchronized(lock) {
+            pendingJournalEpoch?.takeUnless { it == unpersistedJournalEpoch }
         }
+        val journal = runCatching {
+            if (journalPurge.isFile) {
+                // Moving the old journal and recording its retirement are the
+                // same filesystem operation. Later appends can safely use the live path.
+                DiagnosticLogStore.retireActive(directory)
+                synchronized(lock) {
+                    if (pendingJournalEpoch == journalEpoch) pendingJournalEpoch = null
+                }
+                if (deferredAppends.isNotEmpty()) {
+                    DiagnosticLogStore.appendBatch(directory, deferredAppends.toList())
+                    deferredAppends.clear()
+                }
+                if (filesPurge.isFile) {
+                    Files.delete(journalPurge.toPath())
+                } else {
+                    Files.move(journalPurge.toPath(), filesPurge.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                }
+            }
+        }
+        val temporary = runCatching {
+            if (journalPurge.isFile || filesPurge.isFile) DiagnosticLogStore.clearTemporary(directory)
+        }
+        var deleted = true
+        for (name in listOf(REPORT_FILE, "$REPORT_FILE.tmp")) {
+            val file = File(directory, name)
+            if (file.exists() && !file.delete()) deleted = false
+        }
+        check(deleted) { "Unable to delete diagnostic report" }
+        journal.getOrThrow()
+        temporary.getOrThrow()
+        if (filesPurge.isFile) {
+            DiagnosticLogStore.clearRetired(directory)
+            Files.delete(filesPurge.toPath())
+        }
+        // The single consumer cannot write a new report during deletion, so newer
+        // opt-outs can share this purge. A pending journal clear has its own fence.
+        synchronized(lock) { reportDeleteRequired = false }
     }
 }
 

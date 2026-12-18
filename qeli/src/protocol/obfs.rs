@@ -1665,6 +1665,8 @@ impl WsState {
                 masked,
                 out_buf: Vec::new(),
                 out_off: 0,
+                frame_payload: 0,
+                payload_progress: Default::default(),
                 error: None,
                 sending_close: false,
                 control_flushing: false,
@@ -1881,6 +1883,11 @@ pub trait CarrierWriteControl: AsyncWrite + Unpin {
     fn write_progress(&self) -> Option<crate::protocol::stream_io::WriteProgress> {
         None
     }
+    /// Input bytes belonging to complete WebSocket data frames accepted by
+    /// the TCP socket. Distinct from wire progress used by the stall guard.
+    fn framed_payload_progress(&self) -> Option<crate::protocol::stream_io::WriteProgress> {
+        None
+    }
     fn poll_control(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Pending
     }
@@ -2044,6 +2051,10 @@ struct WsWriteState {
     masked: bool,
     out_buf: Vec<u8>,
     out_off: usize,
+    /// Input bytes in the last buffered binary frame. Controls precede it
+    /// and do not contribute to the count.
+    frame_payload: usize,
+    payload_progress: crate::protocol::stream_io::WriteProgress,
     error: Option<(io::ErrorKind, String)>,
     sending_close: bool,
     // Retain a cancelled Pending flush after the owned frame buffer drains.
@@ -2150,6 +2161,12 @@ fn ws_drain<W: AsyncWrite + Unpin>(
             }
         }
     }
+    // A receiver needs the entire WebSocket frame before it can read any
+    // of its payload. Masking, framing and control bytes never count here.
+    if ws.frame_payload != 0 {
+        ws.payload_progress
+            .advance(std::mem::take(&mut ws.frame_payload));
+    }
     ws.out_buf.clear();
     ws.out_off = 0;
     Poll::Ready(Ok(()))
@@ -2240,6 +2257,7 @@ fn ws_write<W: AsyncWrite + Unpin>(
     }
     ws.out_buf
         .extend_from_slice(&ws_encode_frames(&cipher_bytes, ws.masked));
+    ws.frame_payload = accepted;
     match ws_drain(inner, ws, cx) {
         Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
         // The adapter now owns all `accepted` bytes, even if the socket parks.
@@ -2387,6 +2405,9 @@ pub struct ObfsWriteHalf {
 }
 
 impl CarrierWriteControl for ObfsWriteHalf {
+    fn framed_payload_progress(&self) -> Option<crate::protocol::stream_io::WriteProgress> {
+        self.ws.as_ref().map(|ws| ws.payload_progress.clone())
+    }
     fn write_progress(&self) -> Option<crate::protocol::stream_io::WriteProgress> {
         Some(self.inner.progress())
     }
@@ -3665,6 +3686,97 @@ mod tests {
             b"hello",
             "payload must survive the Pong"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_partial_batch_counts_only_records_from_complete_data_frames() {
+        use crate::protocol::stream_io::{LegacySocketBatch, RecordizerSocketBatch};
+
+        for masked in [false, true] {
+            for complete_first_frame in [false, true] {
+                for mux in [false, true] {
+                    let pong = b"keepalive";
+                    let control_wire = ws_encode_control(0xa, pong, masked).len();
+                    let first_frame_wire = ws_frame_header(WS_FRAME_MAX, masked.then_some([0; 4]))
+                        .len()
+                        + WS_FRAME_MAX;
+                    let capacity = control_wire
+                        + if complete_first_frame {
+                            first_frame_wire + 8
+                        } else {
+                            9_000
+                        };
+                    let (writer, mut peer) = tokio::io::duplex(capacity);
+                    let key = [0x55; 32];
+                    let nonce = [0x77; NONCE_LEN];
+                    let ws = WsState::new(masked, WsReframer::default());
+                    ws.write
+                        .control_out
+                        .lock()
+                        .unwrap()
+                        .replies
+                        .push((0xa, pong.to_vec()));
+                    let progress = ws.write.payload_progress.clone();
+                    let mut stream = ObfsStream {
+                        inner: writer,
+                        read_cipher: cipher_from(&key, &nonce),
+                        write_cipher: cipher_from(&key, &nonce),
+                        ws: Some(ws),
+                    };
+                    let first = vec![1; 8_000];
+                    let second = vec![2; 10_000];
+                    let mut completed = Vec::new();
+                    let stall = std::time::Duration::from_secs(1);
+                    let result = if mux {
+                        let mut batch = RecordizerSocketBatch::default();
+                        batch.push(&first, 99);
+                        batch.push(&second, 101);
+                        tokio::time::timeout(
+                            stall,
+                            batch.flush_for_carrier(&mut stream, Some(&progress), |bytes| {
+                                completed.push(bytes)
+                            }),
+                        )
+                        .await
+                    } else {
+                        let mut batch = LegacySocketBatch::for_mode(Some("OBFS"));
+                        batch.push(&first, 99);
+                        batch.push(&second, 101);
+                        tokio::time::timeout(
+                            stall,
+                            batch.flush_for_carrier(&mut stream, Some(&progress), |bytes| {
+                                completed.push(bytes)
+                            }),
+                        )
+                        .await
+                    };
+                    assert!(result.is_err());
+                    let expected = if complete_first_frame {
+                        WS_FRAME_MAX
+                    } else {
+                        0
+                    };
+                    assert_eq!(progress.snapshot(), expected as u64);
+                    assert_eq!(
+                        completed,
+                        if complete_first_frame {
+                            vec![99]
+                        } else {
+                            Vec::new()
+                        }
+                    );
+
+                    drop(stream);
+                    let mut wire = Vec::new();
+                    peer.read_to_end(&mut wire).await.unwrap();
+                    assert_eq!(wire.len(), capacity);
+                    let mut reframer = WsReframer::with_expected_mask(masked);
+                    reframer.feed(&wire);
+                    reframer.drain_frames().unwrap();
+                    assert_eq!(reframer.available(), expected);
+                }
+            }
+        }
     }
 
     /// KNOWN-ANSWER TEST for the WebSocket endpoint path — the cross-language contract.

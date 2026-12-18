@@ -32,7 +32,7 @@ struct QeliConnectionControl: ControlWidget {
         var previewValue: Bool { false }
 
         func currentValue() async throws -> Bool {
-            SharedTunnelStore().snapshot().phase.isActive
+            SharedTunnelStore().snapshot().phase.widgetIsConnected
         }
     }
 }

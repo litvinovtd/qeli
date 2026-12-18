@@ -69,6 +69,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".VpnShortcutActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <!-- ZXing's stock CaptureActivity is full-screen. Qeli uses a bounded square camera
              dialog that follows the current device orientation instead. -->
         <activity
@@ -125,15 +130,14 @@
         </receiver>
 
         <!-- Home-screen widget: 1-tap connect/disconnect the active profile. Also listens
-             to the service's package-scoped com.qeli.STATUS broadcast to stay in sync. -->
+             to the service's package-scoped connection phase broadcast to stay in sync. -->
         <receiver
             android:name=".QeliWidgetProvider"
             android:exported="false"
             android:label="@string/widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.qeli.STATUS" />
-                <action android:name="com.qeli.widget.TOGGLE" />
+                <action android:name="com.qeli.CONNECTION_PHASE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

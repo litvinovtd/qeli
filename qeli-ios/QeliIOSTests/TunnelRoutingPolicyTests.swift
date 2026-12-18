@@ -53,4 +53,25 @@ final class TunnelRoutingPolicyTests: XCTestCase {
                            exception == "profile-lan" || exception == "global-lan", exception)
         }
     }
+
+    func testOnDemandReplacesPreviousProfileAndItsNetworkPolicy() {
+        let previousProfile = Profile(name: "Previous", configText: "")
+        let previousConfig = VPNConfig(serverAddress: "198.51.100.10", port: 443)
+        let installed = TunnelManager.makeTunnelProtocol(
+            profile: previousProfile, config: previousConfig, settings: AppSettings())
+        var selectedConfig = VPNConfig(serverAddress: "198.51.100.11", port: 443)
+        selectedConfig.routingMode = "split-tunnel"
+        selectedConfig.addDefaultGateway = false
+        selectedConfig.includeRoutes = ["10.0.0.0/8"]
+        let selected = TunnelManager.makeTunnelProtocol(
+            profile: profile, config: selectedConfig, settings: AppSettings())
+
+        XCTAssertTrue(OnDemandPolicy.needsNewProtocol(installed, candidate: selected))
+        XCTAssertFalse(OnDemandPolicy.needsNewProtocol(selected, candidate: selected))
+        XCTAssertTrue(installed.includeAllNetworks)
+        XCTAssertFalse(selected.includeAllNetworks)
+        XCTAssertEqual(selected.providerConfiguration?["profileID"] as? String, profile.id.uuidString)
+        XCTAssertEqual(selected.providerConfiguration?[TunnelProfileSelection.bindingKey] as? String,
+                       TunnelProfileSelection.localBinding)
+    }
 }

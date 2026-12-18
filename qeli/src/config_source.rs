@@ -197,13 +197,14 @@ pub(crate) fn load(path: impl AsRef<Path>) -> io::Result<ConfigSnapshot> {
 
 /// Read another INI sidecar through the same stable, regular-file descriptor,
 /// with its own smaller size budget.
+#[cfg(any(feature = "server", test))]
 pub(crate) fn load_bounded(path: impl AsRef<Path>, max_bytes: u64) -> io::Result<ConfigSnapshot> {
     open(path.as_ref())?.read_with_limit(max_bytes)
 }
 
 // Match the shared client-core limit before allocating or reading file contents.
 // Return advisory permissions from that same opened inode, never a later pathname.
-#[cfg(all(target_os = "linux", feature = "client"))]
+#[cfg(all(target_os = "linux", any(feature = "client", feature = "server")))]
 pub(crate) fn load_client(path: impl AsRef<Path>) -> io::Result<(ConfigSnapshot, u32)> {
     let opened = open(path.as_ref())?;
     let mode = opened.stamp.unix.2 & 0o777;
@@ -211,6 +212,112 @@ pub(crate) fn load_client(path: impl AsRef<Path>) -> io::Result<(ConfigSnapshot,
         opened.read_with_limit(crate::transport_core::MAX_CONFIG_BYTES as u64)?,
         mode,
     ))
+}
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+const STARTUP_SEALS: libc::c_int =
+    libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+
+/// Pass the exact admitted INI to a managed child without exposing its contents in
+/// argv, the environment or a named file. Preserve command denial after the copy.
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn seal_startup(
+    contents: &str,
+    trust: &CommandTrust,
+    original_mode: u32,
+) -> io::Result<File> {
+    use std::{
+        io::Write,
+        os::fd::{AsRawFd, FromRawFd},
+        os::unix::fs::PermissionsExt,
+    };
+    // SAFETY: the name is NUL-terminated and the returned descriptor is owned here.
+    let fd = unsafe {
+        libc::memfd_create(
+            c"qeli-startup".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(contents.as_bytes())?;
+    // SAFETY: the live file is an owned memfd created with sealing enabled.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, STARTUP_SEALS) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut mode = 0o600 | (original_mode & 0o066);
+    if trust.check().is_err() {
+        mode |= 0o020;
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    Ok(file)
+}
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn read_sealed_startup(
+    fd: std::os::fd::BorrowedFd<'_>,
+    limit: u64,
+) -> io::Result<StartupConfig> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: F_GET_SEALS only queries the owning descriptor.
+    let seals = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) };
+    if seals < 0 || seals & STARTUP_SEALS != STARTUP_SEALS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "startup configuration must be sealed",
+        ));
+    }
+    // Reopen with its own offset. A retry or the logger can read the same snapshot.
+    let file = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
+    let opened = OpenedConfig::from_file(file, None, command_policy)?;
+    #[cfg(feature = "client")]
+    let mode = opened.stamp.unix.2 & 0o777;
+    Ok(StartupConfig {
+        snapshot: opened.read_with_limit(limit)?,
+        #[cfg(feature = "client")]
+        mode,
+    })
+}
+
+/// Configuration passed from a parent process for one managed launch.
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub struct StartupConfig {
+    pub(crate) snapshot: ConfigSnapshot,
+    #[cfg(feature = "client")]
+    pub(crate) mode: u32,
+}
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+impl StartupConfig {
+    /// Read the inherited snapshot before starting the runtime. Replace stdin
+    /// afterwards so later hooks and helpers cannot inherit the configuration.
+    pub fn from_stdin(client: bool) -> io::Result<Self> {
+        use std::os::fd::{AsFd, AsRawFd};
+        let stdin = io::stdin();
+        let limit = if client {
+            crate::transport_core::MAX_CONFIG_BYTES as u64
+        } else {
+            MAX_SERVER_INI_BYTES
+        };
+        let config = read_sealed_startup(stdin.as_fd(), limit)?;
+        let null = File::open("/dev/null")?;
+        // SAFETY: managed startup calls this before starting the runtime or reading stdin.
+        if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(config)
+    }
+
+    pub fn text(&self) -> &str {
+        &self.snapshot.contents
+    }
+
+    pub fn command_trust(&self) -> Result<(), &str> {
+        self.snapshot.trust.check()
+    }
 }
 
 #[cfg(test)]
@@ -272,6 +379,31 @@ mod tests {
         } else {
             CommandTrust::denied("untrusted fixture")
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    #[test]
+    fn sealed_startup_keeps_the_checked_bytes_and_original_command_denial() {
+        use std::{io::Write, os::fd::AsFd};
+        let fixture = Fixture::new();
+        let path = fixture.write("client.ini", b"first revision", true);
+        let snapshot = load(&path).unwrap();
+        let mut sealed = seal_startup(&snapshot.contents, &snapshot.trust, 0o600).unwrap();
+        Fixture::permissions(&path, false);
+        std::fs::write(&path, b"saved later").unwrap();
+        assert!(sealed.write_all(b"wrong revision").is_err());
+        for _ in 0..2 {
+            let startup = read_sealed_startup(sealed.as_fd(), 1024).unwrap();
+            assert_eq!(startup.text(), "first revision");
+            assert!(startup.command_trust().is_ok());
+        }
+        let untrusted = seal_startup("untrusted", &CommandTrust::denied("fixture"), 0o600).unwrap();
+        assert!(read_sealed_startup(untrusted.as_fd(), 1024)
+            .unwrap()
+            .command_trust()
+            .is_err());
+        assert!(read_sealed_startup(untrusted.as_fd(), 2).is_err());
+        assert!(read_sealed_startup(File::open(&path).unwrap().as_fd(), 1024).is_err());
     }
     fn host_open(path: &Path) -> OpenedConfig {
         OpenedConfig::from_file(File::open(path).unwrap(), None, host_policy).unwrap()

@@ -186,6 +186,8 @@ struct UdpEgressSnapshot {
     path_epoch: u64,
     // Local generation: a same-address downgrade must invalidate an older probe ACK.
     budget_revision: u64,
+    /// Authenticated upper bound reported for the current path.
+    reported_payload_ceiling: Option<u16>,
     /// Operator policy, not a certified path measurement. Preserved across roaming.
     manual_payload_size: Option<u16>,
 }
@@ -345,6 +347,7 @@ impl UdpActiveEgress {
                 framing: UdpEgressFraming::legacy(quic_enabled, connection_id),
                 path_epoch: 0,
                 budget_revision: 0,
+                reported_payload_ceiling: None,
                 manual_payload_size: None,
             })),
             #[cfg(feature = "experimental-roaming")]
@@ -367,6 +370,7 @@ impl UdpActiveEgress {
                 framing: UdpEgressFraming::RoamingCid(destination_cid),
                 path_epoch: 0,
                 budget_revision: 0,
+                reported_payload_ceiling: None,
                 manual_payload_size: None,
             })),
             Arc::new(std::sync::Mutex::new(None)),
@@ -501,6 +505,38 @@ impl UdpActiveEgress {
         true
     }
 
+    /// Change the report and the effective ceiling under the same lock used for
+    /// egress and PMTU certification. Repeated reports leave the search intact.
+    fn apply_payload_ceiling(
+        &self,
+        expected: &UdpEgressSnapshot,
+        cell: &std::sync::atomic::AtomicU32,
+        reported: u16,
+    ) -> bool {
+        let mut current = self
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.path_epoch != expected.path_epoch
+            || current.peer != expected.peer
+            || !current.socket.same_path(&expected.socket)
+            || current.manual_payload_size.is_some()
+        {
+            return false;
+        }
+        let ceiling = sanitized_udp_payload_budget(
+            reported,
+            current.peer.is_ipv6(),
+            current.wire_wrapper_len(),
+        ) as u16;
+        if current.reported_payload_ceiling != Some(ceiling) {
+            current.reported_payload_ceiling = Some(ceiling);
+            cell.fetch_min(u32::from(ceiling), std::sync::atomic::Ordering::Relaxed);
+            current.budget_revision = current.budget_revision.wrapping_add(1);
+        }
+        true
+    }
+
     /// Certify only the exact path AND local budget generation that sent the probe.
     /// One write lock serializes this publication with EMSGSIZE and roaming changes.
     fn certify_payload_budget(
@@ -519,6 +555,9 @@ impl UdpActiveEgress {
             || current.path_epoch != path_epoch
             || current.peer != peer
             || current.budget_revision != budget_revision
+            || current
+                .reported_payload_ceiling
+                .is_some_and(|ceiling| certified > u32::from(ceiling))
         {
             return None;
         }
@@ -628,6 +667,7 @@ impl UdpActiveEgress {
             framing: UdpEgressFraming::RoamingCid(commit.destination_cid),
             path_epoch: commit.next_epoch,
             budget_revision: current.budget_revision.wrapping_add(1),
+            reported_payload_ceiling: None,
             manual_payload_size: current.manual_payload_size,
         };
         Ok(())
@@ -856,15 +896,7 @@ async fn schedule_downlink_mtu_probe(
     reported: u16,
     obfs_key: Option<[u8; 32]>,
 ) {
-    let (
-        pending_weak,
-        active_egress,
-        ceiling,
-        packet_counter,
-        activity,
-        downlink_activity,
-        revoked,
-    ) = {
+    let (pending_weak, active_egress, packet_counter, activity, downlink_activity, revoked) = {
         let mut guard = sessions.write().await;
         let Some(client) = guard.get_mut(&addr) else {
             return;
@@ -882,17 +914,9 @@ async fn schedule_downlink_mtu_probe(
             return;
         };
         let egress = active.snapshot();
-        if egress.peer != addr || egress.manual_payload_size.is_some() {
+        if egress.peer != addr || !active.apply_payload_ceiling(&egress, budget_cell, reported) {
             return;
         }
-        let target = sanitized_udp_payload_budget(
-            reported,
-            egress.peer.is_ipv6(),
-            egress.socket.seal_overhead() + egress.framing.wrapper_len(),
-        );
-        client
-            .downlink_mtu_ceiling
-            .store(target as u32, std::sync::atomic::Ordering::Relaxed);
         if client.downlink_mtu_monitor_started {
             return;
         }
@@ -906,7 +930,6 @@ async fn schedule_downlink_mtu_probe(
         (
             Arc::downgrade(&client.downlink_mtu_probe),
             active.clone(),
-            client.downlink_mtu_ceiling.clone(),
             client.packet_counter.clone(),
             client.bytes_recv.clone(),
             downlink_activity,
@@ -920,7 +943,6 @@ async fn schedule_downlink_mtu_probe(
         let mut snapshot = active_egress.snapshot();
         let mut due = tokio::time::Instant::now();
         let mut next_growth = due;
-        let mut growth = false;
         let mut seen_activity = (
             activity.load(std::sync::atomic::Ordering::Relaxed),
             downlink_activity.load(std::sync::atomic::Ordering::Relaxed),
@@ -950,6 +972,15 @@ async fn schedule_downlink_mtu_probe(
                 seen_activity = latest_activity;
                 last_activity = now;
             }
+            if search.is_active()
+                && now.duration_since(last_activity) > crate::protocol::pmtu::CONFIRM_INTERVAL
+            {
+                if search.is_discovering() {
+                    next_growth = now;
+                }
+                search.clear();
+                *lock_or_recover(&pending_probe, "udp::pmtu_idle") = None;
+            }
             let (current, current_budget) =
                 active_egress.snapshot_with_payload_budget(&budget_cell);
             if current.manual_payload_size.is_some() {
@@ -959,12 +990,15 @@ async fn schedule_downlink_mtu_probe(
                 || current.budget_revision != snapshot.budget_revision
             {
                 let changed_path = current.path_epoch != snapshot.path_epoch;
+                let old_ceiling = snapshot.reported_payload_ceiling;
                 search.clear();
                 *lock_or_recover(&pending_probe, "udp::pmtu_revision") = None;
                 snapshot = current.clone();
                 due = now;
-                next_growth = if changed_path {
+                next_growth = if changed_path || old_ceiling.is_none() {
                     now
+                } else if current.reported_payload_ceiling > old_ceiling {
+                    next_growth.min(now + crate::protocol::pmtu::CONFIRM_INTERVAL)
                 } else {
                     now + crate::protocol::pmtu::GROW_INTERVAL
                 };
@@ -1007,18 +1041,17 @@ async fn schedule_downlink_mtu_probe(
                     }
                 }
             }
-            // Time-slice growth so it cannot starve current-size confirmation.
-            if growth && search.is_active() && now >= due {
-                search.clear();
-                *lock_or_recover(&pending_probe, "udp::pmtu_growth_yield") = None;
-            }
+            // The search has its own absolute deadline. An ordinary confirmation
+            // tick does not invalidate its progress.
             if !search.is_active() && now >= due {
                 due = now + crate::protocol::pmtu::CONFIRM_INTERVAL;
                 if now.duration_since(last_activity) > std::time::Duration::from_secs(30) {
                     continue;
                 }
-                let reported = ceiling.load(std::sync::atomic::Ordering::Relaxed) as u16;
-                growth = now >= next_growth;
+                let Some(reported) = current.reported_payload_ceiling else {
+                    continue;
+                };
+                let growth = now >= next_growth;
                 let mut targets = if growth {
                     next_growth = now + crate::protocol::pmtu::GROW_INTERVAL;
                     downlink_mtu_probe_budgets(
@@ -1041,7 +1074,6 @@ async fn schedule_downlink_mtu_probe(
                 }
                 // At the ceiling a discovery round still confirms the current size.
                 if targets.is_empty() {
-                    growth = false;
                     search.start_confirmation(current_budget, current.safe_payload_budget());
                 } else if growth {
                     search.start_discovery(targets);
@@ -1149,7 +1181,7 @@ async fn forward_udp_uplink_packet(
     bandwidth_limit: &Option<Arc<std::sync::atomic::AtomicU32>>,
     upload_tx: &Option<mpsc::Sender<ServerTunPacket>>,
     recv_ctr: &Arc<std::sync::atomic::AtomicU64>,
-    client_dropped: &Arc<std::sync::atomic::AtomicU64>,
+    client_dropped: &super::session_drops::SessionDropCounter,
 ) {
     #[cfg(feature = "experimental-peer-control")]
     if super::peer_control::handle_frame(profile, session_id, addr.ip(), &packet).await {
@@ -1275,7 +1307,7 @@ async fn forward_udp_uplink_packet(
         .as_ref()
         .is_none_or(|tx| tx.try_send(packet).is_err())
     {
-        client_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        client_dropped.record(1);
         profile
             .udp_buffer_counters
             .note_internal_drop(InternalDrop::QueueFull);
@@ -1573,9 +1605,10 @@ struct UdpClient {
     upload_tx: Option<mpsc::Sender<ServerTunPacket>>,
     /// Shared with `SessionShared::dropped`, so local ingress-pool pressure is visible in
     /// `list-clients` instead of becoming an unexplained wire loss.
-    dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    dropped: Arc<super::session_drops::SessionDropCounter>,
     /// When the client first appeared — used to evict stale AwaitingAuth entries
     created_at: std::time::Instant,
+    handshake_timeout: std::time::Duration,
     connection_id: [u8; 4],
     quic_enabled: bool,
     packet_counter: Arc<std::sync::atomic::AtomicU32>,
@@ -1612,6 +1645,8 @@ struct UdpClient {
     /// this cache exists to prevent. Usually holds exactly one element.
     auth_request: Vec<u8>,
     auth_ok: Vec<Vec<u8>>,
+    auth_confirmation: Option<tokio::sync::oneshot::Sender<Vec<u8>>>,
+    auth_commit: Option<(Vec<u8>, Vec<u8>)>,
     /// Compiled `allowed_networks` destination ACL for the authenticated user (own or
     /// inherited from the group). Empty = unrestricted; set at auth, checked on every
     /// inner packet before the TUN. Mirrors `SessionShared.dst_acl` on the TCP path.
@@ -1643,7 +1678,6 @@ struct UdpClient {
     /// moving the session's address-map key cannot strand a pending marker.
     downlink_mtu_probe: Arc<std::sync::Mutex<Option<DownlinkMtuProbe>>>,
     downlink_mtu_monitor_started: bool,
-    downlink_mtu_ceiling: Arc<std::sync::atomic::AtomicU32>,
     downlink_mtu_activity: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// Shared with this client's `SessionShared.client_info` — the `(version, platform)` it
     /// reported about itself, written here by the receive loop and read by `list-clients`
@@ -1997,8 +2031,6 @@ pub(crate) async fn run_udp_server(
 
     let idle_timeout =
         std::time::Duration::from_secs(pcfg.performance.connection.idle_timeout_secs);
-    let handshake_timeout =
-        std::time::Duration::from_secs(pcfg.performance.connection.handshake_timeout_secs);
     let hb_config = &pcfg.obfuscation.heartbeat;
     let heartbeat_enabled = hb_config.enabled && hb_config.interval_ms > 0;
     let quic_config = &pcfg.obfuscation.quic;
@@ -2178,8 +2210,7 @@ pub(crate) async fn run_udp_server(
                     if is_junk {
                         continue;
                     }
-                    let mut rl = profile.rate_limiter.lock().await;
-                    if !rl.check_and_record(addr.ip()) {
+                    if !profile.admit_new_connection(addr.ip()).await {
                         continue;
                     }
                 }
@@ -2380,7 +2411,7 @@ pub(crate) async fn run_udp_server(
                     sessions_guard.iter()
                         .filter(|(_, c)| c.state.expired(
                             c.auth_active.load(std::sync::atomic::Ordering::Acquire),
-                            c.created_at, c.last_activity, now, handshake_timeout, reap_after,
+                            c.created_at, c.last_activity, now, c.handshake_timeout, reap_after,
                         ))
                         .map(|(addr, _)| *addr)
                         .collect()
@@ -2400,7 +2431,7 @@ pub(crate) async fn run_udp_server(
                             // belong to a fresh handshake. Revalidate under the removal lock.
                             if sessions_guard.get(&addr).is_none_or(|c| !c.state.expired(
                                 c.auth_active.load(std::sync::atomic::Ordering::Acquire),
-                                c.created_at, c.last_activity, now, handshake_timeout, reap_after,
+                                c.created_at, c.last_activity, now, c.handshake_timeout, reap_after,
                             )) {
                                 continue;
                             }
@@ -2777,7 +2808,7 @@ struct UdpPreparedUplink {
     bandwidth_limit: Option<Arc<std::sync::atomic::AtomicU32>>,
     upload_tx: Option<mpsc::Sender<ServerTunPacket>>,
     recv_ctr: Arc<std::sync::atomic::AtomicU64>,
-    client_dropped: Arc<std::sync::atomic::AtomicU64>,
+    client_dropped: Arc<super::session_drops::SessionDropCounter>,
 }
 
 /// Convert one authenticated plaintext record into the same bounded uplink work used by the
@@ -2831,9 +2862,7 @@ fn prepare_udp_roaming_uplink(
                 }
             });
         let total_drops = pool_exhausted_drops.saturating_add(oversize_drops);
-        client
-            .dropped
-            .fetch_add(total_drops, std::sync::atomic::Ordering::Relaxed);
+        client.dropped.record(total_drops);
         for _ in 0..pool_exhausted_drops {
             profile
                 .udp_buffer_counters
@@ -3155,9 +3184,7 @@ async fn handle_udp_roaming_ingress(
                     error,
                     UdpRoamingControlError::PoolExhausted | UdpRoamingControlError::Oversize
                 ) {
-                    client
-                        .dropped
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    client.dropped.record(1);
                 }
                 match error {
                     UdpRoamingControlError::PoolExhausted => profile
@@ -3687,7 +3714,25 @@ async fn handle_udp_datagram(
 
             let matches_auth_request =
                 !client.auth_ok.is_empty() && payload == client.auth_request.as_slice();
-            if matches_auth_request && !can_reemit_auth_response(client.auth_ok_sent, revoked_now) {
+            if client.auth_ok_sent {
+                if let Some((request, commit)) = client.auth_commit.as_ref() {
+                    if request.as_slice() == payload {
+                        if client.auth_ok_reemits < MAX_AUTH_OK_REEMITS {
+                            client.auth_ok_reemits += 1;
+                            let commit = commit.clone();
+                            drop(sessions_guard);
+                            let _ = socket.send_to(&commit, addr).await;
+                        }
+                        return;
+                    }
+                }
+            }
+            if matches_auth_request
+                && !can_reemit_auth_response(
+                    client.auth_ok_sent || client.auth_confirmation.is_some(),
+                    revoked_now,
+                )
+            {
                 return;
             }
             let reemit_auth_response = matches_auth_request;
@@ -3828,9 +3873,7 @@ async fn handle_udp_datagram(
                 payload
             };
             let Some(mut plaintext) = tun_tx.pool.try_acquire() else {
-                client
-                    .dropped
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                client.dropped.record(1);
                 profile
                     .udp_buffer_counters
                     .note_internal_drop(InternalDrop::PoolExhausted);
@@ -3842,9 +3885,7 @@ async fn handle_udp_datagram(
                 return;
             };
             if payload.len() > plaintext.capacity() {
-                client
-                    .dropped
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                client.dropped.record(1);
                 profile
                     .udp_buffer_counters
                     .note_internal_drop(InternalDrop::Oversize);
@@ -3868,6 +3909,12 @@ async fn handle_udp_datagram(
                     );
                     return;
                 }
+            }
+            if is_awaiting_auth && plaintext.as_ref() == crate::protocol::auth_routes::ACK {
+                if let Some(confirmation) = client.auth_confirmation.take() {
+                    let _ = confirmation.send(payload.to_vec());
+                }
+                return;
             }
             #[cfg(feature = "experimental-roaming")]
             let direct_control = crate::protocol::control_v2::is_control_v2(&plaintext);
@@ -3902,9 +3949,7 @@ async fn handle_udp_datagram(
                             }
                         });
                 let total_drops = pool_exhausted_drops.saturating_add(oversize_drops);
-                client
-                    .dropped
-                    .fetch_add(total_drops, std::sync::atomic::Ordering::Relaxed);
+                client.dropped.record(total_drops);
                 for _ in 0..pool_exhausted_drops {
                     profile
                         .udp_buffer_counters
@@ -4109,7 +4154,7 @@ async fn handle_udp_datagram(
                 {
                     // Never await a full per-client pacing queue in this shared receive loop:
                     // one capped peer must not head-of-line block every UDP session.
-                    client_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    client_dropped.record(1);
                     profile
                         .udp_buffer_counters
                         .note_internal_drop(InternalDrop::QueueFull);
@@ -4327,7 +4372,7 @@ async fn handle_udp_auth(
     // Pull the channel-binding material captured during the handshake so the
     // shared verifier can check the server-key proof, then run the identical
     // auth policy as TCP (key-proof, brute-force, user lookup, Argon2, profile).
-    let (static_shared, ephemeral_shared, transcript_hash, created_at) = {
+    let (static_shared, ephemeral_shared, transcript_hash, created_at, handshake_timeout) = {
         let g = sessions.read().await;
         match g.get(&addr).map(|c| {
             (
@@ -4335,6 +4380,7 @@ async fn handle_udp_auth(
                 c.ephemeral_shared,
                 c.transcript_hash,
                 c.created_at,
+                c.handshake_timeout,
             )
         }) {
             Some(m) => m,
@@ -4343,8 +4389,7 @@ async fn handle_udp_auth(
     };
     // Tarpit and Argon2-gate waiting use the original handshake deadline, not a fresh
     // timeout for each retransmission. This bounds a reserved half-open AUTH entry.
-    let deadline = tokio::time::Instant::from_std(created_at)
-        + std::time::Duration::from_secs(pcfg.performance.connection.handshake_timeout_secs);
+    let deadline = tokio::time::Instant::from_std(created_at) + handshake_timeout;
     let verification = crate::server::handler::handshake_until(
         deadline,
         handler::verify_client_auth(
@@ -4361,28 +4406,59 @@ async fn handle_udp_auth(
         ),
     )
     .await;
-    if let Err(error) = verification {
-        log::debug!(
-            "UDP auth rejected for {} on profile '{}': {}",
-            addr,
-            profile.name,
-            error
-        );
-        sessions.write().await.remove(&addr);
-        return;
-    }
+    let verified = match verification {
+        Ok(verified) => verified,
+        Err(error) => {
+            log::debug!(
+                "UDP auth rejected for {} on profile '{}': {}",
+                addr,
+                profile.name,
+                error
+            );
+            sessions.write().await.remove(&addr);
+            return;
+        }
+    };
 
-    let negotiation =
-        crate::protocol::capabilities::negotiated_profile_ip_mode(pcfg.tun.ip_mode, capabilities)
-            .map_err(|error| error.to_string())
-            .and_then(|mode| {
-                crate::protocol::capabilities::negotiate_recordizer(
-                    &pcfg.obfuscation.recordizer,
-                    capabilities,
-                )
-                .map(|recordizer| (mode, recordizer))
-                .map_err(|error| error.to_string())
-            });
+    let data_frag_enabled = capabilities.is_some_and(|caps| {
+        caps.core_bits & crate::protocol::capabilities::client_capability::UDP_DATA_FRAG_V1 != 0
+    });
+    let negotiation = async {
+        let mode = crate::protocol::capabilities::negotiated_profile_ip_mode(
+            pcfg.tun.ip_mode,
+            capabilities,
+        )?;
+        let recordizer = crate::protocol::capabilities::negotiate_recordizer(
+            &pcfg.obfuscation.recordizer,
+            capabilities,
+        )?;
+        if let Some(config) = recordizer.as_ref().filter(|_| !data_frag_enabled) {
+            // Without DATA_FRAG, every encrypted mux record must fit one datagram.
+            // Check before allocating addresses or replacing a live session.
+            let sessions = sessions.read().await;
+            let client = sessions
+                .get(&addr)
+                .ok_or_else(|| anyhow::anyhow!("UDP authentication state disappeared"))?;
+            let payload_budget =
+                crate::protocol::data_frag::conservative_udp_payload_budget(addr.is_ipv6());
+            let record_budget = crate::protocol::data_frag::unfragmented_record_budget(
+                payload_budget,
+                socket.seal_overhead(),
+                client.quic_enabled,
+            )?;
+            let mux_budget = lock_or_recover(&client.tx_codec, "udp::recordizer_admission")
+                .max_data_for_record_budget(record_budget)?;
+            crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
+                config,
+                mux_budget,
+                pcfg.tun.mtu as usize,
+                false,
+            )?;
+        }
+        Ok::<_, anyhow::Error>((mode, recordizer))
+    }
+    .await
+    .map_err(|error| error.to_string());
     let (negotiated_ip_mode, negotiated_recordizer) = match negotiation {
         Ok(value) => value,
         Err(error) => {
@@ -4452,9 +4528,6 @@ async fn handle_udp_auth(
             return;
         }
     };
-    let data_frag_enabled = capabilities.is_some_and(|caps| {
-        caps.core_bits & crate::protocol::capabilities::client_capability::UDP_DATA_FRAG_V1 != 0
-    });
     let negotiated_rx_recordizer = negotiated_recordizer.as_ref().map(|config| {
         crate::protocol::recordizer::RuntimeConfig::from_config(
             config,
@@ -4469,7 +4542,7 @@ async fn handle_udp_auth(
     let dkey = handler::device_key(&username, device_id);
     // Serialize the state-changing half of authentication with TCP and the other UDP
     // workers. The guard is released only after the session and kernel iroutes commit.
-    let admission_guard = match handler::handshake_until(deadline, async {
+    let mut admission_guard = match handler::handshake_until(deadline, async {
         Ok(profile.admission.lock().await)
     })
     .await
@@ -4481,6 +4554,16 @@ async fn handle_udp_auth(
             return;
         }
     };
+    if let Err(error) = handler::handshake_until(
+        deadline,
+        verified.revalidate(server_state, &username, &profile.name),
+    )
+    .await
+    {
+        log::debug!("UDP admission rejected for {addr}: {error}");
+        sessions.write().await.remove(&addr);
+        return;
+    }
     // Addresses freed by an eviction, released ONLY under the same pool lock that allocates
     // ours. Releasing each one immediately — as this used to — put it on the pool's `freed`
     // stack and then dropped the lock, and `allocate` pops `freed` FIRST: a concurrent
@@ -4491,11 +4574,14 @@ async fn handle_udp_auth(
     let mut deferred_release: Vec<String> = Vec::new();
     let mut evicted_iroutes: Vec<String> = Vec::new();
 
-    let fixed_addresses = {
-        let db = server_state.users_db.read().await;
-        handler::resolve_static_addresses(&db, pcfg, &username, negotiated_ip_mode)
-    };
-    let (fixed_ip, fixed_ipv6) = match fixed_addresses {
+    let fixed = match handler::resolve_live_static_addresses(
+        server_state,
+        profile,
+        &username,
+        negotiated_ip_mode,
+    )
+    .await
+    {
         Ok(addresses) => addresses,
         Err(error) => {
             log::error!(
@@ -4507,6 +4593,7 @@ async fn handle_udp_auth(
             return;
         }
     };
+    let (fixed_ip, fixed_ipv6) = (fixed.ipv4, fixed.ipv6);
     let requested = fixed_ip
         .filter(|_| negotiated_ip_mode != crate::config::server::IpMode::Ipv6)
         .map(std::net::IpAddr::V4)
@@ -4523,10 +4610,182 @@ async fn handle_udp_auth(
             .map(|u| u.effective_max_sessions(&db.groups))
             .unwrap_or(0)
     };
+    let session_id: u64 = loop {
+        let candidate = rand::random();
+        if candidate != 0 {
+            break candidate;
+        }
+    };
+
+    let address_bound = handler::auth_reply_address_bound(negotiated_ip_mode);
+    let (routes_json, exit_access, pending_subnets) = {
+        let db = server_state.users_db.read().await;
+        let raw_routes = handler::build_routes_json_pub(pcfg, &db, &username, address_bound);
+        (
+            handler::routes_without_exit_defaults(&raw_routes),
+            handler::exit_access_from_routes_json(&raw_routes),
+            db.find_user(&username)
+                .map(|user| user.client_subnets.clone())
+                .unwrap_or_default(),
+        )
+    };
+    #[cfg(feature = "experimental-roaming")]
+    let udp_roaming_session_id = (data_frag_enabled
+        && crate::protocol::capabilities::udp_roaming_negotiated(
+            Some(profile.carrier_capabilities(true)),
+            capabilities,
+        ))
+    .then_some(session_id);
+    #[cfg(not(feature = "experimental-roaming"))]
+    let udp_roaming_session_id = None;
+    let replacement = match handler::plan_auth_replacement(
+        profile,
+        &username,
+        &dkey,
+        max_sessions,
+        fixed,
+        &requested,
+        negotiated_ip_mode,
+        capabilities,
+    )
+    .await
+    {
+        Ok(plan) => plan,
+        Err(error) => {
+            log::warn!("UDP AuthOK allocation failed for {addr}: {error}");
+            sessions.write().await.remove(&addr);
+            return;
+        }
+    };
+    let auth_projection = replacement
+        .as_ref()
+        .map_or(address_bound, |plan| plan.assigned);
+    let dns = profile.dns_policy.borrow().config.clone();
+    let draft = match handler::prepare_auth_ok(
+        auth_projection,
+        pcfg,
+        &dns,
+        &routes_json,
+        &[0; crate::server::handler::JOIN_TOKEN_LEN],
+        1,
+        capabilities,
+        udp_roaming_session_id,
+        replacement.is_some(),
+    ) {
+        Ok(draft) => draft,
+        Err(error) => {
+            let candidate = sessions.write().await.remove(&addr);
+            if let Some(client) = candidate {
+                let response = build_auth_error_datagrams(
+                    &mut lock_or_recover(&client.tx_codec, "udp::incompatible_auth_ok"),
+                    &error.to_string(),
+                    client.quic_enabled,
+                    &client.connection_id,
+                );
+                if let Ok(packets) = response {
+                    let _ = handler::handshake_until(deadline, async {
+                        for packet in &packets {
+                            socket.send_to(packet, addr).await?;
+                        }
+                        Ok(())
+                    })
+                    .await;
+                }
+            }
+            log::warn!("UDP AuthOK preparation failed for {addr}: {error}");
+            return;
+        }
+    };
+    let mut confirmed = None;
+    let mut reserved = if let Some(plan) = replacement.as_ref() {
+        let prepared = async {
+            let (sender, received) = tokio::sync::oneshot::channel();
+            let (packets, size) = {
+                let mut sessions = sessions.write().await;
+                let client = sessions
+                    .get_mut(&addr)
+                    .ok_or_else(|| anyhow::anyhow!("UDP auth expired"))?;
+                let record = lock_or_recover(&client.tx_codec, "udp::provisional_auth_ok")
+                    .encrypt_packet(draft.as_bytes(), &[])?;
+                let packets =
+                    build_auth_ok_datagrams(&record, client.quic_enabled, &client.connection_id)
+                        .map_err(anyhow::Error::msg)?;
+                let sent = packets.iter().map(|packet| packet.len() as u64).sum();
+                client.amp_sent = client.amp_sent.saturating_add(sent);
+                client.auth_request = raw_request.to_vec();
+                client.auth_ok = packets.clone();
+                client.auth_confirmation = Some(sender);
+                (packets, record.len())
+            };
+            for packet in &packets {
+                socket.send_to(packet, addr).await?;
+            }
+            let request = received.await?;
+            Ok::<_, anyhow::Error>((packets, size, request))
+        };
+        drop(admission_guard);
+        match handler::handshake_until(deadline, prepared).await {
+            Ok(confirmation) => confirmed = Some(confirmation),
+            Err(error) => {
+                sessions.write().await.remove(&addr);
+                log::warn!("UDP AuthOK confirmation failed for {addr}: {error}");
+                return;
+            }
+        }
+        admission_guard =
+            match handler::handshake_until(deadline, async { Ok(profile.admission.lock().await) })
+                .await
+            {
+                Ok(guard) => guard,
+                Err(error) => {
+                    sessions.write().await.remove(&addr);
+                    log::warn!("UDP AuthOK commit deadline for {addr}: {error}");
+                    return;
+                }
+            };
+        if let Err(error) = handler::handshake_until(
+            deadline,
+            verified.revalidate(server_state, &username, &profile.name),
+        )
+        .await
+        {
+            log::debug!("UDP admission rejected for {addr}: {error}");
+            sessions.write().await.remove(&addr);
+            return;
+        }
+        match handler::reserve_confirmed_replacement(
+            server_state,
+            profile,
+            &username,
+            &dkey,
+            max_sessions,
+            fixed,
+            &requested,
+            negotiated_ip_mode,
+            plan,
+            &pending_subnets,
+            deadline,
+        )
+        .await
+        {
+            Ok(assigned) => Some(assigned),
+            Err(error) => {
+                sessions.write().await.remove(&addr);
+                log::warn!("UDP AuthOK commit failed for {addr}: {error}");
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
     let (removed, routes) =
         handler::supersede_admission_sessions(profile, &username, &dkey, max_sessions, &requested)
             .await;
     evicted_iroutes.extend(routes);
+    if let Some(admission) = &reserved {
+        admission.retain_routes(&mut evicted_iroutes);
+    }
     for old in removed {
         if old.device_key != dkey {
             deferred_release.push(old.device_key.clone());
@@ -4535,36 +4794,6 @@ async fn handle_udp_auth(
             .write()
             .await
             .remove_session_owner(old.session_id, old.peer);
-    }
-
-    let max_clients = profile.config.performance.connection.max_clients as usize;
-    let capacity_rejected = {
-        let session_map = profile.sessions.read().await;
-        session_map.by_ip.len() >= max_clients
-    };
-    if capacity_rejected {
-        {
-            let mut pool = profile.pool.lock().await;
-            for key in &deferred_release {
-                pool.release(key);
-            }
-            pool.release(&dkey);
-        }
-        let _ = handler::program_client_subnet_routes(
-            false,
-            &evicted_iroutes,
-            &profile.config.tun.name,
-        )
-        .await;
-        sessions.write().await.remove(&addr);
-        drop(admission_guard);
-        log::warn!(
-            "UDP: profile '{}' at max_clients ({}) - rejecting {}",
-            profile.name,
-            max_clients,
-            addr
-        );
-        return;
     }
 
     // Delete routes of evicted owners before the replacement can install the same CIDR.
@@ -4577,8 +4806,13 @@ async fn handle_udp_auth(
         for k in &deferred_release {
             pool.release(k);
         }
-        let result = pool
-            .allocate_for_mode(&dkey, negotiated_ip_mode, fixed_ip, fixed_ipv6)
+        let result = reserved
+            .as_ref()
+            .map(|admission| admission.assigned)
+            .map_or_else(
+                || pool.allocate_for_mode(&dkey, negotiated_ip_mode, fixed_ip, fixed_ipv6),
+                Ok,
+            )
             .map_err(|error| {
                 format!(
                     "cannot allocate {} address set for '{}' on profile '{}': {}",
@@ -4610,13 +4844,6 @@ async fn handle_udp_auth(
         .map(std::net::IpAddr::V4)
         .or_else(|| assigned.ipv6.map(std::net::IpAddr::V6))
         .expect("negotiated address mode assigns at least one family");
-
-    let session_id: u64 = loop {
-        let candidate = rand::random();
-        if candidate != 0 {
-            break candidate;
-        }
-    };
 
     // Move the handshake-bound CID material into the profile-wide registry before AuthOK can
     // advertise this session. The capability is still unadvertised, so production sessions take
@@ -4686,85 +4913,66 @@ async fn handle_udp_auth(
 
     // Extract session data in a scoped borrow so sessions_guard is free for error handling
     let (
-        auth_response,
-        quic_enabled,
-        connection_id,
+        response_pkts,
+        auth_ok_len,
+        auth_commit,
         writer_codec,
         writer_pn,
         writer_data_frag_key,
-        exit_access,
+        quic_enabled,
+        connection_id,
     ) = {
         let mut sessions_guard = sessions.write().await;
-        let client = match sessions_guard.get_mut(&addr) {
-            Some(c) => c,
-            None => {
-                log::warn!(
-                    "UDP: session for {} vanished before auth completion on profile '{}'",
-                    addr,
-                    profile.name
-                );
-                // Release the pool IP reserved above, matching the encrypt-failure branch
-                // below. Only reachable if the single-task-per-worker invariant is ever
-                // broken, but an unguarded leak here would slowly exhaust the pool. (L1)
-                drop(sessions_guard);
-                profile.pool.lock().await.release(&dkey);
-                return;
-            }
+        let Some(client) = sessions_guard.get_mut(&addr) else {
+            drop(sessions_guard);
+            profile.pool.lock().await.release(&dkey);
+            return;
         };
-
-        let (routes_json, exit_access) = {
-            let db = server_state.users_db.read().await;
-            let raw_routes = handler::build_routes_json_pub(pcfg, &db, &username, assigned);
-            (
-                handler::routes_without_exit_defaults(&raw_routes),
-                handler::exit_access_from_routes_json(&raw_routes),
-            )
-        };
-
-        let qe = client.quic_enabled;
-        let cid = client.connection_id;
-        let wc = client.tx_codec.clone();
-        let wpn = client.packet_counter.clone();
-        let fragment_key = client.tx_data_frag_key;
-        #[cfg(feature = "experimental-roaming")]
-        let udp_roaming_session_id = udp_roaming_registration.as_ref().map(|_| session_id);
-        #[cfg(not(feature = "experimental-roaming"))]
-        let udp_roaming_session_id = None;
         #[cfg(feature = "experimental-roaming")]
         if let Some((initial_cids, registration)) = udp_roaming_registration.take() {
             client._udp_roaming_initial_cids = Some(initial_cids);
             client._udp_roaming_registration = Some(registration);
         }
-
-        // Self-describing keyed OK payload, same as the TCP path (handler.rs).
-        let enc_result = {
-            // UDP has no head-of-line blocking, so no stream bonding: empty token,
-            // single stream.
-            let msg = handler::build_auth_ok_for_addresses_with_udp_roaming(
+        let quic = client.quic_enabled;
+        let cid = client.connection_id;
+        let tx = client.tx_codec.clone();
+        let pn = client.packet_counter.clone();
+        let frag_key = client.tx_data_frag_key;
+        let response = (|| -> anyhow::Result<_> {
+            let mut codec = lock_or_recover(&tx, "udp::auth_response");
+            if let Some((packets, size, request)) = confirmed {
+                let commit = codec.encrypt_packet(crate::protocol::auth_routes::COMMIT, &[])?;
+                let pn = AUTH_OK_FIRST_PN + packets.len() as u32;
+                let commit = if quic {
+                    wrap_quic_short(&commit, &cid, pn)
+                } else {
+                    commit
+                };
+                return Ok((packets, size, Some((request, commit))));
+            }
+            let msg = handler::prepare_auth_ok(
                 assigned,
                 pcfg,
+                &dns,
                 &routes_json,
-                &[0u8; crate::server::handler::JOIN_TOKEN_LEN],
+                &[0; crate::server::handler::JOIN_TOKEN_LEN],
                 1,
                 capabilities,
                 udp_roaming_session_id,
-            );
-            let mut tx = lock_or_recover(&client.tx_codec, "udp::auth_response");
-            tx.encrypt_packet(msg.as_bytes(), &[])
-        };
-
-        match enc_result {
-            Ok(enc) => (enc, qe, cid, wc, wpn, fragment_key, exit_access),
-            Err(e) => {
-                log::error!(
-                    "UDP: failed to encrypt auth response for {} on profile '{}': {}",
-                    addr,
-                    profile.name,
-                    e
-                );
+                false,
+            )?;
+            let record = codec.encrypt_packet(msg.as_bytes(), &[])?;
+            let packets =
+                build_auth_ok_datagrams(&record, quic, &cid).map_err(anyhow::Error::msg)?;
+            Ok((packets, record.len(), None))
+        })();
+        match response {
+            Ok((packets, size, commit)) => (packets, size, commit, tx, pn, frag_key, quic, cid),
+            Err(error) => {
                 sessions_guard.remove(&addr);
                 drop(sessions_guard);
                 profile.pool.lock().await.release(&dkey);
+                log::warn!("UDP: failed to prepare AuthOK for {addr}: {error}");
                 return;
             }
         }
@@ -4784,30 +4992,10 @@ async fn handle_udp_auth(
     // (read by list-clients) point at the SAME AtomicU64, so UDP receives are
     // accounted (RECV used to be stuck at 0 — never incremented on UDP).
     let bytes_recv = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let dropped = Arc::new(super::session_drops::SessionDropCounter::new(
+        profile.recent_session_drops.clone(),
+    ));
 
-    // Build the AuthOK first so the same bytes can be BOTH sent and cached for
-    // idempotent re-emit. Usually one datagram; more when the pushed route list puts the
-    // record over the fragment budget (see `build_auth_ok_datagrams`).
-    let auth_ok_len = auth_response.len();
-    let response_pkts = match build_auth_ok_datagrams(&auth_response, quic_enabled, &connection_id)
-    {
-        Ok(p) => p,
-        Err(e) => {
-            log::error!(
-                "Profile '{}': the AuthOK for '{}' is {} bytes and cannot be fragmented ({}). \
-                 This profile pushes more than the UDP handshake can carry — reduce the pushed \
-                 routes for this user/profile, or use a TCP profile.",
-                profile.name,
-                crate::util::log_identity(&username),
-                auth_ok_len,
-                e
-            );
-            sessions.write().await.remove(&addr);
-            profile.pool.lock().await.release(&dkey);
-            return;
-        }
-    };
     // Reserve the packet numbers the AuthOK just consumed.
     //
     // The wire convention is positional: ServerHello is 0, AuthOK is 1, and the session
@@ -4821,7 +5009,7 @@ async fn handle_udp_auth(
     // MTU-probe reply path, so it may only ever move FORWARD. For the single-datagram case
     // this is `max(2, 2)` — the pre-existing behaviour, byte for byte.
     writer_pn.fetch_max(
-        AUTH_OK_FIRST_PN + response_pkts.len() as u32,
+        AUTH_OK_FIRST_PN + response_pkts.len() as u32 + u32::from(auth_commit.is_some()),
         std::sync::atomic::Ordering::Relaxed,
     );
 
@@ -4958,6 +5146,7 @@ async fn handle_udp_auth(
             // match. Free the ServerHello cache (only needed pre-auth).
             client.auth_request = raw_request.to_vec();
             client.auth_ok = response_pkts.clone();
+            client.auth_commit = auth_commit.clone();
             client.server_hello = Vec::new();
             client.hello_frag_mode = false;
             // Destination ACL now that we know WHICH user this session belongs to;
@@ -5030,12 +5219,13 @@ async fn handle_udp_auth(
         log::info!("Recordizer batching: {} on server UDP", mux.batch.mode);
     }
     let writer_recordizer_runtime = writer_recordizer_config.as_ref().map(|config| {
-        crate::protocol::recordizer::RuntimeConfig::from_config(
+        crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
             config,
             writer_mux_payload_budget,
-            crate::protocol::packet::MAX_TUNNEL_MTU,
+            pcfg.tun.mtu as usize,
+            data_frag_enabled,
         )
-        .expect("validated UDP recordizer configuration")
+        .expect("validated UDP recordizer profile and carrier")
     });
 
     // Per-user bandwidth cap (own value, else group, else 0 = unlimited). Upload and
@@ -5068,6 +5258,7 @@ async fn handle_udp_auth(
         ),
         session_id,
         username,
+        usage_key: verified.usage_key.clone(),
         device_key: dkey,
         client_ip,
         client_ipv4: assigned.ipv4,
@@ -5133,21 +5324,6 @@ async fn handle_udp_auth(
         revoked,
         closing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
-    if let Err(error) = server_state
-        .usage
-        .track_async(
-            session.session_id,
-            session.username.clone(),
-            session.bytes_sent.clone(),
-            session.bytes_recv.clone(),
-        )
-        .await
-    {
-        log::error!("UDP: cannot register usage counters: {error}");
-        sessions.write().await.remove(&addr);
-        profile.pool.lock().await.release(&session.device_key);
-        return;
-    }
     // The writer task outlives this function and needs the rate bucket + byte
     // counter, but `session` is moved into the profile map below — clone first.
     let writer_session = session.clone();
@@ -5156,7 +5332,7 @@ async fn handle_udp_auth(
     // client's inbound iroute subnets (#13) — the same helper as the TCP path, so a
     // UDP-profile user with client_subnets gets inbound routing too (previously a no-op).
     let server_tun = crate::server::handler::configured_tun_addresses(&profile.config);
-    let (old_to_evict, replaced_iroutes, programmed_iroutes) = {
+    let (old_to_evict, mut replaced_iroutes, programmed_iroutes) = {
         let mut sess_map = profile.sessions.write().await;
         let primary = client_ip;
         let old = sess_map.remove(primary);
@@ -5173,17 +5349,33 @@ async fn handle_udp_auth(
         if let Some(previous) = sess_map.insert(session) {
             previous.kick_all();
         }
+        let route_count = sess_map.client_routes.len();
         let programmed = crate::server::handler::register_client_subnets(
             &mut sess_map,
-            &client_subnets,
+            reserved
+                .as_ref()
+                .map_or(client_subnets.as_slice(), |admission| {
+                    admission.subnets.as_slice()
+                }),
             client_ip,
             &writer_session,
             &server_tun,
-            &writer_session.username,
             &profile.name,
+            &tun_tx.profile_policy,
         );
+        if sess_map.client_routes.len() > route_count {
+            profile
+                .has_client_subnets
+                .store(true, std::sync::atomic::Ordering::Release);
+            server_state
+                .profile_iroutes_seen
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         (old, replaced_routes, programmed)
     };
+    if let Some(admission) = &reserved {
+        admission.retain_routes(&mut replaced_iroutes);
+    }
     let _ =
         handler::program_client_subnet_routes(false, &replaced_iroutes, &profile.config.tun.name)
             .await;
@@ -5197,7 +5389,9 @@ async fn handle_udp_auth(
             .await
             .remove_session_owner(old.session_id, old.peer);
     }
-    if let Err(error) =
+    if let Some(admission) = &mut reserved {
+        admission.registered(&programmed_iroutes);
+    } else if let Err(error) =
         handler::program_client_subnet_routes(true, &programmed_iroutes, &profile.config.tun.name)
             .await
     {
@@ -5254,14 +5448,23 @@ async fn handle_udp_auth(
     // budget, so `amp_sent` described a server that had replied with the ServerHello and
     // nothing since, and every later decision was made against a history missing its largest
     // entry. (Audit 2026-08-02, §4.)
-    let sent_now: u64 = response_pkts.iter().map(|d| d.len() as u64).sum();
+    let outgoing = auth_commit
+        .as_ref()
+        .map_or(response_pkts.as_slice(), |(_, commit)| {
+            std::slice::from_ref(commit)
+        });
+    let sent_now: u64 = outgoing.iter().map(|d| d.len() as u64).sum();
     if let Some(client) = sessions.write().await.get_mut(&addr) {
         client.amp_sent = client.amp_sent.saturating_add(sent_now);
     }
     let send_result = handler::handshake_until(deadline, async {
-        for pkt in &response_pkts {
+        let users = verified
+            .revalidate(server_state, &writer_session.username, &profile.name)
+            .await?;
+        for pkt in outgoing {
             socket.send_to(pkt, addr).await?;
         }
+        drop(users);
         Ok(())
     })
     .await;
@@ -5292,6 +5495,12 @@ async fn handle_udp_auth(
         log::warn!("UDP AuthOK send failed for {addr}: {error}; admission rolled back");
         return;
     }
+    server_state.usage.track(
+        writer_session.session_id,
+        &writer_session.usage_key,
+        writer_session.bytes_sent.clone(),
+        writer_session.bytes_recv.clone(),
+    );
     // The AuthOK is on the wire — the beacon and cover loops may write to this session now.
     // Set AFTER the sends, not before: the whole point is that nothing precedes it, and the
     // flag exists to make that an invariant rather than a timing accident. See `auth_ok_sent`.
@@ -5307,6 +5516,7 @@ async fn handle_udp_auth(
     // and its first client-visible AuthOK. UDP sends are bounded to the already-built
     // fragment list, so this does not place an unbounded operation under the admission lock.
     drop(admission_guard);
+    handler::log_committed_auth("UDP", addr, &writer_session.username, &profile.name);
     super::connection_log::ConnectionLog::new(
         "udp",
         addr,
@@ -5366,10 +5576,11 @@ async fn handle_udp_auth(
                 if let (Some(mux), Some(config)) =
                     (recordizer.as_mut(), writer_recordizer_config.as_ref())
                 {
-                    let runtime = crate::protocol::recordizer::RuntimeConfig::from_config(
+                    let runtime = crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                         config,
                         new_budget,
-                        crate::protocol::packet::MAX_TUNNEL_MTU,
+                        writer_profile_config.tun.mtu as usize,
+                        data_frag_enabled,
                     )
                     .expect("validated UDP recordizer configuration");
                     mux.raise_runtime(runtime)
@@ -5426,12 +5637,7 @@ async fn handle_udp_auth(
                                 &mut quic_record,
                             );
                             match egress.socket.send_to(packet, egress.peer).await {
-                                Ok(sent) => {
-                                    writer_session.bytes_sent.fetch_add(
-                                        sent as u64,
-                                        std::sync::atomic::Ordering::Relaxed,
-                                    );
-                                }
+                                Ok(_) => {}
                                 Err(error) => {
                                     log::debug!(
                                         "UDP terminal management send to {} failed: {}",
@@ -5513,9 +5719,7 @@ async fn handle_udp_auth(
                                             log::debug!(
                                                 "server UDP recordizer dropped a packet: {error}"
                                             );
-                                            writer_session
-                                                .dropped
-                                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                            writer_session.dropped.record(1);
                                         }
                                     }
                                 } else {
@@ -5539,6 +5743,9 @@ async fn handle_udp_auth(
                     }
                 }
             };
+            if writer_session.is_revoked() {
+                continue;
+            }
             let mut encrypted_records = Vec::with_capacity(payloads.len());
             for payload in payloads {
                 if !handler::encrypt_server_stream_payload(
@@ -5549,9 +5756,7 @@ async fn handle_udp_auth(
                     &mut encrypted_record,
                     &mut padding,
                 ) {
-                    writer_session
-                        .dropped
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    writer_session.dropped.record(1);
                     continue;
                 }
                 encrypted_records.push(encrypted_record.clone());
@@ -5592,11 +5797,10 @@ async fn handle_udp_auth(
                                 .to_vec()
                         })
                         .collect();
-                    let mut sent_wire_len = 0u64;
                     while batch_sent < wire_datagrams.len() {
                         // Each datagram here is a complete record. Leave unsent records
                         // for the per-record path if PMTU changed between batch calls.
-                        if !writer_egress.snapshot_is_current(&egress) {
+                        if writer_session.is_revoked() || !writer_egress.snapshot_is_current(&egress) {
                             break;
                         }
                         let end = (batch_sent + crate::transport_core::udp_batch::MAX_BATCH)
@@ -5611,12 +5815,6 @@ async fn handle_udp_auth(
                         match sent {
                             Ok(0) => break,
                             Ok(sent) => {
-                                sent_wire_len += wire_datagrams[batch_sent..batch_sent + sent]
-                                    .iter()
-                                    .map(|packet| {
-                                        (packet.len() + egress.socket.seal_overhead()) as u64
-                                    })
-                                    .sum::<u64>();
                                 batch_sent += sent;
                             }
                             Err(error) => {
@@ -5631,11 +5829,6 @@ async fn handle_udp_auth(
                             }
                         }
                     }
-                    if sent_wire_len > 0 {
-                        writer_session
-                            .bytes_sent
-                            .fetch_add(sent_wire_len, std::sync::atomic::Ordering::Relaxed);
-                    }
                 }
             }
             for encrypted_record in encrypted_records.into_iter().skip(batch_sent) {
@@ -5643,6 +5836,9 @@ async fn handle_udp_auth(
                     let mut retried_at_floor = false;
                     let mut budget_restarts = 0u8;
                     'budget_attempt: loop {
+                        if writer_session.is_revoked() {
+                            break 'budget_attempt;
+                        }
                         // One complete encrypted record uses one immutable egress snapshot. A
                         // concurrent commit may affect the next record, never split fragments
                         // of this one across old and new paths.
@@ -5668,9 +5864,7 @@ async fn handle_udp_auth(
                                         "UDP writer for {} could not fragment a data record: {}",
                                         egress.peer, error
                                     );
-                                    writer_session
-                                        .dropped
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    writer_session.dropped.record(1);
                                     break 'budget_attempt;
                                 }
                             };
@@ -5691,12 +5885,15 @@ async fn handle_udp_auth(
                             if !delay.is_zero() {
                                 tokio::time::sleep(delay).await;
                             }
+                            if writer_session.is_revoked() {
+                                break 'budget_attempt;
+                            }
                             // Pacing can outlive a downgrade. Rebuild unsent fragments
                             // with a NEW record_id, preserving the immutable ciphertext.
                             if !writer_egress.snapshot_is_current(&egress) {
                                 budget_restarts += 1;
                                 if budget_restarts > 2 {
-                                    writer_session.dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    writer_session.dropped.record(1);
                                     break 'budget_attempt;
                                 }
                                 continue 'budget_attempt;
@@ -5718,7 +5915,6 @@ async fn handle_udp_auth(
                                         .to_vec()
                                 })
                                 .collect();
-                            let mut sent_wire_len = 0u64;
                             let mut send_error = None;
                             let mut offset = 0usize;
                             while offset < wire_datagrams.len() {
@@ -5745,12 +5941,6 @@ async fn handle_udp_auth(
                                         break;
                                     }
                                     Ok(sent) => {
-                                        sent_wire_len += wire_datagrams[offset..offset + sent]
-                                            .iter()
-                                            .map(|packet| {
-                                                (packet.len() + egress.socket.seal_overhead()) as u64
-                                            })
-                                            .sum::<u64>();
                                         offset += sent;
                                     }
                                     Err(error) => {
@@ -5758,11 +5948,6 @@ async fn handle_udp_auth(
                                         break;
                                     }
                                 }
-                            }
-                            if sent_wire_len > 0 {
-                                writer_session
-                                    .bytes_sent
-                                    .fetch_add(sent_wire_len, std::sync::atomic::Ordering::Relaxed);
                             }
                             if let Some(error) = send_error {
                                 if is_message_too_long(&error)
@@ -5782,9 +5967,7 @@ async fn handle_udp_auth(
                                     );
                                     continue 'budget_attempt;
                                 }
-                                writer_session
-                                    .dropped
-                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                writer_session.dropped.record(1);
                                 log::warn!(
                                     "UDP writer for {} dropped a fragmented record after send failure: {}",
                                     egress.peer, error
@@ -5793,9 +5976,8 @@ async fn handle_udp_auth(
                             break 'budget_attempt;
                         }
 
-                        // Build the actual wire datagram before accounting. Only a successful
-                        // send is charged; a local EMSGSIZE after a path change downgrades the
-                        // session and retries the SAME encrypted record through DATA_FRAG.
+                        // Pace on actual wire bytes. A local EMSGSIZE after a path change
+                        // downgrades the session and retries the same encrypted record.
                         let packet_number = if egress.framing.uses_packet_number() {
                             writer_pn.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                         } else {
@@ -5813,20 +5995,19 @@ async fn handle_udp_auth(
                         if !delay.is_zero() {
                             tokio::time::sleep(delay).await;
                         }
+                        if writer_session.is_revoked() {
+                            break 'budget_attempt;
+                        }
                         if !writer_egress.snapshot_is_current(&egress) {
                             budget_restarts += 1;
                             if budget_restarts > 2 {
-                                writer_session.dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                writer_session.dropped.record(1);
                                 break 'budget_attempt;
                             }
                             continue 'budget_attempt;
                         }
                         match egress.socket.send_to(pkt, egress.peer).await {
-                            Ok(sent) => {
-                                writer_session
-                                    .bytes_sent
-                                    .fetch_add(sent as u64, std::sync::atomic::Ordering::Relaxed);
-                            }
+                            Ok(_) => {}
                             Err(error)
                                 if data_frag_enabled
                                     && is_message_too_long(&error)
@@ -5847,9 +6028,7 @@ async fn handle_udp_auth(
                                 continue 'budget_attempt;
                             }
                             Err(error) => {
-                                writer_session
-                                    .dropped
-                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                writer_session.dropped.record(1);
                                 log::warn!(
                                     "UDP writer for {} dropped a record after send failure: {}",
                                     egress.peer, error
@@ -5872,6 +6051,7 @@ async fn handle_new_udp_client(
     hide_identity: bool,
     bind_static: bool,
 ) -> anyhow::Result<(UdpClient, Vec<u8>)> {
+    let handshake_timeout = profile.admission_limits.borrow().handshake_timeout;
     // Anti-amplification (QUIC RFC 9000 §8 style). This does NOT make reflection
     // impossible — our handshake response is still larger than the request (~2-3.4 KB vs
     // ~1.35 KB) — but it BOUNDS the gain: the size floor here plus the explicit 3× check
@@ -6013,7 +6193,6 @@ async fn handle_new_udp_client(
             udp_payload_budget: None,
             downlink_mtu_probe: Arc::new(std::sync::Mutex::new(None)),
             downlink_mtu_monitor_started: false,
-            downlink_mtu_ceiling: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             downlink_mtu_activity: None,
             client_info: None,
             wire_pool: None,
@@ -6030,8 +6209,9 @@ async fn handle_new_udp_client(
             bytes_recv: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             bandwidth_limit_mbps: None,
             upload_tx: None,
-            dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            dropped: Default::default(),
             created_at: now,
+            handshake_timeout,
             connection_id,
             quic_enabled: quic_detected,
             packet_counter: Arc::new(std::sync::atomic::AtomicU32::new(UDP_SESSION_FIRST_PN)),
@@ -6062,7 +6242,9 @@ async fn handle_new_udp_client(
             server_hello: Vec::new(),
             hello_frag_mode: false,
             auth_request: Vec::new(),
-            auth_ok: Vec::new(), // no datagrams cached until authenticated
+            auth_ok: Vec::new(),
+            auth_confirmation: None,
+            auth_commit: None, // no datagrams cached until authenticated
             dst_acl: crate::server::acl::DstAcl::compile(&[], "unauthenticated UDP session"),
         },
         response,
@@ -6759,6 +6941,57 @@ mod tests {
             assert_eq!(header.packet_number(), 17);
             assert_eq!(record.len(), usize::from(payload_size));
         }
+    }
+
+    #[tokio::test]
+    async fn lower_report_invalidates_pending_probes_and_clamps_the_downlink() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let socket = std::sync::Arc::new(crate::protocol::obfs::ObfsUdp::new(
+            tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            None,
+        ));
+        let peer = "127.0.0.1:41001".parse().unwrap();
+        let active = super::UdpActiveEgress::new_legacy(socket, peer, false, [0; 4]);
+        let budget = AtomicU32::new(1460);
+        assert!(active.apply_payload_ceiling(&active.snapshot(), &budget, 1460));
+        let before = active.snapshot();
+        assert!(active.apply_payload_ceiling(&before, &budget, 1200));
+        let current = active.snapshot();
+        assert_ne!(before.budget_revision, current.budget_revision);
+        assert_eq!(current.reported_payload_ceiling, Some(1200));
+        assert_eq!(budget.load(Ordering::Relaxed), 1200);
+        assert_eq!(
+            active.certify_payload_budget(
+                before.path_epoch,
+                peer,
+                before.budget_revision,
+                &budget,
+                1460,
+            ),
+            None
+        );
+        assert_eq!(
+            active.certify_payload_budget(
+                current.path_epoch,
+                peer,
+                current.budget_revision,
+                &budget,
+                1201,
+            ),
+            None
+        );
+        assert!(active.apply_payload_ceiling(&current, &budget, 1200));
+        assert!(active.snapshot_is_current(&current));
+        assert_eq!(
+            active.certify_payload_budget(
+                current.path_epoch,
+                peer,
+                current.budget_revision,
+                &budget,
+                1200,
+            ),
+            Some(1200)
+        );
     }
 
     #[tokio::test]

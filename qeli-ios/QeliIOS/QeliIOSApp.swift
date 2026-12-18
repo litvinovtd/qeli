@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct QeliIOSApp: App {
-    @StateObject private var model = AppModel()
+    @StateObject private var model = AppModel.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -19,10 +19,7 @@ struct QeliIOSApp: App {
         .onChange(of: scenePhase, initial: true) { _, phase in
             model.setSceneActive(phase == .active)
             guard phase == .active else { return }
-            Task {
-                await model.refreshManagedConfiguration()
-                await model.consumePendingWidgetControlRequest()
-            }
+            Task { await model.refreshManagedConfiguration() }
         }
     }
 

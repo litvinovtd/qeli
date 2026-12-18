@@ -3,8 +3,8 @@
 Practical [C → A → B server chain](../scenarios/CHAINED-SERVERS.md): client_subnet on B,
 separate A roles, policy routing and permanent iptables bypass protection.
 
-> **Documentation status:** current development tree **0.8.6**; planned full-IPv6 release **0.8.6**;
-> package version covered by this guide **0.8.6**.
+> **Documentation status:** current development tree **0.8.7**; planned full-IPv6 release **0.8.7**;
+> package version covered by this guide **0.8.7**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -57,9 +57,15 @@ settings remain active; inspect the file and server log before restarting.
 Repeated `[profile:<name>]`, `[user:<name>]`, and `[group:<name>]` sections in one file
 are rejected before applying changes. Profile names cannot contain commas, `/`,
 or `\`: commas separate entries in a user's `profiles` list, and the name is also part of the default identity key
-path. Rename affected profiles and their references before upgrading; there is
-no automatic rename. To keep an existing key after renaming, explicitly set
-`identity_key` to its old absolute path. The same username may still appear in both inline config and the external users_file; the external entry wins.
+path. Rename invalid names and their references before upgrading. In the
+structured panel, renaming keeps the previous `identity_key` path and reserves
+the old name through a repeated `acl.previous_name` in the profile. Existing
+restricted `profiles` lists in either user source still grant access to the
+renamed profile, without rewriting the users file. A reserved name cannot be
+used by another profile. Apply the saved rename by restarting the VPN worker.
+Profiles with startup/shutdown hooks must be renamed in the trusted INI: keep
+the old absolute `identity_key`, update the hooks and add or migrate the ACL
+references explicitly. The same username may still appear in both inline config and the external users_file; the external entry wins.
 In the INI editor, `<unchanged>` preserves a secret. If the original value cannot be found,
 saving fails and a new value must be entered explicitly.
 
@@ -476,6 +482,7 @@ tuning uses only flat `perf.*` keys inside `[profile:<name>]`. Example profile:
 | `bind.address` | `0.0.0.0` | carrier listen address |
 | `bind.port` | `443` | carrier listen port; `1..65535`, zero is rejected |
 | `bind.transport` | `tcp` | outer transport |
+| `acl.previous_name` | empty | Repeatable previous profile name used for existing account permissions after a rename. Trusted INI only. |
 | `tun.name` | `vpn0` | server interface name |
 | `tun.mtu` | `1400` | server ceiling; client auto MTU adopts the authenticated push |
 | `tun.queues` | `0` | `0` selects the available CPU count at startup |
@@ -550,6 +557,83 @@ perf.connection.idle_timeout_secs = 300
 
 (A full, exhaustively commented example — [server.conf](../../../qeli/config/server.conf); a
 runnable dual-stack deployment — [server-ipv6.conf](../../../qeli/config/server-ipv6.conf)).
+
+## Server firewall ownership
+
+The global `firewall` key in `[server]` applies to every profile. Omit it
+for the standard `managed` mode. For an explicitly configured network such
+as a container on MikroTik CHR:
+
+```ini
+[server]
+firewall = external
+```
+
+Qeli creates an IPv4, IPv6 or dual-stack TUN but does not install NAT, forwarding or DNS firewall
+rules, or write network sysctls. The saved `routing.nat.enabled` and
+`routing.forward_private` values are preserved but not applied by Qeli.
+`routing.client_to_client` keeps its normal behavior. For transit, the
+administrator enables IPv4 forwarding **in the container's network namespace**
+and configures the firewall path. RouterOS can NAT on WAN if it has a return
+route to the VPN pool through the container's veth address.
+
+If enabled, built-in DNS must listen on port 53; Qeli does not install
+INPUT/REDIRECT rules. If the port is occupied, free it or disable built-in
+DNS and advertise a resolver clients can reach.
+Network hooks in enabled profiles, TAP, and outbound profiles from the panel are
+incompatible with `external`. Use `routing.ipv6.mode = manual` for externally
+managed IPv6 transit, with forwarding and a return route to the VPN prefix
+provided outside Qeli. Saved `route` and `nat66` do not install rules in this mode.
+`off` still limits IPv6 to the profile and its TUN address; Qeli blocks transit
+itself without ip6tables. An explicitly configured NDP proxy is a separate option.
+
+Use a trusted configuration file and fully restart Qeli (restart the container
+on RouterOS). Keep the same state directory (`STATE_DIRECTORY`, normally
+`/var/lib/qeli`). Before starting, Qeli inspects `server-firewall.state` and
+`sysctls.state` under their locks without `SO_NETNS_COOKIE`, but does not
+recover or rewrite them. Pending entries or an unreadable journal block startup.
+On an existing installation, finish and verify cleanup in its original network
+environment first. Do not remove journals or substitute an empty directory:
+older versions may have left rules without journal records.
+
+### Peer isolation across profiles
+
+`[server] isolate_profiles = true` isolates IPv4/IPv6 peers on
+different profiles inside Qeli, even in one container without a system firewall.
+Omitting the key keeps the 0.8.6 routing behavior. A fresh server template
+explicitly sets it to `true`; an existing config is not changed on upgrade.
+The check covers VPN pools and networks behind active peers (`client_subnet`,
+excluding `/0` exit routes). `routing.client_to_client` still controls access
+**within** one profile.
+
+```ini
+[server]
+isolate_profiles = true
+inter_profile_allow = office/alice <-> backup/bob
+```
+
+Add up to 256 `inter_profile_allow` entries. Each entry names two endpoints on
+different profiles, using their exact, case-sensitive profile names and logins.
+Entries are bidirectional; wildcards and duplicate pairs are not supported.
+Create the accounts before configuring the exception. Remove or update any
+references in Configuration before deleting an account or reusing its login.
+A running worker does not transfer a grant to a replacement account.
+Deleting a profile in the panel shows its affected pairs before removing them.
+When renaming, explicitly choose whether to remove or transfer the pairs.
+An authenticated non-default `client_subnet` that overlaps another enabled
+profile's VPN pool is refused, even when isolation is off.
+With isolation enabled, overlapping networks behind peers are resolved within
+the source profile first. Without a local owner, more than one foreign profile
+claiming the destination is ambiguous and Qeli drops the packet. Use unique
+prefixes where an administrator's external router must route without a source
+profile context.
+Qeli verifies the live sessions and relays permitted packets through the server, not
+through Direct Peer or system forwarding. The client must route the remote peer
+or its network over the VPN. Exceptions do not override the user's allowed
+networks or IPv6 `routing.ipv6.mode = off`. Disabling `isolate_profiles` keeps the
+stored exceptions but stops Qeli's inter-profile filter; system routes and firewall
+rules (including `managed` rules) still apply. The setting is on Configuration →
+General → Inter-profile access and takes effect after a VPN worker restart.
 
 ## Server network-rule cleanup
 
@@ -640,7 +724,10 @@ session, the inner MTU and the outer datagram size are deliberately independent:
 - **UDP transports** (obfs-UDP / fake-tls-UDP / QUIC) actively probe the real path before
   bringing the tunnel up. The client takes the kernel route MTU as its ceiling
   (or 1500 bytes / a larger inner MTU plus wrappers when unavailable), subtracts
-  IP/UDP and transport wrappers, and refines the result to one byte. A small inner
+  IP/UDP and transport wrappers, and refines the result to one byte while the
+  startup budget permits. Each reply window starts at one second and adapts to
+  the measured RTT. Startup probing has an overall 16-second deadline, with the
+  last six seconds reserved for final confirmation. A small inner
   MTU does not cap outer-path discovery. It sends DF-marked probes and records
   the largest complete **outer UDP payload** that
   traverses client → server without IP fragmentation. Probing also runs with an explicit
@@ -666,11 +753,15 @@ Probe behavior and limits to keep in mind:
 
 - An already certified size is rechecked with **one fresh echo every 30 seconds**
   of active traffic in each direction. A new size still needs three independent
-  exact confirmations; idle sessions do not send probes just to stay active.
-  This is not a heartbeat and does not replace its settings.
+  exact confirmations. Replies outside their attempt deadline are discarded.
+  An active growth search can continue across confirmation ticks, for at most
+  two minutes. Regular confirmation resumes afterward. Idle sessions do not
+  send probes just to stay active.
 - **The two directions are certified separately.** The client's full-size DF ladder certifies
   client → server. Its authenticated UDP-budget report is only a ceiling for the opposite
-  direction: the server starts at the family-safe 548/1232-byte floor, sends its own full-size
+  direction. A changed report invalidates outstanding reverse probes, and a
+  lower report caps the current downlink budget. The server starts at the
+  family-safe 548/1232-byte floor, sends its own full-size
   DF probe server → client, and widens downlink only after the client echoes the exact tiny ACK.
   A genuinely asymmetric path therefore cannot borrow the uplink result for downlink. A lost
   report/probe is retried; an old peer or a peer that never answers remains at the safe floor.
@@ -679,7 +770,11 @@ Probe behavior and limits to keep in mind:
   authenticated inner-MTU report remains in place for PMTU/ICMP handling. Older peers ignore
   the additive control type.
 - **A DATA_FRAG session with `udp_payload_size = 0` and `mtu_probe = true` re-probes a wider path every 10 minutes**,
-  including when the inner MTU is explicit. The state machine
+  including when the inner MTU is explicit. If startup cannot confirm a size,
+  the first live check can retry. A committed WAN change restarts discovery
+  from the safe size on the new path. A later growth search refreshes its
+  kernel ceiling. An EMSGSIZE fallback alone does not establish a permanent
+  ceiling for the socket. The state machine
   uses the existing socket receive loop (there is no competing reader), tries only rungs above
   the currently certified uplink budget and requires three independently random exact
   challenge/ACK confirmations before widening it. A success atomically updates the record,
@@ -1745,21 +1840,42 @@ whole eviction batch; revocation and address transfer complete even without ACK.
 Clients without management support receive transport closure and may retry.
 The server device cap still applies to them.
 
-> **`static_ip` (a user's fixed tun IP).** Set in `[user:<name>]` (`static_ip = 10.9.0.50`,
-> or via `qeli add-client --static-ip` / the web UI. It must be a usable host inside the
-> profile's `pool.cidr`, must not equal `tun.address` / `pool.exclude`, and must be unique
-> among enabled users allowed on that profile. `static_ipv6` has the same contract relative to
-> `pool.ipv6.cidr`, `tun.ipv6_address`, and `pool.ipv6.exclude`. `check-config`, the panel and
-> `add-client` reject violations before startup/write; runtime never substitutes a dynamic
-> lease for an invalid fixed address. A valid address **always wins**: a new connection/device
-> takes it, **evicting** whoever holds it — so a fixed-address user effectively has **one**
-> active session, and a reconnect from a new source IP lands on the same tunnel address
-> (effectively `max_sessions = 1`). Profile `pool.reservation.<user>` and
-> `pool.ipv6.reservation.<user>` entries use the same strict contract. Values are read from
-> the LIVE user database at authentication time,
-> so a panel edit + reload applies at once.
+> **Legacy account fields `static_ip` and `static_ipv6`.** These can be set in
+> `[user:<name>]` or through `qeli add-client --static-ip` / `--static-ipv6`.
+> The panel edits profile reservations rather than legacy account fields. An address
+> must be usable in the matching pool and must not match the gateway, an excluded
+> address, or another user's assignment. An invalid fixed address is not replaced
+> with a dynamic lease. A newly admitted connection with the same fixed address can
+> replace the previous VPN session holding it on that profile. Account fields are
+> read from the loaded users database at authentication time. **Pool reservations**
+> are read from the profile configuration. Saving them in the user editor
+> updates the running pool for new connections. Active sessions keep their
+> assigned addresses. The profile pool editor, raw INI and history restore
+> apply the same check. New reservations must fit the running pool and
+> cannot take another user's address or a DHCP hold.
+
+The running DNS proxy accepts changes to upstream servers, upstream transport,
+blocklist, cache and query timeout. New tunnel connections receive the new DNS
+push list. Lowering the client limit leaves existing sessions connected, and
+new attempts use the new handshake timeout and admission limits. DNS listener,
+pool subnet and TUN changes still need a VPN worker restart.
 
 ## Users & groups (`[user:*]` / `[group:*]`)
+
+For new assignments, use `pool.reservation.<user>` and
+`pool.ipv6.reservation.<user>`. A profile reservation keeps the address out of
+that pool's dynamic allocation even when the owner is offline. The user editor
+and the pool editor show one record per profile and login in `[profile:<name>]`.
+A reservation is not copied into the users database. Save it from either editor.
+In contrast, the legacy account
+fields `static_ip` and `static_ipv6` select an address at connection time
+without keeping it out of dynamic allocation while the user is offline.
+For each address family, a profile reservation takes precedence over the legacy
+account field. The account field remains the fallback on allowed, enabled profiles
+without their own reservation. Changing a reservation does not rewrite the users
+database or renumber active sessions; new authentication uses the updated address.
+Clearing it restores the legacy fallback, if present. Addresses still must fit the
+pool and cannot conflict with another user's assignment or a DHCP hold.
 
 Click a data column header to toggle ascending/descending user sorting; the selector
 reflects the same direction. Filters and selection are retained and pagination returns
@@ -1795,7 +1911,8 @@ The file is flat-INI, written atomically by `add-client` and the web panel. Full
 | `allowed_networks` | `[]` | destination ACL — a nonempty list overrides the group; empty inherits its ACL, or allows any destination when the group has no ACL |
 | `bandwidth.limit_mbps` | `0` | per-user rate cap in Mbit/s (`0` = unlimited or from the group), applied independently to concurrent upload and download; multipath streams share their direction's cap |
 | `bandwidth.burst_mbps` | `0` | legacy compatibility field: stored in INI; no separate burst limit is enforced |
-| `data_limit_gb` | `0` | lifetime data cap in GB (`0` = unlimited), counted on **download only** (server→client, `used_down`); upload is tracked separately (`used_up`) but does NOT count against the cap. Enforced at auth and by the usage sweep (over-quota live sessions are disconnected). Consumption is tracked in the `usage.json` sidecar |
+| `data_limit_gb` | `0` | lifetime download cap in decimal GB. The server counts the inner bytes it queues for the client and checks fresh totals at login and during periodic enforcement. See [Usage & quotas](PANEL.md#usage--quotas) |
+| `usage_id` | — | stable accounting ID, generated for new accounts by the panel and `add-client`. Keep it for edits and password rotations. Give a new manually created account a distinct 32-digit hexadecimal ID. Existing entries with no ID continue using their username-keyed totals. |
 | `expire_at` | — | account expiry as a Unix timestamp (seconds); absent = never expires. Past it the user is rejected at auth and disconnected by the sweep |
 | `metadata.<key>` | — | free-form string annotations (repeatable, one per `<key>`); stored as-is, not interpreted by the server |
 | `peer_direct_disabled` | `false` | Keeps an account on server forwarding while preserving its VPN access. A user reload withdraws any live direct grants. |
@@ -1931,6 +2048,7 @@ failed roam.
 | `pull_routes` | `true` | ✓ | ✓ | ✓ | ✓ | ✓ | Accept server-pushed routes; false preserves local routes, gateway and protected tunnel DNS routes; carried in qeli:// |
 | `peer_direct` | `false` | ✓* | ✓* | ✓* | ✓* | ✓* | Allow automatic direct paths within the profile. Consent stays in the local INI. |
 | `peer_direct_idle` | `false` | ✓* | ✓* | ✓* | ✓* | ✓* | Keep a verified VPN pair authorized while idle. Enable on both clients. |
+| `peer_direct_udp_pmtu` | `true` | ✓* | ✓* | ✓* | ✓* | ✓* | Discover usable packet sizes above the 1280-byte inner baseline on a direct UDP path. With `false`, the baseline is still verified. Does not change the TUN MTU or the main server connection. [Details](DIRECT-PEER.md). |
 | `peer_direct_transport` | `auto` | ✓* | ✓* | ✓* | ✓* | ✓* | Direct transport policy. Accepts `auto`, `prefer_tcp`, `udp_only`, and `tcp_only`. |
 | `peer_direct_cipher` | `auto` | ✓* | ✓* | ✓* | ✓* | ✓* | Cipher policy for direct TCP/UDP on this client. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
 | `windows_disable_sharing` | `false` | — | ✓ | — | — | — | Disable Microsoft sharing and LLDP/LLTD discovery bindings only on the owned Wintun, with GUID/LUID and readback checks; not used by WinDivert |
@@ -3633,6 +3751,19 @@ When `policy = off`, the nested `batch`, `record` and `fragment` values are dorm
 preserved without blocking an unrelated panel save and are validated again when policy changes to
 `prefer` or `required`. This makes disabling and later restoring a tuned profile lossless.
 
+In 0.8.7, eligible Linux TCP FakeTLS profiles with explicit `off` use separate
+[legacy socket batching](../reference/RECORDIZER.md#legacy-tcp-faketls-socket-batching-087).
+To disable it, set `QELI_LEGACY_SOCKET_BATCH=0` in the process environment, not
+in the INI. This does not change `obf.recordizer.policy`.
+
+`QELI_OBFS_SOCKET_BATCH=1` is a separate server environment opt-in for TCP OBFS/OBFS-AWG
+socket batching with explicit `off`, not an INI key. It is off when omitted.
+[`QELI_LEGACY_SOCKET_BATCH=0` takes precedence](../reference/RECORDIZER.md#opt-in-tcp-obfs-and-obfs-awg-socket-batching).
+
+`QELI_RECORDIZER_SOCKET_BATCH=1` is a separate server-environment opt-in for
+[writing ready Recordizer records](../reference/RECORDIZER.md#socket-batching-of-ready-recordizer-records-opportunistic). It
+requires negotiated `opportunistic`, is off by default, and does not change `timed`.
+
 Enable low latency in an existing server profile with
 `obf.recordizer.batch.mode = opportunistic`, with an active `prefer/required` policy.
 Since 0.8.4 the default is `opportunistic`; there is no client key. Update both cores and reconnect:
@@ -3705,7 +3836,11 @@ without validating them. They become active and are checked after switching to `
 `routing.ipv6.mode` and `routing.ipv6.ndp_proxy` are operational switches rather than dormant
 address fields, so they must remain `off` in an IPv4-only profile.
 
-Managed IPv6 modes (`off`, `route`, `nat66`) require `ip6tables`.
+With the global `firewall = managed` (the default), IPv6 modes `off`,
+`route` and `nat66` require `ip6tables`.
+With [`firewall = external`](#server-firewall-ownership), Qeli does not use it:
+`off` blocks transit inside Qeli, and `route`/`nat66` do not install rules.
+The host firewall and sysctl behavior below describes managed mode.
 `manual` leaves IPv6 firewall, forwarding and RA settings to the administrator, including
 DNS INPUT access and any port-53 redirect; it does not require `ip6tables`. Tunnel addresses
 and authenticated client routes remain managed by Qeli.
@@ -3750,7 +3885,7 @@ unreadable chain fails profile startup.
 | `dns.listen_ipv6` | — | IPv6 listener; required with `dns.enabled` in `dual`/`ipv6` and must equal `tun.ipv6_address` |
 | `dns.port` | `53` | the port the **server-side proxy** listens on. Clients are still told 53, and qeli redirects 53 to this port; a non-53 port requires `iptables` for IPv4 and `ip6tables` for managed IPv6; in `manual`, the administrator provides IPv6 redirection |
 | `dns.upstream` | `1.1.1.1, 8.8.8.8` | unique IP-literal upstream resolvers (comma-separated), maximum 16 |
-| `dns.upstream_protocol` | `udp` | `udp` \| `tcp`. `tcp` really does force TCP to the upstream, and a UDP answer that comes back TRUNCATED is retried over TCP either way. ⚠️ **`tls` (DoT) is REJECTED at config load** — the server refuses to start rather than silently sending plaintext UDP while the config says DoT |
+| `dns.upstream_protocol` | `udp` | `udp` \| `tcp`. With `udp`, the proxy starts UDP client queries over UDP and forwards TCP client queries over TCP. With `tcp`, all upstream queries use TCP. A truncated UDP reply (TC) is retried over TCP. `tls` (DoT) is rejected at config load. |
 | `dns.cache_size` | `1000` | maximum cached exchanges; `0` disables caching, at most 10000 entries and 16 MiB of retained query/response bytes per profile |
 | `dns.timeout_secs` | `5` | one total deadline across all upstream attempts, 1–300 seconds |
 | `dns.blocklist` | `[]` | ASCII/punycode domains answered with `NXDOMAIN` (the name and all subdomains); no `*` wildcard, maximum 10000 unique names |
@@ -3762,9 +3897,18 @@ a TTL with the high bit set is treated as zero and prevents caching.
 NXDOMAIN and NODATA, including a CNAME chain,
 are bounded by the negative SOA lifetime and alias TTL; without a suitable SOA,
 a negative response is not cached. Cached record TTLs are reduced by entry age.
+The SOA TTL in a cached negative reply is capped at the remaining cache lifetime.
 Truncated responses (TC) are not cached. If TCP retry also returns TC, the proxy
 tries the next upstream within the total `dns.timeout_secs` deadline; that response
 is retained only as a last resort when no complete answer is available.
+A complete UDP response that exactly fits the receive limit is validated and
+forwarded without a TCP retry. The proxy truncates an ordinary UDP reply that
+exceeds either the EDNS limit or the IP family’s maximum UDP payload and sets TC
+so the client can retry over TCP.
+
+If no upstream supplies a DNS reply, the proxy returns SERVFAIL for an ordinary
+query and keeps the client TCP connection open for later queries. A BADCOOKIE
+response carrying a fresh Server Cookie is relayed for the client to retry.
 
 The byte limit is independent of `dns.cache_size` and shared by IPv4/IPv6 and
 UDP/TCP listeners within one profile. Under pressure expired entries are removed
@@ -3774,7 +3918,8 @@ payloads, not map metadata, in-flight buffers or the process's total memory.
 TSIG and SIG(0) exchanges bypass the cache. Allowed signed requests and their upstream
 replies are relayed unchanged; Qeli does not validate keys or generate signatures.
 An oversized signed UDP reply is dropped because Qeli cannot sign a shortened
-replacement: use TCP or advertise enough space with EDNS. A signed reply to an
+replacement; use TCP for replies above the UDP limit. The proxy does not
+synthesize SERVFAIL when no upstream answers a signed query. A signed reply to an
 unsigned request is rejected and another upstream is tried; ordinary requests
 continue to use random upstream IDs. DNSSEC RRSIG records are distinct from
 transaction signatures; this is not DNSSEC validation. Blocklist decisions still
@@ -3866,9 +4011,24 @@ incorrectly sized message-type/requested-address/server-ID options are rejected
 before address allocation. Option 52 can select `file`/`sname` option fields;
 those fields undergo the same complete validation. An OFFER reserves an address
 for 30 seconds; REQUEST promotes it to `dhcp.lease_time_secs`. RELEASE requires
-the owning MAC and address, and DECLINE quarantines that address for 600 seconds.
-The shared pool prevents DHCP from taking an active VPN session's address.
-Leases are process-local and are not persisted across profile restart.
+the owning MAC and address. The shared pool protects DHCP offers and committed
+leases from VPN assignment and protects VPN addresses from DHCP. A VPN login
+requesting a fixed IPv4 address currently held by DHCP is refused until the offer
+or lease expires or is released. DECLINE quarantines the address for 600 seconds
+for both DHCP and VPN, including fixed VPN assignment.
+
+The configured DHCP range can span the full validated window. The allocator
+stores only offers, active leases and quarantined addresses and processes their
+expiry in deadline order. The profile restores confirmed leases and quarantined
+addresses for its IPv4 pool from `STATE_DIRECTORY` (default `/var/lib/qeli`)
+before allocating VPN or DHCP addresses. Reservations survive profile renames
+and pool changes for addresses shared by the old and new ranges. Disabling DHCP
+keeps restored reservations until expiry. The profile saves each confirmed
+lease before sending DHCPACK. Offers stay in memory. An unreadable journal with
+a recorded pool blocks startup for overlapping profiles. If no scoped journal
+covers the pool, an unreadable legacy journal for the current profile also
+blocks startup. Qeli logs and skips unreadable legacy journals with other names.
+A journal can recover leases issued after it was introduced.
 
 With `dhcp.enabled = true` and `dns.enabled = false`, at most **63 IPv4 entries**
 in `dns.push_servers` fit the supported single DNS option. A larger list is
@@ -3999,7 +4159,7 @@ Server-side routing for the profile (client-side routing keys are in the "Client
 | `routing.forward_private` | `true` | with NAT44 disabled, enable source-preserving IPv4 transit through the server; with `routing.nat.enabled = true`, this key adds no separate LAN permits; inactive in IPv6-only mode |
 | `routing.nat.enabled` | `false` | IPv4 NAT44/MASQUERADE for client Internet traffic; rejected in IPv6-only mode. TUN traffic to destinations outside RFC1918 through any interface other than the selected WAN is dropped even with `FORWARD ACCEPT`; RFC1918 destinations (`10/8`, `172.16/12`, `192.168/16`) retain the administrator firewall policy and can leave another interface without NAT. For LANs using other address ranges, use source-preserving routing without NAT or the selected WAN |
 | `routing.nat.interface` | `eth0` | IPv4 NAT WAN; empty and the historical `eth0` default mean auto. Auto requires a readable, unambiguous default-route listing: ECMP, equal-best metrics, command failure and no usable listing are refused without a `route get` fallback. A different explicit name must exist in the worker network namespace; its routing is administrator-managed. WAN is selected for the profile generation; changing the default route does not automatically move NAT44 — see [operations](OPERATIONS.md). |
-| `routing.ipv6.mode` | `off` | `off` — block IPv6 transit; `manual` — administrator-owned external routing/firewall/forwarding (0.8.2); `route` — forward with client addresses; `nat66` — forward with MASQUERADE. All modes except `manual` require `ip6tables`; [details](IPV6.md#manual) |
+| `routing.ipv6.mode` | `off` | `off` — block IPv6 transit; `manual` — administrator-owned routing/firewall/forwarding; `route` — forward with client addresses; `nat66` — forward with MASQUERADE. Only with `firewall = managed` do `off`, `route` and `nat66` require `ip6tables`. In `external`, `off` is enforced inside Qeli, and saved `route`/`nat66` install nothing. [Details](IPV6.md#manual). |
 | `routing.ipv6.interface` | — | IPv6 uplink; empty = IPv6 default route when present. Required by `nat66`, optional for LAN-only `route`. In `manual`, supplies the default NDP uplink and hook metadata without configuring routing/firewall. In managed `route`/`nat66`, the selected device must exist during rule setup. Empty auto selection rejects ECMP/equal-priority different WANs; `nat66` also refuses a failed/unusable default-route listing without a `route get` fallback. LAN-only `route` without a default route remains valid. In nat66, selection lasts until profile reinstallation; routing through another interface is blocked by the off-WAN guard. In route, current kernel routes determine egress. |
 | `routing.ipv6.ndp_proxy` | `off` | Upstream NDP responder: `off`, best-effort `auto`, or mandatory `required`; enabled only with `routing.ipv6.mode = route` or `manual`. Egress `off`/`nat66` requires `ndp_proxy = off`; `required` does not verify packet delivery |
 | `routing.ipv6.ndp_proxy_interface` | — | Ethernet uplink for NDP; empty = reuse the effective/configured IPv6 interface or discover the IPv6 uplink, including in `manual` |
@@ -4030,6 +4190,22 @@ not a client lease. Do not enable Override to conceal an address conflict. Perio
 NDP is upstream neighbor maintenance, not VPN keepalive; it stops publishing a
 lease when its owning session is gone. New leases take priority over refreshes.
 Values can also be edited in the profile's IPv6 routing section of the panel.
+
+### Route delivery and session replacement
+
+AuthOK carries up to 256 advertised routes over TCP or UDP. Qeli uses the
+standard route list when it fits. If needed, it omits the default gateway and
+metric that the client already knows. Recent clients also support a compact
+encoding for lists that still exceed the record budget. Qeli 0.8.6 clients
+continue to use the standard encoding. If a custom list cannot fit that
+encoding, the server rejects the new login before retiring an existing session.
+
+When both sides support AuthOK confirmation, a client replacing a session
+must acknowledge the authenticated response before the server transfers
+ownership. If the response is lost or the confirmation times out, the old
+session keeps its addresses and routes. UDP retries the response within
+the handshake deadline. A fresh login can retry after a TCP or UDP timeout.
+Older clients retain the original one-response handshake.
 
 ## Web panel (`[web]`)
 
@@ -4160,8 +4336,10 @@ and QR codes stay absolute in either mode.
   single unauthenticated GET of public release metadata (`/repos/litvinovtd/qeli/releases`,
   cached ~6 h), sends nothing that identifies the host, and is **notification-only** —
   it never downloads or installs anything. Leave it OFF to make no outbound request at all.
-  (Desktop/mobile clients have their own opt-in toggle in Settings; the CLI offers
-  `qeli version --check`.)
+  Desktop and mobile clients have a separate opt-in setting. On Windows and macOS,
+  both manual and automatic checks require an active full tunnel with the kill switch
+  engaged, tunnel DNS, and no per-app filtering, route exclusions, or IPv4/IPv6 bypass.
+  The server CLI offers the opt-in `qeli version --check` command.
 - **Fail-closed:** with a non-loopback `bind` and an empty `password_hash` the
   panel **refuses to start** (the VPN is unaffected). Set a password (Config → Web
   → Set admin password, the `argon2` CLI, or `/api/hash-password`).

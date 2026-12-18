@@ -135,6 +135,31 @@ internal static class RoamingPathConformance
         catch (InvalidDataException) { incompatibleRejected = true; }
         check("roaming-path: incompatible source/remote families are rejected", incompatibleRejected);
 
+        var mapped = ValidUpdate();
+        mapped.LocalAddresses = new List<string> { "::ffff:192.0.2.8" };
+        mapped.ResolvedAddresses[0].Address = "::ffff:198.51.100.7";
+        var normalized = JsonSerializer.Deserialize<NativePathUpdate>(NativeRoamingPath.EncodeUpdate(mapped));
+        check("roaming-path: mapped IPv4 is canonicalized without changing the observation",
+            normalized?.LocalAddresses.SequenceEqual(new[] { "192.0.2.8" }) == true
+            && normalized.ResolvedAddresses[0].Address == "198.51.100.7"
+            && normalized.ResolvedAddresses[0].TtlSecs == 30
+            && normalized.ResolvedAddresses[1].Address == "2001:db8::7"
+            && mapped.LocalAddresses[0] == "::ffff:192.0.2.8"
+            && mapped.ResolvedAddresses[0].Address == "::ffff:198.51.100.7");
+
+        foreach (var bad in new[] { "198.51.100.7", "::ffff:127.0.0.1" })
+        {
+            bool rejected;
+            try
+            {
+                mapped.ResolvedAddresses[1].Address = bad;
+                NativeRoamingPath.EncodeUpdate(mapped);
+                rejected = false;
+            }
+            catch (InvalidDataException) { rejected = true; }
+            check($"roaming-path: rejects '{bad}' after address normalization", rejected);
+        }
+
         var refresh = new NativeTransportCore.NativeEvent(
             NativeTransportCore.EventPathRefresh,
             NativeTransportCore.StateRunning,

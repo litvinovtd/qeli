@@ -128,6 +128,30 @@ class CarrierDiagnosticsTest {
     }
 
     @Test
+    fun `direct peer report preserves policy and allowlisted routing facts`() {
+        val rows = JSONArray()
+            .put(peer("tcp", "tcp_preferred").put("peer_id", 1)
+                .put("last_routed_path", "server").put("last_direct_tx_path", "udp")
+                .put("recovery_queue_full_drops", 2))
+            .put(peer("tcp", "tcp_only").put("peer_id", 2)
+                .put("last_routed_path", "secret.example").put("last_direct_tx_path", "server"))
+        val raw = snapshot(1000, 1000).put("peer_direct_peers", rows)
+        val sample = CarrierDiagnosticsSampler().sample(raw.toString(), includeCarrierLines = false)
+        val peers = JSONObject(sample.snapshot!!).getJSONArray("peer_direct_peers")
+        val preferred = peers.getJSONObject(0)
+        assertTrue(preferred.getString("reason") == "tcp_preferred")
+        assertTrue(preferred.getString("last_routed_path") == "server")
+        assertTrue(preferred.getString("last_direct_tx_path") == "udp")
+        assertTrue(preferred.getLong("recovery_queue_full_drops") == 2L)
+        assertTrue(sample.lines.first().contains("last_routed_path=server"))
+        val limited = peers.getJSONObject(1)
+        assertTrue(limited.getString("reason") == "tcp_only")
+        assertFalse(limited.has("last_routed_path"))
+        assertFalse(limited.has("last_direct_tx_path"))
+        assertFalse(limited.has("recovery_queue_full_drops"))
+    }
+
+    @Test
     fun `many peers retain their path rows and the total count`() {
         val peers = JSONArray()
         repeat(64) { peers.put(peer("udp", "udp_verified").put("peer_id", it + 1)) }

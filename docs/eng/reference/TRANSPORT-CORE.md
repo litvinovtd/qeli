@@ -10,7 +10,9 @@ every item has an ID, a size, an approach and an **acceptance criterion**.
 
 Status legend: ⬜ not started · 🟦 in progress · ✅ done · 🧪 awaiting build/e2e.
 
-**Current source, 28 October 2026: ABI 1.17.** Adds
+The current shared ABI is **1.17**. Build revisions and hashes are recorded in the [desktop](../../../native-libs/reproducibility/desktop.json) · [Android](../../../native-libs/reproducibility/android.json) manifests. Published release coverage is in the [0.8.6 matrix](../../../release/certification/0.8.6.json). [`qeli_transport_core.h`](../../../qeli/include/qeli_transport_core.h).
+
+**28 October 2026 change, ABI 1.17.** Adds
 `qeli_client_carrier_diagnostics(handle, output, capacity, out_len)` and core capability
 `CARRIER_DIAGNOSTICS` (bit 16). The snapshot is the same numeric JSON model as Android
 JNI, limited to 64 KiB; it does not consume events. A null/zero output queries the required
@@ -20,7 +22,7 @@ are unchanged. The updated iOS transport adapter requires a newly built ABI 1.17
 XCFramework. Existing distributed/prebuilt binaries are not upgraded by this source change.
 See [the mobile parity audit](../reports/IOS-ANDROID-PARITY-2026-10-28.md) for verification limits.
 
-**Historical qualification, 16 October 2026: ABI 1.16.** Transport, `qeli_config_request`, Android `ConfigCore` JNI and portable policies use the shared Rust core. New adapters require ABI 1.16. Committed Windows/macOS/Android libraries were rebuilt with independent A/B, ABI/JNI, hashes and provenance; [current qualification packet](../../../release/certification/evidence/dependabot-integration-20261016.json). Physical platforms excluded from the agreed audit are not certified. The ABI history and dated stages below retain their earlier intermediate statuses.
+**Historical qualification, 16 October 2026: ABI 1.16.** Transport, `qeli_config_request`, Android `ConfigCore` JNI and portable policies use the shared Rust core. New adapters require ABI 1.16. Committed Windows/macOS/Android libraries were rebuilt with independent A/B, ABI/JNI, hashes and provenance; [16 October qualification packet](../../../release/certification/evidence/dependabot-integration-20261016.json). Physical platforms excluded from the agreed audit are not certified. The ABI history and dated stages below retain their earlier intermediate statuses.
 
 **Reality/H2 delivery rule.** The current `reality-tls` H2 carrier is owned by this common Rust
 core, not by platform UI code. A platform receives it only when its native `.so`/`.dll`/`.dylib`

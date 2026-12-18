@@ -18,10 +18,6 @@ enum UDPDataPlane {
         return plaintext
     }
 
-    /// Server-pushed cover sizes must remain below the probed datagram ceiling.
-    static func cappedCoverPadding(_ requested: Int, mtu: Int) -> Int {
-        min(max(requested, 0), max(0, mtu - 60))
-    }
 }
 
 struct UDPPathMTUProbePolicy: Equatable, Sendable {

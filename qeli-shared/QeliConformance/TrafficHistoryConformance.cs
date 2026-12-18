@@ -52,6 +52,7 @@ internal static class TrafficHistoryConformance
         ServiceClockChecks(check);
         ClockDomainChecks(check);
         ServiceStatusChecks(check);
+        IdleServiceStatusChecks(check);
         var background = new TrafficHistory();
         background.Add(1000, 0, 0, session, true);
         background.Add(2000, 1000, 2000, session, true);
@@ -65,6 +66,54 @@ internal static class TrafficHistoryConformance
         check("traffic: first interval after UI pause excludes the missing interval",
             background.Add(21000, 20000, 40000, session, true) is { Up: 1000, Down: 2000 }
             && background.Samples.Count == 4);
+    }
+
+    private static void IdleServiceStatusChecks(Action<string, bool> check)
+    {
+        foreach (var (platform, seconds, staleSeconds) in new[] { ("Windows", 5, 10), ("macOS", 3, 5) })
+        {
+            var clock = new ManualStatusClock();
+            var cadence = new IdleServiceStatusCadence(TimeSpan.FromSeconds(seconds), clock);
+            var writes = new List<bool>();
+            bool Write(bool durable) { writes.Add(durable); return true; }
+            for (int i = 0; i < 60; i++)
+            {
+                cadence.Publish(null, Write);
+                clock.Milliseconds += 1000;
+            }
+            check($"{platform} idle: one durable transition, then bounded non-durable heartbeats",
+                writes.Count == 60 / seconds && writes[0] && writes.Skip(1).All(value => !value));
+            check($"{platform} idle: cadence stays within the legacy reader's freshness window",
+                DesktopServiceStatus.Fresh(new() { Time = WallTime, Status = "Disconnected" },
+                    WallTime.AddSeconds(seconds + 1), TimeSpan.FromSeconds(staleSeconds)));
+
+            writes.Clear();
+            cadence.Publish("application removed", durable => { writes.Add(durable); return false; });
+            cadence.Publish("application removed", Write);
+            cadence.Publish("application removed", Write);
+            check($"{platform} idle: changed detail is durable, failed publication is immediately retried",
+                writes.SequenceEqual(new[] { true, true }));
+
+            writes.Clear();
+            clock.Milliseconds += seconds * 1000;
+            cadence.Publish("application removed", durable => { writes.Add(durable); return false; });
+            cadence.Publish("application removed", Write);
+            check($"{platform} idle: failed heartbeat does not suppress the next attempt",
+                writes.SequenceEqual(new[] { false, false }));
+
+            writes.Clear();
+            cadence.LeaveIdle();
+            cadence.Publish("application removed", Write);
+            check($"{platform} idle: a new disconnect publishes immediately and durably",
+                writes.SequenceEqual(new[] { true }));
+        }
+    }
+
+    private sealed class ManualStatusClock : TimeProvider
+    {
+        internal long Milliseconds;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Milliseconds;
     }
 
     private static readonly DateTime WallTime = new(2026, 1, 2, 12, 0, 0, DateTimeKind.Utc);

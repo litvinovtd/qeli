@@ -2,31 +2,32 @@ import AppIntents
 import Foundation
 import WidgetKit
 
-enum QeliWidgetIntentError: LocalizedError {
-    case appGroupUnavailable
-    case controlsDisabled
+private struct QeliWidgetIntentError: LocalizedError {
+    let errorDescription: String?
 
-    var errorDescription: String? {
-        switch self {
-        case .appGroupUnavailable:
-            return "Qeli could not write the control request to its shared App Group."
-        case .controlsDisabled:
-            return "Your organization disabled Qeli widget controls."
-        }
+    init(_ key: String) {
+        let language = SettingsStore().load().language.rawValue
+        let bundle = Bundle.main.path(forResource: language, ofType: "lproj").flatMap(Bundle.init(path:))
+        errorDescription = (bundle ?? .main).localizedString(forKey: key, value: nil, table: nil)
     }
 }
 
 struct QeliToggleConnectionIntent: AppIntent {
-    static var title: LocalizedStringResource = "Toggle Qeli VPN"
+    static var title: LocalizedStringResource = "Set Qeli VPN Connection"
     static var description = IntentDescription("Connect or disconnect the active Qeli profile.")
-    // The widget has no Network Extension entitlement. Open the container app so the same
-    // serialized connectionDesired/On-Demand transaction as a manual tap owns the change.
     static var openAppWhenRun = true
     static var isDiscoverable = false
     static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
+    // An older cached widget supplied no value. Refuse that ambiguous toggle.
+    @Parameter(title: "Connected")
+    var connect: Bool?
+
+    init() {}
+    init(connect: Bool) { self.connect = connect }
+
     func perform() async throws -> some IntentResult {
-        try issue(.toggle)
+        try await applyConnection(connect)
         return .result()
     }
 }
@@ -35,7 +36,6 @@ struct QeliToggleConnectionIntent: AppIntent {
 struct QeliSetConnectionIntent: SetValueIntent {
     static var title: LocalizedStringResource = "Set Qeli VPN Connection"
     static var description = IntentDescription("Connect or disconnect the active Qeli profile.")
-    // Do not mutate NETunnelProviderManager from an unentitled extension process.
     static var openAppWhenRun = true
     static var isDiscoverable = false
     static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
@@ -44,20 +44,32 @@ struct QeliSetConnectionIntent: SetValueIntent {
     var value: Bool
 
     func perform() async throws -> some IntentResult {
-        try issue(value ? .connect : .disconnect)
+        try await applyConnection(value)
         return .result()
     }
 }
 
-private func issue(_ command: QeliConnectionCommand) throws {
+@MainActor
+private func applyConnection(_ connect: Bool?) async throws {
+    defer {
+        WidgetCenter.shared.reloadTimelines(ofKind: AppConstants.statusWidgetKind)
+        if #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadControls(ofKind: AppConstants.connectionControlKind)
+        }
+    }
     guard WidgetControlBridge.widgetControlsEnabled else {
-        throw QeliWidgetIntentError.controlsDisabled
+        throw QeliWidgetIntentError("Your organization disabled Qeli widget controls.")
     }
-    // App Group storage is the cross-process handoff. NotificationCenter is intentionally
-    // only a same-process fast path for the copy of this AppIntent linked into QeliIOS.
-    guard WidgetControlBridge.issue(command) != nil else {
-        throw QeliWidgetIntentError.appGroupUnavailable
+    guard let connect else {
+        throw QeliWidgetIntentError("The Qeli widget was out of date. Tap again after it refreshes.")
     }
-    NotificationCenter.default.post(name: .qeliWidgetControlRequestAvailable, object: nil)
-    WidgetCenter.shared.reloadTimelines(ofKind: AppConstants.statusWidgetKind)
+    #if QELI_CONTAINER_APP
+    // WidgetKit runs this foreground intent in the app, where NetworkExtension is entitled.
+    do { try await AppModel.shared.performWidgetConnection(connect: connect) }
+    catch is CancellationError { throw QeliWidgetIntentError("The VPN action was superseded or cancelled.") }
+    catch { throw QeliWidgetIntentError(error.localizedDescription) }
+    #else
+    // An extension process can neither apply nor confirm the NetworkExtension transaction.
+    throw QeliWidgetIntentError("Open Qeli to control the VPN.")
+    #endif
 }

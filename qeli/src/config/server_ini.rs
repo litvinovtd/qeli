@@ -3,6 +3,10 @@
 //!
 //! Layout:
 //! ```ini
+//! [server]
+//! firewall = managed
+//! isolate_profiles = true
+//!
 //! [auth]
 //! users_file = /etc/qeli/users.conf
 //! require_client_key_proof = true
@@ -100,7 +104,7 @@ impl ServerConfig {
         let mut singletons = std::collections::HashSet::new();
         for section in &doc.sections {
             match section.kind.as_str() {
-                "auth" | "web" | "logging" => {
+                "server" | "auth" | "web" | "logging" => {
                     if section.instance.is_some() || !singletons.insert(section.kind.as_str()) {
                         anyhow::bail!("server config: {} must be a unique singleton section without an instance", section.header());
                     }
@@ -130,7 +134,41 @@ impl ServerConfig {
                 }
             }
         }
+        let firewall = match doc.section("server") {
+            Some(section) => match section.all("firewall").as_slice() {
+                [] => FirewallMode::default(),
+                [value] => value
+                    .parse()
+                    .map_err(|why| anyhow::anyhow!("[server] firewall: {why}, got {value:?}"))?,
+                _ => anyhow::bail!("[server] firewall must appear at most once"),
+            },
+            None => FirewallMode::default(),
+        };
         let mut cfg = ServerConfig {
+            firewall,
+            isolate_profiles: match doc
+                .section("server")
+                .map(|section| section.all("isolate_profiles"))
+            {
+                None => false,
+                Some(values) => match values.as_slice() {
+                    [] => false,
+                    [value] if value.eq_ignore_ascii_case("true") => true,
+                    [value] if value.eq_ignore_ascii_case("false") => false,
+                    [_] => anyhow::bail!("[server] isolate_profiles must be true or false"),
+                    _ => anyhow::bail!("[server] isolate_profiles must appear at most once"),
+                },
+            },
+            inter_profile_allow: doc
+                .section("server")
+                .map(|section| {
+                    section
+                        .all("inter_profile_allow")
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
             auth: doc
                 .section("auth")
                 .map(auth_from)
@@ -182,6 +220,8 @@ impl ServerConfig {
         if cfg.profiles.is_empty() {
             anyhow::bail!("server config: at least one [profile:<name>] section is required");
         }
+        cfg.validate_profile_aliases()?;
+        cfg.validate_inter_profile_policy()?;
         Ok(cfg)
     }
 
@@ -190,6 +230,22 @@ impl ServerConfig {
     /// which is emitted as a trailing `desc=` taking the rest of the line.
     pub fn to_ini_string(&self) -> String {
         let mut doc = IniDoc::new();
+        if !self.firewall.is_managed()
+            || self.isolate_profiles
+            || !self.inter_profile_allow.is_empty()
+        {
+            let mut server = Section::new("server", None);
+            if !self.firewall.is_managed() {
+                put(&mut server, "firewall", self.firewall);
+            }
+            if self.isolate_profiles {
+                put(&mut server, "isolate_profiles", self.isolate_profiles);
+            }
+            for pair in &self.inter_profile_allow {
+                server.set("inter_profile_allow", pair.as_str());
+            }
+            doc.push(server);
+        }
         doc.push(auth_to(&self.auth));
         for u in &self.auth.users {
             doc.push(user_to(u));
@@ -405,6 +461,9 @@ fn profile_to(p: &ProfileConfig) -> Section {
     );
     if let Some(k) = &p.identity_key {
         put_str(&mut s, "identity_key", k);
+    }
+    for name in &p.previous_names {
+        s.set("acl.previous_name", name);
     }
     // bind
     put_str(&mut s, "bind.address", &p.bind.address);
@@ -837,6 +896,11 @@ fn profile_from(s: &Section) -> ProfileConfig {
         .get("identity_key")
         .filter(|k| !k.is_empty())
         .map(str::to_string);
+    p.previous_names = s
+        .all("acl.previous_name")
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
     // bind
     p.bind.address = s.str_or("bind.address", &base.bind.address).to_string();
     p.bind.port = s.parse_or("bind.port", base.bind.port);
@@ -1424,6 +1488,9 @@ fn user_to(u: &UserEntry) -> Section {
     if let Some(created_at) = u.created_at {
         put(&mut s, "created_at", created_at);
     }
+    if let Some(id) = &u.usage_id {
+        put(&mut s, "usage_id", id);
+    }
     if let Some(exp) = u.expire_at {
         put(&mut s, "expire_at", exp);
     }
@@ -1467,6 +1534,7 @@ fn user_from(s: &Section) -> UserEntry {
     UserEntry {
         username: s.instance.clone().unwrap_or_default(),
         created_at: opt_parse(s, "created_at"),
+        usage_id: s.get("usage_id").map(str::to_owned),
         password_hash: s.str_or("password_hash", "").to_string(),
         password_enc: s
             .get("password_enc")
@@ -1551,6 +1619,88 @@ fn group_from(s: &Section) -> GroupTemplate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firewall_mode_is_explicit_and_round_trips_without_rewriting_profile_flags() {
+        let profile = "[profile:main]\nrouting.client_to_client = true\nrouting.forward_private = true\nrouting.nat.enabled = true\n";
+        let legacy = crate::config::parse_server_config(profile).unwrap();
+        assert_eq!(legacy.firewall, FirewallMode::Managed);
+        assert!(!legacy.to_ini_string().contains("[server]"));
+        let ini = format!("[server]\nfirewall = ExTeRnAl\n{profile}");
+        let config = crate::config::parse_server_config(&ini).unwrap();
+        assert_eq!(config.firewall, FirewallMode::External);
+        let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["firewall"], "external");
+        let from_form = crate::config::decode_server_form(value).unwrap();
+        let reread = crate::config::parse_server_config(&from_form.to_ini_string()).unwrap();
+        assert_eq!(reread.firewall, FirewallMode::External);
+        let routing = &reread.profiles[0].routing;
+        assert!(routing.client_to_client && routing.forward_private && routing.nat.enabled);
+        let managed =
+            crate::config::parse_server_config(&ini.replace("ExTeRnAl", "managed")).unwrap();
+        assert_eq!(managed.firewall, FirewallMode::Managed);
+    }
+
+    #[test]
+    fn firewall_mode_rejects_empty_unknown_duplicate_and_profile_scoped_values() {
+        for header in [
+            "[server]\nfirewall = \n",
+            "[server]\nfirewall = automatic\n",
+            "[server]\nfirewall = external\nfirewall = managed\n",
+            "[server]\nfirewall = external\n[server]\nfirewall = managed\n",
+            "[server:main]\nfirewall = external\n",
+        ] {
+            assert!(
+                crate::config::parse_server_config(&format!("{header}[profile:main]\n")).is_err()
+            );
+        }
+        assert!(
+            crate::config::parse_server_config("[profile:main]\nfirewall = external\n").is_err()
+        );
+    }
+
+    #[test]
+    fn profile_isolation_is_opt_in_and_policy_round_trips() {
+        let profiles = "[profile:office]\n[profile:backup]\n";
+        for header in ["", "[server]\n", "[server]\nisolate_profiles = false\n"] {
+            let legacy =
+                crate::config::parse_server_config(&format!("{header}{profiles}")).unwrap();
+            assert!(!legacy.isolate_profiles);
+            assert!(!legacy.to_ini_string().contains("isolate_profiles"));
+            let legacy_form =
+                crate::config::decode_server_form(serde_json::to_value(&legacy).unwrap()).unwrap();
+            assert!(!legacy_form.isolate_profiles);
+        }
+        let legacy_json: ServerConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy_json.isolate_profiles);
+        let ini = format!("[server]\nisolate_profiles = true\ninter_profile_allow = office/alice <-> backup/bob\n{profiles}");
+        let config = crate::config::parse_server_config(&ini).unwrap();
+        assert!(config.isolate_profiles);
+        let config =
+            crate::config::decode_server_form(serde_json::to_value(config).unwrap()).unwrap();
+        let reread = crate::config::parse_server_config(&config.to_ini_string()).unwrap();
+        assert!(reread.isolate_profiles);
+        assert_eq!(reread.inter_profile_allow, ["office/alice <-> backup/bob"]);
+        assert!(reread
+            .ensure_inter_profile_account_unreferenced("alice")
+            .is_err());
+        assert!(reread
+            .ensure_inter_profile_account_unreferenced("bob")
+            .is_err());
+        assert!(reread
+            .ensure_inter_profile_account_unreferenced("al")
+            .is_ok());
+        for bad in [
+            "isolate_profiles = maybe",
+            "isolate_profiles = true\nisolate_profiles = false",
+            "inter_profile_allow = office/alice",
+            "inter_profile_allow = office/alice <-> office/bob",
+            "inter_profile_allow = office/alice <-> missing/bob",
+            "inter_profile_allow = office/alice <-> backup/bob\ninter_profile_allow = backup/bob <-> office/alice",
+        ] {
+            assert!(crate::config::parse_server_config(&format!("[server]\n{bad}\n{profiles}")).is_err(), "accepted {bad}");
+        }
+    }
 
     #[test]
     fn inline_user_creation_date_survives_server_ini_and_json_round_trips() {

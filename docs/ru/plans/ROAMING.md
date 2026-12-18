@@ -643,8 +643,11 @@ Linux handler и общий client supervisor выводят и обнуляют
 secret исходной сессии, строго разбирают authenticated resume JOIN и резервируют lifecycle/slot
 до JOINOK. Каждый attach выполняет свежий KE и получает свежие per-carrier data keys.
 Клиент умеет объявить `CONTROL_V2`, `TCP_RESUME_V2` и `TCP_HANDOVER_V2`, но negotiation
-требует полный platform `ROAMING_PATH`. Linux объявляет его только для feature TCP без fixed source;
-Android — только для TCP и только когда загруженное feature-ядро подтверждает path transaction ABI.
+требует полный platform `ROAMING_PATH`. Linux объявляет его для TCP и UDP в сборках
+с `experimental-roaming`, если роуминг разрешён, клиент управляет TUN, а исходный
+адрес и порт не закреплены. Android объявляет его, если профиль допускает смену
+пути и загруженное ядро поддерживает транзакции пути. Механизм для TCP или UDP
+включается после отдельного аутентифицированного согласования с сервером.
 Потеря последнего carrier до 30 секунд сохраняет прежние TUN
 и NetworkPlan; supervisor раз в секунду восстанавливает тот же stable logical slot, а sibling
 reader/writer завершаются общим сохраняющим состояние stop-сигналом.

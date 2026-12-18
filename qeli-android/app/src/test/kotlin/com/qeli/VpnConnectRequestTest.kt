@@ -32,21 +32,38 @@ class VpnConnectRequestTest {
         assertTrue(request.begin(next));assertFalse(request.finishPermission(notification, true))
         assertSame(next, request.takeConfiguration())
     }
-    @Test fun denialClearsIntentAndAllowsAnotherAttempt() {
-        for (permission in listOf(notification, vpn)) {
-            val request = VpnConnectRequest();request.begin(first);request.awaitPermission(permission)
-            assertTrue(request.finishPermission(permission, false));assertFalse(request.isActive)
-            assertTrue(request.begin(next));assertSame(next, request.takeConfiguration())
-        }
+    @Test fun deniedNotificationPermissionStillRequiresVpnConsent() {
+        val request = VpnConnectRequest()
+        assertTrue(request.begin(first))
+        request.awaitPermission(notification)
+        assertTrue(request.finishPermission(notification, false))
+        assertTrue(request.isActive)
+        request.awaitPermission(vpn)
+        assertNull(request.takeConfiguration())
+        assertTrue(request.finishPermission(vpn, true))
+        assertSame(first, request.takeConfiguration())
+    }
+    @Test fun deniedVpnConsentClearsTheRequestAndAllowsAnotherAttempt() {
+        val request = VpnConnectRequest()
+        assertTrue(request.begin(first))
+        request.awaitPermission(vpn)
+        assertTrue(request.finishPermission(vpn, false))
+        assertFalse(request.isActive)
+        assertTrue(request.begin(next))
+        assertSame(next, request.takeConfiguration())
     }
     @Test fun wrongCallbackCannotAdvanceAnotherPermissionStage() {
         val request = VpnConnectRequest();request.begin(first);request.awaitPermission(vpn)
         assertFalse(request.finishPermission(notification, true));assertNull(request.takeConfiguration())
         assertTrue(request.finishPermission(vpn, true));assertSame(first, request.takeConfiguration())
     }
-    @Test fun failedLauncherDoesNotLeaveAnUndrainableRequest() {
-        val request = VpnConnectRequest();request.begin(first);request.awaitPermission(notification)
-        request.launchFailed(notification);assertFalse(request.hasOutstandingResult);assertFalse(request.isActive)
+    @Test fun failedVpnLauncherDoesNotLeaveAnUndrainableRequest() {
+        val request = VpnConnectRequest()
+        assertTrue(request.begin(first))
+        request.awaitPermission(vpn)
+        request.launchFailed(vpn)
+        assertFalse(request.hasOutstandingResult)
+        assertFalse(request.isActive)
         assertTrue(request.begin(next))
     }
     @Test fun reconfigurationModeBelongsToThePermissionSnapshot() {

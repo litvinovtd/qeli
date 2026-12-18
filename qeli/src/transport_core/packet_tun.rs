@@ -15,21 +15,6 @@ pub(crate) const MAX_PACKET_BYTES: usize = 65_535;
 pub(crate) const MAX_BATCH_PACKETS: usize = 64;
 /// Floor for a record-derived slot, so a bogus MTU cannot yield useless slivers.
 const MIN_SLOT_BYTES: usize = 2 * 1024;
-const MIN_POOL_BUFFERS: usize = 4;
-
-/// How many buffers to pool, given the size of one.
-///
-/// Previously this was a flat 32/64 buffers of [`MAX_PACKET_BYTES`] (64 KiB) each — a slot
-/// sized for the protocol maximum while the packets carried are ~1.3 KiB. That bought a
-/// handful of milliseconds of traffic on a fast link, so any stall in the platform writer
-/// exhausted the pool and the receive path dropped inbound packets. Sizing the slot from the
-/// negotiated record instead lifts the pool to the depth of the queue it feeds while using
-/// LESS memory than before (256 x ~1.5 KiB against 64 x 64 KiB). Capping at the queue depth
-/// is deliberate: buffers beyond it can never be in flight.
-fn pool_buffers(slot_bytes: usize, queue_capacity: usize) -> usize {
-    let budget = queue_capacity.saturating_mul(slot_bytes);
-    (budget / slot_bytes.max(1)).clamp(MIN_POOL_BUFFERS, queue_capacity)
-}
 #[cfg(target_os = "ios")]
 const FROM_PLATFORM_CAPACITY: usize = 128;
 #[cfg(not(target_os = "ios"))]
@@ -50,6 +35,7 @@ pub(crate) struct PacketTunBridge {
     generation: u64,
     from_platform: mpsc::Sender<PooledBuffer>,
     uplink_pool: BufferPool,
+    uplink_slot_bytes: usize,
     to_platform: Arc<Mutex<DownlinkQueue>>,
     active: Arc<AtomicBool>,
 }
@@ -69,7 +55,7 @@ impl PacketTunBridge {
         self.active.store(false, Ordering::Release);
     }
 
-    /// Copy as much of one contiguous packet batch as the fixed uplink pool accepts.
+    /// Consume a prefix of one contiguous batch. Drop oversized packets before copying.
     pub(crate) fn push_batch(&self, packets: &[u8], lengths: &[u32]) -> io::Result<usize> {
         if !self.active.load(Ordering::Acquire) {
             return Err(io::Error::new(
@@ -109,6 +95,16 @@ impl PacketTunBridge {
         let mut accepted = 0usize;
         for length in lengths {
             let length = *length as usize;
+            if length > self.uplink_slot_bytes {
+                log::trace!(
+                    "packet TUN: dropped {length}-byte uplink packet above {}-byte slot",
+                    self.uplink_slot_bytes
+                );
+                // Consume this element so the adapter can advance to the next packet.
+                offset += length;
+                accepted += 1;
+                continue;
+            }
             let Some(mut packet) = self.uplink_pool.try_acquire() else {
                 break;
             };
@@ -218,15 +214,15 @@ impl TunWriter {
 
 impl PacketTunPump {
     /// `downlink_record_bytes` bounds ONE wire record for this session (MTU plus padding /
-    /// normalisation headroom); the core computes it when the plan is built. It is a
-    /// reservation, not a cap — a larger packet still fits, its buffer just grows once.
+    /// normalisation headroom); the core computes it when the plan is built.
+    /// Each queue gets one slot per entry. Platform packets must fit their slot.
     pub(crate) fn new(
         generation: u64,
         downlink_record_bytes: usize,
     ) -> io::Result<(PacketTunBridge, Self)> {
         let slot = downlink_record_bytes.clamp(MIN_SLOT_BYTES, MAX_PACKET_BYTES);
-        let uplink_pool = BufferPool::new(pool_buffers(slot, FROM_PLATFORM_CAPACITY), slot)?;
-        let downlink_pool = BufferPool::new(pool_buffers(slot, TO_PLATFORM_CAPACITY), slot)?;
+        let uplink_pool = BufferPool::new(FROM_PLATFORM_CAPACITY, slot)?;
+        let downlink_pool = BufferPool::new(TO_PLATFORM_CAPACITY, slot)?;
         let (from_platform_tx, from_platform) = mpsc::channel(FROM_PLATFORM_CAPACITY);
         let (to_platform, to_platform_rx) = std_mpsc::sync_channel(TO_PLATFORM_CAPACITY);
         let active = Arc::new(AtomicBool::new(true));
@@ -234,6 +230,7 @@ impl PacketTunPump {
             generation,
             from_platform: from_platform_tx,
             uplink_pool,
+            uplink_slot_bytes: slot,
             to_platform: Arc::new(Mutex::new(DownlinkQueue {
                 receiver: to_platform_rx,
                 pending: None,
@@ -317,5 +314,30 @@ mod tests {
         assert!(bridge.push_batch(b"abc", &[2]).is_err());
         assert!(bridge.push_batch(b"", &[]).is_err());
         assert!(bridge.push_batch(b"", &[0]).is_err());
+    }
+
+    #[test]
+    fn uplink_consumes_oversize_packets_without_copying_or_blocking_the_batch() {
+        let (bridge, mut pump) = PacketTunPump::new(4, 1500).unwrap();
+        let mut bytes = vec![7; MIN_SLOT_BYTES + 1];
+        bytes.extend_from_slice(b"ok");
+        let lengths = [(MIN_SLOT_BYTES + 1) as u32, 2];
+        assert_eq!(bridge.push_batch(&bytes, &lengths).unwrap(), 2);
+        assert_eq!(pump.try_recv_from_tun().unwrap().as_ref(), b"ok");
+        assert!(matches!(
+            pump.try_recv_from_tun(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        let at_limit = &bytes[..MIN_SLOT_BYTES];
+        assert_eq!(
+            bridge
+                .push_batch(at_limit, &[MIN_SLOT_BYTES as u32])
+                .unwrap(),
+            1
+        );
+        let packet = pump.try_recv_from_tun().unwrap();
+        assert_eq!(packet.as_ref(), at_limit);
+        assert_eq!(packet.capacity(), MIN_SLOT_BYTES);
     }
 }

@@ -173,9 +173,6 @@ class MainActivity : AppCompatActivity() {
         private const val MAX_LOG_LINES = DiagnosticLogStore.MAX_ENTRIES
         private const val PREFS_NAME = "vpn"
         private const val KEY_PROFILES = "profiles_json"
-        /** Intent extra: the Quick Settings tile ([QeliTileService]) sets this to true to ask
-         *  the Activity to connect the active profile (it owns the consent / permission flows). */
-        const val EXTRA_AUTO_CONNECT = "auto_connect"
         // App-state prefs (non-secret) shared with the boot receiver.
         const val PREFS_STATE = "app_state"
         const val PREF_AUTO_CONNECT_LAUNCH = "auto_connect_launch"
@@ -255,8 +252,7 @@ ipv6 = auto
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (connectRequest.finishPermission(VpnConnectRequest.Permission.NOTIFICATION, granted)) {
-            if (granted) proceedWithVpnPermission()
-            else { appendLog("Notification permission denied - required for VPN"); setDisconnectedState() }
+            proceedWithVpnPermission()
         }
     }
 
@@ -379,7 +375,7 @@ ipv6 = auto
         setContentView(binding.root)
         setDisconnectedState()
         val statePrefs = getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE)
-        diagnosticJournal.setRetainLastError(statePrefs.getBoolean(PREF_RETAIN_ERROR_REPORT, false))
+        diagnosticJournal.initializeRetention(statePrefs.getBoolean(PREF_RETAIN_ERROR_REPORT, false))
         diagnosticJournal.beginSession(currentDiagnosticSessionId())
         logTimeFormat = statePrefs
             .getString(PREF_LOG_TIME_FORMAT, DEFAULT_LOG_TIME_FORMAT)
@@ -422,11 +418,20 @@ ipv6 = auto
         // Log tab toolbar
         binding.btnLogClear.setOnClickListener {
             invalidatePendingReport()
-            val completion = diagnosticJournal.clearAll()
-            resetLogEpoch(diagnosticJournal.epoch)
+            val clear = diagnosticJournal.clearAll()
+            val requestedEpoch = diagnosticJournal.epoch
             lifecycleScope.launch {
-                try { completion.await() }
-                catch (_: Exception) { Toast.makeText(this@MainActivity, R.string.report_clear_failed, Toast.LENGTH_LONG).show() }
+                var markerSaved = false
+                try {
+                    val epoch = clear.persisted.await()
+                    markerSaved = true
+                    if (epoch == diagnosticJournal.epoch) restoreDiagnosticLog()
+                    clear.completion.await()
+                } catch (_: Exception) {
+                    if (!isActive) return@launch
+                    if (!markerSaved && requestedEpoch == diagnosticJournal.epoch) restoreDiagnosticLog()
+                    Toast.makeText(this@MainActivity, R.string.report_clear_failed, Toast.LENGTH_LONG).show()
+                }
             }
         }
         binding.btnLogCopy.setOnClickListener {
@@ -454,16 +459,8 @@ ipv6 = auto
         if (!prefs.getBoolean("battery_opt_requested", false)) {
             requestBatteryOptimizationExclusion(); prefs.edit().putBoolean("battery_opt_requested", true).apply()
         }
-        // Launched by the Quick Settings tile? Connect the active profile now that the receiver
-        // and UI are wired (so the connect flow's status/log updates land).
-        maybeAutoConnect(intent)
-        handleDeepLink(intent)   // opened via a tapped qeli:// link?
-        // Auto-connect on launch (opt-in): only on a fresh cold start (not rotation/theme),
-        // not already busy, and not already handling a tile / deep-link request.
-        if (savedInstanceState == null && prefs.getBoolean(PREF_AUTO_CONNECT_LAUNCH, false)
-            && !isConnected && !isConnecting && !isTrustedPaused
-            && intent?.getBooleanExtra(EXTRA_AUTO_CONNECT, false) != true && intent?.data == null) {
-            connect()
+        if (savedInstanceState == null) {
+            handleEntryIntent(intent, launchAutoConnect = prefs.getBoolean(PREF_AUTO_CONNECT_LAUNCH, false))
         }
     }
 
@@ -902,10 +899,11 @@ ipv6 = auto
                     .putString(PREF_LOG_TIME_FORMAT, pickedLogFmt)
                     .putString(PREF_LOG_LEVEL, pickedLogLevel)
                     .putBoolean(PREF_CLEAR_LOG_ON_DISCONNECT, cbClearLog.isChecked)
-                    .putBoolean(PREF_RETAIN_ERROR_REPORT, cbRetainReport.isChecked)
                     .apply()
                 if (!cbRetainReport.isChecked) invalidatePendingReport()
-                val reportPreference = diagnosticJournal.setRetainLastError(cbRetainReport.isChecked)
+                val reportPreference = diagnosticJournal.setRetainLastError(cbRetainReport.isChecked) { enabled ->
+                    prefs.edit().putBoolean(PREF_RETAIN_ERROR_REPORT, enabled).apply()
+                }
                 lifecycleScope.launch {
                     try { reportPreference.await() }
                     catch (_: Exception) { Toast.makeText(this@MainActivity, R.string.report_clear_failed, Toast.LENGTH_LONG).show() }
@@ -2310,8 +2308,18 @@ ipv6 = auto
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        maybeAutoConnect(intent)
-        handleDeepLink(intent)
+        handleEntryIntent(intent, launchAutoConnect = false)
+    }
+
+    private fun handleEntryIntent(intent: Intent?, launchAutoConnect: Boolean) {
+        if (intent == null) return
+        // Classify the entry before the import flow consumes its URI.
+        val hasData = intent.data != null
+        val fromLauncher = isLauncherEntry(intent.action, intent.hasCategory(Intent.CATEGORY_LAUNCHER), hasData)
+        when {
+            hasData -> handleDeepLink(intent)
+            VpnShortcutActivity.consume(intent) || (launchAutoConnect && fromLauncher) -> connect()
+        }
     }
 
     /** Handle a tapped `qeli://` deep link (from a messenger/browser): confirm, then import. */
@@ -2319,7 +2327,6 @@ ipv6 = auto
         val data = intent?.data ?: return
         if (!"qeli".equals(data.scheme, ignoreCase = true)) return
         val raw = data.toString()
-        intent.data = null  // consume so a recreation (rotation/theme) doesn't re-import
         val label = qeliLabel(raw) ?: "profile"
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.import_profile_title)
@@ -2327,14 +2334,6 @@ ipv6 = auto
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.import_config) { _, _ -> addProfileFromQeliUri(raw) }
             .show()
-    }
-
-    /** Honor a one-tap connect request from the Quick Settings tile. Consumes the extra so a
-     *  later configuration change / recreation doesn't reconnect on its own. */
-    private fun maybeAutoConnect(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_AUTO_CONNECT, false) != true) return
-        intent.removeExtra(EXTRA_AUTO_CONNECT)
-        if (!isConnected && !isConnecting && !isDisconnecting && !isTrustedPaused) connect()
     }
 
     private fun connect() = startConnectRequest(reconfigure = false)
@@ -2360,12 +2359,13 @@ ipv6 = auto
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             connectRequest.awaitPermission(VpnConnectRequest.Permission.NOTIFICATION)
-            try { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-            catch (e: Exception) {
-                connectRequest.launchFailed(VpnConnectRequest.Permission.NOTIFICATION)
-                appendLog("Permission request error: ${e.message}"); setDisconnectedState()
+            try {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            } catch (error: Exception) {
+                connectRequest.finishPermission(VpnConnectRequest.Permission.NOTIFICATION, false)
+                Log.w("VpnMain", "Could not request notifications: ${error.javaClass.simpleName}")
             }
-            return
         }
         proceedWithVpnPermission()
     }
@@ -2650,8 +2650,8 @@ ipv6 = auto
     }
 
     private fun restoreDiagnosticLog() {
-        clearDisplayedLog()
-        displayedLogEpoch = diagnosticJournal.epoch
+        val restoreEpoch = diagnosticJournal.epoch
+        resetLogEpoch(restoreEpoch)
         restoringLog = true
         val completion = diagnosticJournal.read()
         logRestoreJob = lifecycleScope.launch {
@@ -2668,8 +2668,10 @@ ipv6 = auto
                 // Live broadcasts have already been displayed; a cancelled/failed restore must
                 // not replace them with an empty snapshot.
             } finally {
-                restoringLog = false
-                restoreLiveRecords.clear()
+                if (displayedLogEpoch == restoreEpoch) {
+                    restoringLog = false
+                    restoreLiveRecords.clear()
+                }
             }
         }
     }
@@ -2685,7 +2687,10 @@ ipv6 = auto
 
     private fun acceptLog(record: JournalRecord, updateConnectionStep: Boolean = true) {
         if (record.epoch != diagnosticJournal.epoch) return
-        if (displayedLogEpoch != record.epoch) resetLogEpoch(record.epoch)
+        if (displayedLogEpoch != record.epoch) {
+            if (diagnosticJournal.isClearAwaitingMarker) return
+            resetLogEpoch(record.epoch)
+        }
         if (record.sequence <= restoredThroughSequence) return
         if (restoringLog) {
             if (restoreLiveRecords.size >= MAX_LOG_LINES) restoreLiveRecords.removeFirst()

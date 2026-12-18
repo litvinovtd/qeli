@@ -136,7 +136,7 @@ internal static class NativeRoamingPath
             throw new InvalidDataException("native path-command has no path object");
         if (command.Path.Generation != command.Generation)
             throw new InvalidDataException("native path-command embeds another generation");
-        ValidateUpdate(command.Path);
+        command.Path = ValidateAndNormalizeUpdate(command.Path);
         return command;
     }
 
@@ -150,13 +150,10 @@ internal static class NativeRoamingPath
         return request.PlanGeneration;
     }
 
-    internal static string EncodeUpdate(NativePathUpdate? update)
-    {
-        ValidateUpdate(update);
-        return JsonSerializer.Serialize(update);
-    }
+    internal static string EncodeUpdate(NativePathUpdate? update) =>
+        JsonSerializer.Serialize(ValidateAndNormalizeUpdate(update));
 
-    internal static void ValidateUpdate(NativePathUpdate? update)
+    private static NativePathUpdate ValidateAndNormalizeUpdate(NativePathUpdate? update)
     {
         if (update is null)
             throw new InvalidDataException("path update is missing");
@@ -189,30 +186,52 @@ internal static class NativeRoamingPath
 
         var local = new HashSet<IPAddress>();
         var families = new HashSet<AddressFamily>();
+        var localAddresses = new List<string>(update.LocalAddresses.Count);
+        bool normalized = false;
         foreach (string text in update.LocalAddresses)
         {
             if (text is null)
                 throw new InvalidDataException("path update contains a null local address");
-            IPAddress address = ParseUsableAddress("local path", text);
+            IPAddress address = ParseUsableAddress("local path", text, out bool mapped);
             if (!local.Add(address))
                 throw new InvalidDataException($"duplicate local path address '{text}'");
             families.Add(address.AddressFamily);
+            localAddresses.Add(mapped ? address.ToString() : text);
+            normalized |= mapped;
         }
         var resolved = new HashSet<IPAddress>();
+        var resolvedAddresses = new List<NativePathResolution>(update.ResolvedAddresses.Count);
         bool compatible = false;
         foreach (NativePathResolution item in update.ResolvedAddresses)
         {
             if (item is null)
                 throw new InvalidDataException("path update contains a null resolution");
-            IPAddress address = ParseUsableAddress("resolved path", item.Address);
+            IPAddress address = ParseUsableAddress("resolved path", item.Address, out bool mapped);
             if (!resolved.Add(address))
                 throw new InvalidDataException($"duplicate resolved path address '{item.Address}'");
             if (item.TtlSecs > MaxTtlSecs)
                 throw new InvalidDataException("resolved path TTL exceeds seven days");
             compatible |= families.Contains(address.AddressFamily);
+            resolvedAddresses.Add(mapped
+                ? new NativePathResolution { Address = address.ToString(), TtlSecs = item.TtlSecs }
+                : item);
+            normalized |= mapped;
         }
         if (!compatible)
             throw new InvalidDataException("path update has no family-compatible resolved address");
+
+        return normalized ? new NativePathUpdate
+        {
+            Generation = update.Generation,
+            UpdateId = update.UpdateId,
+            PlatformPathId = update.PlatformPathId,
+            Reason = update.Reason,
+            NetworkToken = update.NetworkToken,
+            InterfaceIndex = update.InterfaceIndex,
+            LocalAddresses = localAddresses,
+            ResolvedAddresses = resolvedAddresses,
+            Flags = update.Flags,
+        } : update;
     }
 
     private static void RejectDuplicateFields(JsonElement element)
@@ -244,14 +263,20 @@ internal static class NativeRoamingPath
             throw new InvalidDataException($"{label} must be 1..256 UTF-8 bytes without controls");
     }
 
-    private static IPAddress ParseUsableAddress(string label, string? text)
+    private static IPAddress ParseUsableAddress(string label, string? text, out bool mapped)
     {
         if (!IPAddress.TryParse(text, out IPAddress? address)
-            || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)
+            || (address.AddressFamily == AddressFamily.InterNetworkV6 && address.ScopeId != 0))
+            throw new InvalidDataException($"invalid {label} address '{text}'");
+        mapped = address.IsIPv4MappedToIPv6;
+        if (mapped)
+            address = address.MapToIPv4();
+        if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)
             || IPAddress.IsLoopback(address)
             || address.IsIPv6Multicast
             || address.Equals(IPAddress.Broadcast)
-            || (address.AddressFamily == AddressFamily.InterNetworkV6 && address.ScopeId != 0))
+            || (address.AddressFamily == AddressFamily.InterNetwork
+                && (address.GetAddressBytes()[0] & 0xf0) == 0xe0))
             throw new InvalidDataException($"invalid {label} address '{text}'");
         return address;
     }

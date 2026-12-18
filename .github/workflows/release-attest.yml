@@ -148,12 +148,15 @@ jobs:
       - name: Re-admit exact tag before publishing
         id: meta
         run: python3 scripts/release_tag.py --tag "$TAG" --require-ci --wait-ci 7200 --require-certification --github-output "$GITHUB_OUTPUT"
-      - name: Merge both builds and generate one checksum manifest
+      - name: Merge and verify the certified Linux files, then generate checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist
-          if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist --clobber; then
+          dist="$RUNNER_TEMP/qeli-release-dist"
+          mkdir -p "$dist"
+          if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$dist" --clobber; then
             count="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
             test "$count" -eq 0
           fi
@@ -164,13 +167,14 @@ jobs:
             python3 scripts/linux_release.py --deb "$candidate/$package" --arch "$arch"
             python3 scripts/linux_release.py --binary "$candidate/qeli-linux-$arch" --arch "$arch"
             python3 scripts/linux_release.py --assets "$candidate"
-            find dist -maxdepth 1 -type f -name "qeli_*_$arch.deb" -delete
-            cp "$candidate/$package" "$candidate/qeli-linux-$arch" dist/
+            find "$dist" -maxdepth 1 -type f -name "qeli_*_$arch.deb" -delete
+            cp "$candidate/$package" "$candidate/qeli-linux-$arch" "$dist/"
           done
-          python3 scripts/linux_release.py --assets dist
-          python3 scripts/gen_checksums.py dist
+          python3 scripts/linux_release.py --assets "$dist"
+          python3 scripts/release_tag.py --tag "$TAG" --require-certification --linux-assets "$dist"
+          python3 scripts/gen_checksums.py "$dist"
           (
-            cd dist
+            cd "$dist"
             if grep -q $'\r' SHA256SUMS; then
               echo 'SHA256SUMS must use LF line endings' >&2
               exit 1
@@ -180,7 +184,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: qeli-linux-${{ steps.meta.outputs.version }}
-          path: dist/
+          path: ${{ runner.temp }}/qeli-release-dist/
           if-no-files-found: error
 
       - name: Publish only the bytes just built and checked
@@ -189,9 +193,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cd "$RUNNER_TEMP/qeli-release-dist"
           gh release upload "$TAG" \
-            dist/qeli_*_amd64.deb dist/qeli_*_arm64.deb \
-            dist/qeli-linux-amd64 dist/qeli-linux-arm64 dist/SHA256SUMS \
+            qeli_*_amd64.deb qeli_*_arm64.deb \
+            qeli-linux-amd64 qeli-linux-arm64 SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --clobber
 
       # Downloaded platform assets participate in SHA256SUMS only. Their build

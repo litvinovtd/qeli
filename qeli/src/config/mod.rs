@@ -4,6 +4,7 @@ pub mod server;
 #[allow(dead_code)]
 pub mod client;
 pub mod format;
+#[cfg(feature = "server")]
 pub mod notify;
 mod server_ini;
 #[allow(dead_code)]
@@ -27,7 +28,7 @@ pub fn validate_argon2_hash(hash: &str) -> Result<(), String> {
 }
 
 /// Parse a server config. The one and only on-disk format is flat INI
-/// (`[auth]` / `[web]` / `[logging]` singletons + `[profile:<name>]` sections);
+/// (`[server]` / `[auth]` / `[web]` / `[logging]` singletons + `[profile:<name>]` sections);
 /// see [`server::ServerConfig::from_ini`].
 pub fn parse_server_config(s: &str) -> anyhow::Result<server::ServerConfig> {
     let (config, findings) = parse_server_config_reporting(s)?;
@@ -333,6 +334,17 @@ pub struct PushedObf {
     pub traffic_shaping: TrafficShapingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recordizer: Option<RecordizerConfig>,
+    /// Authenticated profile opt-in for grouping ready legacy TCP records.
+    /// Omitted for ineligible profiles or when the server opts out locally.
+    #[serde(default, skip_serializing_if = "omit_false")]
+    pub tcp_legacy_socket_batch: bool,
+    /// Authenticated opt-in for grouping ready opportunistic mux records on TCP.
+    #[serde(default, skip_serializing_if = "omit_false")]
+    pub tcp_recordizer_socket_batch: bool,
+}
+
+fn omit_false(value: &bool) -> bool {
+    !value
 }
 
 impl PushedObf {

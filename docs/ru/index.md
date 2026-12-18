@@ -1,6 +1,6 @@
 # Документация qeli — карта
 
-[Версия 0.8.6 Beta и список изменений](../../release/RELEASE_NOTES_0.8.6.md).
+[0.8.7 — в разработке](../../release/RELEASE_NOTES_0.8.7.md) · [Опубликованный релиз 0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6).
 
 > Предварительные лабораторные замеры производительности 0.8.2 сняты с публикации. Полные исходные данные и прежние отчёты сохранены локально для внутреннего аудита. Они не являются публичным бенчмарком релиза или основанием для сравнения скорости версий.
 
@@ -108,6 +108,7 @@
 
 | Документ | О чём |
 |---|---|
+| [OpenWrt SDK — октябрь 2026](reports/OPENWRT-SDK-2026-10.md) | Сборки OpenWrt SDK и standalone, включая проверки LLVM, исходных архивов и 32-битных ELF |
 | [AUDIT.md](reports/AUDIT.md) | Актуальная модель безопасности и статус аудита |
 | [0.8.6: TCP P1/P4 по 12 профилям, 10 декабря 2026](reports/RELEASE-086-TCP12-2026-12-10.md) | 96 TCP-окон IPv4/IPv6 в обоих направлениях, сравнение с 0.8.5 и ограничения замера |
 | [0.8.5: скорость 12 профилей, 25 ноября 2026](reports/RELEASE-085-SPEED12-2026-11-25.md) | 96 TCP-окон, 48 подтверждённых UDP-ступеней и отдельный A/B UDP-QUIC IPv6 download; границы стенда |
@@ -123,6 +124,7 @@
 | [Цепочка через INI-хуки, 30 октября 2026](reports/CHAINED-SERVERS-HOOKS-2026-10-30.md) | 17 сценариев: повторное применение без дублей, рестарты, обрыв связи и reboot A/B |
 | [Цепочка 0.8.4: reconnect и автозапуск панели](reports/CHAINED-SERVERS-084-2026-10-30.md) | Повтор post_up, один клиентский процесс, 9 сценариев и reboot A/B без отдельной клиентской службы |
 | [Qeli 0.8.0: 34 VPN-режима](reports/benchmarks/vpn_protocol_benchmark_repeat_2026-09-01.md) | Полный датированный сравнительный прогон, CPU/RSS и ограничения интерпретации |
+| [Qeli 0.8.6 и FPTN 0.4.6](reports/benchmarks/qeli_086_vs_fptn_046_2026-12-13.md) | TCP P1/P4, UDP-потолки и CPU на одном стенде |
 | [COMPARISON.md](reports/COMPARISON.md) | Сравнение с WireGuard, OpenVPN и V2Ray |
 
 ## Технологии и измерения
@@ -133,6 +135,7 @@
 | --- | --- |
 | [Технологии и измерения](reference/TECHNOLOGIES.md) | Каталог механизмов и правила размещения новых материалов |
 | [Recordizer](reference/RECORDIZER.md) | PACKET_MUX_V1, путь данных, согласование и ограничения |
+| [Пакетная запись TCP FakeTLS: A/B 0.8.7](reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md) | TCP/UDP, CPU, RTT и дропы; почему дефолт только для Linux с `Recordizer off` |
 | [UDP-буферы Linux](manuals/UDP-BUFFERS.md) | Auto и фактические размеры: [готовность](reports/UDP-BUFFERS-READY-2026-10-31.md), [установка и defaults](reports/UDP-INSTALL-DEFAULTS-2026-10-31.md), [.deb и reboot](reports/DEB-AUTO-REBOOT-2026-10-31.md) |
 | [Recordizer: задержки и низколатентный режим, 26–29 октября](reports/benchmarks/recordizer_latency_2026-10-29.md) | A/B off/required и timed/opportunistic, графики RTT/jitter/скорости, компромисс около 8–9% FakeTLS upload |
 | [Recordizer: временной рисунок и распознаваемость, 29 октября](reports/benchmarks/recordizer_masking_pilot_2026-10-29.md) | Пилот timed/opportunistic и H2-контроль, графики корреляции/ROC; не оценка промышленного DPI |
@@ -147,6 +150,7 @@
 
 | Документ | Зафиксированный контекст |
 |---|---|
+| [ROADMAP-HISTORY.md](archive/plans/ROADMAP-HISTORY.md) | История приоритетов и результатов |
 | [REFACTOR-PLAN.md](archive/plans/REFACTOR-PLAN.md) | Завершённый план и журнал устранения production-дублей |
 | [DESIGN-remaining.md](archive/plans/DESIGN-remaining.md) | Снимок разработки REALITY от июня 2026 |
 | [RELEASE-FIXES.md](archive/plans/RELEASE-FIXES.md) | Исторический план стабилизации ранних pre-1.0 релизов |

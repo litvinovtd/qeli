@@ -160,15 +160,20 @@ Sharing to "make things consistent" would quietly widen the blast radius of a wi
 compromise — the two extensions are not interchangeable.
 
 The widget and iOS 18 control read status from the App Group. Their authenticated App Intents
-write a short-lived desired-state request and open the container app. `AppModel` consumes the
-request and performs the same serialized `connectionDesired` / On-Demand preference transaction
-as a manual tap before it starts or stops the tunnel. The widget deliberately has neither
-Network Extension nor Keychain access: it cannot mutate `NETunnelProviderManager`, create a
-profile or read profile secrets. The `qeli-control://status` URL is navigation-only.
-Any future command URL must carry a fresh opaque token that already exists in the
-App Group, so an arbitrary custom URL cannot authorize connect or disconnect.
-WidgetKit controls timeline refresh frequency, so status can briefly lag when the
-main app is suspended; the app explicitly reloads widgets on tunnel phase changes.
+open the container app and request an explicit Connect or Disconnect. The app applies the
+same On Demand preferences as a manual tap and waits for the selected profile to connect
+or for the tunnel to stop. If iOS is waiting for network policy or Qeli cannot confirm
+the result within 20 seconds of submitting the VPN action, the intent reports that outcome.
+Control Center shows Connected when the tunnel is established. The widget communicates a
+stale button’s original action, and Qeli refreshes widget status after the result.
+The container app owns VPN preferences and profile secrets. The `qeli-control://status`
+URL opens the connection screen.
+
+When On Demand is armed, Qeli saves the selected profile together with its system
+routing configuration. After choosing a different local profile, automatic launches
+with the previous selection are rejected until the updated preferences are installed.
+An MDM-selected profile remains authoritative. If saving the On Demand rules succeeds
+but reloading them fails, Qeli retains the saved connection intent and reports the error.
 No universal-link domain is fabricated: Apple `OpenURLIntent` accepts universal
 links, and one can only be added after an owned HTTPS domain and its association
 file are available.

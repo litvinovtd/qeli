@@ -15,6 +15,8 @@ fn reporter() -> (
             sender: Some(sender),
             state: Arc::new(std::sync::Mutex::new(ClientDiagnosticState {
                 profile: "secret-profile".into(),
+                attempt: None,
+                network_recovered: false,
                 state: "created".into(),
                 generation: 0,
                 reconnects: 0,

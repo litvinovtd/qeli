@@ -4,6 +4,81 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('backup restore requires an explicit mode, cancels on dismissal and guards navigation', async () => {
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const fixture = () => {
+      const {model: shell, context: layout, html} = component('layout.html', 'app');
+      layout.CustomEvent = class { constructor(type, options) { this.detail = options.detail; } };
+      layout.window.dispatchEvent = event => shell.onConfirmRequest(event.detail);
+      const posts = [];
+      const {model: dashboard} = component('dashboard.html', 'dashboard', {
+        qeliConfirm: layout.window.qeliConfirm,
+        apiFetch: async (url, opts) => { posts.push([url, opts]); return {ok:true}; },
+      });
+      return {shell, html, dashboard, posts};
+    };
+    for (const [mode, url] of [[false, null], ['alternate', 'api/restore'], [true, 'api/restore?exact=1']]) {
+      const {shell, dashboard, posts, html} = fixture();
+      let reads = 0;
+      const selection = {target: {files: [{name:'backup.tgz', arrayBuffer: async () => {
+        reads++;
+        return new ArrayBuffer(16);
+      }}], value:'backup.tgz'}};
+      const restore = dashboard.restore(selection);
+      await dashboard.restore(selection);
+      assert.equal(shell.confirmModal.show, true);
+      assert.equal(shell.confirmModal.cancelLabel, 'Cancel');
+      assert.equal(shell.confirmModal.alternateLabel, 'Restore as overlay');
+      assert.match(shell.confirmParagraphs.join(' '), /entire users database/);
+      assert.match(html, /@click\.self="confirmResolve\(false\)"/);
+      assert.match(html, /@keydown\.escape\.window="confirmModal\.show && confirmResolve\(false\)"/);
+      assert.match(html, /modal-close\b[^"]*" @click="confirmResolve\(false\)"/);
+      shell.confirmResolve(mode);
+      await restore;
+      assert.deepEqual(posts.map(([path]) => path), url ? [url] : []);
+      assert.equal(reads, url ? 1 : 0);
+      if (url) assert.equal(posts[0][1].method, 'POST');
+      assert.equal(dashboard.restoreBusy, false);
+      assert.equal(selection.target.value, '');
+    }
+
+    for (const timing of ['before-confirm', 'during-file-read']) {
+      const {shell, dashboard, posts} = fixture();
+      let finishRead;
+      const data = new Promise(resolve => {finishRead = resolve;});
+      const selection = {target: {files: [{name:'backup.tgz', arrayBuffer: () => data}], value:'backup.tgz'}};
+      const restore = dashboard.restore(selection);
+      if (timing === 'before-confirm') dashboard.destroy();
+      shell.confirmResolve('alternate');
+      await flush();
+      if (timing === 'during-file-read') dashboard.destroy();
+      finishRead(new ArrayBuffer(16));
+      await restore;
+      assert.deepEqual(posts, []);
+      assert.equal(selection.target.value, '');
+    }
+  });
+  await check('release banner delegates Docker and Debian updates to the host updater', async () => {
+    const versions = [{draft: false, tag_name: 'v0.8.6', assets: [
+      {name: 'qeli_0.8.6_arm64.deb', browser_download_url: 'https://example.invalid/arm.deb'},
+      {name: 'qeli_0.8.6_amd64.deb', browser_download_url: 'https://example.invalid/x64.deb'},
+    ]}];
+    for (const [kind, expected] of [
+      ['docker', 'sudo ./update-qeli-server.sh'],
+      ['deb', 'sudo ./update-qeli-server.sh'],
+      ['other', ''],
+    ]) {
+      const storage = {getItem: () => null, setItem() {}};
+      const {model} = component('layout.html', 'app', {
+        localStorage: storage, fetch: async () => ({ok: true, json: async () => versions}),
+      });
+      model.version = '0.8.5';
+      model.installKind = kind;
+      await model.checkUpdate();
+      assert.equal(model.update.show, true);
+      assert.equal(model.update.cmd, expected);
+    }
+  });
   await check('panel notices localize server alerts and retain runtime details', () => {
     const fs = require('node:fs');
     const path = require('node:path');
@@ -25,6 +100,7 @@ async function main() {
       ['Host CPU at 99% — sustained load can throttle throughput.', 'Загрузка CPU — 99%. Длительная нагрузка может снизить пропускную способность.'],
       ['Host memory at 95% — risk of OOM-kill.', 'Оперативная память занята на 95%. При её нехватке ОС может завершить процессы.'],
       ['Restart did NOT take effect: fixture unit error', 'Перезапуск не выполнен: fixture unit error'],
+      ['Restart outcome is unconfirmed: fixture timeout', 'Результат перезапуска пока не подтверждён: fixture timeout'],
       ['Data-plane worker is not responding — VPN profiles may be down. Check: journalctl -u qeli -e', 'Обработчик трафика не отвечает. Профили VPN могут быть недоступны. Проверьте журнал командой journalctl -u qeli -e'],
       ['Could not verify iptables availability: fixture detail. Check the host\'s firewall tools and retry diagnostics.', 'Не удалось проверить доступность iptables: fixture detail. Проверьте средства настройки брандмауэра и повторите диагностику.'],
       ['Network error: Failed to fetch', 'Сетевая ошибка: Не удалось выполнить сетевой запрос'],
@@ -40,9 +116,96 @@ async function main() {
     }
     assert.equal(ru('unrecognized server detail: fixture'), 'unrecognized server detail: fixture');
   });
+  await check('journal rules are independent, keep regex text and use the settings revision', async () => {
+    const {model, context} = component('notifications.html', 'notificationsPage');
+    let body;
+    context.apiFetch = async (url, opts) => {
+      assert.equal(url, 'api/notify');
+      if (opts.method !== 'PUT') return {ok:true, revision:'old', config:{
+        telegram_log_filters:[{level:'warn', pattern:'timeout'}], webhook_log_filters:[],
+      }};
+      body = JSON.parse(opts.body);
+      return {ok:true, revision:'new', config:{...body}};
+    };
+    await model.init();
+    assert.equal(model.logRules('telegram')[0].pattern,'timeout');
+    model.addLogRule('webhook');
+    model.logRules('webhook')[0].pattern = ' (?i:VPN) ';
+    for (let i=0;i<80;i++) model.addLogRule('webhook');
+    model.removeLogRule('webhook',3);
+    assert(model.dirty);
+    await model.save();
+    assert.equal(body.expected_revision,'old');
+    assert.equal(body.webhook_log_filters.length,80);
+    assert.equal(body.webhook_log_filters[0].pattern,' (?i:VPN) ');
+    assert.equal(body.telegram_log_filters.length,1);
+    assert.equal(model.revision,'new');
+    assert.equal(model.dirty,false);
+  });
+  await check('test delivery queues one fresh history read behind an in-flight refresh', async () => {
+    const {model, context} = component('notifications.html', 'notificationsPage');
+    const before = {ok: true, supervisor: {webhook: {recent: []}}, worker: null};
+    const delivered = {at: 100, event: 'test', result: 'delivered'};
+    const after = {ok: true, supervisor: {webhook: {recent: [delivered]}}, worker: null};
+    let finishRefresh;
+    const stale = new Promise(resolve => {finishRefresh = resolve;});
+    let reads = 0;
+    context.apiFetch = async url => {
+      if (url === 'api/notify/test') return {ok: true, result: {ok: true, status: 204}};
+      assert.equal(url, 'api/notify/deliveries');
+      return [before, stale, after][reads++];
+    };
+    model.loaded = true;
+    model.activeChannel = 'webhook';
+    model.cfg.webhook_url = 'https://fixture.invalid/hooks';
+    await model.loadDeliveryHistory();
+    const refresh = model.loadDeliveryHistory();
+    await model.testChan('webhook');
+    assert.equal(model.resultOk('webhook'), true);
+    assert.equal(reads, 2);
+    finishRefresh(before);
+    await refresh;
+    assert.equal(reads, 3);
+    assert.equal(model.deliveryRows[0].event, 'test');
+  });
+  await check('failed first history load recovers after a test and Russian delivery errors are localized', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const script = fs.readFileSync(path.join(__dirname, '../qeli/src/web/assets/i18n.js'), 'utf8');
+    const language = {window: {}, localStorage: {getItem: () => 'ru'},
+      document: {readyState: 'loading', addEventListener() {}}};
+    vm.runInNewContext(script, language);
+    let error = 'notification delivery cancelled';
+    let reads = 0;
+    const {model} = component('notifications.html', 'notificationsPage', {
+      qeliLang: () => 'ru', qeliT: language.window.qeliT,
+      apiFetch: async url => {
+        if (url === 'api/notify/test') return {ok: true, result: {ok: false, error}};
+        return ++reads === 1 ? {ok: false} : {ok: true, supervisor: {}, worker: null};
+      },
+    });
+    model.loaded = true;
+    model.activeChannel = 'webhook';
+    model.cfg.webhook_url = 'https://fixture.invalid/hooks';
+    await model.loadDeliveryHistory();
+    assert.equal(model.deliveryHistory, null);
+    for (const [serverError, translated] of [
+      ['notification delivery cancelled', 'Отправка уведомления отменена'],
+      ['notification delivery timed out (including queue wait)', 'Истекло время отправки уведомления с учётом ожидания в очереди'],
+      ['cannot resolve host', 'Не удалось разрешить имя хоста'],
+    ]) {
+      error = serverError;
+      await model.testChan('webhook');
+      assert.equal(model.testResultDetail('webhook'), translated);
+    }
+    assert.equal(model.deliveryHistory.ok, true);
+    assert.equal(model.deliveryEvent('access_revoked'), 'Доступ к VPN отозван');
+    assert.equal(model.eventEnabled('on_access_revoked'), false);
+  });
   await check('delivery history lists both channels and keeps the original recipient across settings edits', async () => {
     const {model, context, html} = component('notifications.html', 'notificationsPage');
-    assert(html.indexOf('class="card notify-history"') > html.indexOf('class="notify-save card"'));
+    assert(html.indexOf('class="card notify-history ') > html.indexOf('class="notify-save card '));
     const deliveries = {
       ok: true,
       supervisor: {
@@ -98,15 +261,16 @@ async function main() {
   });
   await check('limits use the user record even with unavailable or stale accounting', async () => {
     const bodies=[];const {model}=component('users.html','usersPage',{apiFetch:async(u,o)=>{bodies.push(JSON.parse(o.body));return {ok:true};}});
-    model.loadUsage=()=>{}; model.users=[{username:'alice',data_limit_gb:50,expire_at:1800000000}];model.readErrors.usage='unavailable';
+    model.load=async()=>{}; model.users=[{username:'alice',revision:'a'.repeat(64),data_limit_gb:50,expire_at:1800000000}];model.readErrors.usage='unavailable';
     model.openUsage('alice',{},'limit'); assert.equal(model.usageForm.data_limit_gb,50);
     model.usageForm.data_limit_gb=60; await model.saveLimit(); assert.deepEqual(bodies[0],{data_limit_gb:60});
+    model.users[0].revision='b'.repeat(64);
     model.openUsage('alice',{},'limit'); model.usageForm.expire_date='';model.syncFromDate();await model.saveLimit();assert.deepEqual(bodies[1],{expire_at:null});
   });
   await check('days mean 24 hours; calendar input means local end of day; latest input wins', async () => {
     let body;const {model,context}=component('users.html','usersPage',{apiFetch:async(u,o)=>{body=JSON.parse(o.body);return {ok:true};}});
-    model.loadUsage=()=>{};context.Date=class extends Date {static now(){return 1793790900000;}};
-    const open=()=>model.openUsage('alice',{data_limit_gb:10,expire_at:1800000000},'limit');
+    model.load=async()=>{};context.Date=class extends Date {static now(){return 1793790900000;}};
+    const open=()=>model.openUsage('alice',{revision:'a'.repeat(64),data_limit_gb:10,expire_at:1800000000},'limit');
     open();model.usageForm.expire_days=1;model.syncFromDays();await model.saveLimit();assert.deepEqual(body,{expire_at:1793790900+86400});
     open();model.usageForm.expire_days=2;model.syncFromDays();model.usageForm.expire_date='2026-12-01';model.syncFromDate();await model.saveLimit();
     assert.deepEqual(body,{expire_at:Math.floor(new Date('2026-12-01T23:59:59').getTime()/1000)});
@@ -190,7 +354,7 @@ async function main() {
     const profile={name:'fixture',connected:true,state:'up',diagnostics:{state:'running',updated_at_ms:now,stats:{tx_bytes:0},plan:{full_tunnel:false,mtu:1400}}};
     model.diagProfile=profile;assert.equal(model.displayState(profile),'up');assert.equal(model.diagBoolean('plan.full_tunnel'),'Disabled');
     assert.equal(model.diagBytes('stats.tx_bytes'),'0');assert.equal(model.diagBytes('stats.rx_bytes'),'—');assert.equal(model.diagBoolean('plan.kill_switch'),'—');
-    profile.diagnostics.updated_at_ms-=16000;assert.equal(model.displayState(profile),'unknown');
+    profile.diagnostics_stale=true;assert.equal(model.displayState(profile),'unknown');
     profile.connected=false;assert.equal(model.displayState(profile),'down');assert.match(model.snapshotLabel(profile),/Last session/);
     assert.equal(model.displayState({connected:true,state:'up'}),'connecting');
   });
@@ -205,8 +369,7 @@ async function main() {
     const calls = [];
     const menu = {};
     model.closeRowMenu = target => { assert.equal(target,menu); calls.push('close'); };
-    model.connect = name => calls.push(['connect',name]);
-    model.disconnect = name => calls.push(['disconnect',name]);
+    model.changeConnection = profile => calls.push([profile.connected ? 'disconnect' : 'connect', profile.name]);
     model.del = profile => calls.push(['delete',profile.name]);
     const event = {currentTarget:{closest:selector => selector === '.row-action-menu' ? menu : null}};
     const profile = {name:'fixture',connected:false};

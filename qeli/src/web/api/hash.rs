@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// Share the verification budget; reject overload before queueing memory-hard work.
-pub(super) async fn bounded_hash(password: String) -> Result<String, String> {
+pub(crate) async fn bounded_hash(password: String) -> Result<String, String> {
     if password.is_empty() || password.len() > 1024 {
         return Err("password must contain 1..1024 bytes".into());
     }

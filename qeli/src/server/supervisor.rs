@@ -7,10 +7,10 @@ use tokio::{
 
 /// Command the web panel (in the supervisor) sends to the supervisor loop to
 /// act on the data-plane worker child process.
-#[derive(Debug, Clone, Copy)]
-pub enum WorkerCmd {
-    /// Restart the worker (SIGTERM + respawn) — applies profile/config changes.
-    Restart,
+#[derive(Debug)]
+pub(crate) enum WorkerCmd<Config> {
+    /// Restart with the exact startup configuration accepted by this request.
+    Restart(Config),
     /// SIGHUP the worker to hot-reload users / brute-force thresholds.
     ReloadUsers,
 }
@@ -124,9 +124,10 @@ pub(crate) async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
     }
 }
 
-async fn wait_for_retry(
+async fn wait_for_retry<Config>(
     delay: Duration,
-    commands: &mut mpsc::Receiver<WorkerCmd>,
+    commands: &mut mpsc::Receiver<WorkerCmd<Config>>,
+    startup: &mut Option<Config>,
     mut stop: Pin<&mut impl Future<Output = ()>>,
 ) -> bool {
     let timer = tokio::time::sleep(delay);
@@ -142,7 +143,10 @@ async fn wait_for_retry(
             _ = &mut stop => return false,
             _ = &mut timer => return true,
             command = commands.recv() => match command {
-                Some(WorkerCmd::Restart) => return true,
+                Some(WorkerCmd::Restart(config)) => {
+                    *startup = Some(config);
+                    return true;
+                }
                 Some(WorkerCmd::ReloadUsers) => {}, // next worker reads the latest file
                 None => return false,
             }
@@ -171,19 +175,20 @@ fn request_termination(
     }
 }
 
-pub(crate) async fn supervise(
-    mut spawn: impl FnMut() -> io::Result<Child>,
+pub(crate) async fn supervise<Config>(
+    mut spawn: impl FnMut(Option<&Config>) -> io::Result<Child>,
     mut signal: impl FnMut(&mut Child, WorkerSignal) -> io::Result<()>,
     mut report_pid: impl FnMut(Option<u32>),
-    commands: &mut mpsc::Receiver<WorkerCmd>,
+    commands: &mut mpsc::Receiver<WorkerCmd<Config>>,
     stop: impl Future<Output = ()>,
     policy: SupervisorPolicy,
 ) -> io::Result<()> {
     tokio::pin!(stop);
     let mut backoff = policy.initial_backoff;
     let mut delay = Duration::ZERO;
+    let mut startup = None;
     loop {
-        if !wait_for_retry(delay, commands, stop.as_mut()).await {
+        if !wait_for_retry(delay, commands, &mut startup, stop.as_mut()).await {
             return Ok(());
         }
         // Commands queued while no worker existed all refer to files the new worker will
@@ -191,7 +196,8 @@ pub(crate) async fn supervise(
         // draining to the queue capacity so concurrent senders cannot starve spawning.
         for _ in 0..commands.max_capacity() {
             match commands.try_recv() {
-                Ok(_) => {}
+                Ok(WorkerCmd::Restart(config)) => startup = Some(config),
+                Ok(WorkerCmd::ReloadUsers) => {}
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
             }
@@ -199,7 +205,7 @@ pub(crate) async fn supervise(
         if commands.is_closed() {
             return Ok(());
         }
-        let child = match spawn() {
+        let child = match spawn(startup.as_ref()) {
             Ok(child) => child,
             Err(error) => {
                 log::error!("supervisor: failed to spawn worker: {error} — retry in {backoff:?}");
@@ -259,6 +265,9 @@ pub(crate) async fn supervise(
                     command => {
                         stopping = command.is_none();
                         restarting = !stopping;
+                        if let Some(WorkerCmd::Restart(config)) = command {
+                            startup = Some(config);
+                        }
                         // Repeated Restart never extends the grace period or sends a HUP
                         // into teardown. Closing the command channel disables recv above.
                         if deadline.is_none() {
@@ -288,6 +297,9 @@ pub(crate) async fn supervise(
         } else {
             if started.elapsed() >= policy.stable_after {
                 backoff = policy.initial_backoff;
+                // Once the requested worker has run stably, unplanned recovery
+                // follows the usual on-disk configuration policy.
+                startup = None;
             }
             delay = backoff;
             backoff = backoff.saturating_mul(2).min(policy.maximum_backoff);
@@ -420,11 +432,11 @@ mod tests {
     async fn stop_interrupts_spawn_failure_retry() {
         let attempts = Arc::new(AtomicUsize::new(0));
         let counter = attempts.clone();
-        let (_commands, mut rx) = mpsc::channel(8);
+        let (_commands, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         let (stop_tx, stop_rx) = oneshot::channel();
         let worker = tokio::spawn(async move {
             supervise(
-                || {
+                |_| {
                     counter.fetch_add(1, Ordering::SeqCst);
                     Err(io::ErrorKind::PermissionDenied.into())
                 },
@@ -447,17 +459,53 @@ mod tests {
         stopped.unwrap().unwrap().unwrap();
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn restart_reuses_the_checked_snapshot_after_a_spawn_failure() {
+        let (commands, mut rx) = mpsc::channel(8);
+        commands.try_send(WorkerCmd::Restart("checked")).unwrap();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let mut stop_tx = Some(stop_tx);
+        let mut attempts = 0;
+        timeout(
+            DEADLINE,
+            supervise(
+                |startup| {
+                    assert_eq!(startup, Some(&"checked"));
+                    attempts += 1;
+                    if attempts == 2 {
+                        stop_tx.take().unwrap().send(()).unwrap();
+                    }
+                    Err(io::ErrorKind::PermissionDenied.into())
+                },
+                |_, _| Ok(()),
+                |_| {},
+                &mut rx,
+                async {
+                    let _ = stop_rx.await;
+                },
+                SupervisorPolicy {
+                    initial_backoff: Duration::from_secs(1),
+                    ..policy()
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(attempts, 2);
+    }
+
     #[tokio::test]
     async fn worker_exit_clears_pid_before_backoff() {
         let pid = Arc::new(AtomicU32::new(0));
         let published = pid.clone();
         let held = Arc::new(Mutex::new(None));
         let child_stdin = held.clone();
-        let (_commands, mut rx) = mpsc::channel(8);
+        let (_commands, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         let (stop_tx, stop_rx) = oneshot::channel();
         let worker = tokio::spawn(async move {
             supervise(
-                || spawn_fixture(&child_stdin),
+                |_| spawn_fixture(&child_stdin),
                 |_, _| Ok(()),
                 |value| published.store(value.unwrap_or(0), Ordering::SeqCst),
                 &mut rx,
@@ -489,10 +537,10 @@ mod tests {
         let published = pid.clone();
         let held = Arc::new(Mutex::new(None));
         let child_stdin = held.clone();
-        let (_commands, mut rx) = mpsc::channel(8);
+        let (_commands, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         let worker = tokio::spawn(async move {
             supervise(
-                || spawn_fixture(&child_stdin),
+                |_| spawn_fixture(&child_stdin),
                 |_, _| Ok(()),
                 |value| published.store(value.unwrap_or(0), Ordering::SeqCst),
                 &mut rx,
@@ -526,11 +574,11 @@ mod tests {
         let published = pid.clone();
         let held = Arc::new(Mutex::new(None));
         let child_stdin = held.clone();
-        let (_commands, mut rx) = mpsc::channel(8);
+        let (_commands, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         let (stop_tx, stop_rx) = oneshot::channel();
         let mut worker = tokio::spawn(async move {
             supervise(
-                || spawn_fixture(&child_stdin),
+                |_| spawn_fixture(&child_stdin),
                 |_, _| Ok(()),
                 |value| published.store(value.unwrap_or(0), Ordering::SeqCst),
                 &mut rx,
@@ -555,9 +603,9 @@ mod tests {
     }
     #[tokio::test]
     async fn already_requested_stop_prevents_spawn() {
-        let (_tx, mut rx) = mpsc::channel(8);
+        let (_tx, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         supervise(
-            || panic!("spawn after stop"),
+            |_| panic!("spawn after stop"),
             |_, _| Ok(()),
             |_| {},
             &mut rx,
@@ -570,10 +618,10 @@ mod tests {
 
     #[tokio::test]
     async fn closed_command_channel_prevents_spawn() {
-        let (tx, mut rx) = mpsc::channel(8);
+        let (tx, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         drop(tx);
         supervise(
-            || panic!("spawn without owner"),
+            |_| panic!("spawn without owner"),
             |_, _| Ok(()),
             |_| {},
             &mut rx,
@@ -592,10 +640,10 @@ mod tests {
         let published = pid.clone();
         let stops = Arc::new(AtomicUsize::new(0));
         let stopped = stops.clone();
-        let (tx, mut rx) = mpsc::channel(8);
+        let (tx, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         let worker = tokio::spawn(async move {
             supervise(
-                || spawn_fixture(&child_stdin),
+                |_| spawn_fixture(&child_stdin),
                 |child, signal| {
                     assert_eq!(signal, WorkerSignal::Stop);
                     stopped.fetch_add(1, Ordering::SeqCst);
@@ -630,12 +678,15 @@ mod tests {
         let reloaded = reloads.clone();
         let stops = Arc::new(AtomicUsize::new(0));
         let stopped = stops.clone();
-        let (tx, mut rx) = mpsc::channel(8);
+        let revisions = Arc::new(Mutex::new(Vec::new()));
+        let seen = revisions.clone();
+        let (tx, mut rx) = mpsc::channel::<WorkerCmd<&str>>(8);
         let (stop_tx, stop_rx) = oneshot::channel();
         let worker = tokio::spawn(async move {
             supervise(
-                || {
+                |startup| {
                     let child = spawn_fixture(&child_stdin)?;
+                    seen.lock().unwrap().push(startup.copied());
                     spawned.fetch_add(1, Ordering::SeqCst);
                     Ok(child)
                 },
@@ -662,9 +713,9 @@ mod tests {
         tx.send(WorkerCmd::ReloadUsers).await.unwrap();
         until(|| reloads.load(Ordering::SeqCst) == 1).await;
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
-        // Queue all three without yielding: the next generation already reads those files.
-        tx.try_send(WorkerCmd::Restart).unwrap();
-        tx.try_send(WorkerCmd::Restart).unwrap();
+        // The last explicitly checked snapshot wins when Apply requests coalesce.
+        tx.try_send(WorkerCmd::Restart("first")).unwrap();
+        tx.try_send(WorkerCmd::Restart("second")).unwrap();
         tx.try_send(WorkerCmd::ReloadUsers).unwrap();
         until(|| attempts.load(Ordering::SeqCst) == 2).await;
         stop_tx.send(()).unwrap();
@@ -675,6 +726,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(*revisions.lock().unwrap(), vec![None, Some("second")]);
         assert_eq!(reloads.load(Ordering::SeqCst), 1);
         assert_eq!(stops.load(Ordering::SeqCst), 2); // restart and final stop
     }
@@ -687,11 +739,11 @@ mod tests {
         let spawned = attempts.clone();
         let reloads = Arc::new(AtomicUsize::new(0));
         let reloaded = reloads.clone();
-        let (tx, mut rx) = mpsc::channel(8);
+        let (tx, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         let (stop_tx, stop_rx) = oneshot::channel();
         let worker = tokio::spawn(async move {
             supervise(
-                || {
+                |_| {
                     if spawned.fetch_add(1, Ordering::SeqCst) == 0 {
                         return Err(io::ErrorKind::NotFound.into());
                     }
@@ -715,7 +767,7 @@ mod tests {
         });
         until(|| attempts.load(Ordering::SeqCst) == 1).await;
         tx.try_send(WorkerCmd::ReloadUsers).unwrap();
-        tx.try_send(WorkerCmd::Restart).unwrap();
+        tx.try_send(WorkerCmd::Restart(())).unwrap();
         tx.try_send(WorkerCmd::ReloadUsers).unwrap();
         // The policy has a 30-second retry, so reaching the next attempt within DEADLINE
         // establishes that Apply wakes the backoff instead of waiting for its timer.
@@ -738,11 +790,11 @@ mod tests {
         let spawned = attempts.clone();
         let stops = Arc::new(AtomicUsize::new(0));
         let stopped = stops.clone();
-        let (tx, mut rx) = mpsc::channel(8);
+        let (tx, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         let (stop_tx, stop_rx) = oneshot::channel();
         let worker = tokio::spawn(async move {
             supervise(
-                || {
+                |_| {
                     let child = spawn_fixture(&child_stdin)?;
                     spawned.fetch_add(1, Ordering::SeqCst);
                     Ok(child)
@@ -763,7 +815,7 @@ mod tests {
         });
         until(|| attempts.load(Ordering::SeqCst) == 1).await;
         for _ in 0..8 {
-            tx.try_send(WorkerCmd::Restart).unwrap();
+            tx.try_send(WorkerCmd::Restart(())).unwrap();
         }
         until(|| attempts.load(Ordering::SeqCst) == 2).await;
         stop_tx.send(()).unwrap();
@@ -802,13 +854,13 @@ mod tests {
     }
     #[tokio::test]
     async fn closed_owner_with_queued_restart_prevents_retry() {
-        let (tx, mut rx) = mpsc::channel(2);
-        tx.try_send(WorkerCmd::Restart).unwrap();
+        let (tx, mut rx) = mpsc::channel::<WorkerCmd<()>>(2);
+        tx.try_send(WorkerCmd::Restart(())).unwrap();
         tx.try_send(WorkerCmd::ReloadUsers).unwrap();
         drop(tx);
         let mut stop = Box::pin(std::future::pending::<()>());
         assert!(
-            !wait_for_retry(Duration::from_secs(30), &mut rx, stop.as_mut()).await,
+            !wait_for_retry(Duration::from_secs(30), &mut rx, &mut None, stop.as_mut()).await,
             "queued Restart must not outlive the owner of the command channel"
         );
     }
@@ -818,11 +870,11 @@ mod tests {
         let child_stdin = held.clone();
         let pid = Arc::new(AtomicU32::new(0));
         let published = pid.clone();
-        let (tx, mut rx) = mpsc::channel(8);
+        let (tx, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         let (stop_tx, stop_rx) = oneshot::channel();
         let worker = tokio::spawn(async move {
             supervise(
-                || spawn_fixture_with_exit(&child_stdin, code),
+                |_| spawn_fixture_with_exit(&child_stdin, code),
                 |_, signal| {
                     assert_eq!(signal, WorkerSignal::Stop);
                     child_stdin.lock().unwrap().take(); // simulate graceful signal handling
@@ -876,11 +928,11 @@ mod tests {
         let child_stdin = held.clone();
         let attempts = Arc::new(AtomicUsize::new(0));
         let spawned = attempts.clone();
-        let (_tx, mut rx) = mpsc::channel(8);
+        let (_tx, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         let (stop_tx, stop_rx) = oneshot::channel();
         let worker = tokio::spawn(async move {
             supervise(
-                || {
+                |_| {
                     let attempt = spawned.load(Ordering::SeqCst);
                     let child =
                         spawn_fixture_with_exit(&child_stdin, if attempt == 0 { 7 } else { 0 })?;
@@ -916,10 +968,10 @@ mod tests {
     #[tokio::test]
     async fn simultaneous_owner_loss_and_ready_exit_preserve_failure() {
         let held = Arc::new(Mutex::new(None));
-        let (tx, mut rx) = mpsc::channel(8);
+        let (tx, mut rx) = mpsc::channel::<WorkerCmd<()>>(8);
         let mut owner = Some(tx);
         let result = supervise(
-            || {
+            |_| {
                 let mut child = spawn_fixture_with_exit(&held, 7)?;
                 held.lock().unwrap().take();
                 // Make wait ready before entering the select, alongside owner loss.

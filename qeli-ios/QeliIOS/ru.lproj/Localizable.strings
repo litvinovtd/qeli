@@ -274,3 +274,15 @@
 "View VPN status and connect or disconnect the active profile." = "Состояние VPN и подключение или отключение активного профиля.";
 
 "Connected · RTT unavailable" = "Подключено · RTT недоступен";
+
+"Set Qeli VPN Connection" = "Управление подключением Qeli VPN";
+"Connect or disconnect the active Qeli profile." = "Подключить или отключить активный профиль Qeli.";
+"This copy of Qeli is missing the required VPN entitlements." = "У этой сборки Qeli нет необходимых разрешений для VPN.";
+"Your organization disabled Qeli widget controls." = "Организация отключила управление Qeli через виджеты.";
+"Your organization requires VPN On Demand." = "Организация требует использовать VPN по требованию.";
+"Qeli could not confirm the requested VPN state in time." = "Qeli не удалось вовремя подтвердить состояние VPN.";
+"Select a VPN profile before enabling On Demand." = "Выберите профиль VPN перед включением подключения по требованию.";
+"On Demand settings were saved, but iOS could not reload them. Try again." = "Настройки подключения по требованию сохранены, но iOS не смогла прочитать их заново. Повторите попытку.";
+"The Qeli widget was out of date. Tap again after it refreshes." = "Виджет Qeli устарел. Повторите нажатие после обновления.";
+"The VPN action was superseded or cancelled." = "Действие VPN отменено или заменено более новой командой.";
+"Open Qeli to control the VPN." = "Откройте Qeli для управления VPN.";

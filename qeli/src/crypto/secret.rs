@@ -127,6 +127,7 @@ pub fn decrypt_password(b64: &str) -> anyhow::Result<String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn migration_waits_for_modern_lock_and_keeps_the_winner() {
         use std::sync::mpsc;

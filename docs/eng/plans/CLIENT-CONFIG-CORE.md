@@ -2,7 +2,9 @@
 
 <!-- normative-sync: client-config-core-v3 -->
 
-**Reconciled 16 October 2026:** the shared ABI 1.16 core and client adapters are implemented. Committed Windows/macOS/Android libraries passed independent A/B builds, ABI/JNI, hashes and provenance; platform builds and available runtime scenarios were checked. [Post-dependency-update evidence](../../../release/certification/evidence/dependabot-integration-20261016.json). Excluded physical platforms are not PASS; 0.8.2 remains unpublished. The dated migration stages below retain their initially open gates.
+The shared parsers and configuration policies ship in 0.8.6. The current core header declares ABI 1.17. The configuration service was introduced in ABI 1.16. Native build manifests: [desktop](../../../native-libs/reproducibility/desktop.json) · [Android](../../../native-libs/reproducibility/android.json).
+
+**16 October 2026 reconciliation.** The shared ABI 1.16 core and client adapters were implemented. Independent A/B builds for Windows, macOS and Android, ABI/JNI, hashes, provenance and available runtime scenarios were checked. The packet records which physical platforms were excluded. [16 October evidence](../../../release/certification/evidence/dependabot-integration-20261016.json).
 
 Historical state on **2026-09-22**: source migration to Rust implemented; Apple verification and
 rebuilding committed release libraries remain mandatory before release.
@@ -11,7 +13,7 @@ Related: [system audit](FULL-SYSTEM-AUDIT.md), [key matrix](../reference/CLIENT-
 
 ## Implemented consolidation
 
-The existing Qeli native library now exposes ABI **1.16**. There is no separately downloaded
+The native configuration service was introduced in ABI **1.16**. There is no separately downloaded
 parser: app and core ship together. Profile files remain **INI**; `qeli://` is a portable
 subset. JSON is an internal FFI/JNI service DTO, never a configuration-file format.
 

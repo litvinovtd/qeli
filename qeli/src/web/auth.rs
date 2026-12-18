@@ -1,4 +1,5 @@
 use crate::config::server::WebConfig;
+use crate::crypto::verify_password;
 use crate::server::ServerState;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
@@ -405,17 +406,6 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
         .and_then(|b| String::from_utf8(b).ok())?;
     let (user, pass) = decoded.split_once(':')?;
     Some((user.to_string(), pass.to_string()))
-}
-
-fn verify_password(password: &str, hash: &str) -> bool {
-    use argon2::PasswordHash;
-    use argon2::PasswordVerifier;
-    match PasswordHash::new(hash) {
-        Ok(parsed) => argon2::Argon2::default()
-            .verify_password(password.as_bytes(), &parsed)
-            .is_ok(),
-        Err(_) => false,
-    }
 }
 
 fn now() -> i64 {

@@ -117,7 +117,20 @@ class TemplateAudit(HTMLParser):
             ):
                 fail(self.path, self.line, "Alpine expression uses syntax/global unavailable in the CSP build")
 
-        # login.html is a standalone, fully styled page with its own scoped input/select CSS.
+        # Component coverage includes the standalone login page and every modal/template.
+        expected = None
+        if tag == "select": expected = "dui-select"
+        elif tag == "textarea": expected = "dui-textarea"
+        elif tag == "input" and input_type != "hidden":
+            expected = {"checkbox":"dui-checkbox", "radio":"dui-radio", "file":"dui-file-input", "range":"dui-range"}.get(input_type, "dui-input")
+            if input_type == "checkbox" and "dui-toggle" in classes: expected = "dui-toggle"
+        elif tag == "table": expected = "dui-table"
+        elif "btn" in classes: expected = "dui-btn"
+        elif "card" in classes or "modal" in classes or tag == "dialog": expected = "dui-card"
+        if expected and expected not in classes:
+            fail(self.path, self.line, f"shared daisyUI component missing: {expected}")
+
+        # Login keeps its standalone layout and the same shared component controls.
         bespoke_login = self.path.name == "login.html"
         if tag == "select":
             inline_style = data.get("style") or ""
@@ -291,7 +304,7 @@ if not re.search(r"\bdur\(value\)\s*\{[^}]*window\.dur", dashboard_source):
 # A native modal keeps profile details out of the list and owns keyboard focus.
 transport_path = TEMPLATES / "transport.html"
 transport_source = transport_path.read_text(encoding="utf-8")
-if ('<dialog class="transport-details-dialog"' not in transport_source
+if (not re.search(r'<dialog\b[^>]*class="[^"]*\btransport-details-dialog\b[^"]*"', transport_source)
         or "@cancel.prevent" not in transport_source
         or ".showModal()" not in transport_source):
     fail(transport_path, 1, "transport profile diagnostics must open in the native modal")
@@ -314,7 +327,7 @@ client_path = TEMPLATES / "client.html"
 client_source = client_path.read_text(encoding="utf-8")
 if 'p.connected && p.log_tail' in client_source or 'x-text="p.log_tail"' in client_source:
     fail(client_path, 1, "outbound profile rows must not render the raw multiline log tail")
-if "lastLine(p.log_tail)" not in client_source:
+if "profileIssue(p)" not in client_source or "lastLine(profile.log_tail)" not in client_source:
     fail(client_path, 1, "legacy client errors need a bounded one-line log fallback")
 
 # IPv6 route policy is common enough to be first-class in the outbound profile form. Keep the
@@ -330,14 +343,15 @@ for key in ("include", "exclude", "lan_subnet_ipv6"):
     if f'"{key}"' not in client_api_source:
         fail(client_api_path, 1, f"profile API must serialize {key}")
 
-# The Users table promises tunnel addresses, so it must merge active session IPs from the same
-# /api/clients source as the dashboard instead of displaying configured static values alone.
+# The Users table merges active dual-stack addresses from the per-account summary
+# with the static addresses. The usage API translates legacy worker replies.
 users_path = TEMPLATES / "users.html"
 users_source = users_path.read_text(encoding="utf-8")
-if "apiFetch('api/clients')" not in users_source or "addressRows(u)" not in users_source:
-    fail(users_path, 1, "users table must merge live and fixed tunnel addresses")
-if "session.addresses" not in users_source or "[session.ip]" not in users_source:
-    fail(users_path, 1, "users table must support dual-stack addresses and the legacy primary IP")
+if ("apiFetch('api/usage')" not in users_source or "row.active_addresses" not in users_source
+        or "addressRows(u)" not in users_source):
+    fail(users_path, 1, "users table must merge active and fixed tunnel addresses")
+if "apiFetch('api/clients')" in users_source:
+    fail(users_path, 1, "users table must use the per-account summary for live session data")
 
 control_path = ROOT / "qeli" / "src" / "server" / "control.rs"
 control_source = control_path.read_text(encoding="utf-8")

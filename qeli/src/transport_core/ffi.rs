@@ -787,6 +787,7 @@ pub unsafe extern "C" fn qeli_client_run(
 /// `lengths[0..packet_count]` partitions `packets[0..packets_len]`. A bounded pool may
 /// accept only a prefix; that count is returned in `out_accepted` and `NO_EVENT` tells the
 /// adapter to retry the remaining packets without dropping them.
+/// Packets above the session's slot size are consumed and dropped before copying.
 ///
 /// # Safety
 /// Every non-empty pointer must address the corresponding readable/writable element count.
@@ -1687,6 +1688,26 @@ mod tests {
         assert_eq!(accepted, 2);
         assert_eq!(&*pump.recv_from_tun().await.unwrap(), b"ab");
         assert_eq!(&*pump.recv_from_tun().await.unwrap(), b"cde");
+
+        let mut batch = vec![0; 8192];
+        batch.extend_from_slice(b"ok");
+        let lengths = [8192, 2];
+        assert_eq!(
+            unsafe {
+                qeli_client_tun_push(
+                    handle,
+                    7,
+                    batch.as_ptr(),
+                    batch.len(),
+                    lengths.as_ptr(),
+                    lengths.len(),
+                    &mut accepted,
+                )
+            },
+            OK
+        );
+        assert_eq!(accepted, 2);
+        assert_eq!(&*pump.recv_from_tun().await.unwrap(), b"ok");
 
         let writer = pump.sender_to_tun();
         let mut packet = writer.acquire().await.unwrap();

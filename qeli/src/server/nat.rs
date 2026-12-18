@@ -180,7 +180,7 @@ fn detect_wan_until(
 /// The lease lasts until final worker cleanup; stopping one profile must not flip a
 /// host-global knob off beneath its siblings. A panel-managed client
 /// can therefore stop without restoring `0` underneath an active NAT44/routed server profile.
-fn enable_ip_forward() -> bool {
+pub(super) fn enable_ip_forward() -> bool {
     let path = "/proc/sys/net/ipv4/ip_forward";
     if crate::sysctl::acquire(path, "1", "server-ipv4") {
         log::info!("NAT: net.ipv4.ip_forward is owned for the server worker lifetime");
@@ -1581,6 +1581,30 @@ pub fn cleanup_all() -> anyhow::Result<()> {
         journal::initialize(budget, |rule| remove_exact(rule, budget))?;
     }
     cleanup_all_until(budget, crate::sysctl::recover)
+}
+
+/// External ownership must never attempt recovery in an unidentified namespace.
+/// Only inspect evidence under the usual journal locks, in the same state root.
+pub(crate) fn admit_external() -> anyhow::Result<()> {
+    let path = crate::state_storage::default_state_dir();
+    let directory =
+        crate::state_storage::state_dir::Directory::open_existing(&path).map_err(|error| {
+            anyhow::anyhow!(
+            "[server] firewall = external needs the existing trusted state directory {}: {error}",
+            path.display()
+        )
+        })?;
+    let until = Budget::new().until;
+    let failed = |name, error: anyhow::Error| {
+        anyhow::anyhow!(
+            "[server] firewall = external refused: cannot prove {name} has no pending ownership: {error:#}; keep the journal and complete recovery in the original network namespace and state directory"
+        )
+    };
+    crate::nat_firewall_journal::check_empty_for_external(&directory, until)
+        .map_err(|error| failed("server-firewall.state", error))?;
+    crate::sysctl::check_empty_for_external(&directory, until)
+        .map_err(|error| failed("sysctls.state", error))?;
+    Ok(())
 }
 
 fn cleanup_all_until(

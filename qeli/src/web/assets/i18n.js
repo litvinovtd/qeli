@@ -23,7 +23,7 @@
   // Regex fallbacks for strings with embedded values (tried after exact match).
   const PATTERNS = {
     ru: [
-      [/^mbps must be a whole number between 0 and (\d+) \(got (.+)\); 0 = unlimited$/, "Укажите целое число от 0 до $1 в поле mbps. Получено: $2. Значение 0 снимает ограничение скорости."],
+      [/^mbps must be a whole number between 0 and (\d+) \(got (.+)\)\. Use 0 to inherit the group limit\.$/, "Укажите целое число от 0 до $1 в поле mbps. Получено: $2. Значение 0 включает лимит группы."],
       [/^IP (.+) unblocked(?: \(panel\))?$/, "IP-адрес $1 разблокирован"],
       [/^IP (.+) was not blocked(?: \(panel\))?$/, "IP-адрес $1 отсутствует в списке блокировки"],
       [/^'(.+)' is not a valid IP address$/, "Недопустимый IP-адрес «$1»"],
@@ -52,8 +52,8 @@
       [/^usage counter was not reset because it could not be persisted: (.+)$/, "Счётчик не сброшен из-за ошибки записи: $1"],
       [/^bandwidth for (.+) set to (\d+) Mbps$/, "Лимит скорости пользователя «$1» установлен на $2 Мбит/с"],
       [/^bandwidth for (.+) set to (\d+) Mbps on live session\(s\); users file update could not be confirmed \((.+)\)$/, "Для текущих сессий пользователя «$1» установлен лимит $2 Мбит/с. Не удалось подтвердить обновление файла пользователей: $3"],
-      [/^restored (\d+) file\(s\) into \/etc\/qeli \(pre-restore backup saved to (.+?)\)\. Removed (\d+) item\(s\) not present in the archive\. EXACT restore — files absent from the archive were deleted\. Restart the server to apply\.$/, "Файлы восстановлены в /etc/qeli ($1). Копия перед восстановлением сохранена в $2. Точное восстановление удалило файлы, которых не было в архиве ($3). Перезапустите сервер для применения изменений."],
-      [/^restored (\d+) file\(s\) into \/etc\/qeli \(pre-restore backup saved to (.+?)\)\. This is an OVERLAY — files that exist now but are NOT in the archive were left in place, so anything created after the backup survives\. Re-run with `\?exact=1` for a true rollback\. Restart the server to apply\.$/, "Файлы восстановлены в /etc/qeli ($1). Копия перед восстановлением сохранена в $2. Файлы, созданные после резервного копирования, сохранены. Для точного отката используйте `?exact=1`. Перезапустите сервер для применения изменений."],
+      [/^restored (\d+) file\(s\) into \/etc\/qeli \(pre-restore backup saved to (.+?)\)\. Removed (\d+) item\(s\) not present in the archive\. EXACT restore — files absent from the archive were removed except local operational state and routing hook dependencies\. Restart the server to apply\.$/, "Файлы восстановлены в /etc/qeli ($1). Копия перед восстановлением сохранена в $2. Удалено элементов, отсутствующих в архиве: $3. Служебные файлы и зависимости хуков маршрутизации сохранены. Перезапустите сервер для применения изменений."],
+      [/^restored (\d+) file\(s\) into \/etc\/qeli \(pre-restore backup saved to (.+?)\)\. OVERLAY restore — files in the archive replaced their live copies\. Files absent from the archive were kept\. User records are not merged\. Restart the server to apply\.$/, "Файлы восстановлены в /etc/qeli ($1). Копия перед восстановлением сохранена в $2. Файлы из архива заменили текущие, остальные сохранены. Записи пользователей не объединяются. Перезапустите сервер для применения изменений."],
       [/^`systemctl restart (.+)` exited with (.+) — the server is still running the OLD configuration\. Restart it manually\.$/, "Команда `systemctl restart $1` завершилась со статусом $2. Сервер работает с прежней конфигурацией. Перезапустите его вручную."],
       [/^could not confirm `systemctl restart (.+)` \((.+)\)\. The request may already be queued in systemd; check the service status and journal before retrying\.$/, "Не удалось подтвердить перезапуск $1 ($2). Запрос уже может быть в очереди systemd. Проверьте состояние службы и журнал перед повторной попыткой."],
       [/^source IP locked for (\d+)s after too many failed attempts$/, 'IP-адрес заблокирован на $1 с из-за слишком большого числа неудачных попыток.'],
@@ -93,6 +93,9 @@
       [/^snapshot has (\d+) invalid setting\(s\): (.+)$/, "В снимке есть некорректные параметры ($1): $2"],
       [/^inspect config snapshot (.+): (.+)$/, "Не удалось проверить снимок конфигурации $1: $2"],
       [/^Restart did NOT take effect: ([\s\S]+)$/, detailNotice("Перезапуск не выполнен")],
+      [/^Restart outcome is unconfirmed: ([\s\S]+)$/, detailNotice("Результат перезапуска пока не подтверждён")],
+      [/^Invalid (Telegram|Webhook) log filters: ([\\s\\S]+)$/, "Некорректные правила журнала для $1: $2"],
+      [/^Invalid log filter list: (.+)$/, "Некорректный список правил журнала: $1"],
       [/^Could not load config: ([\s\S]+)$/, detailNotice("Не удалось загрузить конфигурацию")],
       [/^Logout failed: ([\s\S]+)$/, detailNotice("Не удалось выйти из панели")],
       [/^Client log unavailable: ([\s\S]+)$/, detailNotice("Журнал клиента недоступен")],
@@ -113,6 +116,9 @@
       [/^refusing to save a config that conflicts with host networking: ([\s\S]+)$/, detailNotice("Сохранение отменено. Конфигурация конфликтует с сетью хоста")],
       [/^refusing to write a config that conflicts with host networking: ([\s\S]+)$/, detailNotice("Сохранение отменено. Конфигурация конфликтует с сетью хоста")],
       [/^refusing raw config with profile reservations that conflict with existing users: ([\s\S]+)$/, detailNotice("Сохранение отменено. Резервирования в INI конфликтуют с настройками пользователей")],
+      [/^profile '([^']+)': IP address (\S+) is held by DHCP$/, "Профиль «$1». DHCP уже удерживает адрес $2."],
+      [/^profile '([^']+)': IP address (\S+) is in use by another VPN session$/, "Профиль «$1». Адрес $2 занят другой VPN-сессией."],
+      [/^profile '([^']+)': IP address (\S+) is reserved for another user$/, "Профиль «$1». Адрес $2 зарезервирован для другого пользователя."],
       [/^refusing to save without a rollback snapshot: ([\s\S]+)$/, detailNotice("Сохранение отменено. Нужен снимок для отката")],
       [/^write error: ([\s\S]+)$/, detailNotice("Ошибка записи")],
       [/^read error: ([\s\S]+)$/, detailNotice("Ошибка чтения")],
@@ -152,19 +158,33 @@
       [/^● Online ×(\d+)$/, '● В сети ×$1'],
       [/^(\d+) outbound packet\(s\) were dropped by server backpressure\.$/, '$1 исходящих пакетов потеряно из-за backpressure сервера.'],
       [/^The server dropped (\d+) packet\(s\) in current sessions\.$/, 'Сервер отбросил пакеты в текущих сессиях ($1).'],
+      [/^The server dropped (\d+) packet\(s\) in the last 60 s\.$/, 'Сервер отбросил пакеты за последние 60 секунд ($1).'],
     ],
   };
 
   // English-string -> translation. 'en' is identity (no entry needed).
   const DICT = {
     ru: {
+      "Saved and running settings could not be compared. Reload to check pending changes.": "Не удалось сравнить сохранённые и действующие настройки. Обновите данные для проверки ожидающих изменений.",
+      "Unverified": "Не проверен",
+      "Profile settings are unavailable. The effective reservation is unknown.": "Настройки профилей недоступны. Действующий резерв адреса неизвестен.",
+      "Profile saved. Restart failed:": "Профиль сохранён. Перезапуск отклонён:",
+      "Profile saved; restart unconfirmed": "Профиль сохранён; перезапуск не подтверждён",
+      "{} profile saved; restart refused": "Профиль {} сохранён; перезапуск отклонён",
+      "Restart request timed out before it could be sent.": "Время ожидания истекло до отправки команды перезапуска.",
+      "Saved settings are shown; the running settings are unavailable.": "Показаны сохранённые настройки; действующие настройки недоступны.",
+      "Saved profile settings differ from the running worker. Restart to apply them.": "Сохранённые настройки профиля отличаются от действующих. Для применения нужен перезапуск.",
+      "Running profile settings are unavailable. Saved settings are shown.": "Действующие настройки профиля недоступны. Показаны сохранённые настройки.",
+      "Pending restart": "Ожидает перезапуска",
+
+
       // Status, banner and action messages.
       "Quick Start saved the INI, but panel settings were not applied live; inspect the current INI and server logs before restarting.": "Быстрый старт сохранил файл INI. Настройки панели пока не применились. Проверьте конфигурацию и журнал сервера перед перезапуском.",
       "Existing profile enabled; credentials preserved and requested IP mode applied.": "Существующий профиль включён, режим IP применён. Данные для входа сохранены.",
       "config saved, but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting.": "Конфигурация сохранена. Пока действуют прежние настройки входа в панель. Проверьте файл INI и журнал сервера перед повторной попыткой или перезапуском.",
-      "config saved. A startup-only setting changed (panel listener, session-key source, auth.users_file or logging settings) — apply it with a FULL restart using `Apply & Restart` or `systemctl restart qeli`.": "Конфигурация сохранена. Чтобы применить изменённые параметры запуска, используйте «Применить и перезапустить» или `systemctl restart qeli`. Это касается адреса панели, источника ключа сессий, auth.users_file и настроек журнала.",
+      "config saved. A startup-only setting changed (panel listener, session-key source, auth.users_file, server.firewall or logging settings) — apply it with a FULL restart using the panel restart action or `systemctl restart qeli`.": "Конфигурация сохранена. Для применения параметров запуска перезапустите сервер из панели или командой `systemctl restart qeli`.",
       "raw config saved (comments preserved), but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting.": "Файл INI и комментарии сохранены. Пока действуют прежние настройки входа в панель. Проверьте конфигурацию и журнал сервера перед повторной попыткой или перезапуском.",
-      "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file or logging settings); apply it with a FULL restart using `Apply & Restart` or `systemctl restart qeli`.": "Файл INI и комментарии сохранены. Чтобы применить изменённые параметры запуска, используйте «Применить и перезапустить» или `systemctl restart qeli`. Это касается адреса панели, источника ключа сессий, auth.users_file и настроек журнала.",
+      "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file, server.firewall or logging settings); apply it with a FULL restart using the panel restart action or `systemctl restart qeli`.": "Файл INI и комментарии сохранены. Для применения параметров запуска перезапустите сервер из панели или командой `systemctl restart qeli`.",
       "Configuration snapshot restored, but panel settings were not applied live; inspect the current INI and server logs before restarting.": "Снимок конфигурации восстановлен. Настройки панели пока не применились. Проверьте файл INI и журнал сервера перед перезапуском.",
       "Cannot read the current server configuration": "Не удалось прочитать текущую конфигурацию сервера",
       "cannot read the current server configuration": "Не удалось прочитать текущую конфигурацию сервера",
@@ -233,12 +253,22 @@
       "Failed to save group": "Не удалось сохранить группу",
       "Group deleted": "Группа удалена",
       "{}: {} completed, {} failed": "{}: выполнено — {}, с ошибками — {}",
+      "{}: {} completed, {} awaiting worker confirmation, {} failed": "{}: выполнено — {}, ждут подтверждения воркера — {}, с ошибками — {}",
       "Imported \"{}\"": "Импортирован профиль «{}»",
       "set the bot token and chat id first": "Сначала укажите токен бота и ID чата",
       "Telegram token/chat id exceeds 512/128 bytes": "Токен Telegram или ID чата превышает лимит в 512 или 128 байт соответственно",
       "webhook URL exceeds 4096 bytes": "URL вебхука превышает 4096 байт",
       "notification payload exceeds 32 KiB": "Размер уведомления превышает 32 КиБ",
       "notification queue is full": "Очередь уведомлений переполнена",
+      "notification service is stopping": "Служба уведомлений останавливается",
+      "notification delivery cancelled": "Отправка уведомления отменена",
+      "notification delivery timed out (including queue wait)": "Истекло время отправки уведомления с учётом ожидания в очереди",
+      "cannot resolve host": "Не удалось разрешить имя хоста",
+      "no usable destination address": "Нет доступного адреса получателя",
+      "unterminated IPv6 host": "В IPv6-адресе отсутствует закрывающая скобка",
+      "invalid IPv6 host": "Некорректный IPv6-адрес",
+      "invalid authority after IPv6 host": "Некорректный порт после IPv6-адреса",
+      "invalid port": "Некорректный порт",
       "timed out": "Истекло время ожидания",
       "refused: destination resolves to a private/loopback/link-local address": "Отправка отклонена. Адрес получателя относится к частной, петлевой или локальной сети.",
       "host did not resolve": "Не удалось разрешить имя хоста",
@@ -272,14 +302,40 @@
       "Gateway is unavailable": "Шлюз недоступен",
       "Log contents": "Разделы журнала",
       "Server log": "Журнал сервера",
+      "Saved changes": "Сохранённые изменения",
+      "Parameter": "Параметр",
+      "Before": "До",
+      "After": "После",
+      "Not set": "Не задано",
+      "Hidden": "Скрыто",
+      "Present": "Существует",
+      "Empty value": "Пустое значение",
+      "Some changes were omitted to keep the journal compact.": "Часть изменений опущена для ограничения размера журнала.",
+      "Change details unavailable.": "Подробности изменений недоступны.",
+      "The journal keeps up to 200 recent actions. Details are available for newly recorded changes.": "Журнал хранит до 200 последних действий. Подробности доступны для новых записей.",
+      "Showing {}–{} of {} actions": "Показано {}–{} из {} действий",
+      "Administrative actions pages": "Страницы действий администратора",
+      "Accepted": "Выполнено",
+      "Create user": "Создание пользователя",
+      "Enable user": "Включение пользователя",
+      "Full restart": "Полный перезапуск",
+      "Restore backup": "Восстановление резервной копии",
       "Administrative actions": "Действия администратора",
       "Search actions…": "Поиск действий…",
       "No matching actions": "Подходящих действий нет",
       "API token {}": "Токен API {}",
       "Panel administrator": "Администратор панели",
       "Response received": "Ответ получен",
+      "Saved without worker confirmation": "Сохранено без подтверждения воркером",
+      "Published, durability unconfirmed": "Файлы заменены, сохранность после сбоя не подтверждена",
+      "Restore may be partially applied": "Архив мог быть применён частично",
+      "Group revision unavailable. Reload before editing.": "Ревизия группы недоступна. Обновите список перед изменением.",
+      "The group changed or was removed. Reload and review before retrying.": "Группа изменена или удалена. Обновите список и проверьте запись перед повтором.",
+      "Reload the user before authorizing a password reset.": "Обновите запись пользователя перед подтверждением сброса пароля.",
       "Operation journal unavailable": "Журнал действий недоступен",
       "Update user": "Изменение пользователя",
+      "Issue connection link": "Выдача ссылки подключения",
+      "Reset password and issue connection link": "Сброс пароля и выдача ссылки подключения",
       "Save group": "Сохранение группы",
       "Save configuration": "Сохранение конфигурации",
       "Apply Quick Start": "Применение быстрого старта",
@@ -315,6 +371,8 @@
       "This token has expired. Issue a new token.": "Срок действия токена истёк. Выпустите новый.",
       "VPN worker unavailable": "Обработчик VPN недоступен",
       "VPN worker recovered": "Обработчик VPN восстановился",
+      "VPN access revoked": "Доступ к VPN отозван",
+      "An active session ended because the account lost access to the profile.": "Активная сессия завершилась после отзыва доступа учётной записи к профилю.",
       "The VPN worker has not responded for at least 30 seconds.": "Обработчик VPN не отвечает не менее 30 секунд.",
       "The VPN worker responds again after an outage.": "Обработчик VPN снова отвечает после сбоя.",
       "Delivery history": "История отправок",
@@ -425,6 +483,8 @@
       "Profiles needing attention": "Профили требуют внимания",
       "Has active sessions": "Есть сессии",
       "No active sessions": "Без активных сессий",
+      "Session totals unavailable": "Сводка сессий недоступна",
+      "Session totals are temporarily unavailable.": "Сводка по сессиям временно недоступна.",
       "Loading profiles…": "Загружаем профили…",
       "No transport profiles configured.": "Транспортные профили не настроены.",
       "Session traffic": "Трафик сессий",
@@ -433,6 +493,8 @@
       "Profile details": "Подробности профиля",
       "Overview": "Обзор",
       "Packets dropped by server": "Пакеты отброшены сервером",
+      "Packets dropped by server in the last 60 s": "Отброшено сервером за 60 с",
+      "Warnings and notes": "Предупреждения и примечания",
       "Traffic and drops cover currently connected sessions.": "Трафик и отброшенные пакеты учитываются по текущим сессиям.",
       "UDP receive queue": "Очередь приёма UDP",
       "Peak queue depth": "Пиковая глубина очереди",
@@ -569,9 +631,13 @@
       'Dismiss': 'Скрыть',
       'Copy': 'Копировать',
       'Copy command': 'Копировать команду',
+      'Copy link': 'Скопировать ссылку',
+      'Copy short ID': 'Скопировать Short ID',
+      'Copy obfuscation key': 'Скопировать ключ обфускации',
       'Command copied': 'Команда скопирована',
-      'Run on the server to update — qeli never installs anything itself.':
-        'Выполните на сервере для обновления — qeli сам ничего не устанавливает.',
+      'Run from the updater directory on the Linux host.':
+        'Запустите из папки со скриптом на Linux-хосте.',
+      'Update instructions': 'Инструкция по обновлению',
       'Copy failed': 'Не удалось скопировать',
 
       // ── login ──
@@ -713,6 +779,8 @@
       'Failed to load transport health: ': 'Не удалось загрузить состояние транспорта: ',
       'The data-plane worker is unavailable; this profile cannot accept tunnels.':
         'Рабочий процесс data plane недоступен; профиль не может принимать туннели.',
+      "This profile's listeners are not ready. Check the server log.":
+        'Слушатели этого профиля не готовы. Проверьте журнал сервера.',
       'NAT is enabled but iptables is unavailable; full-tunnel internet egress will fail.':
         'NAT включён, но iptables недоступен; выход в интернет через full-tunnel не заработает.',
       'UDP receive buffering is automatic but starts from the OS default; verify kernel buffer ceilings under load.':
@@ -739,6 +807,8 @@
       'Error or retrying': 'Ошибка или повтор подключения',
       'Process running; connecting': 'Процесс запущен, идёт подключение',
       'Telemetry outdated': 'Данные диагностики устарели',
+      'Network cleanup unconfirmed': 'Очистка сети не подтверждена',
+      'Some diagnostic details were omitted to fit the report.': 'Часть подробностей не поместилась в отчёт.',
       'Starting client': 'Запуск клиента',
       'Connecting and authenticating': 'Подключение и авторизация',
       'Applying network plan': 'Применение сетевого плана',
@@ -829,6 +899,7 @@
       'Kick': 'Отключить',
       'Set Bandwidth': 'Ограничение полосы',
       'Limit (Mbps) — 0 = unlimited': 'Лимит (Мбит/с) — 0 = без лимита',
+      'Limit (Mbps) — 0 = inherit group or unlimited': 'Лимит (Мбит/с) — 0 = из группы или без лимита',
       'Apply': 'Применить',
       'Cancel': 'Отмена',
       'clients': 'клиентов',
@@ -875,14 +946,14 @@
       'Restore': 'Восстановить',
       'Set up': 'Настроить',
       'Exact': 'Точное',
-      'Overlay (safe)': 'Наложением (безопасно)',
+      'Restore as overlay': 'Восстановить наложением',
       'Unblock all': 'Разблокировать все',
       'Remove profile': 'Удалить профиль',
       'Kick client': 'Отключить клиента',
       'Delete client profile': 'Удалить клиентский профиль',
       'Rotate identity key': 'Перевыпустить ключ идентичности',
       'Restore /etc/qeli': 'Восстановить /etc/qeli',
-      'Exact restore?': 'Точное восстановление?',
+      'Restore exactly': 'Точное восстановление',
       'Set up and restart': 'Настроить и перезапустить',
       // Dialog bodies. The template is the key; `{}` is filled by qeliTf() AFTER lookup,
       // because a composed sentence ("Delete user \"bob\"?") matches nothing.
@@ -1008,10 +1079,10 @@
         'Этот профиль уже существует. Быстрый старт сохранит его учётные данные и ручные настройки, включит его и перезапустит сервер.',
       'Every client of this profile must update its pinned server key, and a restart is needed for it to take effect.':
         'Каждый клиент этого профиля должен обновить запиненный ключ сервера; для применения нужен перезапуск.',
-      'This OVERWRITES the current config, users and identity keys. A pre-restore snapshot is saved on the server first. A restart is needed to apply.':
-        'Это ПЕРЕЗАПИШЕТ текущий конфиг, пользователей и ключи идентичности. Перед восстановлением на сервере сохраняется снимок. Для применения нужен перезапуск.',
-      'Exact — DELETE anything in /etc/qeli that is not in this archive. Profiles and users created after the backup are lost, recoverable only from the pre-restore snapshot.\n\nOverlay — keep those files (safe).':
-        'Точное — УДАЛИТЬ всё в /etc/qeli, чего нет в архиве. Профили и пользователи, созданные после бэкапа, будут потеряны и восстановимы только из предвосстановительного снимка.\n\nНаложением — сохранить эти файлы (безопасно).',
+      'Both modes replace files from the archive, including the entire users database. Accounts added after the backup can be lost. The server saves a snapshot first. Restart to apply.':
+        'В обоих режимах файлы из архива заменяют текущие, включая всю базу пользователей. Учётные записи, добавленные после создания копии, могут быть потеряны. Сервер сначала сохранит снимок. Для применения нужен перезапуск.',
+      'Overlay keeps files absent from the archive. Exact removes them, including nested files, and preserves local operational state and routing hook dependencies.':
+        'Наложение сохраняет файлы, которых нет в архиве. Точное восстановление удаляет их, включая вложенные файлы, и сохраняет служебные файлы и зависимости хуков маршрутизации.',
       'Disable user': 'Отключить пользователя',
       'Delete user': 'Удалить пользователя',
       'Delete group': 'Удалить группу',
@@ -1026,6 +1097,50 @@
       'Hash': 'Хешировать',
       'Password hashed with argon2id': 'Пароль захеширован argon2id',
       'Static IPv4': 'Статический IPv4',
+      'IP reservations by profile': 'Резерв IP по профилям',
+      'User settings sections': 'Разделы настроек пользователя',
+      'General': 'Основное',
+      'IP reservations': 'Резерв IP',
+      'Reload reservations': 'Обновить',
+      "These addresses are saved in the selected profiles' IP pools. Empty fields use dynamic assignment unless a legacy account address is set.": 'Адреса сохраняются в пулах выбранных профилей. Пустое поле означает динамическую выдачу, если не задан прежний адрес аккаунта.',
+      'Loading reservations…': 'Загрузка адресов…',
+      'Reload reservations to read the current profile configuration.': 'Нажмите «Обновить», чтобы загрузить адреса из конфигурации профилей.',
+      "Add IP reservations in the user's editor after creating the account.": 'После создания учётной записи можно зарезервировать IP-адреса в карточке пользователя.',
+      'No profiles available for this user.': 'Нет доступных профилей для этого пользователя.',
+      'Profile not allowed': 'Нет доступа к профилю',
+      'Dynamic IP': 'Динамический IP',
+      'Not enabled': 'Не включён',
+      'Save reservations': 'Сохранить',
+      'Save user IP reservations': 'Сохранение зарезервированных IP-адресов пользователя',
+      'Changes take effect after a server restart.': 'Изменения вступят в силу после перезапуска сервера.',
+      'New addresses are assigned on the next connection.': 'Новые адреса будут выданы при следующем подключении.',
+      'IP addresses saved. New addresses are assigned on the next connection.': 'IP-адреса сохранены. Новые адреса будут выданы при следующем подключении.',
+      'IP reservation changes were written, but durable storage could not be confirmed.': 'Изменения IP-адресов записаны, но сервер не подтвердил их сохранность на диске.',
+      'Reservations saved. Running pools were updated. The remaining changes require a restart.': 'IP-адреса сохранены. Действующие пулы обновлены. Для остальных изменений нужен перезапуск.',
+      'The VPN worker is busy. Retry saving the reserved addresses.': 'Воркер VPN занят. Повторите сохранение адресов.',
+      'Reservations saved. Restart the server to apply.': 'IP-адреса сохранены. Чтобы применить изменения, перезапустите сервер.',
+      'Discard unsaved reservation changes?': 'Отменить несохранённые изменения IP-адресов?',
+      'No reservation changes were needed.': 'Эти IP-адреса уже сохранены.',
+      'Save was not confirmed. Reload the addresses to check the result.': 'Сервер не подтвердил сохранение. Нажмите «Обновить», чтобы проверить адреса.',
+      'Profile revision unavailable. Reload before connecting.': 'Ревизия профиля недоступна. Обновите список перед подключением.',
+      'The client profile changed. Reload and review it before connecting.': 'Профиль клиента изменился. Обновите список и проверьте настройки перед подключением.',
+      'Connect full tunnel': 'Подключить полный туннель',
+      'Token revision unavailable. Reload the list before continuing.': 'Ревизия токена недоступна. Обновите список перед продолжением.',
+      'The API token changed or was removed. Reload the token list before retrying.': 'Токен API изменён или удалён. Обновите список перед повтором.',
+      'Panel online; VPN worker unavailable': 'Панель доступна, VPN-воркер недоступен',
+      'Restore may be partially applied. Check the current files before retrying or restarting.': 'Восстановление могло примениться частично. Проверьте текущие файлы перед повтором или перезапуском.',
+      'Copy snapshot path': 'Скопировать путь к снимку',
+      'Discard unsaved lockout policy changes and reload the current settings?': 'Отменить несохранённые изменения политики блокировок и перечитать настройки?',
+      'JavaScript is required to sign in to the panel.': 'Для входа в панель нужен JavaScript.',
+      'Save or discard the reservation changes separately first.': 'Сначала сохраните или отмените изменения на вкладке «Резерв IP».',
+      'Networks and routes': 'Сети и маршруты',
+      'One reservation per user in this profile. Set IPv4, IPv6 or both; empty fields use dynamic assignment unless a legacy account address is set.': 'Одна резервация на пользователя в этом профиле. Укажите IPv4, IPv6 или оба. Пустые поля означают динамическую выдачу, если не задан прежний адрес аккаунта.',
+      'Remove reservation': 'Удалить резервацию',
+      'Add reservation': 'Добавить резервацию',
+      'Enter at least one IP address.': 'Укажите хотя бы один IP-адрес.',
+      'Use a valid username without an existing reservation.': 'Укажите корректный логин, для которого ещё нет резервации.',
+      'Add or cancel the new reservation before saving configuration.': 'Добавьте или отмените новую резервацию перед сохранением конфигурации.',
+      'Finish or cancel the reservation draft in its profile first.': 'Сначала добавьте или отмените черновик резервации в его профиле.',
       '0 = from group': '0 = из группы',
       'IP addresses are optional.': 'IP-адреса необязательны.',
       'Optional': 'Необязательно',
@@ -1077,6 +1192,22 @@
       'Scan the QR with the qeli app, or paste the link to import the profile.':
         'Отсканируйте QR в приложении qeli или вставьте ссылку, чтобы импортировать профиль.',
       'Generate QR': 'Сгенерировать QR',
+      'QR code unavailable. Paste the link into the Qeli app to import the profile.':
+        'QR-код недоступен. Вставьте ссылку в приложение Qeli, чтобы импортировать профиль.',
+      'Select profile': 'Выберите профиль',
+      'Generate link': 'Создать ссылку',
+      'No allowed profiles are configured for this user.': 'Для этого пользователя нет доступных профилей.',
+      'This profile is disabled. Enable it and restart the VPN worker before using the link.':
+        'Профиль отключён. Включите его и перезапустите VPN-воркер перед использованием ссылки.',
+      'New password for future connections': 'Новый пароль для следующих подключений',
+      'VPN worker is unavailable. Try again when it is running.':
+        'VPN-воркер недоступен. Повторите запрос после его запуска.',
+      'auth.users_file has changed. Restart the VPN worker to apply the new users file.':
+        'Путь auth.users_file изменился. Перезапустите VPN-воркер, чтобы он прочитал новый файл пользователей.',
+      'Automatic copying failed. Copy the selected link manually.':
+        'Не удалось скопировать автоматически. Скопируйте выделенную ссылку вручную.',
+      'No recoverable password for this user. Reset to issue a new config. The previous password will stop working for new connections.':
+        'Пароль пользователя нельзя восстановить. Сбросьте его, чтобы выдать новую конфигурацию. При новых подключениях прежний пароль перестанет действовать.',
       '(plaintext)': '(открытым текстом)',
       'Issues a connection link/QR for an': 'Создаёт ссылку/QR подключения для',
       'user from the password stored on the server —': 'пользователя из сохранённого на сервере пароля —',
@@ -1084,6 +1215,7 @@
       ', and it does': ', и это',
       'change the password.': 'меняет пароль.',
       'Reset password & issue config': 'Сбросить пароль и выдать конфиг',
+      'Resetting password…': 'Сбрасываем пароль…',
       'No stored password for this user — reset to issue a config?': 'Для этого пользователя нет сохранённого пароля — сбросить, чтобы выдать конфиг?',
       'Password was reset.': 'Пароль сброшен.',
       'New password:': 'Новый пароль:',
@@ -1125,8 +1257,8 @@
       'Failed to load history': 'Не удалось загрузить историю',
       'Unknown time': 'Время неизвестно',
       'Restore configuration snapshot': 'Восстановление снимка конфигурации',
-      'Restore the snapshot from {}?\n\nThe current config will be snapshotted first. A restart is required to apply the restored version.':
-        'Восстановить снимок от {}?\n\nСначала будет сохранён снимок текущего конфига. Для применения восстановленной версии нужен перезапуск.',
+      'Restore the snapshot from {}?\n\nThe current config will be snapshotted first. Compatible changes are applied without restarting.':
+        'Восстановить снимок от {}?\n\nСначала будет сохранён снимок текущей конфигурации. Совместимые изменения применятся без перезапуска.',
       'Restore snapshot': 'Восстановить снимок',
       'Restore failed': 'Не удалось восстановить',
       'Snapshot restored': 'Снимок восстановлен',
@@ -1141,6 +1273,7 @@
       'Quick Start profile created.': 'Профиль Quick Start создан.',
       'Save to Disk': 'Сохранить на диск',
       'Apply & Restart': 'Применить и перезапустить',
+      'Restart server': 'Перезапустить сервер',
       'Restarting…': 'Перезапуск…',
       'writes the config (applied on next restart).': 'записывает конфиг (применится при следующем перезапуске).',
       'saves and restarts the server now so changes go live immediately.':
@@ -1148,14 +1281,10 @@
       // config action buttons — tooltips + inline help (3-button layout)
       'Reload the config from disk (discards unsaved edits)':
         'Перечитать конфиг с диска (несохранённые правки отбрасываются)',
-      'Save and do a full systemctl restart — applies everything, including panel-socket changes (web.bind/port/tls/enabled). Your login survives if web.persist_session_key is on (default).':
-        'Сохранить и выполнить полный systemctl restart — применяет всё, включая изменения сокета панели (web.bind/port/tls/enabled). Сессия входа сохранится, если включён web.persist_session_key (по умолчанию).',
-      'writes the config to disk (applied on next restart);':
-        'записывает конфиг на диск (применится при следующем перезапуске);',
-      're-reads it from disk (discards unsaved edits).':
-        'перечитывает его с диска (несохранённые правки отбрасываются).',
-      'saves and does a full systemctl restart — applies everything, including panel-socket changes (web.bind/port/tls/enabled); your login survives if web.persist_session_key is on (default).':
-        'сохраняет и выполняет полный systemctl restart — применяет всё, включая изменения сокета панели (web.bind/port/tls/enabled); сессия входа сохранится, если включён web.persist_session_key (по умолчанию).',
+      'Save changes and confirm any required restart': 'Сохранить изменения и при необходимости подтвердить перезапуск',
+      'Restart the server and disconnect active VPN sessions': 'Перезапустить сервер и завершить активные VPN-подключения',
+      'Saving applies compatible changes immediately. If other changes require a restart, the panel asks before disconnecting active sessions.': 'Совместимые изменения применяются при сохранении. Если другим настройкам нужен перезапуск, панель запросит подтверждение перед отключением активных сессий.',
+      'Restarting the server disconnects active VPN sessions. Continue?': 'При перезапуске сервера активные VPN-подключения оборвутся. Продолжить?',
       'Global': 'Общие',
       'Settings': 'Настройки',
       'General settings': 'Общие настройки',
@@ -1279,7 +1408,7 @@
       'Obfuscation': 'Обфускация',
 
       // ── config: logging ──
-      'Log level': 'Уровень логов',
+      'Log level': 'Уровень журнала',
       'Minimum severity level to record': 'Минимальный уровень для записи',
       'error — only errors': 'error — только ошибки',
       'warn — errors and warnings': 'warn — ошибки и предупреждения',
@@ -1370,6 +1499,12 @@
       'Resume pair': 'Снять запрет для пары',
       'No direct peer grants or invitations': 'Нет прямых разрешений или приглашений',
       'Renewals': 'Продления',
+      'Client report age': 'Возраст отчёта',
+      'Peer traffic': 'Трафик',
+      'Server path bytes': 'В серверный путь',
+      'Cipher': 'Шифр',
+      'No data': 'Нет данных',
+      'Cipher reports differ': 'Отчёты о шифре расходятся',
       'Direct peer pages': 'Страницы прямых подключений',
       'Direct path since': 'Прямой путь с',
       'Announced external address': 'Заявленный внешний адрес',
@@ -1407,6 +1542,48 @@
       'Forward private networks': 'Проброс приватных сетей',
       'Route traffic to 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 through VPN': 'Маршрутизировать 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 через VPN',
       'NAT masquerade': 'Маскарадинг NAT',
+      'Firewall': 'Фаервол',
+      'Firewall mode': 'Режим фаервола',
+      'Inter-profile access': 'Доступ между профилями',
+      'Inter-profile exceptions affected: {}': 'Затронуто межпрофильных исключений: {}',
+      'Rename profile': 'Переименовать профиль',
+      'Rename profile "{}" to "{}"?': 'Переименовать профиль «{}» в «{}»?',
+      'Rename and remove exceptions': 'Переименовать и удалить исключения',
+      'Rename and keep exceptions': 'Переименовать и сохранить исключения',
+      'These exceptions will be removed.': 'Эти исключения будут удалены.',
+      'Remove profile and exceptions': 'Удалить профиль и исключения',
+      'Isolate clients on different profiles': 'Изолировать клиентов разных профилей',
+      'Qeli blocks traffic between profiles without changing the system firewall. Same-profile client access is configured separately.':
+        'Qeli блокирует трафик между профилями без изменения системного фаервола. Доступ внутри профиля настраивается отдельно.',
+      'Exceptions are bidirectional and apply to the two named accounts only. Save and restart the VPN worker to apply.':
+        'Исключения двусторонние и действуют только для двух указанных пользователей. Для применения сохраните настройки и перезапустите VPN-воркер.',
+      'Inter-profile exception': 'Исключение между профилями',
+      "Select user": "Выберите пользователя",
+      "Left profile": "Профиль слева",
+      "Left user": "Пользователь слева",
+      "Right profile": "Профиль справа",
+      "Right user": "Пользователь справа",
+      "Reload users": "Обновить пользователей",
+      "Loading users…": "Загрузка пользователей…",
+      "Could not load users. Retry to select accounts.": "Не удалось загрузить пользователей. Обновите список для выбора.",
+      "Select a profile and user on both sides of each exception.": "Выберите профиль и пользователя с обеих сторон каждого исключения.",
+      "Select two different profiles for an exception.": "Выберите два разных профиля для исключения.",
+      "This inter-profile exception is already listed.": "Это исключение между профилями уже добавлено.",
+      "A selected profile or user is unavailable. The saved exception is preserved.": "Выбранный профиль или пользователь недоступен. Сохранённое исключение оставлено без изменений.",
+      'Add peer pair': 'Добавить пару пиров',
+      'managed — Qeli (default)': 'managed — управляет Qeli (по умолчанию)',
+      'external — host or router': 'external — управляет хост или маршрутизатор',
+      'Applies to all profiles. In external mode, configure firewall, NAT and forwarding outside Qeli.':
+        'Действует для всех профилей. В режиме external настройте фаервол, NAT и форвардинг вне Qeli.',
+      'Changing this mode requires a full restart of Qeli, not just of the VPN worker.':
+        'Для смены режима нужен полный перезапуск Qeli. Перезапуска одного VPN-воркера недостаточно.',
+      'Full Qeli restart pending.': 'Требуется полный перезапуск Qeli.',
+      'Use Apply & Restart on systemd, or restart the entire container.':
+        'Для systemd нажмите «Применить и перезапустить». Если Qeli в контейнере — перезапустите весь контейнер.',
+      'External firewall: NAT and forwarding values are saved but not applied by Qeli.':
+        'Внешний фаервол: настройки NAT и форвардинга сохраняются, но Qeli их не применяет.',
+      'Firewall external: Qeli does not apply NAT or forwarding settings.':
+        'Внешний фаервол: Qeli не применяет настройки NAT и форвардинга.',
       "MASQUERADE client traffic through the server's internet interface": 'MASQUERADE трафика клиентов через интернет-интерфейс сервера',
       'Interface:': 'Интерфейс:',
       'Pushed routes': 'Проброшенные маршруты',
@@ -1735,7 +1912,7 @@
 
       // ── i18n audit: nav / dashboard / logs / users ──
       'Quick start': 'Быстрый старт',
-      'Download /etc/qeli backup (.tar.gz)': 'Скачать бэкап /etc/qeli (.tar.gz)',
+      'Download /etc/qeli backup (.tar.gz). Local routing hook files are excluded.': 'Скачать резервную копию /etc/qeli (.tar.gz). Локальные файлы хуков маршрутизации исключены.',
       'Restore /etc/qeli from a backup .tar.gz': 'Восстановить /etc/qeli из бэкапа .tar.gz',
       '100 lines': '100 строк',
       '200 lines': '200 строк',
@@ -1821,7 +1998,17 @@
       'Test delivery failed': 'Доставить пробное уведомление не удалось',
       'Saving…': 'Сохраняем…',
       'No events selected': 'События не выбраны',
-      'Select at least one event for automatic delivery.': 'Выберите хотя бы одно событие для автоматической отправки.',
+      'Select an event or add a log rule for automatic delivery.': 'Выберите событие или добавьте правило журнала для автоматической отправки.',
+      'Server log rules': 'Правила журнала сервера',
+      '+ Add rule': '+ Добавить правило',
+      'Leave the expression empty to forward every message at the selected level.':
+        'Оставьте выражение пустым, чтобы отправлять все сообщения выбранного уровня.',
+      'No log rules configured for this channel.': 'Для этого канала правила журнала не настроены.',
+      'Any level': 'Все уровни',
+      'Regular expression': 'Регулярное выражение',
+      'Remove log rule': 'Удалить правило журнала',
+      'Dropped log messages': 'Пропущено сообщений журнала',
+      'Log entry': 'Запись журнала',
       'Notification settings changed while saving; reload and retry': 'Настройки уведомлений изменились. Обновите их и повторите сохранение.',
       'Webhook is enabled but its URL is empty': 'Автоотправка через webhook включена. Укажите URL.',
       'Bot token': 'Токен бота',
@@ -1881,6 +2068,11 @@
       'VPN authentication': 'Аутентификация VPN',
       'Panel login': 'Вход в панель',
       'Saved — applied live': 'Сохранено — применено на лету',
+      'Configuration saved and applied without restarting. Existing sessions were kept.': 'Конфигурация сохранена и применена без перезапуска. Активные подключения сохранены.',
+      'Compatible settings applied without restarting. Other changes still require a restart.': 'Совместимые настройки применены без перезапуска. Для остальных изменений нужен перезапуск.',
+      'Configuration saved. A restart is required to apply these changes.': 'Конфигурация сохранена. Для применения этих изменений нужен перезапуск.',
+      'Configuration published, but durable storage could not be confirmed.': 'Конфигурация записана, но сервер не подтвердил её сохранность на диске.',
+      'Configuration save was not confirmed. Reload the current configuration before retrying.': 'Сервер не подтвердил сохранение. Загрузите текущую конфигурацию перед повторной попыткой.',
       'Saved — VPN reload requested': 'Сохранено — запрошено обновление VPN worker',
       'Saved — VPN policy awaits worker restart': 'Сохранено — VPN-политика применится при следующем запуске worker',
       'Saved panel policy is not active; check INI and logs before restart': 'Сохранённая политика панели не действует; проверьте INI и журнал перед рестартом',
@@ -1912,6 +2104,8 @@
 
       // ── theme ──
       'Theme': 'Тема',
+      'System': 'Системная',
+      'Interface preferences': 'Настройки интерфейса',
       'Dark': 'Тёмная',
       'Light': 'Светлая',
 
@@ -2094,6 +2288,8 @@
       'Applied via worker restart (container — systemctl not available)':
         'Применено через перезапуск воркера (контейнер — systemctl недоступен)',
       'Restart failed': 'Перезапуск не удался',
+      'Could not confirm the requested configuration revision.': 'Не удалось подтвердить, что запущена нужная ревизия конфигурации.',
+      'The saved configuration changed before restart. Reload and review it before applying.': 'Сохранённая конфигурация изменилась до перезапуска. Обновите её и проверьте перед применением.',
 
       // ── 0.8.0 roaming / recordizer / dual-stack UI ──
       'Session Roaming': 'Роуминг сессии',
@@ -2338,6 +2534,7 @@
     }
     observer.disconnect();
     try {
+      syncLanguageButtons();
       walk(document.body);
       fitSelects(document);
     } finally {
@@ -2354,17 +2551,29 @@
     requestAnimationFrame(() => { scheduled = false; apply(); });
   }
 
-  function populateSelect() {
-    const sel = document.getElementById('qeli-lang');
-    if (!sel) return;
-    sel.innerHTML = '';
-    for (const l of LANGS) {
-      const o = document.createElement('option');
-      o.value = l.code; o.textContent = l.name;
-      if (l.code === lang) o.selected = true;
-      sel.appendChild(o);
-    }
-    sel.addEventListener('change', () => window.setQeliLang(sel.value));
+  function syncLanguageButtons() {
+    document.querySelectorAll('[data-qeli-language]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.qeliLanguage === lang));
+    });
+  }
+
+  function populateLanguageButtons() {
+    document.querySelectorAll('[data-qeli-language-controls]').forEach(group => {
+      group.innerHTML = '';
+      for (const language of LANGS) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'dui-btn dui-btn-sm dui-btn-ghost sidebar-choice sidebar-language-choice';
+        button.dataset.qeliLanguage = language.code;
+        button.setAttribute('data-i18n-skip', '');
+        button.lang = language.code;
+        button.textContent = language.code.toUpperCase();
+        button.setAttribute('aria-label', language.name);
+        button.title = language.name;
+        button.addEventListener('click', () => window.setQeliLang(language.code));
+        group.appendChild(button);
+      }
+    });
   }
 
   window.QELI_LANGS = LANGS;
@@ -2398,7 +2607,7 @@
   }
 
   function start() {
-    populateSelect();
+    populateLanguageButtons();
     observer = new MutationObserver(() => schedule());
     apply();
     // Re-translate once more after Alpine's initial x-text/x-for render lands,

@@ -223,7 +223,6 @@ data class VpnConfig(
         const val MTU_MIN = 576
         const val MTU_MAX = 16602
         const val AUTH_CRED_BUDGET = 1114
-        fun mtuInRange(mtu: Int): Boolean = com.qeli.ConfigCore.policy("mtu",org.json.JSONObject().put("value",mtu)).getBoolean("value")
         fun parse(text: String): VpnConfig = ConfigProjection.parse(text).also { it.validate() }
         fun fromIni(text: String): VpnConfig = ConfigProjection.parse(text)
         fun fromQeliUri(text: String): VpnConfig = ConfigProjection.parse(text)

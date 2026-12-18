@@ -296,6 +296,39 @@ Tear down: `docker rm -f qeli-server qeli-client && docker network rm qnet`.
 > a bridge resolves the server by name; across hosts / on RouterOS use the server's
 > reachable **IP:port**.
 
+### e) Leave the server firewall to the host
+
+Starting with Qeli 0.8.7, edit the mounted `/etc/qeli/server.conf` (for the
+Compose example, `data/server/etc/server.conf` on the host). Add this key to the
+existing `[server]` section, or create that section if it is absent:
+
+```ini
+[server]
+firewall = external
+```
+
+This is a server setting, not a Docker environment variable or a `client.conf`
+key. Omitting it keeps the normal `managed` mode. Existing values of
+`routing.nat.enabled` and `routing.forward_private` stay in the file but Qeli
+does not apply them; `routing.client_to_client` still works as configured.
+
+Restart the entire Qeli container. Keep both mounts, including the original
+`/var/lib/qeli` (or `STATE_DIRECTORY` if overridden). Qeli checks the existing
+firewall and sysctl journals before starting. On a used installation, finish
+managed cleanup before switching; do not delete the journals or use a new
+empty volume to get past the check. `external` requires a usable TUN and
+permission to configure it, but supports IPv4, IPv6 and dual-stack. Do not
+change `tun.ip_mode` merely to enable external firewall ownership.
+
+For traffic routed from the VPN to another network, enable forwarding in the
+container's network namespace for each address family in use. In Docker, use
+`sysctls:` (or `--sysctl`) with `net.ipv4.ip_forward=1` for IPv4 and
+`net.ipv6.conf.all.forwarding=1` for IPv6; use only the keys this container
+needs. For IPv6 transit, also set `routing.ipv6.mode = manual` in the relevant
+Qeli profiles. Set return routes and the firewall on the host or router handling
+the traffic. Qeli's allowed inter-profile pairs are relayed internally and
+do not require kernel forwarding. See the [configuration reference](../../docs/eng/manuals/CONFIG.md#server-firewall-ownership).
+
 ---
 
 ## 3. Run on MikroTik RouterOS v7
@@ -372,6 +405,87 @@ through the tunnel, add `gateway_nat = true` under `[qeli]`. Drop the file in th
 > instead — the same image, `network_mode: host` on Linux. Treat MikroTik as
 > best-effort; Linux is the fully-supported target.
 
+### Use the RouterOS firewall instead of Qeli's
+
+1. Use a Qeli server image built from 0.8.7 or later. In the example above,
+   edit `disk1/qeli/etc/server.conf`, mounted as `/etc/qeli/server.conf`:
+
+   ```ini
+   [server]
+   firewall = external
+   ```
+
+   If `[server]` already exists, edit it rather than adding a second section.
+   Keep both mounts, especially `disk1/qeli/lib` at `/var/lib/qeli`. Qeli can
+   start without `SO_NETNS_COOKIE` in this mode only if the existing recovery
+   journals have no unresolved records. Keep the desired `tun.ip_mode`.
+2. Restart only the Qeli container. Find its ID using `/container/print`; if
+   running, use `/container/stop <id>`, wait for `status=stopped`, then use
+   `/container/start <id>`. Follow [startup diagnostics](#startup-diagnostics-and-log-collection)
+   if the worker still exits.
+3. For LAN/WAN access, the container must already be able to forward IPv4
+   between TUN and veth. On RouterOS, route the VPN pool back via the container's
+   veth IP (for example, `10.9.0.0/24 via 172.18.0.2` for the matching example
+   addresses), permit only the intended forwarded traffic, and apply source
+   NAT on WAN only if Internet access needs it. A RouterOS NAT rule does not
+   enable forwarding inside the container.
+   For IPv6 transit, select `routing.ipv6.mode = manual`, configure IPv6
+   forwarding inside the container, and add an IPv6 return route and scoped
+   forwarding permits on RouterOS. IPv6 `off` does not permit transit.
+
+See the RouterOS commands for routing, `forward`, and NAT, with test results
+from CHR 7.25.3: [English](../../docs/eng/manuals/GETTING-STARTED.md#routeros-routing-and-nat-example) ·
+[Русский](../../docs/ru/manuals/GETTING-STARTED.md#пример-маршрутизации-и-nat-на-routeros).
+See the [Docker section above](#e-leave-the-server-firewall-to-the-host) for
+which profile settings stay in effect. Qeli's [peer isolation across profiles](../../docs/eng/manuals/CONFIG.md#peer-isolation-across-profiles)
+does not depend on the RouterOS firewall, including when both TUNs are in one container.
+
+### Startup diagnostics and log collection
+
+[Инструкция на русском](../../docs/ru/manuals/TROUBLESHOOTING.md#mikrotik-routeros-диагностика-запуска-и-сбор-логов)
+
+1. In the server configuration used by the container (usually
+   `/etc/qeli/server.conf` inside the container), set `level = debug` in the
+   existing `[logging]` section. Do not add a second section:
+
+   ```ini
+   [logging]
+   level = debug
+   ```
+
+   If the container sets `RUST_LOG`, set it to `debug` for this run or remove
+   the override. If `[logging] file` is set, collect that file, or temporarily
+   comment out the `file` line to send Qeli logs to the container's stderr.
+2. Restart only the Qeli container, not the router. Run `/container/print`
+   to find its number and replace `<id>` below with that number. If it is
+   running, run `/container/stop <id>` and check `/container/print` until it
+   shows `status=stopped`. Then enable output capture and start it:
+
+   ```text
+   /container/set <id> logging=yes
+   /container/start <id>
+   ```
+
+3. After reproducing the error, read the
+   [RouterOS container log](https://manual.mikrotik.com/docs/containers/):
+
+   ```text
+   /log/print where topics~"container"
+   ```
+
+   Share only the Qeli entries for one attempt: from container startup
+   (normally `[qeli] starting role=server`) through the first failure and
+   worker or container exit. Keep the lines immediately before and after the
+   error, including any `Error:` / `Caused by:` lines. If Qeli writes to a file,
+   include the matching excerpt from that file too. The
+   `network namespace reservation retained until process exit` line alone
+   does not identify the cause. Include the RouterOS version, the device
+   model (or CHR), and the Qeli version or image tag. Redact passwords,
+   tokens, and private keys; do not attach the full configuration.
+
+After collecting the log, restore the previous logging settings (normally
+`level = info`) and restart the Qeli container again.
+
 ---
 
 ## 4. Host prerequisites
@@ -421,7 +535,11 @@ If necessary, set `--sysctl net.ipv4.tcp_moderate_rcvbuf=1` when creating a brid
 container (or the equivalent Compose `sysctls`). With host networking, configure
 these on the host instead. Preserve existing RAM limits; do not copy large
 per-socket budgets blindly to routers. Restart/reconnect for new TCP sockets.
-The image does not modify host sysctl. See the [Linux server tuning guide](../../docs/eng/manuals/CONFIG.md).
+The image does not change these TCP tuning keys. In managed mode the server
+can lease IPv4 forwarding in its own network namespace, including the host
+namespace with host networking, and releases it on worker cleanup. In
+`firewall = external` the platform or administrator owns forwarding.
+See the [Linux server tuning guide](../../docs/eng/manuals/CONFIG.md).
 
 ---
 
@@ -587,13 +705,19 @@ image builds, daemon networking, health or recreation.
 ### Publication and recovery policy
 
 `docker-publish` validates release tags before login/build. Manual branch runs
-normally publish a full `sha-<commit>` tag. The separate `latest` job selects the
+normally publish a full `sha-<commit>` tag. The version tag is assigned to the
+exact digest after all three platform checks and signed provenance succeed.
+The separate `latest` job selects the
 newest published stable release, or the newest published prerelease if there is
 no stable release yet, and verifies its OCI index and signature before promotion.
 For a no-push check, dispatch `docker-publish` with `verify_only: true`. It builds
 the actual Dockerfile on each target platform, loads the images into the runner's
 local Docker daemon and runs smoke checks without logging in to GHCR. Cargo builds
 use `--locked`.
+
+The server updater reconstructs the original Compose invocation from the
+container labels, recreates the selected Qeli service and checks its running
+image ID against the pulled image. See [server operations](../../docs/eng/manuals/OPERATIONS.md#32-docker).
 
 Keep `/etc/qeli` and `/var/lib/qeli` volumes across recreation. Record and retain
 the current image ID and back up configuration/state before upgrading. Check logs,

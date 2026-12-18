@@ -77,11 +77,6 @@ final class UDPDatagramCodec: @unchecked Sendable {
         }
     }
 
-    /// Encodes a control payload without handshake fragmentation (for MTU probes).
-    func encodePayload(_ payload: Data, longHeader: Bool) throws -> Data {
-        try sendLock.withLock { try encodeLocked(payload: payload, longHeader: longHeader) }
-    }
-
     /// AmneziaWG-style polymorphic preamble. Each decoy uses the same QUIC/obfs
     /// layers as the following ClientHello and remains below the UDP fragment limit.
     func encodeAWGJunkPreamble(count: Int, minimumSize: Int, maximumSize: Int) throws -> [Data] {

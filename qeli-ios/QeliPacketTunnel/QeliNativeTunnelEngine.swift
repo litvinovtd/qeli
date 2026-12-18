@@ -106,6 +106,7 @@ final class QeliNativeTunnelEngine: @unchecked Sendable {
     private static let settingsTimeoutMilliseconds = 15_000
     private static let pollNanoseconds: UInt64 = 10_000_000
     private static let emptyPullNanoseconds: UInt64 = 1_000_000
+    private static let idlePullCeilingNanoseconds: UInt64 = 16_000_000
     private static let dnsLimiter = NativeDNSLimiter()
 
     // Retain the provider until cancelled Swift workers/OS callbacks drain. Provider clears
@@ -919,13 +920,16 @@ final class QeliNativeTunnelEngine: @unchecked Sendable {
         }
         let downlink = Task { [weak self, transport] in
             guard let self else { return }
+            var emptyWait = Self.emptyPullNanoseconds
             while !Task.isCancelled, !self.stateLock.withLock({ self.stopped }) {
                 do {
                     let packets = try transport.pullPackets(generation: generation)
                     if packets.isEmpty {
-                        try await Task.sleep(nanoseconds: Self.emptyPullNanoseconds)
+                        try await Task.sleep(nanoseconds: emptyWait)
+                        emptyWait = min(emptyWait * 2, Self.idlePullCeilingNanoseconds)
                         continue
                     }
+                    emptyWait = Self.emptyPullNanoseconds
                     let protocols = Self.packetProtocols(packets)
                     let accepted = self.stateLock.withLock { () -> Bool in
                         guard !self.stopped, self.native === transport,
@@ -945,9 +949,9 @@ final class QeliNativeTunnelEngine: @unchecked Sendable {
             guard let self else { return }
             while !Task.isCancelled, !self.stateLock.withLock({ self.stopped }) {
                 do {
-                    self.publishStats(try transport.stats(), transport: transport, generation: generation)
+                    let active = self.publishStats(try transport.stats(), transport: transport, generation: generation)
+                    try await Task.sleep(nanoseconds: active ? 250_000_000 : 1_000_000_000)
                 } catch { return }
-                try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
         let retained = stateLock.withLock { () -> Bool in
@@ -1544,11 +1548,11 @@ final class QeliNativeTunnelEngine: @unchecked Sendable {
 
     private func publishStats(
         _ stats: QeliTransportStats, transport: QeliNativeTransport, generation: UInt64
-    ) {
+    ) -> Bool {
         let now = Date()
         var udpLogs: [String] = []
-        stateLock.withLock {
-            guard !stopped, native === transport, activePlan?.generation == generation else { return }
+        let active = stateLock.withLock { () -> Bool in
+            guard !stopped, native === transport, activePlan?.generation == generation else { return false }
             let elapsed = max(now.timeIntervalSince(lastStatsDate), 0.001)
             snapshot.bytesUploaded = stats.txBytes
             snapshot.bytesDownloaded = stats.rxBytes
@@ -1616,8 +1620,10 @@ final class QeliNativeTunnelEngine: @unchecked Sendable {
             udpBufferGrows = stats.udpBufferGrows
             snapshot.updatedAt = now
             provider.publishEngineSnapshot(snapshot, owner: self)
+            return uploaded > 0 || downloaded > 0
         }
         udpLogs.forEach { sharedStore.appendLog($0) }
+        return active
     }
 
     /// Called while stateLock owns the current native generation. The C snapshot has a

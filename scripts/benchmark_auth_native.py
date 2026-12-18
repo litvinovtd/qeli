@@ -102,16 +102,12 @@ def instrument_sources(session, client):
         'verify_key(server_static).await?;\n        let proof_verified_ns = audit_auth_clock()?;', 2)
     session = replace_exact(session, 'stream.write_all_flush(&auth_packet).await?;',
         'let auth_started_ns = audit_auth_clock()?;\n        stream.write_all_flush(&auth_packet).await?;', 2)
-    session = replace_exact(session,
-        'let auth = parse_auth_ok(&String::from_utf8(auth_response)?)?;\n        log::info!("Auth OK (raw inner)',
-        'let auth = parse_auth_ok(&String::from_utf8(auth_response)?)?;\n'
-        '        audit_auth_finish("tcp", "raw_x25519", hello_started_ns, proof_verified_ns, auth_started_ns).await?;\n'
-        '        log::info!("Auth OK (raw inner)')
-    session = replace_exact(session,
-        'let auth = parse_auth_ok(&String::from_utf8(auth_response)?)?;\n    log::info!("Auth OK,',
-        'let auth = parse_auth_ok(&String::from_utf8(auth_response)?)?;\n'
-        '    audit_auth_finish("tcp", "hybrid_mlkem_x25519", hello_started_ns, proof_verified_ns, auth_started_ns).await?;\n'
-        '    log::info!("Auth OK,')
+    raw_confirmation = 'confirm_tcp_auth(stream, &mut client_tx, &mut client_rx, Framing::Raw, &auth).await?;'
+    session = replace_exact(session, raw_confirmation, raw_confirmation + '\n'
+        '        audit_auth_finish("tcp", "raw_x25519", hello_started_ns, proof_verified_ns, auth_started_ns).await?;')
+    tls_confirmation = 'confirm_tcp_auth(stream, &mut client_tx, &mut client_rx, Framing::Tls, &auth).await?;'
+    session = replace_exact(session, tls_confirmation, tls_confirmation + '\n'
+        '    audit_auth_finish("tcp", "hybrid_mlkem_x25519", hello_started_ns, proof_verified_ns, auth_started_ns).await?;')
     prefix = 'crate::transport_core::session::audit_auth_'
     client = replace_exact(client, '    let n_frags = ch_frags.len();',
         '    let n_frags = ch_frags.len();\n    ' + prefix + 'barrier("go").await?;\n'

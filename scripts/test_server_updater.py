@@ -29,7 +29,7 @@ class UpdaterTests(unittest.TestCase):
         cls.workspace = tempfile.TemporaryDirectory(prefix='qeli-updater-tests-')
         cls.base = Path(cls.workspace.name)/'base';cls.base.mkdir()
         cls.chroot = shutil.which('chroot');assert cls.chroot
-        for program in ['bash','id','date','awk','sed','sort','head','tail','grep','find','xargs','cut','cp','rm','install','stat','dirname','basename','mktemp','sha256sum','flock','dpkg','dpkg-deb','dpkg-query','jq','tar','diff','ldconfig','start-stop-daemon','dpkg-split']:
+        for program in ['bash','id','date','awk','sed','sort','head','tail','grep','find','xargs','cut','cp','cmp','chmod','rm','rmdir','mv','install','stat','dirname','basename','mktemp','sha256sum','flock','dpkg','dpkg-deb','dpkg-query','jq','tar','diff','ldconfig','start-stop-daemon','dpkg-split']:
             source = Path(shutil.which(program));dest=cls.base/'usr/bin'/program;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,dest)
             for lib in re.findall(r'(/[^\s]+)',subprocess.run(['ldd',str(source)],capture_output=True,text=True).stdout):
                 target=cls.base/lib.lstrip('/');target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(lib,target)
@@ -40,8 +40,32 @@ class UpdaterTests(unittest.TestCase):
         for version,arch,name in [('0.8.1','amd64','qeli'),('0.8.1-1','amd64','qeli'),('0.8.2','amd64','qeli'),('0.8.2','arm64','qeli'),('0.8.2','all','qeli'),('0.8.2','amd64','other')]:
             staging=Path(cls.workspace.name)/f'{name}-{version}-{arch}';(staging/'DEBIAN').mkdir(parents=True);(staging/'usr/bin').mkdir(parents=True)
             (staging/'DEBIAN/control').write_text(f'Package: {name}\nVersion: {version}\nArchitecture: {arch}\nMaintainer: Audit <audit@localhost>\nDescription: inert Q33 fixture\n')
-            binary=staging/'usr/bin'/name;binary.write_text('#!/bin/bash\n[[ \"$1\" == --version ]] || exit 2\nprintf "qeli '+version.split('-')[0]+'\\n"\n');binary.chmod(0o755)
+            binary=staging/'usr/bin'/name
+            binary.write_text('#!/bin/bash\n' + f"""
+case "$1" in
+  --version) printf 'qeli {version.split("-")[0]}\\n';;
+  server-ready)
+    [[ "$2" != --help ]] || exit 0
+    [[ "$2" == --supervisor-pid && "$3" == 123 ]] || exit 2
+    mode="$(< /records/mode)"
+    if [[ "$mode" == worker_unavailable && "$(/usr/bin/qeli --version)" == 'qeli 0.8.2' ]]; then
+      exit 1
+    fi
+    if [[ "$mode" == repack_fail ]] && grep -q '^# candidate repack$' /usr/bin/qeli; then
+      exit 1
+    fi
+    printf '321\\n'
+    ;;
+  *) exit 2;;
+esac
+""")
+            binary.chmod(0o755)
             subprocess.run(['dpkg-deb','--root-owner-group','-Zxz','--build',str(staging),str(cls.base/'fixtures'/f'{name}_{version}_{arch}.deb')],check=True,capture_output=True)
+            if (version, arch, name) == ('0.8.1', 'amd64', 'qeli'):
+                with binary.open('a') as stream:
+                    stream.write('# candidate repack\n')
+                subprocess.run(['dpkg-deb','--root-owner-group','-Zxz','--build',str(staging),
+                                str(cls.base/'fixtures'/'qeli-repack.deb')],check=True,capture_output=True)
         record_dir = os.environ.get('QELI_UPDATER_FIXTURE_RECORDS')
         if record_dir:
             record = Path(record_dir);record.mkdir(parents=True,exist_ok=True)
@@ -164,6 +188,27 @@ esac'''.replace('/usr/bin/cp /fixtures/releases.json /dev/stdout','while IFS= re
     def test_empty_pid_cannot_pass_health(self):
         self.mode('empty_pid');p=self.run_update();self.assertNotEqual(p.returncode,0);self.assertNotIn('Done —',p.stdout)
 
+    def test_unavailable_vpn_worker_rolls_back_despite_stable_supervisor(self):
+        self.mode('worker_unavailable')
+        result = self.run_update()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.version(), self.old)
+        self.assertIn('rolled back', result.stderr)
+        self.assertFalse((self.root/'var/cache/qeli/qeli_0.8.2_amd64.deb').exists())
+
+    def test_same_version_reinstall_keeps_the_original_rollback_bytes(self):
+        self.mode('repack_fail')
+        live = self.root/'usr/bin/qeli'
+        cache = self.root/'var/cache/qeli/qeli_0.8.1_amd64.deb'
+        old_binary, old_package = live.read_bytes(), cache.read_bytes()
+        self.env['QELI_DEB'] = '/fixtures/qeli-repack.deb'
+        result = self.run_update()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('rolled back', result.stderr)
+        self.assertEqual(live.read_bytes(), old_binary)
+        self.assertEqual(cache.read_bytes(), old_package)
+        self.assertIn('--allow-downgrades --reinstall', (self.root/'records/apt.log').read_text())
+
     def test_crash_new_rolls_back_package(self):
         self.mode('crash_new');p=self.run_update();self.assertNotEqual(p.returncode,0);self.assertEqual(self.version(),self.old);self.assertIn('rolled back',p.stderr)
 
@@ -193,5 +238,339 @@ esac'''.replace('/usr/bin/cp /fixtures/releases.json /dev/stdout','while IFS= re
     def test_lock_link_and_cache_link_refuse(self):
         folder=self.root/'run/qeli-updater';folder.mkdir(mode=0o700);(folder/'lock').symlink_to('/records/canary');p=self.run_update();self.assertNotEqual(p.returncode,0);self.assertFalse((self.root/'records/canary').exists())
         (folder/'lock').unlink();cache=self.root/'var/cache/qeli';shutil.rmtree(cache);cache.symlink_to('/records');p=self.run_update();self.assertNotEqual(p.returncode,0);self.assertFalse((self.root/'records/apt.log').exists())
+
+
+
+def run_bash_fixture(script, mode):
+    bash = shutil.which('bash')
+    if os.name == 'nt':
+        git_bash = Path(os.environ.get('ProgramFiles', 'C:/Program Files'))/'Git/bin/bash.exe'
+        if git_bash.is_file():
+            bash = str(git_bash)
+    if not bash:
+        raise unittest.SkipTest('Bash is required for the updater fixture')
+    with tempfile.TemporaryDirectory(prefix='qeli-updater-') as workdir:
+        return subprocess.run([bash, '--noprofile', '--norc', '-s', '--', mode],
+                              input=script, cwd=workdir, encoding='utf-8',
+                              capture_output=True, timeout=20)
+
+
+class UpdaterChecksumTests(unittest.TestCase):
+    def test_only_the_selected_package_checksum_admits_installation(self):
+        source = SOURCE.read_text(encoding='utf-8')
+        checksum = source[source.index('\nALLOW_UNVERIFIED='):source.index('# Optional: verify')]
+        fixture = r"""
+set -euo pipefail
+unset QELI_DEB QELI_ALLOW_UNVERIFIED
+QELI_TMP_PATHS=()
+DEB_NAME=qeli_example_arm64.deb
+TMP_DEB=download.deb
+printf '%s' 'fixture package' > "$TMP_DEB"
+printf '%s' 'other architecture' > qeli_example_amd64.deb
+sha256sum qeli_example_amd64.deb > releases.sha
+SHA_URL=https://example.invalid/SHA256SUMS
+case "$1" in
+  matching) printf '%s  %s\n' "$(sha256sum "$TMP_DEB" | awk '{print $1}')" "$DEB_NAME" >> releases.sha ;;
+  mismatch) printf '%064d  %s\n' 0 "$DEB_NAME" >> releases.sha ;;
+  no-manifest) SHA_URL= ;;
+esac
+curl() { cp releases.sha "$5"; }
+die() { printf '%s\n' "$*" >&2; exit 1; }
+"""
+        for mode, expected in [('matching', 'install-admitted'), ('other-only', 'not listed'),
+                               ('no-manifest', 'no SHA256SUMS'), ('mismatch', 'SHA256 mismatch')]:
+            with self.subTest(mode=mode):
+                result = run_bash_fixture(fixture + checksum + '\necho install-admitted\n', mode)
+                if mode == 'matching':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(expected, result.stdout)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(expected, result.stderr)
+                    self.assertNotIn('install-admitted', result.stdout)
+
+
+class UpdaterReadinessTests(unittest.TestCase):
+    def run_package(self, mode):
+        source = SOURCE.read_text(encoding='utf-8')
+        transaction = source[source.index('# ── 4. install the package'):]
+        fixture = r'''
+set -euo pipefail
+MODE="$1"
+SERVICE=qeli
+CUR=0.8.7
+DEB_VERSION=0.8.7
+PREV_PKG_VERSION=0.8.7
+DEB_ARCH=amd64
+HOST_DEB_ARCH=amd64
+LATEST_TAG=''
+QELI_TMP_PATHS=()
+QBIN="$PWD/qeli"
+BAK="$PWD/qeli.backup"
+PKG_CACHE="$PWD/cache"
+PREV_DEB="$PKG_CACHE/qeli_0.8.7_amd64.deb"
+CANDIDATE="$PWD/candidate"
+TMP_DEB="$PWD/new.deb"
+PROBE=probe
+mkdir cache
+printf '#!/usr/bin/env bash\nprintf "qeli 0.8.7\\\\n"\n# original\n' > "$PREV_DEB"
+printf '#!/usr/bin/env bash\nprintf "qeli 0.8.7\\\\n"\n# candidate\n' > "$CANDIDATE"
+cp "$PREV_DEB" "$QBIN"
+cp "$PREV_DEB" "$BAK"
+cp "$CANDIDATE" "$TMP_DEB"
+log() { printf '%s\n' "$*"; }
+die() {
+  if cmp -s "$QBIN" "$BAK" && cmp -s "$PREV_DEB" "$BAK"; then
+    echo 'original payload and cache intact'
+  fi
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+sleep() { :; }
+dpkg-query() { echo 'install ok installed 0.8.7 amd64'; }
+dpkg-deb() {
+  case "$3" in
+    Package) echo qeli;;
+    Version) echo 0.8.7;;
+    Architecture) echo amd64;;
+    *) return 2;;
+  esac
+}
+apt-get() {
+  if [[ "$*" == *--allow-downgrades* ]]; then
+    [[ "$*" == *--reinstall* ]]
+    cp "$PREV_DEB" "$QBIN"
+  else
+    cp "$TMP_DEB" "$QBIN"
+  fi
+}
+systemctl() {
+  if [[ "$1" = show ]]; then echo 123; fi
+}
+probe() {
+  [[ "$*" = 'server-ready --supervisor-pid 123' ]] || return 2
+  if grep -q '^# candidate$' "$QBIN"; then
+    case "$MODE" in
+      unavailable) return 1;;
+      flapping)
+        local next=300
+        if [ -f worker ]; then next="$(<worker)"; fi
+        next=$((next+1))
+        echo "$next" > worker
+        echo "$next"
+        return 0;;
+    esac
+  fi
+  [[ "$MODE" != rollback_not_ready ]] || return 1
+  echo 321
+}
+'''
+        return run_bash_fixture(fixture + transaction, mode)
+
+    def test_stable_supervisor_with_unready_or_restarting_worker_restores_previous_package(self):
+        for mode in ('unavailable', 'flapping'):
+            with self.subTest(mode=mode):
+                result = self.run_package(mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('rolled back', result.stderr)
+                self.assertIn('original payload and cache intact', result.stdout)
+                self.assertNotIn('Done', result.stdout)
+
+    def test_rollback_readiness_failure_is_reported_as_down(self):
+        result = self.run_package('rollback_not_ready')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is DOWN', result.stderr)
+        self.assertIn('original payload and cache intact', result.stdout)
+
+
+class ComposeUpdaterTests(unittest.TestCase):
+    def run_compose(self, mode):
+        source = SOURCE.read_text(encoding='utf-8')
+        start = source.index('\nCONTAINER=""')
+        end = source.index('\n# ── 1. resolve', start)
+        docker_branch = source[start:end]
+        fixture = r'''
+set -euo pipefail
+SERVICE=qeli
+MODE="$1"
+old_id=0123456789abcdef
+new_id=023456789abcdef0
+old_hash="$(printf '%064d' 1)"
+new_hash="$(printf '%064d' 2)"
+QELI_TMP_PATHS=()
+trap 'for path in "${QELI_TMP_PATHS[@]}"; do rm -f -- "$path"; done' EXIT
+touch 'base qeli.yml' override.yml custom.env
+log() { printf '%s\n' "$*"; }
+die() { printf '%s\n' "$*" >&2; exit 1; }
+dpkg() { return 1; }
+sleep() { :; }
+docker() {
+    case "$1" in
+      ps) echo qeli-server ;;
+      inspect)
+        case "$3" in
+          *Config.Image*) echo registry.example.invalid/qeli:test ;;
+          *com.docker.compose.config-hash*)
+            if [[ "$MODE" = no_hash ]]; then
+              echo '<no value>'
+            elif [[ "$MODE" = changed_after_admission && "$4" = "$new_id" ]]; then
+              echo "$new_hash"
+            else
+              echo "$old_hash"
+            fi ;;
+          *project.config_files*)
+            if [[ "$MODE" = missing ]]; then echo "$PWD/missing.yml"; else echo "$PWD/base qeli.yml,$PWD/override.yml"; fi ;;
+          *project.working_dir*) echo "$PWD" ;;
+          *project.environment_file*) echo "$PWD/custom.env" ;;
+          *compose.project* )
+            if [[ "$MODE" = standalone ]]; then echo '<no value>'; else echo production; fi ;;
+          *compose.service* ) echo vpn ;;
+          *State.Running*)
+            if [ -f rollback ] || [[ "$MODE" = stale ]]; then echo 'true sha256:old'; else echo 'true sha256:new'; fi ;;
+          *Id*)
+            if [[ "$4" = "$new_id" ]]; then echo "$new_id"; else echo "$old_id"; fi ;;
+          *'.Image'*) echo sha256:old ;;
+          *) return 2 ;;
+        esac ;;
+      image)
+        if [ "$2" = tag ]; then
+            [ "$3" = sha256:old ] && [ "$4" = registry.example.invalid/qeli:test ]
+            touch rollback
+        else
+            if [[ "$MODE" = same_legacy ]]; then echo sha256:old; else echo sha256:new; fi
+        fi ;;
+      exec)
+        [[ "$*" == *server-ready* ]] || return 2
+        [[ "$MODE" != same_legacy ]] || return 2
+        if [[ "$MODE" = legacy_* ]]; then
+            [ -f rollback ] || return 1
+            [[ "$*" != *--help* && "$2" = -i && "${@: -1}" = legacy ]] || return 2
+            [ "$(cat)" = 'candidate probe' ] || return 2
+            [[ "$MODE" != legacy_unready ]] || return 1
+        fi
+        if [[ "$MODE" = unready ]] && [ ! -f rollback ]; then return 1; fi
+        echo 42 ;;
+      run)
+        [[ "$*" = 'run --rm --network none --read-only --entrypoint /bin/cat sha256:new /usr/local/bin/qeli' ]]
+        printf 'candidate probe' ;;
+      restart) echo 'unexpected restart' ;;
+      pull) : ;;
+      compose)
+        [[ "$2" != version ]] || return 0
+        [[ "$2" = --project-name && "$3" = production && "$4" = --project-directory && "$5" = "$PWD" ]]
+        if [[ "$6" = --profile && "$7" = '*' && "$8" = -f && "$9" = - ]]; then
+          [[ "${*:10}" = 'config --hash vpn' ]] || return 2
+          case "$(cat)" in
+            'original model'|'updated project resources') printf 'vpn %s\n' "$old_hash" ;;
+            'changed service env') printf 'vpn %s\n' "$new_hash" ;;
+            *) return 2 ;;
+          esac
+          return
+        fi
+        [[ "$6" = -f && "$7" = "$PWD/base qeli.yml" && "$8" = -f && "$9" = "$PWD/override.yml" ]]
+        shift 9
+        [[ "$1" = --env-file && "$2" = "$PWD/custom.env" ]]
+        shift 2
+        case "$*" in
+          'config --images vpn')
+            if [[ "$MODE" = changed ]]; then echo registry.example.invalid/qeli:other; else echo registry.example.invalid/qeli:test; fi ;;
+          'config vpn')
+            if [[ "$MODE" = changed_env ]]; then
+              echo 'changed service env'
+            elif [[ "$MODE" = changed_before_rollback && -f up ]]; then
+              echo 'updated project resources'
+            else
+              echo 'original model'
+            fi ;;
+          'ps -aq vpn')
+            if [[ "$MODE" = multiple ]]; then
+              printf '%s\n' "$old_id" "$new_id"
+            elif [ -f up ] || [[ "$MODE" = other_container ]]; then
+              echo "$new_id"
+            else
+              echo "$old_id"
+            fi ;;
+          'up -d --no-deps --no-build --pull never --scale vpn=1 vpn')
+            echo 'targeted compose up vpn'
+            touch up
+            [[ "$MODE" != changed_before_rollback ]] ;;
+          *) return 2 ;;
+        esac ;;
+      *) return 2 ;;
+    esac
+}
+'''
+        return run_bash_fixture(fixture + docker_branch, mode)
+
+    def test_exact_project_overrides_env_and_service_use_the_pulled_image(self):
+        result = self.run_compose('healthy')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('targeted compose up vpn', result.stdout)
+        self.assertIn('running sha256:new', result.stdout)
+
+    def test_drift_or_missing_configuration_refuses_before_recreation(self):
+        cases = [('missing', 'original Compose file'), ('changed', 'no longer resolves'),
+                 ('other_container', 'did not select'), ('multiple', 'did not select'),
+                 ('no_hash', 'verifiable Compose service configuration hash'),
+                 ('changed_env', 'configuration differs from the running container')]
+        for mode, message in cases:
+            with self.subTest(mode=mode):
+                result = self.run_compose(mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn('targeted compose up vpn', result.stdout)
+
+    def test_new_standalone_image_is_not_applied_with_a_restart(self):
+        result = self.run_compose('standalone')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('plain restart would keep', result.stderr)
+        self.assertNotIn('unexpected restart', result.stdout)
+        self.assertNotIn('Done', result.stdout)
+
+    def test_old_image_after_recreation_cannot_be_reported_as_success(self):
+        result = self.run_compose('stale')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('targeted compose up vpn', result.stdout)
+        self.assertIn('not running from the pulled image', result.stderr)
+        self.assertNotIn('Done', result.stdout)
+
+    def test_changed_project_is_refused_before_rollback(self):
+        result = self.run_compose('changed_before_rollback')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.count('targeted compose up vpn'), 1)
+        self.assertIn('configuration changed during the update', result.stderr)
+
+    def test_replacement_model_is_verified_before_reporting_success(self):
+        result = self.run_compose('changed_after_admission')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('not running from the pulled image', result.stderr)
+        self.assertNotIn('Done', result.stdout)
+
+    def test_running_container_with_unready_worker_rolls_back(self):
+        result = self.run_compose('unready')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.count('targeted compose up vpn'), 2)
+        self.assertIn("rolled back to 'sha256:old' and confirmed VPN readiness", result.stderr)
+        self.assertNotIn('Done', result.stdout)
+
+    def test_legacy_086_rollback_uses_candidate_probe_and_requires_ready_worker(self):
+        for mode, message in (
+            ('legacy_ready', "rolled back to 'sha256:old' and confirmed VPN readiness"),
+            ('legacy_unready', 'VPN readiness could not be confirmed'),
+        ):
+            with self.subTest(mode=mode):
+                result = self.run_compose(mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout.count('targeted compose up vpn'), 2)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn('Done', result.stdout)
+
+    def test_existing_legacy_image_is_not_recreated_or_restarted(self):
+        result = self.run_compose('same_legacy')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('left running', result.stderr)
+        self.assertNotIn('targeted compose up vpn', result.stdout)
+        self.assertNotIn('unexpected restart', result.stdout)
+
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -1,6 +1,6 @@
 # Qeli documentation — map
 
-[0.8.6 Beta and release notes](../../release/RELEASE_NOTES_0.8.6.md).
+[0.8.7 — in development](../../release/RELEASE_NOTES_0.8.7.md) · [Published 0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6).
 
 > Preliminary development performance measurements for 0.8.2 have been withdrawn from publication. Complete original data and reports are retained locally for internal audit. They are not a public release benchmark or a basis for comparing version performance.
 
@@ -108,6 +108,7 @@ General analysis, the security model and published benchmarks. Detailed release-
 
 | Document | What it covers |
 |---|---|
+| [OpenWrt SDK — October 2026](reports/OPENWRT-SDK-2026-10.md) | OpenWrt SDK and standalone builds, including LLVM, source archive and 32-bit ELF checks |
 | [AUDIT.md](reports/AUDIT.md) | Current security model and audit status |
 | [0.8.6: TCP P1/P4 across 12 profiles, 10 December 2026](reports/RELEASE-086-TCP12-2026-12-10.md) | 96 TCP windows over IPv4/IPv6 in both directions, comparison with 0.8.5 and measurement limits |
 | [0.8.5: throughput across 12 profiles, 25 November 2026](reports/RELEASE-085-SPEED12-2026-11-25.md) | 96 TCP windows, 48 confirmed UDP cells, and a separate UDP-QUIC IPv6 download A/B; lab limits |
@@ -123,6 +124,7 @@ General analysis, the security model and published benchmarks. Detailed release-
 | [INI-hook chain, 30 October 2026](reports/CHAINED-SERVERS-HOOKS-2026-10-30.md) | 17 scenarios: repeat application without duplicates, restarts, transport loss and A/B reboots |
 | [0.8.4 chain: reconnect and panel autostart](reports/CHAINED-SERVERS-084-2026-10-30.md) | Repeated post_up, one client process, 9 scenarios and A/B reboots without a separate client service |
 | [Qeli 0.8.0: 34 VPN modes](reports/benchmarks/vpn_protocol_benchmark_repeat_2026-09-01.md) | Full dated cross-protocol run, CPU/RSS, and interpretation limits |
+| [Qeli 0.8.6 vs FPTN 0.4.6](reports/benchmarks/qeli_086_vs_fptn_046_2026-12-13.md) | TCP P1/P4, UDP ceilings and CPU on one testbed |
 | [COMPARISON.md](reports/COMPARISON.md) | Comparison with WireGuard, OpenVPN and V2Ray |
 
 ## Technologies and measurements
@@ -133,6 +135,7 @@ Mechanism design, interactions and dated engineering verification.
 | --- | --- |
 | [Technologies and measurements](reference/TECHNOLOGIES.md) | Mechanism catalog and placement rules |
 | [Recordizer](reference/RECORDIZER.md) | PACKET_MUX_V1, data path, negotiation and limits |
+| [TCP FakeTLS socket batching: 0.8.7 A/B](reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md) | TCP/UDP, CPU, RTT and drops; why the default is limited to Linux with `Recordizer off` |
 | [Linux UDP buffers](manuals/UDP-BUFFERS.md) | Auto and actual sizes: [readiness](reports/UDP-BUFFERS-READY-2026-10-31.md), [installation and defaults](reports/UDP-INSTALL-DEFAULTS-2026-10-31.md), [.deb and reboot](reports/DEB-AUTO-REBOOT-2026-10-31.md) |
 | [Recordizer: latency and low latency strategy, 26–29 October](reports/benchmarks/recordizer_latency_2026-10-29.md) | Off/required and timed/opportunistic A/B, RTT/jitter/throughput charts, around 8–9% FakeTLS upload trade-off |
 | [Recordizer: timing and distinguishability, 29 October](reports/benchmarks/recordizer_masking_pilot_2026-10-29.md) | Timed/opportunistic and H2-control pilot, correlation/ROC charts; not industrial DPI qualification |
@@ -147,6 +150,7 @@ guidance. Start with the **[archive map](archive/README.md)**.
 
 | Document | Frozen context |
 |---|---|
+| [ROADMAP-HISTORY.md](archive/plans/ROADMAP-HISTORY.md) | Historical priorities and results |
 | [REFACTOR-PLAN.md](archive/plans/REFACTOR-PLAN.md) | Completed production-duplicate removal plan and log |
 | [DESIGN-remaining.md](archive/plans/DESIGN-remaining.md) | June 2026 REALITY development snapshot |
 | [RELEASE-FIXES.md](archive/plans/RELEASE-FIXES.md) | Historical stabilization plan for early pre-1.0 releases |

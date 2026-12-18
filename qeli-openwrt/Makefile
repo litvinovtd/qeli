@@ -5,7 +5,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=qeli
-PKG_VERSION:=0.8.6
+PKG_VERSION:=0.8.7
 PKG_RELEASE:=1
 
 # Built from the qeli Rust crate (client-only). Point PKG_SOURCE_URL at the repo,
@@ -19,16 +19,16 @@ PKG_RELEASE:=1
 # same qeli/ tree as the release candidate when cutting a version.
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/litvinovtd/qeli.git
-PKG_SOURCE_VERSION:=0d6f3f4d1f7d4ccb6544f4e89848b9dd31df71d8
+PKG_SOURCE_VERSION:=7ed5af8d41c908c3922d050aa03f485253e278f0
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
 # Hash the SDK-generated source archive. Git fallback may only warn on a
 # mismatch, so prepare AND compile verify it below before unpack/Cargo.
 # At release-cut pin the immutable source commit, run SDK download, then
 # make package/qeli/check FIXUP=1 and verify the actual Source archive filename.
-# Source archive generated twice and hash-verified with SDK24.10.4 for 0.8.6.
+# Source archive generated twice and hash-verified with SDK24.10.4 for 0.8.7.
 # Publish the pinned commit to PKG_SOURCE_URL before using the public feed.
 # Re-qualify the cut if qeli/ changes; see the OpenWrt README audit section.
-PKG_MIRROR_HASH:=fac5a317b5ef24b20ee39abdb7d026f4038430f241457428183c692d445bc479
+PKG_MIRROR_HASH:=ab827fc8bddce4ae5e77925a749f0a3c26860a6f9d4cb7b38a83fe1a87da5579
 PKG_MAINTAINER:=Alexandr
 PKG_LICENSE:=AGPL-3.0-only
 PKG_LICENSE_FILES:=LICENSE
@@ -93,6 +93,10 @@ define Build/Compile
 	+$(Qeli/VerifySourceArchive) && \
 	cd $(PKG_BUILD_DIR)/qeli && \
 	test -f Cargo.lock && \
+	source_version=$$(sed -n '/^\[package\]$$/,/^\[/s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"[[:space:]]*$$/\1/p' Cargo.toml) && \
+	{ [ "$$source_version" = "$(PKG_VERSION)" ] || { \
+	    printf 'qeli: Cargo version %s differs from package %s; update the source pin and SDK archive hash\n' \
+	        "$$source_version" "$(PKG_VERSION)" >&2; false; }; } && \
 	grep -Eqx 'crate-type = (\["rlib"\]|\["rlib", "cdylib", "staticlib"\])' Cargo.toml && \
 	sed -i 's/^crate-type = \["rlib", "cdylib", "staticlib"\]/crate-type = ["rlib"]/' Cargo.toml && \
 	grep -qx 'crate-type = \["rlib"\]' Cargo.toml && \

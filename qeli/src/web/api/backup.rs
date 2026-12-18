@@ -79,7 +79,7 @@ fn append_tar_excludes(command: &mut std::process::Command, portable: bool) {
     }
 }
 
-fn create_archive_command(parent: &Path, portable: bool) -> std::process::Command {
+fn archive_command(portable: bool) -> std::process::Command {
     let mut command = tar_command();
     command.args(["czf", "-", "--xattrs"]);
     // Portable downloads verify required members separately. A rollback snapshot
@@ -88,8 +88,71 @@ fn create_archive_command(parent: &Path, portable: bool) -> std::process::Comman
         command.arg("--ignore-failed-read");
     }
     append_tar_excludes(&mut command, portable);
+    command
+}
+
+fn create_archive_command(parent: &Path, portable: bool) -> std::process::Command {
+    let mut command = archive_command(portable);
     command.arg("-C").arg(parent).arg("qeli");
     command
+}
+
+struct BackupScratch(std::path::PathBuf);
+
+impl BackupScratch {
+    fn new() -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let path = std::env::temp_dir().join(format!(
+            "qeli-backup-{}-{:016x}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for BackupScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn file_is_missing(path: impl AsRef<Path>) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn portable_archive_command(
+    hooks: &hook_paths::HookFiles,
+    empty_users: Option<&str>,
+) -> anyhow::Result<(std::process::Command, Option<BackupScratch>)> {
+    let mut command = archive_command(true);
+    command.args(["--no-wildcards", "--anchored"]);
+    // Hook protection is at the top-level subtree boundary, just as on restore.
+    for entry in std::fs::read_dir(MANAGED_BACKUP_ROOT)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if hooks.contains(&name.to_string_lossy()) {
+            let mut exclusion = std::ffi::OsString::from("--exclude=qeli/");
+            exclusion.push(name);
+            command.arg(exclusion);
+        }
+    }
+    command.args(["-C", "/etc", "qeli"]);
+    // Represent a genuinely inline-only ACL with an empty external database in the
+    // archive. Older archives missing a required users file still fail on restore.
+    let scratch = if let Some(member) = empty_users {
+        let scratch = BackupScratch::new()?;
+        let path = scratch.0.join(member);
+        std::fs::create_dir_all(path.parent().expect("managed archive member has a parent"))?;
+        crate::util::write_atomic_private(&path, b"")?;
+        command.arg("-C").arg(&scratch.0).arg(member);
+        Some(scratch)
+    } else {
+        None
+    };
+    Ok((command, scratch))
 }
 
 fn validate_critical_sources(paths: &[CriticalBackupPath]) -> Result<(), String> {
@@ -124,30 +187,11 @@ fn inspect_backup_archive(
     bytes: Vec<u8>,
     until: Instant,
 ) -> Result<(Vec<u8>, std::collections::HashSet<String>), String> {
-    let mut command = tar_command();
-    command.args(["tzf", "-"]);
-    let listing = crate::system_command::Command::from(command)
-        .output_bounded(until, ARCHIVE_TEXT_LIMIT, Some(&bytes))
-        .map_err(|error| format!("cannot inspect generated backup: {error}"))?;
-    if !listing.status.success() {
-        return Err(format!(
-            "generated backup cannot be listed: {}",
-            String::from_utf8_lossy(&listing.stderr).trim()
-        ));
-    }
-    let members = String::from_utf8_lossy(&listing.stdout)
-        .lines()
-        .map(|line| {
-            line.trim()
-                .trim_start_matches("./")
-                .trim_end_matches('/')
-                .to_string()
-        })
-        .filter(|line| !line.is_empty())
-        .collect();
+    let members = listing::generated_members(&bytes, until)?;
     Ok((bytes, members))
 }
 
+#[cfg(test)]
 fn read_backup_member(
     bytes: Vec<u8>,
     member: &str,
@@ -167,6 +211,28 @@ fn read_backup_member(
     let raw = String::from_utf8(output.stdout)
         .map_err(|error| format!("archived configuration is not UTF-8: {error}"))?;
     Ok((bytes, raw))
+}
+
+fn extract_archive(
+    source: &str,
+    destination: &Path,
+    until: Instant,
+    input: Option<&[u8]>,
+) -> Result<(), String> {
+    let mut command = tar_command();
+    command
+        .args(["xzf", source, "--no-same-owner", "--xattrs", "-C"])
+        .arg(destination);
+    let output = crate::system_command::Command::from(command)
+        .output_bounded(until, ARCHIVE_TEXT_LIMIT, input)
+        .map_err(|error| format!("tar extract execution failed: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "extract failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -222,9 +288,13 @@ fn critical_backup_paths(
         reason: "the active users database",
     });
     for profile in &config.profiles {
+        let identity_path = crate::server::profile_identity_path(profile);
+        if !profile.enabled && file_is_missing(&identity_path) {
+            continue;
+        }
         paths.push(CriticalBackupPath {
             archive_path: managed_archive_path(
-                &crate::server::profile_identity_path(profile),
+                &identity_path,
                 &format!("identity key for profile '{}'", profile.name),
             )?,
             reason: "a server identity key; restoring without it would break pinned clients",
@@ -256,15 +326,19 @@ fn critical_backup_paths(
         }
     }
     paths.sort_by(|a, b| a.archive_path.cmp(&b.archive_path));
-    paths.dedup_by(|a, b| a.archive_path == b.archive_path);
     Ok(paths)
 }
 
+#[derive(Debug)]
+struct BackupPlan {
+    raw: String,
+    config_member: String,
+    critical_paths: Vec<CriticalBackupPath>,
+    empty_users: Option<String>,
+}
+
 // File reads/stat/open and parsing run while the worker retains the config write lease.
-fn backup_preflight(
-    config_path: &str,
-    until: Instant,
-) -> Result<(String, String), (StatusCode, String)> {
+fn backup_preflight(config_path: &str, until: Instant) -> Result<BackupPlan, (StatusCode, String)> {
     let internal = |error: String| (StatusCode::INTERNAL_SERVER_ERROR, error);
     let conflict = |error: String| (StatusCode::CONFLICT, error);
     archive_budget(until).map_err(internal)?;
@@ -277,16 +351,30 @@ fn backup_preflight(
     let config = crate::config::parse_server_config(&current_raw)
         .map_err(|error| conflict(error.to_string()))?;
     let critical_paths = critical_backup_paths(&config, config_path).map_err(conflict)?;
-    validate_critical_sources(&critical_paths).map_err(internal)?;
-    let archived_path = managed_archive_path(config_path, "server config").map_err(conflict)?;
+    let users_path =
+        managed_archive_path(&config.auth.users_file, "users database").map_err(conflict)?;
+    // Both an empty first-run database and inline-only accounts can start
+    // without an external file. Include an empty external INI for restore.
+    let empty_users = file_is_missing(&config.auth.users_file).then_some(users_path);
+    for item in &critical_paths {
+        if empty_users.as_deref() != Some(&item.archive_path)
+            || item.reason != "the active users database"
+        {
+            validate_critical_sources(std::slice::from_ref(item)).map_err(internal)?;
+        }
+    }
+    let config_member = managed_archive_path(config_path, "server config").map_err(conflict)?;
     archive_budget(until).map_err(internal)?;
-    Ok((current_raw, archived_path))
+    Ok(BackupPlan {
+        raw: current_raw,
+        config_member,
+        critical_paths,
+        empty_users,
+    })
 }
 
 /// Stream a gzip tarball of `/etc/qeli` (config + users file + identity keys) for
-/// off-box backup. Authed-admin only; a GET so the browser downloads it straight
-/// to disk carrying the session cookie. Restore = extract it back into `/etc`
-/// (`tar xzf qeli-backup-*.tar.gz -C /etc`) and restart.
+/// off-box backup. Use the panel restore endpoint to validate and publish it.
 pub async fn download_backup(
     axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::server::ServerState>>,
     _guard: auth::AuthGuard,
@@ -302,88 +390,22 @@ pub async fn download_backup(
         .await
         .clone()
         .unwrap_or_else(|| "/etc/qeli/server.conf".to_string());
-    let worker_path = config_path.clone();
+    let retained_hooks = state.retained_restore_hooks();
     let out = crate::config_transaction::blocking(write_guard, move || {
-        let (current_raw, archived_config_path) = backup_preflight(&worker_path, until)?;
-        // Non-critical local artefacts may be unreadable; required members are verified below.
-        let command = create_archive_command(Path::new("/etc"), true);
-        let output = crate::system_command::Command::from(command)
-            .output_bounded(until, PORTABLE_ARCHIVE_LIMIT, None)
-            .map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("tar execution failed: {error}"),
-                )
-            })?;
-        Ok::<_, (StatusCode, String)>((output, current_raw, archived_config_path))
+        build_portable_backup(&config_path, &retained_hooks, until)
     })
     .await;
-
-    // tar exits non-zero (1/2) when it skipped unreadable files, yet still produces
-    // a valid archive — accept any non-empty gzip stream (magic 1f 8b).
-    let is_gzip = |b: &[u8]| b.len() > 2 && b[0] == 0x1f && b[1] == 0x8b;
-    let (write_guard, (o, current_raw, archived_config_path)) = match out {
-        Ok((guard, Ok(output))) => (guard, output),
-        Ok((_, Err((status, message)))) => return Ok((status, message).into_response()),
-        Err(e) => {
-            return Ok((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("task error: {e}"),
-            )
-                .into_response())
-        }
-    };
-    if !is_gzip(&o.stdout) {
-        return Ok((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("tar failed: {}", String::from_utf8_lossy(&o.stderr)),
-        )
-            .into_response());
-    }
-    // Do not infer completeness from tar stderr: an already-missing path need not be named.
-    // List the archive that will actually be returned and require every runtime dependency.
-    let tar_stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
-    let inspected =
-        crate::config_transaction::blocking(write_guard, move || -> Result<_, String> {
-            let (bytes, members) = inspect_backup_archive(o.stdout, until)?;
-            let (bytes, archived_raw) = read_backup_member(bytes, &archived_config_path, until)?;
-            if archived_raw != current_raw {
-                return Err(
-                    "server config changed while creating backup; retry the download".into(),
-                );
-            }
-            let config = crate::config::parse_server_config(&archived_raw)
-                .map_err(|error| format!("archived server config is invalid: {error}"))?;
-            let required = critical_backup_paths(&config, &config_path)?;
-            Ok((bytes, members, required))
-        })
-        .await;
-    let (bytes, members, critical_paths) = match inspected {
-        Ok((_, Ok(value))) => value,
-        Ok((_, Err(error))) => {
-            return Ok((StatusCode::INTERNAL_SERVER_ERROR, error).into_response())
-        }
+    let bytes = match out {
+        Ok((_, Ok(bytes))) => bytes,
+        Ok((_, Err((status, error)))) => return Ok((status, error).into_response()),
         Err(error) => {
             return Ok((
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("backup verification task failed: {error}"),
+                format!("backup task failed: {error}"),
             )
                 .into_response())
         }
     };
-    if let Some(item) = critical_paths
-        .iter()
-        .find(|item| !members.contains(&item.archive_path))
-    {
-        return Ok((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!(
-                "backup aborted: '{}' is MISSING from the generated archive ({}). tar: {}",
-                item.archive_path, item.reason, tar_stderr
-            ),
-        )
-            .into_response());
-    }
 
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -402,10 +424,82 @@ pub async fn download_backup(
     Ok(resp)
 }
 
+fn build_portable_backup(
+    config_path: &str,
+    retained_hooks: &[String],
+    until: Instant,
+) -> Result<Vec<u8>, (StatusCode, String)> {
+    let internal = |error: String| (StatusCode::INTERNAL_SERVER_ERROR, error);
+    let incompatible = |error: String| (StatusCode::CONFLICT, error);
+    let plan = backup_preflight(config_path, until)?;
+    let hooks = hook_referenced_files(config_path, retained_hooks);
+    for item in &plan.critical_paths {
+        if item
+            .archive_path
+            .strip_prefix("qeli/")
+            .and_then(|path| path.split('/').next())
+            .is_some_and(|name| hooks.contains(name))
+        {
+            return Err(incompatible(format!(
+                "panel backup unavailable: '{}' shares a directory or name protected by a routing hook; use a manual backup",
+                item.archive_path
+            )));
+        }
+    }
+    let (command, _scratch) = portable_archive_command(&hooks, plan.empty_users.as_deref())
+        .map_err(|error| internal(format!("cannot prepare portable backup: {error}")))?;
+    let output = crate::system_command::Command::from(command)
+        .output_bounded(until, PORTABLE_ARCHIVE_LIMIT, None)
+        .map_err(|error| internal(format!("tar execution failed: {error}")))?;
+    let tar_error = String::from_utf8_lossy(&output.stderr);
+    if !output.stdout.starts_with(&[0x1f, 0x8b]) {
+        return Err(internal(format!("tar failed: {}", tar_error.trim())));
+    }
+
+    let (bytes, members) = inspect_backup_archive(output.stdout, until)
+        .map_err(|error| incompatible(format!("backup cannot be restored: {error}")))?;
+    if let Some(member) = plan.empty_users.as_ref() {
+        if !file_is_missing(Path::new("/etc").join(member)) {
+            return Err(incompatible(
+                "users database appeared while creating backup; retry the download".into(),
+            ));
+        }
+    }
+    if let Some(item) = plan
+        .critical_paths
+        .iter()
+        .find(|item| !members.contains(&item.archive_path))
+    {
+        return Err(internal(format!(
+            "backup aborted: '{}' is MISSING from the generated archive ({}). tar: {}",
+            item.archive_path,
+            item.reason,
+            tar_error.trim()
+        )));
+    }
+    let scratch = BackupScratch::new().map_err(|error| internal(error.to_string()))?;
+    extract_archive("-", &scratch.0, until, Some(&bytes)).map_err(incompatible)?;
+    let archived_raw = crate::server::read_config_text(scratch.0.join(&plan.config_member))
+        .map_err(|error| incompatible(format!("cannot read archived configuration: {error}")))?;
+    if archived_raw != plan.raw {
+        return Err(incompatible(
+            "server config changed while creating backup; retry the download".into(),
+        ));
+    }
+    vet_staged_tree_with_hooks(
+        &scratch.0.join("qeli").to_string_lossy(),
+        config_path,
+        retained_hooks,
+    )
+    .map_err(|error| incompatible(format!("backup cannot be restored: {error}")))?;
+    archive_budget(until).map_err(internal)?;
+    Ok(bytes)
+}
+
 /// Query string for `POST /api/restore`. (Р1)
 #[derive(serde::Deserialize)]
 pub struct RestoreQuery {
-    /// `true`/`1` → exact restore: files present in /etc/qeli but absent from the archive
+    /// `true`/`1` → exact restore: managed files absent from the archive
     /// are DELETED, so the result matches the backup rather than being a union with it.
     /// Absent/false → overlay (the historical, non-destructive behaviour).
     #[serde(default, deserialize_with = "de_flexible_bool")]
@@ -446,6 +540,7 @@ const SERVER_FAULT_MARKERS: &[&str] = &[
     "tar extract execution failed",
     "extract failed:",
     "cannot lock runtime dependency for restore",
+    "cannot plan exact cleanup",
     "cannot lock server config for restore",
     "cannot create the staging directory",
     "publishing the restored files failed",
@@ -566,98 +661,91 @@ pub async fn restore_backup(
     Ok((status, Json(payload)).into_response())
 }
 
-/// Immediate restore admission precedes config locking. The blocking worker owns
-/// this guard once dispatched, so request cancellation cannot admit another restore.
+/// The blocking worker holds admission through publication even if the request is cancelled.
 static RESTORE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Distinguishes restores that start within the same second (the old names used only a
-/// unix-seconds stamp, and the temp file added a pid that is identical for two requests
-/// in the same process — so both collided). (S-08)
 static RESTORE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Delete everything in `/etc/qeli` that the archive did not contain, so the result is
-/// the backup rather than a union of the backup and whatever is live. (Р1)
-///
-/// Skips, deliberately:
-///  * `.pre-restore-*.tgz` — the snapshot taken moments ago is the ONLY way back from a
-///    bad exact restore. Deleting our own safety net would be self-defeating.
-///  * `.restore-upload-*` / `.restore-staging-*` — in-flight artefacts of this or a
-///    concurrent operation, never part of a backup.
-///  * dotfiles and *.lock files are left alone: they are operational state, and
-///    a backup has no authority to unlink an active advisory-lock inode.
-///
-/// Returns the number of entries removed and cleanup errors. The caller reports
-/// failure with recovery metadata when publication has succeeded but cleanup has not.
-///
-/// `archive_names` MUST be captured BEFORE publishing. `publish_staged_tree` moves entries
-/// out of the staging directory with `fs::rename`, so by the time this runs the staging
-/// tree no longer contains the files it just delivered. Testing "is it still in staging?"
-/// therefore answered "no" for everything and deleted `server.conf`, `users.conf` and
-/// profile identity keys moments after restoring them — while the endpoint reported success.
-fn prune_absent(
-    archive_names: &std::collections::HashSet<String>,
-    dest: &str,
-) -> (usize, Vec<String>) {
-    let mut removed = 0usize;
-    let mut errors = Vec::new();
-    // Fail closed: with no idea what the archive held, deleting "everything not in it"
-    // would delete everything.
-    if archive_names.is_empty() {
-        return (
-            0,
-            vec!["refusing to prune: the archive's file list is empty/unreadable".into()],
-        );
+/// Plan exact cleanup before publication empties the staging tree. Operational
+/// files and subtrees used by retained hooks are local to the destination.
+fn plan_exact_prune(
+    staged: &Path,
+    live: &Path,
+    hooks: &hook_paths::HookFiles,
+    until: Instant,
+) -> Result<Vec<(std::path::PathBuf, bool)>, String> {
+    let mut archived =
+        std::fs::read_dir(staged).map_err(|error| format!("staged tree unreadable: {error}"))?;
+    if archived
+        .next()
+        .transpose()
+        .map_err(|error| format!("staged tree unreadable: {error}"))?
+        .is_none()
+    {
+        return Err("refusing to prune: the archive's file list is empty".into());
     }
-    let entries = match std::fs::read_dir(dest) {
-        Ok(e) => e,
-        Err(e) => return (0, vec![format!("cannot scan {dest}: {e}")]),
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                errors.push(format!("cannot inspect live directory entry: {error}"));
-                continue;
-            }
-        };
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || name.ends_with(".lock") {
-            continue; // snapshots, in-flight artefacts and sidecar writer locks
-        }
-        if archive_names.contains(&name) {
-            continue; // present in the archive — keep (publish already overwrote it)
-        }
-        prune_absent_entry(&entry.path(), &mut removed, &mut errors);
-    }
-    (removed, errors)
+    let mut plan = Vec::new();
+    collect_exact_prune(Some(staged), live, Some(hooks), &mut plan, until)
+        .map_err(|error| format!("cannot plan exact cleanup: {error}"))?;
+    Ok(plan)
 }
 
-fn prune_absent_entry(path: &Path, removed: &mut usize, errors: &mut Vec<String>) {
-    let result = (|| -> std::io::Result<()> {
-        let metadata = std::fs::symlink_metadata(path)?;
-        if metadata.is_dir() {
-            for entry in std::fs::read_dir(path)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if !name.starts_with('.') && !name.ends_with(".lock") {
-                    prune_absent_entry(&entry.path(), removed, errors);
-                }
-            }
-            match std::fs::remove_dir(path) {
-                Ok(()) => *removed += 1,
-                Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+fn collect_exact_prune(
+    staged: Option<&Path>,
+    live: &Path,
+    hooks: Option<&hook_paths::HookFiles>,
+    plan: &mut Vec<(std::path::PathBuf, bool)>,
+    until: Instant,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(live)? {
+        crate::operation_budget::check_until(until)?;
+        let entry = entry?;
+        let name = entry.file_name();
+        let label = name.to_string_lossy();
+        if label.starts_with('.')
+            || label.ends_with(".lock")
+            || hooks.is_some_and(|hooks| hooks.contains(&label))
+        {
+            continue;
+        }
+        let staged_entry = if let Some(dir) = staged {
+            let path = dir.join(&name);
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => Some(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
             }
         } else {
-            std::fs::remove_file(path)?;
-            *removed += 1;
+            None
+        };
+        let live_entry = entry.path();
+        let is_dir = entry.file_type()?.is_dir();
+        if is_dir {
+            collect_exact_prune(staged_entry.as_deref(), &live_entry, None, plan, until)?;
         }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        errors.push(format!("{}: {error}", path.display()));
+        if staged_entry.is_none() {
+            plan.push((live_entry, is_dir));
+        }
     }
+    Ok(())
+}
+
+fn prune_absent(plan: Vec<(std::path::PathBuf, bool)>) -> (usize, Vec<String>) {
+    let mut removed = 0;
+    let mut errors = Vec::new();
+    for (path, is_dir) in plan {
+        let result = if is_dir {
+            std::fs::remove_dir(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        match result {
+            Ok(()) => removed += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if is_dir && error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            Err(error) => errors.push(format!("{}: {error}", path.display())),
+        }
+    }
+    (removed, errors)
 }
 
 #[path = "backup_listing.rs"]
@@ -825,25 +913,11 @@ fn restore_blocking(
     let stage_cleanup = || {
         let _ = std::fs::remove_dir_all(&staging);
     };
-    let mut command = tar_command();
-    // Archive ownership is not authorization: files must belong to this server user.
-    command.args(["xzf", tmp, "--no-same-owner", "--xattrs", "-C", &staging]);
-    let ex = crate::system_command::Command::from(command).output_bounded(
-        until,
-        ARCHIVE_TEXT_LIMIT,
-        None,
-    );
+    let extracted = extract_archive(tmp, Path::new(&staging), until, None);
     cleanup();
-    match ex {
-        Ok(o) if o.status.success() => {}
-        Ok(o) => {
-            stage_cleanup();
-            return Err(format!("extract failed: {}", String::from_utf8_lossy(&o.stderr)).into());
-        }
-        Err(e) => {
-            stage_cleanup();
-            return Err(format!("tar extract execution failed: {e}").into());
-        }
+    if let Err(error) = extracted {
+        stage_cleanup();
+        return Err(error.into());
     }
 
     let staged_root = format!("{staging}/qeli");
@@ -869,47 +943,24 @@ fn restore_blocking(
         stage_cleanup();
         return Err(format!("cannot normalize restored config/key permissions: {error}").into());
     }
-    if let Err(e) = vet_publish_shape(
-        std::path::Path::new(&staged_root),
-        std::path::Path::new("/etc/qeli"),
-        exact,
-        0,
-    ) {
+    let staged_path = Path::new(&staged_root);
+    let live_path = Path::new(MANAGED_BACKUP_ROOT);
+    if let Err(error) = vet_publish_shape(staged_path, live_path) {
         stage_cleanup();
-        return Err(e.into());
+        return Err(error.into());
     }
-
-    // Snapshot the archive's TOP-LEVEL names BEFORE publishing: publish moves entries out
-    // of staging (fs::rename), so afterwards the staging tree is no longer a record of what
-    // the archive contained. Reading it later reported "the archive has nothing" and pruned
-    // away the very files that had just been restored. (Р1)
-    let archive_names: std::collections::HashSet<String> = match std::fs::read_dir(&staged_root) {
-        Ok(rd) => {
-            let names: std::io::Result<std::collections::HashSet<String>> = rd
-                .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
-                .collect();
-            match names {
-                Ok(names) => names,
-                Err(error) => {
-                    stage_cleanup();
-                    return Err(format!("staged tree unreadable: {error}").into());
-                }
+    let prune_plan = if exact {
+        let hooks = hook_referenced_files(config_path, retained_hooks);
+        match plan_exact_prune(staged_path, live_path, &hooks, until) {
+            Ok(plan) => plan,
+            Err(error) => {
+                stage_cleanup();
+                return Err(error.into());
             }
         }
-        Err(e) => {
-            stage_cleanup();
-            return Err(format!("staged tree unreadable: {e}").into());
-        }
+    } else {
+        Vec::new()
     };
-
-    if exact {
-        let hooks = hook_referenced_files(config_path, retained_hooks);
-        if let Err(error) = vet_hook_pruning(&archive_names, Path::new(MANAGED_BACKUP_ROOT), &hooks)
-        {
-            stage_cleanup();
-            return Err(error.into());
-        }
-    }
 
     if let Err(error) = archive_budget(until) {
         stage_cleanup();
@@ -926,7 +977,7 @@ fn restore_blocking(
     // Snapshot the current state so a bad restore is reversible. If this fails there is
     // no way back, so refuse the restore rather than proceed unprotected — the whole
     // point of the snapshot is that the operator can undo a bad archive.
-    let bak = format!("/etc/qeli/.pre-restore-{uniq}.tgz");
+    let bak = live_path.join(format!(".pre-restore-{uniq}.tgz"));
     let snapshot = {
         let command = create_archive_command(Path::new("/etc"), false);
         crate::system_command::Command::from(command).output_bounded(until, SNAPSHOT_LIMIT, None)
@@ -952,6 +1003,9 @@ fn restore_blocking(
         }
     };
     if let Err(error) = crate::util::write_atomic_private(&bak, &snapshot.stdout) {
+        if crate::util::atomic_write_was_published(&error) {
+            discard_unused_restore_snapshot(&bak);
+        }
         cleanup();
         stage_cleanup();
         return Err(format!(
@@ -962,6 +1016,7 @@ fn restore_blocking(
     drop(snapshot);
 
     if let Err(error) = archive_budget(until) {
+        discard_unused_restore_snapshot(&bak);
         stage_cleanup();
         return Err(error.into());
     }
@@ -970,43 +1025,64 @@ fn restore_blocking(
     // Vetted — publish. Same filesystem, so each rename is atomic; a failure part-way
     // may leave a mix of old and new files. The snapshot supports manual recovery;
     // extracting it alone does not remove newly introduced files.
-    if let Err(e) = publish_staged_tree(&staged_root, "/etc/qeli") {
-        stage_cleanup();
-        return Err(RestoreFailure {
-            error: format!("publishing the restored files failed: {e}; live files may be partially restored. Recover from {bak} before restarting"),
-            publication_started: true, rollback_snapshot: Some(bak),
+    let publication = publish_staged_tree(&staged_root, MANAGED_BACKUP_ROOT)
+        .map_err(|error| format!("{error}; live files may be partially restored"))
+        .and_then(|()| {
+            if !exact {
+                return Ok(String::new());
+            }
+            // Only remove absent files after the staged files have been published.
+            let (removed, errors) = prune_absent(prune_plan);
+            if errors.is_empty() {
+                Ok(format!(
+                    " Removed {removed} item(s) not present in the archive."
+                ))
+            } else {
+                Err(format!(
+                    "exact cleanup could not remove {} item(s): {}",
+                    errors.len(),
+                    errors.join("; ")
+                ))
+            }
         });
-    }
-    // Exact mode: drop what the archive did not carry. Done AFTER publish, so a failure
-    // during publish avoids pruning old extras, but may still replace some live files. (Р1)
-    let mut pruned = String::new();
-    if exact {
-        let (removed, errors) = prune_absent(&archive_names, "/etc/qeli");
-        pruned = format!(" Removed {removed} item(s) not present in the archive.");
-        if !errors.is_empty() {
-            stage_cleanup();
-            return Err(RestoreFailure {
-                error: format!("publishing the restored files failed: exact cleanup could not remove {} item(s): {}; recover from {bak} before restarting", errors.len(), errors.join("; ")),
-                publication_started: true, rollback_snapshot: Some(bak),
-            });
-        }
-    }
     stage_cleanup();
-    prune_pre_restore_snapshots(5, Path::new(&bak));
-    // Spell out which semantics actually ran. Operators reasonably read "restore" as "put
-    // it back exactly as it was", and the default does NOT do that — anything created
-    // after the backup survives. (S-13)
+    let pruned = finish_restore_publication(publication, &bak)?;
     let mode = if exact {
-        "EXACT restore — files absent from the archive were deleted."
+        "EXACT restore — files absent from the archive were removed except local operational state and routing hook dependencies."
     } else {
-        "This is an OVERLAY — files that exist now but are NOT in the archive were left in \
-         place, so anything created after the backup survives. Re-run with `?exact=1` for a \
-         true rollback."
+        "OVERLAY restore — files in the archive replaced their live copies. Files absent from the archive were kept. User records are not merged."
     };
     Ok(format!(
-        "restored {count} file(s) into /etc/qeli (pre-restore backup saved to {bak}).{pruned} \
-         {mode} Restart the server to apply."
+        "restored {count} file(s) into /etc/qeli (pre-restore backup saved to {}).{pruned} \
+         {mode} Restart the server to apply.",
+        bak.display()
     ))
+}
+
+fn discard_unused_restore_snapshot(snapshot: &Path) {
+    if let Err(error) = std::fs::remove_file(snapshot) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            log::warn!(
+                "cannot remove unused restore snapshot {}: {error}",
+                snapshot.display()
+            );
+        }
+    }
+}
+
+fn finish_restore_publication(
+    result: Result<String, String>,
+    snapshot: &Path,
+) -> Result<String, RestoreFailure> {
+    prune_pre_restore_snapshots(5, snapshot);
+    result.map_err(|error| RestoreFailure {
+        error: format!(
+            "publishing the restored files failed: {error}; recover from {} before restarting",
+            snapshot.display()
+        ),
+        publication_started: true,
+        rollback_snapshot: Some(snapshot.to_string_lossy().into_owned()),
+    })
 }
 
 /// Reject a staged tree whose CONTENT would be unsafe to publish.
@@ -1098,6 +1174,9 @@ fn vet_restored_runtime_files(
         let label = format!("identity key for profile '{}'", profile.name);
         let path =
             restore_dependency_path(root, &crate::server::profile_identity_path(profile), &label)?;
+        if !profile.enabled && file_is_missing(&path) {
+            continue;
+        }
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -1151,21 +1230,6 @@ fn vet_restored_runtime_files(
         // a new panel identity to mask missing files in the uploaded backup.
         crate::server::web::tls::check_config_files(&web)
             .map_err(|error| format!("refused: restored panel TLS material is invalid: {error}"))?;
-    }
-    Ok(())
-}
-
-fn vet_hook_pruning(
-    archive_names: &std::collections::HashSet<String>,
-    live_root: &Path,
-    hooks: &hook_paths::HookFiles,
-) -> Result<(), String> {
-    for entry in std::fs::read_dir(live_root).map_err(|e| format!("live tree unreadable: {e}"))? {
-        let entry = entry.map_err(|e| format!("live tree unreadable: {e}"))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if hooks.contains(&name) && !archive_names.contains(&name) {
-            return Err(format!("refused: exact restore would delete '{name}' referenced by a live or retained routing hook; keep hooks outside /etc/qeli"));
-        }
     }
     Ok(())
 }
@@ -1282,9 +1346,12 @@ fn vet_staged_tree_with_hooks(
                 .into(),
         );
     }
-    // Validate notification settings before publishing the staged tree.
-    crate::config::notify::load_path(&std::path::Path::new(root).join("notify.ini"))
-        .map_err(|error| format!("refused: restored notification config is invalid: {error}"))?;
+    // Keep the same trust and INI checks as runtime. Invalid log filters remain
+    // editable and pause only the affected channel's log forwarding.
+    crate::config::notify::load_editable_path_with_raw(
+        &std::path::Path::new(root).join("notify.ini"),
+    )
+    .map_err(|error| format!("refused: restored notification config is invalid: {error}"))?;
     let hook_files = hook_referenced_files(config_path, retained_hooks);
     vet_staged_dir(
         std::path::Path::new(root),
@@ -1526,14 +1593,8 @@ fn vet_config_file(name: &str, staged: &str, live: &str) -> Result<(), String> {
 /// Prove that publishing cannot walk through a live symlink or fail halfway on
 /// a file/directory type mismatch. In exact mode, the current top-level pruner
 /// can remove an entire absent directory, but it deliberately does not recurse
-/// into directories present in both trees. Refuse nested extras instead of
-/// claiming an exact restore while silently retaining them.
-fn vet_publish_shape(
-    staged: &std::path::Path,
-    live: &std::path::Path,
-    exact: bool,
-    depth: usize,
-) -> Result<(), String> {
+/// into directories present in both trees.
+fn vet_publish_shape(staged: &Path, live: &Path) -> Result<(), String> {
     let live_root_meta = match std::fs::symlink_metadata(live) {
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -1586,28 +1647,10 @@ fn vet_publish_shape(
             }
         }
         if staged_meta.is_dir() && live_meta.is_some() {
-            vet_publish_shape(&staged_path, &live_path, exact, depth + 1)?;
+            vet_publish_shape(&staged_path, &live_path)?;
         }
     }
 
-    if exact && depth > 0 && live_root_meta.is_some() {
-        let live_entries = std::fs::read_dir(live)
-            .map_err(|error| format!("cannot scan live directory '{}': {error}", live.display()))?;
-        for entry in live_entries {
-            let entry = entry.map_err(|error| format!("cannot inspect live entry: {error}"))?;
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') || name.to_string_lossy().ends_with(".lock")
-            {
-                continue;
-            }
-            if !staged.join(&name).exists() {
-                return Err(format!(
-                    "refused: exact restore would leave nested live entry '{}' that is absent from the archive; remove it explicitly first",
-                    live.join(name).display()
-                ));
-            }
-        }
-    }
     Ok(())
 }
 
@@ -1636,11 +1679,14 @@ fn publish_staged_tree(root: &str, dest: &str) -> std::io::Result<()> {
 /// Keep only the `keep` newest `.pre-restore-*.tgz` snapshots in /etc/qeli so
 /// repeated restores don't grow the config dir without bound. The timestamp is
 /// measured from file modification time. Sequence digits and PID are not chronology;
-/// never rotate the snapshot referenced by the current successful response.
+/// never rotate the snapshot referenced by the current response.
 fn prune_pre_restore_snapshots(keep: usize, preserve: &Path) {
+    let Some(directory) = preserve.parent() else {
+        return;
+    };
     let scan = (|| -> std::io::Result<Vec<_>> {
         let mut snaps = Vec::new();
-        for entry in std::fs::read_dir("/etc/qeli")? {
+        for entry in std::fs::read_dir(directory)? {
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
@@ -1679,6 +1725,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_publication_prunes_old_snapshots_and_preserves_its_rollback_file() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let snapshot = directory.path().join(".pre-restore-current.tgz");
+        let write_snapshot = |path: &Path, time| {
+            let file = std::fs::File::create(path).unwrap();
+            file.set_times(
+                std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(time)),
+            )
+            .unwrap();
+        };
+        // Preserve the returned snapshot even if clock changes make it look oldest.
+        write_snapshot(&snapshot, 10);
+        for time in 20..26 {
+            write_snapshot(
+                &directory.path().join(format!(".pre-restore-{time}.tgz")),
+                time,
+            );
+        }
+        let unrelated = directory.path().join("manual-backup.tgz");
+        std::fs::write(&unrelated, b"keep").unwrap();
+
+        let error =
+            finish_restore_publication(Err("fixture write failure".into()), &snapshot).unwrap_err();
+        assert!(error.publication_started);
+        assert!(error.error.contains("fixture write failure"));
+        assert_eq!(error.rollback_snapshot.as_deref(), snapshot.to_str());
+        assert!(snapshot.is_file());
+        assert!(unrelated.is_file());
+        assert!(!directory.path().join(".pre-restore-20.tgz").exists());
+        assert!(!directory.path().join(".pre-restore-21.tgz").exists());
+        for time in 22..26 {
+            assert!(directory
+                .path()
+                .join(format!(".pre-restore-{time}.tgz"))
+                .is_file());
+        }
+
+        discard_unused_restore_snapshot(&snapshot);
+        assert!(!snapshot.exists());
+        assert!(unrelated.is_file());
+    }
+
+    #[test]
     fn oversized_server_ini_is_rejected_before_restore_publication() {
         let oversized = "#".repeat(crate::server::MAX_SERVER_INI_BYTES as usize + 1);
         let error = vet_server_config("server.conf", &oversized, "").unwrap_err();
@@ -1700,6 +1789,16 @@ mod tests {
         std::fs::write(dir.join("notify.json"), "{}").unwrap();
         let error = vet_staged_tree(dir.to_str().unwrap(), "/etc/qeli/server.ini").unwrap_err();
         assert!(error.contains("archive contains notify.json"), "{error}");
+        std::fs::remove_file(dir.join("notify.json")).unwrap();
+        std::fs::write(
+            dir.join("notify.ini"),
+            "[webhook]\nenabled=true\nlog_filter=warn:[\n",
+        )
+        .unwrap();
+        vet_staged_tree(dir.to_str().unwrap(), "/etc/qeli/server.ini").unwrap();
+        std::fs::write(dir.join("notify.ini"), "[webhook]\nenabled=invalid\n").unwrap();
+        let error = vet_staged_tree(dir.to_str().unwrap(), "/etc/qeli/server.ini").unwrap_err();
+        assert!(error.contains("invalid"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -1814,6 +1913,26 @@ mod tests {
     }
 
     #[test]
+    fn disabled_profile_identity_is_optional_only_when_missing() {
+        let root = BackupScratch::new().unwrap();
+        let identity = root.0.join("disabled.key");
+        let mut config = crate::config::server::ServerConfig::default();
+        config.profiles.push(crate::config::server::ProfileConfig {
+            enabled: false,
+            identity_key: Some(identity.to_str().unwrap().into()),
+            ..Default::default()
+        });
+        vet_restored_runtime_files(&root.0, &config).unwrap();
+        std::fs::write(&identity, [42u8; 31]).unwrap();
+        assert!(vet_restored_runtime_files(&root.0, &config).is_err());
+        std::fs::write(&identity, [42u8; 32]).unwrap();
+        vet_restored_runtime_files(&root.0, &config).unwrap();
+        std::fs::remove_file(identity).unwrap();
+        config.profiles[0].enabled = true;
+        assert!(vet_restored_runtime_files(&root.0, &config).is_err());
+    }
+
+    #[test]
     #[ignore = "requires root, a fresh mount/network namespace and existing /etc/qeli mount point"]
     fn native_backup_and_overlay_exact_restore_roundtrip() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1845,19 +1964,32 @@ mod tests {
             let mounted = std::fs::metadata("/etc/qeli").unwrap();
             let source = std::fs::metadata(&private).unwrap();
             assert_eq!((mounted.dev(), mounted.ino()), (source.dev(), source.ino()));
-            let raw = "[auth]\nusers_file=/etc/qeli/users.conf\n[web]\nenabled=false\ntls=false\n[profile:test]\nidentity_key=/etc/qeli/test.key\nbind.port=443\ntun.name=vpn0\ntun.address=10.73.0.1\npool.cidr=10.73.0.0/24\nobf.mode=fake-tls\n";
+            let raw = "[auth]\nusers_file=/etc/qeli/users.conf\n[web]\nenabled=false\ntls=false\n[profile:test]\nidentity_key=/etc/qeli/test.key\nbind.port=443\ntun.name=vpn0\ntun.address=10.73.0.1\npool.cidr=10.73.0.0/24\nobf.mode=fake-tls\nrouting.post_up=/etc/qeli/boot-hook\n";
             let config = crate::config::parse_server_config(raw).unwrap();
             crate::server::validate_profiles(&config).unwrap();
             std::fs::write("/etc/qeli/server.conf", raw).unwrap();
             std::fs::write("/etc/qeli/users.conf", "").unwrap();
             std::fs::write("/etc/qeli/test.key", [42u8; 32]).unwrap();
+            let hook = Path::new("/etc/qeli/boot-hook");
+            std::fs::write(hook, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o700)).unwrap();
             let state = crate::server::test_api_state(config, Path::new("/etc/qeli/server.conf"));
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                std::fs::write("/etc/qeli/test.key", [42u8; 31]).unwrap();
+                let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard).await.unwrap();
+                assert_eq!(response.status(), StatusCode::CONFLICT);
+                let result = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                assert!(String::from_utf8_lossy(&result).contains("32-byte file"));
+                std::fs::write("/etc/qeli/test.key", [42u8; 32]).unwrap();
                 let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard).await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
                 let bytes = axum::body::to_bytes(response.into_body(), PORTABLE_ARCHIVE_LIMIT).await.unwrap();
+                let members = listing::generated_members(&bytes, Instant::now() + ARCHIVE_BUDGET).unwrap();
+                assert!(!members.contains("qeli/boot-hook"));
                 std::fs::write("/etc/qeli/server.conf", raw.replace("443", "8443")).unwrap();
                 std::fs::write("/etc/qeli/added.txt", "overlay keeps this").unwrap();
+                std::fs::create_dir("/etc/qeli/clients").unwrap();
+                std::fs::write("/etc/qeli/clients/added.txt", "nested extra").unwrap();
                 for exact in [false, true] {
                     let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
                         axum::extract::Query(RestoreQuery { exact: Some(exact) }), bytes.clone()).await.unwrap();
@@ -1866,12 +1998,33 @@ mod tests {
                     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&result));
                     assert_eq!(std::fs::read_to_string("/etc/qeli/server.conf").unwrap(), raw);
                     assert_eq!(Path::new("/etc/qeli/added.txt").exists(), !exact);
+                    assert_eq!(Path::new("/etc/qeli/clients/added.txt").exists(), !exact);
                     assert_eq!(std::fs::read("/etc/qeli/test.key").unwrap(), [42; 32]);
+                    assert_eq!(std::fs::read_to_string(hook).unwrap(), "#!/bin/sh\nexit 0\n");
                 }
-                let response = restore_backup(axum::extract::State(state), auth::AuthGuard,
+                let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
                     axum::extract::Query(RestoreQuery { exact: Some(true) }), Bytes::from_static(b"invalid archive")).await.unwrap();
                 assert_eq!(response.status(), StatusCode::BAD_REQUEST);
                 assert_eq!(std::fs::read_to_string("/etc/qeli/server.conf").unwrap(), raw);
+
+                let inline = format!("{raw}\n[user:inline]\npassword_hash=x\n");
+                for source in [raw, inline.as_str()] {
+                    std::fs::write("/etc/qeli/server.conf", source).unwrap();
+                    std::fs::remove_file("/etc/qeli/users.conf").unwrap();
+                    let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard).await.unwrap();
+                    assert_eq!(response.status(), StatusCode::OK);
+                    let bytes = axum::body::to_bytes(response.into_body(), PORTABLE_ARCHIVE_LIMIT).await.unwrap();
+                    assert!(!Path::new("/etc/qeli/users.conf").exists());
+                    let (_, users) = read_backup_member(bytes.to_vec(), "qeli/users.conf", Instant::now() + ARCHIVE_BUDGET).unwrap();
+                    assert!(users.is_empty());
+                    let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
+                        axum::extract::Query(RestoreQuery { exact: Some(false) }), bytes).await.unwrap();
+                    let status = response.status();
+                    let result = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&result));
+                    assert_eq!(std::fs::read_to_string("/etc/qeli/server.conf").unwrap(), source);
+                    assert_eq!(std::fs::read("/etc/qeli/users.conf").unwrap(), b"");
+                }
             });
             let mut snapshots = 0;
             for entry in std::fs::read_dir("/etc/qeli").unwrap() {
@@ -1883,7 +2036,7 @@ mod tests {
                     assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o777, 0o600);
                 }
             }
-            assert_eq!(snapshots, 2);
+            assert_eq!(snapshots, 4);
         }).join().unwrap();
         let after = std::fs::metadata("/etc/qeli").unwrap();
         assert_eq!((original.dev(), original.ino()), (after.dev(), after.ino()));
@@ -1992,36 +2145,22 @@ mod tests {
     }
 
     #[test]
-    fn exact_restore_preserves_retained_hook_dependencies_before_publication() {
-        let root = std::env::temp_dir().join(format!(
-            "qeli-hook-prune-{}-{}",
-            std::process::id(),
-            rand::random::<u64>()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        std::fs::create_dir(root.join("scripts")).unwrap();
-        std::fs::write(root.join("scripts/down.txt"), "original").unwrap();
-        std::fs::write(root.join("ordinary.txt"), "prunable").unwrap();
-        let mut hooks = hook_paths::HookFiles::new(&root);
-        hooks.add_command(&format!("sh {}", root.join("scripts/down.txt").display()));
-        let absent = std::collections::HashSet::new();
-        let error = vet_hook_pruning(&absent, &root, &hooks).unwrap_err();
-        assert!(
-            error.contains("scripts") && error.contains("delete"),
-            "{error}"
-        );
-        assert_eq!(
-            std::fs::read(root.join("scripts/down.txt")).unwrap(),
-            b"original"
-        );
-        assert!(vet_hook_pruning(
-            &std::collections::HashSet::from(["scripts".into()]),
-            &root,
-            &hooks
-        )
-        .is_ok());
-        assert!(vet_hook_pruning(&absent, &root, &hook_paths::HookFiles::new(&root)).is_ok());
-        std::fs::remove_dir_all(root).unwrap();
+    fn exact_restore_preserves_retained_hook_dependencies() {
+        let root = BackupScratch::new().unwrap();
+        let live = root.0.join("live");
+        let staged = root.0.join("staged");
+        std::fs::create_dir_all(live.join("scripts")).unwrap();
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::write(staged.join("server.conf"), "new").unwrap();
+        let script = live.join("scripts/down.txt");
+        std::fs::write(&script, "original").unwrap();
+
+        let mut hooks = hook_paths::HookFiles::new(&live);
+        hooks.add_command(script.to_str().unwrap());
+        let plan =
+            plan_exact_prune(&staged, &live, &hooks, Instant::now() + ARCHIVE_BUDGET).unwrap();
+        assert!(plan.is_empty());
+        assert_eq!(std::fs::read(script).unwrap(), b"original");
     }
 
     #[test]
@@ -2191,72 +2330,52 @@ mod tests {
         )
     }
 
-    /// The exact-restore prune must key off the archive's file list captured BEFORE
-    /// publishing. `publish_staged_tree` MOVES files out of staging, so a prune that
-    /// re-reads staging afterwards sees an empty tree and deletes everything it just
-    /// restored — `server.conf`, `users.conf`, profile identity keys — while reporting
-    /// success. This test pins the contract that made that possible. (Р1)
     #[test]
-    fn exact_prune_keeps_what_the_archive_delivered() {
-        let dir = std::env::temp_dir().join(format!(
-            "qeli-prune-test-{}-{}",
-            std::process::id(),
-            RESTORE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dest = dir.to_string_lossy().to_string();
-        for f in [
+    fn exact_prune_keeps_published_files_and_prunes_nested_extras() {
+        let root = BackupScratch::new().unwrap();
+        let live = root.0.join("live");
+        let staged = root.0.join("staged");
+        std::fs::create_dir_all(live.join("clients")).unwrap();
+        std::fs::create_dir_all(staged.join("clients")).unwrap();
+        std::fs::create_dir(live.join("obsolete")).unwrap();
+        for path in [
             "server.conf",
             "users.conf",
-            "leftover.conf",
-            "server.conf.lock",
+            "clients/keep.conf",
+            "clients/extra.conf",
+            "clients/writer.lock",
+            ".pre-restore-1.tgz",
+            "obsolete/writer.lock",
+            "obsolete/extra.conf",
         ] {
-            std::fs::write(dir.join(f), b"x").unwrap();
+            std::fs::write(live.join(path), b"live").unwrap();
         }
-        std::fs::write(dir.join(".pre-restore-1.tgz"), b"x").unwrap();
+        for path in ["server.conf", "users.conf", "clients/keep.conf"] {
+            std::fs::write(staged.join(path), b"archive").unwrap();
+        }
+        let hooks = hook_paths::HookFiles::new(&live);
+        let plan =
+            plan_exact_prune(&staged, &live, &hooks, Instant::now() + ARCHIVE_BUDGET).unwrap();
+        publish_staged_tree(staged.to_str().unwrap(), live.to_str().unwrap()).unwrap();
+        let (removed, errors) = prune_absent(plan);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(removed, 2);
+        for path in ["server.conf", "users.conf", "clients/keep.conf"] {
+            assert_eq!(std::fs::read(live.join(path)).unwrap(), b"archive");
+        }
+        for path in [
+            "clients/writer.lock",
+            ".pre-restore-1.tgz",
+            "obsolete/writer.lock",
+        ] {
+            assert_eq!(std::fs::read(live.join(path)).unwrap(), b"live");
+        }
+        assert!(!live.join("clients/extra.conf").exists());
+        assert!(!live.join("obsolete/extra.conf").exists());
 
-        // The archive carried server.conf + users.conf, but NOT leftover.conf.
-        let archive: std::collections::HashSet<String> = ["server.conf", "users.conf"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (removed, errors) = prune_absent(&archive, &dest);
-
-        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-        assert_eq!(
-            removed, 1,
-            "only the file absent from the archive should go"
-        );
-        assert!(
-            dir.join("server.conf").exists(),
-            "restored server.conf was deleted"
-        );
-        assert!(
-            dir.join("users.conf").exists(),
-            "restored users.conf was deleted"
-        );
-        assert!(
-            !dir.join("leftover.conf").exists(),
-            "stale file should have been pruned"
-        );
-        assert!(
-            dir.join(".pre-restore-1.tgz").exists(),
-            "the pre-restore snapshot is the only way back — it must never be pruned"
-        );
-        assert!(
-            dir.join("server.conf.lock").exists(),
-            "an exact restore must not unlink the writer's active lock inode"
-        );
-
-        // An empty/unreadable archive list must prune NOTHING rather than everything.
-        let (removed2, errors2) = prune_absent(&std::collections::HashSet::new(), &dest);
-        assert_eq!(
-            removed2, 0,
-            "an empty archive list must not delete anything"
-        );
-        assert!(!errors2.is_empty(), "and it must say why");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        let empty = root.0.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        assert!(plan_exact_prune(&empty, &live, &hooks, Instant::now() + ARCHIVE_BUDGET).is_err());
     }
 
     #[test]
@@ -2462,7 +2581,7 @@ mod tests {
     }
 
     #[test]
-    fn publish_shape_rejects_false_exactness_and_type_conflicts() {
+    fn publish_shape_checks_type_conflicts_before_publication() {
         let dir = std::env::temp_dir().join(format!(
             "qeli-restore-shape-{}-{}",
             std::process::id(),
@@ -2476,17 +2595,11 @@ mod tests {
         std::fs::write(live.join("identity/current.key"), "old").unwrap();
         std::fs::write(live.join("identity/stale.key"), "stale").unwrap();
 
-        assert!(vet_publish_shape(&staged, &live, false, 0).is_ok());
-        let nested = vet_publish_shape(&staged, &live, true, 0)
-            .expect_err("exact mode must not silently retain nested extras");
-        assert!(nested.contains("stale.key"), "{nested}");
-
-        std::fs::remove_file(live.join("identity/stale.key")).unwrap();
-        assert!(vet_publish_shape(&staged, &live, true, 0).is_ok());
+        assert!(vet_publish_shape(&staged, &live).is_ok());
 
         std::fs::remove_dir_all(live.join("identity")).unwrap();
         std::fs::write(live.join("identity"), "not a directory").unwrap();
-        let mismatch = vet_publish_shape(&staged, &live, false, 0)
+        let mismatch = vet_publish_shape(&staged, &live)
             .expect_err("a file/directory mismatch must fail before publication");
         assert!(mismatch.contains("type mismatch"), "{mismatch}");
 

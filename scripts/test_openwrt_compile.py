@@ -3,6 +3,7 @@ Explicit QELI_OPENWRT_COMPILE_TEMPLATE and QELI_OPENWRT_COMPILER_ROOT are requir
 The template is exported from the owned SDK, with owned host tool paths substituted.
 """
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -25,7 +26,10 @@ class CompileTests(unittest.TestCase):
         self.crate = self.root/'source/qeli'
         (self.crate/'src').mkdir(parents=True)
         self.manifest = self.crate/'Cargo.toml'
-        self.manifest.write_text('[package]\nname="qeli-sdk-probe"\nversion="0.1.0"\nedition="2021"\n'
+        self.script = Path(TEMPLATE).read_text().lstrip().removeprefix('+')
+        version = re.search(r'\[ "\$source_version" = "([^"]+)" \]', self.script)
+        self.manifest.write_text('[package]\nname="qeli-sdk-probe"\n'
+            f'version="{version[1] if version else "0.1.0"}"\nedition="2021"\n'
             '[features]\nclient-bin=[]\nexperimental-peer-client=[]\n[lib]\nname="qeli_probe"\n'
             'crate-type = ["rlib", "cdylib", "staticlib"]\n'
             '[[bin]]\nname="qeli-client"\npath="src/main.rs"\n')
@@ -48,7 +52,6 @@ class CompileTests(unittest.TestCase):
         p = subprocess.run([str(self.tools/'cargo'), 'generate-lockfile', '--offline'],
                            cwd=self.crate, env=self.env, capture_output=True, timeout=20)
         self.assertEqual(p.returncode, 0, p.stderr.decode())
-        self.script = Path(TEMPLATE).read_text().lstrip().removeprefix('+')
         self.assertIn('__QELI_SOURCE__', self.script)
         self.assertIn('__QELI_INSTALL__', self.script)
         self.script = self.script.replace('__QELI_SOURCE__', str(self.root/'source')).replace(
@@ -103,6 +106,14 @@ class CompileTests(unittest.TestCase):
         self.compile(False)
         self.no_cargo()
         self.assertEqual(self.manifest.read_bytes(), before)
+
+    def test_mismatched_cargo_version_refuses_before_cargo(self):
+        if 'source_version=' not in self.script:
+            self.skipTest("historical template has no version guard")
+        self.manifest.write_text(re.sub(r'^version=.*$', 'version="0.0.0"',
+                                       self.manifest.read_text(), count=1, flags=re.MULTILINE))
+        self.compile(False)
+        self.no_cargo()
 
     def test_missing_manifest_refuses_before_cargo(self):
         self.manifest.unlink()

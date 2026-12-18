@@ -477,6 +477,51 @@ fn load(path: &Path, boot_id: &str) -> anyhow::Result<JournalStore> {
         .map_err(|error| anyhow::anyhow!("cannot load {}: {error}", path.display()))
 }
 
+/// Read old recovery evidence without obtaining a kernel cookie or running recovery.
+#[cfg(feature = "server")]
+pub(crate) fn check_empty_for_external(
+    directory: &state_dir::Directory,
+    deadline: std::time::Instant,
+) -> anyhow::Result<()> {
+    let _local = wait_local_lock(&IN_PROCESS_LOCK, deadline)?;
+    let path = directory.journal_path(JOURNAL_NAME)?;
+    let _lock = crate::util::FileLock::acquire_timeout_owned(
+        &path,
+        deadline.saturating_duration_since(std::time::Instant::now()),
+        directory.owner(),
+    )?;
+    directory.verify()?;
+    if let Some(file) = journal_file::Opened::open(&path, JOURNAL_LIMIT)? {
+        require_empty_for_external(&file.read()?)?;
+    }
+    directory.verify()?;
+    anyhow::ensure!(
+        std::time::Instant::now() < deadline,
+        "host sysctl journal check timed out"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "server")]
+fn require_empty_for_external(bytes: &[u8]) -> anyhow::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        boot_id: String,
+    }
+    let header: Header = serde_json::from_slice(bytes)?;
+    // Read as the file's own boot so the existing decoder validates legacy
+    // evidence instead of treating previous-boot entries as already retired.
+    let store = decode_store(bytes, &header.boot_id)?;
+    anyhow::ensure!(
+        store
+            .namespaces
+            .values()
+            .all(|group| group.entries.is_empty()),
+        "host sysctl journal still contains saved changes"
+    );
+    Ok(())
+}
+
 fn persist(path: &Path, store: &JournalStore) -> anyhow::Result<()> {
     validate_store(store)?;
     // The selected empty group remains available to the transaction's acquire body,
@@ -944,6 +989,35 @@ fn recover_in(
 #[cfg(test)]
 mod tests {
     use super::{valid_scope, valid_sysctl_path};
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn external_sysctl_admission_does_not_discard_legacy_or_old_boot_evidence() {
+        use super::{decode_store, require_empty_for_external, JournalStore, JOURNAL_VERSION};
+        let empty = JournalStore::empty("older-boot".into());
+        require_empty_for_external(&serde_json::to_vec(&empty).unwrap()).unwrap();
+
+        let legacy = serde_json::json!({
+            "version": 1, "boot_id": "older-boot",
+            "entries": {"/proc/sys/net/ipv4/ip_forward": {"original": "0", "managed": "1", "owners": []}}
+        });
+        assert!(require_empty_for_external(&serde_json::to_vec(&legacy).unwrap()).is_err());
+        assert!(require_empty_for_external(b"{}").is_err());
+
+        let pending = serde_json::json!({
+            "version": JOURNAL_VERSION, "boot_id": "older-boot",
+            "namespaces": {"4:123": {
+                "network_cookie": 33, "pid_namespace": "4:124", "time_namespace": null,
+                "entries": {"/proc/sys/net/ipv4/ip_forward": {"original": "0", "managed": "1", "owners": []}}
+            }}
+        });
+        let bytes = serde_json::to_vec(&pending).unwrap();
+        assert!(!decode_store(&bytes, "older-boot")
+            .unwrap()
+            .namespaces
+            .is_empty());
+        assert!(require_empty_for_external(&bytes).is_err());
+    }
 
     #[test]
     fn journal_accepts_only_router_knobs_and_safe_scopes() {

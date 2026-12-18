@@ -215,6 +215,7 @@ render_conf_file() {
 	local server proto user key bind_static mode sni obfs_key front quic \
 	      reality_sid gateway ipv6 dns dns_mode dns_servers dev mtu mtu_probe udp_payload_size route_local kill_switch allow_ipv4_leak allow_ipv6_leak log_level \
 	      log_time_format peer_direct peer_direct_idle peer_direct_transport peer_direct_cipher
+	dev="$1"
 
 	config_get server     main server
 	config_get proto      main proto      tcp
@@ -233,11 +234,6 @@ render_conf_file() {
 	config_get dns        main dns        off
 	dns_servers=""
 	config_list_foreach main dns_servers append_dns_server
-	config_get dev        main dev        qeli0
-	valid_qeli_dev "$dev" || {
-		logger -t qeli "ERROR: qeli.main.dev='$dev' must be a qeli-owned interface name (qeli*, max 15 safe characters)"
-		return 1
-	}
 	config_get mtu        main mtu        0
 	config_get mtu_probe main mtu_probe 1
 	config_get udp_payload_size main udp_payload_size 0
@@ -373,19 +369,172 @@ render_conf_file() {
 	return 0
 }
 
-# Publish a complete config atomically. A failed render must not truncate the
-# configuration a running procd instance can still be opening during restart.
+# Publish a complete config only after the optional admission step succeeds.
+# The previous config stays available to procd when rendering or admission fails.
 render_conf() {
-	local destination="$CONF" tmp CONF
+	local destination="$CONF" tmp dev CONF
 	ensure_runtime_dir || return 1
+	config_get dev main dev qeli0
+	valid_qeli_dev "$dev" || {
+		logger -t qeli "ERROR: qeli.main.dev='$dev' must be a qeli-owned interface name (qeli*, max 15 safe characters)"
+		return 1
+	}
 	umask 077
 	tmp="$(mktemp "$RUNDIR/.config.XXXXXX")" || return 1
 	CONF="$tmp"
-	if ! render_conf_file || ! mv -f "$tmp" "$destination"; then
-		rm -f "$tmp"
-		logger -t qeli "ERROR: could not publish client configuration"
+	if render_conf_file "$dev"; then
+		if [ "$#" -eq 0 ]; then
+			mv -f "$tmp" "$destination" && return 0
+		else
+			"$@" "$tmp" "$destination" "$dev" && return 0
+		fi
+	fi
+	rm -f "$tmp"
+	logger -t qeli "ERROR: could not publish client configuration"
+	return 1
+}
+
+reload_qeli_firewall() {
+	[ ! -x "$FIREWALL_INIT" ] || "$FIREWALL_INIT" reload >/dev/null 2>&1
+}
+
+apply_firewall_device() {
+	local zone="$1" cur="$2" cur_masq6="$3" dev="$4"
+	if [ "$cur" != "$dev" ]; then
+		[ -z "$cur" ] || uci -q delete firewall."$zone".device || return 1
+		uci add_list firewall."$zone".device="$dev" || return 1
+	fi
+	if [ "$cur_masq6" != "1" ]; then
+		uci set firewall."$zone".masq6=1 || return 1
+	fi
+	uci commit firewall && reload_qeli_firewall
+}
+
+restore_firewall_device() (
+	# UCI get joins interface names with spaces. Restore only the two options
+	# Qeli changed and preserve list order, without expanding wildcard names.
+	set -f
+	local zone="$1" previous="$2" previous_masq6="$3" current device
+	current="$(uci -q get firewall."$zone".device)"
+	if [ "$current" != "$previous" ]; then
+		[ -z "$current" ] || uci -q delete firewall."$zone".device || return 1
+		for device in $previous; do
+			uci add_list firewall."$zone".device="$device" || return 1
+		done
+	fi
+	current="$(uci -q get firewall."$zone".masq6)"
+	if [ "$current" != "$previous_masq6" ]; then
+		if [ -n "$previous_masq6" ]; then
+			uci set firewall."$zone".masq6="$previous_masq6" || return 1
+		else
+			uci -q delete firewall."$zone".masq6 || return 1
+		fi
+	fi
+	uci commit firewall && reload_qeli_firewall
+)
+
+discard_config_transaction() {
+	local transaction="$1"
+	rm -f "$transaction/firewall" "$transaction/client.conf" "$transaction/accepted" \
+		"$transaction/generation" "$transaction/submitting" &&
+		rmdir "$transaction"
+}
+
+retire_config_transaction() {
+	local transaction="$1" retired
+	retired="$(mktemp -d "$RUNDIR/.config-retired.XXXXXX")" || return 1
+	if ! command mv "$transaction" "$retired/state"; then
+		rmdir "$retired"
 		return 1
 	fi
+	discard_config_transaction "$retired/state" && rmdir "$retired"
+}
+
+begin_config_transaction() {
+	local destination="$1" zone="$2" device="$3" masq6="$4" staged
+	[ ! -e "$RUNDIR/config-transaction" ] && [ ! -L "$RUNDIR/config-transaction" ] || return 1
+	staged="$(mktemp -d "$RUNDIR/.config-transaction.XXXXXX")" || return 1
+	# Identify each submission even if the rendered INI is unchanged.
+	if { [ ! -e "$destination" ] || cp -p "$destination" "$staged/client.conf"; } &&
+	   printf '%s\n' "$zone" "$device" "$masq6" > "$staged/firewall" &&
+	   printf '%s\n' "${staged##*.}" > "$staged/generation" &&
+	   command mv "$staged" "$RUNDIR/config-transaction"; then
+		return 0
+	fi
+	discard_config_transaction "$staged"
+	return 1
+}
+
+commit_config_transaction() {
+	local transaction="$RUNDIR/config-transaction"
+	[ -d "$transaction" ] || return 0
+	# A successful procd submission remains acknowledged if removing the
+	# checkpoint fails. The next invocation can finish removing it.
+	: > "$transaction/accepted" || return 1
+	rm -f "$RUNDIR/firewall-pending" || logger -t qeli "ERROR: could not clear firewall retry marker"
+	retire_config_transaction "$transaction" || logger -t qeli "ERROR: could not remove accepted configuration checkpoint"
+	return 0
+}
+
+qeli_procd_snapshot() {
+	local state
+	state="$(command ubus call service list '{"name":"qeli","verbose":true}')" || return 1
+	case "$state" in '{'*) ;; *) return 1 ;; esac
+	jsonfilter -s "$state" -e '@' >/dev/null || return 1
+	printf '%s\n' "$state"
+}
+
+read_config_generation() {
+	local generation
+	IFS= read -r generation < "$RUNDIR/config-transaction/generation" || return 1
+	case "$generation" in ''|*[!a-zA-Z0-9]*) return 1 ;; esac
+	[ "${#generation}" -eq 6 ] || return 1
+	printf '%s\n' "$generation"
+}
+
+recover_config_transaction() {
+	local destination="$1" transaction="$RUNDIR/config-transaction" zone device masq6 tmp state expected admitted
+	valid_runtime_dir || return 1
+	[ ! -L "$transaction" ] || return 1
+	[ -e "$transaction" ] || return 0
+	[ -d "$transaction" ] || return 1
+	if [ -f "$transaction/accepted" ]; then
+		retire_config_transaction "$transaction"
+		return $?
+	fi
+	if [ -f "$transaction/submitting" ]; then
+		expected="$(read_config_generation)" || return 1
+		state="$(qeli_procd_snapshot)" || return 1
+		admitted="$(jsonfilter -s "$state" -e '@.qeli.instances.qeli.data.qeli_config_generation')" || admitted=""
+		if [ "$admitted" = "$expected" ]; then
+			commit_config_transaction
+			return $?
+		fi
+	fi
+
+	{
+		IFS= read -r zone && IFS= read -r device && IFS= read -r masq6
+	} < "$transaction/firewall" || return 1
+
+	if [ -f "$transaction/client.conf" ]; then
+		if ! cmp -s "$transaction/client.conf" "$destination"; then
+			tmp="$(mktemp "$RUNDIR/.config-restore.XXXXXX")" || return 1
+			if ! cp -p "$transaction/client.conf" "$tmp" || ! mv -f "$tmp" "$destination"; then
+				rm -f "$tmp"
+				return 1
+			fi
+		fi
+	else
+		rm -f "$destination" || return 1
+	fi
+	if [ -n "$zone" ]; then
+		[ "$(uci -q get firewall."$zone".name)" = qeli ] || return 1
+		restore_firewall_device "$zone" "$device" "$masq6" || return 1
+	fi
+	# The originals were restored. If removing the checkpoint is interrupted,
+	# the accepted marker means there is no work left to roll back.
+	: > "$transaction/accepted" || return 1
+	retire_config_transaction "$transaction"
 }
 
 # Keep the `qeli` firewall zone pointing at the CURRENT tun device.
@@ -401,8 +550,17 @@ sync_firewall_device() {
 		logger -t qeli "ERROR: incomplete firewall installation; rerun /etc/uci-defaults/99-qeli-firewall"
 		return 1
 	}
-	local dev zone zone_count cur cur_masq6 changed pending
-	dev="$(uci -q get qeli.main.dev || echo qeli0)"
+	local dev zone zone_count cur="" cur_masq6="" sync_zone="" pending
+	local candidate="${1:-}" destination="${2:-$CONF}"
+	if [ -n "$candidate" ]; then
+		dev="$3"
+	else
+		dev="$(uci -q get qeli.main.dev || echo qeli0)"
+	fi
+	recover_config_transaction "$destination" || {
+		logger -t qeli "ERROR: previous configuration rollback remains pending"
+		return 1
+	}
 
 	# `dev` comes from UCI, which the LuCI app lets an operator edit — and this function
 	# writes it into the FIREWALL config and reloads the firewall, as root. The luci-app-qeli
@@ -435,36 +593,33 @@ sync_firewall_device() {
 		logger -t qeli "ERROR: multiple qeli firewall zones; refusing ambiguous sync"
 		return 1
 	}
-	[ -n "$zone" ] || return 0   # no zone (gateway mode not set up) — nothing to sync
-
-	# `device` is a list; treat "exactly our dev and nothing else" as already correct.
-	# Also upgrade zones created by pre-IPv6 packages: uci-defaults runs once, so without
-	# this live reconciliation an existing installation would never acquire NAT66.
-	cur="$(uci -q get firewall.$zone.device)"
-	cur_masq6="$(uci -q get firewall.$zone.masq6)"
-	changed=0
 	pending="$RUNDIR/firewall-pending"
-	if [ "$cur" != "$dev" ] || [ "$cur_masq6" != "1" ]; then
-		ensure_runtime_dir || return 1
-		# Keep retry intent through failed writes, commit or reload. UCI get may
-		# already expose staged changes on the next start despite a failed commit.
-		(umask 077; : > "$pending") || return 1
+	if [ -n "$zone" ]; then
+		# Preserve the admitted device list and NAT66 setting before the first write.
+		cur="$(uci -q get firewall.$zone.device)"
+		cur_masq6="$(uci -q get firewall.$zone.masq6)"
+		if [ "$cur" != "$dev" ] || [ "$cur_masq6" != "1" ] || [ -f "$pending" ]; then
+			sync_zone="$zone"
+		fi
 	fi
-	if [ "$cur" != "$dev" ]; then
-		[ -z "$cur" ] || uci -q delete firewall."$zone".device || return 1
-		uci add_list firewall."$zone".device="$dev" || return 1
-		changed=1
+
+	if [ -z "$candidate" ]; then
+		[ -n "$sync_zone" ] || return 0
+		ensure_runtime_dir && (umask 077; : > "$pending") || return 1
+		apply_firewall_device "$sync_zone" "$cur" "$cur_masq6" "$dev" && rm -f "$pending"
+		return $?
 	fi
-	if [ "$cur_masq6" != "1" ]; then
-		uci set firewall."$zone".masq6='1' || return 1
-		changed=1
+
+	begin_config_transaction "$destination" "$sync_zone" "$cur" "$cur_masq6" || return 1
+	if { [ -z "$sync_zone" ] || apply_firewall_device "$sync_zone" "$cur" "$cur_masq6" "$dev"; } &&
+	   mv -f "$candidate" "$destination"; then
+		[ "${QELI_DEFER_CONFIG_COMMIT:-0}" = 1 ] || commit_config_transaction
+		return $?
 	fi
-	[ "$changed" = 1 ] || [ -f "$pending" ] || return 0
-	uci commit firewall || return 1
-	logger -t qeli "firewall zone 'qeli': device ${cur:-<unset>} -> $dev, masq6=1 (re-synced from uci)"
-	[ ! -x "$FIREWALL_INIT" ] || "$FIREWALL_INIT" reload >/dev/null 2>&1 || return 1
-	rm -f "$pending" || return 1
-	return 0
+
+	recover_config_transaction "$destination" ||
+		logger -t qeli "ERROR: configuration rollback remains pending"
+	return 1
 }
 
 # procd.sh restores its JSON namespace after ubus and loses the command status.
@@ -472,7 +627,10 @@ sync_firewall_device() {
 # unchanged. The rc.common result hooks run after submission/deletion and preserve
 # that status; a failed stop also prevents restart from admitting a new instance.
 qeli_track_procd_result() {
+	QELI_TRACK_CLIENT_CONFIG="${1:-0}"
 	QELI_PROCD_RESULT=0
+	QELI_PROCD_ACCEPTED=0
+	QELI_PROCD_DELETE_CONFIRMED=0
 	ubus() {
 		local result
 		# rc.common closes/submits the service even when start_service failed.
@@ -484,6 +642,13 @@ qeli_track_procd_result() {
 						QELI_PROCD_RESULT="$QELI_START_RESULT"
 						return "$QELI_PROCD_RESULT"
 					fi
+					# Record uncertainty before the external commit point. If the
+					# process is interrupted, recovery checks the admitted generation.
+					if [ "$QELI_TRACK_CLIENT_CONFIG" = 1 ] && [ -d "$RUNDIR/config-transaction" ] &&
+					   ! ( : > "$RUNDIR/config-transaction/submitting" ); then
+						QELI_PROCD_RESULT=1
+						return 1
+					fi
 					;;
 			esac
 		fi
@@ -491,7 +656,19 @@ qeli_track_procd_result() {
 		result=$?
 		if [ "$1" = call ] && [ "$2" = service ]; then
 			case "$3" in
-				set|add|delete) QELI_PROCD_RESULT="$result" ;;
+				set|add)
+					if [ "$result" = 0 ]; then
+						QELI_PROCD_ACCEPTED=1
+						if [ "$QELI_TRACK_CLIENT_CONFIG" = 1 ]; then
+							commit_config_transaction || result=$?
+						fi
+					fi
+					QELI_PROCD_RESULT="$result"
+					;;
+				delete)
+					[ "$result" != 0 ] || QELI_PROCD_DELETE_CONFIRMED=1
+					QELI_PROCD_RESULT="$result"
+					;;
 			esac
 		fi
 		return "$result"
@@ -501,18 +678,48 @@ qeli_track_procd_result() {
 start_service() {
 	QELI_START_RESULT=1
 	[ "${QELI_STOP_RESULT:-0}" = 0 ] || return 1
-	qeli_track_procd_result
+	qeli_track_procd_result 1
+	QELI_DEFER_CONFIG_COMMIT=1
+	recover_config_transaction "$CONF" || {
+		logger -t qeli "ERROR: previous configuration rollback remains pending"
+		return 1
+	}
 	qeli_start_service "$@" || { QELI_START_RESULT=$?; return "$QELI_START_RESULT"; }
 	QELI_START_RESULT=0
 }
 
 service_started() {
-	[ "${QELI_START_RESULT:-1}" = 0 ] || return "${QELI_START_RESULT:-1}"
-	return "${QELI_PROCD_RESULT:-1}"
+	local result="${QELI_START_RESULT:-1}"
+	[ "$result" != 0 ] || result="${QELI_PROCD_RESULT:-1}"
+	if [ "${QELI_PROCD_ACCEPTED:-0}" != 1 ] && [ -d "$RUNDIR/config-transaction" ]; then
+		recover_config_transaction "$CONF" ||
+			logger -t qeli "ERROR: procd did not accept the configuration; rollback remains pending"
+		[ "$result" != 0 ] || result=1
+	elif [ "$result" = 0 ] && [ "${QELI_PROCD_ACCEPTED:-0}" = 1 ]; then
+		logger -t qeli "procd accepted service configuration"
+	fi
+	return "$result"
 }
 service_stopped() {
+	local state instance
 	[ "${QELI_STOP_RESULT:-1}" = 0 ] || return "${QELI_STOP_RESULT:-1}"
 	QELI_STOP_RESULT="${QELI_PROCD_RESULT:-1}"
+	if [ "${QELI_STOP_INSTANCE:-qeli}" = qeli ]; then
+		if [ "${QELI_PROCD_DELETE_CONFIRMED:-0}" != 1 ]; then
+			# Stop is idempotent when procd confirms the instance is absent.
+			if ! state="$(qeli_procd_snapshot)"; then
+				[ "$QELI_STOP_RESULT" != 0 ] || QELI_STOP_RESULT=1
+				return "$QELI_STOP_RESULT"
+			fi
+			instance="$(jsonfilter -s "$state" -e '@.qeli.instances.qeli')" || instance=""
+			if [ -n "$instance" ]; then
+				[ "$QELI_STOP_RESULT" != 0 ] || QELI_STOP_RESULT=1
+				return "$QELI_STOP_RESULT"
+			fi
+		fi
+		QELI_STOP_RESULT=0
+		rm -f "$CONF" || QELI_STOP_RESULT=$?
+	fi
 	return "$QELI_STOP_RESULT"
 }
 
@@ -557,15 +764,17 @@ qeli_start_service() {
             "$BIN" router restore-secrets --persistent "$STATEDIR/secrets" --runtime "$runtime_root" || return 1
         fi
     fi
-    render_conf || return 1
     ensure_state_dir || return 1
-	sync_firewall_device || return 1
+    render_conf sync_firewall_device || return 1
 
 	procd_open_instance qeli
 	procd_set_param command "$BIN" --config "$CONF"
 	# Re-submitting the same command/path must still apply changed INI/password
 	# bytes. procd compares file contents; identical renders keep the process.
 	procd_set_param file "$CONF" "$PASS_FILE"
+	local generation
+	generation="$(read_config_generation)" || return 1
+	procd_set_param data "qeli_config_generation=$generation"
 	# Persistent identity/pinning across reboots (/etc and overlay survive; /var is tmpfs).
 	procd_set_param env STATE_DIRECTORY="$journal_dir" QELI_DEVICE_ID_FILE="$STATEDIR/device-id" QELI_KNOWN_HOSTS="$STATEDIR/known_hosts" QELI_CLIENT_STATUS="$RUNDIR/status.json" QELI_CLIENT_STATUS_FORMAT=openwrt
 	procd_set_param respawn 3600 5 0      # respawn: threshold 3600s, 5s delay, unlimited
@@ -574,15 +783,13 @@ qeli_start_service() {
 	procd_set_param pidfile "$RUNDIR/qeli.pid"
 	# Re-render + restart when the UCI config changes.
 	procd_add_reload_trigger qeli
-    procd_close_instance
-    logger -t qeli "started (server from uci, dev $(uci -q get qeli.main.dev || echo qeli0))"
+	procd_close_instance
 }
 
 stop_service() {
 	qeli_track_procd_result
 	QELI_STOP_RESULT=0
-	rm -f "$CONF" || QELI_STOP_RESULT=$?
-	return "$QELI_STOP_RESULT"
+	QELI_STOP_INSTANCE="${1:-qeli}"
 }
 
 reload_service() {

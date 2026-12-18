@@ -45,6 +45,7 @@ roaming.grace_secs = 51
 roaming.max_orphaned = 77
 roaming.max_orphan_bytes = 8388608
 identity_key = /tmp/id-{tag}.key
+acl.previous_name = archived-{tag}
 bind.address = 192.168.5.5
 bind.port = {port}
 bind.transport = {tp}
@@ -185,6 +186,11 @@ perf.connection.new_session_rate_window_secs = 11
 """
 
 OTHER_SECTIONS = """\
+[server]
+firewall = external
+isolate_profiles = true
+inter_profile_allow = tcpx/alice <-> udpx/bob
+
 [auth]
 users_file = /tmp/qeli-roundtrip-users.conf
 require_client_key_proof = true
@@ -238,6 +244,7 @@ group = staff
 max_sessions = 3
 data_limit_gb = 50
 created_at = 1793531495
+usage_id = 0123456789abcdef0123456789abcdef
 expire_at = 4102444800
 profiles = tcpx,udpx
 bandwidth.limit_mbps = 100

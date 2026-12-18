@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const templates = path.join(__dirname, '..', 'qeli', 'src', 'web', 'templates');
 let passed = 0;
+const userRevision = 'a'.repeat(64);
 function component(file, factory, overrides = {}) {
   let html = fs.readFileSync(path.join(templates, file), 'utf8');
   if (file === 'client.html') {
@@ -16,7 +17,7 @@ function component(file, factory, overrides = {}) {
   const events = [];
   const context = {
     clearInterval() {}, clearTimeout() {}, setTimeout() { return 0; },
-    console, document: { readyState: 'loading', hidden: false, addEventListener() {}, removeEventListener() {}, getElementById() { return null; } }, window: {},
+    console, URLSearchParams, AbortSignal, document: { readyState: 'loading', hidden: false, addEventListener() {}, removeEventListener() {}, getElementById() { return null; } }, window: {},
     qeliT: s => s, qeliTf: s => s, qeliConfirm: async () => true,
     apiFetch: async () => ({ ok: true }), fetch: async () => ({ json: async () => ({ ok: false }) }),
     ...overrides,
@@ -35,6 +36,11 @@ function component(file, factory, overrides = {}) {
   model.$dispatch = (...args) => events.push(args);
   return { model, context, events, html };
 }
+function clientPageReply(url, clients, total = clients.length) {
+  const params = new URLSearchParams(url.split('?')[1]);
+  const page = Number(params.get('page')), perPage = Number(params.get('per_page'));
+  return {ok:true, clients, pagination:{page, per_page:perPage, total, pages:Math.ceil(total / perPage)}};
+}
 async function check(name, fn) { await fn(); passed++; console.log('PASS ' + name); }
 function userMutationFixture() {
   let finish;
@@ -50,6 +56,248 @@ function userMutationFixture() {
   return {apiFetch,writes,finish:response=>finish(response)};
 }
 async function main() {
+  await check('inline remove buttons share the DNS field size and an accessible name', () => {
+    for (const [file, count] of [['config.html', 14], ['users.html', 4]]) {
+      const html = fs.readFileSync(path.join(templates, file), 'utf8');
+      const buttons = [...html.matchAll(/<button\b([^>]*)>\s*×\s*<\/button>/g)];
+      assert.equal(buttons.length, count, file);
+      for (const [, attrs] of buttons) {
+        assert.match(attrs, /class="[^"\n]*\bbtn-remove-field\b[^"\n]*"/, file);
+        assert.match(attrs, /type="button"/, file);
+        assert.match(attrs, /aria-label="Remove item"/, file);
+      }
+    }
+    const css = fs.readFileSync(path.join(templates, '../assets/app.css'), 'utf8');
+    const rule = css.match(/\.btn\.btn-remove-field\{([^}]+)\}/)?.[1];
+    assert.ok(rule, 'the served stylesheet must contain the shared button rule');
+    assert.match(rule, /(?:^|;)align-self:stretch(?:;|$)/);
+    assert.match(rule, /(?:^|;)min-height:2rem(?:;|$)/);
+  });
+  await check('editing an account preserves legacy addresses and shows them in the list', async () => {
+    let update;
+    const {model,html} = component('users.html','usersPage', {
+      apiFetch: async (url, opts) => {
+        if (url === 'api/users/alice' && opts?.method === 'PUT') update = JSON.parse(opts.body);
+        return {ok:true};
+      },
+    });
+    const user = {username:'alice', revision:userRevision, static_ip:'10.8.0.5', static_ipv6:'fd71:e1:1234:1::2'};
+    assert.doesNotMatch(html, /user-form-ipv[46]|hasLegacyAddresses/);
+    assert.deepEqual(Array.from(model.addressRows(user), row => row.address), [user.static_ip, user.static_ipv6]);
+    model.load = async () => {};
+    model.openEdit(user);
+    model.form.group = 'office';
+    await model.save();
+    assert.equal(update.group, 'office');
+    assert.equal(Object.hasOwn(update, 'static_ip'), false);
+    assert.equal(Object.hasOwn(update, 'static_ipv6'), false);
+  });
+  await check('user editor uses the shared segmented tabs and keeps drafts when switching', () => {
+    const {model,html} = component('users.html','usersPage');
+    assert.match(html, /class="transport-detail-nav shrink-0">\s*<div class="segmented\b[^"]*" role="group"/);
+    for (const [view, label] of [['general','General'],['reservations','IP reservations'],['networks','Networks and routes']]) {
+      assert.match(html, new RegExp('aria-controls="user-editor-' + view + '"[\\s\\S]*?@click="setUserEditorView\\(\\x27' + view + '\\x27\\)">' + label));
+    }
+    model.openCreate();
+    assert.equal(model.userEditorView,'general');
+    model.setUserEditorView('networks');
+    model.form.allowed_networks.push('192.168.10.0/24');
+    model.setUserEditorView('reservations');
+    assert.equal(model.userEditorView,'networks','account must exist before editing reservations');
+    model.setUserEditorView('general');
+    assert.equal(model.form.allowed_networks[0],'192.168.10.0/24');
+    model.openEdit({username:'alice', revision:userRevision, client_subnets:['fd42:10::/64']});
+    const form = model.form;
+    const draft = model.reservationForm;
+    model.$refs = {userEditorBody:{scrollTop:900}};
+    model.setUserEditorView('reservations');
+    assert.equal(model.userEditorView,'reservations');
+    assert.equal(model.$refs.userEditorBody.scrollTop,0);
+    model.setUserEditorView('networks');
+    assert.equal(model.form,form);
+    assert.equal(model.reservationForm,draft);
+    assert.equal(model.form.client_subnets[0],'fd42:10::/64');
+    model.closeModal();
+    assert.equal(model.userEditorView,'general');
+  });
+  await check('user IP reservations share profile data and save separately with both revisions', async () => {
+    const snapshot = {ok:true, revision:'config-a', config:{profiles:[
+      {name:'reality',enabled:true,tun:{ip_mode:'dual'},pool:{cidr:'10.9.0.0/24',static_reservations:{alice:'10.9.0.5'},ipv6:{cidr:'fd42:1::/64'}}},
+      {name:'quic',enabled:true,tun:{ip_mode:'ipv4'},pool:{cidr:'10.9.7.0/24',static_reservations:{alice:'10.9.7.5'}}},
+      {name:'other',enabled:true,tun:{ip_mode:'ipv4'},pool:{cidr:'10.9.9.0/24'}},
+    ]}};
+    const writes = [];
+    const {model,html,events} = component('users.html','usersPage',{apiFetch:async (url, opts) => {
+      if (url === 'api/config') return snapshot;
+      if (url.endsWith('peer-policy')) return {ok:false};
+      assert.equal(url,'api/users/alice/ip-reservations');
+      assert.equal(opts.method,'PUT');
+      writes.push(JSON.parse(opts.body));
+      return {ok:true, revision:writes.length === 1 ? 'config-b' : 'config-c',
+        applied:true, changed:true, requires_restart:false};
+    }});
+    assert.match(html,/IP reservations by profile/);
+    assert.match(html,/Networks and routes/);
+    await model.loadProfiles();
+    model.openEdit({username:'alice', revision:userRevision, profiles:['reality'], allowed_networks:['192.168.10.0/24']});
+    const [dual, denied] = model.reservationForm.rows;
+    assert.equal(model.reservationForm.rows.length,2);
+    assert.equal(denied.editable,false);
+    dual.ipv4 = '';
+    dual.ipv6 = ' fd42:1::10 ';
+    denied.ipv4 = '10.9.7.8';
+    await model.save();
+    assert.equal(writes.length,0,'account save must not silently save or discard reservations');
+    await model.saveReservations();
+    assert.deepEqual(writes[0],{
+      expected_revision:'config-a', expected_user_revision:userRevision,
+      edits:[
+        {profile:'reality',family:'ipv4',address:null},
+        {profile:'reality',family:'ipv6',address:'fd42:1::10'},
+      ],
+    });
+    assert.equal(model.reservationForm.revision,'config-b');
+    assert.equal(model.modalSaving,false);
+    assert.equal(events.at(-1)[0], 'notify');
+    assert.equal(events.at(-1)[1].type, 'success');
+    assert.match(events.at(-1)[1].msg,/saved.*next connection/i);
+    assert.equal(model.reservationEdits().length,0);
+    assert.equal(model.form.allowed_networks[0],'192.168.10.0/24');
+    dual.ipv6 = 'fd42:1::11';
+    await model.saveReservations();
+    assert.deepEqual(writes[1],{expected_revision:'config-b',expected_user_revision:userRevision,
+      edits:[{profile:'reality',family:'ipv6',address:'fd42:1::11'}]});
+    assert.equal(model.reservationForm.revision,'config-c');
+  });
+  await check('staged address saves keep the revision and explain their pending restart', async () => {
+    for (const applied of [false,true]) {
+      const {model,events} = component('users.html','usersPage',{
+        apiFetch:async (_, options) => options?.method === 'PUT'
+          ? {ok:true,revision:'new',applied,requires_restart:true,changed:true}
+          : {ok:false},
+      });
+      model.reservationConfig = {revision:'old',profiles:[{name:'office',pool:{cidr:'10.0.0.0/24'}}]};
+      model.openEdit({username:'alice',revision:userRevision});
+      model.reservationForm.rows[0].ipv4 = '10.0.0.3';
+      await model.saveReservations();
+      assert.equal(model.reservationForm.revision,'new');
+      assert.equal(model.reservationEdits().length,0);
+      assert.match(model.reservationForm.message,/restart/i);
+      assert.equal(events.at(-1)[1].type,'warn');
+    }
+  });
+  await check('an unconfirmed address save keeps its draft and requires a fresh revision', async () => {
+    let writes = 0;
+    const deadline = new AbortController();
+    const {model,events} = component('users.html','usersPage',{
+      AbortSignal:{timeout:() => deadline.signal},
+      apiFetch:async (url, opts) => {
+        if (opts?.method !== 'PUT') return {ok:false};
+        assert.equal(opts.signal, deadline.signal);
+        writes++;
+        deadline.abort();
+        return {ok:false,error:'Network error'};
+      },
+    });
+    model.reservationConfig = {revision:'old',profiles:[{name:'office',pool:{cidr:'10.0.0.0/24'}}]};
+    model.openEdit({username:'alice',revision:userRevision});
+    model.reservationForm.rows[0].ipv4 = '10.0.0.3';
+    await model.saveReservations();
+    assert.equal(model.modalSaving,false);
+    assert.equal(model.reservationForm.rows[0].ipv4,'10.0.0.3');
+    assert.match(model.reservationForm.error,/not confirmed.*reload/i);
+    assert.equal(events.at(-1)[1].type,'error');
+    await model.saveReservations();
+    assert.equal(writes,1);
+  });
+  await check('reservation reload refreshes both revisions and permissions without rebasing account drafts', async () => {
+    const profiles = ['old','new'].map(name => ({name,pool:{cidr:'10.9.0.0/24'}}));
+    const writes = [];
+    let account = {username:'alice', revision:'user-new', profiles:['new']};
+    const {model} = component('users.html','usersPage',{apiFetch:async (url, opts) => {
+      if (url === 'api/config') return {ok:true,revision:'config-new',config:{profiles}};
+      if (url === 'api/users') return {ok:true,users:account ? [account] : []};
+      if (url.endsWith('peer-policy')) return {ok:false};
+      const body = JSON.parse(opts.body);
+      writes.push(body);
+      if (body.expected_user_revision !== account.revision) return {ok:false,error:'stale account'};
+      return {ok:true,revision:'config-saved',requires_restart:true};
+    }});
+    model.reservationConfig = {revision:'config-old',profiles};
+    model.openEdit({username:'alice',revision:'user-old',profiles:['old'],allowed_networks:['192.168.0.0/24']});
+    model.form.allowed_networks[0] = '192.168.2.0/24';
+    const generalDraft = model.form;
+    model.reservationForm.rows[0].ipv4 = '10.9.0.9';
+    await model.saveReservations();
+    assert.equal(model.reservationForm.error,'stale account');
+    await model.reloadReservations();
+    assert.equal(model.reservationForm.revision,'config-new');
+    assert.equal(model.reservationForm.userRevision,'user-new');
+    assert.deepEqual(Array.from(model.reservationForm.rows, row => row.profile), ['new']);
+    assert.equal(model.form,generalDraft);
+    assert.equal(model.form.revision,'user-old');
+    assert.equal(model.form.allowed_networks[0],'192.168.2.0/24');
+    assert.deepEqual(Array.from(model.form.profiles),['old']);
+    model.reservationForm.rows[0].ipv4 = '10.9.0.10';
+    await model.saveReservations();
+    assert.equal(writes.length,2);
+    assert.deepEqual(writes.at(-1),{expected_revision:'config-new',expected_user_revision:'user-new',
+      edits:[{profile:'new',family:'ipv4',address:'10.9.0.10'}]});
+    account = null;
+    await model.reloadReservations();
+    assert.equal(model.reservationForm.userRevision,'');
+    assert.match(model.reservationForm.error,/changed or was removed/);
+  });
+  await check('profile form groups IPv4 and IPv6 by login without overwriting another owner', () => {
+    const {model} = component('config.html','configPage');
+    model.cfg = {profiles:[{name:'reality',tun:{ip_mode:'dual'},pool:{
+      static_reservations:{alice:'10.9.0.10'},
+      ipv6:{static_reservations:{alice:'fd42:1::10',bob:'fd42:1::11'}},
+    }}]};
+    assert.deepEqual(Array.from(model.reservationUsers(0)), ['alice','bob']);
+    assert.equal(model.renameProfileReservation(0,'alice','bob'),false);
+    assert.equal(model.renameProfileReservation(0,'alice','router'),true);
+    assert.equal(model.reservationValue(0,'ipv4','router'),'10.9.0.10');
+    assert.equal(model.reservationValue(0,'ipv6','router'),'fd42:1::10');
+    model.setProfileReservation(0,'ipv4','router','');
+    assert.equal(model.reservationValue(0,'ipv4','router'),'');
+    assert.equal(model.reservationValue(0,'ipv6','router'),'fd42:1::10');
+    model.removeProfileReservation(0,'router');
+    assert.deepEqual(Array.from(model.reservationUsers(0)), ['bob']);
+    model.openReservationDraft(0);
+    Object.assign(model.reservationDraft,{user:'edge',ipv4:'10.9.0.41',ipv6:'fd42:1::41'});
+    model.commitReservationDraft(0);
+    assert.equal(model.reservationValue(0,'ipv4','edge'),'10.9.0.41');
+    assert.equal(model.reservationValue(0,'ipv6','edge'),'fd42:1::41');
+  });
+  await check('reservation draft follows the profile through rename and is cleared by confirmed deletion', async () => {
+    let description, accept = false;
+    const {model} = component('config.html','configPage',{qeliConfirm:async (_title,message) => {
+      description = message();
+      return accept;
+    }});
+    model.cfg = {profiles:[{name:'a',tun:{ip_mode:'dual'},pool:{}},{name:'b',tun:{ip_mode:'ipv4'},pool:{}}]};
+    model.openReservationDraft(0);
+    Object.assign(model.reservationDraft,{user:'alice',ipv4:'10.9.0.5',ipv6:'fd42:1::5'});
+    model.cfg.profiles[0].name = 'new-a';
+    assert.equal(model.isReservationDraftFor(0),true);
+    assert.equal(model.isReservationDraftFor(1),false);
+    model.commitReservationDraft(1);
+    assert.equal(model.hasReservationDraft(),true);
+    assert.equal(await model.removeProfile(0),false);
+    assert.match(description,/Discard unsaved reservation changes/);
+    assert.equal(model.isReservationDraftFor(0),true);
+    model.commitReservationDraft(0);
+    assert.equal(model.reservationValue(0,'ipv4','alice'),'10.9.0.5');
+    assert.equal(model.reservationValue(0,'ipv6','alice'),'fd42:1::5');
+    assert.equal(model.hasReservationDraft(),false);
+    model.openReservationDraft(0);
+    model.reservationDraft.user = 'bob';
+    accept = true;
+    assert.equal(await model.removeProfile(0),true);
+    assert.equal(model.hasReservationDraft(),false);
+    assert.equal(model.isReservationDraftFor(0),false);
+  });
   await check('transport status distinguishes loading, stale and unavailable snapshots', async () => {
     let response = {ok:true, worker_ok:true, generated_at_ms:1796745600000, profiles:[
       {name:'idle',status:'ready',alerts:[],direct_pairs:0},
@@ -79,12 +327,113 @@ async function main() {
     assert.equal(model.loadErrorLabel(),'Showing the last successful snapshot');
     assert.equal(model.snapshotTime(),lastUpdate);
     assert.equal(model.visibleProfiles[0].name,'busy');
+    response={ok:true,worker_ok:true,session_totals_available:false,profiles:[
+      {name:'vpn',status:'ready',alerts:[],sessions:0,direct_pairs:2}
+    ],summary:{sessions:0,dropped:0}};
+    await model.refresh();
+    assert(model.workerOk && !model.sessionTotalsAvailable);
+    assert.equal(model.sessionMetric(model.profiles[0].sessions),'—');
+    assert.equal(model.metric(model.profiles[0].direct_pairs),'2');
+    assert.equal(model.statusLabel(model.profileState(model.profiles[0])),'Session totals unavailable');
+    model.statusFilter='ready';
+    assert.equal(model.visibleProfiles.length,0);
+    model.statusFilter='session_totals_unavailable';
+    assert.equal(model.visibleProfiles.length,1);
     response={ok:true,worker_ok:false,profiles:[],summary:{sessions:0,dropped:0}};
     await model.refresh();
     assert(model.loaded && !model.workerOk && !model.error);
     assert.equal(model.metric(0),'—');
     assert.equal(model.queueWait({delivered_packets:0,wait_p95_upper_us:0}),'—');
     assert.equal(model.queueWait({delivered_packets:2,wait_p95_upper_us:2500}),'≤ 2.5 ms');
+  });
+  await check('transport attention expires with recent drops and keeps critical errors', async () => {
+    const recentAlert = {severity:'warning', code:'recent_session_drops', message:'3 drops in the last 60 s'};
+    const critical = {severity:'critical', message:'Worker unavailable'};
+    const bufferNote = {severity:'info', message:'Using the OS default receive buffer'};
+    const profile = {name:'udp-quic', status:'active', dropped:81, dropped_last_60s:3, alerts:[recentAlert, bufferNote]};
+    const broken = {name:'broken', status:'unavailable', alerts:[recentAlert, critical]};
+    let response = {ok:true, worker_ok:true, profiles:[profile, broken], summary:{dropped:81, dropped_last_60s:3}};
+    const {model, html} = component('transport.html','transportHealthPage',{apiFetch:async()=>response});
+    const lossCard = () => model.summaryCards.find(card => card.label === 'Packets dropped by server in the last 60 s');
+    const attention = () => model.summaryCards.find(card => card.label === 'Profiles needing attention').value;
+    await model.refresh();
+    model.statusFilter = 'attention';
+    assert.deepEqual(Array.from(model.visibleProfiles, p => p.name), ['broken', 'udp-quic']);
+    assert.equal(attention(), '2');
+    assert.equal(lossCard().value, '3');
+    assert.equal(lossCard().highlight, true);
+    assert.equal(model.priorityAlert(broken), critical);
+    assert.equal(model.attentionAlerts(profile).length, 1);
+    assert.match(html, /sessionMetric\(selectedProfile\.dropped\)/);
+    model.selectedName = profile.name;
+
+    response = {...response, profiles:[
+      {...profile, dropped_last_60s:0, alerts:[bufferNote]}, {...broken, alerts:[critical]},
+    ], summary:{dropped:81, dropped_last_60s:0}};
+    await model.refresh();
+    assert.deepEqual(Array.from(model.visibleProfiles, p => p.name), ['broken']);
+    assert.equal(attention(), '1');
+    assert.equal(lossCard().value, '0');
+    assert.equal(lossCard().highlight, false);
+    assert.equal(model.sessionMetric(model.selectedProfile.dropped), '81');
+    assert.deepEqual(Array.from(model.displayAlerts(model.selectedProfile)), [bufferNote]);
+
+    response = {...response, session_totals_available:false, profiles:[profile, broken],
+      summary:{dropped_last_60s:3}};
+    await model.refresh();
+    assert.equal(lossCard().value, '3');
+    response = {ok:false, error:'unavailable'};
+    await model.refresh();
+    assert.equal(lossCard().value, '—');
+    assert.deepEqual(Array.from(model.visibleProfiles, p => p.name), ['broken']);
+    assert.equal(model.priorityAlert(broken), critical);
+    assert.deepEqual(Array.from(model.displayAlerts(profile)), [bufferNote]);
+
+    response = {ok:true, worker_ok:true, profiles:[{...profile, alerts:[]}], summary:{dropped:81}};
+    await model.refresh();
+    assert.equal(lossCard().value, '—');
+    assert.equal(model.visibleProfiles.length, 0);
+  });
+  await check('transport clears sampled drops on expiry or polling pause without hiding an unready profile', async () => {
+    let now = 100000, id = 0;
+    const timers = new Map(), listeners = new Map();
+    const recent = {severity:'warning',code:'recent_session_drops',message:'old drops'};
+    const critical = {severity:'critical',message:"This profile's listeners are not ready. Check the server log."};
+    const response = {ok:true,worker_ok:true, profiles:[
+      {name:'up',status:'active',listeners_ready:true,alerts:[recent]},
+      {name:'down',status:'unavailable',listeners_ready:false,alerts:[critical]},
+    ],summary:{dropped_last_60s:81}};
+    const {model,context,html} = component('transport.html','transportHealthPage',{
+      apiFetch:async()=>response, Date:{now:()=>now},
+      setTimeout(fn,delay){timers.set(++id,{fn,delay}); return id;},
+      clearTimeout(timer){timers.delete(timer);},
+      CustomEvent:function(type, options) {this.type=type; this.detail=options.detail;},
+      window:{dispatchEvent(event){listeners.get(event.type)?.(event);}},
+    });
+    const names = () => Array.from(model.visibleProfiles,p=>p.name);
+    const value = () => model.summaryCards.at(-1).value;
+    assert.match(html, /@qeli-polling-change.window="\$event.detail.paused && clearRecentSnapshot\(\)"/);
+    listeners.set('qeli-polling-change',event=>event.detail.paused && model.clearRecentSnapshot());
+    model.statusFilter = 'attention';
+    await model.refresh();
+    assert.deepEqual(names(),['down','up']);
+    assert.equal(value(),'81');
+    const expiry = timers.get(model.recentExpiryTimer);
+    assert.equal(expiry.delay,60000);
+    now += 60000;
+    expiry.fn();
+    assert.deepEqual(names(),['down']);
+    assert.equal(value(),'—');
+    await model.refresh();
+    assert.equal(value(),'81');
+    context.qeliPausePolling();
+    assert.deepEqual(names(),['down']);
+    assert.equal(value(),'—');
+    assert.equal(model.priorityAlert(model.profiles[1]),critical);
+    await model.refresh(); // Manual refresh still works while the poll is paused.
+    assert.equal(value(),'81');
+    model.destroy();
+    assert.equal(timers.size,0);
   });
   await check('direct-peer refusals identify the pair and translate LAN pacing', () => {
     const {model, html} = component('transport.html', 'transportHealthPage', {
@@ -102,6 +451,44 @@ async function main() {
     assert.equal(model.peerRejectionPair(entry),
       'office-a (10.77.0.2) ↔ office-b (10.77.0.3) · Ожидание очереди согласования LAN · 3 с');
   });
+  await check('direct-peer path badges keep stale, unsupported and server reports neutral', () => {
+    const {model} = component('transport.html','transportHealthPage');
+    const endpoint = {telemetry_supported:true,report:{path:'udp',reason:'udp_verified'}};
+    assert.equal(model.peerReportClass(endpoint),'badge-udp');
+    assert.equal(model.peerReportClass({...endpoint,report:{path:'tcp'}}),'badge-tcp');
+    for (const value of [
+      {...endpoint,report:{path:'server'}},
+      {...endpoint,report:{path:'udp',stale:true}},
+      {...endpoint,report:null},
+      {...endpoint,telemetry_supported:false},
+    ]) assert.equal(model.peerReportClass(value),'badge-off');
+    assert.match(model.reportLabel({...endpoint,report:{path:'udp',stale:true}}),/Stale report/);
+    assert.equal(model.reportLabel({...endpoint,report:null}),'Waiting for client report');
+    assert.equal(model.reportLabel({...endpoint,telemetry_supported:false}),'Client telemetry unavailable');
+  });
+  await check('direct-peer cipher is shared per pair and preserves transport and report freshness', () => {
+    const {model} = component('transport.html','transportHealthPage');
+    model.language = 'en';
+    const endpoint = report => ({telemetry_supported:true, report});
+    const udp = {udp_cipher:'chacha20_poly1305'};
+    const pair = {endpoints:[endpoint({...udp}), endpoint({...udp})]};
+    assert.equal(model.pairCipherLabel(pair),'ChaCha20-Poly1305');
+    pair.endpoints[1].report.tcp_cipher='aes_256_gcm';
+    assert.equal(model.pairCipherLabel(pair),'UDP · ChaCha20-Poly1305 / TCP · AES-256-GCM');
+    pair.endpoints[1].report.udp_cipher='aes_128_gcm';
+    assert.equal(model.pairCipherLabel(pair),'Cipher reports differ');
+    pair.endpoints[1].report.stale=true;
+    assert.equal(model.pairCipherLabel(pair),'ChaCha20-Poly1305');
+    pair.endpoints[1].report.stale=false;
+    pair.endpoints[1].telemetry_supported=false;
+    assert.equal(model.pairCipherLabel(pair),'ChaCha20-Poly1305');
+    pair.endpoints[0].report=null;
+    assert.equal(model.pairCipherLabel(pair),'No data');
+    pair.endpoints=[endpoint({udp_cipher:'aes_128_gcm',tcp_cipher:'aes_128_gcm'})];
+    assert.equal(model.pairCipherLabel(pair),'AES-128-GCM');
+    pair.endpoints=[endpoint({udp_cipher:'auto'})];
+    assert.equal(model.pairCipherLabel(pair),'No data');
+  });
   await check('direct peers show per-direction time only for fresh direct reports', () => {
     const {model, html} = component('transport.html', 'transportHealthPage');
     assert(html.includes('<span>Direct path since</span>'));
@@ -114,6 +501,18 @@ async function main() {
     assert.equal(model.peerDirectSince({report:{path:'udp'}}), null);
     assert.equal(model.peerDirectSince({report:{...report, direct_since_unix_secs:1e15}}), null);
     assert.equal(model.peerDirectSince({report:null}), null);
+  });
+  await check('IPv4 route wizard accepts dual-stack gateways and excludes IPv6-only gateways', async () => {
+    const {model} = component('transport.html', 'transportHealthPage', {
+      apiFetch: async () => ({ok:true, users:[
+        {username:'ipv6-only', enabled:true, profiles:['main'], client_subnets:['2001:db8:1::/64']},
+        {username:'dual', enabled:true, profiles:['main'], client_subnets:['2001:db8:2::/64','192.0.2.0/24']},
+        {username:'ipv4', enabled:true, profiles:['main'], client_subnets:['198.51.100.0/24']},
+      ]}),
+    });
+    model.selectedName = 'main';
+    await model.openOfficeRoutes();
+    assert.deepEqual(Array.from(model.officeAccounts, account => account.username), ['dual','ipv4']);
   });
   await check('50 direct peer pairs use three pages and filtering returns to the first', async () => {
     let calls = 0;
@@ -133,7 +532,7 @@ async function main() {
     model.workerOk = true;
     const pager = html.indexOf('aria-label="Direct peer pages"');
     assert(pager >= 0 && pager < html.indexOf('pair in peers.pairs'));
-    await model.refreshPeers();
+    await model.selectPeers();
     assert.equal(model.peerPageRange(), '1–24 / 50');
     await model.peerPage(1);
     assert.equal(model.peerPageRange(), '25–48 / 50');
@@ -189,8 +588,8 @@ async function main() {
     assert(navigation.includes('role="group" aria-label="Configuration sections"'));
     assert(!navigation.includes('config-profile-list'));
     assert(!navigation.includes('config-profile-nav-count'));
-    const common=navigation.match(/<button[^>]*class="config-profile-tab config-profile-global"[\s\S]*?<\/button>/)[0];
-    const profile=navigation.match(/<button[^>]*class="config-profile-tab"[\s\S]*?<\/button>/)[0];
+    const common=navigation.match(/<button[^>]*class="config-profile-tab config-profile-global\b[^"]*"[\s\S]*?<\/button>/)[0];
+    const profile=navigation.match(/<button[^>]*class="config-profile-tab\b(?! config-profile-global\b)[^"]*"[\s\S]*?<\/button>/)[0];
     const expression=(markup,attribute)=>markup.match(new RegExp(attribute+'="([^"]+)"'))[1];
     for (const dirty of [false,true]) {
       model.dirty=dirty;
@@ -275,13 +674,136 @@ async function main() {
     const running = timer.fn(); assert.equal(timers.size, 0); pending.stop(); finish(false); await running;
     assert.equal(timers.size, 0);
   });
+  await check('worker restart requires a new worker with the requested readiness', async () => {
+    let now=0;
+    const replies=[
+      {ok:true,worker_ok:true,worker_pid:11,supervisor_instance:'parent'},
+      {ok:false,worker_ok:true,worker_pid:12,supervisor_instance:'parent',kind:'profiles_not_ready',enabled_profiles:true},
+      {ok:true,worker_ok:true,worker_pid:12,supervisor_instance:'other'},
+      {ok:true,worker_ok:true,worker_pid:12,supervisor_instance:'parent'},
+    ];
+    let enabled=true;
+    const {context}=component('layout.html','app',{
+      Date:{now:()=>now},setTimeout(fn,delay){now+=delay;queueMicrotask(fn);},
+      apiFetch:async(url, options)=>{
+        if(url==='api/server/restart') {
+          assert.equal(options.method,'POST');
+          return {ok:true,worker_pid:11,supervisor_instance:'parent',enabled_profiles:enabled};
+        }
+        assert.equal(url,'api/ready');
+        return replies.shift();
+      },
+    });
+    assert.equal(await context.restartServer(),true);
+    assert.equal(replies.length,0);
+    enabled=false;
+    replies.push({ok:false,worker_ok:true,worker_pid:12,supervisor_instance:'parent',kind:'profiles_not_ready',enabled_profiles:false});
+    assert.equal(await context.restartServer(),true);
+    enabled=true;
+    replies.push({ok:true,worker_ok:true,worker_pid:11,supervisor_instance:'parent'});
+    assert.equal(await context.restartServer(2000),false);
+  });
+  await check('worker restart rejects a different loaded configuration revision', async () => {
+    let now=0;
+    const {context}=component('layout.html','app',{
+      Date:{now:()=>now},setTimeout(fn,delay){now+=delay;queueMicrotask(fn);},
+      apiFetch:async(url, options)=>{
+        if(url==='api/server/restart') {
+          assert.deepEqual(JSON.parse(options.body),{expected_revision:'rev-a'});
+          return {ok:true,worker_pid:11,supervisor_instance:'parent',enabled_profiles:true,config_revision:'rev-a'};
+        }
+        return {ok:true,worker_ok:true,worker_pid:12,supervisor_instance:'parent',config_revision:'rev-b'};
+      },
+    });
+    await assert.rejects(context.restartServer(undefined,'rev-a'),/requested configuration revision/);
+  });
+  await check('full restart confirms a different panel and surfaces the old panel failure', async () => {
+    let now=0;
+    let loseResponse=false;
+    const replies=[];
+    const {context}=component('layout.html','app',{
+      Date:{now:()=>now},setTimeout(fn,delay){now+=delay;queueMicrotask(fn);},
+      fetch:async(url, options)=>{
+        assert.equal(url,'api/server/full-restart');
+        assert.equal(options.method,'POST');
+        assert.deepEqual(JSON.parse(options.body),{expected_revision:'rev-a'});
+        if(loseResponse) throw new Error('interrupted response');
+        return {json:async()=>({ok:true,supervisor_instance:'old',restart_id:'attempt-b',config_revision:'rev-a'})};
+      },
+      apiFetch:async(url)=>{
+        const [expectedUrl, response]=replies.shift();
+        assert.equal(url,expectedUrl);
+        return response;
+      },
+    });
+    const old={ok:true,supervisor_instance:'old'};
+    const fresh={ok:true,supervisor_instance:'new',config_revision:'rev-a'};
+    const worker={...fresh,worker_ok:true,worker_pid:23};
+    const statusUrl='api/status?restart_id=attempt-b';
+    const apply=(timeout)=>context.fullRestartServer(timeout,'rev-a');
+    replies.push(['api/status',old],
+      [statusUrl,{...old,restart_id:'attempt-a',restart_error:'unrelated failure'}],
+      [statusUrl,{...old,restart_id:'attempt-b',restart_error:'systemctl refused'}]);
+    const failed=await apply();
+    assert.equal(failed.ok,false);
+    assert.equal(failed.error,'systemctl refused');
+    assert.equal(replies.length,0);
+    replies.push(['api/status',old],[statusUrl,{...old,restart_id:'attempt-b',restart_error:null}],
+      [statusUrl,fresh],['api/ready',{...worker,ok:false,kind:'profiles_not_ready',enabled_profiles:true}],
+      [statusUrl,fresh],['api/ready',worker]);
+    assert.equal((await apply()).cameBack,true);
+    replies.push(['api/status',old],[statusUrl,fresh],['api/ready',{...worker,config_revision:'rev-b'}]);
+    assert.match((await apply()).error,/requested configuration revision/);
+    replies.push(['api/status',old],[statusUrl,{...fresh,config_revision:'rev-b'}]);
+    assert.match((await apply()).error,/requested configuration revision/);
+    replies.push(['api/status',old],[statusUrl,old]);
+    assert.equal((await apply(2000)).cameBack,false);
+    loseResponse=true;
+    replies.push(['api/status',old],['api/status',{...old,restart_error:'unrelated failure'}],
+      ['api/status',fresh],['api/ready',worker]);
+    assert.equal((await apply()).cameBack,true);
+  });
+  await check('full restart with a lost reply and no saved revision still waits for the VPN worker', async () => {
+    let now = 0;
+    let readinessChecks = 0;
+    let statusChecks = 0;
+    const { context } = component('layout.html', 'app', {
+      Date: { now: () => now },
+      setTimeout(fn, delay) { now += delay; queueMicrotask(fn); },
+      fetch: async () => { throw new Error('interrupted response'); },
+      apiFetch: async (url) => {
+        if (url === 'api/status') {
+          return { ok: true, supervisor_instance: statusChecks++ === 0 ? 'old' : 'new' };
+        }
+        assert.equal(url, 'api/ready');
+        readinessChecks++;
+        return { ok: false, supervisor_instance: 'new', worker_ok: false };
+      },
+    });
+    const result = await context.fullRestartServer(3000);
+    assert.equal(result.cameBack, false);
+    assert.equal(readinessChecks, 2);
+  });
+  await check('panel header shows unknown session totals without marking the server offline', async () => {
+    let response={ok:true,worker_ok:true,session_totals_available:true,client_count:9};
+    const {model}=component('layout.html','app',{apiFetch:async()=>response});
+    await model.fetchStatus();
+    assert.equal(model.activeInboundSessions,9);
+    response={...response,session_totals_available:false,client_count:0};
+    await model.fetchStatus();
+    assert.equal(model.activeInboundSessions,'—');
+    assert(model.serverOk);
+    response={ok:true,worker_ok:true,client_count:0};
+    await model.fetchStatus();
+    assert.equal(model.activeInboundSessions,0);
+  });
   await check('three failed cycles pause every poll and only explicit resume can restart them', async () => {
     const timers = new Map(); let next=0, calls=0, finish;
     const {context, model, html}=component('layout.html','app',{
       setTimeout(fn,delay){timers.set(++next,{fn,delay});return next;},
       clearTimeout(id){timers.delete(id);},
     });
-    const failing=context.qeliPoll(async()=>{calls++;return false;},1000);
+    const failing=context.qeliPoll(async()=>{calls++;return false;},1000,true);
     const slow=context.qeliPoll(()=>new Promise(resolve=>{finish=resolve;}),60000);
     async function tick(delay){const entry=[...timers.entries()].find(([,t])=>t.delay===delay);assert(entry,delay);timers.delete(entry[0]);return entry[1].fn();}
     await tick(1000); await tick(2000);
@@ -314,7 +836,7 @@ async function main() {
     const {context}=component('layout.html','app',{
       setTimeout(fn,delay){timers.set(++next,{fn,delay});return next;},clearTimeout(id){timers.delete(id);},
     });
-    const poll=context.qeliPoll(async()=>ok,1000);
+    const poll=context.qeliPoll(async()=>ok,1000,true);
     async function cycle(value){ok=value;const [id,t]=[...timers.entries()][0];timers.delete(id);await t.fn();}
     for(const value of [false,false,true,false,false]){await cycle(value);assert(!context.qeliPolling.paused);}
     await cycle(false);assert(context.qeliPolling.paused);assert.equal(timers.size,0);
@@ -325,7 +847,7 @@ async function main() {
     const {context}=component('layout.html','app',{
       setTimeout(fn,delay){timers.set(++next,{fn,delay});return next;},clearTimeout(id){timers.delete(id);},
     });
-    const poll=context.qeliPoll(async()=>{calls++;throw Error('offline');},1000);
+    const poll=context.qeliPoll(async()=>{calls++;throw Error('offline');},1000,true);
     async function tick(){const [id,t]=[...timers.entries()][0];timers.delete(id);await t.fn();}
     context.document.hidden=true;for(let i=0;i<5;i++)await tick();assert.equal(calls,0);assert(!context.qeliPolling.paused);
     context.document.hidden=false;for(let i=0;i<3;i++)await tick();assert.equal(calls,3);assert(context.qeliPolling.paused);
@@ -410,7 +932,7 @@ async function main() {
     await model.loadProfiles(); model.openShare({username:'alice'});
     assert.equal(model.share.profile, 'active'); assert.equal(model.shareProfileDisabled, false);
     model.share.profile = 'disabled'; assert.equal(model.shareProfileDisabled, true);
-    assert.match(model.profileLabel(model.profiles[0]), /Disabled/); assert.equal(model.profiles.length, 2);
+    assert.equal(model.profiles[0].enabled, false); assert.equal(model.profiles.length, 2);
     assert(html.includes('x-show="shareProfileDisabled"'));
     assert(html.includes('x-show="p.enabled === false"'));
   });
@@ -419,6 +941,28 @@ async function main() {
     assert.equal(model.parseLevel('{"level":"INFO","message":"ERROR happened before"}'), 'INFO');
     assert.equal(model.parseLevel('{"message":"WARN"}'), '');
     assert.equal(model.parseLevel('{broken ERROR text'), '');
+  });
+  await check('operation search includes the displayed actor and the API token name', () => {
+    const {model, context} = component('logs.html', 'logsPage');
+    context.qeliT = value => value === 'Panel administrator' ? 'Администратор панели' : value;
+    context.qeliTf = (pattern, name) => pattern === 'API token {}' ? `Токен API ${name}` : pattern;
+    const panel = {target:'alice', action:'Update user', actor:null};
+    const token = {target:'bob', action:'Issue connection link', actor:'automation'};
+    model.operations = [panel, token];
+    for (const [query, expected] of [['администратор панели', panel], ['токен api', token], ['automation', token], ['alice', panel]]) {
+      model.operationFilter = query;
+      assert.equal(model.filteredOperations.length, 1);
+      assert.equal(model.filteredOperations[0], expected);
+    }
+  });
+  await check('operation results retain partial publication status and support older entries', () => {
+    const {model, context} = component('logs.html', 'logsPage');
+    context.qeliT = value => value;
+    assert.equal(model.operationResult({accepted:false, status:200, outcome:'saved_unconfirmed'}),
+      'Saved without worker confirmation · 200');
+    assert.equal(model.operationResult({accepted:false, status:500, outcome:'partial_restore'}),
+      'Restore may be partially applied · 500');
+    assert.equal(model.operationResult({accepted:false, status:200}), 'Failed · 200');
   });
   await check('every polling page reports failed reads to the shared backoff and still permits manual refresh', async () => {
     for (const [file, factory, read] of [
@@ -467,7 +1011,7 @@ async function main() {
     model.openCreate();
     Object.assign(model.form, {username:'new-user', plainPassword:'fixture', bandwidth_limit:3});
     await model.create();
-    model.openEdit({username:'legacy',bandwidth:{limit_mbps:0,burst_mbps:99}});
+    model.openEdit({username:'legacy',revision:userRevision,bandwidth:{limit_mbps:0,burst_mbps:99}});
     model.form.bandwidth_limit = 2;
     await model.save();
     assert.deepEqual(sent, [
@@ -480,6 +1024,180 @@ async function main() {
     assert(!html.includes("switchView('json')"));
     assert(!('onJsonEdit' in model)); assert(!('jsonText' in model));
     await model.switchView('json'); assert.equal(model.view, 'form');
+  });
+  await check('general firewall mode shows the saved value or managed by default and saves both choices', async () => {
+    let revision = 'r1', savedMode = 'managed';
+    const writes = [], routing = {client_to_client:true, forward_private:true, nat:{enabled:true}};
+    const {model, html} = component('config.html', 'configPage', {
+      apiFetch: async (url, opts) => {
+        if (url === 'api/config/defaults') return {ok:true, profile:{}};
+        assert.equal(url, 'api/config');
+        if (opts?.method === 'PUT') {
+          const body = JSON.parse(opts.body);
+          assert.equal(body.expected_revision, revision);
+          assert.equal(body.config.profiles[0].routing.client_to_client, true);
+          assert.equal(body.config.profiles[0].routing.forward_private, true);
+          assert.equal(body.config.profiles[0].routing.nat.enabled, true);
+          writes.push(body.config.firewall);
+          savedMode = body.config.firewall; revision = 'r' + (writes.length + 1);
+        }
+        return {ok:true, revision, needs_full_restart:savedMode !== 'managed',
+          config:{...(savedMode === 'managed' ? {} : {firewall:savedMode}), profiles:[{routing}]}};
+      },
+    });
+    const global = html.split('<!-- ── GLOBAL TAB ── -->')[1].split('<!-- Auth -->')[0];
+    assert.match(global, /<label for="config-server-firewall"/);
+    const select = global.match(/<select id="config-server-firewall"[\s\S]*?<\/select>/)[0];
+    assert.match(select, /x-model="cfg.firewall" @change="markDirty\(\)"/);
+    assert.deepEqual([...select.matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), ['managed','external']);
+    assert.match(select, /aria-describedby="config-server-firewall-help config-server-firewall-restart"/);
+    assert.match(global, /requires a full restart of Qeli, not just of the VPN worker/);
+    assert.match(html, /x-show="loaded && needsFullRestart"[^>]+role="status"/);
+
+    model.loadIdentity = () => {};
+    assert(await model.load());
+    assert.equal(model.cfg.firewall, 'managed');
+    assert(!model.dirty); assert(!model.needsFullRestart);
+    assert(await model.save()); assert.deepEqual(writes, []);
+    for (const mode of ['external','managed']) {
+      model.cfg.firewall = mode; model.markDirty();
+      assert(model.dirty); assert(model.changedPaths().includes('firewall'));
+      assert(await model.save());
+      assert.equal(model.needsFullRestart, mode === 'external');
+      assert(await model.load());
+      assert.equal(model.cfg.firewall, mode);
+      assert(!model.dirty);
+    }
+    assert.deepEqual(writes, ['external','managed']);
+  });
+  await check('inter-profile isolation preserves exact peer pairs when toggled', async () => {
+    let sent;
+    const {model, html} = component('config.html', 'configPage', {
+      apiFetch: async (url, opts) => {
+        assert.equal(url, 'api/config'); assert.equal(opts.method, 'PUT');
+        sent = JSON.parse(opts.body);
+        return {ok:true, revision:'r2', needs_full_restart:false, requires_restart:true};
+      },
+    });
+    assert.match(html, /role="switch" :aria-checked="cfg\.isolate_profiles \? 'true' : 'false'"/);
+    assert(html.includes('@click="[cfg.isolate_profiles = !cfg.isolate_profiles, markDirty()]"'));
+    for (const label of ['Left profile','Left user','Right profile','Right user']) assert(html.includes('aria-label="' + label + '"'));
+    assert(html.includes('@click="addInterProfilePair()"'));
+    assert(html.includes('@click="removeInterProfilePair(index)"'));
+    assert.equal(model.cfg.isolate_profiles, false);
+    model.loaded = true; model.revision = 'r1'; model._original = JSON.stringify(model.cfg);
+    model.removeInterProfilePair(-1);
+    assert(!model.dirty);
+    model.addInterProfilePair();
+    assert(model.dirty);
+    model.cfg.inter_profile_allow[0] = 'office/alice <-> backup/bob';
+    model.addInterProfilePair();
+    model.removeInterProfilePair(1);
+    model.cfg.isolate_profiles = true; model.markDirty();
+    assert(await model.save());
+    assert.equal(sent.config.isolate_profiles, true);
+    assert.deepEqual(sent.config.inter_profile_allow, ['office/alice <-> backup/bob']);
+    model.cfg.isolate_profiles = false; model.markDirty();
+    assert(await model.save());
+    assert.equal(sent.config.isolate_profiles, false);
+    assert.deepEqual(sent.config.inter_profile_allow, ['office/alice <-> backup/bob']);
+    assert(!model.needsFullRestart);
+  });
+  await check('profile rename only transfers access exceptions after explicit confirmation', async () => {
+    let decision = false, details;
+    const {model, html} = component('config.html', 'configPage', {
+      qeliConfirm: async (_title, message, opts) => { details = [message(), opts]; return decision; },
+    });
+    assert(html.includes('renameProfile(activeTab, $event.target)'));
+    model.cfg.profiles = [{name:'office'}, {name:'backup'}, {name:'lab'}];
+    model.cfg.inter_profile_allow = ['office/alice <-> backup/bob', 'lab/qa <-> backup/help', 'backup/bob <-> office/support'];
+    const input = {value:'HQ'};
+    assert.equal(await model.renameProfile(0, input), false);
+    assert.equal(input.value,'office');
+    assert.match(details[0], /office\/alice <-> backup\/bob/);
+    assert.match(details[0], /backup\/bob <-> office\/support/);
+    assert(!details[0].includes('lab/qa'));
+    assert.equal(details[1].alternateLabel,'Rename and keep exceptions');
+    assert.equal(model.cfg.inter_profile_allow.length,3);
+    decision = 'alternate';
+    input.value = 'HQ';
+    assert(await model.renameProfile(0,input));
+    assert.equal(model.cfg.profiles[0].name,'HQ');
+    assert.equal(input.value,'HQ');
+    assert.deepEqual(Array.from(model.cfg.inter_profile_allow), [
+      'HQ/alice <-> backup/bob','lab/qa <-> backup/help','backup/bob <-> HQ/support',
+    ]);
+    decision = true;
+    input.value = 'HQ2';
+    assert(await model.renameProfile(0,input));
+    assert.deepEqual(Array.from(model.cfg.inter_profile_allow), ['lab/qa <-> backup/help']);
+  });
+  await check('profile removal only deletes reviewed pairs and refuses a stale confirmation', async () => {
+    let resolve, described, label;
+    const {model} = component('config.html', 'configPage', {
+      qeliConfirm: (_title, message, opts) => {
+        described = message(); label = opts.label; return new Promise(r=>resolve=r);
+      },
+    });
+    model.cfg.profiles = [{name:'office'}, {name:'backup'}, {name:'lab'}];
+    model.cfg.inter_profile_allow = ['office/alice <-> backup/bob', 'lab/qa <-> backup/help'];
+    const stale = model.removeProfile(0);
+    assert.equal(label,'Remove profile and exceptions');
+    assert.match(described,/office\/alice <-> backup\/bob/);
+    model.cfg.inter_profile_allow.unshift('lab/new <-> office/old');
+    resolve(true);
+    assert.equal(await stale,false);
+    assert.equal(model.cfg.profiles.length,3);
+    assert.equal(model.cfg.inter_profile_allow.length,3);
+    const current = model.removeProfile(0);
+    resolve(true);
+    assert(await current);
+    assert.deepEqual(Array.from(model.cfg.inter_profile_allow), ['lab/qa <-> backup/help']);
+  });
+  await check('structured save identifies the original profile after multiple draft renames', async () => {
+    let sent;
+    const {model} = component('config.html', 'configPage', {
+      qeliConfirm: async () => true,
+      apiFetch: async (_url, opts) => {
+        sent = JSON.parse(opts.body);
+        return {ok:true,revision:'new-revision',requires_restart:true};
+      },
+    });
+    model.cfg.profiles = [{name:'office'}, {name:'backup'}];
+    model.loaded = true;
+    model.revision = 'old-revision';
+    model._original = JSON.stringify(model.cfg);
+    model.rememberProfileNames();
+    assert(await model.renameProfile(0, {value:'temporary'}));
+    assert(await model.renameProfile(0, {value:'HQ'}));
+    model.cfg.profiles.push({name:'new-draft'});
+    assert(await model.renameProfile(2, {value:'lab'}));
+    assert(await model.save());
+    assert.deepEqual(sent.profile_renames, [{from:'office',to:'HQ'}]);
+    assert.equal(sent.expected_revision,'old-revision');
+    assert.equal(model.profileRenames().length,0);
+  });
+  await check('a saved firewall mode change requires a full restart even in a container', async () => {
+    let full = 0;
+    const {model, events} = component('config.html', 'configPage', {
+      apiFetch: async (url, opts) => {
+        assert.equal(url, 'api/config'); assert.equal(opts.method, 'PUT');
+        assert.equal(JSON.parse(opts.body).config.firewall, 'external');
+        return {ok:true, revision:'r2', needs_full_restart:true, requires_restart:true};
+      },
+      fullRestartServer: async (_state, revision) => {
+        full++; assert.equal(revision, 'r2');
+        return {ok:false, kind:'no_systemd', container:true, error:'full restart required'};
+      },
+      restartServer: async () => assert.fail('must not fall back to restarting only the VPN worker'),
+    });
+    model.cfg = {firewall:'managed', profiles:[]};
+    model._original = JSON.stringify(model.cfg); model.loaded = true; model.revision = 'r1';
+    model.cfg.firewall = 'external'; model.markDirty();
+    assert(await model.save()); assert.equal(full, 0); assert(model.needsFullRestart);
+    assert.equal(await model.applyRestart(), false); assert.equal(full, 1);
+    assert(events.some(([,detail]) => detail.type === 'error' && detail.msg === 'full restart required'));
+    assert(model.needsFullRestart);
   });
   await check('manual IPv6 preserves NDP across route switches and saves the chosen mode', async () => {
     let sent;
@@ -552,7 +1270,7 @@ async function main() {
   });
   await check('failed INI reload remains explicit', async () => {
     const { model } = component('config.html', 'configPage', { apiFetch: async () => ({ ok: false, error: 'unavailable' }) });
-    model.loaded = true; await model.loadRaw(); assert(!model.loaded); assert.match(model.loadError, /unavailable/);
+    model.loaded = true; await model.readConfig('raw'); assert(!model.loaded); assert.match(model.loadError, /unavailable/);
   });
   const keys = ['gateway', 'quic', 'awg', 'autostart', 'route_local', 'allow_ipv4_leak', 'allow_ipv6_leak'];
   for (const literal of ['on', 'YES', 'True', '1', '"ON"']) await check('client INI accepts true spelling ' + literal, () => {
@@ -594,6 +1312,55 @@ async function main() {
     model.openCreate(); assert.equal(model.form.gateway, false);
     model.openRaw(); assert.match(model.form.raw, /^gateway = false$/m);
   });
+  await check('outbound form reads client section and keys case-insensitively', () => {
+    const {model} = component('client.html', 'clientPage');
+    model.openCreate();
+    model.parseIni('[QELI]\nSERVER = example.test:443\nGATEWAY = false\n[LOGGING]\nlevel = debug\n',model.form);
+    assert.equal(model.form.server, 'example.test:443');
+    assert.equal(model.form.gateway, false);
+    assert.equal(model.form._extraQeli.length, 0);
+    assert.equal(model.form._extraSections[0], '[LOGGING]');
+  });
+  await check('outbound status uses server freshness and shows cleanup failure after exit', () => {
+    const {model} = component('client.html', 'clientPage', {Date:{now: () => 1}});
+    const fresh = {connected:true,state:'up',diagnostics:{state:'running',updated_at_ms:1797200000000},diagnostics_stale:false};
+    assert.equal(model.displayState(fresh), 'up');
+    assert.equal(model.displayState({...fresh,diagnostics_stale:true}), 'unknown');
+    assert.equal(model.displayState({...fresh,diagnostics:null}), 'connecting');
+    const failed = {connected:false,state:'down',cleanup_error:'fixture cleanup unconfirmed'};
+    assert.equal(model.statusLabel(failed), 'Network cleanup unconfirmed');
+    assert.equal(model.profileIssue(failed), 'fixture cleanup unconfirmed');
+  });
+  await check('outbound delete displays partial cleanup warning', async () => {
+    const {model,events} = component('client.html', 'clientPage', {
+      apiFetch:async()=>({ok:true,warning:'profile deleted, but auxiliary cleanup failed: fixture'}),
+    });
+    model.refresh=async()=>{};
+    await model.del({name:'fixture',revision:'checked'});
+    assert.equal(events.at(-1)[1].msg, 'profile deleted, but auxiliary cleanup failed: fixture');
+    assert.equal(events.at(-1)[1].type, 'info');
+  });
+  await check('outbound save advances its revision without losing edits made during the request', async () => {
+    const writes=[]; let first;
+    const {model} = component('client.html','clientPage',{apiFetch:async(url, options)=>{
+      writes.push(JSON.parse(options.body));
+      return writes.length===1 ? new Promise(resolve=>{first=resolve;})
+        : {ok:true,name:'branch',revision:'third',requires_reconnect:true};
+    }});
+    model.openCreate();
+    Object.assign(model.form,{editing:true,name:'branch',revision:'first',server:'old.test:443'});
+    model.refresh=async()=>{};
+    const pending = model.save();
+    model.form.server='new.test:443';
+    first({ok:true,name:'branch',revision:'second',requires_reconnect:true});
+    await pending;
+    assert(model.formOpen);
+    assert.equal(model.form.server,'new.test:443');
+    await model.save();
+    assert.equal(writes[1].expected_revision,'second');
+    assert.equal(writes[1].server,'new.test:443');
+    assert(!model.formOpen);
+  });
   await check('invalid raw input preserves the draft and stays in INI', () => {
     const { model } = component('client.html', 'clientPage'); model.notify = () => {};
     for (const extra of ['gateway=maybe', 'gateway=', 'jc=1oops', 'jc=4294967296', 'jmin=65536', 'server=second.invalid:443', '[qeli]']) {
@@ -606,7 +1373,6 @@ async function main() {
     for (const secret of ['plain', '"secret"', ' secret ', '\tsecret\t', '\u00a0secret\u00a0', 'a\\b"c', '#;=']) {
       model.form = model.blankForm(); model.form.server = 'fixture.invalid:443'; model.form.pass = secret;
       assert.equal(await model.formToIni(),'fixture response'); assert.equal(sent.pass,secret);
-      assert.equal(model.iniValue(model.iniQuote(secret)), secret);
     }
   });
   await check('repeated route lists and non-form sections reach the common serializer', async () => {
@@ -637,15 +1403,92 @@ async function main() {
   });
   await check('changing quota preserves exact expiry; editing or clearing date remains supported', async () => {
     let sent; const { model } = component('users.html', 'usersPage', { apiFetch: async (u, opts) => { sent = JSON.parse(opts.body); return { ok: true }; } });
-    model.loadUsage = () => {};
+    model.load = async () => {};
     const expiry = 1790847000;
-    model.openUsage('alice', { expire_at: expiry, data_limit_gb: 10 }, 'limit'); model.usageForm.data_limit_gb = 20;
+    model.openUsage('alice', { revision:userRevision, expire_at: expiry, data_limit_gb: 10 }, 'limit'); model.usageForm.data_limit_gb = 20;
     await model.saveLimit(); assert(!Object.hasOwn(sent, 'expire_at')); assert.equal(sent.data_limit_gb, 20);
-    model.openUsage('alice', { expire_at: expiry, data_limit_gb: 20 }, 'limit');
+    model.openUsage('alice', { revision:userRevision, expire_at: expiry, data_limit_gb: 20 }, 'limit');
     model.usageForm.expire_date = '2026-10-03'; model.syncFromDate(); await model.saveLimit();
     assert.equal(sent.expire_at, Math.floor(new Date('2026-10-03T23:59:59').getTime() / 1000));
-    model.openUsage('alice', { expire_at: expiry, data_limit_gb: 20 }, 'limit');
+    model.openUsage('alice', { revision:userRevision, expire_at: expiry, data_limit_gb: 20 }, 'limit');
     model.usageForm.expire_date = ''; model.syncFromDate(); await model.saveLimit(); assert.equal(sent.expire_at, null);
+  });
+  await check('quota save refreshes the account and its revision together', async () => {
+    const newRevision = 'b'.repeat(64);
+    const account = { username:'alice', revision:userRevision, data_limit_gb:10, expire_at:null, group:'staff', max_sessions:2 };
+    const updated = { ...account, revision:newRevision, data_limit_gb:20, group:'ops' };
+    let update, startRead;
+    const reading = new Promise(resolve => { startRead = resolve; });
+    const { model } = component('users.html', 'usersPage', {apiFetch:async (url, opts) => {
+      if (url.endsWith('/limit')) return {ok:true};
+      if (url === 'api/users') return new Promise(resolve => { startRead(resolve); });
+      if (url.endsWith('/peer-policy')) return {ok:true};
+      update = JSON.parse(opts.body);
+      return {ok:false, error:'fixture'};
+    }});
+    model.loadGroups = model.loadProfiles = model.loadUsage = async () => {};
+    model.users = [{...account}];
+    model.openUsage('alice', account, 'limit');
+    model.usageForm.data_limit_gb = 20;
+    const pending = model.saveLimit();
+    model.closeModal();
+    const finishRead = await Promise.race([reading, pending.then(() => { throw new Error('Missing account refresh'); })]);
+    assert.equal(model.users[0].revision, null);
+    assert.equal(model.users[0].data_limit_gb, 10);
+    finishRead({ok:true, users:[updated]});
+    await pending;
+    assert.equal(model.users[0].data_limit_gb, 20);
+    model.openEdit(model.users[0]);
+    assert.equal(model.form.group, 'ops');
+    model.form.max_sessions = 3;
+    await model.save();
+    assert.equal(update.expected_revision, newRevision);
+  });
+  await check('quota edits entered during a save use the revision and values returned by that save', async () => {
+    const account = {username:'alice', revision:userRevision, data_limit_gb:10, expire_at:null};
+    const savedRevision = 'b'.repeat(64);
+    const requests = [];
+    let finish;
+    const {model} = component('users.html', 'usersPage', {apiFetch:async (url, opts) => {
+      requests.push([opts.headers['X-Qeli-Revision'], JSON.parse(opts.body)]);
+      if (requests.length === 1) return new Promise(resolve => {finish = resolve;});
+      return {ok:false, kind:'user_revision_conflict', error:'Changed by another administrator'};
+    }});
+    model.users = [{...account}];
+    model.load = async () => model.applyUserList([{...account, revision:'c'.repeat(64), data_limit_gb:30}]);
+    model.openUsage('alice', account, 'limit');
+    model.usageForm.data_limit_gb = 20;
+    model.usageForm.expire_date = '2029-01-03';
+    model.syncFromDate();
+    const pending = model.saveLimit();
+    model.usageForm.data_limit_gb = 10;
+    model.usageForm.expire_date = '';
+    model.syncFromDate();
+    finish({ok:true, revision:savedRevision});
+    await pending;
+    await model.saveLimit();
+    assert.deepEqual(requests, [
+      [userRevision, {data_limit_gb:20, expire_at:Math.floor(new Date('2029-01-03T23:59:59').getTime()/1000)}],
+      [savedRevision, {data_limit_gb:10, expire_at:null}],
+    ]);
+    assert.equal(model.modal, 'usage');
+    assert.equal(model.modalError, 'Changed by another administrator');
+  });
+  await check('usage reset keeps its original revision after an account is replaced', async () => {
+    const account = {username:'alice', revision:userRevision};
+    const writes = [];
+    const {model} = component('users.html', 'usersPage', {apiFetch:async (url, opts) => {
+      writes.push([url, opts.headers['X-Qeli-Revision']]);
+      return {ok:false, kind:'user_revision_conflict', error:'This account changed'};
+    }});
+    model.load = async () => {};
+    model.users = [account];
+    model.openUsage('alice', {}, 'reset');
+    model.applyUserList([{...account, revision:'b'.repeat(64)}]);
+    await model.doReset();
+    assert.deepEqual(writes, [['api/usage/alice/reset', userRevision]]);
+    assert.equal(model.modal, 'usage');
+    assert.equal(model.modalError, 'This account changed');
   });
   await check('shared Rust INI corpus reaches the serializer without password changes', async () => {
     const cases = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'conformance', 'panel-client-ini.json'), 'utf8'));
@@ -773,7 +1616,7 @@ async function main() {
   }
   await check('log errors are not log entries and cannot disappear under level/search filters', async () => {
     const { model, context, html } = component('logs.html', 'logsPage', {
-      URLSearchParams, apiFetch: async () => ({ ok: true, lines: ['ERROR retained'] }),
+      URLSearchParams, apiFetch: async () => ({ ok: true, lines: ['ERROR qeli: retained'] }),
     });
     await model.load(); model.selectedLevels = ['ERROR']; model.search = 'retained'; model.applyFilter();
     context.apiFetch = async () => ({ ok: false, error: 'Session expired' });
@@ -810,7 +1653,7 @@ async function main() {
   });
 
   for (const [file, factory, method, errorKey, success, dataKey] of [
-    ['dashboard.html','dashboard','load','loadError',url => url.endsWith('status') ? {ok:true,profiles:[],warnings:[]} : {ok:true,clients:[{username:'fresh'}]},'clients'],
+    ['dashboard.html','dashboard','load','loadError',url => url.endsWith('status') ? {ok:true,profiles:[],warnings:[]} : clientPageReply(url,[{username:'fresh'}]),'clients'],
     ['client.html','clientPage','refresh','loadError',() => ({ok:true,profiles:[{name:'fresh'}]}),'profiles'],
     ['users.html','usersPage','load','loadError',url => url.endsWith('users') ? {ok:true,users:[{username:'fresh'}]} : {ok:true,usage:[],clients:[],groups:{},config:{profiles:[]}},'users'],
     ['layout.html','app','fetchStatus','statusError',() => ({ok:true,client_count:7,version:'0.8.2'}),'activeInboundSessions'],
@@ -836,6 +1679,71 @@ async function main() {
       assert.equal(JSON.stringify(model[dataKey]),snapshot);
     });
   }
+  await check('dashboard pages and filters sessions without truncating server totals',async()=>{
+    const requests=[];
+    let matching=24000;
+    let shrinkAgain=false;
+    let totalsAvailable=true;
+    const {model}=component('dashboard.html','dashboard',{apiFetch:async url=>{
+      if(url==='api/status') return {ok:true,worker_ok:true,session_totals_available:totalsAvailable,
+        profiles:[],client_count:24000,bytes_sent:9500,bytes_recv:4500};
+      assert(url.startsWith('api/clients?'));
+      const params=new URLSearchParams(url.split('?')[1]);
+      requests.push(Object.fromEntries(params));
+      if(shrinkAgain && params.get('page')==='2') matching=40;
+      const start=(Number(params.get('page'))-1)*Number(params.get('per_page'));
+      const rows=start>=matching?[]:[{username:'fixture'}];
+      return clientPageReply(url,rows,matching);
+    }});
+    await model.load();
+    assert.equal(model.totalClients,24000); assert.equal(model.sentBytes,9500);
+    assert.equal(model.clients.length,1); assert.equal(model.pageCount,480);
+    await model.setPage(480); assert.equal(requests.at(-1).page,'480');
+    matching=51;
+    shrinkAgain=true;
+    await model.load(true);
+    assert.deepEqual(requests.slice(-3).map(query=>query.page),['480','2','1']);
+    assert.equal(model.safePage,1);
+    assert.equal(model.clients[0].username,'fixture');
+    matching=51;
+    model.sortMode='drops_desc'; model.search='alice'; model.filterProfile='vpn';
+    model.pageSize=25;
+    await model.resetPage();
+    assert.deepEqual(requests.at(-1),{page:'1',per_page:'25',sort:'drops_desc',search:'alice',profile:'vpn'});
+    assert.equal(model.totalClients,24000); assert.equal(model.matchingCount,51);
+    totalsAvailable=false;
+    await model.load();
+    assert.equal(model.sessionTotalsAvailable,false);
+    assert.equal(model.totalSent,'—');
+    assert.equal(model.totalRecv,'—');
+    assert.equal(model.clients[0].username,'fixture');
+  });
+
+  await check('dashboard keeps page labels tied to rows when the next page fails',async()=>{
+    let finish;
+    const {model}=component('dashboard.html','dashboard',{apiFetch:async url=>{
+      if(url==='api/status') return {ok:true,profiles:[],client_count:100};
+      const params=new URLSearchParams(url.split('?')[1]);
+      if(params.get('page')==='2') return new Promise(resolve=>{finish=resolve;});
+      return clientPageReply(url,[{username:'page one'}],100);
+    }});
+    await model.load();
+    const pending=model.setPage(2);
+    assert.equal(model.pageLabel,'Page 1 of 2');
+    assert.equal(model.clients[0].username,'page one');
+    finish({ok:false,error:'fixture refusal'});
+    await pending;
+    assert.equal(model.pageLabel,'Page 1 of 2');
+    assert.equal(model.clients[0].username,'page one');
+
+    const retry=model.load(true);
+    finish(clientPageReply('api/clients?page=2&per_page=50',[{username:'page two'}],100));
+    await retry;
+    assert.equal(model.pageLabel,'Page 2 of 2');
+    assert.equal(model.pageFrom,51);
+    assert.equal(model.clients[0].username,'page two');
+  });
+
   await check('dashboard metrics own freshness and do not revive after destroy',async()=>{
     const pending=[];const {model}=component('dashboard.html','dashboard',{apiFetch:url=>new Promise(resolve=>pending.push({url,resolve}))});
     const old=model.loadMetrics(), fresh=model.loadMetrics(); const background=model.loadMetrics(true);assert.equal(pending.length,4);await background;
@@ -861,7 +1769,7 @@ async function main() {
   for(const method of ['create','save','saveGroup','saveLimit','doReset']) for(const ok of [true,false]) await check('users '+method+' '+(ok?'success':'failure')+' preserves a newly opened modal',async()=>{
     const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});
     model.load=async()=>{};model.loadGroups=async()=>{};model.loadUsage=async()=>{};
-    if(method==='saveGroup')model.openGroup();else if(method==='saveLimit'||method==='doReset'){model.openUsage('A',{data_limit_gb:0,expire_at:null},method==='doReset'?'reset':'limit');model.usageForm.data_limit_gb=1;}else if(method==='save')model.openEdit({username:'A'});else model.openCreate();
+    if(method==='saveGroup')model.openGroup();else if(method==='saveLimit'||method==='doReset'){model.openUsage('A',{revision:userRevision,data_limit_gb:0,expire_at:null},method==='doReset'?'reset':'limit');model.usageForm.data_limit_gb=1;}else if(method==='save')model.openEdit({username:'A',revision:userRevision});else model.openCreate();
     model.form.username='A';model.form.plainPassword='fixture';model.groupForm.name='A';
     const save=model[method]();await model[method]();assert.equal(request.writes.length,1);
     model.openCreate();model.form.username='B';const next=model.form;request.finish({ok,error:'old failure',message:'saved A'});await save;
@@ -869,15 +1777,147 @@ async function main() {
   });
   await check('late generated sharing credentials never enter another user modal',async()=>{
     let finish;const {model}=component('users.html','usersPage',{apiFetch:()=>new Promise(r=>finish=r)});
+    model.profiles=[{name:'fixture-profile',enabled:true}];
     model.openShare({username:'A'});model.share.host='fixture';const request=model.generateShare();
+    assert.equal(typeof finish,'function','the selected profile must let the request start');
     model.openShare({username:'B'});finish({ok:true,uri:'qeli://A',qr_svg:'<svg></svg>',reset:true,new_password:'A-fixture'});await request;
     assert.equal(model.share.user,'B');assert.equal(model.share.uri,'');assert.equal(model.share.newPassword,'');
+  });
+  await check('editing and deleting users use the revision of the displayed snapshot', async () => {
+    const calls = [];
+    const freshRevision = 'b'.repeat(64);
+    const {model} = component('users.html', 'usersPage', {apiFetch: async (url, opts = {}) => {
+      if (url.endsWith('/peer-policy')) return {ok:true};
+      calls.push({url, ...opts});
+      return {ok:false, kind:'user_revision_conflict', current_revision:freshRevision, error:'Account changed'};
+    }});
+    const account = {username:'alice', revision:userRevision, group:'staff', max_sessions:2};
+    model.load = async () => { model.users = [{...account, revision:freshRevision, group:'guests'}]; };
+    model.openEdit(account);
+    await model.load();
+    model.form.max_sessions = 3;
+    await model.save();
+    assert.equal(JSON.parse(calls[0].body).expected_revision, userRevision);
+    assert.equal(model.form.revision, userRevision, 'a stale draft must not adopt a newer revision');
+    assert.equal(model.modalError, 'Account changed');
+    await model.del(account);
+    assert.equal(calls[1].headers['X-Qeli-Revision'], userRevision);
+    model.users = [account];
+    model.selected = ['alice'];
+    model.confirmDialog = async () => { await model.load(); return true; };
+    await model.bulkAction('delete');
+    assert.equal(calls[2].headers['X-Qeli-Revision'], userRevision);
+  });
+  await check('live refresh deselects replaced users before a bulk delete', async () => {
+    const replaced = {username:'alice', revision:userRevision};
+    const stable = {username:'bob', revision:'c'.repeat(64)};
+    const current = [{...replaced, revision:'b'.repeat(64)}, stable];
+    const writes = [];
+    const {model} = component('users.html', 'usersPage', {apiFetch: async (url, opts) => {
+      if (url === 'api/users') return {ok:true, users:current};
+      if (opts?.method === 'DELETE') writes.push([url, opts.headers['X-Qeli-Revision']]);
+      return {ok:true};
+    }});
+    model.users = [replaced, stable];
+    model.selected = ['alice', 'bob'];
+    await model.refreshUsers();
+    assert.deepEqual(Array.from(model.selected), ['bob']);
+    model.confirmDialog = async () => true;
+    model.loadGroups = model.loadProfiles = model.loadUsage = async () => {};
+    await model.bulkAction('delete');
+    assert.deepEqual(writes, [['api/users/bob', stable.revision]]);
+  });
+  await check('account status changes keep the revision shown before confirmation', async () => {
+    const calls = [];
+    const account = {username:'alice', revision:userRevision};
+    const changed = {...account, revision:'b'.repeat(64)};
+    const {model} = component('users.html', 'usersPage', {apiFetch:async (url, opts) => {
+      calls.push([url, opts.headers['X-Qeli-Revision']]);
+      return {ok:false, kind:'user_revision_conflict'};
+    }});
+    model.load = async () => model.applyUserList([changed]);
+    model.confirmDialog = async () => { await model.load(); return true; };
+    model.users = [account];
+    model.selected = ['alice'];
+    await model.bulkAction('disable');
+    await model.setEnabled(account, false);
+    assert.deepEqual(calls, [
+      ['api/users/alice/disable', userRevision],
+      ['api/users/alice/disable', userRevision],
+    ]);
+  });
+  await check('QR modal retains a password reset until the reply arrives', async () => {
+    let finish;
+    let sent;
+    const {model, html} = component('users.html', 'usersPage', {apiFetch: (_url, request) => {
+      sent = JSON.parse(request.body);
+      return new Promise(resolve => { finish = resolve; });
+    }});
+    model.profiles = [{name:'fixture-profile', enabled:true}];
+    model.openShare({username:'fixture', revision:userRevision});
+    model.applyUserList([{username:'fixture', revision:'b'.repeat(64)}]);
+    model.share.host = 'vpn.example.test';
+    const pending = model.generateShare(true);
+    assert.equal(sent.expected_user_revision, userRevision);
+    assert.match(html, /modal-close\b[^"]*" @click="closeModal\(\)" :disabled="share.resetting"/);
+    model.closeModal();
+    assert.equal(model.modal, 'share');
+    finish({ok:true, reset:true, new_password:'fixture-password', uri:'qeli://fixture'});
+    await pending;
+    assert.equal(model.share.newPassword, 'fixture-password');
+    assert.equal(model.share.uri, 'qeli://fixture');
+    model.closeModal();
+    assert.equal(model.modal, null);
+  });
+  await check('group forms and confirmations keep the reviewed revision', async () => {
+    const requests = [];
+    const {model} = component('users.html', 'usersPage', {apiFetch: async (url, opts) => {
+      if (opts) {
+        requests.push({url, opts});
+        return {ok:false, kind:'group_revision_conflict', error:'This group changed'};
+      }
+      return {ok:true, groups:{office:{max_sessions:7}}, revisions:{office:'b'.repeat(64)}};
+    }});
+    const old = {name:'office', revision:userRevision, max_sessions:2};
+    model.openGroup(old);
+    await model.loadGroups();
+    await model.saveGroup();
+    assert.equal(JSON.parse(requests[0].opts.body).expected_revision, userRevision);
+    assert.equal(model.modal, 'group');
+    assert.equal(model.modalError, 'This group changed');
+    const target = {...old};
+    model.confirmDialog = async () => {
+      target.revision = 'b'.repeat(64);
+      return true;
+    };
+    await model.delGroup(target);
+    assert.equal(requests[1].opts.headers['X-Qeli-Revision'], userRevision);
+  });
+  await check('saved user and group changes refresh the list with a pending warning', async () => {
+    const {model, events} = component('users.html', 'usersPage', {apiFetch: async () => ({
+      ok:false, saved:true, error:'Worker confirmation unavailable',
+    })});
+    let userLoads = 0, groupLoads = 0;
+    model.load = async () => { userLoads++; };
+    model.loadGroups = async () => { groupLoads++; };
+    model.openCreate();
+    model.form.username = 'fixture';
+    model.form.plainPassword = 'fixture-password';
+    await model.create();
+    model.openGroup();
+    model.groupForm.name = 'staff';
+    await model.saveGroup();
+    await model.delGroup({name:'staff', revision:userRevision});
+    assert.equal(model.modal, null);
+    assert.equal(userLoads, 1);
+    assert.equal(groupLoads, 2);
+    assert.deepEqual(events.map(([, event]) => event.type), ['warn', 'warn', 'warn']);
   });
   await check('remaining panel timers/listeners and delayed client-connect reload have cleanup',async()=>{
     for(const [file,factory] of [['dashboard.html','dashboard'],['users.html','usersPage'],['client.html','clientPage'],['layout.html','app']]){
       const timers=[],cleared=[],listeners=[],removed=[];let calls=0;
       const {model,context}=component(file,factory,{setInterval:fn=>{timers.push(fn);return timers.length;},clearInterval:id=>{if(id!=null)cleared.push(id);},setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:id=>{if(id!=null)cleared.push(id);},document:{readyState:'loading',hidden:false,getElementById:()=>null,addEventListener:(type,fn)=>{if(type==='visibilitychange')listeners.push(fn);},removeEventListener:(type,fn)=>removed.push(fn)},apiFetch:async()=>{calls++;return{ok:false,error:'fixture'};}});
-      await model.init();if(factory==='clientPage')await model.connect('fixture');model.destroy();const before=calls;
+      await model.init();if(factory==='clientPage')await model.changeConnection({name:'fixture',revision:'r1'});model.destroy();const before=calls;
       for(const fn of timers)fn();for(const fn of listeners)fn();await Promise.resolve();assert.equal(calls,before);assert.equal(cleared.length,timers.length);assert.equal(removed.length,listeners.length);
     }
   });
@@ -895,15 +1935,20 @@ async function main() {
   });
   for(const method of ['create','save','saveGroup','saveLimit'])await check('users '+method+' keeps edits made during a successful save',async()=>{
     const request=userMutationFixture();const {model}=component('users.html','usersPage',{apiFetch:request.apiFetch});model.load=async()=>{};model.loadUsage=async()=>{};model.loadGroups=async()=>{};
-    let owner;if(method==='saveGroup'){model.openGroup();model.groupForm.name='A';owner=model.groupForm;}else if(method==='saveLimit'){model.openUsage('A',{data_limit_gb:0,expire_at:null},'limit');model.usageForm.data_limit_gb=1;owner=model.usageForm;}else{if(method==='save')model.openEdit({username:'A'});else model.openCreate();model.form.username='A';model.form.plainPassword='fixture';owner=model.form;}
+    let owner;if(method==='saveGroup'){model.openGroup();model.groupForm.name='A';owner=model.groupForm;}else if(method==='saveLimit'){model.openUsage('A',{revision:userRevision,data_limit_gb:0,expire_at:null},'limit');model.usageForm.data_limit_gb=1;owner=model.usageForm;}else{if(method==='save')model.openEdit({username:'A',revision:userRevision});else model.openCreate();model.form.username='A';model.form.plainPassword='fixture';owner=model.form;}
     const pending=model[method]();owner.later_edit='retained';assert.equal(request.writes.length,1);request.finish({ok:true});await pending;assert(model.modal);assert.equal(owner.later_edit,'retained');assert(!model.modalSaving);
   });
   await check('users usage errors are visible and an obsolete failure cannot clear newer addresses',async()=>{
     const pending=[];const {model,context}=component('users.html','usersPage',{apiFetch:url=>new Promise(resolve=>pending.push({url,resolve}))});
-    const old=model.loadUsage(),fresh=model.loadUsage();const background=model.loadUsage(true);assert.equal(pending.length,4);await background;
-    for(const req of pending.slice(2))req.resolve(req.url.endsWith('usage')?{ok:true,usage:[{username:'A',online:true}]}:{ok:true,clients:[{username:'A',ip:'10.1.2.3'}]});await fresh;
-    for(const req of pending.slice(0,2))req.resolve({ok:false,error:'obsolete'});await old;
+    const old=model.loadUsage(),fresh=model.loadUsage();const background=model.loadUsage(true);assert.equal(pending.length,2);await background;
+    assert(pending.every(req=>req.url==='api/usage'));
+    pending[1].resolve({ok:true,usage:[{username:'A',online:true,active_addresses:['10.1.2.3','2001:db8::1']}]});await fresh;
+    pending[0].resolve({ok:false,error:'obsolete'});await old;
     assert.equal(model.activeAddressesByUser.A[0],'10.1.2.3');assert.equal(model.readErrors.usage,'');
+    model.reservationConfig={profiles:[{name:'p',enabled:true,tun:{ip_mode:'dual'},pool:{cidr:'10.1.2.0/24',ipv6:{cidr:'2001:db8::/64'}}}]};
+    const addresses=model.addressRows({username:'A',static_ipv6:'2001:db8::1'});
+    assert.equal(addresses.length,2);
+    assert(addresses[1].active && addresses[1].fixed);
     context.apiFetch=async()=>({ok:false,error:'current failure'});await model.loadUsage();assert.match(model.readErrors.usage,/current failure/);assert.equal(Object.keys(model.activeAddressesByUser).length,0);assert.equal(model.usage.length,1);
   });
   await check('client import completion and duplicate submits belong to the original import modal',async()=>{
@@ -914,7 +1959,7 @@ async function main() {
 
   for(const kind of ['dashboard','client','users'])await check(kind+' rejects malformed collection replies without corrupting the snapshot',async()=>{
     const factory=kind==='client'?'clientPage':kind==='users'?'usersPage':'dashboard';const {model,context}=component(kind+'.html',factory);
-    let healthy=true;context.apiFetch=async url=>url.endsWith('clients')?{ok:true,clients:healthy?[]:'broken'}:url.endsWith('profiles')?{ok:true,profiles:healthy?[]:'broken'}:url.endsWith('users')?{ok:true,users:healthy?[]:'broken'}:url.endsWith('config')?{ok:true,config:{profiles:[]}}:{ok:true,profiles:[],usage:[],groups:{}};
+    let healthy=true;context.apiFetch=async url=>url.startsWith('api/clients?')?(healthy?clientPageReply(url,[]):{ok:true,clients:'broken'}):url.endsWith('profiles')?{ok:true,profiles:healthy?[]:'broken'}:url.endsWith('users')?{ok:true,users:healthy?[]:'broken'}:url.endsWith('config')?{ok:true,config:{profiles:[]}}:{ok:true,profiles:[],usage:[],groups:{}};
     await model.load();healthy=false;await model.load();assert(model.loadError);assert(Array.isArray(kind==='dashboard'?model.clients:kind==='client'?model.profiles:model.users));
   });
 
@@ -954,13 +1999,13 @@ async function main() {
     context.apiFetch=async(url,opts)=>opts?.method?(writes++,builtReply('plain')):url.startsWith('api/config/quickstart/')?{ok:false,error:'socket overlap'}:{ok:true,revision:'r1',config:{profiles}};
     context.restartServer=async()=>true;await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(writes,0);
     context.apiFetch=async(url,opts)=>opts?.method?(writes++,builtReply('plain')):url.startsWith('api/config/quickstart/')?builtReply('plain'):{ok:true,revision:'r1',config:{profiles}};
-    profiles[1].bind.transport='tcp';await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(writes,1);assert.equal(model.portClash,null);
+    profiles[1].bind.transport='tcp';await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(writes,1);
     assert(model.modes.every(m=>Object.keys(m).every(k=>['id','name','transport','port','tag','flag','desc'].includes(k))));
   });
   await check('quickstart restart failure retains saved/unconfirmed result and clipboard failures are visible',async()=>{
     for(const failure of [false,'throw']){
       const {model,context,events}=component('quickstart.html','quickstartPage',{apiFetch:async(url,opts)=>opts?.method||url.startsWith('api/config/quickstart/')?builtReply('plain'):quickReply(),restartServer:async()=>{if(failure==='throw')throw Error('rejected');return false;},navigator:{}});
-      await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(model.qs.done.ok,false);assert.equal(events.at(-1)[1].type,'warn');
+      await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(model.qs.done.ok,false);assert.equal(events.at(-1)[1].type,failure==='throw'?'error':'warn');
       await model.copy('fixture');assert.equal(events.at(-1)[1].msg,'Copy failed');
       context.navigator.clipboard={writeText:async()=>{throw Error('permission');}};await model.copy('fixture');assert.equal(events.at(-1)[1].msg,'Copy failed');
       context.navigator.clipboard={writeText:async()=>{}};await model.copy('fixture');assert.equal(events.at(-1)[1].msg,'Copied');
@@ -1073,19 +2118,19 @@ async function main() {
   const configRead=(revision='r1',level='info')=>({ok:true,revision,config:{profiles:[],logging:{level}}});
   await check('config serializes form/raw reads and rejects unconfirmed dirty reloads',async()=>{
     const pending=[];const {model,context}=readyEditor(false,{apiFetch:url=>new Promise(resolve=>pending.push({url,resolve}))});
-    const read=model.load();await model.loadRaw();await model.load();assert.equal(pending.length,2);
+    const read=model.load();await model.readConfig('raw');await model.load();assert.equal(pending.length,2);
     pending.find(r=>r.url.endsWith('defaults')).resolve({ok:false,error:'fixture defaults'});pending.find(r=>r.url.endsWith('config')).resolve(configRead());await read;
     assert(model.loaded);assert(!model.loading);assert(model.defaultsError);const cfg=JSON.stringify(model.cfg);model.cfg.logging.level='debug';model.dirty=true;
-    await model.load();await model.loadRaw();assert.equal(pending.length,2);assert.notEqual(JSON.stringify(model.cfg),cfg);
+    await model.load();await model.readConfig('raw');assert.equal(pending.length,2);assert.notEqual(JSON.stringify(model.cfg),cfg);
     context.qeliConfirm=async()=>false;await model.reloadCurrent();assert.equal(pending.length,2);assert(model.dirty);
   });
   for(const kind of ['form','raw'])await check('config '+kind+' load preserves pending edits and rejects malformed/revisionless replies',async()=>{
     const {model,context}=readyEditor(kind==='raw');let finish;context.apiFetch=url=>url.endsWith('defaults')?Promise.resolve({ok:false}):new Promise(r=>finish=r);
-    const p=kind==='raw'?model.loadRaw():model.load();if(kind==='raw')model.rawText='later draft';else model.cfg.logging.level='later';model.dirty=true;
+    const p=kind==='raw'?model.readConfig('raw'):model.load();if(kind==='raw')model.rawText='later draft';else model.cfg.logging.level='later';model.dirty=true;
     finish(kind==='raw'?{ok:true,revision:'r2',raw:'disk'}:configRead('r2','disk'));await p;assert(!model.loaded);assert(model.loadError);assert(model.dirty);assert.equal(kind==='raw'?model.rawText:model.cfg.logging.level,kind==='raw'?'later draft':'later');
     model.dirty=false;
     for(const reply of [null,{ok:true,config:null,raw:null,revision:'r1'},{ok:true,config:{profiles:[null]},raw:1,revision:'r1'},{ok:true,config:{profiles:[]},raw:'disk'}]){
-      context.apiFetch=async url=>url.endsWith('defaults')?{ok:false}:reply;await(kind==='raw'?model.loadRaw():model.load());assert(!model.loaded);assert(model.loadError);assert.equal(model.revision,'r1');
+      context.apiFetch=async url=>url.endsWith('defaults')?{ok:false}:reply;await(kind==='raw'?model.readConfig('raw'):model.load());assert(!model.loaded);assert(model.loadError);assert.equal(model.revision,'r1');
     }
   });
   await check('default endpoint rejection remains independent of successful config read',async()=>{
@@ -1114,7 +2159,80 @@ async function main() {
       let restarts=0;const {model}=readyEditor(false,{qeliConfirm:async()=>mode!=='cancel',apiFetch:async()=>{if(mode==='new draft')model.cfg.logging.level='later';return mode==='fail'?{ok:false,error:'fixture refused'}:{ok:true,revision:'r2'};},fullRestartServer:async()=>{restarts++;return{ok:true,cameBack:true};}});
       model.cfg.logging.level='draft';model.dirty=true;await model.applyRestart();assert.equal(restarts,0);assert.equal(model.action,null);assert(!model.restarting);
     }
-    let finish,calls=0;const {model}=readyEditor(false,{fullRestartServer:()=>{calls++;return new Promise(r=>finish=r);}});model.needsFullRestart=true;const p=model.applyRestart();await model.applyRestart();assert.equal(calls,1);finish({ok:true,cameBack:false});await p;assert(model.needsFullRestart);
+    let finish,calls=0;const {model}=readyEditor(false,{fullRestartServer:(_,revision)=>{assert.equal(revision,model.revision);calls++;return new Promise(r=>finish=r);}});model.needsFullRestart=true;const p=model.applyRestart();await model.applyRestart();for(let n=0;n<100&&!finish;n++)await Promise.resolve();assert.equal(calls,1);finish({ok:true,cameBack:false});await p;assert(model.needsFullRestart);
+  });
+  await check('ambiguous writes in form, INI and history require a fresh read', async () => {
+    for (const kind of ['form','raw','history']) {
+      let writes = 0;
+      const {model,events} = readyEditor(kind === 'raw', {
+        apiFetch:async (_, options) => {
+          assert(options.signal);
+          assert.equal(options.confirmWrite,true);
+          writes++;
+          return {ok:false,error:'Network error — the server may be restarting'};
+        },
+      });
+      const entry = {id:'snapshot',revision:'r0',created:1};
+      if (kind === 'history') { model.history = [entry]; model.historyOpen = true; }
+      else { model.dirty = true; model.rawText = 'draft'; model.cfg.logging.level = 'draft'; }
+      const submit = () => kind === 'history' ? model.restoreHistory(entry)
+        : kind === 'raw' ? model.saveRaw() : model.save();
+      assert.equal(await submit(),false);
+      assert.equal(model.loaded,false);
+      assert.equal(model.revision,'r1');
+      assert.match(model.loadError,/not confirmed.*reload/i);
+      assert.equal(model.action,null);
+      assert.equal(events.at(-1)[1].type,'error');
+      assert.equal(await submit(),false);
+      assert.equal(writes,1);
+    }
+  });
+  await check('restart needs explicit confirmation after hot-only or mixed saves', async () => {
+    for (const requiresRestart of [false,true]) {
+      let restarts = 0, restartPrompts = 0;
+      const {model} = readyEditor(false,{
+        apiFetch:async () => ({ok:true,revision:'r2',requires_restart:requiresRestart}),
+        qeliConfirm:async (title) => {
+          if (title !== 'Restart server') return true;
+          restartPrompts++;
+          return false;
+        },
+        fullRestartServer:async () => { restarts++; },
+      });
+      model.cfg.logging.level='draft';
+      model.dirty=true;
+      if (requiresRestart) assert.equal(await model.applyRestart(),false);
+      else {
+        assert.equal(await model.save(),true);
+        assert.equal(await model.applyRestart(),false);
+      }
+      assert.equal(model.revision,'r2');
+      assert.equal(model.dirty,false);
+      assert.equal(restartPrompts,1);
+      assert.equal(restarts,0);
+    }
+  });
+  await check('applying a compatible config in either editor never restarts the server', async () => {
+    for (const raw of [false,true]) {
+      let writes = 0;
+      const {model,events} = readyEditor(raw,{
+        apiFetch:async (url, opts) => {
+          assert.equal(url, raw ? 'api/config/raw' : 'api/config');
+          assert.equal(opts.method,'PUT');
+          writes++;
+          return {ok:true,revision:'r2',requires_restart:false,hot_applied:{dns:1}};
+        },
+        fullRestartServer:async () => assert.fail('hot apply must not restart'),
+      });
+      if (raw) model.rawText = 'dns.upstream = 192.0.2.53';
+      else model.cfg.profiles.push({name:'office', dns:{upstream:['192.0.2.53']}});
+      model.dirty = true;
+      assert.equal(await model.applyRestart(),true);
+      assert.equal(writes,1);
+      assert.equal(model.revision,'r2');
+      assert.equal(model.dirty,false);
+      assert.equal(events.at(-1)[1].type,'success');
+    }
   });
   await check('identity read failures retain keys, newest response wins and only public fields are retained',async()=>{
     const {model,context}=component('config.html','configPage');const pending=[];context.apiFetch=()=>new Promise(r=>pending.push(r));
@@ -1218,11 +2336,206 @@ async function main() {
     assert.match(model.curlExample(methods[3]),/--data-binary '\{"mbps":25,"profile":"main"\}'/);
     assert.match(model.curlExample({method:'PUT',path:'/api/v1/config/raw'}),/--data-binary @request\.json/);
     assert.match(model.curlExample({method:'GET',path:'/api/v1/metrics'}),/if type != "object" then \./);
+    for (const endpoint of ['/backup','/client/profiles/{name}/log/download']) {
+      const command = model.curlExample({method:'GET',path:'/api/v1'+endpoint});
+      assert.match(command,/set -o noclobber/);
+      assert.match(command,/ > qeli-(?:backup\.tar\.gz|client\.log)/);
+      assert.doesNotMatch(command,/\| qeli_ok/);
+    }
+    assert.match(model.curlExample({method:'POST',path:'/api/v1/restore'}),/Content-Type: application\/gzip/);
+    assert.match(model.curlExample({method:'GET',path:'/api/v1/transport/tcp'}),/--get --data-urlencode "profile=.+\n.+--data-urlencode "session=/);
+    assert.match(model.curlExample({method:'DELETE',path:'/api/v1/users/{username}'}),/X-Qeli-Revision: \$revision/);
     model.filter='unmatched method';
     assert.equal(model.activeMethod,null);
     assert.equal(model.curlExample(model.activeMethod),'');
   });
 
+  await check('login fallback cannot send credentials in a GET', () => {
+    const html = fs.readFileSync(path.join(templates,'login.html'),'utf8');
+    assert.match(html,/<form[^>]+method="post"[^>]+action="api\/login"/);
+    assert.match(html,/<button[^>]+type="submit"[^>]+disabled/);
+    assert(!loginFixture(async()=>{}).els.btn.disabled);
+  });
+  await check('API token conflict refreshes the list without applying the action to the replacement', async () => {
+    let factory, confirm;
+    const old = 'a'.repeat(43), fresh = 'b'.repeat(43);
+    let entry = {name:'automation', revision:old}, reads=0;
+    const writes = [];
+    const {model,context} = component('api_access.html','apiAccessPage',{
+      qeliLang:()=> 'en',
+      apiAccessPage:()=>factory(), Alpine:{data:(_name,fn)=>{factory=fn;}},
+      document:{addEventListener:(name,fn)=>{if(name==='alpine:init')fn();}},
+      apiFetch:async (url,opts)=>{
+        assert.equal(url,'api/tokens');
+        if (!opts) {reads++;return {ok:true,tokens:entry ? [entry] : []};}
+        const request=JSON.parse(opts.body);
+        writes.push(request);
+        if (request.expected_revision !== entry.revision)
+          return {ok:false,kind:'token_revision_conflict',error:'Token changed'};
+        entry=null;
+        return {ok:true};
+      },
+    });
+    await model.loadTokens();
+    await model.mutate('DELETE','automation',null);
+    assert.equal(writes.length,0);
+    context.qeliConfirm=()=>new Promise(resolve=>{confirm=resolve;});
+    const pending=model.mutate('DELETE',entry.name,model.tokens[0].revision);
+    entry={...entry,revision:fresh};
+    confirm(true);
+    await pending;
+    assert.deepEqual(writes,[{name:'automation',expected_revision:old}]);
+    assert.equal(reads,2); assert.equal(model.tokens[0].revision,fresh);
+    assert.equal(model.tokenError,'Token changed');
+    context.qeliConfirm=async()=>true;
+    await model.mutate('DELETE',entry.name,model.tokens[0].revision);
+    assert.deepEqual(writes[1],{name:'automation',expected_revision:fresh});
+    assert.equal(model.tokens.length,0);
+  });
+  await check('dashboard retains current worker warnings when sessions fail and keeps partial restore details', async () => {
+    let response = {ok:false,publication_started:true,error:'partial fixture',rollback_snapshot:'rollback-fixture.tar.gz'};
+    const {model} = component('dashboard.html','dashboard',{apiFetch:async url => {
+      if (url === 'api/status') return {ok:true,worker_ok:false,session_totals_available:false,profiles:[],warnings:['VPN unavailable']};
+      if (url.startsWith('api/restore')) return response;
+      return {ok:false,error:'live session list unavailable'};
+    }});
+    await model.load();
+    assert.equal(model.sessionTotalsAvailable,false);
+    assert.deepEqual(Array.from(model.warnings),['VPN unavailable']);
+    assert.match(model.loadError,/live session list/);
+    const event=()=>({target:{files:[{name:'backup-fixture',arrayBuffer:async()=>new ArrayBuffer(0)}]}});
+    await model.restore(event());
+    assert.equal(model.restoreIssue.snapshot,'rollback-fixture.tar.gz');
+    response = {ok:false,error:'subsequent preflight failed'};
+    await model.restore(event());
+    assert.equal(model.restoreIssue.snapshot,'rollback-fixture.tar.gz');
+    response = {ok:true}; await model.restore(event());
+    assert.equal(model.restoreIssue,null);
+  });
+  await check('dashboard still updates the session table if the status feed fails', async () => {
+    const {model} = component('dashboard.html','dashboard',{apiFetch:async url => {
+      if (url === 'api/status') return {ok:false,error:'status fixture unavailable'};
+      return clientPageReply(url,[{username:'alice',profile:'a'}]);
+    }});
+    await model.load();
+    assert.equal(model.loaded,true);
+    assert.equal(model.clients[0].username,'alice');
+    assert.equal(model.loadError,'status fixture unavailable');
+  });
+  await check('lockout conflict blocks resubmission until a confirmed reload', async () => {
+    let reads=0, writes=0, confirm=false;
+    const {model,context} = component('blocked.html','blockedPage',{apiFetch:async(_url,opts)=>{
+      if (opts?.method) {writes++;return {ok:false,kind:'config_conflict',error:'conflict'};}
+      return {ok:true,revision:'r'+(++reads),settings:{vpn:{max_attempts:reads},panel:{}}};
+    }});
+    context.qeliConfirm=async()=>confirm;
+    await model.loadPolicy();
+    model.policy.vpn.max_attempts=99;
+    await model.savePolicy(); await model.savePolicy();
+    assert.equal(writes,1); assert.equal(model.policyLoaded,false); assert.equal(model.policy.vpn.max_attempts,99);
+    await model.loadPolicy();assert.equal(reads,1);assert.equal(model.policy.vpn.max_attempts,99);
+    confirm=true;await model.loadPolicy();
+    assert.equal(reads,2); assert.equal(model.policyRevision,'r2');assert.equal(model.policy.vpn.max_attempts,2);
+  });
+  await check('config history cannot discard an uncommitted reservation', async () => {
+    let calls=0;
+    const {model}=readyEditor(false,{apiFetch:async()=>{calls++;return {ok:true};}});
+    model.cfg.profiles=[{name:'a'}];model.openReservationDraft(0);model.reservationDraft.user='alice';
+    const entry={id:'a'};model.historyOpen=true;model.history=[entry];
+    assert.equal(await model.openHistory(),false);
+    assert.equal(await model.restoreHistory(entry),false);
+    assert.equal(model.reservationDraft.user,'alice');assert.equal(calls,0);
+  });
+  await check('client connect confirms full routing and keeps the originally reviewed revision', async () => {
+    let finish, write;
+    const {model,context}=component('client.html','clientPage',{
+      apiFetch:async (url, opts)=>{if(opts?.method){write={url,opts};return {ok:false,error:'conflict'};}return {ok:true,profiles:[]};}});
+    context.qeliConfirm=()=>new Promise(resolve=>{finish=resolve;});
+    const profile={name:'fixture',gateway:true,connected:false,revision:'reviewed'};
+    const attempt=model.changeConnection(profile);
+    profile.revision='later';
+    await model.changeConnection(profile);
+    assert.equal(write,undefined);
+    finish(true);await attempt;
+    assert.match(write.url,/\/connect$/);
+    assert.equal(write.opts.headers['X-Qeli-Revision'],'reviewed');
+    assert.equal(model.connectionPending.length,0);
+  });
+  await check('peer diagnostics run only while the matching view is visible and supported', async () => {
+    let reads=0;
+    const {model}=component('transport.html','transportHealthPage',{apiFetch:async()=>{reads++;return {ok:true,status:{pairs:[],paused:[]}};}});
+    model.workerOk=true;model.selectedName='a';model.detailView='configuration';
+    await model.refreshPeers(true);assert.equal(reads,0);
+    model.peerSupported=false;await model.selectPeers();assert.equal(reads,0);
+    model.peerSupported=true;await model.selectPeers();assert.equal(reads,1);
+    model.detailView='offices';await model.refreshPeers(true);assert.equal(reads,1);
+  });
+  await check('only the primary supervisor poll may pause other endpoints', async () => {
+    let id=0;const timers=new Map();
+    const {context}=component('layout.html','app',{setTimeout(fn,delay){timers.set(++id,{fn,delay});return id;},clearTimeout(key){timers.delete(key);}});
+    const local=context.qeliPoll(async()=>false,1000);
+    const other=context.qeliPoll(async()=>true,3000);
+    for(const delay of [1000,2000,4000,8000]){
+      const [key,timer]=Array.from(timers).find(([,v])=>v.delay===delay);timers.delete(key);await timer.fn();
+      assert.equal(context.qeliPolling.paused,false);
+      assert(Array.from(timers.values()).some(t=>t.delay===3000));
+    }
+    local.stop();other.stop();
+  });
+  await check('failed clipboard fallback is not announced as a copy', async () => {
+    let succeeds=false, cleaned=0, focused=0;
+    const origin={focus(){focused++;}};
+    const body={appendChild(field){field.parentNode=this;},removeChild(field){cleaned++;field.parentNode=null;}};
+    const {context}=component('layout.html','app',{navigator:{},document:{
+      readyState:'loading',getElementById:()=>null,addEventListener(){},activeElement:origin,body,
+      createElement:()=>({style:{},focus(){},select(){}}),execCommand:()=>succeeds,
+    }});
+    assert.equal(await context.qeliCopyText('fixture'),false);
+    succeeds=true;assert.equal(await context.qeliCopyText('fixture'),true);
+    assert.equal(cleaned,2);assert.equal(focused,2);
+  });
+  await check('quickstart does not derive a public endpoint from local panel access; switches are native buttons', () => {
+    const {model,html}=component('quickstart.html','quickstartPage',{window:{location:{hostname:'[::1]'}}});
+    assert.equal(model.endpointFor({bind:{address:'::',port:443,transport:'tcp'}}),'SERVER_ADDRESS:443 · TCP');
+    assert.equal(model.endpointFor({bind:{address:'::1',port:443,transport:'tcp'}}),'[::1]:443 · TCP');
+    assert(!html.includes('portClash'));
+    const config=component('config.html','configPage').html;
+    assert(!/<div\b[^>]*class="[^"]*\btoggle-wrap\b[^"]*"[^>]*@click=/s.test(config));
+    assert.equal([...config.matchAll(/<button type="button" role="switch"/g)].length,34);
+    assert(!component('layout.html','app').html.includes('data-a11y'));
+  });
+  await check('log polling stops on the administrative journal and resumes on the server log', async () => {
+    let ticket=0;
+    const active=new Set();
+    const {model,html}=component('logs.html','logsPage',{
+      setTimeout:()=>{active.add(++ticket);return ticket;},
+      clearTimeout:id=>active.delete(id),
+      apiFetch:async()=>({ok:true,entries:[]}),
+    });
+    assert.match(html,/<button[^>]+role="switch"[^>]+:aria-checked="autoRefresh"/);
+    model.autoRefresh=true;
+    model.handleAutoRefresh();
+    assert.equal(active.size,1);
+    await model.showOperations();
+    assert.equal(active.size,0);
+    model.showLogs();
+    assert.equal(active.size,1);
+    model.autoRefresh=false;
+    model.handleAutoRefresh();
+    assert.equal(active.size,0);
+  });
+  await check('log parser recognizes all formatted prefixes, not severity words in continuation lines', () => {
+    const {model}=component('logs.html','logsPage');
+    for(const prefix of ['', '12:00:00.001 ', '2026-12-15 12:00:00.001 ', '2026-12-15T12:00:00.001Z ', '1700000000.001 ']){
+      assert.equal(model.parseLevel(prefix+'WARN  qeli::fixture: INFO in message'),'WARN');
+    }
+    assert.equal(model.parseLevel('    context includes ERROR marker'),'');
+  });
+
+  passed += await require('./test_panel_inter_profile.cjs').run(component);
+  passed += await require('./test_panel_operations.cjs').run(component);
+  passed += await require('./test_panel_sidebar.cjs').run(component);
+  passed += await require('./test_panel_eight_fixes.cjs').run(component);
   console.log(`Panel editor regressions: ${passed} passed`);
 }
 module.exports = {component};

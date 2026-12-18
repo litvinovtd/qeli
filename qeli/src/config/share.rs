@@ -16,6 +16,9 @@
 //! Pure `std` (manual percent-encoding, no `url` crate), so it builds and is
 //! tested on every platform.
 
+/// Maximum encoded URI size accepted by the link parser.
+pub const MAX_URI_BYTES: usize = 256 * 1024;
+
 /// The minimal, QR-encodable client connection descriptor. It is the portable
 /// connection-bearing subset of the larger flat-INI `[qeli]` section.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -372,12 +375,19 @@ impl ClientLink {
         uri
     }
 
+    /// Render a link and verify that Qeli can import the result.
+    pub fn to_importable_uri(&self) -> anyhow::Result<String> {
+        let uri = self.to_uri();
+        super::editor::parse_runtime(&uri)?;
+        Ok(uri)
+    }
+
     /// Parse a `qeli://` URI back into a [`ClientLink`].
     pub fn from_uri(uri: &str) -> Result<ClientLink, LinkError> {
         // The document service already caps imported INI and links at 256 KiB, but
         // direct callers (including the panel import API) bypass that entry point.
         // Bound the raw URI before percent decoding or splitting an attacker-sized query.
-        if uri.len() > 256 * 1024 {
+        if uri.len() > MAX_URI_BYTES {
             return Err(LinkError("qeli:// link exceeds 256 KiB"));
         }
         let rest = uri
@@ -932,13 +942,50 @@ mod tests {
     #[test]
     fn rejects_oversized_uri_before_query_decoding() {
         let prefix = "qeli://u:p@host:443?future=";
-        let at_limit = format!("{prefix}{}", "x".repeat(256 * 1024 - prefix.len()));
+        let at_limit = format!("{prefix}{}", "x".repeat(MAX_URI_BYTES - prefix.len()));
         assert!(ClientLink::from_uri(&at_limit).is_ok());
         let too_large = format!("{at_limit}x");
         assert_eq!(
             ClientLink::from_uri(&too_large).unwrap_err().0,
             "qeli:// link exceeds 256 KiB"
         );
+    }
+
+    #[test]
+    fn share_output_checks_the_encoded_size() {
+        let mut link = ClientLink {
+            host: "fixture.invalid".into(),
+            port: 443,
+            user: "alice".into(),
+            pass: "fixture-password".into(),
+            label: Some(" ".repeat(90_000)),
+            ..Default::default()
+        };
+        assert!(link
+            .to_importable_uri()
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds 256 KiB"));
+        link.label = Some("x".repeat(90_000));
+        let imported = ClientLink::from_uri(&link.to_importable_uri().unwrap()).unwrap();
+        assert_eq!(imported.label, link.label);
+    }
+
+    #[test]
+    fn share_output_rejects_credentials_the_client_cannot_use() {
+        let link = ClientLink {
+            host: "fixture.invalid".into(),
+            port: 443,
+            user: "alice".into(),
+            pass: "x".repeat(1500),
+            ..Default::default()
+        };
+        assert!(ClientLink::from_uri(&link.to_uri()).is_ok());
+        assert!(link
+            .to_importable_uri()
+            .unwrap_err()
+            .to_string()
+            .contains("AUTH datagram"));
     }
 
     #[test]

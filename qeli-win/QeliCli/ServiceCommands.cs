@@ -70,13 +70,8 @@ internal static class ServiceCommands
         using var gate=WindowsControlGate.Acquire();
         cancellation.ThrowIfCancellationRequested();
         RequireInstalled();ServiceManager.UseRegisteredHost();
-        bool wasRunning=ServiceManager.GetStatus()!=ServiceControllerStatus.Stopped;
-        long requestedAt=ServiceMonotonicClock.NowMilliseconds;
         try {ServiceManager.StopWithTimeout(timeout);}
-        catch(InvalidOperationException) {throw new CliFailure(10,"cleanup_incomplete","Service stop did not confirm network cleanup.");}
-        var terminal=ServiceState.ReadExistingStatus();
-        if(wasRunning && !ServiceResultPolicy.CleanupConfirmed(terminal,requestedAt))
-            throw new CliFailure(10,"cleanup_incomplete","No fresh cleanup completion was published by the service.");
+        catch(InvalidOperationException error) {throw new CliFailure(10,"cleanup_incomplete",error.Message);}
         var observation=Observe();
         if(observation.Status==VpnStatus.Error)
             throw new CliFailure(10,"cleanup_incomplete","Service stopped but network cleanup is not confirmed. Inspect recovery diagnostics.");
@@ -89,6 +84,8 @@ internal static class ServiceCommands
             cancellation.ThrowIfCancellationRequested();
             var current=Observe();
             if(current.Status==(state=="connected" ? VpnStatus.Connected : VpnStatus.Disconnected)) return View(current);
+            if (current.CleanupIncomplete)
+                throw new CliFailure(10, "cleanup_incomplete", current.Extra ?? QeliWorker.CleanupIncomplete);
             if(current.Status==VpnStatus.Error && current.Snapshot!=null) throw Program.TransportFailure(current.Extra,current.Snapshot?.FailureKind ?? Qeli.Shared.Vpn.TunnelFailureKind.Transport);
             Remaining(timer,timeout);cancellation.WaitHandle.WaitOne(100);
         }

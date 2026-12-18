@@ -84,6 +84,13 @@ still requires administrator rights; disabling UAC is not necessary.
 
 For Direct Peer, set `peer_direct = true` in the `[qeli]` section of the file passed to `--config`. For idle renewal, set `peer_direct_idle = true` on both clients. Use a DLL with Direct Peer and a server that supports it. With the kill switch, direct paths are available in full-tunnel Wintun mode. When per-app filtering and the kill switch are active together, traffic uses server forwarding. Reconnect after editing the INI.
 
+If the service confirms a cleanup failure, `wait --state disconnected` returns
+exit code 10 (`cleanup_incomplete`). The service retains that result on restart
+and refuses a new connection. Inspect the service log and restore host routes,
+DNS and firewall as needed. Once the service is stopped and host networking is
+restored, an administrator can archive `%ProgramData%\QeliWin\service\service-status.json`
+to allow a fresh start. Keep the saved profile and recovery journals.
+
 ## Commands
 
 | Command | Purpose |

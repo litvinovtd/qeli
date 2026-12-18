@@ -84,20 +84,6 @@ enum QeliObfs {
         return output
     }
 
-    /// One client-to-server RFC 6455 control frame (FIN=1, `opcode`). RFC 6455 §5.5 caps a
-    /// control payload at 125 bytes and forbids fragmenting it, so an over-long echo is
-    /// truncated rather than emitted illegally.
-    static func webSocketControlFrame(opcode: UInt8, payload: Data, mask: Data) throws -> Data {
-        guard mask.count == 4 else { throw QeliObfsError.invalidWebSocketMask }
-        let body = Data(payload.prefix(125))
-        var output = Data([0x80 | (opcode & 0x0f), UInt8(0x80 | body.count)])
-        output.append(mask)
-        for (offset, byte) in body.enumerated() {
-            output.append(byte ^ mask[mask.index(mask.startIndex, offsetBy: offset % 4)])
-        }
-        return output
-    }
-
     /// One client-to-server RFC 6455 binary frame with a caller-provided mask.
     static func webSocketBinaryFrame(payload: Data, mask: Data) throws -> Data {
         guard mask.count == 4 else { throw QeliObfsError.invalidWebSocketMask }
@@ -107,21 +93,6 @@ enum QeliObfs {
         for (offset, byte) in payload.enumerated() {
             output.append(byte ^ mask[mask.index(mask.startIndex, offsetBy: offset % 4)])
         }
-        return output
-    }
-
-    /// Android/Rust writer chunks one logical write into <= 16 KiB masked frames.
-    static func webSocketFrames(payload: Data) throws -> Data {
-        var output = Data()
-        var offset = 0
-        repeat {
-            let count = min(webSocketMaximumPayload, payload.count - offset)
-            let start = payload.index(payload.startIndex, offsetBy: offset)
-            let end = payload.index(start, offsetBy: count)
-            let chunk = Data(payload[start..<end])
-            output.append(try webSocketBinaryFrame(payload: chunk, mask: secureRandom(count: 4)))
-            offset += count
-        } while offset < payload.count
         return output
     }
 

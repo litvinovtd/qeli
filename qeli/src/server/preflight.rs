@@ -440,7 +440,14 @@ pub(crate) fn check_panel_transition(
     let mut owned = std::collections::HashSet::new();
     for profile in config.profiles.iter().filter(|profile| profile.enabled) {
         let name = profile.tun.name.as_str();
-        let live = live_tuns.iter().find(|tun| tun.profile == profile.name);
+        let live = live_tuns
+            .iter()
+            .find(|tun| tun.profile == profile.name)
+            .or_else(|| {
+                live_tuns
+                    .iter()
+                    .find(|tun| profile.previous_names.contains(&tun.profile))
+            });
         let current_index = interface_index(name)?;
         if current_index.is_some()
             && !live.is_some_and(|tun| tun.name == name && Some(tun.index) == current_index)
@@ -744,6 +751,18 @@ mod tests {
             Ok((name == "vpn-new").then_some(8))
         })
         .unwrap();
+    }
+
+    #[test]
+    fn renamed_profile_matches_only_the_verified_interface_of_its_previous_name() {
+        let (mut candidate, host, live) = tun_rename_fixture();
+        candidate.profiles[0].name = "new-tcp".into();
+        candidate.profiles[0].tun.name = "vpn-old".into();
+        candidate.profiles[0].previous_names = vec!["tcp".into()];
+        check_panel_transition(&candidate, Some(&host), &live, |_| Ok(Some(7))).unwrap();
+        assert!(check_panel_transition(&candidate, Some(&host), &live, |_| Ok(Some(12))).is_err());
+        candidate.profiles[0].previous_names.clear();
+        assert!(check_panel_transition(&candidate, Some(&host), &live, |_| Ok(Some(7))).is_err());
     }
 
     #[test]

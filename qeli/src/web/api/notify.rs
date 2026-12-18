@@ -26,9 +26,11 @@ fn public_config(c: &NotifyConfig) -> Value {
         "telegram_token_hint": mask(&c.telegram_token),
         "telegram_chat_id": c.telegram_chat_id,
         "telegram_events": c.telegram_events,
+        "telegram_log_filters": c.telegram_log_filters,
         "webhook_enabled": c.webhook_enabled,
         "webhook_url": c.webhook_url,
         "webhook_events": c.webhook_events,
+        "webhook_log_filters": c.webhook_log_filters,
     })
 }
 
@@ -52,13 +54,12 @@ pub async fn get_notify(
 }
 
 pub(super) async fn delivery_status(_guard: auth::AuthGuard) -> Json<Value> {
-    let reply = super::status::control(json!({"cmd": "notify-delivery-stats"})).await;
-    let worker = reply
-        .as_ref()
-        .filter(|reply| reply.get("ok").and_then(Value::as_bool) == Some(true))
-        .and_then(|reply| reply.get("message")?.as_str())
-        .and_then(|payload| serde_json::from_str::<Value>(payload).ok());
-    Json(json!({"ok": true, "supervisor": notify::delivery_history(), "worker": worker}))
+    Json(
+        notify::delivery_snapshot(super::status::control(
+            json!({"cmd": "notify-delivery-stats"}),
+        ))
+        .await,
+    )
 }
 
 fn merge_events(ev: &mut ChannelEvents, v: Option<&Value>) {
@@ -70,6 +71,9 @@ fn merge_events(ev: &mut ChannelEvents, v: Option<&Value>) {
     }
     if let Some(b) = v.get("on_quota_breach").and_then(Value::as_bool) {
         ev.on_quota_breach = b;
+    }
+    if let Some(b) = v.get("on_access_revoked").and_then(Value::as_bool) {
+        ev.on_access_revoked = b;
     }
     if let Some(b) = v.get("on_login_lockout").and_then(Value::as_bool) {
         ev.on_login_lockout = b;
@@ -138,6 +142,19 @@ fn merge(body: &Value, mut c: NotifyConfig) -> NotifyConfig {
     c
 }
 
+fn merge_log_filters(body: &Value, config: &mut NotifyConfig) -> Result<(), String> {
+    for (field, filters) in [
+        ("telegram_log_filters", &mut config.telegram_log_filters),
+        ("webhook_log_filters", &mut config.webhook_log_filters),
+    ] {
+        if let Some(value) = body.get(field) {
+            *filters = serde_json::from_value(value.clone())
+                .map_err(|_| format!("Invalid log filter list: {field}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Persist the notify config.
 pub async fn put_notify(
     State(state): State<Arc<crate::server::ServerState>>,
@@ -154,6 +171,9 @@ pub async fn put_notify(
         return Ok(Json(conflict));
     }
     let mut c = merge(&body, base);
+    if let Err(error) = merge_log_filters(&body, &mut c) {
+        return Ok(Json(json!({"ok": false, "error": error})));
+    }
     // Disabling the channel also drops the secret — leaving a live bot token on disk
     // for a channel the operator believes is off is a needless exposure. Done HERE and
     // not in `merge`, because `merge` is shared with the test endpoint (where clearing
@@ -165,11 +185,14 @@ pub async fn put_notify(
         return Ok(Json(json!({ "ok": false, "error": error })));
     }
     Ok(Json(match notify::save_if_unchanged(&c, &checked_raw) {
-        Ok(notify::ConditionalSave::Saved(raw)) => json!({
-            "ok": true,
-            "config": public_config(&c),
-            "revision": super::config::config_revision(&raw),
-        }),
+        Ok(notify::ConditionalSave::Saved(raw)) => {
+            super::super::audit::changes::record_ini(&checked_raw, &raw);
+            json!({
+                "ok": true,
+                "config": public_config(&c),
+                "revision": super::config::config_revision(&raw),
+            })
+        }
         Ok(notify::ConditionalSave::Conflict(raw)) => super::config::revision_conflict(&body, &raw)
             .unwrap_or_else(|| {
                 json!({
@@ -205,4 +228,37 @@ pub async fn test_notify(
         _ => json!({ "ok": false, "error": "unknown channel" }),
     };
     Ok(Json(json!({ "ok": true, "result": result })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_filter_updates_keep_omitted_lists_and_allow_clearing() {
+        let mut config = NotifyConfig::default();
+        merge_log_filters(
+            &json!({"telegram_log_filters":[{"level":"warn","pattern":"timeout"}]}),
+            &mut config,
+        )
+        .unwrap();
+        merge_log_filters(
+            &json!({"webhook_log_filters":[{"level":"error"}]}),
+            &mut config,
+        )
+        .unwrap();
+        assert_eq!(config.telegram_log_filters.len(), 1);
+        assert_eq!(config.webhook_log_filters.len(), 1);
+        assert!(merge_log_filters(&json!({"telegram_log_filters":null}), &mut config).is_err());
+        merge_log_filters(&json!({"telegram_log_filters":[]}), &mut config).unwrap();
+        assert!(config.telegram_log_filters.is_empty());
+        assert_eq!(config.webhook_log_filters.len(), 1);
+    }
+
+    #[test]
+    fn access_revocation_event_patches_independently() {
+        let mut events = ChannelEvents::default();
+        merge_events(&mut events, Some(&json!({"on_access_revoked": true})));
+        assert!(events.on_access_revoked && events.on_quota_breach);
+    }
 }

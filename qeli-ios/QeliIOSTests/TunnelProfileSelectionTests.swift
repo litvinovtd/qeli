@@ -38,4 +38,25 @@ final class TunnelProfileSelectionTests: XCTestCase {
         XCTAssertEqual(selected, removedProfile)
         XCTAssertFalse(availableProfileIDs.contains(where: { $0 == selected }))
     }
+
+    func testAutomaticLocalLaunchRefusesThePreviousSelectionUntilPreferencesCatchUp() {
+        let previous = UUID()
+        let selected = UUID()
+        let local = TunnelProfileSelection.localBinding
+        XCTAssertNil(TunnelProfileSelection.resolve(
+            requested: nil, configured: previous.uuidString, binding: local, archiveActiveProfile: selected))
+        XCTAssertEqual(TunnelProfileSelection.resolve(
+            requested: nil, configured: selected.uuidString, binding: local, archiveActiveProfile: selected), selected)
+    }
+
+    func testManagedAndExplicitLaunchesKeepTheirProfileAuthority() {
+        let local = UUID()
+        let managed = UUID()
+        XCTAssertEqual(TunnelProfileSelection.resolve(
+            requested: nil, configured: managed.uuidString, binding: TunnelProfileSelection.managedBinding,
+            archiveActiveProfile: local), managed)
+        XCTAssertEqual(TunnelProfileSelection.resolve(
+            requested: local.uuidString, configured: managed.uuidString, binding: TunnelProfileSelection.localBinding,
+            archiveActiveProfile: managed), local)
+    }
 }

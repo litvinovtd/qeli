@@ -38,7 +38,6 @@ public static class KillSwitch
     /// evaluated by that existing reference, so our rules take effect without the main
     /// ruleset being touched at all. See <see cref="ResolveAnchorPath"/>.</summary>
     private const string AppleAnchorPath = "com.apple/" + AnchorName;
-    private const string AppleWildcardRef = "anchor \"com.apple/*\"";
 
     // Use the canonical shared dir (Paths.ServiceDir = ".../Qeli"). Was a hardcoded lowercase
     // ".../qeli", which on a case-SENSITIVE volume split kill-switch state into a second dir

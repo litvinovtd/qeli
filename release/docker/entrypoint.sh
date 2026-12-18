@@ -108,12 +108,10 @@ if [ ! -c /dev/net/tun ]; then
   echo "[qeli]   run with:  --device /dev/net/tun --cap-add NET_ADMIN" >&2
 fi
 
-# Server NAT (routing.nat.enabled = true) needs IPv4 forwarding. Best-effort
-# here; the reliable way is `--sysctl net.ipv4.ip_forward=1` on `docker run`
-# (and the host kernel must have nf_nat / iptable_nat for MASQUERADE).
+# The managed Rust worker can bootstrap forwarding after it reserves the
+# network namespace. The supervisor and external workers do not change it.
 if [ "$ROLE" = "server" ]; then
-  echo 1 >/proc/sys/net/ipv4/ip_forward 2>/dev/null \
-    || echo "[qeli] note: could not set ip_forward (use --sysctl net.ipv4.ip_forward=1)" >&2
+  export QELI_DOCKER_ENTRYPOINT=1
 fi
 
 echo "[qeli] starting role=$ROLE config=$CONF"

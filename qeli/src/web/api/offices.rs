@@ -183,6 +183,12 @@ pub(super) async fn preview(
     _guard: AuthGuard,
     Json(request): Json<Request>,
 ) -> Json<Value> {
+    super::user_transaction(preview_transaction(state, request))
+        .await
+        .unwrap_or_else(|error| Json(super::err_json(error)))
+}
+
+async fn preview_transaction(state: Arc<ServerState>, request: Request) -> Json<Value> {
     let result = async {
         let (config, users) = super::current_config_and_users(&state)
             .await
@@ -200,6 +206,12 @@ pub(super) async fn apply(
     _guard: AuthGuard,
     Json(request): Json<Request>,
 ) -> Response {
+    super::user_transaction(apply_transaction(state, request))
+        .await
+        .unwrap_or_else(|error| Json(super::err_json(error)).into_response())
+}
+
+async fn apply_transaction(state: Arc<ServerState>, request: Request) -> Response {
     let _guard = state.config_write_lock.lock().await;
     let config = match super::current_server_config(&state).await {
         Ok(config) => config,

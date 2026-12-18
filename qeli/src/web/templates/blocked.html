@@ -1,9 +1,9 @@
 <div x-data="blockedPage">
 
   <div class="flex flex-wrap items-center gap-2 mb-4">
-    <div class="segmented" role="group" aria-label="Blocked IPs">
-      <button type="button" :aria-pressed="view === 'blocks'" @click="view = 'blocks'">Active blocks</button>
-      <button type="button" :aria-pressed="view === 'policy'" @click="view = 'policy'">Lockout policy</button>
+    <div class="segmented dui-join" role="group" aria-label="Blocked IPs">
+      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'blocks'" @click="view = 'blocks'">Active blocks</button>
+      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'policy'" @click="view = 'policy'">Lockout policy</button>
     </div>
   </div>
 
@@ -11,7 +11,7 @@
     <!-- Toolbar -->
     <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
       <p class="text-xs text-slate-500 max-w-xl">VPN and panel blocks are listed separately. Both lists refresh every 5 seconds.</p>
-      <button class="btn btn-ghost btn-sm flex-shrink-0" @click="load()" :disabled="loading">
+      <button class="btn btn-ghost btn-sm flex-shrink-0 dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
         <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
         <svg x-show="!loading" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
         Refresh
@@ -24,13 +24,13 @@
     <div class="mb-6">
       <div class="flex items-center justify-between mb-2">
         <h3 class="text-sm font-semibold text-white">VPN authentication <span class="text-xs font-normal text-slate-500" x-text="'(' + blocked.vpn.length + ')'"></span></h3>
-        <button class="btn btn-danger btn-sm" @click="clearAll('vpn')" x-show="blocked.vpn.length > 0">Clear all</button>
+        <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="clearAll('vpn')" x-show="blocked.vpn.length > 0">Clear all</button>
       </div>
-      <div x-show="loaded && !loading && !error && blocked.vpn.length === 0" class="card text-center text-slate-600 text-sm py-10">
+      <div x-show="loaded && !loading && !error && blocked.vpn.length === 0" class="card text-center text-slate-600 text-sm py-10 dui-card">
         No blocked IPs.
       </div>
-      <div class="card overflow-hidden" x-show="blocked.vpn.length > 0">
-        <table role="table" aria-label="VPN authentication" class="w-full responsive-table text-sm">
+      <div class="card overflow-hidden dui-card" x-show="blocked.vpn.length > 0">
+        <table role="table" aria-label="VPN authentication" class="w-full responsive-table text-sm dui-table dui-table-sm">
           <thead role="rowgroup">
             <tr role="row">
               <th scope="col" role="columnheader" class="tbl-th text-left">IP address</th>
@@ -46,7 +46,7 @@
                 <td class="tbl-td text-right" x-text="b.failures" role="cell" data-label="Failures"></td>
                 <td class="tbl-td text-right text-amber-400" x-text="fmt(b.unblock_in_secs)" role="cell" data-label="Unblock in"></td>
                 <td class="tbl-td record-actions text-right" role="cell" data-label="Action">
-                  <button class="btn btn-ghost btn-sm" @click="unblock('vpn', b.ip)" :disabled="saving === 'vpn:'+b.ip">
+                  <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="unblock('vpn', b.ip)" :disabled="saving === 'vpn:'+b.ip">
                     <div x-show="saving === 'vpn:'+b.ip" class="w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
                     <span x-show="saving !== 'vpn:'+b.ip">Unblock</span>
                   </button>
@@ -62,13 +62,13 @@
     <div>
       <div class="flex items-center justify-between mb-2">
         <h3 class="text-sm font-semibold text-white">Panel login <span class="text-xs font-normal text-slate-500" x-text="'(' + blocked.panel.length + ')'"></span></h3>
-        <button class="btn btn-danger btn-sm" @click="clearAll('panel')" x-show="blocked.panel.length > 0">Clear all</button>
+        <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="clearAll('panel')" x-show="blocked.panel.length > 0">Clear all</button>
       </div>
-      <div x-show="loaded && !loading && blocked.panel.length === 0" class="card text-center text-slate-600 text-sm py-10">
+      <div x-show="loaded && !loading && blocked.panel.length === 0" class="card text-center text-slate-600 text-sm py-10 dui-card">
         No blocked IPs.
       </div>
-      <div class="card overflow-hidden" x-show="blocked.panel.length > 0">
-        <table role="table" aria-label="Panel login" class="w-full responsive-table text-sm">
+      <div class="card overflow-hidden dui-card" x-show="blocked.panel.length > 0">
+        <table role="table" aria-label="Panel login" class="w-full responsive-table text-sm dui-table dui-table-sm">
           <thead role="rowgroup">
             <tr role="row">
               <th scope="col" role="columnheader" class="tbl-th text-left">IP address</th>
@@ -84,7 +84,7 @@
                 <td class="tbl-td text-right" x-text="b.failures" role="cell" data-label="Failures"></td>
                 <td class="tbl-td text-right text-amber-400" x-text="fmt(b.unblock_in_secs)" role="cell" data-label="Unblock in"></td>
                 <td class="tbl-td record-actions text-right" role="cell" data-label="Action">
-                  <button class="btn btn-ghost btn-sm" @click="unblock('panel', b.ip)" :disabled="saving === 'panel:'+b.ip">
+                  <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="unblock('panel', b.ip)" :disabled="saving === 'panel:'+b.ip">
                     <div x-show="saving === 'panel:'+b.ip" class="w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
                     <span x-show="saving !== 'panel:'+b.ip">Unblock</span>
                   </button>
@@ -101,7 +101,7 @@
     <!-- Lockout policy editor — two INDEPENDENT policies. VPN keys patch [auth]
          brute_force, panel keys patch [web] brute_force (comments preserved),
          applied live without a session drop. Each can be turned off entirely. -->
-    <div class="card p-4 mb-5">
+    <div class="card p-4 mb-5 dui-card">
       <div class="flex items-center gap-2 mb-1">
         <svg class="w-4 h-4 flex-shrink-0" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
         <h3 class="text-sm font-semibold text-white">Lockout policy</h3>
@@ -113,21 +113,21 @@
         <!-- VPN authentication policy -->
         <div class="rounded-lg border border-[#21314e] p-3.5">
           <label class="flex items-center gap-2.5 cursor-pointer mb-3">
-            <input type="checkbox" class="accent-blue-600 w-4 h-4" x-model="policy.vpn.enabled">
+            <input type="checkbox" class="accent-blue-600 w-4 h-4 dui-checkbox dui-checkbox-xs" x-model="policy.vpn.enabled">
             <span class="text-sm font-medium text-white">VPN authentication</span>
           </label>
           <fieldset class="grid grid-cols-3 gap-3" :disabled="!policy.vpn.enabled" :class="!policy.vpn.enabled ? 'opacity-50' : ''">
             <div>
               <label class="field-label" for="lockout-vpn-max-attempts">Max attempts</label>
-              <input class="inp" type="number" min="1" max="10000" id="lockout-vpn-max-attempts" x-model.number="policy.vpn.max_attempts">
+              <input class="inp dui-input dui-input-sm" type="number" min="1" max="10000" id="lockout-vpn-max-attempts" x-model.number="policy.vpn.max_attempts">
             </div>
             <div>
               <label class="field-label" for="lockout-vpn-window-secs">Window (seconds)</label>
-              <input class="inp" type="number" min="1" max="86400" id="lockout-vpn-window-secs" x-model.number="policy.vpn.window_secs">
+              <input class="inp dui-input dui-input-sm" type="number" min="1" max="86400" id="lockout-vpn-window-secs" x-model.number="policy.vpn.window_secs">
             </div>
             <div>
               <label class="field-label" for="lockout-vpn-lockout-secs">Lockout (seconds)</label>
-              <input class="inp" type="number" min="1" max="2592000" id="lockout-vpn-lockout-secs" x-model.number="policy.vpn.lockout_secs">
+              <input class="inp dui-input dui-input-sm" type="number" min="1" max="2592000" id="lockout-vpn-lockout-secs" x-model.number="policy.vpn.lockout_secs">
             </div>
           </fieldset>
         </div>
@@ -135,32 +135,32 @@
         <!-- Panel login policy -->
         <div class="rounded-lg border border-[#21314e] p-3.5">
           <label class="flex items-center gap-2.5 cursor-pointer mb-3">
-            <input type="checkbox" class="accent-blue-600 w-4 h-4" x-model="policy.panel.enabled">
+            <input type="checkbox" class="accent-blue-600 w-4 h-4 dui-checkbox dui-checkbox-xs" x-model="policy.panel.enabled">
             <span class="text-sm font-medium text-white">Panel login</span>
           </label>
           <fieldset class="grid grid-cols-3 gap-3" :disabled="!policy.panel.enabled" :class="!policy.panel.enabled ? 'opacity-50' : ''">
             <div>
               <label class="field-label" for="lockout-panel-max-attempts">Max attempts</label>
-              <input class="inp" type="number" min="1" max="10000" id="lockout-panel-max-attempts" x-model.number="policy.panel.max_attempts">
+              <input class="inp dui-input dui-input-sm" type="number" min="1" max="10000" id="lockout-panel-max-attempts" x-model.number="policy.panel.max_attempts">
             </div>
             <div>
               <label class="field-label" for="lockout-panel-window-secs">Window (seconds)</label>
-              <input class="inp" type="number" min="1" max="86400" id="lockout-panel-window-secs" x-model.number="policy.panel.window_secs">
+              <input class="inp dui-input dui-input-sm" type="number" min="1" max="86400" id="lockout-panel-window-secs" x-model.number="policy.panel.window_secs">
             </div>
             <div>
               <label class="field-label" for="lockout-panel-lockout-secs">Lockout (seconds)</label>
-              <input class="inp" type="number" min="1" max="2592000" id="lockout-panel-lockout-secs" x-model.number="policy.panel.lockout_secs">
+              <input class="inp dui-input dui-input-sm" type="number" min="1" max="2592000" id="lockout-panel-lockout-secs" x-model.number="policy.panel.lockout_secs">
             </div>
           </fieldset>
         </div>
       </fieldset>
 
       <div class="flex items-center gap-2 mt-4">
-        <button class="btn btn-primary btn-sm" @click="savePolicy()" :disabled="!policyLoaded || policyLoading || savingPolicy">
+        <button class="btn btn-primary btn-sm dui-btn dui-btn-sm dui-btn-primary" @click="savePolicy()" :disabled="!policyLoaded || policyLoading || savingPolicy">
           <div x-show="savingPolicy" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           Save policy
         </button>
-        <button class="btn btn-ghost btn-sm" @click="loadPolicy()" x-show="!policyLoaded" :disabled="policyLoading || savingPolicy">Reload</button>
+        <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="loadPolicy()" x-show="!policyLoaded" :disabled="policyLoading || savingPolicy">Reload</button>
         <span x-show="policyMsg" class="text-xs" :class="policyOk ? 'text-green-400' : 'text-red-400'" x-text="policyMsg"></span>
       </div>
     </div>
@@ -186,6 +186,7 @@ function blockedPage() {
     policy: { vpn: defPolicy(), panel: defPolicy() },
     policyRevision: '',
     policyLoaded: false,
+    policyConflict: false,
     policyLoading: false,
     savingPolicy: false,
     policyMsg: '',
@@ -256,15 +257,19 @@ function blockedPage() {
     async loadPolicy() {
       if (this.destroyed || this.policyLoading || this.savingPolicy) return;
       this.policyLoading = true;
-      this.policyLoaded = false;
-      this.policyRevision = '';
-      this.policyMsg = '';
       try {
+        if (this.policyConflict && !await qeliConfirm('Reload',
+          'Discard unsaved lockout policy changes and reload the current settings?')) return;
+        if (this.destroyed) return;
+        this.policyLoaded = false;
+        this.policyRevision = '';
+        this.policyMsg = '';
         const d = await apiFetch('api/blocked/settings');
         if (this.destroyed) return;
         if (d.ok && d.settings && d.revision) {
           this.policyRevision = d.revision;
           this.policyLoaded = true;
+          this.policyConflict = false;
           this.policy = {
             vpn: Object.assign(defPolicy(), d.settings.vpn || {}),
             panel: Object.assign(defPolicy(), d.settings.panel || {}),
@@ -288,7 +293,16 @@ function blockedPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ vpn: this.policy.vpn, panel: this.policy.panel, expected_revision: this.policyRevision }),
         });
-        if (r.ok) this.policyRevision = r.revision || this.policyRevision;
+        if (this.destroyed) return;
+        if (r.kind === 'config_conflict' || (r.ok && !r.revision)) {
+          this.policyConflict = true;
+          this.policyLoaded = false;
+          this.policyRevision = '';
+          this.policyOk = false;
+          this.policyMsg = r.error || this.t('Settings revision unavailable. Reload before saving.');
+          return;
+        }
+        if (r.ok) this.policyRevision = r.revision;
         this.policyOk = !!r.ok && r.panel_applied !== false && r.vpn_reload_requested !== false;
         this.policyMsg = !r.ok ? (r.error || this.t('Save failed'))
           : r.panel_applied === false && r.vpn_reload_requested === false
@@ -298,7 +312,7 @@ function blockedPage() {
           : r.vpn_reload_requested === true ? this.t('Saved — VPN reload requested')
           : this.t('Saved — applied live');
       } catch (e) { this.policyOk = false; this.policyMsg = this.t('Request failed'); }
-      this.savingPolicy = false;
+      finally { this.savingPolicy = false; }
     },
 
     notify(msg, type) { this.$dispatch('notify', { msg, type: type || 'success' }); },

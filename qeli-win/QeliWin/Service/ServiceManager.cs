@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.ServiceProcess;
+using Qeli.Shared.Vpn;
 
 namespace QeliWin.Service;
 
@@ -314,6 +315,8 @@ public static class ServiceManager
     {
         using var commandGate=WindowsControlGate.Acquire();
         EnsureRegistration(); // Refuse legacy/mismatched registration before arming boot intent.
+        if (ServiceState.PreviousCleanupFailure(ServiceState.ReadExistingStatus()) is { } cleanupFailure)
+            throw new InvalidOperationException(cleanupFailure);
         if(connectRequested) ServiceState.SetDesiredConnected(true);
         var clock=Stopwatch.StartNew();
         TimeSpan Remaining() => budget-clock.Elapsed > TimeSpan.Zero ? budget-clock.Elapsed : throw new System.TimeoutException();
@@ -345,10 +348,31 @@ public static class ServiceManager
         using var commandGate=WindowsControlGate.Acquire();
         // Write this before asking SCM to stop. A crash, timeout or reboot can then only
         // produce an idle auto-started daemon, never an unsolicited VPN connection.
+        long requestedAt = ServiceMonotonicClock.NowMilliseconds;
         ServiceState.SetDesiredConnected(false);
         if (!IsInstalled()) return;
         using var sc = new ServiceController(ServiceName);
+        sc.Refresh();
+        var initial = sc.Status;
         StopController(sc.Refresh, () => sc.Status, () => sc.CanStop, sc.Stop, sc.WaitForStatus, budget);
+        RequireCleanShutdown(ServiceState.ReadExistingStatus(), initial, requestedAt, ServiceMonotonicClock.NowMilliseconds);
+    }
+
+    internal static void RequireCleanShutdown(ServiceStatus? snapshot, ServiceControllerStatus initial,
+        long requestedAt, long now)
+    {
+        // A newly installed service may never have run. Every active stop must be acknowledged.
+        if (initial == ServiceControllerStatus.Stopped && snapshot is null) return;
+        if (snapshot?.Status == nameof(VpnStatus.Error))
+            throw new InvalidOperationException(snapshot.Extra ?? "Windows service did not complete network cleanup");
+        if (snapshot?.Status == nameof(VpnStatus.Disconnected) && snapshot.CleanShutdown != false)
+        {
+            if (initial == ServiceControllerStatus.Stopped) return;
+            if (snapshot.MonotonicTimeMs is long observed && observed <= now &&
+                (observed >= requestedAt || (initial == ServiceControllerStatus.StopPending && snapshot.CleanShutdown == true)))
+                return;
+        }
+        throw new InvalidOperationException("Windows service did not confirm a clean network shutdown");
     }
 
     internal static void StopController(Action refresh, Func<ServiceControllerStatus> status,

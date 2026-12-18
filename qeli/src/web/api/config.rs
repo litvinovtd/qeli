@@ -7,7 +7,6 @@ use crate::server::ServerState;
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
@@ -41,14 +40,7 @@ pub(super) fn read_trusted_config_text(path: &FsPath, label: &str) -> Result<Str
     Ok(source.text().to_owned())
 }
 
-/// Revision of the exact file bytes, comments included. Structured and raw editors therefore
-/// share one optimistic-concurrency token and a hand edit is detected just like a panel edit.
-pub(super) fn config_revision(raw: &str) -> String {
-    Sha256::digest(raw.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
+pub(super) use crate::server::config_revision;
 
 pub(super) fn revision_conflict(body: &Value, current_raw: &str) -> Option<Value> {
     let Some(expected) = body
@@ -197,7 +189,20 @@ pub(super) fn snapshot_before_changed_write(
 /// Server INI carries admin password hashes and inline user credentials.
 /// Every panel save creates a private inode even if an old config was 0644.
 pub(super) fn write_server_config(path: &FsPath, raw: &str) -> anyhow::Result<()> {
-    crate::util::write_atomic_private(path, raw.as_bytes())
+    let before = super::super::audit::changes::active()
+        .then(|| read_trusted_config_text(path, "configuration journal").ok())
+        .flatten();
+    let result = crate::util::write_atomic_private(path, raw.as_bytes());
+    if result.is_ok()
+        || result
+            .as_ref()
+            .is_err_and(crate::util::atomic_write_was_published)
+    {
+        if let Some(before) = before {
+            super::super::audit::changes::record_server(&before, raw);
+        }
+    }
+    result
 }
 
 /// A saved config must not leave an enabled admin panel unable to start or
@@ -227,14 +232,14 @@ pub(super) fn needs_full_restart(
         || current.persist_session_key != next.persist_session_key
 }
 
-/// The supervisor retains the startup users path; SIGHUP deliberately cannot
-/// switch it while panel/control writers still target the old path.
+/// The supervisor retains the startup users path and firewall ownership.
 pub(super) fn needs_full_restart_for_config(
     current: &crate::config::server::ServerConfig,
     next: &crate::config::server::ServerConfig,
 ) -> bool {
     needs_full_restart(&current.web, &next.web)
         || current.auth.users_file != next.auth.users_file
+        || current.firewall != next.firewall
         // The supervisor and worker each initialise their logger before parsing the
         // full config. Restarting only the worker would split their log policy.
         || current.logging.level != next.logging.level
@@ -256,7 +261,7 @@ pub async fn get_config(
                 return Ok(Json(super::err_json(format!(
                     "cannot read current server config '{}': {error}",
                     path
-                ))))
+                ))));
             }
         };
         let (config, findings) = match crate::config::parse_server_config_reporting(&raw) {
@@ -265,7 +270,7 @@ pub async fn get_config(
                 return Ok(Json(super::err_json(format!(
                     "cannot parse current server config '{}': {error}",
                     path
-                ))))
+                ))));
             }
         };
         if !findings.is_empty() {
@@ -915,13 +920,14 @@ fn configure_quickstart_ip_mode(
             profile.name, profile.tun.mtu
         ));
     }
-    if !host_has_native_ipv6_egress(host) {
+    let managed_firewall = current.firewall.is_managed();
+    if managed_firewall && !host_has_native_ipv6_egress(host) {
         return Err(
             "this host has no observed global IPv6 address on an IPv6 default-route interface; Quick Start cannot promise Internet IPv6 (use IPv4, or configure route/manual/off IPv6 in Configuration)"
                 .into(),
         );
     }
-    if !ipv6_firewall_available {
+    if managed_firewall && !ipv6_firewall_available {
         return Err(
             "Quick Start IPv6 requires ip6tables to enforce and verify the IPv6 forwarding policy; install ip6tables or configure the profile manually after fixing the host firewall"
                 .into(),
@@ -947,11 +953,14 @@ fn configure_quickstart_ip_mode(
     // not merely for an address. Existing profiles can legally retain dormant IPv6 address
     // fields while ip_mode=ipv4 and mode=off; normalize those too instead of silently
     // reusing addressing with no egress (or failing later because DNS has no IPv6 listener).
-    profile.routing.ipv6.mode = Ipv6RoutingMode::Nat66;
-    // Quick Start deliberately provisions NAT66. A stale source-preserving NDP policy from
-    // a manually routed profile is incompatible with NAT66 and must not survive conversion.
-    profile.routing.ipv6.ndp_proxy = Ipv6NdpProxyMode::Off;
-    profile.routing.ipv6.ndp_proxy_interface.clear();
+    profile.routing.ipv6.mode = if managed_firewall {
+        // A stale source-preserving NDP policy is incompatible with managed NAT66.
+        profile.routing.ipv6.ndp_proxy = Ipv6NdpProxyMode::Off;
+        profile.routing.ipv6.ndp_proxy_interface.clear();
+        Ipv6RoutingMode::Nat66
+    } else {
+        Ipv6RoutingMode::Manual
+    };
     profile.dns.listen_ipv6 = profile.tun.ipv6_address.clone();
 
     if desired == IpMode::Ipv6 {
@@ -1014,6 +1023,7 @@ fn quickstart_profile_for_current(
     ),
     String,
 > {
+    let ipv6_firewall_available = ipv6_firewall_available && current.firewall.is_managed();
     let spec = QUICKSTART_SPECS
         .iter()
         .find(|spec| spec.id == mode)
@@ -1210,7 +1220,7 @@ pub async fn apply_quickstart_profile(
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "current config is invalid: {error}"
-            ))))
+            ))));
         }
     };
     let (profile, short_id, obfs_key, reused) = match quickstart_profile_for_current(
@@ -1234,7 +1244,7 @@ pub async fn apply_quickstart_profile(
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "Quick Start generated an unreadable config: {error}"
-            ))))
+            ))));
         }
     };
     if let Err(error) = validate_web_auth_for_save(&reparsed.web) {
@@ -1260,20 +1270,23 @@ pub async fn apply_quickstart_profile(
         Ok(None) => {}
         Err(error) => return Ok(Json(super::err_json(error))),
     }
-    let snapshot = match snapshot_before_changed_write(&canon, &current_raw, &next_raw) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            return Ok(Json(super::err_json(format!(
-                "refusing Quick Start without a rollback snapshot: {error}"
-            ))))
-        }
+    let published = match super::profile_config::publish(
+        &state,
+        &canon,
+        _file_write_guard,
+        &current_raw,
+        &next_raw,
+        &reparsed,
+    )
+    .await
+    {
+        Ok(published) => published,
+        Err(reply) => return Ok(Json(reply)),
     };
-    if let Err(error) = write_server_config(&canon, &next_raw) {
-        return Ok(Json(super::err_json(format!(
-            "Quick Start write failed: {error}"
-        ))));
-    }
     let web_settings_applied = state.reload_web_settings().await;
+    let requires_restart = !web_settings_applied
+        || published.requires_restart()
+        || needs_full_restart_for_config(&state.config, &reparsed);
     Ok(Json(json!({
         "ok": true,
         "profile": profile,
@@ -1281,7 +1294,10 @@ pub async fn apply_quickstart_profile(
         "obfs_key": obfs_key,
         "reused": reused,
         "revision": config_revision(&next_raw),
-        "snapshot": snapshot,
+        "snapshot": published.snapshot,
+        "hot_applied": published.live,
+        "warning": published.warning,
+        "requires_restart": requires_restart,
         "web_settings_applied": web_settings_applied,
         "message": if !web_settings_applied {
             "Quick Start saved the INI, but panel settings were not applied live; inspect the current INI and server logs before restarting."
@@ -1291,6 +1307,87 @@ pub async fn apply_quickstart_profile(
             "Quick Start profile created."
         },
     })))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileRename {
+    from: String,
+    to: String,
+}
+
+fn preserve_profile_rename_state(
+    current: &crate::config::server::ServerConfig,
+    next: &mut crate::config::server::ServerConfig,
+    renames: &[ProfileRename],
+    users: Option<&crate::config::users::UsersDb>,
+) -> anyhow::Result<()> {
+    use std::collections::{HashMap, HashSet};
+
+    anyhow::ensure!(renames.len() <= 32, "at most 32 profile renames per save");
+    anyhow::ensure!(
+        renames.is_empty() || current.auth.users_file == next.auth.users_file,
+        "save changes to auth.users_file separately from a profile rename"
+    );
+    let mut by_target = HashMap::new();
+    let mut sources = HashSet::new();
+    for edit in renames {
+        anyhow::ensure!(
+            crate::util::is_valid_profile_name(&edit.from)
+                && crate::util::is_valid_profile_name(&edit.to)
+                && edit.from != edit.to,
+            "invalid profile rename"
+        );
+        anyhow::ensure!(
+            sources.insert(edit.from.as_str()) && !by_target.contains_key(edit.to.as_str()),
+            "duplicate profile rename source or destination"
+        );
+        let source = current
+            .profiles
+            .iter()
+            .find(|p| p.name == edit.from)
+            .ok_or_else(|| anyhow::anyhow!("unknown profile to rename: {:?}", edit.from))?;
+        anyhow::ensure!(
+            !next.profiles.iter().any(|p| p.name == edit.from)
+                && next.profiles.iter().any(|p| p.name == edit.to)
+                && !current
+                    .profiles
+                    .iter()
+                    .any(|p| p.name == edit.to || p.previous_names.contains(&edit.to)),
+            "rename destination {:?} is not a new, unreserved name",
+            edit.to
+        );
+        anyhow::ensure!(
+            source.routing.post_up.is_empty() && source.routing.post_down.is_empty(),
+            "profile {:?} has file-only lifecycle hooks; rename it in the trusted INI",
+            source.name
+        );
+        let users = users.ok_or_else(|| anyhow::anyhow!("current user ACLs are unavailable"))?;
+        anyhow::ensure!(
+            !users.users.iter().chain(next.auth.users.iter()).any(|user| user.profiles.contains(&edit.to)),
+            "rename destination {:?} already appears in a user allowlist; review those permissions first",
+            edit.to
+        );
+        by_target.insert(edit.to.as_str(), source);
+    }
+
+    for profile in &mut next.profiles {
+        if let Some(source) = by_target.get(profile.name.as_str()) {
+            profile.previous_names = source.previous_names.clone();
+            profile.previous_names.push(source.name.clone());
+            profile.identity_key = Some(crate::server::profile_identity_path(source));
+        } else {
+            // These are server-maintained fields. The structured API cannot
+            // introduce or silently discard alias ownership by editing JSON.
+            profile.previous_names = current
+                .profiles
+                .iter()
+                .find(|p| p.name == profile.name)
+                .map(|p| p.previous_names.clone())
+                .unwrap_or_default();
+        }
+    }
+    next.validate_profile_aliases()
 }
 
 pub async fn put_config(
@@ -1326,7 +1423,7 @@ pub async fn put_config(
             None => {
                 return Ok(Json(super::err_json(
                     "config_path not set — running from in-memory config",
-                )))
+                )));
             }
         };
     let current_raw_for_revision =
@@ -1337,6 +1434,17 @@ pub async fn put_config(
     if let Some(conflict) = revision_conflict(&body, &current_raw_for_revision) {
         return Ok(Json(conflict));
     }
+    let renames: Vec<ProfileRename> = match body.get("profile_renames") {
+        Some(value) => match serde_json::from_value(value.clone()) {
+            Ok(value) => value,
+            Err(error) => {
+                return Ok(Json(super::err_json(format!(
+                    "invalid profile_renames: {error}"
+                ))))
+            }
+        },
+        None => Vec::new(),
+    };
 
     // Deserialize-validate the structure first.
     let mut parsed: crate::config::server::ServerConfig =
@@ -1344,6 +1452,28 @@ pub async fn put_config(
             Ok(c) => c,
             Err(e) => return Ok(Json(super::err_json(format!("invalid config: {}", e)))),
         };
+    // Older panel/API writers need not send a field they have never seen.
+    // Omitting it is not permission to re-enable managed firewall ownership.
+    if ["firewall", "isolate_profiles", "inter_profile_allow"]
+        .iter()
+        .any(|key| new_config_value.get(*key).is_none())
+    {
+        let current = match crate::config::parse_server_config(&current_raw_for_revision) {
+            Ok(current) => current,
+            Err(error) => return Ok(Json(super::err_json(format!(
+                "Cannot preserve omitted server policy settings: {error}. Correct the saved INI or supply all server policy fields explicitly."
+            )))),
+        };
+        if new_config_value.get("firewall").is_none() {
+            parsed.firewall = current.firewall;
+        }
+        if new_config_value.get("isolate_profiles").is_none() {
+            parsed.isolate_profiles = current.isolate_profiles;
+        }
+        if new_config_value.get("inter_profile_allow").is_none() {
+            parsed.inter_profile_allow = current.inter_profile_allow;
+        }
+    }
 
     // SECURITY: profile/user/group names are serialized as INI section instances
     // (`[profile:<name>]`) and metadata keys as `metadata.<key>` — unlike values,
@@ -1550,8 +1680,31 @@ pub async fn put_config(
         Ok(raw) => raw,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    let _rename_users_lock;
     match crate::config::parse_server_config(&current_for_secrets).ok() {
         Some(cur) => {
+            let users = if renames.is_empty() {
+                None
+            } else {
+                _rename_users_lock =
+                    match crate::server::reservations::lock_users_file(&cur, &canon).await {
+                        Ok(lock) => lock,
+                        Err(error) => {
+                            return Ok(Json(super::err_json(format!(
+                                "cannot lock profile ACLs: {error:#}"
+                            ))))
+                        }
+                    };
+                match super::effective_users(&cur) {
+                    Ok(users) => Some(users),
+                    Err(error) => return Ok(Json(super::err_json(error))),
+                }
+            };
+            if let Err(error) =
+                preserve_profile_rename_state(&cur, &mut parsed, &renames, users.as_ref())
+            {
+                return Ok(Json(super::err_json(error.to_string())));
+            }
             for p in &mut parsed.profiles {
                 let (up, down) = cur
                     .profiles
@@ -1567,8 +1720,9 @@ pub async fn put_config(
             // each inline user's hash/enc from disk (matched by username) so a structured
             // save can't silently wipe them and lock the user out.
             for u in &mut parsed.auth.users {
-                if u.password_hash.is_empty() {
-                    if let Some(cur_u) = cur.auth.users.iter().find(|c| c.username == u.username) {
+                if let Some(cur_u) = cur.auth.users.iter().find(|c| c.username == u.username) {
+                    u.usage_id = cur_u.usage_id.clone();
+                    if u.password_hash.is_empty() {
                         u.password_hash = cur_u.password_hash.clone();
                         u.password_enc = cur_u.password_enc.clone();
                     }
@@ -1587,7 +1741,10 @@ pub async fn put_config(
         None => {
             // Can't read the current config to preserve secrets: if inline users exist,
             // refuse rather than overwrite them with empty hashes and lock everyone out.
-            if !parsed.auth.users.is_empty() {
+            if !parsed.auth.users.is_empty()
+                || !renames.is_empty()
+                || parsed.profiles.iter().any(|p| !p.previous_names.is_empty())
+            {
                 return Ok(Json(super::err_json(
                     "cannot save: current config is unreadable, so inline [user:*] passwords \
                      can't be preserved — refusing to overwrite and lock users out",
@@ -1703,35 +1860,43 @@ pub async fn put_config(
         Ok(None) => {}
         Err(error) => return Ok(Json(super::err_json(error))),
     }
-    let snapshot =
-        match snapshot_before_changed_write(&canon, &current_raw_for_revision, &config_str) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                return Ok(Json(super::err_json(format!(
-                    "refusing to save without a rollback snapshot: {error}"
-                ))))
-            }
-        };
-    if let Err(e) = write_server_config(&canon, &config_str) {
-        return Ok(Json(json!({
-            "ok": false,
-            "error": format!("write error: {}", e),
-        })));
-    }
-
+    // Renames are a single cold configuration publication. No worker may
+    // apply a subset (DNS, pools, admission) using the other profile name.
+    let publication = if renames.is_empty() {
+        super::profile_config::publish(
+            &state,
+            &canon,
+            _file_write_guard,
+            &current_raw_for_revision,
+            &config_str,
+            &reparsed,
+        )
+        .await
+    } else {
+        super::profile_config::persist(&canon, &current_raw_for_revision, &config_str, None)
+            .map_err(|error| super::err_json(format!("{error:#}")))
+    };
+    let published = match publication {
+        Ok(published) => published,
+        Err(reply) => return Ok(Json(reply)),
+    };
     // Apply the panel's own settings (admin password/username, IP allowlist, CSRF
     // origins, public host) LIVE — the supervisor serves the panel from this copy,
     // so they take effect without a restart. Profile/bind/tun/TLS still need one.
     let web_settings_applied = state.reload_web_settings().await;
 
+    let requires_restart =
+        !web_settings_applied || needs_full_restart || published.requires_restart();
     let message = if !web_settings_applied {
         "config saved, but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting."
     } else if needs_full_restart {
         "config saved. A startup-only setting changed (panel listener, session-key source, \
-         auth.users_file or logging settings) — apply it with a FULL restart using \
+         auth.users_file, server.firewall or logging settings) — apply it with a FULL restart using \
          `Apply & Restart` or `systemctl restart qeli`."
     } else {
-        "config saved — web/panel settings applied live; restart to apply profile/bind/tun changes"
+        published.message().unwrap_or(
+            "config saved — web/panel settings applied live; restart to apply profile/bind/tun changes",
+        )
     };
     Ok(Json(json!({
         "ok": true,
@@ -1740,7 +1905,10 @@ pub async fn put_config(
         "message": message,
         "path": canon.display().to_string(),
         "revision": config_revision(&config_str),
-        "snapshot": snapshot,
+        "snapshot": published.snapshot,
+        "hot_applied": published.live,
+        "warning": published.warning,
+        "requires_restart": requires_restart,
     })))
 }
 
@@ -1758,7 +1926,7 @@ pub async fn get_config_raw(
             return Ok(Json(json!({
                 "ok": false,
                 "error": "config_path not set — running from in-memory config",
-            })))
+            })));
         }
     };
     drop(config_path);
@@ -1769,7 +1937,7 @@ pub async fn get_config_raw(
             return Ok(Json(super::err_json(format!(
                 "config path rejected: {}",
                 e
-            ))))
+            ))));
         }
     };
     match read_config_text(&canon) {
@@ -1996,14 +2164,231 @@ pub async fn put_config_raw(
     _guard: auth::AuthGuard,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
-    let raw = match body.get("raw").and_then(|v| v.as_str()) {
-        Some(s) => s.to_string(),
-        None => return Ok(Json(super::err_json("raw field required"))),
-    };
+    if !body.get("raw").is_some_and(Value::is_string) {
+        return Ok(Json(super::err_json("raw field required")));
+    }
+    save_raw_config(state, body, None).await
+}
 
-    let (_config_write_guard, observed) = match super::preflight::lock(&state, false).await {
-        Ok(value) => value,
-        Err(error) => return Ok(Json(super::err_json(error))),
+pub async fn put_user_ip_reservations(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::AuthGuard,
+    Path(username): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, AuthError> {
+    use crate::server::control::{run_user_transaction, supervised_command};
+    if state.worker_tx.is_some() {
+        let reply = supervised_command(
+            &state,
+            json!({
+                "cmd": "save-ip-reservations", "username": username, "reservations": body
+            }),
+        )
+        .await;
+        match reply.and_then(|reply| {
+            let message = reply["message"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing save result"))?;
+            Ok(serde_json::from_str::<Value>(message)?)
+        }) {
+            Ok(result) => Ok(Json(result)),
+            Err(error) => {
+                log::warn!("VPN worker did not confirm the reservation update: {error:#}");
+                Ok(Json(json!({
+                    "ok": false,
+                    "confirmation_unknown": true,
+                    "error": "Save was not confirmed. Reload the addresses to check the result."
+                })))
+            }
+        }
+    } else {
+        static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        Ok(Json(
+            run_user_transaction(&WRITES, save_user_ip_reservations(state, username, body))
+                .await
+                .unwrap_or_else(super::err_json),
+        ))
+    }
+}
+
+pub(crate) async fn save_user_ip_reservations(
+    state: Arc<ServerState>,
+    username: String,
+    body: Value,
+) -> Value {
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        save_raw_config(state, body, Some(username)),
+    )
+    .await;
+    match result {
+        Ok(Ok(Json(value))) => value,
+        Ok(Err((_, Json(value)))) => value,
+        Err(_) => super::err_json("The VPN worker is busy. Retry saving the reserved addresses."),
+    }
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReservationFamily {
+    Ipv4,
+    Ipv6,
+}
+
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserReservationEdit {
+    profile: String,
+    family: ReservationFamily,
+    address: Value,
+}
+
+fn reservation_user<'a>(
+    db: &'a crate::config::users::UsersDb,
+    username: &str,
+    body: &Value,
+) -> anyhow::Result<&'a crate::config::users::UserEntry> {
+    let revision = body
+        .get("expected_user_revision")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("A current user revision is required. Reopen the user."))?;
+    db.find_user(username)
+        .filter(|user| super::users::user_revision(user) == revision)
+        .ok_or_else(|| {
+            anyhow::anyhow!("The user changed or was removed. Reload and review before retrying.")
+        })
+}
+
+/// Edit only this login's reservation keys; leave accounts, comments and other INI
+/// bytes alone. The shared raw writer reparses, validates and snapshots the result.
+fn patch_user_reservations(
+    raw: &str,
+    config: &crate::config::server::ServerConfig,
+    user: &crate::config::users::UserEntry,
+    edits: Vec<UserReservationEdit>,
+) -> anyhow::Result<String> {
+    use crate::config::server::IpMode;
+    use std::collections::BTreeMap;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    type Changes = BTreeMap<String, BTreeMap<String, Option<String>>>;
+    anyhow::ensure!(
+        crate::util::is_valid_ident(&user.username) && !user.username.contains('='),
+        "Username cannot be used in a reservation key"
+    );
+    anyhow::ensure!(!edits.is_empty(), "No reservation changes");
+    let mut changes = Changes::new();
+    for edit in edits {
+        let profile = config
+            .profiles
+            .iter()
+            .find(|p| p.name == edit.profile)
+            .ok_or_else(|| anyhow::anyhow!("Unknown server profile {:?}", edit.profile))?;
+        anyhow::ensure!(
+            profile.enabled && user.allowed_on_profile(&profile.name),
+            "User cannot edit reservations on profile {:?}",
+            profile.name
+        );
+        let requested = match &edit.address {
+            Value::Null => None,
+            Value::String(value) => Some(value.trim()),
+            _ => anyhow::bail!("Reservation address must be an IP address or null"),
+        };
+        let (prefix, ip) = match edit.family {
+            ReservationFamily::Ipv4 => {
+                anyhow::ensure!(
+                    profile.tun.ip_mode != IpMode::Ipv6,
+                    "IPv4 is disabled on profile {:?}",
+                    profile.name
+                );
+                let ip = requested
+                    .map(str::parse::<Ipv4Addr>)
+                    .transpose()
+                    .map_err(|_| {
+                        anyhow::anyhow!("Invalid IPv4 reservation on profile {:?}", profile.name)
+                    })?;
+                ("pool.reservation.", ip.map(|ip| ip.to_string()))
+            }
+            ReservationFamily::Ipv6 => {
+                anyhow::ensure!(
+                    profile.tun.ip_mode != IpMode::Ipv4,
+                    "IPv6 is disabled on profile {:?}",
+                    profile.name
+                );
+                let ip = requested
+                    .map(str::parse::<Ipv6Addr>)
+                    .transpose()
+                    .map_err(|_| {
+                        anyhow::anyhow!("Invalid IPv6 reservation on profile {:?}", profile.name)
+                    })?;
+                ("pool.ipv6.reservation.", ip.map(|ip| ip.to_string()))
+            }
+        };
+        let previous = changes
+            .entry(format!("[profile:{}]", profile.name))
+            .or_default()
+            .insert(format!("{prefix}{}", user.username), ip);
+        anyhow::ensure!(previous.is_none(), "Duplicate reservation edit");
+    }
+
+    // Replace existing assignments in place. Insert missing ones before leaving the
+    // section, without reserializing unrelated fields or exposing the raw INI.
+    fn finish_section(changes: &mut Changes, section: &str, out: &mut String, eol: &str) {
+        if let Some(keys) = changes.remove(section) {
+            for (key, value) in keys {
+                if let Some(value) = value {
+                    if !out.ends_with('\n') {
+                        out.push_str(eol);
+                    }
+                    out.push_str(&format!("{key} = {value}{eol}"));
+                }
+            }
+        }
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut section = String::new();
+    let default_eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    for line in raw.split_inclusive('\n') {
+        let t = line.trim();
+        if t.starts_with('[') {
+            finish_section(&mut changes, &section, &mut out, default_eol);
+            section = canonical_secret_section(t).map_err(anyhow::Error::msg)?;
+        } else if let Some((key, _)) = ini_kv(line) {
+            if let Some(value) = changes.get_mut(&section).and_then(|keys| keys.remove(key)) {
+                if let Some(value) = value {
+                    let body = line.trim_end_matches(['\r', '\n']);
+                    let eol = &line[body.len()..];
+                    let key_and_space = body.split_once('=').expect("parsed assignment").0;
+                    out.push_str(&format!("{key_and_space}= {value}{eol}"));
+                }
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    finish_section(&mut changes, &section, &mut out, default_eol);
+    anyhow::ensure!(
+        changes.is_empty(),
+        "Reservation profile section not found in INI"
+    );
+    Ok(out)
+}
+
+async fn save_raw_config(
+    state: Arc<ServerState>,
+    body: Value,
+    reservation_username: Option<String>,
+) -> Result<Json<Value>, AuthError> {
+    // A reservation does not change the host's network configuration. The
+    // worker checks it against its own live pool before publishing the INI.
+    let (_config_write_guard, observed) = if reservation_username.is_some() {
+        (state.config_write_lock.clone().lock_owned().await, None)
+    } else {
+        match super::preflight::lock(&state, false).await {
+            Ok((guard, observed)) => (guard, Some(observed)),
+            Err(error) => return Ok(Json(super::err_json(error))),
+        }
     };
     let revision_path = state.config_path.lock().await.clone();
     let (_file_write_guard, locked_config_path, original_config_path) =
@@ -2021,7 +2406,7 @@ pub async fn put_config_raw(
             None => {
                 return Ok(Json(super::err_json(
                     "config_path not set — running from in-memory config",
-                )))
+                )));
             }
         };
     let current_raw_for_revision =
@@ -2037,12 +2422,36 @@ pub async fn put_config_raw(
     // placeholder would be validated as an argon2 hash and the save would either fail or
     // (worse) persist the placeholder and lock the operator out. Restoration is keyed by
     // (section, key), so hashes cannot be swapped between users. (Audit 2026-07-27, P1.)
-    let raw = {
+    let mut reservation_edits = Vec::new();
+    let raw = if let Some(username) = &reservation_username {
+        let patch = (|| -> anyhow::Result<String> {
+            let (config, findings) =
+                crate::config::parse_server_config_reporting(&current_raw_for_revision)?;
+            anyhow::ensure!(
+                findings.is_empty(),
+                "Resolve invalid INI values in Configuration first"
+            );
+            let db = super::effective_users(&config).map_err(anyhow::Error::msg)?;
+            let user = reservation_user(&db, username, &body)?;
+            reservation_edits =
+                serde_json::from_value(body.get("edits").cloned().unwrap_or(Value::Null))?;
+            patch_user_reservations(
+                &current_raw_for_revision,
+                &config,
+                user,
+                reservation_edits.clone(),
+            )
+        })();
+        match patch {
+            Ok(raw) => raw,
+            Err(error) => return Ok(Json(super::err_json(error.to_string()))),
+        }
+    } else {
         let on_disk = match read_trusted_config_text(&locked_config_path, "panel config save") {
             Ok(raw) => raw,
             Err(error) => return Ok(Json(super::err_json(error))),
         };
-        match unmask_raw_secrets(&raw, &on_disk) {
+        match unmask_raw_secrets(body["raw"].as_str().expect("checked raw body"), &on_disk) {
             Ok(raw) => raw,
             Err(error) => return Ok(Json(super::err_json(error))),
         }
@@ -2112,7 +2521,7 @@ pub async fn put_config_raw(
             return Ok(Json(json!({
                 "ok": false,
                 "error": "config_path not set — running from in-memory config",
-            })))
+            })));
         }
     };
     drop(config_path);
@@ -2172,13 +2581,19 @@ pub async fn put_config_raw(
             e
         ))));
     }
-    if let Err(error) = super::effective_users(&parsed) {
+    let users_check = super::effective_users(&parsed).and_then(|db| {
+        if let Some(username) = &reservation_username {
+            reservation_user(&db, username, &body).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    });
+    if let Err(error) = users_check {
         return Ok(Json(super::err_json(format!(
             "refusing raw config with profile reservations that conflict with existing users: {error}"
         ))));
     }
 
-    if let Err(e) = observed.check(&parsed) {
+    if let Some(Err(e)) = observed.as_ref().map(|snapshot| snapshot.check(&parsed)) {
         return Ok(Json(super::err_json(format!(
             "refusing to write a config that conflicts with host networking: {}",
             e
@@ -2190,18 +2605,86 @@ pub async fn put_config_raw(
         Ok(None) => {}
         Err(error) => return Ok(Json(super::err_json(error))),
     }
-    let snapshot = match snapshot_before_changed_write(&canon, &current_raw_for_revision, &raw) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            return Ok(Json(super::err_json(format!(
-                "refusing to save without a rollback snapshot: {error}"
-            ))))
+    if let Some(username) = &reservation_username {
+        use crate::server::reservations::{self, AddressEdit};
+        let mut edits = reservations::ProfileEdits::new();
+        for edit in reservation_edits {
+            let Some(profile) = parsed.profiles.iter().find(|p| p.name == edit.profile) else {
+                return Ok(Json(super::err_json(
+                    "Reservation profile missing after validation",
+                )));
+            };
+            let address = match edit.family {
+                ReservationFamily::Ipv4 => profile
+                    .pool
+                    .static_reservations
+                    .get(username)
+                    .map(|value| value.parse())
+                    .transpose()
+                    .map(AddressEdit::V4),
+                ReservationFamily::Ipv6 => profile
+                    .pool
+                    .ipv6
+                    .static_reservations
+                    .get(username)
+                    .map(|value| value.parse())
+                    .transpose()
+                    .map(AddressEdit::V6),
+            };
+            match address {
+                Ok(address) => edits.entry(edit.profile).or_default().push(address),
+                Err(error) => return Ok(Json(super::err_json(error.to_string()))),
+            }
         }
-    };
-    if let Err(e) = write_server_config(&canon, &raw) {
-        return Ok(Json(super::err_json(format!("write error: {}", e))));
+        let result = reservations::apply(&state, reservations::Update {
+            config: &parsed,
+            config_path: &canon,
+            username,
+            user_revision: body["expected_user_revision"].as_str().unwrap_or_default(),
+            edits: &edits,
+        }, |live| {
+            if let Some(conflict) = external_write_conflict(&canon, &current_raw_for_revision)
+                .map_err(anyhow::Error::msg)? {
+                anyhow::bail!("{}", conflict["error"].as_str().unwrap_or("Configuration changed"));
+            }
+            let mut result = json!({
+                "ok": true,
+                "applied": live.applied,
+                "changed": live.changed || raw != current_raw_for_revision,
+                "requires_restart": live.requires_restart,
+                "revision": config_revision(&raw)
+            });
+            if raw != current_raw_for_revision {
+                let snapshot = snapshot_before_changed_write(&canon, &current_raw_for_revision, &raw)
+                    .map_err(|error| anyhow::anyhow!("refusing to save without a rollback snapshot: {error}"))?;
+                if let Err(error) = write_server_config(&canon, &raw) {
+                    if !crate::util::atomic_write_was_published(&error) {
+                        anyhow::bail!("write error: {error}");
+                    }
+                    log::warn!("Reservation config was published with uncertain durability: {error:#}");
+                    result["warning"] = json!("IP reservation changes were written, but durable storage could not be confirmed.");
+                }
+                result["snapshot"] = json!(snapshot);
+            }
+            Ok(result)
+        }).await;
+        return Ok(Json(
+            result.unwrap_or_else(|error| super::err_json(format!("{error:#}"))),
+        ));
     }
-
+    let published = match super::profile_config::publish(
+        &state,
+        &canon,
+        _file_write_guard,
+        &current_raw_for_revision,
+        &raw,
+        &parsed,
+    )
+    .await
+    {
+        Ok(published) => published,
+        Err(reply) => return Ok(Json(reply)),
+    };
     // Apply the panel's own settings live (see put_config); restart still needed
     // for profile/bind/tun/TLS.
     let web_settings_applied = state.reload_web_settings().await;
@@ -2211,12 +2694,16 @@ pub async fn put_config_raw(
     // or supervisor logging.
     let needs_full_restart = needs_full_restart_for_config(&state.config, &parsed);
 
+    let requires_restart =
+        !web_settings_applied || needs_full_restart || published.requires_restart();
     let message = if !web_settings_applied {
         "raw config saved (comments preserved), but panel settings were not applied live; the previous panel authentication remains active. Inspect the current INI and server logs before retrying or restarting."
     } else if needs_full_restart {
-        "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file or logging settings); apply it with a FULL restart using `Apply & Restart` or `systemctl restart qeli`."
+        "raw config saved (comments preserved). A startup-only setting changed (panel listener, session-key source, auth.users_file, server.firewall or logging settings); apply it with a FULL restart using the panel restart action or `systemctl restart qeli`."
     } else {
-        "raw config saved (comments preserved) — web/panel settings applied live; restart to apply profile/bind/tun changes"
+        published.message().unwrap_or(
+            "raw config saved (comments preserved) — web/panel settings applied live; restart to apply profile/bind/tun changes",
+        )
     };
 
     Ok(Json(json!({
@@ -2226,8 +2713,265 @@ pub async fn put_config_raw(
         "web_settings_applied": web_settings_applied,
         "path": canon.display().to_string(),
         "revision": config_revision(&raw),
-        "snapshot": snapshot,
+        "snapshot": published.snapshot,
+        "hot_applied": published.live,
+        "warning": published.warning,
+        "requires_restart": requires_restart,
     })))
+}
+
+#[cfg(test)]
+mod user_reservation_tests {
+    use super::*;
+    use crate::config::users::{UserEntry, UsersDb};
+
+    fn fixture() -> String {
+        [
+            "# keep this comment",
+            "[profile: edge ]",
+            "tun.ip_mode = dual",
+            "tun.address = 10.9.0.1",
+            "tun.ipv6_address = fd71:e1:1234:1::1",
+            "pool.cidr = 10.9.0.0/24",
+            "pool.ipv6.cidr = fd71:e1:1234:1::/64",
+            "pool.reservation.alice = 10.9.0.5",
+            "pool.reservation.bob = 10.9.0.6",
+            "[profile:udp]",
+            "tun.address = 10.9.1.1",
+            "pool.cidr = 10.9.1.0/24",
+            "pool.reservation.alice = 10.9.1.20",
+        ]
+        .join("\r\n")
+    }
+
+    fn alice(profiles: &[&str]) -> UserEntry {
+        UserEntry {
+            username: "alice".into(),
+            enabled: true,
+            profiles: profiles.iter().map(|name| (*name).into()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn edit(
+        profile: &str,
+        family: ReservationFamily,
+        address: Option<&str>,
+    ) -> UserReservationEdit {
+        UserReservationEdit {
+            profile: profile.into(),
+            family,
+            address: json!(address),
+        }
+    }
+
+    #[test]
+    fn user_reservations_edit_both_families_and_preserve_unrelated_ini() {
+        let raw = fixture();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let user = alice(&[]);
+        let candidate = patch_user_reservations(
+            &raw,
+            &config,
+            &user,
+            vec![
+                edit("edge", ReservationFamily::Ipv4, Some("10.9.0.10")),
+                edit("edge", ReservationFamily::Ipv6, Some("fd71:e1:1234:1::10")),
+                edit("udp", ReservationFamily::Ipv4, None),
+            ],
+        )
+        .unwrap();
+        assert!(candidate.starts_with("# keep this comment\r\n[profile: edge ]\r\n"));
+        assert!(candidate
+            .contains("pool.reservation.alice = 10.9.0.10\r\npool.reservation.bob = 10.9.0.6\r\n"));
+        assert!(
+            candidate.contains("pool.ipv6.reservation.alice = fd71:e1:1234:1::10\r\n[profile:udp]")
+        );
+        assert!(!candidate.contains("10.9.1.20"));
+        let config = crate::config::parse_server_config(&candidate).unwrap();
+        let db = UsersDb {
+            users: vec![user],
+            ..Default::default()
+        };
+        crate::server::validate_static_address_sources(&config, &db).unwrap();
+        assert_eq!(
+            config.profiles[0].pool.static_reservations["alice"],
+            "10.9.0.10"
+        );
+        assert_eq!(
+            config.profiles[0].pool.ipv6.static_reservations["alice"],
+            "fd71:e1:1234:1::10"
+        );
+        assert!(!config.profiles[1]
+            .pool
+            .static_reservations
+            .contains_key("alice"));
+    }
+
+    #[test]
+    fn user_reservations_can_replace_legacy_addresses_repeatedly() {
+        let mut raw = fixture();
+        let mut user = alice(&["edge"]);
+        user.static_ip = Some("10.9.0.5".into());
+        user.static_ipv6 = Some("fd71:e1:1234:1::5".into());
+        let users = UsersDb {
+            users: vec![user.clone()],
+            ..Default::default()
+        };
+        for suffix in [11, 12] {
+            let config = crate::config::parse_server_config(&raw).unwrap();
+            crate::server::effective_users_from_external(&config, users.clone()).unwrap();
+            raw = patch_user_reservations(
+                &raw,
+                &config,
+                &user,
+                vec![
+                    edit(
+                        "edge",
+                        ReservationFamily::Ipv4,
+                        Some(&format!("10.9.0.{suffix}")),
+                    ),
+                    edit(
+                        "edge",
+                        ReservationFamily::Ipv6,
+                        Some(&format!("fd71:e1:1234:1::{suffix}")),
+                    ),
+                ],
+            )
+            .unwrap();
+            let candidate = crate::config::parse_server_config(&raw).unwrap();
+            let effective =
+                crate::server::effective_users_from_external(&candidate, users.clone()).unwrap();
+            assert_eq!(
+                effective.find_user("alice").unwrap().static_ip,
+                user.static_ip
+            );
+            assert_eq!(
+                effective.find_user("alice").unwrap().static_ipv6,
+                user.static_ipv6
+            );
+            assert_eq!(
+                candidate.profiles[0].pool.static_reservations["alice"],
+                format!("10.9.0.{suffix}")
+            );
+            assert_eq!(
+                candidate.profiles[0].pool.ipv6.static_reservations["alice"],
+                format!("fd71:e1:1234:1::{suffix}")
+            );
+            assert_eq!(
+                candidate.profiles[0].pool.static_reservations["bob"],
+                "10.9.0.6"
+            );
+            assert_eq!(
+                candidate.profiles[1].pool.static_reservations["alice"],
+                "10.9.1.20"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_editors_share_reservation_precedence_and_collision_checks() {
+        use crate::config::server::ServerConfig;
+
+        let raw = fixture();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let mut user = alice(&["edge"]);
+        user.static_ip = Some("10.9.0.5".into());
+        user.static_ipv6 = Some("fd71:e1:1234:1::5".into());
+        let users = UsersDb {
+            users: vec![user],
+            ..Default::default()
+        };
+        let mut structured = serde_json::to_value(&config).unwrap();
+        structured["profiles"][0]["pool"]["static_reservations"]["alice"] = json!("10.9.0.11");
+        structured["profiles"][0]["pool"]["ipv6"]["static_reservations"]["alice"] =
+            json!("fd71:e1:1234:1::11");
+        let structured: ServerConfig = serde_json::from_value(structured).unwrap();
+        let raw_edit = raw
+            .replace("pool.reservation.alice = 10.9.0.5", "pool.reservation.alice = 10.9.0.11")
+            .replace("pool.ipv6.cidr = fd71:e1:1234:1::/64", "pool.ipv6.cidr = fd71:e1:1234:1::/64\r\npool.ipv6.reservation.alice = fd71:e1:1234:1::11");
+        for incoming in [structured.to_ini_string(), raw_edit] {
+            let candidate = crate::config::parse_server_config(&incoming).unwrap();
+            crate::server::effective_users_from_external(&candidate, users.clone()).unwrap();
+            for (static_ip, static_ipv6) in [
+                (Some("10.9.0.11".into()), None),
+                (None, Some("fd71:e1:1234:1::11".into())),
+            ] {
+                let mut conflict = users.clone();
+                conflict.users.push(UserEntry {
+                    username: "charlie".into(),
+                    enabled: true,
+                    profiles: vec!["edge".into()],
+                    static_ip,
+                    static_ipv6,
+                    ..Default::default()
+                });
+                let error = crate::server::effective_users_from_external(&candidate, conflict)
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains("reservation.alice"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn user_reservations_refuse_wrong_family_permissions_duplicates_and_outside_pool() {
+        let raw = fixture();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let user = alice(&["edge"]);
+        assert!(patch_user_reservations(
+            &raw,
+            &config,
+            &user,
+            vec![edit("udp", ReservationFamily::Ipv4, None)]
+        )
+        .is_err());
+        assert!(patch_user_reservations(
+            &raw,
+            &config,
+            &alice(&[]),
+            vec![edit("udp", ReservationFamily::Ipv6, None)]
+        )
+        .is_err());
+        assert!(patch_user_reservations(
+            &raw,
+            &config,
+            &user,
+            vec![
+                edit("edge", ReservationFamily::Ipv4, None),
+                edit("edge", ReservationFamily::Ipv4, Some("10.9.0.10")),
+            ]
+        )
+        .is_err());
+        let wrong_pool = patch_user_reservations(
+            &raw,
+            &config,
+            &user,
+            vec![edit("edge", ReservationFamily::Ipv4, Some("10.9.1.10"))],
+        )
+        .unwrap();
+        let wrong_pool = crate::config::parse_server_config(&wrong_pool).unwrap();
+        let db = UsersDb {
+            users: vec![user],
+            ..Default::default()
+        };
+        assert!(crate::server::validate_static_address_sources(&wrong_pool, &db).is_err());
+    }
+
+    #[test]
+    fn user_reservation_revision_checks_account_changes() {
+        let user = alice(&["edge"]);
+        let revision = super::super::users::user_revision(&user);
+        let mut db = UsersDb {
+            users: vec![user],
+            ..Default::default()
+        };
+        let body = json!({"expected_user_revision":revision});
+        assert!(reservation_user(&db, "alice", &body).is_ok());
+        db.users[0].profiles = vec!["udp".into()];
+        assert!(reservation_user(&db, "alice", &body).is_err());
+        assert!(reservation_user(&db, "alice", &json!({})).is_err());
+    }
 }
 
 fn valid_history_id(id: &str) -> bool {
@@ -2349,12 +3093,12 @@ pub async fn restore_config_history(
         Ok(_) => {
             return Ok(Json(super::err_json(
                 "config history path is not a real directory",
-            )))
+            )));
         }
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "inspect config history: {error}"
-            ))))
+            ))));
         }
     }
     let snapshot_path = history_dir.join(&id);
@@ -2363,12 +3107,12 @@ pub async fn restore_config_history(
         Ok(_) => {
             return Ok(Json(super::err_json(
                 "config snapshot is not a regular file",
-            )))
+            )));
         }
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "inspect config snapshot {id}: {error}"
-            ))))
+            ))));
         }
     };
     if snapshot_meta.len() > crate::server::MAX_SERVER_INI_BYTES {
@@ -2385,7 +3129,7 @@ pub async fn restore_config_history(
         Err(error) => {
             return Ok(Json(super::err_json(format!(
                 "snapshot is no longer parseable: {error}"
-            ))))
+            ))));
         }
     };
     if !findings.is_empty() {
@@ -2421,32 +3165,39 @@ pub async fn restore_config_history(
         Ok(None) => {}
         Err(error) => return Ok(Json(super::err_json(error))),
     }
-    let rollback_snapshot = match snapshot_before_changed_write(&canon, &current_raw, &raw) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            return Ok(Json(super::err_json(format!(
-                "refusing rollback without preserving the current config: {error}"
-            ))))
-        }
+    let published = match super::profile_config::publish(
+        &state,
+        &canon,
+        _file_write_guard,
+        &current_raw,
+        &raw,
+        &parsed,
+    )
+    .await
+    {
+        Ok(published) => published,
+        Err(reply) => return Ok(Json(reply)),
     };
-    if let Err(error) = write_server_config(&canon, &raw) {
-        return Ok(Json(super::err_json(format!(
-            "rollback write failed: {error}"
-        ))));
-    }
     let web_settings_applied = state.reload_web_settings().await;
     let needs_full_restart = needs_full_restart_for_config(&state.config, &parsed);
+    let requires_restart =
+        !web_settings_applied || needs_full_restart || published.requires_restart();
     Ok(Json(json!({
         "ok": true,
-        "message": if web_settings_applied {
-            "Configuration snapshot restored — restart to apply it."
-        } else {
+        "message": if !web_settings_applied {
             "Configuration snapshot restored, but panel settings were not applied live; inspect the current INI and server logs before restarting."
+        } else if needs_full_restart {
+            "Configuration snapshot restored. Apply startup settings with a full restart."
+        } else {
+            published.message().unwrap_or("Configuration snapshot restored — restart to apply it.")
         },
         "web_settings_applied": web_settings_applied,
         "revision": config_revision(&raw),
         "restored": id,
-        "rollback_snapshot": rollback_snapshot,
+        "rollback_snapshot": published.snapshot,
+        "hot_applied": published.live,
+        "warning": published.warning,
+        "requires_restart": requires_restart,
         "needs_full_restart": needs_full_restart,
     })))
 }
@@ -2454,6 +3205,84 @@ pub async fn restore_config_history(
 #[cfg(test)]
 mod raw_secret_tests {
     use super::*;
+
+    #[test]
+    fn profile_rename_preserves_the_key_and_both_user_acl_sources() {
+        let current = crate::config::parse_server_config(
+            "[profile:office]\nacl.previous_name = oldest\n\
+             [profile:backup]\n\
+             [user:inline]\npassword_hash = hash\nprofiles = oldest\n",
+        )
+        .unwrap();
+        let external = crate::config::users::UsersDb {
+            users: vec![crate::config::users::UserEntry {
+                username: "file-user".into(),
+                profiles: vec!["office".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let allowed_before =
+            super::super::effective_users_from_external(&current, external.clone()).unwrap();
+        let mut next = current.clone();
+        next.profiles[0].name = "office-new".into();
+        next.profiles[0].identity_key = Some("/etc/qeli/identity/unrelated.key".into());
+        next.profiles[0].previous_names = vec!["invented".into()];
+        let rename = ProfileRename {
+            from: "office".into(),
+            to: "office-new".into(),
+        };
+        preserve_profile_rename_state(&current, &mut next, &[rename], Some(&allowed_before))
+            .unwrap();
+        let disk = crate::config::parse_server_config(&next.to_ini_string()).unwrap();
+        assert_eq!(
+            crate::server::profile_identity_path(&disk.profiles[0]),
+            crate::server::profile_identity_path(&current.profiles[0])
+        );
+        assert_eq!(disk.profiles[0].previous_names, ["oldest", "office"]);
+        let effective =
+            super::super::effective_users_from_external(&disk, external.clone()).unwrap();
+        for user in effective.users {
+            assert!(user.allowed_on_profile("office-new"));
+            assert!(!user.allowed_on_profile("backup"));
+        }
+        assert_eq!(external.users[0].profiles, ["office"]);
+        assert_eq!(disk.auth.users[0].profiles, ["oldest"]);
+    }
+
+    #[test]
+    fn profile_rename_refuses_stale_acl_names_or_file_only_hooks() {
+        let mut current = crate::config::parse_server_config("[profile:office]\n").unwrap();
+        let mut next = current.clone();
+        next.profiles[0].name = "office-new".into();
+        let mut users = crate::config::users::UsersDb {
+            users: vec![crate::config::users::UserEntry {
+                profiles: vec!["office-new".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rename = [ProfileRename {
+            from: "office".into(),
+            to: "office-new".into(),
+        }];
+        assert!(
+            preserve_profile_rename_state(&current, &mut next, &rename, Some(&users))
+                .unwrap_err()
+                .to_string()
+                .contains("already appears")
+        );
+        assert!(next.profiles[0].identity_key.is_none());
+        users.users.clear();
+        current.profiles[0].routing.post_down = "true".into();
+        assert!(
+            preserve_profile_rename_state(&current, &mut next, &rename, Some(&users))
+                .unwrap_err()
+                .to_string()
+                .contains("lifecycle hooks")
+        );
+        assert!(next.profiles[0].identity_key.is_none());
+    }
 
     const SAMPLE: &str = "[web]\nusername = admin\npassword_hash = $argon2id$v=19$m=19456,t=2,p=1$abc$def\n\n[user:alice]\npassword_hash = $argon2id$alice\npassword_enc = ZW5jcnlwdGVk\n\n[user:bob]\npassword_hash = $argon2id$bob\n";
 
@@ -2755,6 +3584,10 @@ mod raw_secret_tests {
         let mut next_config = current_config.clone();
         next_config.auth.users_file = "/etc/qeli/alternate-users.conf".into();
         assert!(needs_full_restart_for_config(&current_config, &next_config));
+        next_config = current_config.clone();
+        next_config.firewall = crate::config::server::FirewallMode::External;
+        assert!(needs_full_restart_for_config(&current_config, &next_config));
+        assert!(needs_full_restart_for_config(&next_config, &current_config));
         next_config = current_config.clone();
         next_config.web.username = "another-admin".into();
         assert!(!needs_full_restart_for_config(
@@ -3444,5 +4277,31 @@ mod raw_secret_tests {
         assert!(reused);
         assert!(sid.is_none());
         assert_eq!(obfs_key.as_deref(), Some("operator-kept-key"));
+    }
+}
+
+#[cfg(test)]
+mod audit_write_tests {
+    use crate::web::audit::changes;
+    #[tokio::test]
+    async fn configuration_journal_uses_published_bytes_and_skips_failed_writes() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let file = directory.path().join("server.conf");
+        std::fs::write(&file, "[web]\nport = 80\n").unwrap();
+        let (_, details) = changes::capture(async {
+            super::write_server_config(&file, "[web]\nport = 8080\n").unwrap();
+        })
+        .await;
+        assert_eq!(details.changes[0].before.as_deref(), Some("80"));
+        assert_eq!(details.changes[0].after.as_deref(), Some("8080"));
+        let (_, failed) = changes::capture(async {
+            assert!(super::write_server_config(
+                &directory.path().join("missing/config"),
+                "[web]\nport = 443\n"
+            )
+            .is_err());
+        })
+        .await;
+        assert!(failed.is_empty());
     }
 }

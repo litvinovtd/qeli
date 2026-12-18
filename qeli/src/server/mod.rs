@@ -6,11 +6,14 @@ mod control_socket;
 pub mod dhcp;
 pub mod dns;
 mod network_lease;
+pub mod share;
 #[cfg(target_os = "linux")]
 mod tcp_slot;
 pub(crate) use crate::profile_tasks::{ProfileServices, ProfileTasks};
 mod client_subnet_routes;
 pub mod handler;
+mod inter_profile;
+pub(crate) mod live_profile;
 pub mod metrics;
 pub mod nat;
 pub mod ndp_proxy;
@@ -21,8 +24,11 @@ mod peer_control;
 mod peer_observation;
 pub mod pool;
 pub mod preflight;
+pub(crate) mod profile_status;
 pub mod reality;
+pub(crate) mod reservations;
 mod roaming_metrics;
+mod session_drops;
 mod tun_dispatch;
 mod tun_metrics;
 pub mod udp_handler;
@@ -133,12 +139,77 @@ struct ServerForwardPacket {
     /// Once the paired relay is chosen, keep this packet bound to both session owners
     /// across the bounded queue. VPN addresses can be reassigned before dequeue.
     relay: Option<ClientRelayHandoff>,
+    inter_profile: Option<inter_profile::Handoff>,
 }
 
 #[derive(Clone, Copy)]
 struct ClientRelayHandoff {
     source_session_id: u64,
     destination: ClientRelayDestination,
+}
+
+/// Kernel-routed traffic was already subject to the egress TUN MTU. A direct
+/// inter-profile handoff skips that device, so the profile ceiling applies too.
+fn inter_profile_mtu(reported: Option<u16>, profile_mtu: i32) -> Option<u16> {
+    let ceiling = u16::try_from(profile_mtu).ok().filter(|mtu| *mtu != 0);
+    match (reported, ceiling) {
+        (Some(reported), Some(ceiling)) => Some(reported.min(ceiling)),
+        (reported, ceiling) => reported.or(ceiling),
+    }
+}
+
+fn mtu_error(packet: &[u8], gateway: std::net::IpAddr, mtu: u16) -> Option<Vec<u8>> {
+    match gateway {
+        std::net::IpAddr::V4(gateway) if crate::protocol::icmp::has_df(packet) => {
+            crate::protocol::icmp::frag_needed(packet, gateway, mtu)
+        }
+        std::net::IpAddr::V6(gateway) => {
+            crate::protocol::icmp::packet_too_big_v6(packet, gateway, u32::from(mtu))
+        }
+        _ => None,
+    }
+}
+
+/// Return an inter-profile PTB on the authenticated source session, not via a
+/// kernel route from the destination TUN. Never send it to a reassigned lease.
+async fn reply_to_inter_profile_source(
+    handoff: &inter_profile::Handoff,
+    address: std::net::IpAddr,
+    packet: &[u8],
+    mtu: u16,
+) {
+    let Some(source) = handoff.source.upgrade() else {
+        return;
+    };
+    let sessions = source.sessions.read().await;
+    if !source.ready.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let Some(session) = inter_profile::peer_at(&sessions, address)
+        .filter(|session| session.session_id == handoff.source_id)
+    else {
+        return;
+    };
+    let Some(error) = source
+        .tun_addresses
+        .iter()
+        .find(|gateway| gateway.is_ipv4() == address.is_ipv4())
+        .and_then(|gateway| mtu_error(packet, *gateway, mtu))
+    else {
+        return;
+    };
+    let Some((writer, pool)) = session.pick_stream(crate::protocol::flow_hash(&error)) else {
+        return;
+    };
+    let Some(mut queued) = pool
+        .try_acquire()
+        .filter(|buf| buf.capacity() >= error.len())
+    else {
+        session.dropped.record(1);
+        return;
+    };
+    queued.as_vec_mut().extend_from_slice(&error);
+    session.queue_downlink(&writer, queued);
 }
 
 #[derive(Clone)]
@@ -151,6 +222,9 @@ pub(crate) struct TunIngress {
     /// regular lookup/MTU/encryption pipeline here without touching the host routing table.
     forwarder: mpsc::Sender<ServerForwardPacket>,
     pub(crate) pool: BufferPool,
+    profile_policy: Arc<inter_profile::Policy>,
+    cross_source: std::sync::Weak<ProfileRuntime>,
+    external_ipv6_off: bool,
 }
 
 impl TunIngress {
@@ -170,6 +244,61 @@ impl TunIngress {
         let Ok(meta) = crate::protocol::ip::parse_ip_packet(&packet) else {
             return Ok(());
         };
+        if self
+            .profile_policy
+            .owns_foreign_pool_address(&profile.name, meta.source)
+        {
+            return Ok(());
+        }
+        if let Some(foreign) = self
+            .profile_policy
+            .foreign(&profile.name, meta.destination)
+            .await
+        {
+            // Never make the kernel decide inter-profile authorization. The only
+            // exception path carries the exact lease owners into the target queue.
+            if let inter_profile::Foreign::Peer(target, recipient) = foreign {
+                if inter_profile::allows_family(profile, meta.destination)
+                    && inter_profile::allows_family(&target, meta.destination)
+                {
+                    let source = {
+                        let sessions = profile.sessions.read().await;
+                        inter_profile::peer_at(&sessions, meta.source)
+                            .filter(|s| s.session_id == source_session_id)
+                            .cloned()
+                    };
+                    if let Some(source) = source {
+                        if self.profile_policy.allows(
+                            (&profile.name, &source.username, &source.usage_key),
+                            (&target.name, &recipient.username, &recipient.usage_key),
+                        ) {
+                            if let Some(sender) = target
+                                .cross_forward
+                                .get()
+                                .and_then(|queues| {
+                                    queues.get((source_session_id as usize) % queues.len())
+                                })
+                                .and_then(mpsc::WeakSender::upgrade)
+                            {
+                                return sender
+                                    .send(ServerForwardPacket {
+                                        packet,
+                                        relay: None,
+                                        inter_profile: Some(inter_profile::Handoff {
+                                            source: self.cross_source.clone(),
+                                            source_id: source_session_id,
+                                            target_id: recipient.session_id,
+                                        }),
+                                    })
+                                    .await
+                                    .map_err(|error| mpsc::error::SendError(error.0.packet));
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
         let relay_destination = {
             let sessions = profile.sessions.read().await;
             // SrcGuard describes configured permissions, not live route ownership. A
@@ -181,7 +310,7 @@ impl TunIngress {
             {
                 return Ok(());
             }
-            if profile.config.routing.client_to_client {
+            let destination = if profile.config.routing.client_to_client {
                 let destination = sessions.client_relay_destination(
                     source_session_id,
                     meta.source,
@@ -206,7 +335,18 @@ impl TunIngress {
                 destination
             } else {
                 None
+            };
+            // The managed IPv6 off policy normally uses a FORWARD drop. External
+            // ownership cannot add that rule, so only profile-local IPv6 is admitted.
+            if self.external_ipv6_off
+                && meta.destination.is_ipv6()
+                && destination.is_none()
+                && !profile.tun_addresses.contains(&meta.destination)
+                && inter_profile::peer_at(&sessions, meta.destination).is_none()
+            {
+                return Ok(());
             }
+            destination
         };
         if let Some(destination) = relay_destination {
             self.forwarder
@@ -216,6 +356,7 @@ impl TunIngress {
                         source_session_id,
                         destination,
                     }),
+                    inter_profile: None,
                 })
                 .await
                 .map_err(|error| mpsc::error::SendError(error.0.packet))
@@ -424,13 +565,7 @@ enum RouteNetwork {
 }
 
 impl ClientRoute {
-    /// Parse `"10.20.0.0/24"` or a bare `"192.168.5.7"` (= /32) into a route for
-    /// `session`. Returns `None` on a malformed CIDR or an out-of-family prefix.
-    pub fn parse(
-        cidr: &str,
-        client_ip: std::net::IpAddr,
-        session: Arc<SessionShared>,
-    ) -> Option<ClientRoute> {
+    fn network(cidr: &str) -> Option<ipnet::IpNet> {
         let s = cidr.trim();
         let (addr, explicit_prefix) = match s.split_once('/') {
             Some((a, p)) => (a.trim(), Some(p.trim().parse::<u8>().ok()?)),
@@ -438,30 +573,28 @@ impl ClientRoute {
         };
         let ip: std::net::IpAddr = addr.parse().ok()?;
         let prefix = explicit_prefix.unwrap_or(if ip.is_ipv4() { 32 } else { 128 });
-        let (net, canonical_cidr) = match ip {
-            std::net::IpAddr::V4(ip) if prefix <= 32 => {
-                let network = route_masked_v4(u32::from(ip), prefix);
-                (
-                    RouteNetwork::V4(network),
-                    format!("{}/{}", std::net::Ipv4Addr::from(network), prefix),
-                )
-            }
-            std::net::IpAddr::V6(ip) if prefix <= 128 => {
-                let network = route_masked_v6(u128::from(ip), prefix);
-                (
-                    RouteNetwork::V6(network),
-                    format!("{}/{}", std::net::Ipv6Addr::from(network), prefix),
-                )
-            }
-            _ => return None,
+        Some(ipnet::IpNet::new(ip, prefix).ok()?.trunc())
+    }
+
+    /// Parse `"10.20.0.0/24"` or a bare `"192.168.5.7"` (= /32) into a route for
+    /// `session`. Returns `None` on a malformed CIDR or an out-of-family prefix.
+    pub fn parse(
+        cidr: &str,
+        client_ip: std::net::IpAddr,
+        session: Arc<SessionShared>,
+    ) -> Option<ClientRoute> {
+        let network = Self::network(cidr)?;
+        let net = match network.addr() {
+            std::net::IpAddr::V4(ip) => RouteNetwork::V4(u32::from(ip)),
+            std::net::IpAddr::V6(ip) => RouteNetwork::V6(u128::from(ip)),
         };
         Some(ClientRoute {
             net,
-            prefix,
+            prefix: network.prefix_len(),
             // Kernel route commands require a canonical network prefix on several iproute2
             // versions. Keeping host bits here also let two spellings of one subnet evade
             // the first-owner conflict check.
-            cidr: canonical_cidr,
+            cidr: network.to_string(),
             client_ip,
             session,
         })
@@ -706,6 +839,7 @@ mod client_route_tests {
             peer_discovery: None,
             session_id: id,
             username: format!("test-{id}"),
+            usage_key: format!("test-{id}"),
             device_key: format!("device-{id}"),
             client_ip: address,
             client_ipv4,
@@ -728,7 +862,7 @@ mod client_route_tests {
             connected_at: std::time::Instant::now(),
             bytes_sent: Arc::new(AtomicU64::new(0)),
             bytes_recv: Arc::new(AtomicU64::new(0)),
-            dropped: Arc::new(AtomicU64::new(0)),
+            dropped: Default::default(),
             bandwidth_limit_mbps: Arc::new(AtomicU32::new(0)),
             rates: DirectionalRateBuckets::new(),
             cover_budget: crate::protocol::Shaper::shared_budget(
@@ -1119,6 +1253,10 @@ pub struct ProfileRuntime {
     pub(crate) tasks: ProfileTasks,
     pub pool: Arc<Mutex<pool::IpPool>>,
     pub sessions: Arc<RwLock<SessionMap>>,
+    /// Once true, scanning this generation's session routes may find an iroute.
+    has_client_subnets: std::sync::atomic::AtomicBool,
+    /// Weak handles keep the forwarder from owning its own sending end.
+    cross_forward: std::sync::OnceLock<Vec<mpsc::WeakSender<ServerForwardPacket>>>,
     #[cfg(feature = "experimental-peer-control")]
     peer_users: Arc<RwLock<UsersDb>>,
     #[cfg(feature = "experimental-peer-control")]
@@ -1141,9 +1279,12 @@ pub struct ProfileRuntime {
     /// reconnect racing cleanup could both pass the limits or steal/free the same lease.
     pub(crate) admission: Arc<Mutex<()>>,
     pub rate_limiter: Arc<Mutex<RateLimiter>>,
+    pub(crate) admission_limits: tokio::sync::watch::Sender<live_profile::Limits>,
+    pub(crate) dns_policy: tokio::sync::watch::Sender<Arc<dns::QueryPolicy>>,
     /// Aggregate local UDP diagnostics across this profile's SO_REUSEPORT workers.
     tun_metrics: Arc<tun_metrics::TunMetrics>,
     pub(crate) udp_buffer_counters: Arc<crate::transport_core::udp_buffer::UdpBufferCounters>,
+    pub(crate) recent_session_drops: Arc<session_drops::RecentSessionDrops>,
     /// Worker-lifetime TCP outcomes; UDP outcomes live in the shared registry itself.
     pub(crate) tcp_roaming_metrics: roaming_metrics::TcpRoamingMetrics,
     /// Generation-safe CID/session ownership shared by every UDP listener and worker.
@@ -1170,6 +1311,14 @@ pub struct ProfileRuntime {
 }
 
 impl ProfileRuntime {
+    pub(crate) async fn admit_new_connection(&self, ip: IpAddr) -> bool {
+        let mut limiter = self.rate_limiter.lock().await;
+        let limits = *self.admission_limits.borrow();
+        limiter.max_attempts = limits.rate_max;
+        limiter.window = limits.rate_window;
+        limiter.check_and_record(ip)
+    }
+
     fn carrier_capabilities(&self, udp: bool) -> crate::protocol::capabilities::ServerCapabilities {
         use crate::protocol::capabilities::{
             server_capabilities_for_profile, udp_server_capabilities_for_profile,
@@ -1199,7 +1348,6 @@ impl ProfileRuntime {
                     | crate::protocol::capabilities::server_capability::PEER_LAN_V1
                     | crate::protocol::capabilities::server_capability::PEER_LAN_V2
                     | crate::protocol::capabilities::server_capability::PEER_LAN_HOST_V1,
-                ..caps
             };
         }
         caps
@@ -1523,7 +1671,7 @@ impl FailedAuthTracker {
     }
 }
 
-pub use crate::server_supervisor::WorkerCmd;
+pub(crate) type WorkerCmd = crate::server_supervisor::WorkerCmd<std::fs::File>;
 
 /// Shared server state (auth, users, identity key, profile registry).
 ///
@@ -1533,6 +1681,8 @@ pub use crate::server_supervisor::WorkerCmd;
 /// socket; `worker_tx = Some` to drive the worker child).
 pub struct ServerState {
     pub config: ServerConfig,
+    pub(crate) startup_config_revision: String,
+    pub(crate) active_log_file: Option<String>,
     /// Keep a SIGHUP revocation across subsequent worker-local profile generations.
     #[cfg(feature = "experimental-peer-control")]
     peer_direct_policy: HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
@@ -1544,6 +1694,8 @@ pub struct ServerState {
     /// Authorization derived from the descriptor supplying the immutable startup config.
     config_command_trust: crate::config_source::CommandTrust,
     pub users_db: Arc<RwLock<UsersDb>>,
+    // Serialize signal-driven and acknowledged reloads through session reconciliation.
+    users_reload_lock: Mutex<()>,
     last_users_reload_failed: std::sync::atomic::AtomicBool,
     /// Valid representative Argon2 hashes for unknown-user verification. Rebuilt only when
     /// the users database changes, so hostile unknown logins cannot scan and parse every PHC
@@ -1556,6 +1708,11 @@ pub struct ServerState {
     /// earlier edit. Handlers also compare a content revision while holding this lock.
     pub config_write_lock: Arc<Mutex<()>>,
     pub profiles: Arc<RwLock<HashMap<String, Arc<ProfileRuntime>>>>,
+    profile_iroutes_seen: Arc<std::sync::atomic::AtomicBool>,
+    // Keep exception bindings stable if an individual profile is restarted.
+    inter_profile_policy: Option<Arc<inter_profile::Policy>>,
+    /// Applied reservation tables survive a profile restarting within this worker.
+    profile_overrides: Mutex<live_profile::Overrides>,
     /// Actual per-generation values exported to lifecycle hooks. In particular WAN names are
     /// the interfaces selected by auto-detection, not the placeholder text from the config.
     profile_hook_env: Arc<Mutex<HashMap<String, ProfileHookEnv>>>,
@@ -1566,7 +1723,7 @@ pub struct ServerState {
     deferred_profiles: crate::profile_teardown::Deferred<ProfileResources>,
     pub failed_auth: Arc<Mutex<FailedAuthTracker>>,
     /// Supervisor → worker control channel. `Some` only in the supervisor.
-    pub worker_tx: Option<tokio::sync::mpsc::Sender<WorkerCmd>>,
+    pub(crate) worker_tx: Option<tokio::sync::mpsc::Sender<WorkerCmd>>,
     /// Outbound client tunnels the web panel can dial to other servers (lives in
     /// the supervisor, which serves the panel and has CAP_NET_ADMIN for the TUN).
     pub client_manager: Arc<client_manager::ClientManager>,
@@ -1654,6 +1811,8 @@ pub(crate) fn test_api_state(
     config_path: &std::path::Path,
 ) -> Arc<ServerState> {
     Arc::new(ServerState {
+        startup_config_revision: config_revision(&config.to_ini_string()),
+        active_log_file: config.logging.file.clone(),
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
         #[cfg(feature = "experimental-peer-control")]
@@ -1666,11 +1825,15 @@ pub(crate) fn test_api_state(
             "test config has no authorized source",
         ),
         users_db: Arc::new(RwLock::new(UsersDb::default())),
+        users_reload_lock: Mutex::new(()),
         last_users_reload_failed: Default::default(),
         dummy_password_hashes: Arc::new(RwLock::new(Vec::new())),
         config_path: Mutex::new(Some(config_path.to_string_lossy().into_owned())),
         config_write_lock: Arc::new(Mutex::new(())),
         profiles: Arc::new(RwLock::new(HashMap::new())),
+        profile_overrides: Default::default(),
+        profile_iroutes_seen: Default::default(),
+        inter_profile_policy: Default::default(),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
@@ -1829,6 +1992,16 @@ impl ServerState {
     }
 }
 
+/// Revision of the exact INI bytes, including comments.
+pub(crate) fn config_revision(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Read the same bounded, descriptor-stable INI snapshot as the worker.
 /// CLI commands use this instead of unbounded `read_to_string`.
 pub fn read_config_text(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
@@ -1847,6 +2020,10 @@ impl ConfigSourceSnapshot {
         &self.text
     }
 
+    pub(crate) fn seal_startup(&self) -> std::io::Result<std::fs::File> {
+        crate::config_source::seal_startup(&self.text, &self.trust, 0o600)
+    }
+
     pub fn validate_identity_key_trust(&self, profile: &ProfileConfig) -> anyhow::Result<()> {
         ensure_identity_key_trust(profile, &self.trust)
     }
@@ -1857,6 +2034,10 @@ impl ConfigSourceSnapshot {
 
     pub fn validate_tls_paths_trust(&self, config: &ServerConfig) -> anyhow::Result<()> {
         ensure_tls_paths_trust(config, &self.trust)
+    }
+
+    pub fn validate_firewall_mode_trust(&self, config: &ServerConfig) -> anyhow::Result<()> {
+        ensure_firewall_mode_trust(config, &self.trust)
     }
 
     pub fn require_trusted_file_output(&self, label: &str) -> anyhow::Result<()> {
@@ -1921,6 +2102,42 @@ fn ensure_identity_key_trust(
     Ok(())
 }
 
+/// Do not let an untrusted source change who owns the host firewall.
+fn ensure_firewall_mode_trust(
+    config: &ServerConfig,
+    trust: &crate::config_source::CommandTrust,
+) -> anyhow::Result<()> {
+    if !config.firewall.is_managed() {
+        trust.check().map_err(|reason| {
+            anyhow::anyhow!(
+                "[server] firewall = external requires a trusted server config: {reason}"
+            )
+        })?;
+    }
+    if !config.inter_profile_allow.is_empty() {
+        trust.check().map_err(|reason| {
+            anyhow::anyhow!("[server] inter-profile policy exceptions require a trusted server config: {reason}")
+        })?;
+    }
+    ensure_profile_alias_trust(config, trust)
+}
+
+fn ensure_profile_alias_trust(
+    config: &ServerConfig,
+    trust: &crate::config_source::CommandTrust,
+) -> anyhow::Result<()> {
+    if config
+        .profiles
+        .iter()
+        .any(|profile| !profile.previous_names.is_empty())
+    {
+        trust.check().map_err(|why| {
+            anyhow::anyhow!("acl.previous_name requires a trusted server config: {why}")
+        })?;
+    }
+    Ok(())
+}
+
 /// A custom users database path can be written by the CLI, panel and control socket.
 /// Keep that path under the same snapshot trust policy as explicit identity keys.
 fn ensure_users_file_trust(
@@ -1964,6 +2181,20 @@ fn validate_identity_profile_name(pcfg: &ProfileConfig) -> anyhow::Result<()> {
 /// Each profile (interface) has its own identity so clients pin a key specific
 /// to the interface they connect to.
 pub fn load_or_generate_profile_key(pcfg: &ProfileConfig) -> anyhow::Result<StaticKeypair> {
+    load_profile_key_with_budget(pcfg, None)
+}
+
+pub(crate) fn load_or_generate_profile_key_timeout(
+    pcfg: &ProfileConfig,
+    timeout: Duration,
+) -> anyhow::Result<StaticKeypair> {
+    load_profile_key_with_budget(pcfg, Some(timeout))
+}
+
+fn load_profile_key_with_budget(
+    pcfg: &ProfileConfig,
+    timeout: Option<Duration>,
+) -> anyhow::Result<StaticKeypair> {
     validate_identity_profile_name(pcfg)?;
     let path = profile_identity_path(pcfg);
     let path_ref = std::path::Path::new(&path);
@@ -1975,7 +2206,10 @@ pub fn load_or_generate_profile_key(pcfg: &ProfileConfig) -> anyhow::Result<Stat
     // every already-pinned client would then fail to verify a server it never changed. The
     // lock makes "load if present, else generate once" atomic across processes. (identity race)
     prepare_identity_parent(path_ref)?;
-    let _lock = crate::util::FileLock::acquire(path_ref)?;
+    let _lock = match timeout {
+        Some(timeout) => crate::util::FileLock::acquire_timeout(path_ref, timeout)?,
+        None => crate::util::FileLock::acquire(path_ref)?,
+    };
 
     match crate::crypto::key_file::read(path_ref)? {
         Some(key) => {
@@ -1989,11 +2223,28 @@ pub fn load_or_generate_profile_key(pcfg: &ProfileConfig) -> anyhow::Result<Stat
 /// Generate a fresh identity key for a profile and persist it (0600), creating
 /// the identity directory (0700) if needed. Overwrites any existing key.
 pub fn generate_profile_key(pcfg: &ProfileConfig) -> anyhow::Result<StaticKeypair> {
+    generate_profile_key_with_budget(pcfg, None)
+}
+
+pub(crate) fn generate_profile_key_timeout(
+    pcfg: &ProfileConfig,
+    timeout: Duration,
+) -> anyhow::Result<StaticKeypair> {
+    generate_profile_key_with_budget(pcfg, Some(timeout))
+}
+
+fn generate_profile_key_with_budget(
+    pcfg: &ProfileConfig,
+    timeout: Option<Duration>,
+) -> anyhow::Result<StaticKeypair> {
     validate_identity_profile_name(pcfg)?;
     let path = profile_identity_path(pcfg);
     let path_ref = std::path::Path::new(&path);
     prepare_identity_parent(path_ref)?;
-    let _lock = crate::util::FileLock::acquire(path_ref)?;
+    let _lock = match timeout {
+        Some(timeout) => crate::util::FileLock::acquire_timeout(path_ref, timeout)?,
+        None => crate::util::FileLock::acquire(path_ref)?,
+    };
     generate_profile_key_unlocked(pcfg, path_ref)
 }
 
@@ -2179,6 +2430,8 @@ fn validate_configured_interface(profile: &str, key: &str, value: &str) -> anyho
 }
 
 pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
+    config.validate_profile_aliases()?;
+    config.validate_inter_profile_policy()?;
     // Match worker startup in check-config, panel saves and restart preflight.
     if config.profiles.is_empty() {
         anyhow::bail!("no profiles defined in server config");
@@ -2245,10 +2498,30 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
         if !p.enabled {
             continue;
         }
+        if !config.firewall.is_managed() {
+            anyhow::ensure!(
+                p.tun.device_type == "tun",
+                "profile '{}': [server] firewall = external requires tun.device_type = tun",
+                p.name
+            );
+            anyhow::ensure!(
+                p.routing.post_up.is_empty() && p.routing.post_down.is_empty(),
+                "profile '{}': [server] firewall = external does not run routing.post_up/post_down hooks",
+                p.name
+            );
+            anyhow::ensure!(
+                !p.dns.enabled || p.dns.port == 53,
+                "profile '{}': [server] firewall = external requires dns.port = 53 when DNS is enabled (no redirect is installed)",
+                p.name
+            );
+        }
         if p.tun.queues > MAX_TUN_QUEUES {
             anyhow::bail!(
                 "profile '{}': tun.queues = {} exceeds the kernel limit {}; use 0 for auto or an explicit 1..={}",
-                p.name, p.tun.queues, MAX_TUN_QUEUES, MAX_TUN_QUEUES
+                p.name,
+                p.tun.queues,
+                MAX_TUN_QUEUES,
+                MAX_TUN_QUEUES
             );
         }
         if p.name.is_empty() {
@@ -2266,14 +2539,23 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
         if p.routing.peer_direct_lan
             && (!p.routing.peer_direct || p.tun.ip_mode == crate::config::server::IpMode::Ipv6)
         {
-            anyhow::bail!("profile '{}': routing.peer_direct_lan requires routing.peer_direct and an IPv4 or dual TUN profile", p.name);
+            anyhow::bail!(
+                "profile '{}': routing.peer_direct_lan requires routing.peer_direct and an IPv4 or dual TUN profile",
+                p.name
+            );
         }
         if p.routing.peer_direct {
             if !p.routing.client_to_client || p.tun.device_type != "tun" {
-                anyhow::bail!("profile '{}': routing.peer_direct requires routing.client_to_client = true and tun.device_type = tun", p.name);
+                anyhow::bail!(
+                    "profile '{}': routing.peer_direct requires routing.client_to_client = true and tun.device_type = tun",
+                    p.name
+                );
             }
             if !cfg!(feature = "experimental-peer-control") {
-                anyhow::bail!("profile '{}': routing.peer_direct requires a binary built with experimental-peer-control", p.name);
+                anyhow::bail!(
+                    "profile '{}': routing.peer_direct requires a binary built with experimental-peer-control",
+                    p.name
+                );
             }
         }
         if p.roaming.enabled && !cfg!(feature = "experimental-roaming") {
@@ -2370,20 +2652,26 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 tun_name
             );
         }
-        if p.tun.ip_mode == crate::config::server::IpMode::Ipv6 && p.routing.nat.enabled {
+        if config.firewall.is_managed()
+            && p.tun.ip_mode == crate::config::server::IpMode::Ipv6
+            && p.routing.nat.enabled
+        {
             anyhow::bail!(
                 "profile '{}': routing.nat.enabled controls IPv4 NAT44 and cannot be enabled when tun.ip_mode = ipv6; use routing.ipv6.mode = manual, route or nat66",
                 p.name
             );
         }
-        if p.routing.nat.enabled {
+        if config.firewall.is_managed() && p.routing.nat.enabled {
             validate_configured_interface(
                 &p.name,
                 "routing.nat.interface",
                 &p.routing.nat.interface,
             )?;
         }
-        if p.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Off {
+        if p.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Off
+            && (config.firewall.is_managed()
+                || p.routing.ipv6.ndp_proxy != crate::config::server::Ipv6NdpProxyMode::Off)
+        {
             validate_configured_interface(
                 &p.name,
                 "routing.ipv6.interface",
@@ -2632,7 +2920,10 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
         {
             if let Some(host) = &p.obfuscation.ws_host {
                 if !crate::config::share::valid_websocket_host(host) {
-                    anyhow::bail!("profile '{}': obf.ws.host must be a DNS hostname or bare IP address, not a TLS SNI marker", p.name);
+                    anyhow::bail!(
+                        "profile '{}': obf.ws.host must be a DNS hostname or bare IP address, not a TLS SNI marker",
+                        p.name
+                    );
                 }
             }
         }
@@ -2850,7 +3141,7 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 );
             }
         }
-        // Validate the exact authenticated object emitted by build_auth_ok_for_addresses.
+        // Validate the obfuscation parameters included in AuthOK.
         // This shared contract also covers fields that are harmless while disabled but become
         // runtime inputs as soon as the corresponding pushed feature is enabled.
         crate::config::PushedObf {
@@ -2859,6 +3150,8 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
             traffic_normalization: p.obfuscation.traffic_normalization.clone(),
             traffic_shaping: p.obfuscation.traffic_shaping.clone(),
             recordizer: Some(p.obfuscation.recordizer.clone()),
+            tcp_legacy_socket_batch: false,
+            tcp_recordizer_socket_batch: false,
         }
         .validate(&format!("profile '{}' obf", p.name))?;
 
@@ -3267,6 +3560,16 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 crate::config::server::MTU_MAX
             );
         }
+        if !p.obfuscation.recordizer.is_off() {
+            let packet_limit = crate::protocol::packet::MAX_TUNNEL_MTU;
+            crate::protocol::recordizer::RuntimeConfig::from_config(
+                &p.obfuscation.recordizer,
+                packet_limit,
+                packet_limit,
+            )?
+            .validate_tunnel_mtu(p.tun.mtu as usize)
+            .map_err(|error| anyhow::anyhow!("profile '{}': {error}", p.name))?;
+        }
         // DHCP pool bounds are parsed as IPv4 only when the server STARTS the DHCP
         // service (`run_profile`, gated on dhcp.enabled), so a malformed address
         // slipped past check-config and crash-looped the worker with "invalid
@@ -3422,51 +3725,51 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
             // field and use `dns.listen_ipv6` below.
             if p.tun.ip_mode != crate::config::server::IpMode::Ipv6 {
                 match p.dns.listen.trim().parse::<std::net::IpAddr>() {
-                Ok(ip) if ip.is_unspecified() || ip.is_multicast() => anyhow::bail!(
-                    "profile '{}': dns.listen = {} is not an address a client can query — use                      the profile's tun address",
-                    p.name,
-                    p.dns.listen
-                ),
-                // A loopback address is bindable HERE and meaningless THERE. This value is
-                // pushed to clients as their resolver, and `127.0.0.1` inside the tunnel means
-                // the CLIENT's own loopback — so every lookup goes to whatever is (or is not)
-                // listening on the client machine, and the profile's resolver is never asked.
-                // It binds cleanly on the server, which is exactly why it was worth catching
-                // here rather than leaving to fail as "DNS just doesn't work".
-                // (Audit 2026-08-01, §P2.)
-                Ok(ip) if ip.is_loopback() => anyhow::bail!(
-                    "profile '{}': dns.listen = {} is a loopback address — clients are handed \
+                    Ok(ip) if ip.is_unspecified() || ip.is_multicast() => anyhow::bail!(
+                        "profile '{}': dns.listen = {} is not an address a client can query — use                      the profile's tun address",
+                        p.name,
+                        p.dns.listen
+                    ),
+                    // A loopback address is bindable HERE and meaningless THERE. This value is
+                    // pushed to clients as their resolver, and `127.0.0.1` inside the tunnel means
+                    // the CLIENT's own loopback — so every lookup goes to whatever is (or is not)
+                    // listening on the client machine, and the profile's resolver is never asked.
+                    // It binds cleanly on the server, which is exactly why it was worth catching
+                    // here rather than leaving to fail as "DNS just doesn't work".
+                    // (Audit 2026-08-01, §P2.)
+                    Ok(ip) if ip.is_loopback() => anyhow::bail!(
+                        "profile '{}': dns.listen = {} is a loopback address — clients are handed \
                      this as their resolver, and inside the tunnel it points at their OWN \
                      loopback, not at this server. Use the profile's tun address ({}).",
-                    p.name,
-                    p.dns.listen,
-                    p.tun.address
-                ),
-                // The primary field remains IPv4. IPv6 has its own explicit listen key, so a
-                // literal here is ambiguous in dual mode and ignored in IPv6-only mode.
-                Ok(ip) if ip.is_ipv6() => anyhow::bail!(
-                    "profile '{}': dns.listen = {} is IPv6 — put the IPv6 resolver address in \
+                        p.name,
+                        p.dns.listen,
+                        p.tun.address
+                    ),
+                    // The primary field remains IPv4. IPv6 has its own explicit listen key, so a
+                    // literal here is ambiguous in dual mode and ignored in IPv6-only mode.
+                    Ok(ip) if ip.is_ipv6() => anyhow::bail!(
+                        "profile '{}': dns.listen = {} is IPv6 — put the IPv6 resolver address in \
                      dns.listen_ipv6; keep dns.listen equal to the IPv4 tun.address ({})",
-                    p.name,
-                    p.dns.listen,
-                    p.tun.address
-                ),
-                Ok(std::net::IpAddr::V4(address)) => {
-                    if tunnel_address.is_some_and(|tunnel_address| address != tunnel_address) {
-                        anyhow::bail!(
-                            "profile '{}': dns.listen {} must equal tun.address {} — it is the only IPv4 address configured on the server TUN",
-                            p.name,
-                            address,
-                            tunnel_address.expect("IPv4 DNS comparison has an IPv4 tunnel")
-                        );
+                        p.name,
+                        p.dns.listen,
+                        p.tun.address
+                    ),
+                    Ok(std::net::IpAddr::V4(address)) => {
+                        if tunnel_address.is_some_and(|tunnel_address| address != tunnel_address) {
+                            anyhow::bail!(
+                                "profile '{}': dns.listen {} must equal tun.address {} — it is the only IPv4 address configured on the server TUN",
+                                p.name,
+                                address,
+                                tunnel_address.expect("IPv4 DNS comparison has an IPv4 tunnel")
+                            );
+                        }
                     }
-                }
-                Ok(std::net::IpAddr::V6(_)) => unreachable!(),
-                Err(_) => anyhow::bail!(
-                    "profile '{}': dns.listen = '{}' is not an IP address",
-                    p.name,
-                    p.dns.listen
-                ),
+                    Ok(std::net::IpAddr::V6(_)) => unreachable!(),
+                    Err(_) => anyhow::bail!(
+                        "profile '{}': dns.listen = '{}' is not an IP address",
+                        p.name,
+                        p.dns.listen
+                    ),
                 }
             }
             // A non-default dns.port is only usable because the tunnel bridges 53 to it with
@@ -3536,10 +3839,10 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                 }
                 if tunnel_ipv6_address != Some(address) {
                     anyhow::bail!(
-                    "profile '{}': dns.listen_ipv6 {} must equal tun.ipv6_address — it is the only IPv6 address configured on the server TUN",
-                    p.name,
-                    address
-                );
+                        "profile '{}': dns.listen_ipv6 {} must equal tun.ipv6_address — it is the only IPv6 address configured on the server TUN",
+                        p.name,
+                        address
+                    );
                 }
             } else {
                 anyhow::bail!(
@@ -3604,7 +3907,10 @@ pub fn validate_profiles(config: &ServerConfig) -> anyhow::Result<()> {
                     .count()
                     > 63
             {
-                anyhow::bail!("profile '{}': DHCP supports at most 63 IPv4 dns.push_servers when dns.enabled = false", p.name);
+                anyhow::bail!(
+                    "profile '{}': DHCP supports at most 63 IPv4 dns.push_servers when dns.enabled = false",
+                    p.name
+                );
             }
             let _ = dhcp_bind_addr(p)?;
         }
@@ -3707,11 +4013,9 @@ fn validate_fixed_ipv6_address(
     Ok(())
 }
 
-/// Validate the effective address assignment after the profile config and users database
-/// have been combined. Each source is valid in isolation, but the runtime gives a user's
-/// `static_ip`/`static_ipv6` precedence over `pool.*.reservation.<user>`. Without a joint
-/// gate, one source can silently disable the other or steal an address reserved for somebody
-/// else on the same profile.
+/// Validate the effective address assignment after combining profiles and accounts.
+/// A profile reservation overrides the matching legacy account field; validate legacy
+/// addresses only where they are used. Cross-user collisions must still be rejected.
 pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> anyhow::Result<()> {
     use crate::config::server::IpMode;
     use std::collections::HashMap;
@@ -3779,11 +4083,13 @@ pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> a
             .iter()
             .filter(|user| user.enabled && user.allowed_on_profile(&profile.name))
         {
-            if let Some(raw) = user
-                .static_ip
-                .as_deref()
-                .filter(|_| profile.tun.ip_mode != IpMode::Ipv6)
-            {
+            if let Some(raw) = user.static_ip.as_deref().filter(|_| {
+                profile.tun.ip_mode != IpMode::Ipv6
+                    && !profile
+                        .pool
+                        .static_reservations
+                        .contains_key(&user.username)
+            }) {
                 let address = raw.parse::<Ipv4Addr>().map_err(|error| {
                     anyhow::anyhow!(
                         "user '{}': static_ip '{}' is invalid: {}",
@@ -3810,24 +4116,22 @@ pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> a
                     if *owner != user.username {
                         anyhow::bail!(
                             "profile '{}': user '{}' static_ip {} collides with pool.reservation.{}",
-                            profile.name, user.username, address, owner
-                        );
-                    }
-                }
-                if let Some(reserved) = profile.pool.static_reservations.get(&user.username) {
-                    if reserved.parse::<Ipv4Addr>().ok() != Some(address) {
-                        anyhow::bail!(
-                            "profile '{}': user '{}' has static_ip {}, but pool.reservation.{} is {} — the user value would silently override the profile reservation",
-                            profile.name, user.username, address, user.username, reserved
+                            profile.name,
+                            user.username,
+                            address,
+                            owner
                         );
                     }
                 }
             }
-            if let Some(raw) = user
-                .static_ipv6
-                .as_deref()
-                .filter(|_| profile.tun.ip_mode != IpMode::Ipv4)
-            {
+            if let Some(raw) = user.static_ipv6.as_deref().filter(|_| {
+                profile.tun.ip_mode != IpMode::Ipv4
+                    && !profile
+                        .pool
+                        .ipv6
+                        .static_reservations
+                        .contains_key(&user.username)
+            }) {
                 let address = raw.parse::<Ipv6Addr>().map_err(|error| {
                     anyhow::anyhow!(
                         "user '{}': static_ipv6 '{}' is invalid: {}",
@@ -3854,15 +4158,10 @@ pub fn validate_static_address_sources(config: &ServerConfig, db: &UsersDb) -> a
                     if *owner != user.username {
                         anyhow::bail!(
                             "profile '{}': user '{}' static_ipv6 {} collides with pool.ipv6.reservation.{}",
-                            profile.name, user.username, address, owner
-                        );
-                    }
-                }
-                if let Some(reserved) = profile.pool.ipv6.static_reservations.get(&user.username) {
-                    if reserved.parse::<Ipv6Addr>().ok() != Some(address) {
-                        anyhow::bail!(
-                            "profile '{}': user '{}' has static_ipv6 {}, but pool.ipv6.reservation.{} is {} — the user value would silently override the profile reservation",
-                            profile.name, user.username, address, user.username, reserved
+                            profile.name,
+                            user.username,
+                            address,
+                            owner
                         );
                     }
                 }
@@ -4011,6 +4310,7 @@ pub fn load_users_db(config: &ServerConfig) -> anyhow::Result<UsersDb> {
     };
     if !has_inline {
         db.validate_group_references()?;
+        project_user_profile_names(config, &mut db);
         validate_static_address_sources(config, &db)?;
         return Ok(db);
     }
@@ -4045,6 +4345,7 @@ pub fn load_users_db(config: &ServerConfig) -> anyhow::Result<UsersDb> {
     // silently remove every inherited restriction.
     db.validate_network_fields()?;
     db.validate_group_references()?;
+    project_user_profile_names(config, &mut db);
     validate_static_address_sources(config, &db)?;
     Ok(db)
 }
@@ -4095,8 +4396,65 @@ pub fn effective_users_from_external(
     db.validate_network_fields()?;
     db.validate_access_controls()?;
     db.validate_group_references()?;
+    project_user_profile_names(config, &mut db);
     validate_static_address_sources(config, &db)?;
     Ok(db)
+}
+
+/// Keep the users file untouched. Canonicalize aliases only in the effective
+/// view; in particular a restricted allowlist never becomes unrestricted.
+fn project_user_profile_names(config: &ServerConfig, db: &mut UsersDb) {
+    let aliases: HashMap<&str, &str> = config
+        .profiles
+        .iter()
+        .flat_map(|profile| {
+            profile
+                .previous_names
+                .iter()
+                .map(|alias| (alias.as_str(), profile.name.as_str()))
+        })
+        .collect();
+    if aliases.is_empty() {
+        return;
+    }
+    for user in &mut db.users {
+        for name in &mut user.profiles {
+            if let Some(current) = aliases.get(name.as_str()) {
+                *name = (*current).to_owned();
+            }
+        }
+        let mut seen = HashSet::new();
+        user.profiles.retain(|name| seen.insert(name.clone()));
+    }
+}
+
+fn worker_auth_profiles(startup: &ServerConfig, pending: &ServerConfig) -> Vec<ProfileConfig> {
+    let reserved: HashSet<&str> = startup
+        .profiles
+        .iter()
+        .flat_map(|profile| {
+            std::iter::once(profile.name.as_str())
+                .chain(profile.previous_names.iter().map(String::as_str))
+        })
+        .collect();
+    let mut profiles = startup.profiles.clone();
+    for profile in &mut profiles {
+        // A pending rename keeps the same key. Resolve edits made against its
+        // new name back to the running profile without borrowing any other
+        // live profile's namespace.
+        if let Some(pending) = pending.profiles.iter().find(|candidate| {
+            candidate.previous_names.contains(&profile.name)
+                && profile_identity_path(candidate) == profile_identity_path(profile)
+        }) {
+            profile.previous_names.extend(
+                std::iter::once(&pending.name)
+                    .chain(pending.previous_names.iter())
+                    .filter(|name| !reserved.contains(name.as_str()))
+                    .cloned(),
+            );
+        }
+    }
+    profiles
 }
 
 /// Refuse to start on config values that were PRESENT but not understood.
@@ -4134,18 +4492,26 @@ fn reject_bad_config_values(bad: &[String]) -> anyhow::Result<()> {
 }
 
 pub async fn run_worker(cfg_path: &str) -> anyhow::Result<()> {
-    run_worker_inner(cfg_path, None).await
+    run_worker_inner(cfg_path, None, None).await
 }
 
 /// CLI process boundary: this entry point installs the process shutdown monitor.
 /// Library callers retain their existing signal/cleanup and quarantine contracts.
 pub async fn run_worker_process(cfg_path: &str) -> anyhow::Result<()> {
+    run_worker_process_with_startup(cfg_path, None).await
+}
+
+pub async fn run_worker_process_with_startup(
+    cfg_path: &str,
+    startup: Option<crate::StartupConfig>,
+) -> anyhow::Result<()> {
     let mut budget = crate::server_shutdown_budget::Budget::for_worker()?;
-    run_worker_inner(cfg_path, Some(&mut budget)).await
+    run_worker_inner(cfg_path, startup, Some(&mut budget)).await
 }
 
 async fn run_worker_inner(
     cfg_path: &str,
+    startup: Option<crate::StartupConfig>,
     process_budget: Option<&mut crate::server_shutdown_budget::Budget>,
 ) -> anyhow::Result<()> {
     // Install handlers before creating control/profile tasks or changing host networking.
@@ -4156,10 +4522,21 @@ async fn run_worker_inner(
         .map_err(|e| anyhow::anyhow!("failed to install SIGTERM handler: {}", e))?;
     let mut sigint = signal(SignalKind::interrupt())
         .map_err(|e| anyhow::anyhow!("failed to install SIGINT handler: {}", e))?;
-    let (config_content, config_command_trust) = crate::config_source::load(cfg_path)?.into_parts();
+    let (config_content, config_command_trust) = match startup {
+        Some(startup) => startup.snapshot,
+        None => crate::config_source::load(cfg_path)?,
+    }
+    .into_parts();
     let (config, bad_values): (ServerConfig, Vec<String>) =
         crate::config::parse_server_config_reporting(&config_content)?;
     reject_bad_config_values(&bad_values)?;
+    ensure_firewall_mode_trust(&config, &config_command_trust)?;
+    if let Some(expected) = std::env::var_os("QELI_EXPECTED_WORKER_FIREWALL") {
+        anyhow::ensure!(
+            expected.as_os_str() == std::ffi::OsStr::new(&config.firewall.to_string()),
+            "[server] firewall changed; fully restart Qeli to change firewall ownership"
+        );
+    }
     ensure_users_file_trust(&config, &config_command_trust)?;
     ensure_tls_paths_trust(&config, &config_command_trust)?;
     for profile in &config.profiles {
@@ -4172,6 +4549,29 @@ async fn run_worker_inner(
     // before accounting state, crash recovery, hooks or firewall mutations, until
     // every worker resource has completed shutdown.
     let mut network_lease = network_lease::acquire()?;
+    if !config.firewall.is_managed() {
+        crate::profile_teardown::blocking("qeli-external-admission", nat::admit_external).await??;
+        log::info!("Firewall external: Qeli leaves NAT, forwarding, DNS firewall rules and sysctls to the administrator");
+        use crate::config::server::{IpMode, Ipv6RoutingMode};
+        if config
+            .profiles
+            .iter()
+            .any(|p| p.enabled && p.tun.ip_mode != IpMode::Ipv6)
+            && std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
+                .is_ok_and(|value| value.trim() == "0")
+        {
+            log::warn!("Firewall external: IPv4 forwarding is disabled in this network namespace; VPN-to-LAN/WAN transit requires administrator-managed forwarding");
+        }
+        if config.profiles.iter().any(|p| {
+            p.enabled
+                && p.tun.ip_mode != IpMode::Ipv4
+                && p.routing.ipv6.mode != Ipv6RoutingMode::Off
+        }) && std::fs::read_to_string("/proc/sys/net/ipv6/conf/all/forwarding")
+            .is_ok_and(|value| value.trim() == "0")
+        {
+            log::warn!("Firewall external: IPv6 forwarding is disabled in this network namespace; VPN-to-LAN/WAN transit requires administrator-managed forwarding");
+        }
+    }
     // Defence in depth for every worker entry path, including a hand-started `_worker` and a
     // config changed on disk behind the panel.  The API performs the same check before it
     // stops the current worker, but the worker must not trust that it was its only caller.
@@ -4241,7 +4641,21 @@ async fn run_worker_inner(
     // Declaration order also keeps this lease alive until state has been dropped on error.
     let mut control_socket = control::bind_control_server()?;
     let live_web = Arc::new(RwLock::new(config.web.clone()));
+    let managed_firewall = config.firewall.is_managed();
+    let profiles = Arc::new(RwLock::new(HashMap::new()));
+    let profile_iroutes_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inter_profile_policy = {
+        let users = users_db.read().await;
+        Arc::new(inter_profile::Policy::new(
+            &config,
+            &profiles,
+            profile_iroutes_seen.clone(),
+            &users,
+        ))
+    };
     let state = Arc::new(ServerState {
+        startup_config_revision: config_revision(&config_content),
+        active_log_file: crate::logging::active_file().map(str::to_owned),
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
         #[cfg(feature = "experimental-peer-control")]
@@ -4250,17 +4664,23 @@ async fn run_worker_inner(
         config,
         config_command_trust,
         users_db,
+        users_reload_lock: Mutex::new(()),
         last_users_reload_failed: Default::default(),
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
         config_write_lock: Arc::new(Mutex::new(())),
-        profiles: Arc::new(RwLock::new(HashMap::new())),
+        profiles,
+        profile_overrides: Default::default(),
+        profile_iroutes_seen,
+        inter_profile_policy: Some(inter_profile_policy),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
         failed_auth,
         worker_tx: None,
-        client_manager: Arc::new(client_manager::ClientManager::new()),
+        client_manager: Arc::new(client_manager::ClientManager::with_outbound(
+            managed_firewall,
+        )),
         metrics: Arc::new(metrics::MetricsState::new()),
         usage: Arc::new(usage::UsageStore::load(usage::USAGE_PATH)?),
         live_web,
@@ -4273,7 +4693,27 @@ async fn run_worker_inner(
     // From this point, cancellation may leave network mutations and async
     // descendants behind. An unfinished worker must retain admission until exit.
     network_lease.arm();
-    crate::profile_teardown::blocking("qeli-start-cleanup", nat::cleanup_all).await??;
+    if managed_firewall {
+        crate::profile_teardown::blocking("qeli-start-cleanup", nat::cleanup_all).await??;
+        // Use the ordinary server IPv4 lease so Docker bootstrap and profile
+        // NAT/routing share the original value and the same terminal cleanup.
+        if std::env::var_os("QELI_DOCKER_ENTRYPOINT").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && state.config.profiles.iter().any(|profile| {
+                profile.enabled && profile.tun.ip_mode != crate::config::server::IpMode::Ipv6
+            })
+        {
+            let enabled = crate::profile_teardown::blocking(
+                "qeli-docker-ipv4-forward",
+                nat::enable_ip_forward,
+            )
+            .await?;
+            if !enabled {
+                log::info!(
+                    "Docker: could not acquire ip_forward; configure it on the container if needed"
+                );
+            }
+        }
+    }
     let control_listener = control_socket
         .listener
         .take()
@@ -4300,6 +4740,16 @@ async fn run_worker_inner(
         "usage sweep",
         true,
         usage_sweep(state.clone(), worker_services.subscribe()),
+    );
+    worker_services.spawn(
+        "usage persistence",
+        true,
+        usage_persistence(state.usage.clone(), worker_services.subscribe()),
+    );
+    worker_services.spawn(
+        "session policy",
+        true,
+        session_policy_sweep(state.clone(), worker_services.subscribe()),
     );
     worker_services.spawn(
         "UDP loss report",
@@ -4436,7 +4886,9 @@ async fn run_worker_inner(
 
     if let Some(budget) = process_budget.as_deref() {
         budget.arm();
-        log::info!("worker shutdown: shared 45-second process budget armed; expiry exits 124 with cleanup unconfirmed");
+        log::info!(
+            "worker shutdown: shared 45-second process budget armed; expiry exits 124 with cleanup unconfirmed"
+        );
     }
     notifications.request_shutdown();
     let cleanup = async {
@@ -4470,14 +4922,16 @@ async fn run_worker_inner(
             // there is nothing to delete, so running it always is strictly safer — it also
             // covers a profile whose NAT was toggled off while running.
             // (Audit 2026-07-27, B6.)
-            let profile_name = pcfg.name.clone();
-            let cleanup = crate::profile_teardown::blocking("qeli-final-cleanup", move || {
-                nat::cleanup(&profile_name)
-            })
-            .await
-            .and_then(|result| result);
-            if let Err(error) = cleanup {
-                log::error!("Profile '{}': final sweep incomplete: {error}", pcfg.name);
+            if managed_firewall {
+                let profile_name = pcfg.name.clone();
+                let cleanup = crate::profile_teardown::blocking("qeli-final-cleanup", move || {
+                    nat::cleanup(&profile_name)
+                })
+                .await
+                .and_then(|result| result);
+                if let Err(error) = cleanup {
+                    log::error!("Profile '{}': final sweep incomplete: {error}", pcfg.name);
+                }
             }
             // Skips any profile whose hook already ran when that profile ended on its own — the
             // snapshot claim lives in `run_post_down`, so a shutdown racing a dying profile cannot fire
@@ -4489,10 +4943,13 @@ async fn run_worker_inner(
         // stopped, and persists while the exclusive worker lease is still held.
         // Earlier Drop/sweep failures may have been transient. Decide from this final
         // exact ownership pass, while still attempting the accounting flush on failure.
-        let owned_cleanup =
+        let owned_cleanup = if managed_firewall {
             crate::profile_teardown::blocking("qeli-owned-cleanup", nat::finish_owned_cleanup)
                 .await
-                .and_then(|result| result);
+                .and_then(|result| result)
+        } else {
+            Ok(())
+        };
         let usage_flush = state.usage.shutdown_async().await;
         crate::server_shutdown::result(
             fatal_reason,
@@ -4548,9 +5005,16 @@ async fn udp_drop_report(
             let now = profile.udp_buffer_counters.snapshot();
             let was = previous.insert(name.clone(), now).unwrap_or_default();
             if now.path.fragmented_records != was.path.fragmented_records {
-                log::debug!("UDP DATA_FRAG on profile '{}': split record attempts +{}, fragments created +{} (not IP fragments or delivery receipts)",
-                    name, now.path.fragmented_records.saturating_sub(was.path.fragmented_records),
-                    now.path.fragments_created.saturating_sub(was.path.fragments_created));
+                log::debug!(
+                    "UDP DATA_FRAG on profile '{}': split record attempts +{}, fragments created +{} (not IP fragments or delivery receipts)",
+                    name,
+                    now.path
+                        .fragmented_records
+                        .saturating_sub(was.path.fragmented_records),
+                    now.path
+                        .fragments_created
+                        .saturating_sub(was.path.fragments_created)
+                );
             }
             let internal = now.internal_drops.saturating_sub(was.internal_drops);
             let kernel = now.kernel_drops.saturating_sub(was.kernel_drops);
@@ -4562,7 +5026,8 @@ async fn udp_drop_report(
                 name,
                 kernel,
                 internal,
-                now.pool_exhausted_drops.saturating_sub(was.pool_exhausted_drops),
+                now.pool_exhausted_drops
+                    .saturating_sub(was.pool_exhausted_drops),
                 now.queue_full_drops.saturating_sub(was.queue_full_drops),
                 now.oversize_drops.saturating_sub(was.oversize_drops),
                 now.unsupported_drops.saturating_sub(was.unsupported_drops),
@@ -4574,8 +5039,34 @@ async fn udp_drop_report(
     }
 }
 
-/// Collect live and retired session counters, persist usage, and enforce quotas/expiry.
-/// A stop finishes the current cycle before profiles can tear down its resources.
+/// Persist on a separate tick. A slow write must never gate the quota sweep.
+async fn usage_persistence(
+    usage: Arc<usage::UsageStore>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
+        if let Err(error) = usage.flush_async().await {
+            log::error!("usage: periodic flush failed: {error}");
+        }
+    }
+}
+
+async fn session_policy_sweep(
+    state: Arc<ServerState>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
+        // Recheck immutable packet permissions and reduced device caps as well as
+        // absence/disablement: admission may have finished after the reload scan.
+        control::apply_user_policy_to_sessions(&state).await;
+    }
+}
+
+/// Collect live and retired session counters and apply quotas/expiry in memory.
 async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -4583,21 +5074,10 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
     // fresh notice while a long-lived session is not spammed every ten seconds.
     let mut management_notices: HashMap<u64, u8> = HashMap::new();
     while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
-        let usage_snapshot = match state.usage.collect_snapshot_async().await {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                log::error!("usage: cannot collect quota snapshot: {error}");
-                // Required-service termination makes the worker fail closed rather
-                // than silently skipping quota and authorization enforcement.
-                return;
-            }
-        };
-        // Recheck immutable packet permissions and reduced device caps as well as
-        // absence/disablement: admission may have finished after the reload scan.
-        control::apply_user_policy_to_sessions(&state).await;
+        let usage_snapshot = state.usage.collect_snapshot();
 
-        // Admission can finish after a reload's immediate revoke scan. The sweep
-        // closes that race by checking current authorization as well as usage/expiry.
+        // The snapshot is used for warning notices and to find candidates.
+        // Revalidate the policy and fresh bytes when taking a session offline.
         let mut authorized_profiles = HashMap::new();
         // Per-user caps snapshot from the (hot-reloadable) users DB.
         let (limit_gb, expire): (HashMap<String, u64>, HashMap<String, Option<i64>>) = {
@@ -4605,10 +5085,11 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
             let mut l = HashMap::new();
             let mut e = HashMap::new();
             for u in &db.users {
-                l.insert(u.username.clone(), u.data_limit_gb);
-                e.insert(u.username.clone(), u.expire_at);
+                let key = u.usage_account_key().into_owned();
+                l.insert(key.clone(), u.data_limit_gb);
+                e.insert(key.clone(), u.expire_at);
                 if u.enabled {
-                    authorized_profiles.insert(u.username.clone(), u.profiles.clone());
+                    authorized_profiles.insert(key, u.profiles.clone());
                 }
             }
             (l, e)
@@ -4616,7 +5097,7 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
         let now = usage::now_unix();
 
         let mut live: HashSet<u64> = HashSet::new();
-        let mut to_kick: Vec<(String, std::net::IpAddr, u64, bool, bool)> = Vec::new();
+        let mut to_kick: HashMap<String, Vec<_>> = HashMap::new();
         #[cfg(feature = "experimental-roaming")]
         let mut to_notice: Vec<(
             Arc<crate::server::handler::SessionShared>,
@@ -4632,16 +5113,18 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                     live.insert(s.session_id);
 
                     let access_revoked =
-                        !authorized_profiles.get(&s.username).is_some_and(|allowed| {
-                            allowed.is_empty() || allowed.iter().any(|name| name == pname)
-                        });
-                    let gb = limit_gb.get(&s.username).copied().unwrap_or(0);
+                        !authorized_profiles
+                            .get(&s.usage_key)
+                            .is_some_and(|allowed| {
+                                allowed.is_empty() || allowed.iter().any(|name| name == pname)
+                            });
+                    let gb = limit_gb.get(&s.usage_key).copied().unwrap_or(0);
                     let used_down = usage_snapshot
-                        .get(&s.username)
+                        .get(&s.usage_key)
                         .map_or(0, |usage| usage.used_down);
                     let over = gb > 0 && used_down >= gb.saturating_mul(1_000_000_000);
                     let expired = expire
-                        .get(&s.username)
+                        .get(&s.usage_key)
                         .copied()
                         .flatten()
                         .map(|x| now >= x)
@@ -4677,7 +5160,7 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                     }
                     #[cfg(feature = "experimental-roaming")]
                     if !expired {
-                        if let Some(deadline) = expire.get(&s.username).copied().flatten() {
+                        if let Some(deadline) = expire.get(&s.usage_key).copied().flatten() {
                             let remaining = deadline.saturating_sub(now);
                             let (bit, days) = if remaining <= 86_400 {
                                 (8, 1)
@@ -4706,24 +5189,11 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                             }
                         }
                     }
-                    if over || expired || access_revoked {
-                        // Notify (Tier-3) — throttled to once/hour per user so a
-                        // client that keeps reconnecting over quota can't spam.
-                        let key = format!("quota:{}", s.username);
-                        let detail = format!(
-                            "user '{}' on profile '{}' — {}",
-                            s.username,
-                            pname,
-                            if over {
-                                "over data quota"
-                            } else if expired {
-                                "subscription expired"
-                            } else {
-                                "access revoked"
-                            }
-                        );
-                        notify::fire_throttled(&key, 3600, notify::Event::QuotaBreach, &detail);
-                        to_kick.push((pname.clone(), *ip, s.session_id, over, expired));
+                    if access_revoked || over || expired {
+                        to_kick
+                            .entry(pname.clone())
+                            .or_default()
+                            .push((*ip, s.session_id));
                     }
                 }
             }
@@ -4741,106 +5211,230 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
             }
         }
 
-        if let Err(error) = state.usage.flush_async().await {
-            log::error!("usage: periodic flush failed: {error}");
-        }
+        enforce_usage_disconnects(&state, to_kick).await;
+    }
+}
 
-        #[cfg(feature = "experimental-roaming")]
-        for (pname, ip, session_id, over, expired) in &to_kick {
-            let profile = { state.profiles.read().await.get(pname).cloned() };
-            if let Some(session) = profile
-                .as_ref()
-                .and_then(|profile| profile.sessions.try_read().ok())
-                .and_then(|sessions| {
-                    sessions
-                        .by_ip
-                        .get(ip)
-                        .filter(|session| session.session_id == *session_id)
-                        .cloned()
-                })
-            {
-                let (reason, message) = if *over {
-                    (
-                        crate::protocol::control_v2::KickReason::QuotaExceeded,
-                        "Data quota exceeded",
-                    )
-                } else if *expired {
-                    (
-                        crate::protocol::control_v2::KickReason::AccountExpired,
-                        "Account expired",
-                    )
-                } else {
-                    (
-                        crate::protocol::control_v2::KickReason::Administrative,
-                        "Session revoked",
-                    )
-                };
-                let event = crate::protocol::control_v2::ManagementEvent::Kick(
-                    crate::protocol::control_v2::Kick {
-                        reason,
-                        message: message.to_string(),
-                        reconnect_allowed: false,
-                    },
-                );
-                let _ = session.send_management(&event).await;
-            }
-        }
+type UsageKickCandidates = HashMap<String, Vec<(std::net::IpAddr, u64)>>;
+#[cfg(feature = "experimental-roaming")]
+type UsageDisconnect = (
+    String,
+    Arc<handler::SessionShared>,
+    notify::AccountDisconnect,
+);
 
-        for (pname, ip, session_id, _over, _expired) in to_kick {
-            let profile = { state.profiles.read().await.get(&pname).cloned() };
-            if let Some(profile) = profile {
-                // Quota/expiry removal and lease release must be one admission transaction.
-                // Otherwise a reconnect can reclaim the same device_key lease after by_ip is
-                // cleared but before the old teardown releases it, leaving the new live
-                // session backed by an address the pool considers free.
-                let _admission_guard = profile.admission.lock().await;
-                let mut sessions = profile.sessions.write().await;
-                // Guard on session_id: between the read-lock snapshot above and this
-                // write lock the flagged session may have disconnected and a DIFFERENT
-                // device reconnected onto the same pool IP. Only evict if it's still
-                // the same session (mirrors the handler's own session-cleanup).
-                let still_same = sessions
+fn usage_disconnect_reason(
+    user: Option<&crate::config::users::UserEntry>,
+    profile: &str,
+    used_down: u64,
+    now: i64,
+) -> Option<notify::AccountDisconnect> {
+    let allowed = user.is_some_and(|user| user.enabled && user.allowed_on_profile(profile));
+    let over = user.is_some_and(|user| {
+        user.data_limit_gb > 0 && used_down >= user.data_limit_gb.saturating_mul(1_000_000_000)
+    });
+    let expired = user
+        .and_then(|user| user.expire_at)
+        .is_some_and(|expiry| now >= expiry);
+    notify::AccountDisconnect::from_policy(!allowed, over, expired)
+}
+
+/// Remove authoritative routing/ingress eligibility before notification I/O.
+async fn enforce_usage_disconnects(state: &ServerState, candidates: UsageKickCandidates) {
+    let mut removed = Vec::new();
+    for (name, candidates) in candidates {
+        let Some(profile) = state.profiles.read().await.get(&name).cloned() else {
+            continue;
+        };
+        // Same lock order as admission. Keep the lease bound until its routes are removed.
+        let _admission = profile.admission.lock().await;
+        let (kicked, routes) = {
+            let users = state.users_db.read().await;
+            let mut sessions = profile.sessions.write().await;
+            let mut kicked = Vec::new();
+            let mut routes = Vec::new();
+            for (ip, id) in candidates {
+                let Some(session) = sessions
                     .by_ip
                     .get(&ip)
-                    .map(|s| s.session_id == session_id)
-                    .unwrap_or(false);
-                if still_same {
-                    if let Some(s) = sessions.remove(ip) {
-                        let iroutes = sessions.take_client_routes(ip);
-                        drop(sessions);
-                        // Actually DISCONNECT the flagged session — signal its stream tasks
-                        // to stop. Without kick_all it was only unlinked from by_ip: a live
-                        // TCP reader kept forwarding uploads and refreshing liveness, so an
-                        // over-quota / expired user was never cut off (and a UDP writer task
-                        // leaked). This is the teardown, not just a bookkeeping removal.
-                        //
-                        // Until 0.7.12 this comment was only half true: kick_all signalled
-                        // the WRITER, and the TCP reader kept going until the client chose
-                        // to close the socket — right after the IP had been released back
-                        // to the pool. kick_all now raises the per-stream shutdown watch,
-                        // which both halves observe.
-                        s.kick_all();
-                        // Keep the kernel route transition inside admission as well. A
-                        // detached delete could otherwise execute after a reconnect installed
-                        // the same CIDR and tear down the new session's iroute.
-                        let _ = crate::server::handler::program_client_subnet_routes(
-                            false,
-                            &iroutes,
-                            &profile.config.tun.name,
-                        )
-                        .await;
-                        profile.pool.lock().await.release(&s.device_key);
-                        log::info!(
-                            "usage: disconnected '{}' on profile '{}' — over quota / expired",
-                            crate::util::log_identity(&s.username),
-                            pname
-                        );
-                        // Notify (opt-in): forced off for quota/expiry.
-                        crate::server::notify::fire_disconnect(&s.username, &pname, s.peer);
+                    .filter(|s| s.session_id == id)
+                    .cloned()
+                else {
+                    continue;
+                };
+                state.usage.with_download(&session.usage_key, |used| {
+                    let Some(reason) = usage_disconnect_reason(
+                        users
+                            .find_user(&session.username)
+                            .filter(|user| user.usage_account_key() == session.usage_key.as_str()),
+                        &name,
+                        used,
+                        usage::now_unix(),
+                    ) else {
+                        return;
+                    };
+                    // Revalidation and removal are serialized with a successful usage reset.
+                    if let Some(session) = sessions.remove(ip) {
+                        session.mark_revoked();
+                        routes.extend(sessions.take_client_routes(ip));
+                        kicked.push((session, reason));
                     }
-                }
+                });
             }
+            (kicked, routes)
+        };
+        if !routes.is_empty() {
+            let _ = handler::program_client_subnet_routes(false, &routes, &profile.config.tun.name)
+                .await;
         }
+        let mut pool = profile.pool.lock().await;
+        for (session, reason) in kicked {
+            pool.release(&session.device_key);
+            removed.push((name.clone(), session, reason));
+        }
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    deliver_usage_disconnects(&removed).await;
+
+    for (name, session, reason) in removed {
+        // Also close legacy sessions and writers whose final reason could not be sent.
+        session.kick_all();
+        log::info!(
+            "usage: disconnected '{}' on profile '{}' - {}",
+            crate::util::log_identity(&session.username),
+            name,
+            reason.detail()
+        );
+        notify::fire_enforced_disconnect(&session.username, &name, reason);
+        notify::fire_disconnect(&session.username, &name, session.peer);
+    }
+}
+
+#[cfg(feature = "experimental-roaming")]
+async fn deliver_usage_disconnects(removed: &[UsageDisconnect]) {
+    let mut deliveries = tokio::task::JoinSet::new();
+    for (_, session, reason) in removed {
+        let session = session.clone();
+        let reason = *reason;
+        deliveries.spawn(async move {
+            session.send_enforced_kick(reason).await;
+            session.kick_all();
+        });
+    }
+    // One deadline for the cohort. Revocation is already in force even if all
+    // clients are unreachable. Drop cancels attempts the writers did not finish.
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while deliveries.join_next().await.is_some() {}
+    })
+    .await;
+}
+
+#[cfg(test)]
+mod usage_policy_tests {
+    use super::*;
+
+    #[test]
+    fn downlink_counts_only_packets_accepted_by_the_writer() {
+        let session = client_route_tests::session(108, "10.8.0.2".parse().unwrap());
+        let pool = BufferPool::new(2, 256).unwrap();
+        let (writer, mut reader) = mpsc::channel(1);
+        for len in [100, 150] {
+            let mut packet = pool.try_acquire().unwrap();
+            packet.as_vec_mut().resize(len, 0);
+            session.queue_downlink(&writer, packet);
+        }
+        assert_eq!(reader.try_recv().unwrap().len(), 100);
+        assert!(reader.try_recv().is_err());
+        assert_eq!(
+            session
+                .bytes_sent
+                .load(std::sync::atomic::Ordering::Relaxed),
+            100
+        );
+        assert_eq!(
+            session.dropped.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+    }
+
+    #[cfg(feature = "experimental-roaming")]
+    #[tokio::test]
+    async fn usage_disconnect_delivery_does_not_wait_for_previous_session() {
+        fn fixture(
+            id: u64,
+        ) -> (
+            Arc<handler::SessionShared>,
+            mpsc::Receiver<handler::TerminalManagementWrite>,
+            mpsc::Receiver<()>,
+        ) {
+            let mut session = client_route_tests::session(id, "10.8.0.2".parse().unwrap());
+            Arc::get_mut(&mut session).unwrap().management_v1 = true;
+            let (terminal_management, terminal_rx) = mpsc::channel(1);
+            let (kick_tx, kick_rx) = mpsc::channel(1);
+            session.streams.lock().unwrap().push(handler::StreamHandle {
+                logical_slot_id: 0,
+                ready: true,
+                stream_id: id,
+                tcp_sample: None,
+                codec: Arc::new(std::sync::Mutex::new(
+                    crate::protocol::packet::PacketCodec::new([0; 32]),
+                )),
+                writer: mpsc::channel(1).0,
+                terminal_management,
+                kick_tx,
+                retire_tx: tokio::sync::watch::channel(false).0,
+                shutdown_tx: tokio::sync::watch::channel(false).0,
+            });
+            session.mark_revoked();
+            (session, terminal_rx, kick_rx)
+        }
+        let (slow, mut slow_rx, _slow_kick) = fixture(109);
+        let (fast, mut fast_rx, mut fast_kick) = fixture(110);
+        let removed = vec![
+            ("tcp".to_owned(), slow, notify::AccountDisconnect::Expired),
+            ("udp".to_owned(), fast, notify::AccountDisconnect::OverQuota),
+        ];
+        let delivery = tokio::spawn(async move { deliver_usage_disconnects(&removed).await });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let stalled = slow_rx.recv().await.unwrap();
+            fast_rx.recv().await.unwrap().sent.send(true).unwrap();
+            fast_kick.recv().await.unwrap();
+            // The first writer has still not acknowledged the frame.
+            stalled.sent.send(true).unwrap();
+        })
+        .await
+        .unwrap();
+        delivery.await.unwrap();
+    }
+
+    #[test]
+    fn revalidation_uses_updated_quota_expiry_and_access() {
+        let mut user = crate::config::users::UserEntry {
+            enabled: true,
+            data_limit_gb: 1,
+            expire_at: Some(60),
+            ..Default::default()
+        };
+        let cap = 1_000_000_000;
+        assert_eq!(
+            usage_disconnect_reason(Some(&user), "tcp", cap, 30),
+            Some(notify::AccountDisconnect::OverQuota)
+        );
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", 0, 30), None);
+        user.data_limit_gb = 2;
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 30), None);
+        assert_eq!(
+            usage_disconnect_reason(Some(&user), "tcp", cap, 60),
+            Some(notify::AccountDisconnect::Expired)
+        );
+        user.expire_at = Some(120);
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", cap, 60), None);
+        user.enabled = false;
+        assert_eq!(
+            usage_disconnect_reason(Some(&user), "tcp", cap, 60),
+            Some(notify::AccountDisconnect::AccessRevoked)
+        );
     }
 }
 
@@ -4858,6 +5452,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     let (config, bad_values): (ServerConfig, Vec<String>) =
         crate::config::parse_server_config_reporting(&config_content)?;
     reject_bad_config_values(&bad_values)?;
+    ensure_firewall_mode_trust(&config, &config_command_trust)?;
     ensure_users_file_trust(&config, &config_command_trust)?;
     ensure_tls_paths_trust(&config, &config_command_trust)?;
     for profile in &config.profiles {
@@ -4872,6 +5467,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     // Restart=on-failure would re-do it on every retry. Fails open when the host state
     // cannot be read — see the module docs.
     preflight::run(&config)?;
+    let managed_firewall = config.firewall.is_managed();
 
     // Users DB for the panel (display + create/update/delete). The worker holds
     // its own copy and hot-reloads it on SIGHUP after the panel edits the file.
@@ -4902,6 +5498,8 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     let live_web = Arc::new(RwLock::new(config.web.clone()));
     let udp_buffer_budget = server_udp_buffer_budget(&config)?;
     let state = Arc::new(ServerState {
+        startup_config_revision: config_revision(&config_content),
+        active_log_file: crate::logging::active_file().map(str::to_owned),
         #[cfg(feature = "experimental-peer-control")]
         peer_direct_policy: peer_control::profile_policy(&config),
         #[cfg(feature = "experimental-peer-control")]
@@ -4910,17 +5508,23 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         config,
         config_command_trust,
         users_db,
+        users_reload_lock: Mutex::new(()),
         last_users_reload_failed: Default::default(),
         dummy_password_hashes,
         config_path: Mutex::new(Some(cfg_path.to_string())),
         config_write_lock: Arc::new(Mutex::new(())),
         profiles: Arc::new(RwLock::new(HashMap::new())),
+        profile_overrides: Default::default(),
+        profile_iroutes_seen: Default::default(),
+        inter_profile_policy: Default::default(),
         profile_hook_env: Arc::new(Mutex::new(HashMap::new())),
         restore_hook_commands: std::sync::Mutex::new(HashSet::new()),
         deferred_profiles: Default::default(),
         failed_auth,
         worker_tx: Some(worker_tx),
-        client_manager: Arc::new(client_manager::ClientManager::new()),
+        client_manager: Arc::new(client_manager::ClientManager::with_outbound(
+            managed_firewall,
+        )),
         metrics: Arc::new(metrics::MetricsState::new()),
         // READ-ONLY on purpose: the worker owns this file. The supervisor only serves
         // /api/usage (which calls reload() first), and a writable handle here rolled the
@@ -4994,6 +5598,13 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         });
     }
 
+    // Worker notifications also serve deployments with the web panel disabled.
+    let shutdown = services.subscribe();
+    services.spawn("worker notification monitor", async move {
+        notify::monitor_worker(shutdown).await;
+        Ok(())
+    });
+
     // systemd: publish the running version as the `systemctl status` Status: line, so the
     // service "knows" and shows its version (needs NotifyAccess=main in the unit; no-op
     // otherwise). Also log it plainly so it lands in the journal regardless of systemd.
@@ -5023,7 +5634,8 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     // Auto-connect any client profiles flagged `autostart = true` (set in the panel's
     // Client tab or directly in the file). A client tunnel dials a REMOTE server, so it
     // is independent of the local worker — bring them up as soon as the supervisor is.
-    {
+    // External servers cannot let a managed child change this namespace's firewall.
+    if managed_firewall {
         let cm = state.client_manager.clone();
         let mut shutdown = services.subscribe();
         services.spawn("client autostart", async move {
@@ -5037,21 +5649,45 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
     }
 
     // Supervise the data-plane worker child process.
-    let spawn_worker = || {
+    let spawn_worker = |startup: Option<&std::fs::File>| {
         // Remember before spawning, including configurations introduced by a local
         // administrator between worker generations. Never release these references on
         // worker exit: a concurrently stopping generation can still execute post_down.
-        if let Ok(text) = read_config_text(cfg_path) {
-            if let Ok(config) = crate::config::parse_server_config(&text) {
+        let pinned = startup
+            .map(|file| {
+                use std::os::fd::AsFd;
+                crate::config_source::read_sealed_startup(file.as_fd(), MAX_SERVER_INI_BYTES)
+            })
+            .transpose()?;
+        let disk = pinned
+            .is_none()
+            .then(|| read_config_text(cfg_path).ok())
+            .flatten();
+        if let Some(text) = pinned
+            .as_ref()
+            .map(crate::StartupConfig::text)
+            .or(disk.as_deref())
+        {
+            if let Ok(config) = crate::config::parse_server_config(text) {
                 state.remember_restore_hooks(&config);
             }
         }
-        tokio::process::Command::new(&exe)
+        let mut command = tokio::process::Command::new(&exe);
+        command
             .arg("_worker")
             .arg("-c")
             .arg(cfg_path)
-            .kill_on_drop(true) // safety net: don't orphan the worker if we drop it
-            .spawn()
+            .env(
+                "QELI_EXPECTED_WORKER_FIREWALL",
+                state.config.firewall.to_string(),
+            )
+            .kill_on_drop(true);
+        if let Some(file) = startup {
+            command
+                .arg("--startup-snapshot")
+                .stdin(std::process::Stdio::from(file.try_clone()?));
+        }
+        command.spawn()
     };
 
     // Stop outbound clients concurrently with the worker. Admission closes in the
@@ -5145,6 +5781,15 @@ fn sighup_startup_only_fields(
     if startup.auth.bind_static_to_session != candidate.auth.bind_static_to_session {
         changed.push("auth.bind_static_to_session");
     }
+    if startup.firewall != candidate.firewall {
+        changed.push("server.firewall");
+    }
+    if startup.isolate_profiles != candidate.isolate_profiles {
+        changed.push("server.isolate_profiles");
+    }
+    if startup.inter_profile_allow != candidate.inter_profile_allow {
+        changed.push("server.inter_profile_allow");
+    }
     if startup.logging.level != candidate.logging.level {
         changed.push("logging.level");
     }
@@ -5202,11 +5847,13 @@ fn changed_live_profile_settings(
 /// that can be swapped without dropping live tunnels — the users database and
 /// the brute-force thresholds. Changes to profiles (bind/tun/transport) require
 /// a full restart and are reported, not silently ignored.
-async fn reload_on_sighup(state: &Arc<ServerState>) {
+async fn reload_on_sighup(state: &Arc<ServerState>) -> bool {
+    let _reload_guard = state.users_reload_lock.lock().await;
     let applied = reload_on_sighup_inner(state).await;
     state
         .last_users_reload_failed
         .store(!applied, std::sync::atomic::Ordering::Release);
+    applied
 }
 
 async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
@@ -5270,7 +5917,30 @@ async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
         log::error!("SIGHUP: {error} — keeping current auth state");
         return false;
     }
-    let db = match load_users_db_for_runtime(&new_config) {
+    if let Err(error) = ensure_profile_alias_trust(&new_config, &new_trust) {
+        log::error!("SIGHUP: {error} — keeping current auth state");
+        return false;
+    }
+    // Take the auth lease before reading the file. Otherwise a control-side
+    // password reset could commit between this read and publishing the snapshot.
+    // A rename on disk is not a running profile rename. Until the worker
+    // restarts, ACLs must resolve against the names that still own sessions.
+    let mut auth_config = new_config.clone();
+    if state.worker_tx.is_none()
+        && (state
+            .config
+            .profiles
+            .iter()
+            .any(|p| !p.previous_names.is_empty())
+            || new_config
+                .profiles
+                .iter()
+                .any(|p| !p.previous_names.is_empty()))
+    {
+        auth_config.profiles = worker_auth_profiles(&state.config, &new_config);
+    }
+    let mut auth = state.live_auth_config.write().await;
+    let db = match load_users_db_for_runtime(&auth_config) {
         Ok(db) => db,
         Err(error) => {
             log::error!(
@@ -5292,12 +5962,12 @@ async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
         // Same lock order as the control writers: auth lease, then users database.
         // A writer sees either the old accepted auth generation or the new one,
         // never the startup inline users merged into a newly reloaded database.
-        let mut auth = state.live_auth_config.write().await;
         let mut users = state.users_db.write().await;
         *auth = new_config.auth.clone();
         *users = db;
         *state.dummy_password_hashes.write().await = dummy_password_hashes;
     }
+    drop(auth);
     log::info!("SIGHUP: reloaded users database ({} users)", count);
     // The supervisor's failed_auth tracker protects panel login, not VPN auth.
     // Keep it intact and let the worker apply its own policy/session changes.
@@ -5384,7 +6054,9 @@ async fn reload_on_sighup_inner(state: &Arc<ServerState>) -> bool {
             on_disk
         );
     } else {
-        let changed = changed_live_profile_settings(&state.config, &new_config, &live);
+        let mut running = state.config.clone();
+        state.profile_overrides.lock().await.project(&mut running);
+        let changed = changed_live_profile_settings(&running, &new_config, &live);
         if !changed.is_empty() {
             log::warn!(
                 "SIGHUP: live profile settings changed on disk for {:?} — \
@@ -5744,8 +6416,10 @@ impl Drop for ProfileTeardown {
 
         // iptables first: the rules reference the interface by name, so removing them before
         // the device keeps the window where a rule points at a vanished device closed.
-        self.failures
-            .record("NAT/routing", nat::cleanup(&self.profile));
+        if self.state.config.firewall.is_managed() {
+            self.failures
+                .record("NAT/routing", nat::cleanup(&self.profile));
+        }
 
         // Stop workers before the original queue descriptors (fields of this guard) close.
         // A timed-out worker still owns its fd; report that failure, never delete by name.
@@ -6210,6 +6884,21 @@ fn setup_profile_nat(
     ifname: &str,
 ) -> anyhow::Result<(String, String)> {
     let name = pcfg.name.clone();
+    if !state.config.firewall.is_managed() {
+        if pcfg.routing.nat.enabled || pcfg.routing.forward_private {
+            log::warn!("Profile '{name}': firewall = external; saved routing.nat.enabled and routing.forward_private are not applied by Qeli");
+        }
+        if pcfg.tun.ip_mode != crate::config::server::IpMode::Ipv4
+            && matches!(
+                pcfg.routing.ipv6.mode,
+                crate::config::server::Ipv6RoutingMode::Route
+                    | crate::config::server::Ipv6RoutingMode::Nat66
+            )
+        {
+            log::warn!("Profile '{name}': firewall = external; saved IPv6 route/NAT66 settings are not applied by Qeli");
+        }
+        return Ok((String::new(), String::new()));
+    }
     // Host NAT (iptables) for full-tunnel egress. Always clear any rules we left
     // behind first (covers an unclean exit, or routing.nat toggled off then a
     // restart), then (re)install if this profile requests masquerading.
@@ -6290,7 +6979,10 @@ fn setup_profile_nat(
         }
     }
     if pcfg.routing.ipv6.mode == crate::config::server::Ipv6RoutingMode::Manual {
-        log::info!("Profile '{}': manual IPv6; firewall, forwarding, accept_ra and external routing are administrator-managed", name);
+        log::info!(
+            "Profile '{}': manual IPv6; firewall, forwarding, accept_ra and external routing are administrator-managed",
+            name
+        );
     }
     Ok((wan_ipv4, wan_ipv6))
 }
@@ -6298,6 +6990,7 @@ fn setup_profile_nat(
 /// The DNS lease can run a blocking exact-rule cleanup in Drop. The worker
 /// keeps an unadopted result in its own namespace until cancellation is joined.
 async fn setup_profile_dns_firewall(
+    firewall: crate::config::server::FirewallMode,
     profile: &str,
     tun: &str,
     pool_cidr: &str,
@@ -6305,6 +6998,9 @@ async fn setup_profile_dns_firewall(
     port: u16,
     ipv6_mode: crate::config::server::Ipv6RoutingMode,
 ) -> anyhow::Result<Option<nat::DnsInputLease>> {
+    if !firewall.is_managed() {
+        return Ok(None);
+    }
     let profile = profile.to_owned();
     let tun = tun.to_owned();
     let pool_cidr = pool_cidr.to_owned();
@@ -6313,6 +7009,30 @@ async fn setup_profile_dns_firewall(
         nat::setup_dns_firewall(&profile, &tun, &pool_cidr, &listen, port, ipv6_mode)
     })
     .await?
+}
+
+fn profile_dns_bind_error(
+    profile: &str,
+    transport: &str,
+    address: &str,
+    port: u16,
+    redirects: bool,
+    error: impl std::fmt::Display,
+) -> anyhow::Error {
+    let address = crate::util::join_host_port(address, port);
+    let hint = if redirects {
+        format!("Free port {port}, or set a different dns.port if the managed firewall can redirect port 53.")
+    } else {
+        let redirect = if port != 53 {
+            format!(" Keep the administrator-managed redirect from port 53 to {port} in sync.")
+        } else {
+            String::new()
+        };
+        format!("Free port {port} or disable the built-in DNS proxy and advertise a reachable resolver. Qeli does not install a DNS port redirect in this mode.{redirect}")
+    };
+    anyhow::anyhow!(
+        "profile '{profile}': cannot bind {transport} DNS listener on {address}: {error}. {hint}"
+    )
 }
 
 async fn run_profile_generation(
@@ -6325,6 +7045,13 @@ async fn run_profile_generation(
     startup_ready: tokio::sync::oneshot::Sender<()>,
 ) -> anyhow::Result<()> {
     let name = pcfg.name.clone();
+    let profile_policy = state
+        .inter_profile_policy
+        .as_ref()
+        .expect("profiles are started by a VPN worker")
+        .clone();
+    let external_ipv6_off = !state.config.firewall.is_managed()
+        && pcfg.routing.ipv6.mode == crate::config::server::Ipv6RoutingMode::Off;
     let ProfileServices {
         services: service_set,
         listeners: listener_set,
@@ -6498,7 +7225,7 @@ async fn run_profile_generation(
     } else {
         None
     };
-    let pool = if pcfg.tun.ip_mode == crate::config::server::IpMode::Ipv6 {
+    let mut pool = if pcfg.tun.ip_mode == crate::config::server::IpMode::Ipv6 {
         pool::IpPool::new_ipv6_only(
             &pcfg.pool.ipv6,
             tun_ipv6.expect("IPv6-only profile has a validated IPv6 TUN address"),
@@ -6514,6 +7241,21 @@ async fn run_profile_generation(
             pool.enable_ipv6(&pcfg.pool.ipv6, tun_ipv6)?;
         }
         pool
+    };
+
+    // Disabling DHCP stops new grants. Existing holds must still constrain VPN allocation.
+    let dhcp_journal = if pcfg.tun.ip_mode != crate::config::server::IpMode::Ipv6 {
+        pool::DhcpJournal::restore_ipv4(
+            &crate::state_storage::default_state_dir(),
+            &name,
+            pcfg.dhcp.enabled,
+            &mut pool,
+        )
+        .map_err(|error| {
+            anyhow::anyhow!("profile '{name}': opening DHCP lease journal: {error:#}")
+        })?
+    } else {
+        None
     };
 
     // Per-profile server identity (its own static key, bound to this interface).
@@ -6658,6 +7400,16 @@ async fn run_profile_generation(
         None
     };
 
+    let overrides = state.profile_overrides.lock().await;
+    if let Some(tables) = overrides.reservations.get(&name) {
+        pool.replace_reservations(tables.clone());
+    }
+    let limits = overrides
+        .limits
+        .get(&name)
+        .copied()
+        .unwrap_or_else(|| live_profile::Limits::from_profile(&pcfg));
+    let dns_config = overrides.dns.get(&name).unwrap_or(&pcfg.dns).clone();
     let profile = Arc::new(ProfileRuntime {
         ready: Default::default(),
         name: name.clone(),
@@ -6681,6 +7433,8 @@ async fn run_profile_generation(
             by_token: HashMap::new(),
             client_routes: Vec::new(),
         })),
+        has_client_subnets: Default::default(),
+        cross_forward: Default::default(),
         #[cfg(feature = "experimental-peer-control")]
         peer_users: state.users_db.clone(),
         #[cfg(feature = "experimental-peer-control")]
@@ -6706,17 +7460,20 @@ async fn run_profile_generation(
         )),
         admission: Arc::new(Mutex::new(())),
         rate_limiter: Arc::new(Mutex::new(RateLimiter::new(
-            pcfg.performance.connection.new_session_rate_max,
-            pcfg.performance.connection.new_session_rate_window_secs,
+            limits.rate_max,
+            limits.rate_window.as_secs(),
         ))),
+        admission_limits: tokio::sync::watch::Sender::new(limits),
+        dns_policy: tokio::sync::watch::Sender::new(dns::QueryPolicy::new(dns_config)),
         udp_buffer_counters: Arc::new(
             crate::transport_core::udp_buffer::UdpBufferCounters::default(),
         ),
+        recent_session_drops: Default::default(),
         tun_metrics: Arc::new(tun_metrics::TunMetrics::default()),
         tcp_roaming_metrics: roaming_metrics::TcpRoamingMetrics::default(),
         #[cfg(feature = "experimental-roaming")]
         udp_roaming_registry: crate::transport_core::udp_roaming::UdpRoamingRegistry::new(
-            (pcfg.performance.connection.max_clients as usize).max(1),
+            (limits.max_clients as usize).max(1),
         ),
         static_keypair,
         reality_tls_config,
@@ -6732,6 +7489,7 @@ async fn run_profile_generation(
         .write()
         .await
         .insert(name.clone(), profile.clone());
+    drop(overrides);
     teardown.registered_profile = Some(profile.clone());
 
     #[cfg(feature = "experimental-peer-control")]
@@ -7001,6 +7759,7 @@ async fn run_profile_generation(
                             ServerForwardPacket {
                                 packet: ServerTunPacket::Pooled(packet),
                                 relay: None,
+                                inter_profile: None,
                             },
                         );
                         tun_metrics.dispatch_wait.record(dispatch_started.elapsed());
@@ -7030,6 +7789,7 @@ async fn run_profile_generation(
         // dedicated TUN writer thread below.
         {
             let fwd_profile = profile.clone();
+            let profile_policy = profile_policy.clone();
             let icmp_tx = in_txs[qi].clone();
             // The address our ICMP errors come from: this profile's TUN address, i.e. the
             // hop that could not forward. Parsed once — an unparseable address just disables
@@ -7048,20 +7808,64 @@ async fn run_profile_generation(
                 .and_then(|address| address.parse::<std::net::Ipv6Addr>().ok());
             tokio::spawn(async move {
                 // Per-stream writers own recordization and encryption after this handoff.
-                while let Some(ServerForwardPacket { packet, relay }) = out_rx.recv().await {
+                while let Some(ServerForwardPacket {
+                    packet,
+                    relay,
+                    inter_profile: cross,
+                }) = out_rx.recv().await
+                {
                     let meta = match crate::protocol::ip::parse_ip_packet(&packet) {
                         Ok(meta) => meta,
                         Err(_) => continue,
                     };
                     let dest_ip = meta.destination;
+                    if let Some(handoff) = &cross {
+                        let Some(source) = handoff.source.upgrade() else {
+                            continue;
+                        };
+                        let sessions = source.sessions.read().await;
+                        if !source.ready.load(std::sync::atomic::Ordering::Acquire)
+                            || !inter_profile::peer_at(&sessions, meta.source)
+                                .is_some_and(|owner| owner.session_id == handoff.source_id)
+                        {
+                            continue;
+                        }
+                    } else if relay.is_none()
+                        && profile_policy
+                            .foreign(&fwd_profile.name, meta.source)
+                            .await
+                            .is_some()
+                    {
+                        // The kernel path is never a substitute for an authenticated
+                        // exception, including if an iroute changed while enqueued.
+                        continue;
+                    }
                     let sessions = fwd_profile.sessions.read().await;
+                    if external_ipv6_off
+                        && meta.source.is_ipv6()
+                        && relay.is_none()
+                        && !fwd_profile.tun_addresses.contains(&meta.source)
+                        && inter_profile::peer_at(&sessions, meta.source).is_none()
+                    {
+                        continue;
+                    }
                     // Exact pool-IP match first; then longest-prefix-match the client
                     // routes (iroute) so a packet to a client's extra address / LAN behind
                     // it is delivered into that client's tunnel, not dropped (#13).
-                    if let Some(session) = sessions
-                        .get_by_address(dest_ip)
-                        .or_else(|| sessions.route_lookup(dest_ip))
-                    {
+                    let target = if cross.is_some() {
+                        inter_profile::peer_at(&sessions, dest_ip)
+                    } else {
+                        sessions
+                            .get_by_address(dest_ip)
+                            .or_else(|| sessions.route_lookup(dest_ip))
+                    };
+                    if let Some(session) = target {
+                        if cross
+                            .as_ref()
+                            .is_some_and(|handoff| handoff.target_id != session.session_id)
+                        {
+                            continue;
+                        }
                         if relay.is_some_and(|handoff| {
                             !sessions.relay_handoff_is_current(handoff, meta.source, session)
                         }) {
@@ -7072,7 +7876,7 @@ async fn run_profile_generation(
                         // A → client B). Internet return traffic (external source) is
                         // unaffected. This flag was previously parsed but never enforced,
                         // so clients could always reach each other regardless.
-                        if !fwd_profile.config.routing.client_to_client {
+                        if cross.is_none() && !fwd_profile.config.routing.client_to_client {
                             let src_ip = meta.source;
                             // "Is the SOURCE a client?" has to be asked the same way the
                             // DESTINATION was resolved two lines up: pool address OR any
@@ -7109,10 +7913,31 @@ async fn run_profile_generation(
                         // Set when an oversized non-DF packet was split instead of dropped;
                         // the send below then emits the pieces in place of the original.
                         let mut fragmented: Option<Vec<ServerTunPacket>> = None;
-                        let session_mtu =
+                        let mut session_mtu =
                             session.downlink_mtu(fwd_profile.config.tun.mtu, meta.version);
+                        if cross.is_some() {
+                            session_mtu =
+                                inter_profile_mtu(session_mtu, fwd_profile.config.tun.mtu);
+                        }
                         if let Some(mtu) = session_mtu {
                             if packet.len() > mtu as usize {
+                                if let Some(handoff) = cross.as_ref().filter(|_| {
+                                    dest_ip.is_ipv6() || crate::protocol::icmp::has_df(&packet)
+                                }) {
+                                    session.dropped.record(1);
+                                    // Opposite-direction handoffs can run concurrently.
+                                    // Do not hold the destination session lock while
+                                    // resolving the source again for the ICMP reply.
+                                    drop(sessions);
+                                    reply_to_inter_profile_source(
+                                        handoff,
+                                        meta.source,
+                                        &packet,
+                                        mtu,
+                                    )
+                                    .await;
+                                    continue;
+                                }
                                 // Only DF packets get the error: without DF the origin is
                                 // entitled to expect fragmentation instead, and answering
                                 // anyway would be a lie about why it was dropped. Those are
@@ -7158,9 +7983,7 @@ async fn run_profile_generation(
                                     );
                                 }
                                 if fragmented.is_none() {
-                                    session
-                                        .dropped
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    session.dropped.record(1);
                                     continue;
                                 }
                             }
@@ -7186,23 +8009,15 @@ async fn run_profile_generation(
                                 // bounded plaintext so boundaries can be changed without
                                 // crossing bonded streams.
                                 let Some(mut queued) = wire_pool.try_acquire() else {
-                                    session
-                                        .dropped
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    session.dropped.record(1);
                                     continue;
                                 };
                                 if packet.len() > queued.capacity() {
-                                    session
-                                        .dropped
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    session.dropped.record(1);
                                     continue;
                                 }
                                 queued.as_vec_mut().extend_from_slice(packet);
-                                if writer.try_send(queued).is_err() {
-                                    session
-                                        .dropped
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                }
+                                session.queue_downlink(&writer, queued);
                             }
                         }
                     }
@@ -7381,6 +8196,10 @@ async fn run_profile_generation(
         return Err(e);
     }
 
+    let _ = profile
+        .cross_forward
+        .set(direct_out_txs.iter().map(mpsc::Sender::downgrade).collect());
+
     // DNS proxy (per-profile)
     if pcfg.dns.enabled {
         let mut primary_dns_cfg = pcfg.dns.clone();
@@ -7396,6 +8215,7 @@ async fn run_profile_generation(
         // A manual IPv6 profile leaves DNS INPUT/REDIRECT rules to the administrator
         // too. Managed IPv6 and IPv4 still require verified access before advertising DNS.
         if let Some(lease) = setup_profile_dns_firewall(
+            state.config.firewall,
             &name,
             &ifname,
             primary_dns_pool,
@@ -7408,7 +8228,6 @@ async fn run_profile_generation(
             teardown.dns_input_leases.push(lease);
         }
 
-        let dns_cfg = primary_dns_cfg.clone();
         let name_dns = name.clone();
         let dns_listen = crate::util::join_host_port(&primary_dns_cfg.listen, primary_dns_cfg.port);
         // BIND FIRST, before the profile is allowed to advertise this resolver. The bind used
@@ -7418,70 +8237,47 @@ async fn run_profile_generation(
         // too. Failing the profile here is the difference between "DNS is misconfigured, and it
         // says so" and "the internet is broken for every client, silently".
         // (Audit 2026-08-01, §4.)
-        let dns_socket = match dns::bind_dns_proxy(&primary_dns_cfg).await {
-            Ok(s) => s,
-            Err(e) => anyhow::bail!(
-                "profile '{}': {e}. Clients of this profile would be pushed {} as their                  resolver and get NO name resolution. Free the port (`ss -lunp | grep ':53 '`)                  or set a different dns.port — the tunnel bridges 53 to it automatically.",
-                name,
-                dns_listen
-            ),
+        let primary_dns_redirects = state.config.firewall.is_managed()
+            && (pcfg.tun.ip_mode != crate::config::server::IpMode::Ipv6
+                || pcfg.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Manual);
+        let primary_bind_error = |transport, error: anyhow::Error| {
+            profile_dns_bind_error(
+                &name,
+                transport,
+                &primary_dns_cfg.listen,
+                primary_dns_cfg.port,
+                primary_dns_redirects,
+                error,
+            )
         };
+        let dns_socket = dns::bind_dns_proxy(&primary_dns_cfg)
+            .await
+            .map_err(|error| primary_bind_error("UDP", error))?;
         // The TCP half, bound with the same fail-early treatment. RFC 7766 requires a resolver
         // to serve TCP, and it is where a client goes after a truncated UDP answer — so a
         // missing listener is not a degraded mode, it is a resolver that cannot answer anything
         // large. (Audit 2026-08-01, §10.)
-        let dns_tcp = match dns::bind_dns_proxy_tcp(&primary_dns_cfg).await {
-            Ok(l) => l,
-            Err(e) => anyhow::bail!(
-                "profile '{}': {e}. Clients that receive a truncated answer retry over TCP \
-                 (RFC 7766), so without this listener every oversized lookup fails. Free the \
-                 port (`ss -ltnp | grep ':{}'`) or set a different dns.port.",
-                name,
-                pcfg.dns.port
-            ),
-        };
-        // ONE cache, blocklist and upstream-preference shared by both transports AND both
-        // listener families: duplicate state doubles upstream traffic and lets the same name
-        // answer differently depending on whether the client reached the IPv4 or IPv6 listener.
-        let dns_cache = dns::new_cache();
-        let dns_pref = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let dns_blocklist = dns::compile_blocklist(&pcfg.dns.blocklist);
+        let dns_tcp = dns::bind_dns_proxy_tcp(&primary_dns_cfg)
+            .await
+            .map_err(|error| primary_bind_error("TCP", error))?;
+        // Both transports and families use the same policy generation.
         {
-            let cfg_tcp = primary_dns_cfg.clone();
-            let cache_tcp = dns_cache.clone();
-            let pref_tcp = dns_pref.clone();
-            let blocklist_tcp = dns_blocklist.clone();
+            let policy = profile.dns_policy.clone();
             let dns_tasks = tasks.clone();
             let label = format!("profile '{name}' DNS proxy (TCP)");
             service_set.spawn(async move {
-                dns::run_dns_proxy_tcp(
-                    cfg_tcp,
-                    dns_tcp,
-                    cache_tcp,
-                    pref_tcp,
-                    blocklist_tcp,
-                    dns_tasks,
-                )
-                .await
-                .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
+                dns::run_dns_proxy_tcp(policy, dns_tcp, dns_tasks)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
             });
         }
         let dns_tasks = tasks.clone();
         let label = format!("profile '{name_dns}' DNS proxy (UDP) on {dns_listen}");
-        let cache_udp = dns_cache.clone();
-        let pref_udp = dns_pref.clone();
-        let blocklist_udp = dns_blocklist.clone();
+        let policy = profile.dns_policy.clone();
         service_set.spawn(async move {
-            dns::run_dns_proxy(
-                dns_cfg,
-                dns_socket,
-                cache_udp,
-                pref_udp,
-                blocklist_udp,
-                dns_tasks,
-            )
-            .await
-            .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
+            dns::run_dns_proxy(policy, dns_socket, dns_tasks)
+                .await
+                .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
         });
         if pcfg.tun.ip_mode == crate::config::server::IpMode::Dual {
             let listen_ipv6 =
@@ -7489,6 +8285,7 @@ async fn run_profile_generation(
                     anyhow::anyhow!("profile '{}': missing dns.listen_ipv6", name)
                 })?;
             if let Some(lease) = setup_profile_dns_firewall(
+                state.config.firewall,
                 &name,
                 &ifname,
                 &pcfg.pool.ipv6.cidr,
@@ -7502,40 +8299,48 @@ async fn run_profile_generation(
             }
             let mut ipv6_dns_cfg = pcfg.dns.clone();
             ipv6_dns_cfg.listen = listen_ipv6.clone();
-            let udp = dns::bind_dns_proxy(&ipv6_dns_cfg).await?;
-            let tcp = dns::bind_dns_proxy_tcp(&ipv6_dns_cfg).await?;
+            let ipv6_dns_redirects = state.config.firewall.is_managed()
+                && pcfg.routing.ipv6.mode != crate::config::server::Ipv6RoutingMode::Manual;
+            let ipv6_bind_error = |transport, error: anyhow::Error| {
+                profile_dns_bind_error(
+                    &name,
+                    transport,
+                    &listen_ipv6,
+                    ipv6_dns_cfg.port,
+                    ipv6_dns_redirects,
+                    error,
+                )
+            };
+            let udp = dns::bind_dns_proxy(&ipv6_dns_cfg)
+                .await
+                .map_err(|error| ipv6_bind_error("UDP", error))?;
+            let tcp = dns::bind_dns_proxy_tcp(&ipv6_dns_cfg)
+                .await
+                .map_err(|error| ipv6_bind_error("TCP", error))?;
             {
-                let cfg = ipv6_dns_cfg.clone();
-                let cache = dns_cache.clone();
-                let preference = dns_pref.clone();
-                let blocklist = dns_blocklist.clone();
+                let policy = profile.dns_policy.clone();
                 let dns_tasks = tasks.clone();
                 let label = format!("profile '{name}' IPv6 DNS proxy (TCP)");
                 service_set.spawn(async move {
-                    dns::run_dns_proxy_tcp(cfg, tcp, cache, preference, blocklist, dns_tasks)
+                    dns::run_dns_proxy_tcp(policy, tcp, dns_tasks)
                         .await
                         .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
                 });
             }
             let dns_tasks = tasks.clone();
             let label = format!("profile '{name}' IPv6 DNS proxy (UDP) on {listen_ipv6}");
+            let policy = profile.dns_policy.clone();
             service_set.spawn(async move {
-                dns::run_dns_proxy(
-                    ipv6_dns_cfg,
-                    udp,
-                    dns_cache,
-                    dns_pref,
-                    dns_blocklist,
-                    dns_tasks,
-                )
-                .await
-                .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
+                dns::run_dns_proxy(policy, udp, dns_tasks)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
             });
         }
     }
 
     // DHCP server (per-profile)
     if pcfg.dhcp.enabled {
+        let journal = dhcp_journal.expect("an enabled DHCP server has an IPv4 lease journal");
         // Same helper `validate_profiles` uses, so the runtime cannot resolve a different
         // pool than the one that was validated. (Audit 2026-07-27, C9.)
         let server_ip: std::net::Ipv4Addr = pcfg
@@ -7549,30 +8354,20 @@ async fn run_profile_generation(
         let subnet_mask = profile_subnet
             .expect("DHCPv4 is rejected for IPv6-only profiles")
             .netmask;
-        let dhcp_dns: Vec<std::net::Ipv4Addr> = if pcfg.dns.enabled {
-            vec![server_ip]
-        } else {
-            // DHCP must follow this profile's configured resolver policy. Hard-coding public
-            // resolvers here leaked client DNS away from private/split-horizon deployments.
-            pcfg.dns
-                .push_servers
-                .iter()
-                .filter_map(|value| value.parse::<std::net::Ipv4Addr>().ok())
-                .collect()
-        };
         let dhcp_listen = dhcp_bind_spec(&pcfg)?;
 
-        let dhcp_server = Arc::new(dhcp::DhcpServer::new(
+        let dhcp_server = dhcp::DhcpServer::new(
             server_ip,
             subnet_mask,
             server_ip,
-            dhcp_dns,
+            profile.dns_policy.clone(),
             pcfg.dhcp.domain_name.clone(),
             pcfg.dhcp.lease_time_secs,
             pool_start,
             pool_end,
             profile.pool.clone(),
-        ));
+        )
+        .with_journal(journal);
         // BIND FIRST, before the profile is allowed to claim it serves DHCP. This used to be
         // spawn-and-forget with the bind inside the task, so a taken port, a bad address or a
         // refused `set_broadcast` left the profile "running" while every client connected and
@@ -7594,7 +8389,7 @@ async fn run_profile_generation(
         );
         let label = format!("profile '{name}' DHCP server on {dhcp_listen}");
         service_set.spawn(async move {
-            dhcp_server
+            Arc::new(dhcp_server)
                 .run(&dhcp_listen, dhcp_socket)
                 .await
                 .map_err(|error| anyhow::anyhow!("{label} failed: {error}"))
@@ -7618,7 +8413,8 @@ async fn run_profile_generation(
             Some(addr) => listeners.push((addr, primary_transport)),
             None => log::error!(
                 "Profile '{}': ignoring malformed listen '{}' (want a bare `addr:port` on the profile's transport)",
-                name, spec
+                name,
+                spec
             ),
         }
     }
@@ -7723,6 +8519,7 @@ async fn run_profile_generation(
         let decoy_refused = decoy_refused.clone();
         let in_txs = in_txs.clone();
         let direct_out_txs = direct_out_txs.clone();
+        let profile_policy = profile_policy.clone();
         let tun_write_pool = tun_write_pool.clone();
         let pcfg = pcfg.clone();
         let name = name.clone();
@@ -7761,8 +8558,7 @@ async fn run_profile_generation(
                         };
 
                         {
-                            let mut rl = profile.rate_limiter.lock().await;
-                            if !rl.check_and_record(addr.ip()) {
+                            if !profile.admit_new_connection(addr.ip()).await {
                                 log::warn!(
                                     "Rate limit exceeded for {} on profile '{}'",
                                     addr.ip(),
@@ -7814,6 +8610,9 @@ async fn run_profile_generation(
                                 sender: in_txs[queue].clone(),
                                 forwarder: direct_out_txs[queue].clone(),
                                 pool: tun_write_pool.clone(),
+                                profile_policy: profile_policy.clone(),
+                                cross_source: Arc::downgrade(&profile),
+                                external_ipv6_off,
                             }
                         };
                         let use_reality = pcfg.obfuscation.tls.reality_proxy.enabled;
@@ -7953,6 +8752,9 @@ async fn run_profile_generation(
                             sender: in_txs[wid % in_txs.len()].clone(),
                             forwarder: direct_out_txs[wid % direct_out_txs.len()].clone(),
                             pool: tun_write_pool.clone(),
+                            profile_policy: profile_policy.clone(),
+                            cross_source: Arc::downgrade(&profile),
+                            external_ipv6_off,
                         };
                         let worker_tasks = profile_tasks.clone();
                         let worker_id = udp_worker_base.checked_add(wid).ok_or_else(|| {
@@ -8368,6 +9170,113 @@ mod tests {
         crate::config::parse_server_config(&ini).expect("fixture INI must parse")
     }
 
+    #[test]
+    fn pending_rename_acl_does_not_revoke_running_sessions_or_borrow_other_names() {
+        let current =
+            crate::config::parse_server_config("[profile:office]\n[profile:backup]\n").unwrap();
+        let mut pending = current.clone();
+        pending.profiles[0].name = "new-office".into();
+        pending.profiles[0].previous_names = vec!["office".into(), "backup".into()];
+        pending.profiles[0].identity_key = Some(profile_identity_path(&current.profiles[0]));
+        let active = ServerConfig {
+            profiles: worker_auth_profiles(&current, &pending),
+            ..current
+        };
+        let mut db = UsersDb {
+            users: vec![crate::config::users::UserEntry {
+                profiles: vec!["new-office".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        project_user_profile_names(&active, &mut db);
+        assert_eq!(db.users[0].profiles, ["office"]);
+        assert!(!active.profiles[0]
+            .previous_names
+            .iter()
+            .any(|name| name == "backup"));
+        assert!(pending.validate_profile_aliases().is_err());
+    }
+
+    #[test]
+    fn inter_profile_mtu_uses_the_recipient_tun_ceiling_without_a_report() {
+        assert_eq!(inter_profile_mtu(None, 1280), Some(1280));
+        assert_eq!(inter_profile_mtu(Some(1280), 1400), Some(1280));
+        assert_eq!(inter_profile_mtu(Some(1400), 1280), Some(1280));
+        assert_eq!(inter_profile_mtu(None, 0), None);
+    }
+
+    #[test]
+    fn external_dns_bind_error_does_not_offer_an_unavailable_redirect() {
+        for transport in ["TCP", "UDP"] {
+            let error =
+                profile_dns_bind_error("office", transport, "fd42::1", 53, false, "address in use")
+                    .to_string();
+            assert!(error.contains(&format!("{transport} DNS listener on [fd42::1]:53")));
+            assert!(error.contains("address in use"));
+            assert!(error.contains("Free port 53 or disable"));
+            assert!(!error.contains("different dns.port"));
+        }
+        let managed =
+            profile_dns_bind_error("office", "TCP", "10.0.0.1", 5300, true, "address in use")
+                .to_string();
+        assert!(managed.contains("10.0.0.1:5300"));
+        assert!(managed.contains("different dns.port"));
+        let manual =
+            profile_dns_bind_error("office", "TCP", "fd42::1", 5353, false, "address in use")
+                .to_string();
+        assert!(manual.contains("Free port 5353"));
+        assert!(manual.contains("redirect from port 53 to 5353"));
+        assert!(!manual.contains("Free port 53 or"));
+    }
+
+    #[test]
+    fn external_firewall_accepts_saved_nat_and_forwarding_but_not_implicit_firewall_work() {
+        use crate::config::server::{FirewallMode, IpMode};
+        let mut config = cfg_with("fake-tls", "tcp");
+        config.firewall = FirewallMode::External;
+        {
+            let profile = &mut config.profiles[0];
+            profile.routing.nat.enabled = true;
+            profile.routing.forward_private = true;
+            profile.routing.client_to_client = true;
+        }
+        validate_profiles(&config).unwrap();
+        let routing = &config.profiles[0].routing;
+        assert!(routing.nat.enabled && routing.forward_private && routing.client_to_client);
+
+        let mut hooks = config.clone();
+        hooks.profiles[0].routing.post_up = "fixture".into();
+        assert!(validate_profiles(&hooks)
+            .unwrap_err()
+            .to_string()
+            .contains("post_up"));
+        let mut v6 = config.clone();
+        v6.profiles[0].tun.ipv6_address = Some("fd43:69:21::1".into());
+        v6.profiles[0].pool.ipv6.cidr = "fd43:69:21::/64".into();
+        v6.profiles[0].routing.ipv6.mode = crate::config::server::Ipv6RoutingMode::Nat66;
+        for mode in [IpMode::Dual, IpMode::Ipv6] {
+            v6.profiles[0].tun.ip_mode = mode;
+            validate_profiles(&v6).unwrap();
+            assert!(
+                v6.profiles[0].routing.nat.enabled,
+                "stored NAT44 stays intact"
+            );
+        }
+        let mut tap = config.clone();
+        tap.profiles[0].tun.device_type = "tap".into();
+        assert!(validate_profiles(&tap)
+            .unwrap_err()
+            .to_string()
+            .contains("device_type = tun"));
+        config.profiles[0].dns.enabled = true;
+        config.profiles[0].dns.port = 5353;
+        assert!(validate_profiles(&config)
+            .unwrap_err()
+            .to_string()
+            .contains("dns.port = 53"));
+    }
+
     /// The same fixture with the address fields under test made settable.
     fn cfg_addr(tun_address: &str, pool_cidr: &str) -> ServerConfig {
         let ini = format!(
@@ -8384,6 +9293,26 @@ mod tests {
              perf.connection.handshake_timeout_secs = 10\n"
         );
         crate::config::parse_server_config(&ini).expect("fixture INI must parse")
+    }
+
+    #[test]
+    fn validate_profiles_rejects_an_active_recordizer_that_cannot_carry_the_mtu() {
+        let mut cfg = cfg_with("fake-tls", "tcp");
+        let recordizer = &mut cfg.profiles[0].obfuscation.recordizer;
+        recordizer.policy = "prefer".into();
+        recordizer.fragment.enabled = false;
+        recordizer.record.max_payload_bytes = 1200;
+        let err = validate_profiles(&cfg).unwrap_err().to_string();
+        assert!(err.contains("profile 'p': tunnel MTU 1400"), "{err}");
+
+        let recordizer = &mut cfg.profiles[0].obfuscation.recordizer;
+        recordizer.fragment.enabled = true;
+        recordizer.fragment.max_reassembly_bytes = 1024;
+        let err = validate_profiles(&cfg).unwrap_err().to_string();
+        assert!(err.contains("max_reassembly_bytes"), "{err}");
+
+        cfg.profiles[0].obfuscation.recordizer.policy = "off".into();
+        validate_profiles(&cfg).unwrap();
     }
 
     #[test]
@@ -9188,7 +10117,10 @@ pool.cidr = 10.{net}.0.0/24
             // from a live server's log, or not at all. (Audit 2026-07-30, #6.)
             ("listen without a port", "listen = 0.0.0.0\n"),
             ("listen with port 0", "listen = 0.0.0.0:0\n"),
-            ("listen with a bare IPv6 (needs brackets)", "listen = ::1:443\n"),
+            (
+                "listen with a bare IPv6 (needs brackets)",
+                "listen = ::1:443\n",
+            ),
             ("listen with a non-numeric port", "listen = 0.0.0.0:https\n"),
             (
                 "padding min > max",
@@ -10282,9 +11214,12 @@ pool.cidr = 10.{net}.0.0/24
         assert_eq!(state.users_db.read().await.users[0].username, "alice");
         assert_eq!(state.failed_auth.lock().await.thresholds(), before);
         assert!(state.failed_auth.lock().await.user_tarpit("admin") > Duration::ZERO);
-        tx.try_send(WorkerCmd::Restart).unwrap();
+        tx.try_send(WorkerCmd::Restart(
+            read_config_source(&path).unwrap().seal_startup().unwrap(),
+        ))
+        .unwrap();
         reload_on_sighup(&state).await;
-        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::Restart)));
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::Restart(_))));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -10418,6 +11353,57 @@ pool.cidr = 10.{net}.0.0/24
     }
 
     #[test]
+    fn profile_reservations_only_override_legacy_on_their_profile_and_family() {
+        use crate::config::server::{IpMode, ProfileConfig};
+        use crate::config::users::UserEntry;
+
+        let mut first = ProfileConfig::baseline();
+        first.name = "first".into();
+        first.tun.ip_mode = IpMode::Dual;
+        first.tun.ipv6_address = Some("fd71:e1:1234:1::1".into());
+        first.pool.ipv6.cidr = "fd71:e1:1234:1::/64".into();
+        first
+            .pool
+            .static_reservations
+            .insert("alice".into(), "10.9.0.11".into());
+        let mut second = first.clone();
+        second.name = "second".into();
+        second.pool.static_reservations.clear();
+        let mut config = ServerConfig {
+            profiles: vec![first, second],
+            ..Default::default()
+        };
+        let users = UsersDb {
+            users: vec![UserEntry {
+                username: "alice".into(),
+                enabled: true,
+                static_ip: Some("10.9.0.10".into()),
+                static_ipv6: Some("fd71:e1:1234:1::10".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        validate_static_address_sources(&config, &users).unwrap();
+        config.profiles[1].tun.address = "10.10.0.1".into();
+        config.profiles[1].pool.cidr = "10.10.0.0/24".into();
+        assert!(validate_static_address_sources(&config, &users).is_err());
+        config.profiles[1]
+            .pool
+            .static_reservations
+            .insert("alice".into(), "10.10.0.11".into());
+        validate_static_address_sources(&config, &users).unwrap();
+        config.profiles[1].tun.ipv6_address = Some("fd71:e1:1234:2::1".into());
+        config.profiles[1].pool.ipv6.cidr = "fd71:e1:1234:2::/64".into();
+        assert!(validate_static_address_sources(&config, &users).is_err());
+        config.profiles[1]
+            .pool
+            .ipv6
+            .static_reservations
+            .insert("alice".into(), "fd71:e1:1234:2::11".into());
+        validate_static_address_sources(&config, &users).unwrap();
+    }
+
+    #[test]
     fn static_user_addresses_and_profile_reservations_are_validated_together() {
         use crate::config::server::{IpMode, ProfileConfig};
         use crate::config::users::UserEntry;
@@ -10468,18 +11454,17 @@ pool.cidr = 10.{net}.0.0/24
                 username: "alice".into(),
                 enabled: true,
                 static_ip: Some("10.9.0.60".into()),
+                static_ipv6: Some("fd71:e1:1234:1::60".into()),
                 ..Default::default()
             }],
             ..Default::default()
         };
-        let error = validate_static_address_sources(&config, &overrides_own_reservation)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("silently override"), "{error}");
+        validate_static_address_sources(&config, &overrides_own_reservation)
+            .expect("profile reservations override the legacy addresses for both families");
 
         let steals_another_reservation = UsersDb {
             users: vec![UserEntry {
-                username: "alice".into(),
+                username: "charlie".into(),
                 enabled: true,
                 static_ipv6: Some("fd71:e1:1234:1::51".into()),
                 ..Default::default()

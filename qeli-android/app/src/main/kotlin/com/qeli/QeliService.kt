@@ -176,6 +176,7 @@ class VpnServiceImpl : VpnService() {
         const val ACTION_REEVALUATE_TRUSTED = "com.qeli.REEVALUATE_TRUSTED_WIFI"
         const val EXTRA_CONFIG = "config"
         const val BROADCAST_STATUS = "com.qeli.STATUS"
+        const val BROADCAST_CONNECTION_PHASE = "com.qeli.CONNECTION_PHASE"
         const val EXTRA_STATUS = "status"
         const val EXTRA_ERROR = "error"
         const val EXTRA_LOG = "log"
@@ -751,7 +752,7 @@ class VpnServiceImpl : VpnService() {
         synchronized(diagnosticLogLock) { diagnosticLogClosed = false }
         val prefs = getSharedPreferences(MainActivity.PREFS_STATE, Context.MODE_PRIVATE)
         val existing = diagnosticSessionId()
-        diagnosticJournal.setRetainLastError(prefs.getBoolean(MainActivity.PREF_RETAIN_ERROR_REPORT, false))
+        diagnosticJournal.initializeRetention(prefs.getBoolean(MainActivity.PREF_RETAIN_ERROR_REPORT, false))
         val hasLiveController = transportCore != null || vpnInterface != null ||
             transportJob?.isActive == true || pausedByTrustedWifi || trustedPauseInFlight
         val createNew = existing.isBlank() || (!redelivered && !hasLiveController)
@@ -3114,7 +3115,7 @@ class VpnServiceImpl : VpnService() {
 
     private suspend fun finishDiagnosticSession(terminalError: Boolean): Boolean {
         val prefs = getSharedPreferences(MainActivity.PREFS_STATE, Context.MODE_PRIVATE)
-        diagnosticJournal.setRetainLastError(prefs.getBoolean(MainActivity.PREF_RETAIN_ERROR_REPORT, false))
+        diagnosticJournal.initializeRetention(prefs.getBoolean(MainActivity.PREF_RETAIN_ERROR_REPORT, false))
         // Error details must remain in the visible and persistent journal. The preference
         // applies to ordinary stops; it must not turn a failed Connect into an empty Log tab.
         val clearCurrent = !terminalError && prefs.getBoolean(MainActivity.PREF_CLEAR_LOG_ON_DISCONNECT,
@@ -3137,6 +3138,7 @@ class VpnServiceImpl : VpnService() {
     }
 
     private fun broadcastStatus(status: String, error: String? = null, logsCleared: Boolean = false) {
+        val previous = liveStatus
         if (status != STATUS_STATS) {
             liveStatus = status
             if (status != STATUS_CONNECTED) {
@@ -3154,6 +3156,13 @@ class VpnServiceImpl : VpnService() {
             }
             error?.let { putExtra(EXTRA_ERROR, it) }
         })
+        publishShortcutPhase(previous)
+    }
+
+    private fun publishShortcutPhase(previous: String) {
+        if (previous != liveStatus) {
+            sendBroadcast(Intent(BROADCAST_CONNECTION_PHASE).setPackage(packageName))
+        }
     }
 
     private fun broadcastLog(msg: String, level: String = "info") = synchronized(diagnosticLogLock) {
@@ -3849,6 +3858,7 @@ class VpnServiceImpl : VpnService() {
         liveBytesUp = 0L
         liveBytesDown = 0L
         if (attemptConnectedAt < 0) attemptConnectedAt = SystemClock.elapsedRealtime()
+        val previous = liveStatus
         liveStatus = STATUS_CONNECTED
         sendBroadcast(Intent(BROADCAST_STATUS).apply {
             setPackage(packageName)
@@ -3856,6 +3866,7 @@ class VpnServiceImpl : VpnService() {
             putExtra(EXTRA_IP, clientIp)
             putExtra(EXTRA_GATEWAY, tunnelGateway)
         })
+        publishShortcutPhase(previous)
         showNotification(s(R.string.notif_connected, clientIp))
     }
 }

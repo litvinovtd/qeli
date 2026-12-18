@@ -2,6 +2,8 @@ package com.qeli
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -70,21 +72,22 @@ bind_static = false
 reconnect = false
 timeout = 30
 """
- private fun launch(peer: StallPeer): ActivityScenario<MainActivity> {
+ private fun launch(peer: StallPeer, configure: Intent.() -> Unit = {}): ActivityScenario<MainActivity> {
   val raw = JSONObject().put("active", 0).put("profiles", JSONArray().put(
    JSONObject().put("name", "permission fixture").put("cfg", text(peer)))).toString()
   assertTrue(ProfileStore.open(context).edit().putString("profiles_json", raw).commit())
-  return ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).also { scenario = it }
+  return ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).apply(configure))
+   .also { scenario = it }
  }
  private fun call(activity: MainActivity, name: String) = MainActivity::class.java.getDeclaredMethod(name)
   .apply { isAccessible = true }.invoke(activity)
- private fun grantNotification(activity: MainActivity) {
+ private fun dispatchNotificationResult(activity: MainActivity, granted: Boolean = true) {
   // Registration order: VPN #0, import #1, QR #2, notification #3; use actual registry.
   val registry = activity.activityResultRegistry
   val codes = androidx.activity.result.ActivityResultRegistry::class.java.getDeclaredField("mKeyToRc")
    .apply { isAccessible = true }.get(registry) as Map<*, *>
   val code = codes["activity_rq#3"] as Int
-  assertTrue(registry.dispatchResult(code, true))
+  assertTrue(registry.dispatchResult(code, granted))
  }
  private fun awaitNotification(activity: MainActivity, peer: StallPeer) {
     // Seed the pending phase without a modal PermissionController window. The actual
@@ -114,7 +117,7 @@ timeout = 30
    await("cancel did not finish before delayed callback") {
     service() == null && VpnServiceImpl.liveStatus == VpnServiceImpl.STATUS_DISCONNECTED
    }
-   activity.onActivity { grantNotification(it) }
+   activity.onActivity { dispatchNotificationResult(it) }
    assertFalse("late permission result started cancelled VPN", peer.hello.await(3, TimeUnit.SECONDS))
    await("cancel did not leave service stopped") { service() == null }
    assertFalse(context.getSharedPreferences(MainActivity.PREFS_STATE, Context.MODE_PRIVATE)
@@ -128,7 +131,7 @@ timeout = 30
     val profiles = MainActivity::class.java.getDeclaredField("profiles").apply { isAccessible = true }.get(activity) as List<*>
     val profile = profiles[0]!!
     profile.javaClass.getDeclaredField("text").apply { isAccessible = true }.set(profile, text(replacement))
-    grantNotification(activity)
+    dispatchNotificationResult(activity)
    }
    val started = original.hello.await(6, TimeUnit.SECONDS)
    assertTrue("original profile not started; replacementHello=${replacement.hello.count == 0L}", started)
@@ -142,8 +145,40 @@ timeout = 30
     awaitNotification(owner, peer)
    }
    activity.recreate()
-   activity.onActivity { grantNotification(it) }
+   activity.onActivity { dispatchNotificationResult(it) }
    assertTrue("recreated activity lost pending connect", peer.hello.await(6, TimeUnit.SECONDS))
+  }
+ }
+
+ @Test fun notificationDenialStillStartsConsentedVpn() {
+  StallPeer().use { peer ->
+   launch(peer).onActivity { activity ->
+    awaitNotification(activity, peer)
+    dispatchNotificationResult(activity, granted = false)
+   }
+   assertTrue("notification denial blocked consented VPN", peer.hello.await(6, TimeUnit.SECONDS))
+  }
+ }
+
+ @Test fun coldImportWithLaunchAutoconnectEnabledWaitsForTheUser() {
+  assertTrue(context.getSharedPreferences(MainActivity.PREFS_STATE, Context.MODE_PRIVATE).edit()
+   .putBoolean(MainActivity.PREF_AUTO_CONNECT_LAUNCH, true).commit())
+  StallPeer().use { peer ->
+   val link = Uri.parse("qeli://entry-regression-fixture")
+   launch(peer) {
+    action = Intent.ACTION_VIEW
+    data = link
+   }.onActivity { activity ->
+    assertEquals(link, activity.intent.data)
+    assertEquals(activity.getString(R.string.disconnected),
+     activity.findViewById<TextView>(R.id.tvStatus).text.toString())
+   }
+   await("import confirmation did not open") {
+    val title = context.getString(R.string.import_profile_title)
+    instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(title)
+     ?.isNotEmpty() == true
+   }
+   assertFalse("a cold import started the old profile", peer.hello.await(1, TimeUnit.SECONDS))
   }
  }
 }

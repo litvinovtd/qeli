@@ -45,8 +45,8 @@ class DockerBuildInputTests(unittest.TestCase):
 
     def test_latest_is_promoted_only_after_checks_and_attestation(self):
         workflow = (ROOT / ".github/workflows/docker-publish.yml").read_text(encoding="utf8")
-        self.assertIn("tags: ${{ steps.version_tags.outputs.tags }}", workflow)
-        self.assertIn("grep -v ':latest$'", workflow)
+        self.assertIn("tags: ${{ steps.build_tag.outputs.tag }}", workflow)
+        self.assertIn('tag=$IMAGE:sha-$(git rev-parse HEAD)', workflow)
         checks = workflow.index("name: Run exact published image on all three architectures")
         attest = workflow.index("- uses: actions/attest-build-provenance@")
         promote = workflow.index("name: Promote verified latest")

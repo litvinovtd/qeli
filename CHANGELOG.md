@@ -4,7 +4,368 @@
 (Linux/OpenWrt, Android, iOS, Windows и macOS). Бинарные артефакты публикуются во
 вкладке **GitHub Releases** (в git не коммитятся — см. `.gitignore`).
 
-## [0.8.6] — не выпущен
+## [0.8.7] — не выпущен
+
+### Русский
+
+- **Рабочие и сохранённые настройки.** Статус профиля и диагностика транспорта
+  показывают источник настроек, ожидающий перезапуск и состояние «неизвестно».
+  OpenAPI RU/EN описывает эти поля, счётчики обработки пакетов, применение
+  настроек на ходу, резервации IP и детали журнала администратора.
+- **Журнал и обновление.** Начатые операции остаются в журнале после разрыва
+  HTTP-запроса, URL webhook скрываются и в прежних записях. Обновление Docker
+  Compose сверяет модель запущенного сервиса и отказывается от автоотката при
+  её изменении. iOS сохраняет намерение подключения после записи системных
+  настроек, когда On Demand уже может запустить VPN.
+
+- **Веб-панель.** Единые локально поставляемые компоненты daisyUI: компактные
+  поля и кнопки, согласованные диалоги и адаптивные формы в светлой и тёмной темах.
+  Настройки языка и темы доступны на экране входа и в боковом меню. В редакторе
+  исключений изоляции профили и учётные записи выбираются из списков.
+- **Журнал действий администратора.** Постраничный просмотр сохранённых операций
+  с изменёнными полями «до / после». Секреты скрываются, объём данных ограничен;
+  отклонённая запись не отображается как применённая.
+
+- **Сервер: внешнее управление фаерволом.** `[server] firewall = external` позволяет
+  запустить IPv4, IPv6 или dual-stack TUN без `SO_NETNS_COOKIE` при чистых журналах.
+  Qeli сохраняет настройки NAT и форвардинга, но не применяет их; IPv6 `off`
+  блокирует транзит без ip6tables. Политика `client_to_client` не меняется.
+  Штатный режим остаётся по умолчанию.
+
+- **Изоляция между профилями.** `[server] isolate_profiles = true` блокирует
+  межпрофильный IPv4/IPv6 в самом Qeli. Без ключа сохраняется маршрутизация
+  0.8.6; в новом шаблоне изоляция включена явно. `inter_profile_allow` разрешает
+  обмен выбранным парам «профиль/логин». Кнопки исключений совместимы со строгой CSP.
+  Перед удалением или повторным созданием учётки надо убрать её исключения:
+  работающий воркер не передаёт разрешение новой учётке.
+
+- **Откат Docker на 0.8.6.** Готовность восстановленного VPN-воркера проверяется
+  утилитой из нового образа, если старый образ ещё не содержит команду `server-ready`.
+
+- **Аудит внешнего фаервола и изоляции.** Уведомления о превышении MTU
+  возвращаются прямо исходной сессии разрешённой пары. `client_subnet` больше
+  не может перекрыть VPN-пул другого профиля. Docker включает IPv4-форвардинг
+  только после проверки владения сетью в `managed`; диагностика конфликтов DNS
+  учитывает `external`. При удалении или переименовании профиля панель показывает
+  затронутые исключения и не переносит их без явного выбора.
+
+- **Переименование и маршруты за пирами.** Панель сохраняет ключ профиля и
+  пользовательские права при переименовании. При пересечении сетей за пирами
+  приоритет у профиля отправителя; неоднозначные чужие назначения блокируются.
+  Bootstrap Docker использует штатную аренду IPv4-форвардинга, а ошибка DNS
+  в IPv6 `manual` подсказывает фактический порт.
+
+- **Панель: выбор режима фаервола.** В «Конфигурация → Форма → Общие настройки»
+  можно выбрать `managed` или `external`. При сохранённом изменении панель
+  показывает, что нужен полный перезапуск Qeli (в контейнере — перезапуск контейнера).
+
+- **Панель: исправления по аудиту.** Без JavaScript форма входа не передаёт пароль
+  в URL. Подключение профиля и отзыв или перевыпуск токена проверяют показанную
+  ревизию. Уточнены предупреждения о сбое воркера и частичном восстановлении,
+  восстановление из истории не сбрасывает скрытые черновики. Исправлены обновление
+  политики блокировок, примеры API, копирование и управление переключателями с клавиатуры.
+
+- **Панель: предупреждения о потерях за последние 60 секунд.** Карточка и фильтр
+  «Требуют внимания» учитывают новые отбрасывания, в том числе из уже завершившихся
+  сессий. Накопительный счётчик текущих сессий остался в деталях. Критические ошибки
+  не скрываются по таймеру. При остановке опроса устаревшие потери не считаются
+  текущими, а сбой отдельного профиля виден даже при работающем VPN-воркере.
+
+- **Панель: резервации IP по профилям.** IPv4 и IPv6 одного логина редактируются в карточке
+  пользователя и в пуле соответствующего профиля как одна запись. В карточке используются
+  стандартные вкладки панели «Основное», «Резервации IP» и «Сети и маршруты».
+  Резерв профиля имеет приоритет над прежним `static_ip` или `static_ipv6` аккаунта
+  отдельно для каждого семейства. При удалении резерва снова используется прежний
+  адрес, если он задан. База пользователей и адреса активных сессий не меняются:
+  новое назначение действует при следующей авторизации. Панель показывает результат
+  сохранения, переносит черновик при переименовании профиля и обновляет обе ревизии
+  при перечитывании резерваций.
+- **Изменения профиля без перезапуска.** Работающий VPN-воркер применяет резервы,
+  параметры DNS-прокси (вышестоящие серверы, протокол, блок-лист, кэш и таймаут),
+  DNS для новых клиентов, лимиты подключений и параметры новых рукопожатий. При
+  снижении лимита текущие сессии сохраняются. Смена DNS-слушателя, подсети пула или
+  параметров TUN требует перезапуска воркера; панель отличает ожидающие изменения
+  от уже применённых, в том числе после восстановления конфигурации из истории.
+
+- **DNS, DHCP и квоты.** DNS-прокси корректно обрабатывает усечённый UDP-ответ
+  с переходом на TCP, соблюдает лимиты UDP и учитывает оставшийся TTL, в том числе
+  у отрицательных ответов. DHCP и VPN согласуют выдачу адресов, защищают занятые
+  адреса и сохраняют аренды и карантин. Учёт трафика и лимиты используют актуальное
+  состояние аккаунта; повторное создание пользователя с тем же логином не наследует
+  старые счётчики и не принимает отложенный сброс для прежней учётки.
+- **Резервные копии, аккаунты и ссылки.** Переносимый архив проверяется перед
+  выдачей, а точное восстановление сохраняет локальное рабочее состояние и
+  зависимости хуков. Операции с аккаунтами показывают ожидание, пока воркер не
+  подтвердит применение; изменение не считается применённым только по записи на
+  диск. Экспорт проверяет размер и пригодность ссылки для импорта, исправлена
+  генерация QR-кодов в панели.
+
+- **REALITY: диагностика SNI.** Если объявленное клиентом имя отличается от
+  `target`, сервер пишет предупреждение после успешной VPN-авторизации.
+  Подключение не блокируется; остальные профили не затронуты.
+
+- Начата разработка 0.8.7. Последний опубликованный выпуск — 0.8.6 Beta.
+- Уведомления о состоянии VPN-обработчика работают без веб-панели. Доставка
+  пробует запасные IP получателя, отзыв доступа имеет отдельное событие, а
+  история и русские сообщения об ошибках корректно обновляются после теста.
+  Для Telegram и webhook настраиваются отдельные фильтры журнала по уровню и
+  регулярному выражению; при доставке учитывается итоговый HTTP-ответ.
+- Панель и CLI направляют обновление `.deb` и Docker в штатный updater.
+  Windows и macOS проверяют версии только через действующий полный туннель
+  с kill switch и DNS через VPN.
+- Обновление Linux проверяет готовность VPN через локальный сокет. Кэш отката
+  обновляется только после проверки. Для Docker Compose проверяется конкретный
+  сервис и ID его образа. Версионный Docker-тег выставляется после smoke-тестов
+  и подписи. Публикация пересобранных Linux-файлов сверяет SHA-256 с сертификацией.
+- **Windows/macOS: меньше работы службы в простое.** При отключённом VPN неизменный
+  статус обновляется раз в 5 секунд на Windows и раз в 3 секунды на macOS без
+  принудительной синхронизации с диском. Смена состояния и подтверждение остановки
+  записываются сразу. Windows GUI не перечитывает журнал службы в свёрнутом или
+  скрытом окне. Спасибо Singijeon за репорт [#69](https://github.com/litvinovtd/qeli/issues/69#issuecomment-7650735051).
+
+- Windows повторяет очистку адаптера и firewall после частично выполненного
+  запуска службы. Смена профиля ждёт подтверждения сетевой очистки, а служба
+  повторно проверяет запрос подключения перед запуском. Служба сохраняет
+  явную ошибку сетевой очистки между запусками, а `wait --state disconnected` возвращает
+  `cleanup_incomplete` сразу после её обнаружения. macOS перепроверяет
+  запрос после очистки и откатывает новый запрос, если launchd отказал в запуске.
+  OpenWrt применяет INI и firewall из одного снимка UCI, сохраняет исходные
+  параметры до подтверждения procd и повторяет незавершённый откат. Если
+  подтверждение прервано, сверяет принятую конфигурацию с procd. При остановке
+  удаляет рабочий INI после подтверждения удаления экземпляра. Подтверждения
+  вспомогательной службы `qeli-router` не меняют INI и снимок основного клиента.
+- Панель получает страницы сессий с поиском и сортировкой на VPN worker.
+  Полные записи собираются для выбранной страницы. При сокращении списка
+  панель сразу возвращается на доступную страницу. При сбое загрузки номер
+  страницы соответствует показанным строкам. Для прежних обработчиков с
+  пагинацией сервер повторяет сбор сводки при обнаружении сдвига страниц.
+  Панель и уведомления проверяют, отвечает ли обработчик, даже если сводка
+  по сессиям временно недоступна. При перезапуске панель проверяет замену
+  процесса, готовность профилей и загруженную ревизию INI. Ошибки полного
+  перезапуска привязаны к идентификатору запроса.
+  Сводные счётчики учитывают все активные сессии, а «Пользователи» получают
+  активные адреса по учётным записям. Запись базы пользователей выполняется в пуле
+  блокирующих операций. Мастер IPv4-маршрутов исключает шлюзы с одними IPv6-подсетями.
+- Android продолжает незавершённую очистку диагностики после перезапуска.
+  После записи отметки об очистке старые записи скрыты в журнале и экспорте.
+  Повторное включение диагностики ждёт удаления старого отчёта, в том числе
+  при нескольких переключениях подряд. Журнал снова доступен после отказа
+  записи отметки. Повтор очистки сохраняет новые записи, даже если
+  отметку о переходе ко второму этапу записать не удалось. iOS увеличивает
+  интервалы опроса пустой очереди и обновления статистики в простое.
+- В исходящих туннелях панель проверяет готовность по текущему запуску,
+  сохраняет предупреждение о неподтверждённой очистке сети и показывает
+  ошибки удаления вспомогательных файлов. Журналы ротируются во время работы.
+  Редактор распознаёт регистр ключей INI и обновляет ревизию после сохранения.
+- Виджет и плитка Android обновляются при смене состояния VPN и сохраняют
+  направление действия при устаревшем отображении. Отказ в уведомлениях
+  позволяет продолжить подключение. Ссылки импорта не запускают прежний
+  профиль. Отказ системы при загрузке устройства фиксируется в Logcat.
+- **iOS: команды VPN и On Demand.** Подключение и остановка подтверждаются по
+  статусу системы. Виджет сверяет активный профиль с запрошенным. On Demand
+  привязан к активному профилю, а ошибка перечитывания настройки не выдаётся за
+  успешное применение.
+- **Direct Peer.** Кандидаты выбираются по индексу VPN-адресов и IPv4-префиксов,
+  затем проверяется разрешение для адресов отправителя и получателя. В панели
+  направления пары показаны рядом (на узком экране — друг под другом) с
+  объявленными и наблюдаемыми адресами; шифры, подсети и продления раскрываются
+  отдельно. Диагностика различает выбранный маршрут и подтверждённую отправку.
+  Прямой UDP проверяет внутреннюю базу 1280 байт и затем ищет допустимый размер
+  выше неё. `peer_direct_udp_pmtu = false` в `[qeli]` отключает только поиск выше
+  базы, не затрагивая MTU TUN и туннель к серверу.
+- **UDP, роуминг и IPv6.** Поиск PMTU основного UDP-туннеля учитывает задержку
+  и заново проверяет предел при смене WAN. Recordizer проверяет, что бюджет
+  фрагментов и очереди подходит для MTU туннеля; изменение внешнего бюджета не
+  подменяет внутренний MTU. Роуминг нормализует IPv4-mapped IPv6-адреса перед
+  сменой пути; зависшее открытие OBFS TCP ограничено по времени. Linux возобновляет
+  автоматический NDP-прокси после сбоя и удаляет только собственные клиентские маршруты.
+- **Замена сессии и объявляемые маршруты.** При TCP/UDP-переподключении сервер
+  ждёт подтверждения AuthOK от совместимого клиента до замены сессии. Если
+  подтверждение не дошло, прежняя сессия сохраняется. Компактный AuthOK несёт до
+  256 объявляемых маршрутов; списки стандартного формата доступны клиентам 0.8.6.
+
+- Linux: при явном `Recordizer off` подходящие профили TCP FakeTLS объединяют
+  готовые legacy-записи при записи в сокет, без таймера и без смены формата.
+  `QELI_LEGACY_SOCKET_BATCH=0` отключает группировку. См.
+  [условия применения](docs/ru/reference/RECORDIZER.md#пакетная-запись-tcp-faketls-без-recordizer-087).
+- `QELI_RECORDIZER_SOCKET_BATCH=1` на сервере включает отдельную пакетную запись
+  готовых записей согласованного `opportunistic` на подходящих Linux TCP FakeTLS,
+  OBFS и OBFS-AWG. По умолчанию выключено; `timed`, UDP, Reality-TLS/H2 и переход
+  на legacy не меняются. См. [условия и ограниченные A/B-замеры](docs/ru/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md).
+- Linux TCP OBFS/OBFS-AWG: пакетная запись по явному запросу через `QELI_OBFS_SOCKET_BATCH=1`
+  в окружении сервера при Recordizer `off` и WebSocket-fronting; по умолчанию
+  выключена. При обрыве
+  WebSocket клиент учитывает только записи, полностью ушедшие в завершённых
+  кадрах. Это правило также применяется к пакетной записи Recordizer.
+
+- **Справочники и сборка.** Двуязычный OpenAPI дополнен операциями журнала,
+  TCP-диагностики, проверки и применения маршрутов и истории уведомлений. Добавлены
+  инструкции по запуску и внешней маршрутизации на MikroTik CHR. Сравнение с FPTN
+  относится к [Qeli 0.8.6](docs/ru/reports/benchmarks/qeli_086_vs_fptn_046_2026-12-13.md),
+  а не к итоговой сборке 0.8.7. Установка QEMU в CI для роутеров больше не зависит
+  от доступности стороннего репозитория Microsoft.
+- **Зависимости и лицензии.** Обновлены `rustls` до 0.23.48 (сохранён `ring`),
+  `tikv-jemallocator` до 0.8.0, `rand` до 0.10.5, `env_logger` до 0.11.13 и
+  `ml-kem` до 0.3.7. Синхронизированы встроенные лицензии. Нативные библиотеки
+  Windows, macOS и Android пересобраны для зафиксированных промежуточных срезов;
+  это не подтверждает сборку или сертификацию окончательного комплекта 0.8.7.
+
+### English changelog
+
+- Profile status and transport diagnostics distinguish running from saved
+  settings. The bilingual API reference documents pending restarts, packet-path
+  metrics, live configuration, IP reservations and administrative audit details.
+- The audit journal records admitted operations even if the HTTP request is
+  interrupted, and masks historical webhook URLs. The Docker Compose updater
+  verifies the running service configuration and refuses automatic rollback
+  after configuration changes. iOS persists connection intent after system
+  preferences are saved, when On Demand can start the VPN.
+
+- **Web panel.** Shared, self-hosted daisyUI components bring compact inputs and
+  buttons, consistent dialogs and responsive forms to both light and dark themes.
+  Theme and language controls are available on sign-in and in the sidebar. The
+  isolation exception editor offers profile and account selectors.
+- **Administrative history.** Paginated committed operations show before/after
+  changes with secrets redacted and bounded detail. A rejected write is not shown
+  as applied.
+
+- **Server: external firewall ownership.** `[server] firewall = external` can start
+  IPv4, IPv6 or dual-stack TUN without `SO_NETNS_COOKIE` when recovery journals are clean.
+  Saved NAT and forwarding settings are retained but not applied; IPv6 `off` blocks
+  transit without ip6tables and `client_to_client` still works as configured.
+  Managed mode remains the default. The panel exposes both modes under Configuration
+  → Form → General and flags changes that require a full Qeli or container restart.
+- **Inter-profile isolation.** `[server] isolate_profiles = true` blocks IPv4/IPv6
+  traffic between profiles in Qeli. Omission retains 0.8.6 routing; the new
+  template opts in. `inter_profile_allow` grants specific profile/account pairs
+  access, and the panel controls work under strict CSP. Remove relevant exceptions
+  before deleting or recreating an account; a running worker does not transfer a
+  grant to a replacement account.
+- **Docker rollback to 0.8.6.** If the restored image lacks `server-ready`,
+  the updater uses the probe from the new image to verify the restored VPN worker.
+- **External firewall and isolation audit.** MTU errors go directly back to the
+  originating session in an allowed pair. A `client_subnet` cannot override
+  another profile's VPN pool. The managed Docker worker enables IPv4 forwarding
+  only after acquiring the network namespace. DNS bind errors account for
+  external ownership, and profile removal or rename shows affected exceptions
+  without silently transferring them.
+- **Renames and peer routes.** Profile renames keep the server key and account
+  permissions. Local peer networks take precedence over overlapping foreign
+  networks, and ambiguous foreign routes are denied. Docker bootstrap uses
+  the normal IPv4 forwarding lease, and manual IPv6 DNS errors identify the
+  actual port.
+
+- **Panel audit fixes.** The sign-in fallback does not put passwords in the URL.
+  Connecting an outbound profile and revoking or rotating an API token check the
+  reviewed revision. Worker failures and partial restores remain visible; restoring
+  from history does not discard hidden drafts. Fixed block-policy refresh, API
+  examples, copying and keyboard-accessible switches.
+- **Packet drop warnings.** The panel flags drops in the last 60 seconds, including
+  from ended sessions, separately from current-session totals. Critical errors
+  do not expire, paused polling does not present old drops as current, and a
+  failed profile remains visible while the worker is up.
+- **Per-profile IP reservations.** The account and pool forms edit the same scoped
+  IPv4/IPv6 entry; the account form has Basics, IP Reservations, and Networks and
+  Routes tabs. A profile reservation overrides legacy `static_ip` or `static_ipv6`
+  independently per family. Removing it falls back to the account address if set.
+  The account database and active leases stay unchanged; the next authorization
+  uses the new address. The panel reports the save result, retains drafts on
+  profile rename and refreshes both revisions when reloading reservations.
+- **Live profile changes.** The running worker applies reservations, supported
+  DNS-proxy settings (upstreams, query protocol, block list, cache and timeout),
+  pushed DNS for new clients, connection limits and settings for new handshakes.
+  Lower limits leave existing sessions connected. The DNS listener, pool subnet
+  and TUN settings still require a worker restart; the panel distinguishes saved
+  pending changes from applied changes, including after a history restore.
+- **DNS, DHCP and quotas.** DNS retries truncated UDP responses over TCP, respects
+  UDP size limits and tracks remaining cache TTL, including for negative answers.
+  DHCP and VPN coordinate allocation, protect in-use addresses and persist leases
+  and quarantine. Accounting and limits use current account state; recreating a
+  username neither inherits old counters nor accepts a delayed reset for the old account.
+- **Backups, accounts and links.** Portable archives are checked before download;
+  exact restores preserve local operational state and hook dependencies. Account
+  operations stay pending until the worker confirms them. Share exports validate
+  size and importability, and panel QR generation was fixed.
+
+- **REALITY SNI diagnostics.** A client name that differs from the profile's `target`
+  is logged only after successful VPN authentication; it does not block the
+  connection or affect other profiles.
+- **Notifications.** Worker availability alerts work with the web panel disabled.
+  Delivery tries eligible alternative receiver IPs, access revocation has its
+  own event, and history and localized errors update after a test. Telegram and
+  webhook support independent log rules by level and regular expression; the
+  final HTTP response determines delivery status.
+- **Updates and publication.** Panel and CLI use the supported `.deb` and Docker
+  updater. Windows and macOS release checks require a live full tunnel with kill
+  switch and tunnel DNS. Linux verifies worker readiness before updating the
+  rollback cache; Compose checks the selected service and image ID. Docker version
+  tags follow smoke tests and signing, and Linux assets are checked against the
+  certification SHA-256 values.
+- **Windows and macOS.** Idle status refreshes every five and three seconds,
+  respectively, without forcing a disk sync; transitions are saved promptly and
+  a hidden Windows GUI stops polling service logs. Windows confirms network cleanup
+  before replacing a service profile and persists explicit cleanup failure; CLI
+  `wait --state disconnected` returns `cleanup_incomplete` immediately. macOS
+  rechecks the connection request after cleanup and rolls it back if launchd rejects it.
+- **OpenWrt.** INI and firewall changes use one UCI snapshot. The service keeps
+  previous settings until procd acknowledges the change and can recover an
+  interrupted operation or rollback. The runtime INI is removed after acknowledged
+  deletion; `qeli-router` does not replace the main client's INI or rollback checkpoint.
+- **Panel sessions and outbound tunnels.** The worker supplies sorted, filtered
+  pages and separate totals; the Users view groups active addresses by account.
+  Failed loads keep the displayed page consistent. The panel checks worker liveness
+  independently of session totals and confirms process replacement, profile
+  readiness and the loaded revision after restart. Outbound readiness must come
+  from the current client; unconfirmed cleanup stays visible, logs rotate online,
+  and the INI editor handles case and saved revisions correctly.
+- **Android.** Diagnostic cleanup resumes after restart and hides old entries
+  only after saving its marker; retries preserve new entries. The widget and tile
+  refresh with VPN state and handle stale actions. Missing notification permission
+  does not prevent connecting; import links do not start the old profile, and boot
+  start refusals are logged.
+- **iOS.** VPN start and stop confirm system status; the widget checks that the
+  requested profile is active. On Demand follows the active profile and reports
+  preference-reload errors. Idle receive-queue and statistics polling runs less often.
+- **Direct Peer.** Peers are indexed by VPN address and IPv4 prefix before the
+  source/destination grant check. The panel shows announced and observed endpoints
+  side by side for both directions, stacked on narrow screens, with expandable
+  ciphers, subnets and renewals. Diagnostics distinguish the selected route from
+  successful direct transmission. Direct UDP verifies a 1280-byte inner packet
+  before discovering a larger size. Set `peer_direct_udp_pmtu = false` in `[qeli]`
+  to disable only the search above that baseline, leaving TUN MTU and the main
+  server tunnel unchanged.
+- **UDP, roaming and IPv6.** Main UDP tunnel PMTU discovery accounts for RTT and
+  rechecks the ceiling after WAN changes. Recordizer validates fragment and queue
+  budgets against tunnel MTU without letting the outer budget replace the inner
+  MTU. Roaming normalizes IPv4-mapped IPv6 addresses before changing paths, and an
+  unresponsive OBFS TCP carrier has a bounded timeout. Linux resumes automatic
+  NDP proxying after faults and removes only client routes owned by Qeli.
+- **Session replacement and advertised routes.** On TCP/UDP reconnect, the server
+  waits for AuthOK confirmation from an updated client before replacing a session.
+  The previous session stays active if confirmation is lost. Compact AuthOK carries
+  up to 256 advertised routes; clients on 0.8.6 can use lists in the standard format.
+- **Linux TCP socket batching.** Eligible FakeTLS profiles with explicit Recordizer
+  `off` group ready legacy records without a timer or format change;
+  `QELI_LEGACY_SOCKET_BATCH=0` disables it. `QELI_RECORDIZER_SOCKET_BATCH=1` is a
+  separate off-by-default server option for eligible FakeTLS, OBFS and OBFS-AWG
+  sessions that negotiate `opportunistic`; `timed`, UDP, Reality-TLS/H2 and legacy
+  fallback are unchanged. Linux OBFS and OBFS-AWG with WebSocket fronting and
+  Recordizer `off` have a separate opt-in, `QELI_OBFS_SOCKET_BATCH=1`. On a broken
+  WebSocket connection only records in completed frames count as sent. See
+  [eligibility and build-specific A/B data](docs/eng/reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md).
+- **References and builds.** Bilingual OpenAPI now documents administrative
+  operations, TCP diagnostics, route preview/apply and delivery history. The CHR
+  manual covers startup diagnostics and external routing. The FPTN comparison
+  measures [Qeli 0.8.6](docs/eng/reports/benchmarks/qeli_086_vs_fptn_046_2026-12-13.md),
+  not the final 0.8.7 build. Router CI installs QEMU without relying on the
+  third-party Microsoft repository.
+- **Dependencies and licensing.** Updated `rustls` 0.23.48 (retaining `ring`),
+  `tikv-jemallocator` 0.8.0, `rand` 0.10.5, `env_logger` 0.11.13 and `ml-kem` 0.3.7.
+  Embedded licenses are synchronized. Windows, macOS and Android native cores
+  were rebuilt for recorded intermediate source snapshots, not a claim that the
+  final 0.8.7 package set has been rebuilt or certified.
+
+## [0.8.6] — 2026-12-11
 
 - **Совместимость Direct Peer.** Для прямого TCP/UDP сервер и оба клиента должны
   поддерживать обновлённый протокол. Расширение ALPN убрано: версия и политика
@@ -48,9 +409,10 @@
 
 - Сервер устанавливает `client_subnet` пакетами. Списки могут содержать больше
   16 подсетей в пределах 16 КиБ на учётную запись. Direct Peer передаёт расширенные
-  списки по `PEER_LAN_V2`. Со старыми шлюзами сохраняются `PEER_LAN_V1` и
-  пересылка через сервер для списков, которые в него не помещаются.
-  Бюджет LAN V2 составляет 4 КиБ и до 792 IPv4-префиксов на пару. При массовом
+  списки по `PEER_LAN_V2`. Совместимая пара шлюзов использует `PEER_LAN_V1`,
+  если у каждого до восьми подходящих префиксов. Бюджет LAN V2 составляет 4 КиБ
+  и до 792 IPv4-префиксов на пару. При несовместимой версии Direct Peer или
+  невозможности согласовать полное разрешение трафик идёт через сервер. При массовом
   подключении сервер распределяет новые согласования во времени.
   Linux-клиент повторно считывает неполный снимок `nft` при очистке
   временных правил и удаляет правила по сохранённой записи о владении.
@@ -234,7 +596,7 @@
 
 - **Direct Peer.** Compatible clients on one profile can opt in with `peer_direct = true`. The server matches their assigned VPN addresses, verifies both participants' consent, and authorizes paths on demand. In `auto`, verified UDP comes first, then verified TCP, then server forwarding. `prefer_tcp`, `udp_only`, and `tcp_only` are also available. TCP and UDP can use AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305. If the peers cannot agree on a cipher or verify a path, they use server forwarding.
 - **VPN client to a gateway subnet.** Direct Peer connects a regular client's assigned IPv4 address to an authorized subnet behind a Linux gateway. An existing VPN pair renegotiates when the subnet becomes eligible. Older clients reach it through the server.
-- **Subnets behind gateways.** The server batches `client_subnet` installation with a 16 KiB account budget. Direct grants carry longer IPv4 prefix lists in `PEER_LAN_V2` with a separate 4 KiB budget, up to 792 prefixes across the pair. Old gateways use V1 for short lists and relay when a full compatible grant is unavailable. The server paces initial invitations, retries incomplete V2 grants without changing their identity, and preserves unrelated host routes during cleanup.
+- **Subnets behind gateways.** The server batches `client_subnet` installation with a 16 KiB account budget. Direct grants carry longer IPv4 prefix lists in `PEER_LAN_V2` with a separate 4 KiB budget, up to 792 prefixes across the pair. A compatible gateway pair uses `PEER_LAN_V1` when each gateway has at most eight eligible prefixes. Traffic uses server forwarding if the Direct Peer versions are incompatible or the peers cannot negotiate a complete grant. The server paces initial invitations, retries incomplete V2 grants without changing their identity, and preserves unrelated host routes during cleanup.
 - **Recovery.** Verified LAN grants renew while idle. Probes check both reachability and delivery at packet sizes used by the session. Qeli recovers the direct path after an outage, retries grant revocation, and lets unsent packets fall back to the server. Oversized direct UDP packets fall back to the server path, with queue capacity reserved for the main TCP tunnel. On Linux, recovery of a stalled main TCP connection verifies the replacement socket before switching.
 - **Availability and controls.** Stock Linux amd64/arm64 and Android, macOS/iOS native recipes, and supported OpenWrt/Keenetic builds include the shared direct core. macOS with the Qeli kill switch and MIPS use server forwarding. The Windows GUI and CLI native recipe enables Direct Peer and verifies the kill-switch callback export. Android reports path changes and final counters. The panel shows directional traffic, ciphers, recent refusals, and pending revocations. Operators can pause pairs or require server forwarding for an account with `peer_direct_disabled`. TCP profiles release the UDP observation socket after a reload disables direct connections.
 - **Windows.** An available route and usable IP address trigger faster reconnect after Winsock 10051/10065. Winsock 10022 diagnostics include the UDP phase, socket operation, and observed route. Adapter sharing omits CLIXML progress. The chart legend fits on one line. Windows GUI instances in the same user session share a tray icon, with commands for each instance and handoff if the owner exits. A follower can recover its window if shared tray registration is unavailable.

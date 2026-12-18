@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import unittest
 import subprocess
 import tempfile
@@ -48,6 +49,30 @@ class ReleaseCertificationTest(unittest.TestCase):
 
     def test_complete_manifest_passes(self):
         self.assertEqual(self.validate(complete_manifest()), [])
+
+    def test_final_linux_upload_must_match_each_certified_artifact(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            document = complete_manifest()
+            files = ("qeli-linux-amd64", "qeli-linux-arm64", "qeli_0.8.0_amd64.deb", "qeli_0.8.0_arm64.deb")
+            approved = {}
+            for name in files:
+                content = name.encode()
+                (folder / name).write_bytes(content)
+                approved[name] = hashlib.sha256(content).hexdigest()
+            for case in document["cases"]:
+                if case["status"] == "passed":
+                    case["artifact_sha256"] = approved["qeli-linux-amd64"]
+            self.assertTrue(certification.validate_linux_assets(document, folder))
+            document["linux_assets"] = approved
+            self.assertEqual(certification.validate_linux_assets(document, folder), [])
+            for name in files:
+                with self.subTest(artifact=name):
+                    (folder / name).write_bytes(b"rebuilt bytes")
+                    self.assertIn(name, certification.validate_linux_assets(document, folder)[0])
+                    (folder / name).write_bytes(name.encode())
+            document["cases"][0]["artifact_sha256"] = "0" * 64
+            self.assertIn("VPN matrix", certification.validate_linux_assets(document, folder)[0])
 
     def test_missing_case_fails_closed(self):
         document = complete_manifest()

@@ -1,33 +1,56 @@
+use super::status::control;
+use crate::server::control::{control_socket_path, legacy_client_rows, AccountSessions};
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
 use axum::extract::{Path, State};
 use axum::Json;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-async fn control(cmd: Value) -> Option<Value> {
-    let reply = crate::server::control::send_command(
-        &crate::server::control::control_socket_path(),
-        &cmd.to_string(),
-    )
-    .await
-    .ok()?;
-    serde_json::from_str::<Value>(&reply).ok()
+fn legacy_account_sessions(rows: Vec<Value>) -> BTreeMap<String, AccountSessions> {
+    let mut accounts = BTreeMap::<String, AccountSessions>::new();
+    for client in rows {
+        let Some(username) = client["username"].as_str() else {
+            continue;
+        };
+        let account = accounts.entry(username.to_owned()).or_default();
+        account.count += 1;
+        if let Some(addresses) = client["addresses"]
+            .as_array()
+            .filter(|addresses| !addresses.is_empty())
+        {
+            account.addresses.extend(
+                addresses
+                    .iter()
+                    .filter_map(|addr| addr.as_str()?.parse::<std::net::IpAddr>().ok()),
+            );
+        } else if let Some(address) = client["ip"].as_str().and_then(|addr| addr.parse().ok()) {
+            account.addresses.insert(address);
+        }
+    }
+    accounts
 }
 
-fn online_session_counts(reply: &Option<Value>) -> HashMap<String, usize> {
-    reply
-        .as_ref()
-        .and_then(|v| v.get("clients"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|client| client.get("username").and_then(Value::as_str))
-        .fold(HashMap::new(), |mut counts, username| {
-            *counts.entry(username.to_string()).or_default() += 1;
-            counts
-        })
+async fn active_accounts() -> Result<BTreeMap<String, AccountSessions>, String> {
+    let reply = control(json!({"cmd":"account-sessions"}))
+        .await
+        .ok_or("VPN worker unavailable; live data is unknown")?;
+    if reply["error"].as_str() == Some("unknown command: account-sessions") {
+        return Ok(legacy_account_sessions(
+            legacy_client_rows(&control_socket_path(), None).await?,
+        ));
+    }
+    if reply["ok"].as_bool() != Some(true) {
+        return Err(reply["error"]
+            .as_str()
+            .unwrap_or("VPN worker rejected the query")
+            .to_owned());
+    }
+    let message = reply["message"]
+        .as_str()
+        .ok_or("VPN worker omitted active accounts")?;
+    serde_json::from_str(message).map_err(|error| error.to_string())
 }
 
 /// Per-user lifetime usage + caps for the panel. Reloads the worker-flushed
@@ -47,12 +70,10 @@ pub async fn get_usage(
         }
     };
 
-    let live = control(json!({ "cmd": "list-clients" })).await;
-    let clients = match super::status::checked_client_array(&live) {
-        Ok(clients) => clients,
+    let accounts = match active_accounts().await {
+        Ok(accounts) => accounts,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    let online_sessions = online_session_counts(&Some(json!({"clients":clients})));
 
     // Join against the exact external + inline users union selected by current server.conf.
     // A read/parse failure is surfaced instead of silently serving a boot-time ACL snapshot.
@@ -62,7 +83,8 @@ pub async fn get_usage(
     };
     let mut out: Vec<Value> = Vec::new();
     for u in &db.users {
-        let us = snap.get(&u.username);
+        let us = snap.get(u.usage_account_key().as_ref());
+        let active = accounts.get(&u.username);
         out.push(json!({
             "username": u.username,
             "used_bytes": us.map(|x| x.used_bytes).unwrap_or(0),
@@ -72,8 +94,9 @@ pub async fn get_usage(
             "sessions": us.map(|x| x.sessions).unwrap_or(0),
             "data_limit_gb": u.data_limit_gb,
             "expire_at": u.expire_at,
-            "online": online_sessions.contains_key(&u.username),
-            "online_sessions": online_sessions.get(&u.username).copied().unwrap_or(0),
+            "online": active.is_some_and(|account| account.count > 0),
+            "online_sessions": active.map_or(0, |account| account.count),
+            "active_addresses": active.into_iter().flat_map(|account| &account.addresses).collect::<Vec<_>>(),
         }));
     }
     Ok(Json(json!({ "ok": true, "usage": out })))
@@ -83,11 +106,16 @@ pub async fn get_usage(
 /// never). Goes through the worker so it edits the authoritative users DB, saves
 /// the file, and the enforcement sees it immediately.
 pub async fn set_limit(
-    State(_state): State<Arc<ServerState>>,
+    State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, AuthError> {
+    let expected_revision = match super::users::user_revision_header(&headers) {
+        Ok(expected) => expected.map(str::to_owned),
+        Err(reply) => return Ok(reply),
+    };
     if let Err(error) = super::require_json_object(&body) {
         return Ok(Json(super::err_json(error)));
     }
@@ -96,45 +124,154 @@ pub async fn set_limit(
     if let Err(error) = crate::server::control::validate_limit_patch(&body) {
         return Ok(Json(super::err_json(error)));
     }
-    let reply = control(json!({
-        "cmd": "patch-limit", "username": username, "limit_patch": body
-    }))
+    let reply = super::user_transaction(async move {
+        let _guard = state.config_write_lock.lock().await;
+        let config = super::current_server_config(&state)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        if expected_revision.is_some() {
+            // Validate against saved inline accounts too, before the worker can
+            // create an external override from its currently loaded settings.
+            let saved = super::effective_users(&config).map_err(anyhow::Error::msg)?;
+            super::users::check_user_revision(
+                expected_revision.as_deref(),
+                saved.users.iter().find(|user| user.username == username),
+            )?;
+        }
+        let reply = crate::server::control::supervised_command(
+            &state,
+            json!({
+                "cmd": "patch-current-limit",
+                "username": username,
+                "limit_patch": body,
+                "limit_users_file": config.auth.users_file,
+                "expected_user_revision": expected_revision,
+            }),
+        )
+        .await?;
+        let revision = reply["message"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("VPN worker omitted the updated user revision"))?;
+        Ok(json!({
+            "ok": true,
+            "message": format!("limits for '{username}' updated"),
+            "revision": revision,
+        }))
+    })
     .await
-    .unwrap_or_else(|| super::err_json("data-plane worker unavailable"));
-    Ok(Json(reply))
+    .map_err(anyhow::Error::msg)
+    .and_then(|result| result);
+    Ok(usage_mutation_reply(reply))
+}
+
+fn usage_mutation_reply(reply: anyhow::Result<Value>) -> Json<Value> {
+    Json(reply.unwrap_or_else(|error| {
+        if let Some(conflict) = error.downcast_ref::<super::users::UserRevisionConflict>() {
+            return conflict.response().0;
+        }
+        let message = error.to_string();
+        if message == super::users::USER_REVISION_CONFLICT {
+            json!({"ok": false, "kind": "user_revision_conflict", "error": message})
+        } else {
+            super::err_json(message)
+        }
+    }))
 }
 
 /// Reset a user's lifetime usage counter to zero.
 pub async fn reset_usage(
-    State(_state): State<Arc<ServerState>>,
+    State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<Value>, AuthError> {
-    let reply = control(json!({ "cmd": "reset-usage", "username": username }))
+    let revision = match super::users::user_revision_header(&headers) {
+        Ok(Some(revision)) => revision.to_owned(),
+        Ok(None) => {
+            return Ok(Json(
+                control(json!({"cmd": "reset-usage", "username": username}))
+                    .await
+                    .unwrap_or_else(|| super::err_json("data-plane worker unavailable")),
+            ));
+        }
+        Err(reply) => return Ok(reply),
+    };
+    let reply = super::user_transaction(async move {
+        let _guard = state.config_write_lock.lock().await;
+        let (config, users) = super::current_config_and_users(&state)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        super::users::check_user_revision(
+            Some(&revision),
+            users.users.iter().find(|user| user.username == username),
+        )?;
+        crate::server::control::supervised_command(
+            &state,
+            json!({
+                "cmd": "reset-current-usage",
+                "username": username,
+                "expected_users_file": config.auth.users_file,
+                "expected_user_revision": revision,
+            }),
+        )
         .await
-        .unwrap_or_else(|| super::err_json("data-plane worker unavailable"));
-    Ok(Json(reply))
+    })
+    .await
+    .map_err(anyhow::Error::msg)
+    .and_then(|result| result);
+    Ok(usage_mutation_reply(reply))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn online_session_counts_groups_sessions_by_user() {
-        let reply = Some(json!({
-            "clients": [
-                { "username": "alice" },
-                { "username": "bob" },
-                { "username": "alice" },
-                { "profile": "missing-username" }
-            ]
-        }));
+    #[tokio::test]
+    async fn stale_quota_edit_checks_the_saved_inline_account_before_contacting_the_worker() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let config_path = directory.path().join("server.conf");
+        let users_path = directory.path().join("users.conf");
+        let raw = format!(
+            "[auth]\nusers_file={}\n[user:alice]\npassword_hash=original\n[profile:test]\nbind.port=443\n",
+            users_path.display()
+        );
+        std::fs::write(&users_path, "").unwrap();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let revision = crate::web::api::user_revision(&config.auth.users[0]);
+        std::fs::write(
+            &config_path,
+            raw.replace("password_hash=original", "password_hash=replacement"),
+        )
+        .unwrap();
+        let state = crate::server::test_api_state(config, &config_path);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-qeli-revision", revision.parse().unwrap());
+        let Json(reply) = set_limit(
+            State(state),
+            auth::AuthGuard,
+            Path("alice".to_owned()),
+            headers,
+            Json(json!({"data_limit_gb": 10})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["kind"], "user_revision_conflict");
+        assert_ne!(reply["current_revision"], revision);
+        assert_eq!(std::fs::read_to_string(users_path).unwrap(), "");
+    }
 
-        let counts = online_session_counts(&reply);
-        assert_eq!(counts.get("alice"), Some(&2));
-        assert_eq!(counts.get("bob"), Some(&1));
-        assert_eq!(counts.len(), 2);
-        assert!(online_session_counts(&None).is_empty());
+    #[test]
+    fn legacy_accounts_merge_duplicate_sessions_and_preserve_both_families() {
+        let clients = json!([
+            {"username":"alice", "ip":"192.0.2.1"},
+            {"username":"alice", "addresses":["192.0.2.1","2001:db8::1"]},
+            {"username":"bob", "ip":"192.0.2.2"},
+            {"ip":"192.0.2.3"}
+        ]);
+        let accounts = legacy_account_sessions(clients.as_array().unwrap().clone());
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts["alice"].count, 2);
+        assert_eq!(accounts["alice"].addresses.len(), 2);
+        assert_eq!(accounts["bob"].count, 1);
     }
 }

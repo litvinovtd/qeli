@@ -1,3 +1,4 @@
+use crate::server::control::WorkerReadiness;
 use crate::server::web::auth::{self, AuthError};
 use crate::server::{ServerState, WorkerCmd};
 use axum::extract::{Path, Query, State};
@@ -53,37 +54,44 @@ pub struct ProfileQuery {
     profile: Option<String>,
     page: Option<u32>,
     per_page: Option<u32>,
+    search: Option<String>,
+    sort: Option<String>,
 }
 
 /// Send a JSON command to the data-plane worker's control socket and parse the
 /// reply. Returns None if the worker is unreachable (e.g. mid-restart).
 /// Callers must distinguish unavailable data from a successfully empty reply.
-pub(super) async fn control(cmd: Value) -> Option<Value> {
+pub(super) async fn control(mut cmd: Value) -> Option<Value> {
+    super::request_audit(&mut cmd);
     let reply = crate::server::control::send_command(
         &crate::server::control::control_socket_path(),
         &cmd.to_string(),
     )
     .await
     .ok()?;
-    serde_json::from_str::<Value>(&reply).ok()
+    let mut reply = serde_json::from_str::<Value>(&reply).ok()?;
+    super::receive_audit(&mut reply);
+    Some(reply)
 }
 
-/// Re-read the on-disk config so the panel reflects the live profile set even
-/// after a Quick-Start / Apply (the supervisor's in-memory config is the one it
-/// was started with).
-pub(super) async fn current_config(
-    state: &Arc<ServerState>,
-) -> Option<crate::config::server::ServerConfig> {
-    super::current_server_config(state).await.ok()
+pub(super) async fn runtime_profile_snapshot(
+    revision: &str,
+) -> Option<crate::server::profile_status::Snapshot> {
+    let reply = control(json!({"cmd":"profile-settings","config_revision":revision})).await?;
+    if reply["ok"] != true {
+        return None;
+    }
+    let raw: Value = serde_json::from_str(reply["message"].as_str()?).ok()?;
+    let mut snapshot = crate::server::profile_status::Snapshot::from_wire(&raw)?;
+    if raw["config_revision"] != revision {
+        snapshot.pending = None;
+    }
+    Some(snapshot)
 }
 
-pub(super) fn client_array(reply: &Option<Value>) -> Vec<Value> {
-    reply
-        .as_ref()
-        .and_then(|v| v.get("clients"))
-        .and_then(|c| c.as_array())
-        .cloned()
-        .unwrap_or_default()
+pub(super) async fn live_session_snapshot() -> crate::server::control::SessionSnapshot {
+    use crate::server::control::{control_socket_path, query_session_snapshot};
+    query_session_snapshot(&control_socket_path()).await
 }
 
 pub(super) fn checked_client_array(reply: &Option<Value>) -> Result<Vec<Value>, String> {
@@ -139,15 +147,13 @@ fn roaming_profiles(reply: &Option<Value>) -> std::collections::HashMap<String, 
         .collect()
 }
 
-fn unavailable_roaming_profile(
-    profile: &crate::config::server::ProfileConfig,
-) -> serde_json::Value {
+fn unavailable_roaming_profile_values(name: &str, enabled: bool, transport: &str) -> Value {
     json!({
-        "name": profile.name,
-        "enabled": profile.roaming.enabled,
+        "name": name,
+        "enabled": enabled,
         "feature_compiled": null,
         "runtime_available": false,
-        "transport": profile.bind.transport,
+        "transport": transport,
         "worker_lifetime": true,
         "tcp": {
             "attempts_total": 0,
@@ -171,27 +177,56 @@ fn unavailable_roaming_profile(
 
 /// Hardware and Internet reachability belong to end-to-end tests. This probe
 /// checks the worker and the state of all enabled VPN listeners.
-pub async fn ready(_guard: auth::MetricsGuard) -> (axum::http::StatusCode, Json<Value>) {
-    let reply = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        control(json!({"cmd": "ready"})),
-    )
-    .await;
-    readiness_response(reply.ok().flatten().as_ref())
+pub async fn ready(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::MetricsGuard,
+) -> (axum::http::StatusCode, Json<Value>) {
+    use crate::server::control::{control_socket_path, query_worker_readiness};
+    use std::sync::atomic::Ordering;
+
+    let pid = state.metrics.worker_pid.load(Ordering::Relaxed);
+    let supervised = state.worker_tx.is_some();
+    if supervised && pid <= 0 {
+        return readiness_response(None, None);
+    }
+    let worker_pid = supervised.then_some(pid);
+    let reply = query_worker_readiness(&control_socket_path(), worker_pid).await;
+    if supervised && state.metrics.worker_pid.load(Ordering::Relaxed) != pid {
+        return readiness_response(None, None);
+    }
+    let revision = reply
+        .as_ref()
+        .and_then(|reply| reply.config_revision.as_ref());
+    let (code, Json(mut body)) =
+        readiness_response(reply.as_ref().map(|reply| reply.state), worker_pid);
+    if let Some(revision) = revision {
+        body["config_revision"] = json!(revision);
+    }
+    (code, Json(body))
 }
 
-fn readiness_response(reply: Option<&Value>) -> (axum::http::StatusCode, Json<Value>) {
+fn readiness_response(
+    readiness: Option<WorkerReadiness>,
+    worker_pid: Option<i32>,
+) -> (axum::http::StatusCode, Json<Value>) {
     use axum::http::StatusCode;
 
-    match reply
-        .filter(|value| value["ok"].as_bool() == Some(true))
-        .and_then(|value| value["message"].as_str())
-    {
-        Some("ready") => (StatusCode::OK, Json(json!({"ok": true, "worker_ok": true}))),
-        Some("profiles_not_ready") => (
+    match readiness {
+        Some(WorkerReadiness::Ready) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true, "worker_ok": true, "worker_pid": worker_pid,
+                "supervisor_instance": super::control::supervisor_instance(),
+                "enabled_profiles": true,
+            })),
+        ),
+        Some(state) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "ok": false, "worker_ok": true, "kind": "profiles_not_ready",
+                "worker_pid": worker_pid,
+                "supervisor_instance": super::control::supervisor_instance(),
+                "enabled_profiles": state == WorkerReadiness::Starting,
                 "error": "enabled VPN profiles are not ready",
             })),
         ),
@@ -210,85 +245,104 @@ fn readiness_response(reply: Option<&Value>) -> (axum::http::StatusCode, Json<Va
 fn vpn_readiness_distinguishes_worker_and_profile_failures() {
     use axum::http::StatusCode;
 
-    let healthy = json!({"ok": true, "message": "ready"});
-    let starting = json!({"ok": true, "message": "profiles_not_ready"});
-    let invalid = json!({"ok": true});
-    assert_eq!(readiness_response(Some(&healthy)).0, StatusCode::OK);
-    let (status, Json(body)) = readiness_response(Some(&starting));
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body["worker_ok"], true);
-    assert_eq!(body["kind"], "profiles_not_ready");
-    for reply in [None, Some(&invalid)] {
-        let (status, Json(body)) = readiness_response(reply);
+    let (status, Json(body)) = readiness_response(Some(WorkerReadiness::Ready), Some(42));
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["worker_pid"], 42);
+    assert_eq!(body["enabled_profiles"], true);
+    for (state, enabled) in [
+        (WorkerReadiness::Starting, true),
+        (WorkerReadiness::NoEnabledProfiles, false),
+    ] {
+        let (status, Json(body)) = readiness_response(Some(state), Some(42));
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body["worker_ok"], false);
-        assert_eq!(body["kind"], "worker_unavailable");
+        assert_eq!(body["worker_ok"], true);
+        assert_eq!(body["kind"], "profiles_not_ready");
+        assert_eq!(body["enabled_profiles"], enabled);
     }
+    let (status, Json(body)) = readiness_response(None, None);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["worker_ok"], false);
+    assert_eq!(body["kind"], "worker_unavailable");
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct StatusQuery {
+    restart_id: Option<String>,
 }
 
 pub async fn status(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
+    axum::extract::Query(query): axum::extract::Query<StatusQuery>,
 ) -> Result<Json<Value>, AuthError> {
-    let (live, roaming_live) = tokio::join!(
-        control(json!({"cmd": "list-clients"})),
-        control(json!({"cmd": "roaming-stats"}))
-    );
-    let worker_ok = live
+    let saved = super::current_server_config_with_revision(&state)
+        .await
+        .ok();
+    let saved_revision = saved
         .as_ref()
-        .map(|v| v["ok"].as_bool().unwrap_or(false))
-        .unwrap_or(false);
-    let clients = client_array(&live);
+        .map(|(_, revision)| revision.as_str())
+        .unwrap_or("");
+    let (live, roaming_live, running) = tokio::join!(
+        live_session_snapshot(),
+        control(json!({"cmd": "roaming-stats"})),
+        runtime_profile_snapshot(saved_revision),
+    );
+    let worker_ok = live.worker_ok;
+    let session_totals_available = live.totals.is_some();
+    let totals = live.totals.unwrap_or_default();
+    let mut summary = crate::server::control::SessionTotals::default();
+    for total in totals.values() {
+        summary.merge(*total);
+    }
     let roaming_by_profile = roaming_profiles(&roaming_live);
 
-    // Per-profile connected counts.
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for c in &clients {
-        if let Some(p) = c["profile"].as_str() {
-            *counts.entry(p.to_string()).or_default() += 1;
-        }
-    }
-
-    // Profile list from the on-disk config (so newly-applied profiles show up).
-    let cfg = current_config(&state).await;
-    let profile_list: Vec<Value> = match &cfg {
-        Some(cfg) => cfg
-            .profiles
-            .iter()
-            .map(|p| {
-                let roaming = roaming_by_profile
-                    .get(&p.name)
-                    .cloned()
-                    .unwrap_or_else(|| unavailable_roaming_profile(p));
-                json!({
-                    "name": p.name,
-                    "enabled": p.enabled,
-                    "client_count": counts.get(&p.name).copied().unwrap_or(0),
-                    "bind": p.bind,
-                    "roaming": roaming,
-                })
-            })
-            .collect(),
-        None => Vec::new(),
-    };
+    let cfg = saved.map(|(config, _)| config);
+    let empty = crate::config::server::ServerConfig::default();
+    let rows = crate::server::profile_status::rows(
+        cfg.as_ref().unwrap_or(&empty),
+        running.as_ref().filter(|_| worker_ok),
+    );
+    let settings_current = rows.iter().all(|row| row.pending_restart == Some(false));
+    let profile_list: Vec<Value> = rows.into_iter().map(|row| {
+        let p = &row.view;
+        let endpoint = &p.fields["endpoint"];
+        let roaming = roaming_by_profile.get(&p.name).cloned().unwrap_or_else(||
+            unavailable_roaming_profile_values(&p.name,p.fields["roaming"]["enabled"]==true,endpoint["transport"].as_str().unwrap_or("")));
+        json!({"name":p.name,"enabled":p.enabled,"client_count":totals.get(&p.name).map_or(0,|t|t.sessions),
+            "bind":{"address":endpoint["address"],"port":endpoint["port"],"transport":endpoint["transport"],"listen":endpoint["additional_listeners"]},
+            "roaming":roaming,"runtime_available":row.runtime_available,"pending_restart":row.pending_restart,
+            "settings_source":if row.runtime_available {"running"} else {"saved"}})
+    }).collect();
 
     // Surface operational problems the operator can't see otherwise. A profile asking
     // for NAT masquerade does nothing without `iptables` installed, so flag it loudly
     // here (the data-plane worker also logs an ERROR).
     let mut warnings: Vec<String> = Vec::new();
-    if let Some(cfg) = &cfg {
-        if let Some(warning) = super::firewall::nat_warning(cfg).await {
-            warnings.push(warning.message);
+    if state.config.firewall.is_managed() && settings_current {
+        if let Some(cfg) = &cfg {
+            if let Some(warning) = super::firewall::nat_warning(cfg).await {
+                warnings.push(warning.message);
+            }
         }
+    } else if !state.config.firewall.is_managed() {
+        warnings
+            .push("Firewall external: Qeli does not apply NAT or forwarding settings.".to_string());
     }
-    // A restart that was ACCEPTED but never happened. `full_restart` has to answer before
-    // systemd replaces the process, so it always replied `ok: true`; when systemctl then
-    // refused, the panel showed success while the server kept running the old config and
-    // the operator only found out by reading the journal. If the restart had worked this
-    // process would be gone, so the message existing at all means it did not. (S-18)
-    if let Some(msg) = super::control::last_restart_failure() {
-        warnings.push(format!("Restart did NOT take effect: {msg}"));
-    }
+    // A systemctl timeout can leave the restart queued. Report it without
+    // preventing the browser from observing a replacement supervisor later.
+    let attempt = super::control::restart_attempt(query.restart_id.as_deref());
+    let (restart_id, issue) = attempt.map_or((None, None), |(id, issue)| (Some(id), issue));
+    let restart_error = match issue {
+        Some(super::control::FullRestartIssue::Failed(message)) => {
+            warnings.push(format!("Restart did NOT take effect: {message}"));
+            Some(message)
+        }
+        Some(super::control::FullRestartIssue::Unconfirmed(message)) => {
+            warnings.push(format!("Restart outcome is unconfirmed: {message}"));
+            None
+        }
+        None => None,
+    };
     // Health alerts derived from the live host snapshot (Tier-3). Surfaced in the
     // dashboard's existing warnings banner so the operator sees trouble at a glance.
     if !worker_ok {
@@ -297,6 +351,9 @@ pub async fn status(
              Check: journalctl -u qeli -e"
                 .to_string(),
         );
+    }
+    if worker_ok && !session_totals_available {
+        warnings.push("Session totals are temporarily unavailable.".to_string());
     }
     let sys = state.metrics.latest_json().await;
     let f = |k: &str| sys.get(k).and_then(serde_json::Value::as_f64);
@@ -323,6 +380,12 @@ pub async fn status(
     Ok(Json(json!({
         "ok": true,
         "worker_ok": worker_ok,
+        "firewall": state.config.firewall,
+        "session_totals_available": session_totals_available,
+        "supervisor_instance": super::control::supervisor_instance(),
+        "config_revision": state.startup_config_revision,
+        "restart_id": restart_id,
+        "restart_error": restart_error,
         "version": env!("CARGO_PKG_VERSION"),
         "hostname": system_hostname(),
         // Opt-in flag (default false): tells the panel front-end whether it may do a
@@ -331,7 +394,9 @@ pub async fn status(
         // How this server was installed ("deb" | "docker" | "other") so the update
         // banner shows the matching copy-paste command.
         "install_kind": crate::server::update::install_kind(),
-        "client_count": clients.len(),
+        "client_count": summary.sessions,
+        "bytes_sent": summary.bytes_sent,
+        "bytes_recv": summary.bytes_recv,
         "profiles": profile_list,
         "warnings": warnings,
     })))
@@ -339,6 +404,22 @@ pub async fn status(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lockout_journal_query_rejects_unknown_surfaces() {
+        use super::{is_panel_surface, SurfaceQuery};
+        for (uri, panel) in [
+            ("/blocked/clear", false),
+            ("/blocked/clear?surface=vpn", false),
+            ("/blocked/clear?surface=panel", true),
+        ] {
+            let parsed =
+                axum::extract::Query::<SurfaceQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+            assert_eq!(is_panel_surface(&parsed.0), panel);
+        }
+        let uri = "/blocked/clear?surface=unknown".parse().unwrap();
+        assert!(axum::extract::Query::<SurfaceQuery>::try_from_uri(&uri).is_err());
+    }
+
     #[test]
     fn live_lists_distinguish_missing_worker_from_empty_success() {
         for reply in [
@@ -507,26 +588,81 @@ pub async fn clients(
         Ok(pagination) => pagination,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    let live = control(json!({"cmd": "list-clients"})).await;
+    use crate::server::control::{
+        control_socket_path, legacy_client_rows, refine_client_rows, validate_client_controls,
+        ClientInfo,
+    };
+
+    if let Err(error) = validate_client_controls(qs.search.as_deref(), qs.sort.as_deref()) {
+        return Ok(Json(super::err_json(error)));
+    }
+    let advanced = qs.search.is_some() || qs.sort.is_some();
+    let live = control(json!({
+        "cmd": if advanced { "query-clients" } else { "list-clients" },
+        "client_profile": qs.profile,
+        "client_search": qs.search,
+        "client_sort": qs.sort,
+        "page": qs.page,
+        "per_page": qs.per_page,
+    }))
+    .await;
+    if advanced
+        && live.as_ref().and_then(|reply| reply["error"].as_str())
+            == Some("unknown command: query-clients")
+    {
+        // A worker without server-side search still may support paging.
+        // Collect that snapshot a page at a time before applying global order.
+        let mut clients = match legacy_client_rows(&control_socket_path(), qs.profile.as_deref())
+            .await
+            .and_then(|rows| {
+                serde_json::from_value::<Vec<ClientInfo>>(Value::Array(rows))
+                    .map_err(|error| error.to_string())
+            }) {
+            Ok(clients) => clients,
+            Err(error) => return Ok(Json(super::err_json(error))),
+        };
+        refine_client_rows(&mut clients, qs.search.as_deref(), qs.sort.as_deref());
+        return Ok(Json(match pagination {
+            Some(paging) => {
+                let (clients, page) = paging.apply(clients);
+                json!({"ok": true, "clients": clients, "pagination": page})
+            }
+            None => json!({"ok": true, "clients": clients}),
+        }));
+    }
     let mut clients = match checked_client_array(&live) {
         Ok(clients) => clients,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    if let Some(ref filter) = qs.profile {
-        clients.retain(|c| c["profile"].as_str() == Some(filter.as_str()));
-    }
     if let Some(pagination) = pagination {
+        if let Some(page) = live
+            .as_ref()
+            .and_then(|reply| reply["message"].as_str())
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        {
+            return Ok(Json(
+                json!({ "ok": true, "clients": clients, "pagination": page }),
+            ));
+        }
+        // A worker still running the previous binary ignores these request fields.
+        filter_clients(&mut clients, qs.profile.as_deref());
         fn session_key(session: &Value) -> [Option<&str>; 3] {
             ["profile", "username", "ip"].map(|key| session[key].as_str())
         }
-
         clients.sort_by(|a, b| session_key(a).cmp(&session_key(b)));
         let (clients, page) = pagination.apply(clients);
         return Ok(Json(
             json!({ "ok": true, "clients": clients, "pagination": page }),
         ));
     }
+    filter_clients(&mut clients, qs.profile.as_deref());
     Ok(Json(json!({ "ok": true, "clients": clients })))
+}
+
+fn filter_clients(clients: &mut Vec<Value>, profile: Option<&str>) {
+    if let Some(profile) = profile {
+        clients.retain(|client| client["profile"].as_str() == Some(profile));
+    }
 }
 
 fn command_profile(body: &Value) -> Result<&str, String> {
@@ -555,7 +691,7 @@ pub async fn kick_client(
 }
 
 pub(in crate::web) async fn set_bandwidth(
-    State(_state): State<Arc<ServerState>>,
+    State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
     bearer: Option<axum::Extension<crate::web::api_access::BearerAdmin>>,
@@ -563,12 +699,10 @@ pub(in crate::web) async fn set_bandwidth(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
     let profile = match command_profile(&body) {
-        Ok(profile) => profile,
+        Ok(profile) => profile.to_owned(),
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    // Reject an invalid/oversized number rather than coercing to 0 (= unlimited); the
-    // worker's control `Request.mbps` is a u32, so an out-of-range value would also be
-    // dropped there as "invalid JSON" while the panel reported success.
+    // The worker accepts a u32. Only a valid zero clears the personal limit.
     let mbps = match body.get("mbps") {
         None | Some(Value::Null) if bearer.is_none() && operator.is_none() => 0,
         None | Some(Value::Null) => {
@@ -580,18 +714,32 @@ pub(in crate::web) async fn set_bandwidth(
             Some(n) if n <= u32::MAX as u64 => n,
             _ => {
                 return Ok(Json(super::err_json(format!(
-                    "mbps must be a whole number between 0 and {} (got {v}); 0 = unlimited",
+                    "mbps must be a whole number between 0 and {} (got {v}). Use 0 to inherit the group limit.",
                     u32::MAX
-                ))))
+                ))));
             }
         },
     };
-    let reply = control(
-        json!({"cmd": "set-bandwidth", "username": username, "mbps": mbps, "profile": profile}),
-    )
+    let reply = super::user_transaction(async move {
+        let _guard = state.config_write_lock.lock().await;
+        let config = super::current_server_config(&state)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        crate::server::control::supervised_command(
+            &state,
+            json!({
+                "cmd": "set-bandwidth", "username": username, "mbps": mbps, "profile": profile,
+                "expected_users_file": config.auth.users_file,
+            }),
+        )
+        .await
+    })
     .await
-    .unwrap_or_else(|| super::err_json("data-plane worker unavailable"));
-    Ok(Json(reply))
+    .map_err(anyhow::Error::msg)
+    .and_then(|result| result);
+    Ok(Json(reply.unwrap_or_else(|error| {
+        super::err_json(error.to_string())
+    })))
 }
 
 /// Which brute-force surface a blocked-IP request targets: the VPN-auth journal
@@ -599,11 +747,18 @@ pub(in crate::web) async fn set_bandwidth(
 /// supervisor process). Two independent policies → two independent journals.
 #[derive(Deserialize)]
 pub struct SurfaceQuery {
-    surface: Option<String>,
+    surface: Option<BlockSurface>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum BlockSurface {
+    Vpn,
+    Panel,
 }
 
 fn is_panel_surface(q: &SurfaceQuery) -> bool {
-    q.surface.as_deref() == Some("panel")
+    matches!(q.surface, Some(BlockSurface::Panel))
 }
 
 /// Serialize the supervisor's own (panel-login) blocked list to the same JSON
@@ -640,8 +795,7 @@ pub async fn blocked(
 }
 
 /// POST /api/blocked/{ip}/unblock — release one IP from brute-force lockout.
-/// `?surface=panel` targets the panel-login journal (this process); anything else
-/// (default) targets the VPN-auth journal on the worker.
+/// `?surface=panel` targets the panel-login journal; `vpn` or omission targets VPN.
 pub async fn unblock(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
@@ -671,7 +825,7 @@ pub async fn unblock(
 }
 
 /// POST /api/blocked/clear — release every currently-blocked IP on the selected
-/// journal (`?surface=panel` for panel-login, else the VPN-auth journal).
+/// journal (`?surface=panel` for panel-login, `vpn` or omission for VPN-auth).
 pub async fn unblock_all(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
@@ -853,7 +1007,7 @@ pub async fn set_blocked_settings(
         None => {
             return Ok(Json(super::err_json(
                 "config_path not set — running from in-memory config",
-            )))
+            )));
         }
     };
     let canon =
@@ -951,7 +1105,10 @@ pub async fn set_blocked_settings(
         }
         log::info!(
             "VPN-auth brute-force policy updated via panel (enabled={}, max_attempts={}, window={}s, lockout={}s)",
-            enabled, max, window, lockout
+            enabled,
+            max,
+            window,
+            lockout
         );
     }
 
@@ -974,4 +1131,37 @@ pub async fn set_blocked_settings(
         "path": canon.display().to_string(),
         "revision": super::config::config_revision(&raw),
     })))
+}
+
+#[cfg(test)]
+mod runtime_status_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unknown_runtime_settings_do_not_change_the_reported_firewall_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::api_tokens::tests::TestDirectory::new();
+        let path = dir.path().join("server.conf");
+        let mut config = crate::config::server::ServerConfig::default();
+        config
+            .profiles
+            .push(crate::config::server::ProfileConfig::baseline());
+        std::fs::write(&path, config.to_ini_string()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let state = crate::server::test_api_state(config, &path);
+        let response = status(
+            State(state),
+            auth::AuthGuard,
+            axum::extract::Query(StatusQuery { restart_id: None }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(response["firewall"], "managed");
+        assert!(response["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|warning| !warning.as_str().unwrap().contains("Firewall external")));
+    }
 }

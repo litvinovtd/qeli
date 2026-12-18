@@ -316,7 +316,7 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.Hosting.WindowsServices": "[10.0.15, )",
-          "QeliShared": "[0.8.6, )",
+          "QeliShared": "[0.8.7, )",
           "System.ServiceProcess.ServiceController": "[10.0.15, )"
         }
       }

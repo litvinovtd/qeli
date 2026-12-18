@@ -1,5 +1,4 @@
 import Foundation
-import Security
 @testable import Qeli
 
 enum UDPFragmentation {
@@ -94,31 +93,6 @@ enum UDPFragmentation {
         return (id, size)
     }
 
-    static func mtuProbeDatagram(id: Int, outerSize: Int) throws -> Data? {
-        let minimum = headerLength + probeBodyLength
-        guard (minimum...65_535).contains(outerSize) else { return nil }
-        var data = Data(repeating: 0, count: outerSize)
-        writeHeader(&data, messageID: mtuProbe, index: 0, count: 1)
-        writeProbeBody(&data, id: id, outerSize: outerSize)
-        if outerSize > minimum {
-            let paddingLength = outerSize - minimum
-            var padding = Data(count: paddingLength)
-            let status = padding.withUnsafeMutableBytes {
-                SecRandomCopyBytes(kSecRandomDefault, paddingLength, $0.baseAddress!)
-            }
-            guard status == errSecSuccess else { throw UDPFragmentationError.randomFailure(status) }
-            data.replaceSubrange(minimum..<outerSize, with: padding)
-        }
-        return data
-    }
-
-    static func mtuProbeAckDatagram(id: Int, outerSize: Int) -> Data {
-        var data = Data(repeating: 0, count: headerLength + probeBodyLength)
-        writeHeader(&data, messageID: mtuProbeAck, index: 0, count: 1)
-        writeProbeBody(&data, id: id, outerSize: outerSize)
-        return data
-    }
-
     static func fragment(messageID: UInt8, message: Data) throws -> [Data] {
         let count = max(1, (message.count + maxChunk - 1) / maxChunk)
         guard count <= maxFragments else { throw UDPFragmentationError.tooManyFragments(count) }
@@ -169,22 +143,10 @@ enum UDPFragmentation {
         }
     }
 
-    private static func writeHeader(_ data: inout Data, messageID: UInt8, index: UInt8, count: UInt8) {
-        data[0] = magic[0]; data[1] = magic[1]; data[2] = magic[2]
-        data[3] = messageID; data[4] = index; data[5] = count
-    }
-
-    private static func writeProbeBody(_ data: inout Data, id: Int, outerSize: Int) {
-        data[headerLength] = UInt8(id & 0xff)
-        data[headerLength + 1] = UInt8((id >> 8) & 0xff)
-        data[headerLength + 2] = UInt8(outerSize & 0xff)
-        data[headerLength + 3] = UInt8((outerSize >> 8) & 0xff)
-    }
 }
 
 enum UDPFragmentationError: Error {
     case notFragment, invalidCount, invalidIndex, chunkTooLarge, inconsistentMessage
     case conflictingDuplicate
     case tooManyFragments(Int)
-    case randomFailure(OSStatus)
 }

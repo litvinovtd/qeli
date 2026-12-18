@@ -76,12 +76,6 @@ enum CtrlFrame {
         return frame
     }
 
-    /// This build's own client-info frame: the bundle version (the one source that cannot drift
-    /// from `project.yml` — see ``AppConstants/version``) plus ``platform``.
-    static func thisBuild() -> Data? {
-        clientInfo(version: AppConstants.version)
-    }
-
     /// Build the MTU report frame for `mtu`.
     static func mtuReport(_ mtu: Int) -> Data {
         let clamped = UInt16(min(max(mtu, 0), Int(UInt16.max)))

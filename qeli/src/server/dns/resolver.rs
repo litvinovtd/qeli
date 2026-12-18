@@ -30,6 +30,12 @@ pub(crate) fn new_cache() -> DnsCache {
 const MAX_CACHE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 pub type DnsBlocklist = Arc<HashSet<String>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DnsTransport {
+    Udp,
+    Tcp,
+}
+
 /// Ceiling on a record-derived cache lifetime. Short authoritative TTLs are honoured exactly;
 /// raising 1..4 seconds to a local floor serves records beyond the lifetime chosen by the zone.
 const MAX_CACHE_TTL: Duration = Duration::from_secs(3600);
@@ -173,8 +179,12 @@ fn effective_ttl(value: u32) -> u32 {
 /// A malformed message stops the walk where it stops — the records already adjusted stay
 /// adjusted, which is strictly better than serving the whole thing with stale lifetimes, and no
 /// index is ever written without having been bounds-checked first.
-fn decrement_ttls(msg: &mut [u8], age: u32) {
-    if age == 0 || msg.len() < 12 {
+fn decrement_ttls(msg: &mut [u8], age: u32, cache_lifetime: u32) {
+    if msg.len() < 12 {
+        return;
+    }
+    let negative = msg[3] & 0x0F == 3 || answer_contains_question_type(msg) == Some(false);
+    if age == 0 && !negative {
         return;
     }
     let counts = [
@@ -190,7 +200,7 @@ fn decrement_ttls(msg: &mut [u8], age: u32) {
             None => return,
         };
     }
-    for count in counts {
+    for (section, count) in counts.into_iter().enumerate() {
         for _ in 0..count {
             let after_name = match skip_name(msg, pos) {
                 Some(p) => p,
@@ -211,8 +221,13 @@ fn decrement_ttls(msg: &mut [u8], age: u32) {
             if rtype != 41 {
                 let t = after_name + 4;
                 let ttl = u32::from_be_bytes([msg[t], msg[t + 1], msg[t + 2], msg[t + 3]]);
-                msg[t..t + 4]
-                    .copy_from_slice(&effective_ttl(ttl).saturating_sub(age).to_be_bytes());
+                let mut ttl = effective_ttl(ttl);
+                if negative && section == 1 && rtype == 6 {
+                    // In a cached negative answer, the SOA advertises the remaining
+                    // negative lifetime even when its original RR TTL exceeded MINIMUM.
+                    ttl = ttl.min(cache_lifetime);
+                }
+                msg[t..t + 4].copy_from_slice(&ttl.saturating_sub(age).to_be_bytes());
             }
             pos = record_end;
         }
@@ -285,7 +300,7 @@ fn negative_cache_ttl(msg: &[u8]) -> Option<u32> {
                 msg[numeric + 18],
                 msg[numeric + 19],
             ]);
-            let candidate = rr_ttl.min(minimum);
+            let candidate = effective_ttl(rr_ttl).min(minimum);
             minimum_ttl =
                 Some(minimum_ttl.map_or(candidate, |current: u32| current.min(candidate)));
         }
@@ -361,10 +376,15 @@ fn response_cache_ttl(msg: &[u8]) -> Option<Duration> {
 }
 
 fn response_is_retryable_error(msg: &[u8]) -> bool {
-    let base_retryable = msg
-        .get(3)
-        .is_some_and(|flags| matches!(flags & 0x0F, 1 | 2 | 4 | 5));
-    base_retryable || dns_extended_rcode(msg).is_some_and(|extended| extended != 0)
+    let Some(base) = msg.get(3).map(|flags| flags & 0x0F) else {
+        return false;
+    };
+    let extended = dns_extended_rcode(msg).unwrap_or_default();
+    match (u16::from(extended) << 4) | u16::from(base) {
+        23 => false, // BADCOOKIE carries a fresh Server Cookie for the client's retry.
+        1 | 2 | 4 | 5 => true,
+        _ => extended != 0,
+    }
 }
 
 /// One DNS query over TCP (RFC 1035 §4.2.2: each message is prefixed with its 2-byte
@@ -432,6 +452,7 @@ async fn query_tcp(addr: &str, query: &[u8], timeout: Duration) -> Option<Vec<u8
 /// cache, upstream selection and failover, cache admission). The alternative — a second copy
 /// for TCP — is how two paths end up disagreeing about which names are blocked.
 pub(crate) async fn resolve(
+    transport: DnsTransport,
     cache: DnsCache,
     cfg: Arc<DnsConfig>,
     pref: Arc<AtomicUsize>,
@@ -444,12 +465,13 @@ pub(crate) async fn resolve(
         .take(crate::config::server::DNS_MAX_UPSTREAMS)
         .filter_map(|address| address.parse().ok().map(|ip| SocketAddr::new(ip, 53)))
         .collect();
-    resolve_with_upstreams(cache, cfg, pref, blocklist, query, &upstreams).await
+    resolve_with_upstreams(transport, cache, cfg, pref, blocklist, query, &upstreams).await
 }
 
 // The same engine is exercised against ephemeral loopback resolvers in tests. Production
 // always supplies validated configuration addresses on port 53; no new config syntax.
-async fn resolve_with_upstreams(
+pub(crate) async fn resolve_with_upstreams(
+    transport: DnsTransport,
     cache: DnsCache,
     cfg: Arc<DnsConfig>,
     pref: Arc<AtomicUsize>,
@@ -461,32 +483,35 @@ async fn resolve_with_upstreams(
         return None; // Ignore responses sent to the recursive query listener.
     }
     if query[2] & 0x78 != 0 {
-        return Some(query_error_response(query, 4)); // NOTIMP: QUERY only.
+        return Some(query_error_response(query, 4, false)); // NOTIMP: QUERY only.
     }
     if u16::from_be_bytes([query[4], query[5]]) > 1 {
-        return Some(query_error_response(query, 1)); // RFC 9619: FORMERR.
+        return Some(query_error_response(query, 1, false)); // RFC 9619: FORMERR.
     }
     if !dns_message_is_complete(query) {
         return None;
     }
     let query_opt = match edns(query) {
         Ok(opt) => opt,
-        Err(()) => return Some(query_error_response(query, 1)),
+        Err(()) => return Some(query_error_response(query, 1, false)),
     };
     if query_opt.is_some_and(|opt| opt.version != 0) {
-        return Some(query_error_response(query, 16)); // BADVERS, with EDNS(0) metadata.
+        return Some(query_error_response(query, 16, false)); // BADVERS, with EDNS(0) metadata.
     }
     let signed_query = has_transaction_signature(query)?;
-    let query = query.to_vec();
+    let upstream_failure = || {
+        // A proxy cannot authenticate a locally generated failure to a signed query.
+        (!signed_query).then(|| query_error_response(query, 2, true))
+    };
     let query_txid = [query[0], query[1]];
 
-    if is_blocked(&query, &blocklist) {
-        return blocked_response(&query);
+    if is_blocked(query, &blocklist) {
+        return blocked_response(query);
     }
 
     // Cache key ignores the per-query transaction ID (bytes 0..2) so the same
     // question shares one entry regardless of txid.
-    let mut cache_key = query.clone();
+    let mut cache_key = query.to_vec();
     cache_key[0] = 0;
     cache_key[1] = 0;
 
@@ -505,7 +530,11 @@ async fn resolve_with_upstreams(
                 // Per-entry lifetime from the record, not the global network timeout. (S-14)
                 let age = time.elapsed();
                 if age < *entry_ttl {
-                    Some((resp.to_vec(), age.as_secs()))
+                    Some((
+                        resp.to_vec(),
+                        age.as_secs() as u32,
+                        entry_ttl.as_secs() as u32,
+                    ))
                 } else {
                     None
                 }
@@ -513,7 +542,7 @@ async fn resolve_with_upstreams(
     } else {
         None
     };
-    if let Some((mut response, age_secs)) = cached {
+    if let Some((mut response, age_secs, lifetime)) = cached {
         if response.len() >= 2 {
             response[0] = query_txid[0];
             response[1] = query_txid[1];
@@ -526,7 +555,7 @@ async fn resolve_with_upstreams(
         // seconds of staleness — and the error compounds through every layer that caches. RFC
         // 2181 §5.2: a cached record is served with the remaining lifetime, not the original.
         // (Audit 2026-08-01, §10.)
-        decrement_ttls(&mut response, age_secs.min(u32::MAX as u64) as u32);
+        decrement_ttls(&mut response, age_secs, lifetime);
         if let Some(opt) = query_opt {
             append_edns(&mut response, opt.payload, 0, 0, opt.flags & 0x8000);
         }
@@ -534,16 +563,12 @@ async fn resolve_with_upstreams(
     }
 
     if upstreams.is_empty() {
-        return None;
+        return upstream_failure();
     }
 
-    // (The in-flight permit is already held — acquired by the accept loop before spawn.)
-    // A fresh ephemeral socket per query: no cross-query demux, so one slow
-    // resolver only delays its own task.
-    // `dns.upstream_protocol` was parsed, serialized back out and shown in the panel, but
-    // NOTHING read it — every query went out over UDP regardless. An operator who set
-    // `tcp` (e.g. because the network mangles UDP/53) got silent UDP anyway. (S-14)
-    let force_tcp = cfg.upstream_protocol.eq_ignore_ascii_case("tcp");
+    // A TCP client may already be retrying a truncated UDP answer (RFC 5625 §4.4.1).
+    let force_tcp =
+        transport == DnsTransport::Tcp || cfg.upstream_protocol.eq_ignore_ascii_case("tcp");
 
     // Re-randomise the transaction ID for the UPSTREAM query.
     //
@@ -568,7 +593,7 @@ async fn resolve_with_upstreams(
         rand::Rng::fill_bytes(&mut rand::rng(), &mut t);
         t
     };
-    let mut query = query;
+    let mut query = query.to_vec();
     query[0] = upstream_txid[0];
     query[1] = upstream_txid[1];
     let query = query;
@@ -637,16 +662,10 @@ async fn resolve_with_upstreams(
         // Accept only a reply that (a) came from the resolver we queried and (b)
         // carries the matching transaction ID — otherwise an off-/on-path spoof
         // could poison the cache. Bound the total wait by the configured timeout.
-        // Sized from what the CLIENT advertised, with a 4 KiB floor.
-        //
-        // `recv_from` DISCARDS whatever does not fit, silently and with no short-read signal,
-        // so the buffer has to be at least as large as the answer the upstream is entitled to
-        // send — and that entitlement comes from the OPT record in the query, which is the
-        // client's, forwarded verbatim. A fixed 4096 was right for the common advertisements
-        // (1232/4096) and wrong for a client that asked for more: its answer came back chopped
-        // mid-record and was forwarded as a malformed message. (S-14, extended 2026-08-01 §10.)
+        // Leave one extra byte so a complete datagram at the limit can be
+        // distinguished from a datagram that may have been cut by recv_from.
         let want = upstream_buf_size(&query);
-        let mut resp_buf = vec![0u8; want];
+        let mut resp_buf = vec![0u8; want + 1];
         loop {
             let remaining = attempt_deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -665,25 +684,13 @@ async fn resolve_with_upstreams(
                     if !response_matches(&resp_buf[..m], upstream_txid, &query) {
                         continue; // wrong txid/question — spoof or stale, ignore
                     }
-                    // TC is an explicit retry instruction. An exact buffer fill is the one
-                    // case where `recv_from` cannot distinguish a complete datagram from one
-                    // it cut off. Either condition needs one (not two) TCP retry.
                     let truncated = resp_buf[2] & 0x02 != 0;
-                    let possibly_cut_off = m == resp_buf.len();
-                    if truncated || possibly_cut_off {
-                        if truncated {
-                            log::debug!(
-                                "DNS: truncated reply from {} — retrying over TCP",
-                                upstream_sa
-                            );
-                        } else {
-                            log::debug!(
-                                "DNS: reply from {} exactly filled the {}-byte buffer — may \
-                                 have been cut off, retrying over TCP",
-                                upstream_sa,
-                                resp_buf.len()
-                            );
-                        }
+                    let exceeded_limit = m > want;
+                    if truncated || exceeded_limit {
+                        log::debug!(
+                            "DNS: truncated or oversized UDP reply from {}, retrying over TCP",
+                            upstream_sa
+                        );
                         let tcp_budget =
                             attempt_deadline.saturating_duration_since(tokio::time::Instant::now());
                         if let Some(full) = query_tcp(&upstream_addr, &query, tcp_budget).await {
@@ -701,11 +708,11 @@ async fn resolve_with_upstreams(
                                 break;
                             }
                         }
-                        // Give the remaining resolvers a chance before falling back to TC.
-                        // An exact buffer fill without TC may have been cut mid-record and is
-                        // never safe to forward. An explicit TC response is structurally useful:
-                        // keep it only as a last resort so the downstream client can retry TCP.
+                        // An explicit, complete TC response lets the client retry TCP if
+                        // the remaining upstreams also fail. An oversized datagram may have
+                        // been cut in the middle of a record and cannot be forwarded.
                         if truncated
+                            && !exceeded_limit
                             && response_is_forwardable(&resp_buf[..m], upstream_txid, &query)
                         {
                             truncated_fallback = Some(resp_buf[..m].to_vec());
@@ -776,7 +783,7 @@ async fn resolve_with_upstreams(
         );
         return Some(resp);
     }
-    None
+    upstream_failure()
 }
 
 // Account for retained queries as well as answers. Evict in batches under pressure
@@ -935,11 +942,15 @@ fn response_is_forwardable(resp: &[u8], txid: [u8; 2], query: &[u8]) -> bool {
 
 /// Local errors contain a header plus supported EDNS metadata when the OPT is
 /// valid. Unvalidated questions, request RRs and option payloads are not reflected.
-fn query_error_response(query: &[u8], rcode: u16) -> Vec<u8> {
+fn query_error_response(query: &[u8], rcode: u16, echo_question: bool) -> Vec<u8> {
     let mut response = vec![0; 12];
     response[..2].copy_from_slice(&query[..2]);
     response[2] = 0x80 | (query[2] & 0x79); // QR, opcode and RD
     response[3] = 0x80 | (query[3] & 0x10) | (rcode as u8 & 15); // RA and CD; never AD
+    if let Some(end) = echo_question.then(|| question_section_end(query)).flatten() {
+        response[4..6].copy_from_slice(&query[4..6]);
+        response.extend_from_slice(&query[12..end]);
+    }
     if let Ok(Some(opt)) = edns(query) {
         append_edns(
             &mut response,
@@ -1049,7 +1060,7 @@ fn cache_response_bytes(msg: &[u8], query_opt: Option<Edns>) -> Option<Vec<u8>> 
 /// The replacement contains the header, question and, for EDNS peers, a fresh
 /// OPT carrying the extended RCODE/version/flags. Answer and authority counts
 /// become zero; optional TLVs are omitted. No RR is chopped mid-record.
-pub(crate) fn apply_udp_size_limit(query: &[u8], resp: Vec<u8>) -> Option<Vec<u8>> {
+pub(crate) fn apply_udp_size_limit(ipv4: bool, query: &[u8], resp: Vec<u8>) -> Option<Vec<u8>> {
     // resolve can intentionally return a header-only FORMERR for an invalid OPT.
     // Use the legacy size floor in that case so the UDP listener can deliver it.
     let query_opt = edns(query).ok().flatten();
@@ -1057,7 +1068,10 @@ pub(crate) fn apply_udp_size_limit(query: &[u8], resp: Vec<u8>) -> Option<Vec<u8
     if query_opt.is_none() && response_opt.is_some() {
         return None; // A non-EDNS peer cannot interpret an unsolicited extended RCODE.
     }
-    let limit = advertised_udp_size(query);
+    // EDNS can advertise 65,535 bytes, including values that do not fit in IP
+    // after accounting for the UDP header and, for IPv4, the IPv4 header.
+    let max_datagram = if ipv4 { 65_507 } else { 65_527 };
+    let limit = advertised_udp_size(query).min(max_datagram);
     if resp.len() <= limit {
         return Some(resp);
     }
@@ -1280,6 +1294,7 @@ mod tests {
         for version in [0, 1] {
             let request = with_opt(query(None), 0, version, 0x8000, &[0xfd, 0xe8, 0, 1, 42]);
             let answer = resolve(
+                DnsTransport::Udp,
                 new_cache(),
                 cfg.clone(),
                 Arc::new(AtomicUsize::new(0)),
@@ -1314,6 +1329,7 @@ mod tests {
         });
         let cache = new_cache();
         let first = resolve_with_upstreams(
+            DnsTransport::Udp,
             cache.clone(),
             cfg.clone(),
             Arc::new(AtomicUsize::new(0)),
@@ -1334,6 +1350,7 @@ mod tests {
         }
         request[..2].copy_from_slice(&[0x12, 0x34]);
         let second = resolve_with_upstreams(
+            DnsTransport::Udp,
             cache.clone(),
             cfg,
             Arc::new(AtomicUsize::new(0)),
@@ -1369,6 +1386,7 @@ mod tests {
             let reply = with_opt(response(&[ttl], true), 0, 0, 0, &options);
             let upstream = test_upstream(None, Some(reply.clone())).await;
             let answer = resolve_with_upstreams(
+                DnsTransport::Udp,
                 cache.clone(),
                 cfg.clone(),
                 Arc::new(AtomicUsize::new(0)),
@@ -1437,6 +1455,7 @@ mod tests {
                 });
                 let pref = Arc::new(AtomicUsize::new(0));
                 let answer = resolve_with_upstreams(
+                    DnsTransport::Udp,
                     new_cache(),
                     cfg,
                     pref.clone(),
@@ -1468,6 +1487,7 @@ mod tests {
                 ..serde_json::from_str("{}").unwrap()
             });
             let answer = resolve_with_upstreams(
+                DnsTransport::Udp,
                 new_cache(),
                 cfg,
                 Arc::new(AtomicUsize::new(0)),
@@ -1504,6 +1524,7 @@ mod tests {
             ..serde_json::from_str("{}").unwrap()
         });
         let answer = resolve_with_upstreams(
+            DnsTransport::Udp,
             cache.clone(),
             cfg,
             Arc::new(AtomicUsize::new(0)),
@@ -1540,7 +1561,7 @@ mod tests {
             let _ = response_cache_ttl(msg);
             let _ = edns(msg);
             let _ = advertised_udp_size(msg);
-            let _ = apply_udp_size_limit(&request, msg.to_vec());
+            let _ = apply_udp_size_limit(true, &request, msg.to_vec());
         };
         for full in corpus {
             for cut in 0..=full.len() {
@@ -1614,6 +1635,7 @@ mod tests {
                 ..serde_json::from_str("{}").unwrap()
             });
             let answer = resolve(
+                DnsTransport::Udp,
                 new_cache(),
                 cfg,
                 Arc::new(AtomicUsize::new(0)),
@@ -1624,7 +1646,7 @@ mod tests {
             .expect("invalid OPT must get FORMERR before upstream");
             assert_eq!(answer[3] & 15, 1);
             assert!(
-                apply_udp_size_limit(&request, answer).is_some(),
+                apply_udp_size_limit(true, &request, answer).is_some(),
                 "UDP must deliver local FORMERR even when the request OPT is invalid"
             );
         }
@@ -1634,7 +1656,7 @@ mod tests {
     fn audit_truncation_keeps_extended_error_code() {
         let request = query(Some(512));
         let reply = with_opt(response(&[60; 40], true), 1, 0, 0x8000, &[]);
-        let truncated = apply_udp_size_limit(&request, reply).unwrap();
+        let truncated = apply_udp_size_limit(true, &request, reply).unwrap();
         assert_eq!(
             dns_extended_rcode(&truncated),
             Some(1),
@@ -1737,6 +1759,7 @@ mod tests {
             ..serde_json::from_str("{}").unwrap()
         });
         let answer = resolve(
+            DnsTransport::Udp,
             new_cache(),
             cfg,
             Arc::new(AtomicUsize::new(0)),
@@ -1758,6 +1781,7 @@ mod tests {
             ..serde_json::from_str("{}").unwrap()
         });
         assert!(resolve(
+            DnsTransport::Udp,
             new_cache(),
             cfg,
             Arc::new(AtomicUsize::new(0)),
@@ -1807,6 +1831,7 @@ mod tests {
             });
             let cache: DnsCache = new_cache();
             let answer = resolve_with_upstreams(
+                DnsTransport::Udp,
                 cache.clone(),
                 cfg,
                 Arc::new(AtomicUsize::new(0)),
@@ -1907,9 +1932,12 @@ mod tests {
         for rtype in [250, 24] {
             let signed = with_transaction_signature(response(&[60; 40], true), rtype);
             assert!(signed.len() > 512);
-            assert_eq!(apply_udp_size_limit(&query(None), signed.clone()), None);
             assert_eq!(
-                apply_udp_size_limit(&query(Some(4096)), signed.clone()),
+                apply_udp_size_limit(true, &query(None), signed.clone()),
+                None
+            );
+            assert_eq!(
+                apply_udp_size_limit(true, &query(Some(4096)), signed.clone()),
                 Some(signed)
             );
         }
@@ -1949,6 +1977,7 @@ mod tests {
                 ..serde_json::from_str("{}").unwrap()
             });
             let answer = resolve_with_upstreams(
+                DnsTransport::Udp,
                 cache.clone(),
                 cfg,
                 Arc::new(AtomicUsize::new(0)),
@@ -1990,6 +2019,7 @@ mod tests {
                 });
                 let pref = Arc::new(AtomicUsize::new(0));
                 let answer = resolve_with_upstreams(
+                    DnsTransport::Udp,
                     new_cache(),
                     cfg,
                     pref.clone(),
@@ -2023,6 +2053,7 @@ mod tests {
             ..serde_json::from_str("{}").unwrap()
         });
         let answer = resolve_with_upstreams(
+            DnsTransport::Udp,
             new_cache(),
             cfg,
             Arc::new(AtomicUsize::new(0)),
@@ -2046,6 +2077,7 @@ mod tests {
                 ..serde_json::from_str("{}").unwrap()
             });
             let reply = resolve(
+                DnsTransport::Udp,
                 new_cache(),
                 cfg,
                 Arc::new(AtomicUsize::new(0)),
@@ -2078,15 +2110,17 @@ mod tests {
             cache_size: 0,
             ..serde_json::from_str("{}").unwrap()
         });
-        assert!(resolve(
+        let reply = resolve(
+            DnsTransport::Udp,
             cache,
             cfg,
             Arc::new(AtomicUsize::new(0)),
             Arc::new(HashSet::new()),
-            &request
+            &request,
         )
         .await
-        .is_none());
+        .unwrap();
+        assert_eq!(reply[3] & 15, 2);
     }
 
     fn cname_response(ttl: u32) -> Vec<u8> {
@@ -2217,6 +2251,7 @@ mod tests {
             .unwrap()
             .1 = Instant::now() - Duration::from_secs(10);
         let hit = resolve(
+            DnsTransport::Udp,
             cache.clone(),
             cfg.clone(),
             pref.clone(),
@@ -2228,6 +2263,7 @@ mod tests {
         assert_eq!(&hit[..2], &[0x12, 0x34]);
         assert!(record_min_ttl(&hit).is_some_and(|ttl| ttl <= 50));
         let blocked = resolve(
+            DnsTransport::Udp,
             cache.clone(),
             cfg.clone(),
             pref.clone(),
@@ -2244,11 +2280,184 @@ mod tests {
             .get_mut(key.as_slice())
             .unwrap()
             .1 = Instant::now() - Duration::from_secs(61);
-        assert!(
-            resolve(cache, cfg, pref, Arc::new(HashSet::new()), &request)
-                .await
-                .is_none()
+        let expired = resolve(
+            DnsTransport::Udp,
+            cache,
+            cfg,
+            pref,
+            Arc::new(HashSet::new()),
+            &request,
+        )
+        .await
+        .unwrap();
+        assert_eq!(expired[3] & 15, 2);
+    }
+
+    async fn resolve_from(
+        transport: DnsTransport,
+        request: &[u8],
+        upstreams: &[SocketAddr],
+    ) -> Vec<u8> {
+        resolve_with_upstreams(
+            transport,
+            new_cache(),
+            Arc::new(DnsConfig {
+                upstream_protocol: "udp".into(),
+                timeout_secs: 1,
+                ..Default::default()
+            }),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(HashSet::new()),
+            request,
+            upstreams,
+        )
+        .await
+        .expect("DNS reply")
+    }
+
+    fn txt_query(payload: u16) -> Vec<u8> {
+        let mut request = query(Some(payload));
+        let end = question_section_end(&request).unwrap();
+        request[end - 3] = 16; // QTYPE = TXT
+        request
+    }
+
+    fn txt_reply(request: &[u8], size: usize) -> Vec<u8> {
+        let mut reply = request[..question_section_end(request).unwrap()].to_vec();
+        reply[2] |= 0x80; // QR
+        reply[7] = 1; // ANCOUNT
+        reply[11] = 0; // omit OPT
+        reply.extend_from_slice(&[0xC0, 0x0C, 0, 16, 0, 1, 0, 0, 0, 60]);
+        let mut data_len = size - reply.len() - 2;
+        reply.extend_from_slice(&(data_len as u16).to_be_bytes());
+        while data_len > 0 {
+            let count = data_len.min(256) - 1;
+            reply.push(count as u8);
+            reply.resize(reply.len() + count, b'x');
+            data_len -= count + 1;
+        }
+        assert!(dns_message_is_complete(&reply));
+        reply
+    }
+
+    #[tokio::test]
+    async fn exact_udp_buffer_limit_is_a_complete_reply_without_tcp() {
+        let request = txt_query(4096);
+        let reply = txt_reply(&request, 4096);
+        let upstream = test_upstream(Some(reply.clone()), None).await;
+        assert_eq!(
+            resolve_from(DnsTransport::Udp, &request, &[upstream.address]).await,
+            reply
         );
+    }
+
+    #[tokio::test]
+    async fn oversized_udp_reply_retries_tcp_instead_of_forwarding_a_prefix() {
+        let request = txt_query(4096);
+        let oversized = txt_reply(&request, 4097);
+        let full = txt_reply(&request, 4096);
+        let upstream = test_upstream(Some(oversized), Some(full.clone())).await;
+        assert_eq!(
+            resolve_from(DnsTransport::Udp, &request, &[upstream.address]).await,
+            full
+        );
+    }
+
+    #[test]
+    fn edns_udp_reply_respects_ip_family_payload_limits() {
+        let request = txt_query(u16::MAX);
+        for (ipv4, limit) in [(true, 65_507), (false, 65_527)] {
+            let fits = txt_reply(&request, limit);
+            assert_eq!(
+                apply_udp_size_limit(ipv4, &request, fits.clone()),
+                Some(fits)
+            );
+            let out = apply_udp_size_limit(ipv4, &request, txt_reply(&request, limit + 1)).unwrap();
+            assert!(out.len() < 512);
+            assert_ne!(out[2] & 2, 0, "TC must tell the client to retry over TCP");
+            assert!(response_matches(&out, [request[0], request[1]], &request));
+        }
+    }
+
+    #[tokio::test]
+    async fn badcookie_keeps_the_server_cookie_despite_another_upstream() {
+        let mut cookie = vec![0, 10, 0, 8];
+        cookie.extend_from_slice(&[1; 8]);
+        let request = with_opt(query(None), 0, 0, 0, &cookie);
+        cookie[3] = 16;
+        cookie.extend_from_slice(&[2; 8]);
+        let mut badcookie = with_opt(response(&[], true), 1, 0, 0, &cookie);
+        badcookie[3] |= 7; // extended RCODE 23
+        let mut servfail = response(&[], true);
+        servfail[3] |= 2;
+        let preferred = test_upstream(Some(badcookie.clone()), None).await;
+        let secondary = test_upstream(Some(servfail), None).await;
+        assert_eq!(
+            resolve_from(
+                DnsTransport::Udp,
+                &request,
+                &[preferred.address, secondary.address]
+            )
+            .await,
+            badcookie
+        );
+    }
+
+    #[tokio::test]
+    async fn timeout_returns_an_unsigned_servfail_with_the_original_question() {
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let request = query(Some(1232));
+        let reply =
+            resolve_from(DnsTransport::Udp, &request, &[silent.local_addr().unwrap()]).await;
+        assert!(response_matches(&reply, [request[0], request[1]], &request));
+        assert_eq!(reply[3] & 15, 2);
+        assert!(edns(&reply).unwrap().is_some());
+        assert_eq!(has_transaction_signature(&reply), Some(false));
+    }
+
+    #[tokio::test]
+    async fn downstream_tcp_uses_tcp_with_default_upstream_policy() {
+        let reply = response(&[60], true);
+        let upstream = test_upstream(None, Some(reply.clone())).await;
+        assert_eq!(
+            resolve_from(DnsTransport::Tcp, &query(None), &[upstream.address]).await,
+            reply
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_negative_soa_advertises_the_remaining_lifetime() {
+        let request = query(None);
+        let mut key = request.clone();
+        key[..2].fill(0);
+        for rcode in [0, 3] {
+            let cache = new_cache();
+            let reply = negative_response(rcode, 300, 5);
+            let lifetime = response_cache_ttl(&reply).unwrap();
+            assert_eq!(lifetime, Duration::from_secs(5));
+            {
+                let mut store = cache.write().await;
+                insert_cache_entry(&mut store, key.clone(), reply, lifetime, 16);
+                store.entries.get_mut(key.as_slice()).unwrap().1 =
+                    Instant::now() - Duration::from_secs(4);
+            }
+            let reply = resolve_with_upstreams(
+                DnsTransport::Udp,
+                cache,
+                Arc::new(DnsConfig {
+                    cache_size: 16,
+                    ..Default::default()
+                }),
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(HashSet::new()),
+                &request,
+                &[],
+            )
+            .await
+            .unwrap();
+            assert_eq!(reply[3] & 15, rcode);
+            assert_eq!(negative_cache_ttl(&reply), Some(1));
+        }
     }
 
     struct TestUpstream {
@@ -2321,6 +2530,7 @@ mod tests {
         let answer = tokio::time::timeout(
             Duration::from_secs(3),
             resolve_with_upstreams(
+                DnsTransport::Udp,
                 cache.clone(),
                 cfg,
                 pref.clone(),
@@ -2367,6 +2577,7 @@ mod tests {
         let answer = tokio::time::timeout(
             Duration::from_secs(3),
             resolve_with_upstreams(
+                DnsTransport::Udp,
                 cache,
                 cfg,
                 pref.clone(),
@@ -2719,12 +2930,15 @@ mod tests {
         // Fits: byte-for-byte the same object comes back.
         let small = response(&[300], true);
         assert!(small.len() <= 512);
-        assert_eq!(apply_udp_size_limit(&q, small.clone()).unwrap(), small);
+        assert_eq!(
+            apply_udp_size_limit(true, &q, small.clone()).unwrap(),
+            small
+        );
 
         // Does not fit: 40 A-records is well past 512 bytes.
         let big = response(&[300; 40], true);
         assert!(big.len() > 512);
-        let out = apply_udp_size_limit(&q, big).unwrap();
+        let out = apply_udp_size_limit(true, &q, big).unwrap();
         assert!(
             out.len() <= 512,
             "the reply must fit what the client advertised"
@@ -2755,7 +2969,10 @@ mod tests {
         let big = response(&[300; 40], true);
         let roomy = query(Some(4096));
         assert!(big.len() <= 4096);
-        assert_eq!(apply_udp_size_limit(&roomy, big.clone()).unwrap(), big);
+        assert_eq!(
+            apply_udp_size_limit(true, &roomy, big.clone()).unwrap(),
+            big
+        );
     }
 
     /// The truncated reply must carry the ANSWER's flags, not the query's.
@@ -2772,7 +2989,7 @@ mod tests {
         big[2] = 0x85; // QR + AA + RD
         big[3] = 0x83; // RA + NXDOMAIN (rcode 3)
 
-        let out = apply_udp_size_limit(&q, big).unwrap();
+        let out = apply_udp_size_limit(true, &q, big).unwrap();
         assert_eq!(out[3] & 0x0F, 3, "NXDOMAIN must survive truncation");
         assert_eq!(out[3] & 0x80, 0x80, "RA must survive");
         assert_eq!(out[2] & 0x04, 0x04, "AA must survive");
@@ -2811,7 +3028,7 @@ mod tests {
         }
 
         let mut msg = response(&[300, 60], true);
-        decrement_ttls(&mut msg, 45);
+        decrement_ttls(&mut msg, 45, u32::MAX);
         assert_eq!(
             ttls_of(&msg),
             vec![255, 15],
@@ -2820,17 +3037,17 @@ mod tests {
 
         // Saturating, never wrapping: an entry older than its record reads as 0, not as ~4e9.
         let mut expired = response(&[10], true);
-        decrement_ttls(&mut expired, 5_000);
+        decrement_ttls(&mut expired, 5_000, u32::MAX);
         assert_eq!(ttls_of(&expired), vec![0]);
 
         // Zero age is a no-op, and a malformed message must not panic.
         let untouched = response(&[300], true);
         let mut same = untouched.clone();
-        decrement_ttls(&mut same, 0);
+        decrement_ttls(&mut same, 0, u32::MAX);
         assert_eq!(same, untouched);
         for cut in 0..untouched.len() {
             let mut t = untouched[..cut].to_vec();
-            decrement_ttls(&mut t, 10);
+            decrement_ttls(&mut t, 10, u32::MAX);
         }
 
         // An OPT record's TTL field carries the extended RCODE and flags — ageing it would
@@ -2840,7 +3057,7 @@ mod tests {
         let opt_at = with_opt.len();
         // NAME(1: root) TYPE(2: 41) CLASS(2: 4096 payload) TTL(4: ext-rcode+flags) RDLEN(2)
         with_opt.extend_from_slice(&[0, 0, 41, 0x10, 0, 0x80, 0, 0, 0, 0, 0]);
-        decrement_ttls(&mut with_opt, 100);
+        decrement_ttls(&mut with_opt, 100, u32::MAX);
         assert_eq!(
             &with_opt[opt_at + 5..opt_at + 9],
             &[0x80, 0, 0, 0],
@@ -2859,6 +3076,7 @@ mod tests {
                 ..Default::default()
             });
             let _ = resolve_with_upstreams(
+                DnsTransport::Udp,
                 new_cache(),
                 cfg,
                 Arc::new(AtomicUsize::new(0)),

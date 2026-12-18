@@ -535,16 +535,11 @@ public partial class MainWindow : Window
             }
             if (ServiceManager.NeedsElevation)
             {
-                var verb = running ? "daemon-stop" : "daemon-start";
-                var (ok, msg, canceled) = await Task.Run(() => ServiceManager.RunSelfElevated(verb));
+                var (ok, msg, canceled) = await Task.Run(() => ServiceManager.RunSelfElevated("daemon-stop"));
                 if (!ok && !canceled)
                     await Dialogs.InfoAsync(this, Loc.F("ServiceControlError", msg), Loc.T("ServiceWord"));
             }
-            else
-            {
-                if (running) await Task.Run(ServiceManager.Stop);
-                else await Task.Run(ServiceManager.Start);
-            }
+            else await Task.Run(ServiceManager.Stop);
         }
         catch (Exception ex)
         {
@@ -636,18 +631,17 @@ public partial class MainWindow : Window
             CheckReachabilityAll();
         });
 
-    /// <summary>True while the data-plane tunnel is up. Gates the update check so its request
-    /// only ever travels inside the tunnel (hides the real IP + the "runs qeli" fingerprint).</summary>
-    public bool IsTunnelUp => _status == VpnStatus.Connected;
+    public Task<UpdateInfo?>? TryCheckForUpdates() =>
+        _serviceMode ? null : _tunnel.TryCheckForUpdates(AboutWindow.AppVersion());
 
-    /// <summary>Opt-in, notification-only update check. Runs once per app session, only while the
-    /// tunnel is up, and fails soft (any error → nothing shown).</summary>
+    /// <summary>Check once per app session when the running tunnel can carry it privately.</summary>
     private async Task MaybeCheckForUpdatesAsync()
     {
         if (!AppSettings.Current.CheckForUpdates || _updateChecked) return;
+        var check = TryCheckForUpdates();
+        if (check is null) return;
         _updateChecked = true;
-        if (_status != VpnStatus.Connected) return; // privacy: only through the tunnel
-        var info = await UpdateChecker.CheckAsync(AboutWindow.AppVersion());
+        var info = await check;
         if (info is { IsNewer: true })
             Dispatcher.UIThread.Post(() => ShowUpdateAvailable(info));
     }

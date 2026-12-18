@@ -367,3 +367,110 @@ async fn native_peer_udp_rejects_unpinned_identity_and_old_epoch_data() {
     );
     task.abort();
 }
+
+async fn receive_udp_control(receiver: &mut Receiver, sender: &mut Sender) -> PmtuMessage {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::select! {
+            message = sender.next_udp_pmtu_message() => message.expect("UDP control"),
+            packet = receiver.recv() => panic!("unexpected application packet: {packet:?}"),
+        }
+    })
+    .await
+    .expect("UDP control timed out")
+}
+
+#[tokio::test]
+async fn native_peer_udp_pmtu_keeps_the_reverse_direction_at_base_until_proven() {
+    let (a, b) = pair();
+    let (left, right) = (udp_socket().await, udp_socket().await);
+    connect_pair(&left, &right).await;
+    let (first, second) = tokio::join!(
+        authenticate_udp(left.clone(), &a),
+        authenticate_udp(right.clone(), &b),
+    );
+    let (mut tx_a, mut rx_a) = first.unwrap();
+    let (mut tx_b, mut rx_b) = second.unwrap();
+    configure_udp_pmtu(&mut tx_a, &mut rx_a, 1400, 9, true);
+    configure_udp_pmtu(&mut tx_b, &mut rx_b, 1400, 9, true);
+
+    for expected in [1200, 1323, 1452] {
+        tx_a.probe_udp_pmtu(std::time::Instant::now()).await;
+        let message = receive_udp_control(&mut rx_b, &mut tx_b).await;
+        assert_eq!(message.size, expected);
+        assert!(!message.acknowledgment);
+        tx_b.handle_udp_pmtu(message).await.unwrap();
+        let ack = receive_udp_control(&mut rx_a, &mut tx_a).await;
+        assert!(ack.acknowledgment);
+        tx_a.handle_udp_pmtu(ack).await.unwrap();
+    }
+
+    let body = vec![0x45; 1400];
+    let mut buffer = [0; 1500];
+    tx_a.send(&body).await.unwrap();
+    let len = right.peek(&mut buffer).await.unwrap();
+    assert_eq!(len, 1443);
+    assert!(!data_frag::is_data_fragment(&buffer[..len]));
+    assert_eq!(rx_b.recv().await.unwrap(), body);
+
+    tx_b.send(&body).await.unwrap();
+    let len = left.peek(&mut buffer).await.unwrap();
+    assert_eq!(len, 1200);
+    assert!(data_frag::is_data_fragment(&buffer[..len]));
+    assert_eq!(rx_a.recv().await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn native_peer_udp_base_carries_inner_1280_when_confirmed() {
+    let (a, b) = pair();
+    let (left, right) = (udp_socket().await, udp_socket().await);
+    connect_pair(&left, &right).await;
+    let (first, second) = tokio::join!(
+        authenticate_udp(left.clone(), &a),
+        authenticate_udp(right.clone(), &b),
+    );
+    let (mut tx_a, mut rx_a) = first.unwrap();
+    let (mut tx_b, mut rx_b) = second.unwrap();
+    // An adaptive sender respects the ceiling advertised by a peer using only the baseline.
+    configure_udp_pmtu(&mut tx_a, &mut rx_a, 1400, 9, true);
+    configure_udp_pmtu(&mut tx_b, &mut rx_b, 1400, 9, false);
+    for _ in 0..2 {
+        tx_a.probe_udp_pmtu(std::time::Instant::now()).await;
+        let probe = receive_udp_control(&mut rx_b, &mut tx_b).await;
+        tx_b.handle_udp_pmtu(probe).await.unwrap();
+        let ack = receive_udp_control(&mut rx_a, &mut tx_a).await;
+        tx_a.handle_udp_pmtu(ack).await.unwrap();
+    }
+    let body = vec![0x45; 1400];
+    tx_a.send(&body).await.unwrap();
+    let mut buffer = [0; 1500];
+    let len = right.peek(&mut buffer).await.unwrap();
+    assert_eq!(len, 1323);
+    assert!(data_frag::is_data_fragment(&buffer[..len]));
+    assert_eq!(rx_b.recv().await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn native_peer_udp_pmtu_uses_legacy_budget_when_only_one_peer_opts_in() {
+    let (a, b) = pair();
+    let (left, right) = (udp_socket().await, udp_socket().await);
+    connect_pair(&left, &right).await;
+    let (first, second) = tokio::join!(
+        authenticate_udp(left.clone(), &a),
+        authenticate_udp(right.clone(), &b),
+    );
+    let (mut tx_a, mut rx_a) = first.unwrap();
+    let (_, mut rx_b) = second.unwrap();
+    configure_udp_pmtu(&mut tx_a, &mut rx_a, 1400, 9, true);
+
+    tx_a.probe_udp_pmtu(std::time::Instant::now()).await;
+    let mut buffer = [0; 1500];
+    assert!(right.peek(&mut buffer).await.unwrap() < 1200);
+    let body = vec![0x45; 1400];
+    tx_a.send(&body).await.unwrap();
+    assert_eq!(rx_b.recv().await.unwrap(), body);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), left.peek(&mut buffer))
+            .await
+            .is_err()
+    );
+}

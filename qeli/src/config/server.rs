@@ -84,6 +84,12 @@ impl Default for RoamingConfig {
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct ServerConfig {
+    #[serde(default, skip_serializing_if = "FirewallMode::is_managed")]
+    pub firewall: FirewallMode,
+    #[serde(default)]
+    pub isolate_profiles: bool,
+    #[serde(default)]
+    pub inter_profile_allow: Vec<String>,
     #[serde(default)]
     pub profiles: Vec<ProfileConfig>,
     #[serde(default)]
@@ -92,6 +98,141 @@ pub struct ServerConfig {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub web: WebConfig,
+}
+
+pub(crate) type ProfilePeer<'a> = (&'a str, &'a str);
+
+/// A bidirectional exception is scoped to the named accounts AND profiles.
+pub(crate) fn parse_inter_profile_pair(value: &str) -> anyhow::Result<[ProfilePeer<'_>; 2]> {
+    fn endpoint(value: &str) -> anyhow::Result<ProfilePeer<'_>> {
+        let Some((profile, user)) = value.trim().split_once('/') else {
+            anyhow::bail!("expected profile/user");
+        };
+        anyhow::ensure!(
+            crate::util::is_valid_profile_name(profile) && crate::util::is_valid_ident(user),
+            "invalid profile or user in inter-profile exception"
+        );
+        Ok((profile, user))
+    }
+    let (a, b) = value
+        .split_once("<->")
+        .ok_or_else(|| anyhow::anyhow!("expected profile/user <-> profile/user"))?;
+    anyhow::ensure!(!b.contains("<->"), "expected a single <-> separator");
+    let pair = [endpoint(a)?, endpoint(b)?];
+    anyhow::ensure!(
+        pair[0].0 != pair[1].0,
+        "exception must connect two different profiles"
+    );
+    Ok(pair)
+}
+
+impl ServerConfig {
+    /// Do not silently transfer named inter-profile grants when an account is replaced.
+    /// Include stored exceptions even while isolation is switched off.
+    pub fn ensure_inter_profile_account_unreferenced(&self, username: &str) -> anyhow::Result<()> {
+        let pairs = self
+            .inter_profile_allow
+            .iter()
+            .filter(|value| {
+                parse_inter_profile_pair(value)
+                    .is_ok_and(|pair| pair.iter().any(|(_, user)| *user == username))
+            })
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        anyhow::ensure!(
+            pairs.is_empty(),
+            "Account {username:?} is referenced by inter-profile exceptions: {}. Remove or change these exceptions in Configuration, then retry.",
+            pairs.join("; ")
+        );
+        Ok(())
+    }
+
+    /// Old profile names may designate only one profile. In particular they
+    /// cannot be reused as another enabled *or disabled* profile name.
+    pub(crate) fn validate_profile_aliases(&self) -> anyhow::Result<()> {
+        let mut names: std::collections::HashSet<&str> =
+            self.profiles.iter().map(|p| p.name.as_str()).collect();
+        for profile in &self.profiles {
+            anyhow::ensure!(
+                profile.previous_names.len() <= 32,
+                "profile {:?}: at most 32 acl.previous_name entries are supported",
+                profile.name
+            );
+            for name in &profile.previous_names {
+                anyhow::ensure!(
+                    crate::util::is_valid_profile_name(name) && names.insert(name),
+                    "profile {:?}: invalid or already assigned ACL alias {name:?}",
+                    profile.name
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_inter_profile_policy(&self) -> anyhow::Result<()> {
+        use std::collections::HashSet;
+        anyhow::ensure!(
+            self.inter_profile_allow.len() <= 256,
+            "at most 256 inter_profile_allow entries are supported"
+        );
+        let profiles: HashSet<_> = self.profiles.iter().map(|p| p.name.as_str()).collect();
+        let mut unique = HashSet::new();
+        for (index, value) in self.inter_profile_allow.iter().enumerate() {
+            let mut pair = parse_inter_profile_pair(value).map_err(|why| {
+                anyhow::anyhow!("[server] inter_profile_allow #{}: {why}", index + 1)
+            })?;
+            for (profile, _) in pair {
+                anyhow::ensure!(
+                    profiles.contains(profile),
+                    "[server] inter_profile_allow #{}: unknown profile {profile:?}",
+                    index + 1
+                );
+            }
+            pair.sort_unstable();
+            anyhow::ensure!(
+                unique.insert(pair),
+                "[server] inter_profile_allow #{} duplicates an existing pair",
+                index + 1
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Global ownership of the Linux server firewall and forwarding sysctls.
+#[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallMode {
+    #[default]
+    Managed,
+    External,
+}
+
+impl FirewallMode {
+    pub fn is_managed(&self) -> bool {
+        *self == Self::Managed
+    }
+}
+
+impl std::fmt::Display for FirewallMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Managed => "managed",
+            Self::External => "external",
+        })
+    }
+}
+
+impl std::str::FromStr for FirewallMode {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "managed" => Ok(Self::Managed),
+            "external" => Ok(Self::External),
+            _ => Err("expected managed or external"),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -104,6 +245,9 @@ pub struct ProfileConfig {
     /// they connect to.
     #[serde(default)]
     pub identity_key: Option<String>,
+    /// Reservation of prior names for existing user ACLs and owned TUN reuse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_names: Vec<String>,
     /// Whether this profile is active. `true` (default) = bound and served;
     /// `false` = kept in the config but skipped at startup (turn a profile off
     /// without deleting it). Omitting the key keeps the profile enabled.
@@ -143,6 +287,7 @@ impl Default for ProfileConfig {
             performance: ServerPerformanceConfig::default(),
             roaming: RoamingConfig::default(),
             identity_key: None,
+            previous_names: Vec::new(),
             enabled: true,
         }
     }
@@ -282,7 +427,7 @@ pub struct TunConfig {
     pub queues: usize,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq)]
 pub struct AuthConfig {
     #[serde(default = "default_users_file")]
     pub users_file: String,
@@ -319,7 +464,7 @@ pub struct AuthConfig {
 /// `[web] brute_force` governs web-panel admin login (the supervisor). `enabled =
 /// false` turns the policy off entirely for that surface (no lockout, no tarpit, no
 /// tracking) — useful behind an external limiter or on a trusted network.
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct BruteForceConfig {
     /// Master switch for this surface. `false` = no rate-limiting at all.
     #[serde(default = "default_true")]
@@ -1303,7 +1448,7 @@ pub fn normalize_blocklist_domain(raw: &str) -> Option<String> {
     Some(name.to_ascii_lowercase())
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct DnsConfig {
     #[serde(default = "default_false")]
     pub enabled: bool,

@@ -36,7 +36,7 @@ internal class VpnConnectRequest {
         if (awaiting != permission) return false
         awaiting = null
         val owned = isActive
-        if (!granted) configuration = null
+        if (!granted && permission == Permission.VPN) configuration = null
         return owned
     }
     fun takeConfiguration(): VpnConfig? {

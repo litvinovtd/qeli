@@ -16,6 +16,8 @@ pub mod transport_core;
 // the realtls FFI cdylib for Android/Windows/macOS.
 #[cfg(all(target_os = "linux", any(feature = "server", feature = "client")))]
 pub mod logging;
+#[cfg(all(target_os = "linux", any(feature = "server", feature = "client")))]
+mod outbound_status;
 pub mod util;
 
 // Resolver wire/cache/upstream code has no Linux dependencies. Compile it in host tests
@@ -260,6 +262,8 @@ mod secret_buffer;
 // Linux additionally binds command authorization to that exact descriptor.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod config_source;
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub use config_source::StartupConfig;
 
 // Lifecycle hooks (post_up/post_down); used by both the client and server, Linux-only.
 // Command trust is supplied by config_source above.

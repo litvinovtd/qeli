@@ -66,7 +66,21 @@ internal static class ServiceObservationSelfTest
         check("service observation: missing running snapshot is error", ServiceObservation.Resolve(ServiceControllerStatus.Running, null, now).Status == VpnStatus.Error);
         check("service observation: stopped stale connected is disconnected", ServiceObservation.Resolve(ServiceControllerStatus.Stopped, connected, now).Status == VpnStatus.Disconnected);
         check("service observation: stopped cleanup error retained",
-            ServiceObservation.Resolve(ServiceControllerStatus.Stopped, Snapshot("Error", -60, QeliWorker.CleanupIncomplete), now) is { Status: VpnStatus.Error, Extra: QeliWorker.CleanupIncomplete, Snapshot: null });
+            ServiceObservation.Resolve(ServiceControllerStatus.Stopped, Snapshot("Error", -60, QeliWorker.CleanupIncomplete), now)
+                is { Status: VpnStatus.Error, Extra: QeliWorker.CleanupIncomplete, Snapshot: not null, CleanupIncomplete: true });
+        var failedCleanup = Snapshot("Error", -60, "could not restore host networking");
+        failedCleanup.CleanupFailed = true;
+        check("service startup preserves the previous explicit cleanup failure",
+            ServiceState.PreviousCleanupFailure(failedCleanup) == failedCleanup.Extra
+            && ServiceState.PreviousCleanupFailure(Snapshot("Error", extra: QeliWorker.CleanupIncomplete)) == QeliWorker.CleanupIncomplete
+            && ServiceState.PreviousCleanupFailure(Snapshot("Error", extra: "authorization failed")) == null);
+        check("service observation: explicit cleanup failure is visible before SCM finishes stopping",
+            ServiceObservation.Resolve(ServiceControllerStatus.StopPending, failedCleanup, now)
+                is { Status: VpnStatus.Error, Snapshot: not null, CleanupIncomplete: true });
+        connected.CleanShutdown = false;
+        check("service observation: stopped active generation with dirty marker is unconfirmed",
+            ServiceObservation.Resolve(ServiceControllerStatus.Stopped, connected, now)
+                is { Status: VpnStatus.Error, CleanupIncomplete: true });
         check("service observation: start pending is connecting", ServiceObservation.Resolve(ServiceControllerStatus.StartPending, connected, now).Status == VpnStatus.Connecting);
         check("service observation: stop pending/paused does not reuse connected",
             ServiceObservation.Resolve(ServiceControllerStatus.StopPending, connected, now).Status == VpnStatus.Error

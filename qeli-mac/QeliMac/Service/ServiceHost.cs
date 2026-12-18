@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using QeliMac.Vpn;
+using Qeli.Shared.Model;
 using Qeli.Shared.Vpn;
 
 namespace QeliMac.Service;
@@ -40,6 +41,11 @@ public static class ServiceHostRunner
         tunnel.ConnectionDropped += msg => ServiceState.AppendLog($"Connection lost: {msg}");
         bool executableRemoved = false;
         string? executablePath = Environment.ProcessPath;
+        // Keep the heartbeat within the existing five-second launchd observation limit.
+        var idleStatus = new IdleServiceStatusCadence(TimeSpan.FromSeconds(3));
+        bool desired = false;
+        bool ReadConnectionIntent() =>
+            desired = !stop.IsSet && !executableRemoved && ServiceState.DesiredConnected();
 
         // Keep the LaunchDaemon process alive even while disconnected: KeepAlive would
         // otherwise respawn it in a tight loop. The separate desired-state file decides
@@ -59,17 +65,26 @@ public static class ServiceHostRunner
                 catch (Exception e) { ServiceState.AppendLog($"Could not persist disabled state: {e.Message}"); }
             }
 
-            bool desired = !executableRemoved && ServiceState.DesiredConnected();
-            lifecycle.Step(desired);
-            if (lifecycle.CanPoll)
+            desired = false;
+            lifecycle.Step(ReadConnectionIntent);
+            if (desired && !stop.IsSet && lifecycle.CanPoll)
             {
                 try { tunnel.OnNetworkChanged(); }
                 catch (Exception e) { ServiceState.AppendLog($"Network-state poll failed: {e.Message}"); }
             }
-            lifecycle.Publish((state, detail) => ServiceState.WriteStatus(state,
-                executableRemoved && state == VpnStatus.Disconnected
-                    ? "Qeli.app was removed; connection disabled" : detail,
-                tunnel.BytesUp, tunnel.BytesDown, tunnel.ConnectedSince, addresses: tunnel.TunnelAddresses));
+            lifecycle.Publish((state, detail) =>
+            {
+                string? extra = executableRemoved && state == VpnStatus.Disconnected
+                    ? "Qeli.app was removed; connection disabled" : detail;
+                if (!desired && lifecycle.CanIdle && state == VpnStatus.Disconnected)
+                    idleStatus.Publish(extra, durable => ServiceState.TryWriteIdleStatus(extra, durable));
+                else
+                {
+                    idleStatus.LeaveIdle();
+                    ServiceState.WriteStatus(state, extra, tunnel.BytesUp, tunnel.BytesDown,
+                        tunnel.ConnectedSince, addresses: tunnel.TunnelAddresses);
+                }
+            });
             stop.Wait(1000);
         }
 

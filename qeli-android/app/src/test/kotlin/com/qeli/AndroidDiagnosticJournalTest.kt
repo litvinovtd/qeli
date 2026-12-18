@@ -28,7 +28,7 @@ class AndroidDiagnosticJournalTest {
     @Test fun `clear fences queued appends and pending read then accepts fresh events`() = journal { _, journal, worker ->
         val old = journal.append("old", "aabbccdd")
         val staleRead = journal.read()
-        val cleared = journal.clearAll()
+        val cleared = journal.clearAll().completion
         val fresh = journal.append("new", "aabbccdd")
         val snapshot = journal.read()
         worker.drain()
@@ -74,6 +74,260 @@ class AndroidDiagnosticJournalTest {
         assertEquals(listOf("Connection lost"), DiagnosticLogStore.read(directory).map { it.message })
     }
 
+    @Test fun `failed report removal is retried and an old report cannot resurface on opt in`() = journal { directory, journal, worker ->
+        journal.setRetainLastError(true)
+        val report = File(directory, AndroidDiagnosticJournal.REPORT_FILE)
+        assertTrue(report.mkdir())
+        val blocker = File(report, "blocker").apply { writeText("fixture") }
+        var persisted = true
+        val first = journal.setRetainLastError(false) { persisted = it }
+        assertFalse(persisted)
+        worker.drain()
+        assertTrue(runBlocking { runCatching { first.await() }.isFailure })
+        val repeated = journal.setRetainLastError(false)
+        worker.drain()
+        assertTrue(runBlocking { runCatching { repeated.await() }.isFailure })
+        val refusedOptIn = journal.setRetainLastError(true) { persisted = it }
+        worker.drain()
+        assertTrue(runBlocking { runCatching { refusedOptIn.await() }.isFailure })
+        assertFalse(persisted)
+        assertTrue(blocker.delete())
+        assertTrue(report.delete())
+        report.writeText("""{"schema":1,"session_id":"discarded"}""")
+        val enabled = journal.setRetainLastError(true) { persisted = it }
+        assertFalse(persisted)
+        journal.initializeRetention(persisted)
+        val exported = journal.exportLastError()
+        worker.drain()
+        runBlocking {
+            enabled.await()
+            assertNull(exported.await())
+        }
+        assertTrue(persisted)
+        assertFalse(report.exists())
+    }
+
+    @Test fun clearAcknowledgementWaitsForMarkerAndTempDeletionCanBeRetried() = journal { directory, journal, worker ->
+        journal.initializeRetention(true)
+        journal.append("before clear", "aabbccdd")
+        worker.drain()
+        val marker = File(directory, AndroidDiagnosticJournal.REPORT_PURGE_FILE)
+        val temp = File(directory, DiagnosticLogStore.FILE_NAME + ".tmp")
+        assertTrue(temp.mkdir())
+        val blocker = File(temp, "blocker").apply { writeText("fixture") }
+
+        val clear = journal.clearAll()
+        assertTrue(journal.isClearAwaitingMarker)
+        assertFalse(clear.persisted.isCompleted)
+        assertFalse(marker.exists())
+
+        worker.drain()
+        runBlocking {
+            assertEquals(journal.epoch, clear.persisted.await())
+            assertTrue(runCatching { clear.completion.await() }.isFailure)
+        }
+        assertFalse(journal.isClearAwaitingMarker)
+        assertFalse(marker.exists())
+        val pendingFiles = File(directory, AndroidDiagnosticJournal.DIAGNOSTIC_FILES_PURGE_FILE)
+        assertTrue(pendingFiles.exists())
+        assertTrue(temp.exists())
+
+        assertTrue(blocker.delete())
+        journal.append("fresh", "aabbccdd")
+        val retry = journal.setRetainLastError(true)
+        val fresh = journal.read()
+        worker.drain()
+        runBlocking {
+            retry.await()
+            assertEquals("fresh", fresh.await().entries.single().message)
+        }
+        assertFalse(pendingFiles.exists())
+        assertFalse(temp.exists())
+    }
+
+    @Test fun markerWriteFailureReleasesJournalAndCurrentExport() = journal { directory, journal, worker ->
+        journal.initializeRetention(true)
+        journal.append("before failure", "aabbccdd")
+        worker.drain()
+        val invalidMarker = File(directory, AndroidDiagnosticJournal.REPORT_PURGE_FILE)
+        assertTrue(invalidMarker.mkdir())
+
+        val clear = journal.clearAll()
+        worker.drain()
+        runBlocking { assertTrue(runCatching { clear.persisted.await() }.isFailure) }
+        assertFalse(journal.isClearAwaitingMarker)
+        assertTrue(invalidMarker.delete())
+        journal.append("after failure", "aabbccdd")
+        val snapshot = journal.read()
+        val export = journal.exportCurrent()
+        worker.drain()
+        runBlocking {
+            assertEquals(listOf("before failure", "after failure"), snapshot.await().entries.map { it.message })
+            assertEquals(2, JSONObject(export.await()).getJSONArray("events").length())
+        }
+    }
+
+    @Test fun freshEntriesSurviveFailureToPublishSecondCleanupPhase() = journal { directory, journal, worker ->
+        journal.initializeRetention(true)
+        journal.append("before clear", "aabbccdd")
+        worker.drain()
+        val secondPhase = File(directory, AndroidDiagnosticJournal.DIAGNOSTIC_FILES_PURGE_FILE)
+        assertTrue(secondPhase.mkdir())
+        val blocker = File(secondPhase, "blocker").apply { writeText("busy") }
+
+        val clear = journal.clearAll()
+        worker.drain()
+        runBlocking {
+            clear.persisted.await()
+            assertTrue(runCatching { clear.completion.await() }.isFailure)
+        }
+        assertTrue(DiagnosticLogStore.hasRetiredJournal(directory))
+        journal.append("fresh", "aabbccdd")
+        val inProcess = journal.read()
+        worker.drain()
+        runBlocking { assertEquals("fresh", inProcess.await().entries.single().message) }
+
+        assertTrue(blocker.delete())
+        assertTrue(secondPhase.delete())
+        val dispatcher = PausedDispatcher()
+        val reopened = AndroidDiagnosticJournal.isolated(directory, dispatcher)
+        try {
+            reopened.initializeRetention(true)
+            val afterRetry = reopened.read()
+            dispatcher.drain()
+            runBlocking { assertEquals("fresh", afterRetry.await().entries.single().message) }
+            assertFalse(DiagnosticLogStore.hasRetiredJournal(directory))
+            assertFalse(secondPhase.exists())
+            assertFalse(File(directory, AndroidDiagnosticJournal.REPORT_PURGE_FILE).exists())
+        } finally {
+            reopened.close()
+            dispatcher.drain()
+        }
+    }
+
+    @Test fun reportCleanupRetriesAfterRestartWithoutDeletingNewJournal() = journal { directory, journal, worker ->
+        journal.initializeRetention(true)
+        journal.append("before clear", "aabbccdd")
+        worker.drain()
+        val temporary = File(directory, AndroidDiagnosticJournal.REPORT_FILE + ".tmp")
+        assertTrue(temporary.mkdir())
+        val blocker = File(temporary, "fixture").apply { writeText("busy") }
+
+        val clear = journal.clearAll()
+        worker.drain()
+        runBlocking {
+            clear.persisted.await()
+            assertTrue(runCatching { clear.completion.await() }.isFailure)
+        }
+        journal.append("after clear", "aabbccdd")
+        val snapshot = journal.read()
+        worker.drain()
+        runBlocking { assertEquals("after clear", snapshot.await().entries.single().message) }
+        val pending = File(directory, AndroidDiagnosticJournal.DIAGNOSTIC_FILES_PURGE_FILE)
+        assertTrue(pending.isFile)
+        assertTrue(blocker.delete())
+
+        val dispatcher = PausedDispatcher()
+        val reopened = AndroidDiagnosticJournal.isolated(directory, dispatcher)
+        try {
+            reopened.initializeRetention(true)
+            val fresh = reopened.read()
+            dispatcher.drain()
+            runBlocking { assertEquals("after clear", fresh.await().entries.single().message) }
+            assertFalse(temporary.exists())
+            assertFalse(pending.exists())
+        } finally {
+            reopened.close()
+            dispatcher.drain()
+        }
+    }
+
+    @Test fun newestOptInSharesSuccessfulDeletionAcrossRepeatedToggles() = journal { _, journal, worker ->
+        var persisted = true
+        journal.initializeRetention(true)
+        val disable = journal.setRetainLastError(false) { persisted = it }
+        val superseded = journal.setRetainLastError(true) { persisted = it }
+        val disableAgain = journal.setRetainLastError(false) { persisted = it }
+        val latest = journal.setRetainLastError(true) { persisted = it }
+        assertFalse(persisted)
+        worker.drain()
+        runBlocking {
+            disable.await()
+            disableAgain.await()
+            assertTrue(runCatching { superseded.await() }.isFailure)
+            latest.await()
+        }
+        assertTrue(persisted)
+    }
+
+    @Test fun failedClearPurgesReportIndependentlyAndRetriesAfterRestart() = journal { directory, journal, worker ->
+        journal.initializeRetention(true)
+        journal.beginSession("aabbccdd")
+        journal.append("fixture error", "aabbccdd", "error")
+        val finished = journal.finishSession("aabbccdd", true, false)
+        worker.drain()
+        runBlocking { finished.await() }
+
+        val report = File(directory, AndroidDiagnosticJournal.REPORT_FILE)
+        val marker = File(directory, AndroidDiagnosticJournal.REPORT_PURGE_FILE)
+        val log = File(directory, DiagnosticLogStore.FILE_NAME)
+        val saved = report.readText()
+        assertTrue(log.delete())
+        assertTrue(log.mkdir())
+        val logBlocker = File(log, "blocker").apply { writeText("fixture") }
+        val temp = File(directory, report.name + ".tmp")
+        assertTrue(temp.mkdir())
+        val blocker = File(temp, "blocker").apply { writeText("fixture") }
+
+        val clear = journal.clearAll().completion
+        worker.drain()
+        assertTrue(runBlocking { runCatching { clear.await() }.isFailure })
+        assertFalse(report.exists())
+        assertTrue(marker.exists())
+
+        // Simulate an interrupted deletion with a stale report still present.
+        report.writeText(saved)
+        val nextWorker = PausedDispatcher()
+        val reopened = AndroidDiagnosticJournal.isolated(directory, nextWorker)
+        try {
+            reopened.initializeRetention(true)
+            val export = reopened.exportLastError()
+            val oldSnapshot = reopened.read()
+            val currentReport = reopened.exportCurrent()
+            nextWorker.drain()
+            runBlocking {
+                assertNull(export.await())
+                assertTrue(oldSnapshot.await().entries.isEmpty())
+                assertTrue(runCatching { currentReport.await() }.isFailure)
+            }
+            assertTrue(marker.exists())
+            assertFalse(report.exists())
+
+            assertTrue(blocker.delete())
+            val partial = reopened.setRetainLastError(true)
+            nextWorker.drain()
+            assertTrue(runBlocking { runCatching { partial.await() }.isFailure })
+            assertTrue(marker.exists())
+            assertTrue(logBlocker.delete())
+            val retried = reopened.setRetainLastError(true)
+            nextWorker.drain()
+            runBlocking { retried.await() }
+            assertFalse(temp.exists())
+            assertFalse(marker.exists())
+            reopened.append("new event", "aabbccdd")
+            val fresh = reopened.read()
+            val freshReport = reopened.exportCurrent()
+            nextWorker.drain()
+            runBlocking {
+                assertEquals("new event", fresh.await().entries.single().message)
+                assertEquals(1, JSONObject(freshReport.await()).getJSONArray("events").length())
+            }
+        } finally {
+            reopened.close()
+            nextWorker.drain()
+        }
+    }
+
     @Test fun `default retention keeps connection error in journal without saving an error report`() = journal { directory, journal, worker ->
         val before = journal.append("[SECURITY] SERVER KEY MISMATCH", "aabbccdd", "error")
         val finish = journal.finishSession("aabbccdd", true, true)
@@ -108,7 +362,7 @@ class AndroidDiagnosticJournalTest {
         assertTrue(File(directory, AndroidDiagnosticJournal.REPORT_FILE).exists())
         journal.append("new error", "aabbccdd", "error")
         val capture = journal.finishSession("aabbccdd", true, true)
-        val clear = journal.clearAll()
+        val clear = journal.clearAll().completion
         worker.drain()
         runBlocking { clear.await(); assertTrue(runCatching { capture.await() }.isFailure) }
         assertFalse(File(directory, AndroidDiagnosticJournal.REPORT_FILE).exists())
@@ -122,7 +376,7 @@ class AndroidDiagnosticJournalTest {
         assertTrue(reads.any { it.isCompleted }) // Rejected controls complete immediately.
         worker.drain()
         assertEquals(760, JSONObject(runBlocking { report.await() }).getInt("dropped_queue_events"))
-        val clear = journal.clearAll()
+        val clear = journal.clearAll().completion
         worker.drain()
         runBlocking { clear.await() }
     }

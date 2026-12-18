@@ -91,28 +91,8 @@ pub async fn run_sampler(
 ) {
     let mut tick = tokio::time::interval(SAMPLE_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut reported = None;
-    let mut unavailable_since = None;
     while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
-        if sample_once(&metrics, &tun_names).await {
-            if reported == Some(false) {
-                super::notify::fire(
-                    super::notify::Event::WorkerRecovered,
-                    "The VPN worker responds again.",
-                );
-            }
-            reported = Some(true);
-            unavailable_since = None;
-        } else {
-            let start = unavailable_since.get_or_insert_with(Instant::now);
-            if start.elapsed() >= Duration::from_secs(30) && reported != Some(false) {
-                reported = Some(false);
-                super::notify::fire(
-                    super::notify::Event::WorkerUnavailable,
-                    "The VPN worker did not respond for at least 30 seconds.",
-                );
-            }
-        }
+        sample_once(&metrics, &tun_names).await;
     }
 }
 
@@ -128,8 +108,16 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
     let net_now = net_bytes(tun_names);
     let pid = m.worker_pid.load(Ordering::Relaxed);
     let proc_now = proc_stat(pid);
-    let aggregate = tunnel_aggregate(socket_path).await;
-    let clients = aggregate.map(|(_, _, clients)| clients).unwrap_or(0);
+    use super::control::{query_session_snapshot, SessionTotals};
+    let live = query_session_snapshot(socket_path).await;
+    let aggregate = live.totals.map(|profiles| {
+        let mut total = SessionTotals::default();
+        for profile in profiles.into_values() {
+            total.merge(profile);
+        }
+        total
+    });
+    let clients = aggregate.map_or(0, |total| total.sessions);
     let (tcp, udp) = count_conns(pid);
     let cores = cpu_cores();
 
@@ -149,7 +137,7 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
         ),
         _ => (0.0, 0.0),
     };
-    let bytes_now = aggregate.map(|(sent, recv, _)| (sent, recv));
+    let bytes_now = aggregate.map(|total| (total.bytes_sent, total.bytes_recv));
     let (up_mbps, down_mbps) = tunnel_rates(prev.bytes, bytes_now, dt);
 
     prev.cpu = cpu_now;
@@ -206,10 +194,11 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
         "up_mbps": round1(up_mbps),
         "down_mbps": round1(down_mbps),
         "clients": clients,
-        "worker_responding": aggregate.is_some(),
+        "worker_responding": live.worker_ok,
+        "session_totals_available": aggregate.is_some(),
     });
     *m.latest.lock().await = snap;
-    aggregate.is_some()
+    live.worker_ok
 }
 
 //  /proc + syscall readers (all best-effort; None on any parse failure)
@@ -482,26 +471,6 @@ fn count_conns(pid: i32) -> (u64, u64) {
     )
 }
 
-/// Aggregate (bytes_sent, bytes_recv, client_count) across all live sessions,
-/// read from the data-plane worker over the control socket.
-async fn tunnel_aggregate(socket_path: &str) -> Option<(u64, u64, usize)> {
-    let reply = crate::server::control::send_command(
-        socket_path,
-        &json!({ "cmd": "list-clients" }).to_string(),
-    )
-    .await
-    .ok()?;
-    let v: Value = serde_json::from_str(&reply).ok()?;
-    let clients = v.get("clients")?.as_array()?;
-    let mut sent = 0u64;
-    let mut recv = 0u64;
-    for c in clients {
-        sent = sent.checked_add(c.get("bytes_sent").and_then(Value::as_u64).unwrap_or(0))?;
-        recv = recv.checked_add(c.get("bytes_recv").and_then(Value::as_u64).unwrap_or(0))?;
-    }
-    Some((sent, recv, clients.len()))
-}
-
 fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
@@ -623,11 +592,12 @@ mod tests {
         let replies = [
             Some((1_000_000_000_u64, 2_000_000_000_u64)),
             None,
+            None,
             Some((1_000_125_000, 2_000_250_000)),
             Some((1_000_250_000, 2_000_500_000)),
         ];
         let responder = tokio::spawn(async move {
-            for reply in replies {
+            for (index, reply) in replies.into_iter().enumerate() {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = String::new();
                 BufReader::new(&mut stream)
@@ -636,30 +606,64 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     serde_json::from_str::<Value>(&request).unwrap()["cmd"],
-                    "list-clients"
+                    "session-totals"
                 );
                 if let Some((sent, recv)) = reply {
-                    let body = json!({"ok":true,"clients":[{"bytes_sent":sent,"bytes_recv":recv}]})
-                        .to_string();
+                    let message = json!({"test": {"sessions": 1, "bytes_sent": sent,
+                        "bytes_recv": recv, "dropped": 0, "streams": 1}})
+                    .to_string();
+                    let body = json!({"ok":true,"message":message}).to_string();
                     stream
                         .write_all(format!("{body}\n").as_bytes())
                         .await
                         .unwrap();
+                } else {
+                    drop(stream);
+                    let (mut probe, _) = listener.accept().await.unwrap();
+                    request.clear();
+                    BufReader::new(&mut probe)
+                        .read_line(&mut request)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&request).unwrap()["cmd"],
+                        "ready-revision"
+                    );
+                    if index == 2 {
+                        let message = json!({"state": "ready", "config_revision": "a".repeat(64)})
+                            .to_string();
+                        let body = json!({"ok":true,"message":message});
+                        probe
+                            .write_all(format!("{body}\n").as_bytes())
+                            .await
+                            .unwrap();
+                    }
                 }
             }
         });
         let m = MetricsState::new();
-        for expected in [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (2.0, 1.0)] {
+        for (responding, available, up, down) in [
+            (true, true, 0.0, 0.0),
+            (false, false, 0.0, 0.0),
+            (true, false, 0.0, 0.0),
+            (true, true, 0.0, 0.0),
+            (true, true, 2.0, 1.0),
+        ] {
             m.prev.lock().await.at = Some(Instant::now() - Duration::from_secs(1));
-            sample_with_socket(&m, &[], path.to_str().unwrap()).await;
+            assert_eq!(
+                sample_with_socket(&m, &[], path.to_str().unwrap()).await,
+                responding
+            );
             let snapshot = m.latest_json().await;
-            assert_eq!(snapshot["up_mbps"], expected.0);
-            assert_eq!(snapshot["down_mbps"], expected.1);
+            assert_eq!(snapshot["worker_responding"], responding);
+            assert_eq!(snapshot["session_totals_available"], available);
+            assert_eq!(snapshot["up_mbps"], up);
+            assert_eq!(snapshot["down_mbps"], down);
         }
         responder.await.unwrap();
         assert_eq!(
             m.history_json().await["points"].as_array().unwrap().len(),
-            4
+            5
         );
     }
 }

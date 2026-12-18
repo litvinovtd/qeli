@@ -7,8 +7,8 @@
 # rollback blackholes B; supersede replaces that in-flight candidate with reachable path C;
 # commit-race changes to C while the platform is still committing B; loss-replay drops the first
 # PATH_CHALLENGE and PATH_COMMIT and requires fresh encrypted retries to finish the handover;
-# pmtu moves to a narrower B; pmtu-asym narrows only server-to-client. Both verify independent
-# uplink/downlink re-probes plus DATA_FRAG without replacing the session.
+# pmtu moves to a narrower B and returns to A; pmtu-asym narrows only server-to-client.
+# Both verify independent PMTU and DATA_FRAG without replacing the session.
 # drain-reorder keeps authenticated fragments queued on old path A across commit, then verifies
 # deterministic reordering, bounded bidirectional receive drain, and duplicate DATA_FRAG on B.
 # family-switch moves one session IPv4 -> IPv6 -> IPv4 across distinct listeners, re-probes the
@@ -477,22 +477,24 @@ elif [ "$CASE" = pmtu ] || [ "$CASE" = pmtu-asym ]; then
   else
     bad "narrow path B did not commit"
   fi
-  if wait_for 150 "grep -q 'UDP live PMTU widened uplink payload budget' $WORK/client.log"; then
+  if wait_for 150 "grep -q 'UDP live PMTU changed uplink payload budget' $WORK/client.log"; then
     ok "client re-probed uplink immediately after PATH_COMMIT"
   else
     bad "client did not complete the post-commit uplink PMTU probe"
   fi
-  if wait_for 150 "grep -q 'client at 10.41.2.2:.*reverse-probe certified UDP downlink budget.*(was 548)' $WORK/server.log"; then
+  if wait_for 250 "grep -q 'client at 10.41.2.2:.*reverse-probe certified UDP downlink budget.*(was 548)' $WORK/server.log"; then
     ok "server independently re-probed downlink on committed path B"
   else
     bad "server did not complete the post-commit reverse PMTU probe"
   fi
   ROAMED_UPLINK=$(sed -n \
-    's/.*UDP live PMTU widened uplink payload budget to \([0-9][0-9]*\) bytes.*/\1/p' \
+    's/.*UDP live PMTU changed uplink payload budget to \([0-9][0-9]*\) bytes.*/\1/p' \
     "$WORK/client.log" | tail -n1)
   ROAMED_DOWNLINK=$(sed -n \
     's/.*client at 10\.41\.2\.2:[0-9][0-9]* reverse-probe certified UDP downlink budget \([0-9][0-9]*\) bytes.*/\1/p' \
     "$WORK/server.log" | tail -n1)
+  printf '  PMTU  UDP payload bytes: path A uplink=%s; path B uplink=%s downlink=%s\n' \
+    "$INITIAL_UPLINK" "$ROAMED_UPLINK" "$ROAMED_DOWNLINK"
   if [ "$CASE" = pmtu-asym ]; then
     check "wide C2S retained its original certified uplink budget" \
       "test -n '$INITIAL_UPLINK' && test -n '$ROAMED_UPLINK' && test '$ROAMED_UPLINK' = '$INITIAL_UPLINK'"
@@ -503,8 +505,8 @@ elif [ "$CASE" = pmtu ] || [ "$CASE" = pmtu-asym ]; then
   else
     check "narrow path reduced the certified uplink budget" \
       "test -n '$INITIAL_UPLINK' && test -n '$ROAMED_UPLINK' && test '$ROAMED_UPLINK' -lt '$INITIAL_UPLINK' && test '$ROAMED_UPLINK' -gt 548"
-    check "both PMTU directions certified the same 1280-byte path ceiling" \
-      "test -n '$ROAMED_DOWNLINK' && test '$ROAMED_DOWNLINK' = '$ROAMED_UPLINK'"
+    check "both PMTU directions certified a 1252-byte UDP payload at IP MTU 1280" \
+      "test '$ROAMED_UPLINK' = 1252 && test '$ROAMED_DOWNLINK' = 1252"
     check "large inner packet survives through DATA_FRAG on narrow path" \
       "ip netns exec $CLI_NS ping -M do -s 1350 -c5 -W2 10.89.0.1"
   fi
@@ -522,6 +524,40 @@ elif [ "$CASE" = pmtu ] || [ "$CASE" = pmtu-asym ]; then
     "$WORK/ping.log" | tail -n1)
   check "continuous probe retained at least 165 of 180 packets during PMTU handover" \
     "test -n '$PING_RX' && test '$PING_RX' -ge 165"
+
+  if [ "$CASE" = pmtu ]; then
+    # Return to the wider WAN without restarting either endpoint. Limit the
+    # assertions to events after the return so startup results cannot satisfy them.
+    CLIENT_RETURN_START=$(( $(wc -l <"$WORK/client.log") + 1 ))
+    SERVER_RETURN_START=$(( $(wc -l <"$WORK/server.log") + 1 ))
+    ip netns exec "$CLI_NS" ping -n -i 0.2 -c 240 -W1 -M do -s 1350 10.89.0.1 \
+      >"$WORK/pmtu-return-ping.log" 2>&1 &
+    PING_PID=$!
+    ip netns exec "$CLI_NS" ip route replace default via 10.41.1.1 dev qru-a metric 25
+    if wait_for 150 "tail -n +$CLIENT_RETURN_START $WORK/client.log | grep -q 'UDP make-before-break committed candidate'"; then
+      ok "return to the wider WAN committed a new UDP path"
+    else
+      bad "the return to the wider WAN did not commit"
+    fi
+    if [ -n "$INITIAL_UPLINK" ] && wait_for 250 \
+        "tail -n +$CLIENT_RETURN_START $WORK/client.log | grep -q 'UDP live PMTU changed uplink payload budget to $INITIAL_UPLINK bytes'"; then
+      ok "uplink recovered its original UDP payload budget"
+    else
+      bad "uplink did not recover its original UDP payload budget"
+    fi
+    if [ -n "$INITIAL_UPLINK" ] && wait_for 250 \
+        "tail -n +$SERVER_RETURN_START $WORK/server.log | grep -q 'client at 10.41.1.2:.*reverse-probe certified UDP downlink budget $INITIAL_UPLINK bytes'"; then
+      ok "downlink recovered its original UDP payload budget independently"
+    else
+      bad "downlink did not recover its original UDP payload budget"
+    fi
+    check "return to the wider WAN preserves the same process, TUN and authenticated session" \
+      "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && test \"\$(grep -c 'UDP client .* authenticated on profile' $WORK/server.log)\" -eq 1"
+    check "large inner packets cross the restored path" \
+      "ip netns exec $CLI_NS ping -M do -s 1350 -c5 -W2 10.89.0.1"
+    wait "$PING_PID" 2>/dev/null || true
+    PING_PID=
+  fi
 elif [ "$CASE" = loss-replay ]; then
   sleep 3
   # In fake-tls mode these authenticated controls have fixed IPv4 lengths (outer datagram

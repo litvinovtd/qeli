@@ -347,6 +347,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertRegex(s,r'FROM debian:bookworm-slim@sha256:[0-9a-f]{64}')
         self.assertIn('COPY LICENSE LICENSING.md /usr/share/doc/qeli/',s)
         self.assertIn('COPY qeli/third-party-notices/rust /usr/share/doc/qeli/licenses/rust',s)
+    def test_stable_linux_publish_checks_exact_files_outside_the_checkout(self):
+        path = Path(__file__).resolve().parents[1]/".github/workflows/release-attest.yml"
+        publisher = path.read_text(encoding="utf-8").split("\n  publish-linux:", 1)[1]
+        self.assertIn('dist="$RUNNER_TEMP/qeli-release-dist"', publisher)
+        check = publisher.index('--require-certification --linux-assets "$dist"')
+        self.assertLess(check, publisher.index('scripts/gen_checksums.py "$dist"'))
+        self.assertLess(check, publisher.index('gh release upload "$TAG"'))
+
     def test_docker_frontend_is_digest_pinned(self):
         recipe=(Path(__file__).resolve().parent.parent/'release/docker/Dockerfile').read_text(encoding='utf-8')
         self.assertRegex(recipe.splitlines()[0],r'^# syntax=docker/dockerfile:1@sha256:[0-9a-f]{64}$')
@@ -408,7 +416,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("printf 'release_tag=false\\nlatest_release=false\\n'",source)
         smoke=source.index('Run exact published image on all three architectures')
         attest=source.index('uses: actions/attest-build-provenance')
-        publish=source.index('Publish the verified v0.8.5 Beta version only')
+        publish=source.index('Publish the verified version by digest')
         self.assertLess(smoke,attest)
         self.assertLess(attest,publish)
 
