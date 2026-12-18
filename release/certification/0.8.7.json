@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "release_version": "0.8.7",
-  "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+  "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
   "linux_assets": {
     "qeli-linux-amd64": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
     "qeli-linux-arm64": "410dcfbf0e56683613fdbc0e1fc7585811ba2dd5282f94fe69b01fc5e4a59bf4",
@@ -13,201 +13,201 @@
       "id": "linux.outer4.inner4.tcp.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer4.inner6.tcp.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer6.inner4.tcp.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer6.inner6.tcp.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer4.inner4.udp-fake-tls.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer4.inner6.udp-fake-tls.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer6.inner4.udp-fake-tls.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer6.inner6.udp-fake-tls.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer4.inner4.udp-quic.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer4.inner6.udp-quic.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer6.inner4.udp-quic.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.outer6.inner6.udp-quic.full",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.dual.tcp.split",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.dual.udp.split",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.dns.ipv4-ipv6",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.mtu.1280-pmtu-ptb",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.leak.ipv4-ipv6",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.tap.ndp-ra",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.legacy-peer",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "linux.roaming-flap-soak",
       "kind": "automated",
       "status": "passed",
-      "source_digest": "4396e7d93d40e86a4afef28672877aa6116777746a48f531ee2bf5a7794422e1",
+      "source_digest": "ff26c6e6779be84348d7380b00dd01ed5381dbbbac1a63a0beeecdc7170e5595",
       "artifact_sha256": "68e200b1ce48e10fa4e72ad7e7327cf9c7b35c003f81865f620a22f24c90ef95",
-      "executed_at": "2026-12-18T09:33:06.420545Z",
+      "executed_at": "2026-12-18T10:01:12.821616Z",
       "environment": "lab1 | Linux-6.12.111+deb13-amd64-x86_64-with-glibc2.41",
-      "evidence": "release/certification/evidence/ipv6-linux-087-1620b52be79b.json"
+      "evidence": "release/certification/evidence/ipv6-linux-087-6cd7ae7da0d9.json"
     },
     {
       "id": "android.wifi-to-cellular",
