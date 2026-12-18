@@ -1,6 +1,6 @@
 # Qeli documentation — map
 
-[0.8.7 — in development](../../release/RELEASE_NOTES_0.8.7.md) · [Published 0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6).
+[0.8.8 — in development](../../release/RELEASE_NOTES_0.8.8.md) · [Published 0.8.7 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.7).
 
 > Preliminary development performance measurements for 0.8.2 have been withdrawn from publication. Complete original data and reports are retained locally for internal audit. They are not a public release benchmark or a basis for comparing version performance.
 
@@ -88,6 +88,7 @@ Active development direction and implementation plans. These are not end-user in
 | [ROAMING.md](plans/ROAMING.md) | Normative client-roaming implementation plan |
 | [IPV6-IMPLEMENTATION-PLAN.md](plans/IPV6-IMPLEMENTATION-PLAN.md) | IPv6 architecture, stages and release gates |
 | [CLIENT-CONFIG-CORE.md](plans/CLIENT-CONFIG-CORE.md) | Shared Rust INI/URI APIs, removed client duplicates and remaining checks |
+| [MESH-ROUTING-IMPLEMENTATION-PLAN.md](plans/MESH-ROUTING-IMPLEMENTATION-PLAN.md) | Modular three-server routing, vendor-neutral BGP/FRR, primary/backup paths and cross-server Direct Peer |
 
 ## Audits
 

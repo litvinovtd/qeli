@@ -695,7 +695,7 @@ paths:
             "config_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "restart_id": null,
             "restart_error": null,
-            "version": "0.8.7",
+            "version": "0.8.8",
             "hostname": "vpn-1",
             "update_check": false,
             "install_kind": "deb",
@@ -10650,7 +10650,7 @@ components:
           example:
             ok: true
             worker_ok: true
-            version: 0.8.7
+            version: 0.8.8
             hostname: vpn-1
             update_check: false
             install_kind: deb

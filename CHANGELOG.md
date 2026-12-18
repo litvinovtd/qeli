@@ -4,7 +4,17 @@
 (Linux/OpenWrt, Android, iOS, Windows и macOS). Бинарные артефакты публикуются во
 вкладке **GitHub Releases** (в git не коммитятся — см. `.gitignore`).
 
-## [0.8.7] — не выпущен
+## [0.8.8] — не выпущен
+
+### Русский
+
+- Начата разработка 0.8.8. Последний опубликованный выпуск — 0.8.7 Beta.
+
+### English
+
+- Development of 0.8.8 has started. The latest published release is 0.8.7 Beta.
+
+## [0.8.7] — 2026-12-18
 
 ### Русский
 
