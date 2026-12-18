@@ -240,15 +240,15 @@ impl TunIngress {
         source_session_id: u64,
         exit_access: ExitAccess,
         packet: ServerTunPacket,
-    ) -> Result<(), mpsc::error::SendError<ServerTunPacket>> {
+    ) -> Result<TunIngressDelivery, mpsc::error::SendError<ServerTunPacket>> {
         let Ok(meta) = crate::protocol::ip::parse_ip_packet(&packet) else {
-            return Ok(());
+            return Ok(TunIngressDelivery::PolicyDrop);
         };
         if self
             .profile_policy
             .owns_foreign_pool_address(&profile.name, meta.source)
         {
-            return Ok(());
+            return Ok(TunIngressDelivery::PolicyDrop);
         }
         if let Some(foreign) = self
             .profile_policy
@@ -291,13 +291,14 @@ impl TunIngress {
                                         }),
                                     })
                                     .await
+                                    .map(|()| TunIngressDelivery::Forwarded)
                                     .map_err(|error| mpsc::error::SendError(error.0.packet));
                             }
                         }
                     }
                 }
             }
-            return Ok(());
+            return Ok(TunIngressDelivery::PolicyDrop);
         }
         let relay_destination = {
             let sessions = profile.sessions.read().await;
@@ -308,7 +309,7 @@ impl TunIngress {
             if profile.tun_addresses.contains(&meta.source)
                 || !sessions.source_owned_by(source_session_id, meta.source)
             {
-                return Ok(());
+                return Ok(TunIngressDelivery::PolicyDrop);
             }
             let destination = if profile.config.routing.client_to_client {
                 let destination = sessions.client_relay_destination(
@@ -344,7 +345,7 @@ impl TunIngress {
                 && !profile.tun_addresses.contains(&meta.destination)
                 && inter_profile::peer_at(&sessions, meta.destination).is_none()
             {
-                return Ok(());
+                return Ok(TunIngressDelivery::PolicyDrop);
             }
             destination
         };
@@ -359,11 +360,20 @@ impl TunIngress {
                     inter_profile: None,
                 })
                 .await
+                .map(|()| TunIngressDelivery::Forwarded)
                 .map_err(|error| mpsc::error::SendError(error.0.packet))
         } else {
-            self.sender.send(packet).await
+            let full = self.sender.capacity() == 0;
+            self.sender.send(packet).await?;
+            Ok(TunIngressDelivery::TunQueued { full })
         }
     }
+}
+
+pub(crate) enum TunIngressDelivery {
+    TunQueued { full: bool },
+    Forwarded,
+    PolicyDrop,
 }
 
 pub struct RateLimiter {

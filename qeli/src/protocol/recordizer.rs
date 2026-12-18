@@ -172,6 +172,7 @@ pub enum RecordizerError {
 /// Stateful sender. Input is copied immediately into the pending mux envelope,
 /// so a caller can return its pooled TUN storage before the batching delay.
 pub struct Recordizer {
+    datagram_carrier: bool,
     config: RuntimeConfig,
     current: Vec<u8>,
     current_target: usize,
@@ -183,12 +184,20 @@ pub struct Recordizer {
 impl Recordizer {
     pub fn new(config: RuntimeConfig) -> Self {
         Self {
+            datagram_carrier: false,
             current: Vec::with_capacity(config.max_payload_bytes),
             current_target: 0,
             current_packets: 0,
             deadline: None,
             next_packet_id: rand::random(),
             config,
+        }
+    }
+
+    pub(crate) fn new_udp(config: RuntimeConfig) -> Self {
+        Self {
+            datagram_carrier: true,
+            ..Self::new(config)
         }
     }
 
@@ -268,8 +277,14 @@ impl Recordizer {
         let mut fragment_count = 0usize;
         let mut ready = Vec::new();
 
+        // Filling unused space with the head of the next packet increases the
+        // number of records each packet depends on. On a lossy datagram carrier
+        // this also fills reassembly slots with tails that will never arrive.
+        let keep_whole = self.datagram_carrier
+            && self.config.opportunistic
+            && packet.len() <= full_fragment_capacity;
         while offset < packet.len() {
-            if !self.config.fragment_enabled {
+            if !self.config.fragment_enabled || keep_whole {
                 let required = MAGIC.len() + FRAME_HEADER_LEN + packet.len();
                 if required > self.config.max_payload_bytes {
                     return Err(RecordizerError::PacketSize);
@@ -433,6 +448,7 @@ struct PendingPacket {
 pub struct Reassembler {
     config: RuntimeConfig,
     pending: HashMap<u32, PendingPacket>,
+    oldest_pending_since: Option<Instant>,
     buffered_bytes: usize,
 }
 
@@ -441,6 +457,7 @@ impl Reassembler {
         Self {
             config,
             pending: HashMap::new(),
+            oldest_pending_since: None,
             buffered_bytes: 0,
         }
     }
@@ -578,6 +595,10 @@ impl Reassembler {
                     },
                 );
                 self.buffered_bytes += total_len;
+                self.oldest_pending_since = Some(
+                    self.oldest_pending_since
+                        .map_or(now, |oldest| oldest.min(now)),
+                );
             }
             if self
                 .pending
@@ -614,17 +635,26 @@ impl Reassembler {
     }
 
     fn expire(&mut self, now: Instant) {
-        let expired: Vec<u32> = self
-            .pending
-            .iter()
-            .filter(|(_, packet)| {
-                now.saturating_duration_since(packet.created_at) > self.config.reassembly_timeout
-            })
-            .map(|(packet_id, _)| *packet_id)
-            .collect();
-        for packet_id in expired {
-            self.remove(packet_id);
+        let timeout = self.config.reassembly_timeout;
+        if self
+            .oldest_pending_since
+            .is_none_or(|oldest| now.saturating_duration_since(oldest) <= timeout)
+        {
+            return;
         }
+        let mut oldest_pending_since: Option<Instant> = None;
+        self.pending.retain(|_, packet| {
+            if now.saturating_duration_since(packet.created_at) > timeout {
+                self.buffered_bytes -= packet.total_len;
+                return false;
+            }
+            oldest_pending_since = Some(
+                oldest_pending_since
+                    .map_or(packet.created_at, |oldest| oldest.min(packet.created_at)),
+            );
+            true
+        });
+        self.oldest_pending_since = oldest_pending_since;
     }
 
     fn remove(&mut self, packet_id: u32) {
@@ -771,6 +801,30 @@ mod tests {
     }
 
     #[test]
+    fn expiry_frees_only_due_slots_and_recomputes_the_deadline() {
+        let mut cfg = config(256);
+        cfg.max_inflight_packets = 2;
+        let timeout = cfg.reassembly_timeout;
+        let mut rx = Reassembler::new(cfg);
+        let start = Instant::now();
+        let margin = Duration::from_millis(5);
+        for (index, when) in [(1, start), (2, start + margin)] {
+            let mut record = MAGIC.to_vec();
+            record.extend(frame(index, 6, 0, b"abc"));
+            rx.decode_with_at(&record, when, |_| unreachable!())
+                .unwrap();
+        }
+        rx.expire(start + timeout);
+        assert_eq!(rx.buffered_bytes, 12);
+        rx.expire(start + timeout + margin);
+        assert_eq!(rx.buffered_bytes, 6);
+        assert!(rx.pending.contains_key(&2));
+        rx.expire(start + timeout + margin * 2);
+        assert_eq!(rx.buffered_bytes, 0);
+        assert_eq!(rx.oldest_pending_since, None);
+    }
+
+    #[test]
     fn rejected_envelope_drops_completed_fragment_allocation() {
         let mut rx = Reassembler::new(config(256));
         let mut initial = MAGIC.to_vec();
@@ -872,6 +926,35 @@ mod tests {
         );
         assert!(!tx.is_pending());
         assert!(tx.finish_ready_batch().is_none());
+    }
+
+    #[test]
+    fn opportunistic_udp_keeps_fitting_packets_whole_after_a_lost_record() {
+        let mut cfg = config(1450);
+        cfg.opportunistic = true;
+        cfg.full_probability = 0.0;
+        cfg.small_min_ratio = 0.5;
+        cfg.small_max_ratio = 0.5;
+        cfg.max_inflight_packets = 1;
+        let now = Instant::now();
+        let mut tx = Recordizer::new_udp(cfg.clone());
+        let mut rx = Reassembler::new(cfg);
+        let oversized = vec![3; 1600];
+        let partial = tx.push(&oversized, now).unwrap();
+        assert!(partial.len() > 1);
+        assert!(rx.decode(&partial[0]).unwrap().is_empty());
+        // Lose the other records and leave the single receive slot occupied.
+        drop(tx.finish_ready_batch());
+
+        let first = vec![1; 1200];
+        let second = vec![2; 1200];
+        assert!(tx.push(&first, now).unwrap().is_empty());
+        let mut records = tx.push(&second, now).unwrap();
+        records.extend(tx.finish_ready_batch());
+        assert_eq!(records.len(), 2);
+        assert_eq!(rx.decode(&records[0]).unwrap(), vec![first]);
+        assert_eq!(rx.decode(&records[1]).unwrap(), vec![second]);
+        assert_eq!(rx.pending.len(), 1);
     }
 
     #[test]

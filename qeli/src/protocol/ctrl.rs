@@ -48,10 +48,10 @@ pub const CTRL_MTU_REPORT: u8 = 1;
 /// diagnostics, never a policy input. Nothing may gate access on it.
 pub const CTRL_CLIENT_INFO: u8 = 2;
 
-/// UDP client→server: the complete UDP payload size certified by the client's active
-/// path probe, including QUIC and obfuscation wrappers but excluding UDP/IP headers.
-/// Body: `[bytes(2 BE)]`. The server retains its family-safe conservative budget until
-/// this authenticated report arrives; peers that do not understand the type skip it.
+/// UDP client→server: ceiling for the server's reverse probes, including QUIC and
+/// obfuscation wrappers but excluding UDP/IP headers. Older clients derived this
+/// ceiling from their uplink PMTU. It is not proof of the downlink's capacity.
+/// Body: `[bytes(2 BE)]`. An authenticated report opts into reverse probing.
 pub const CTRL_UDP_PAYLOAD_BUDGET: u8 = 3;
 /// Explicit operator-configured bidirectional UDP payload size, NOT probe evidence.
 /// Body: [bytes(2 BE)], 548..=65507. Requires UDP_MANUAL_PAYLOAD_V1 and DATA_FRAG.

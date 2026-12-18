@@ -1,16 +1,23 @@
 # Sourced by roaming_udp_netns_e2e.sh for deterministic DATA_FRAG loss across handover.
 # The parent owns namespace setup, process cleanup, counters, and final result reporting.
 run_frag_loss_case() {
-  if wait_for 100 "grep -q 'UDP path probe: inner MTU .* uplink UDP payload budget 1161' $WORK/client.log"; then
+  local udp_budget=$((1280 - 20 - 8))
+  if wait_for 100 "grep -q 'UDP path probe: inner MTU .* uplink UDP payload budget $udp_budget ' $WORK/client.log"; then
     ok "path A certified the 1280-byte uplink ceiling before fragment loss"
   else
     bad "path A did not certify the expected uplink ceiling"
   fi
-  if wait_for 100 "grep -q 'client at 10.41.1.2:.*reverse-probe certified UDP downlink budget 1161' $WORK/server.log"; then
+  ip netns exec "$CLI_NS" ping -n -i 0.2 -w 45 10.89.0.1 >"$WORK/frag-loss-pmtu-warmup.log" 2>&1 &
+  PING_PID=$!
+  if wait_for 400 "grep -q 'client at 10.41.1.2:.*reverse-probe certified UDP downlink budget $udp_budget bytes' $WORK/server.log"; then
     ok "path A certified the 1280-byte downlink ceiling before fragment loss"
   else
     bad "path A did not certify the expected downlink ceiling"
+    return 1
   fi
+  kill "$PING_PID" 2>/dev/null || true
+  wait "$PING_PID" 2>/dev/null || true
+  PING_PID=
 
   # PMTU is already certified, so the first matching 1100..1280-byte datagram is a full-size
   # DATA_FRAG. The huge nth period makes each DROP deterministic and effectively one-shot.
@@ -68,12 +75,12 @@ run_frag_loss_case() {
   fi
   check "carrier bypass moved to path B without a stale path-A route" \
     "ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -q '^10.41.3.2 via 10.41.2.1 dev qru-b' && ! ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -q 'dev qru-a'"
-  if wait_for 100 "grep -q 'UDP live PMTU widened uplink payload budget to 1161' $WORK/client.log"; then
+  if wait_for 150 "grep -q 'UDP live PMTU changed uplink payload budget to $udp_budget bytes' $WORK/client.log"; then
     ok "committed path B certified its uplink DATA_FRAG budget"
   else
     bad "path B uplink PMTU certification did not complete"
   fi
-  if wait_for 100 "grep -q 'client at 10.41.2.2:.*reverse-probe certified UDP downlink budget 1161' $WORK/server.log"; then
+  if wait_for 400 "grep -q 'client at 10.41.2.2:.*reverse-probe certified UDP downlink budget $udp_budget bytes' $WORK/server.log"; then
     ok "committed path B certified its downlink DATA_FRAG budget"
   else
     bad "path B downlink PMTU certification did not complete"

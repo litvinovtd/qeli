@@ -13038,7 +13038,7 @@ pub(crate) async fn run_udp_tunnel(
     let mut oversize_tun_drops: u64 = 0;
     let mut udp_tx_recordizer = udp_recordizer_runtime
         .clone()
-        .map(crate::protocol::recordizer::Recordizer::new);
+        .map(crate::protocol::recordizer::Recordizer::new_udp);
     let mut udp_rx_recordizer =
         udp_recordizer_runtime.map(crate::protocol::recordizer::Reassembler::new);
     if udp_tx_recordizer.is_some() {
@@ -13072,16 +13072,18 @@ pub(crate) async fn run_udp_tunnel(
     // is simply re-sent on the next few idle ticks below, which costs a few bytes and removes
     // the single point of loss. (Audit 2026-07-30, #5.)
     let mtu_report_value = u16::try_from(tun_mtu.max(0)).ok();
-    // DATA_FRAG decouples inner MTU from outer datagram size. Report the independently
-    // certified uplink UDP payload budget as a distinct authenticated frame. A current server
-    // treats it only as the ceiling for its own reverse DF probe and widens downlink after that
-    // direction answers; an older server skips the unknown type.
-    // An authenticated report also opts into server reverse confirmation. Keep it
-    // absent when probing is explicitly disabled, including at the family base.
-    let mut udp_payload_budget_report_value = (data_frag_enabled
-        && config.tun.udp_probing_enabled())
-    .then(|| u16::try_from(uplink_udp_payload_budget).ok())
-    .flatten();
+    let live_mtu_reprobe_enabled = data_frag_enabled && config.tun.udp_probing_enabled();
+    let downlink_ceiling =
+        |socket: &crate::protocol::obfs::ObfsUdp,
+         framing: crate::transport_core::udp_client_framing::UdpClientFraming| {
+            live_mtu_reprobe_enabled.then(|| {
+                crate::protocol::pmtu::receive_payload_ceiling(
+                    base_mtu,
+                    socket.seal_overhead() + framing.wrapper_len(),
+                    socket.peer_is_ipv6(),
+                )
+            })
+        };
     let client_info_frame = crate::protocol::ctrl::this_build();
     let mut udp_send_scratch = crate::transport_core::udp_batch::BatchScratch::new(
         crate::transport_core::udp_batch::MAX_BATCH,
@@ -13114,15 +13116,13 @@ pub(crate) async fn run_udp_tunnel(
 
     // Arm retries from intent, not from the result of the first local send. A transient
     // socket loss must not leave the server without the path limits or the client build.
-    let mut control_report_resends = if mtu_report_value.is_some()
-        || udp_payload_budget_report_value.is_some()
-        || client_info_frame.is_some()
-    {
-        UDP_CONTROL_REPORT_RESENDS
-    } else {
-        0
-    };
-    if let Some(budget) = udp_payload_budget_report_value {
+    let mut control_report_resends =
+        if mtu_report_value.is_some() || live_mtu_reprobe_enabled || client_info_frame.is_some() {
+            UDP_CONTROL_REPORT_RESENDS
+        } else {
+            0
+        };
+    if let Some(budget) = downlink_ceiling(&socket, udp_framing) {
         let frame = crate::protocol::ctrl::udp_payload_budget_report(budget);
         match send_udp_control!(&frame) {
             Ok(true) => log::debug!("reported UDP payload budget {budget} to the server"),
@@ -13156,7 +13156,6 @@ pub(crate) async fn run_udp_tunnel(
     // carrier datagram size. A legacy peer would require rebuilding the interface/routes.
     let mut last_path_diagnostic = std::time::Instant::now();
     let mut previous_path_diagnostic = runtime_counters.udp.path.snapshot();
-    let live_mtu_reprobe_enabled = data_frag_enabled && config.tun.udp_probing_enabled();
     if live_mtu_reprobe_enabled {
         live_mtu_probe.observe_socket_mtu(&socket);
     }
@@ -13264,8 +13263,11 @@ pub(crate) async fn run_udp_tunnel(
                 uplink_udp_payload_budget = effective_payload_budget;
                 udp_budget_revision = udp_budget_revision.wrapping_add(1);
                 live_mtu_probe.clear();
-                next_mtu_growth =
-                    tokio::time::Instant::now() + crate::protocol::pmtu::GROW_INTERVAL;
+                if live_mtu_reprobe_enabled {
+                    next_mtu_growth =
+                        tokio::time::Instant::now() + crate::protocol::pmtu::RECOVERY_DELAY;
+                    live_mtu_due.reset_at(next_mtu_growth);
+                }
                 keep_df_after_live_probe = true;
                 finish_mtu_probe(&socket, true);
             }
@@ -13307,10 +13309,6 @@ pub(crate) async fn run_udp_tunnel(
                 None
             };
             mux_payload_budget = next_mux_budget;
-            if send_budget_changed && data_frag_enabled && config.tun.udp_probing_enabled() {
-                udp_payload_budget_report_value = u16::try_from(effective_payload_budget).ok();
-                control_report_resends = UDP_CONTROL_REPORT_RESENDS;
-            }
             if send_budget_changed {
                 log::info!("UDP send budget synchronized {} -> {} bytes after EMSGSIZE (revision {}); keeping the active socket", previous, effective_payload_budget, udp_budget_revision);
             }
@@ -13521,10 +13519,12 @@ pub(crate) async fn run_udp_tunnel(
                 }
                 let wrapper = socket.seal_overhead() + udp_framing.wrapper_len();
                 let now = tokio::time::Instant::now();
-                let mut grow = now >= next_mtu_growth;
                 let socket_mtu = crate::protocol::pmtu::socket_path_mtu(
                     socket.raw_socket(), socket.peer_is_ipv6(),
                 );
+                let route_mtu_increased = socket_mtu.zip(live_mtu_probe.path_mtu_ceiling)
+                    .is_some_and(|(current, previous)| current > previous);
+                let mut grow = now >= next_mtu_growth || route_mtu_increased;
                 if grow {
                     live_mtu_probe.refresh_growth_ceiling(socket_mtu);
                 } else {
@@ -14208,8 +14208,6 @@ pub(crate) async fn run_udp_tunnel(
                                 if manual_udp_payload_size.is_some() { "manual" } else { "fallback" }, Some("path_changed"));
                             data_record_budget = next_record_budget;
                             max_empty_record_padding = next_padding_budget;
-                            udp_payload_budget_report_value = live_mtu_reprobe_enabled
-                                .then_some(next_payload_budget as u16);
                             keep_df_after_live_probe = manual_udp_payload_size.is_some();
                             live_mtu_probe.reset_path();
                             if manual_udp_payload_size.is_some() && !begin_mtu_probe(&socket) {
@@ -14367,17 +14365,13 @@ pub(crate) async fn run_udp_tunnel(
                                         udp_budget_revision = udp_budget_revision.wrapping_add(1);
                                     }
                                     if decreased {
-                                        next_mtu_growth = tokio::time::Instant::now() + crate::protocol::pmtu::GROW_INTERVAL;
+                                        next_mtu_growth = tokio::time::Instant::now() + crate::protocol::pmtu::RECOVERY_DELAY;
+                                        live_mtu_due.reset_at(next_mtu_growth);
                                     }
                                     uplink_udp_payload_budget = new_payload_budget;
                                     runtime_counters.udp.path.set(tun_mtu as u32, new_payload_budget, data_frag_enabled, "probe", decreased.then_some("current_size_unconfirmed"));
                                     data_record_budget = record_budget;
                                     max_empty_record_padding = padding_budget;
-                                    let report = u16::try_from(new_payload_budget).ok();
-                                    if udp_payload_budget_report_value != report {
-                                        control_report_resends = UDP_CONTROL_REPORT_RESENDS;
-                                    }
-                                    udp_payload_budget_report_value = report;
                                     keep_df_after_live_probe = true;
                                     finish_mtu_probe(&socket, true);
                                     if changed {
@@ -14758,7 +14752,7 @@ pub(crate) async fn run_udp_tunnel(
                 if control_report_resends > 0 {
                     control_report_resends -= 1;
                     for (label, frame) in udp_path_reports(
-                        udp_payload_budget_report_value, mtu_report_value, client_info_frame.as_deref(),
+                        downlink_ceiling(&socket, udp_framing), mtu_report_value, client_info_frame.as_deref(),
                     ) {
                         if let Err(error) = send_udp_control!(&frame) {
                             log::debug!("could not recordize {label} retry: {error}");

@@ -8,6 +8,10 @@ use tokio::time::Instant;
 
 pub const CONFIRM_INTERVAL: Duration = Duration::from_secs(30);
 pub const GROW_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Retry growth soon after reducing a direction's budget. A lost confirmation may
+/// reflect congestion, and a route can recover before the ordinary growth interval.
+#[cfg(any(feature = "client", all(target_os = "linux", feature = "server")))]
+pub(crate) const RECOVERY_DELAY: Duration = Duration::from_secs(2);
 /// Allow the adaptive ladder to finish across ordinary confirmation ticks,
 /// but never let a slow or unreachable path delay confirmation indefinitely.
 const GROW_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -220,6 +224,16 @@ pub(crate) fn probe_ceiling(inner_mtu: i32, outer_overhead: usize, route_mtu: Op
     i32::try_from(path.saturating_sub(outer_overhead))
         .unwrap_or(maximum)
         .clamp(minimum, maximum)
+}
+
+/// Advertise a receiver limit independently of the sender's kernel MTU. The peer
+/// still has to certify anything above its family-safe downlink budget by probing.
+#[cfg(any(feature = "client", test))]
+pub(crate) fn receive_payload_ceiling(inner_mtu: i32, wrapper: usize, outer_ipv6: bool) -> u16 {
+    let datagram_overhead = crate::protocol::udp_frag::UDP_RECORD_PROBE_OVERHEAD + wrapper;
+    let ip_udp_overhead = if outer_ipv6 { 48 } else { 28 };
+    let max_probe = probe_ceiling(inner_mtu, ip_udp_overhead + datagram_overhead, None);
+    u16::try_from(max_probe as usize + datagram_overhead).expect("bounded UDP probe size")
 }
 
 /// Read the connected carrier's kernel PMTU without changing the socket policy.

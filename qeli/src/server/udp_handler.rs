@@ -688,9 +688,11 @@ impl UdpActiveEgress {
             return payload_budget.load(std::sync::atomic::Ordering::Relaxed) as usize;
         }
         let safe = current.safe_payload_budget();
-        payload_budget.fetch_min(safe as u32, std::sync::atomic::Ordering::Relaxed);
-        current.budget_revision = current.budget_revision.wrapping_add(1);
-        safe
+        let previous = payload_budget.fetch_min(safe as u32, std::sync::atomic::Ordering::Relaxed);
+        if previous as usize > safe {
+            current.budget_revision = current.budget_revision.wrapping_add(1);
+        }
+        safe.min(previous as usize)
     }
 }
 
@@ -741,7 +743,7 @@ fn note_certified_udp_payload_budget(
     cell: &std::sync::atomic::AtomicU32,
     who: std::fmt::Arguments<'_>,
     expected: DownlinkMtuProbe,
-) {
+) -> Option<u32> {
     let Some(previous) = active_egress.certify_payload_budget(
         expected.path_epoch,
         expected.peer,
@@ -754,7 +756,7 @@ fn note_certified_udp_payload_budget(
             expected.path_epoch,
             expected.budget_revision
         );
-        return;
+        return None;
     };
     if previous != expected.udp_payload_budget {
         log::info!(
@@ -762,6 +764,7 @@ fn note_certified_udp_payload_budget(
             expected.udp_payload_budget
         );
     }
+    Some(previous)
 }
 #[inline]
 fn is_message_too_long(error: &std::io::Error) -> bool {
@@ -997,6 +1000,11 @@ async fn schedule_downlink_mtu_probe(
                 due = now;
                 next_growth = if changed_path || old_ceiling.is_none() {
                     now
+                } else if current.reported_payload_ceiling == old_ceiling {
+                    // This worker did not publish the new revision. The send path
+                    // clamped its budget after EMSGSIZE with the same peer ceiling.
+                    due = now + crate::protocol::pmtu::RECOVERY_DELAY;
+                    due
                 } else if current.reported_payload_ceiling > old_ceiling {
                     next_growth.min(now + crate::protocol::pmtu::CONFIRM_INTERVAL)
                 } else {
@@ -1023,21 +1031,24 @@ async fn schedule_downlink_mtu_probe(
                         reply.udp_payload_budget as usize,
                         reply.acknowledged_at.unwrap(),
                     ) {
-                        note_certified_udp_payload_budget(
+                        if let Some(previous) = note_certified_udp_payload_budget(
                             &active_egress,
                             &budget_cell,
                             format_args!("at {}", reply.peer),
                             reply,
-                        );
-                        if confirmed < current_budget {
-                            next_growth = now + crate::protocol::pmtu::GROW_INTERVAL;
+                        ) {
+                            snapshot = active_egress.snapshot();
+                            if confirmed < previous as usize {
+                                due = now + crate::protocol::pmtu::RECOVERY_DELAY;
+                                next_growth = due;
+                            } else {
+                                due = now
+                                    + crate::protocol::pmtu::CONFIRM_INTERVAL
+                                    + std::time::Duration::from_millis(u64::from(
+                                        rand::random::<u16>() % 1000,
+                                    ));
+                            }
                         }
-                        snapshot = active_egress.snapshot();
-                        due = now
-                            + crate::protocol::pmtu::CONFIRM_INTERVAL
-                            + std::time::Duration::from_millis(u64::from(
-                                rand::random::<u16>() % 1000,
-                            ));
                     }
                 }
             }
@@ -1181,6 +1192,7 @@ async fn forward_udp_uplink_packet(
     upload_tx: &Option<mpsc::Sender<ServerTunPacket>>,
     recv_ctr: &Arc<std::sync::atomic::AtomicU64>,
     client_dropped: &super::session_drops::SessionDropCounter,
+    ingress: &mut UdpIngressCounters,
 ) {
     #[cfg(feature = "experimental-peer-control")]
     if super::peer_control::handle_frame(profile, session_id, addr.ip(), &packet).await {
@@ -1281,10 +1293,12 @@ async fn forward_udp_uplink_packet(
         .as_ref()
         .is_some_and(|guard| !guard.allows_packet(&packet))
     {
+        ingress.uplink_policy_drops += 1;
         log::debug!("dropped UDP packet from {} - forged source address", addr);
         return;
     }
     if !dst_acl.is_unrestricted() && !dst_acl.allows_packet(&packet) {
+        ingress.uplink_policy_drops += 1;
         log::debug!(
             "ACL: dropped UDP packet from {} - destination not in allowed_networks",
             addr
@@ -1297,13 +1311,16 @@ async fn forward_udp_uplink_packet(
         .unwrap_or(0);
     if limit == 0 {
         recv_ctr.fetch_add(packet.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        let _ = tun_tx
-            .send_client_packet(profile, session_id, exit_access, packet)
-            .await;
+        ingress.note_delivery(
+            tun_tx
+                .send_client_packet(profile, session_id, exit_access, packet)
+                .await,
+        );
     } else if upload_tx
         .as_ref()
         .is_none_or(|tx| tx.try_send(packet).is_err())
     {
+        ingress.pacing_drops += 1;
         client_dropped.record(1);
         profile
             .udp_buffer_counters
@@ -1313,6 +1330,8 @@ async fn forward_udp_uplink_packet(
             addr,
             profile.name
         );
+    } else {
+        ingress.pacing_queued += 1;
     }
 }
 
@@ -1835,6 +1854,64 @@ pub(crate) fn bind_reuseport(
 /// configured to emit heartbeat/shaping traffic. Otherwise a completely idle UDP
 /// tunnel is indistinguishable from a dead one, so only an explicit idle timeout may
 /// reap it.
+/// Worker-local counters avoid atomics on the per-datagram receive path. Carrier
+/// datagrams, encrypted records and inner packets have different units.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+struct UdpIngressCounters {
+    dispatched_datagrams: u64,
+    data_fragments: u64,
+    fragment_rejects: u64,
+    decrypted_records: u64,
+    replay_rejects: u64,
+    decrypt_rejects: u64,
+    recordizer_rejects: u64,
+    recordizer_resource_rejects: u64,
+    uplink_policy_drops: u64,
+    tun_queued: u64,
+    tun_queue_full: u64,
+    forward_queued: u64,
+    delivery_closed: u64,
+    pacing_queued: u64,
+    pacing_drops: u64,
+    #[cfg(feature = "experimental-roaming")]
+    roaming_rejects: u64,
+}
+
+impl UdpIngressCounters {
+    fn note_decrypt_error(&mut self, error: &crate::protocol::packet::PacketError) {
+        if matches!(error, crate::protocol::packet::PacketError::ReplayDetected) {
+            self.replay_rejects += 1;
+        } else {
+            self.decrypt_rejects += 1;
+        }
+    }
+
+    fn note_delivery(
+        &mut self,
+        delivery: Result<super::TunIngressDelivery, mpsc::error::SendError<ServerTunPacket>>,
+    ) {
+        use super::TunIngressDelivery::*;
+        match delivery {
+            Ok(TunQueued { full }) => {
+                self.tun_queued += 1;
+                self.tun_queue_full += u64::from(full);
+            }
+            Ok(Forwarded) => self.forward_queued += 1,
+            Ok(PolicyDrop) => self.uplink_policy_drops += 1,
+            Err(_) => self.delivery_closed += 1,
+        }
+    }
+}
+
+/// Updated once per recv syscall. This also accounts for outer datagrams rejected
+/// before they can enter the worker's receive queue.
+#[derive(Default)]
+struct UdpReceiveCounters {
+    batches: portable_atomic::AtomicU64,
+    datagrams: portable_atomic::AtomicU64,
+    rejected: portable_atomic::AtomicU64,
+}
+
 fn udp_reap_window(
     idle_timeout: std::time::Duration,
     liveness_deadline: Option<std::time::Duration>,
@@ -1914,6 +1991,8 @@ pub(crate) async fn run_udp_server(
     let receive_socket = socket.clone();
     let receive_recycler_task = receive_recycler.clone();
     let receive_profile = profile.name.clone();
+    let receive_counters = Arc::new(UdpReceiveCounters::default());
+    let pump_counters = receive_counters.clone();
     if !tasks.spawn(async move {
         // One `recvmmsg` instead of one `recvfrom` per datagram. Order inside a batch is the
         // order the kernel queued them, so the strict wire ordering the consumer relies on for
@@ -2008,6 +2087,13 @@ pub(crate) async fn run_udp_server(
                     packet_info.ifindex,
                 ));
             }
+            use portable_atomic::Ordering::Relaxed;
+            pump_counters.batches.fetch_add(1, Relaxed);
+            pump_counters.datagrams.fetch_add(received as u64, Relaxed);
+            let rejected = received - batch.len();
+            if rejected != 0 {
+                pump_counters.rejected.fetch_add(rejected as u64, Relaxed);
+            }
             if !batch.is_empty() {
                 let bytes = batch.iter().map(|(packet, _, _, _)| packet.len()).sum();
                 let batch = pump_receive_queue.batch(batch, bytes, received_at).await;
@@ -2068,6 +2154,8 @@ pub(crate) async fn run_udp_server(
         handler::server_wire_buffer_capacity(pcfg) + crate::protocol::roaming::UDP_SHORT_HEADER_LEN,
     );
 
+    let mut ingress = UdpIngressCounters::default();
+    let mut last_ingress_sample = (0, ingress);
     let mut pending_batch = std::collections::VecDeque::<(
         crate::transport::udp::PooledUdpDatagram,
         std::net::SocketAddr,
@@ -2087,6 +2175,7 @@ pub(crate) async fn run_udp_server(
                     &tasks,
                     obfs_key,
                     event.0,
+                    &mut ingress,
                 )
                 .await;
                 #[cfg(not(feature = "experimental-roaming"))]
@@ -2112,6 +2201,7 @@ pub(crate) async fn run_udp_server(
                     return receive_pump_stopped(&profile.name, &tasks);
                 };
                 let n = recv_buf.len();
+                ingress.dispatched_datagrams += 1;
                 udp_buffer.note_receive(n);
                 #[cfg(feature = "experimental-peer-control")]
                 if super::peer_observation::datagram(&profile, &recv_buf[..n], addr) {
@@ -2164,6 +2254,7 @@ pub(crate) async fn run_udp_server(
                                     &tasks,
                                     obfs_key,
                                     routed,
+                                    &mut ingress,
                                 )
                                 .await;
                             }
@@ -2227,12 +2318,25 @@ pub(crate) async fn run_udp_server(
                     &handshake_permits,
                     &tasks,
                     obfs_key,
+                    &mut ingress,
                 )
                 .await;
             }
 
             _ = udp_buffer_tick.tick() => {
                 udp_buffer.tick(socket.raw_socket());
+                if log::log_enabled!(target: "qeli_udp_rx", log::Level::Debug) {
+                    use portable_atomic::Ordering::Relaxed;
+                    let datagrams = receive_counters.datagrams.load(Relaxed);
+                    let sample = (datagrams, ingress);
+                    if sample != last_ingress_sample {
+                        last_ingress_sample = sample;
+                        log::debug!(target: "qeli_udp_rx",
+                            "profile={} worker={} batches={} received={} outer_rejected={} ingress={:?}",
+                            profile.name, worker_id, receive_counters.batches.load(Relaxed),
+                            datagrams, receive_counters.rejected.load(Relaxed), ingress);
+                    }
+                }
             }
 
             _ = heartbeat_tick.tick(), if heartbeat_enabled || shaping_on => {
@@ -2667,6 +2771,7 @@ enum UdpRoamingControlError {
     BadFragment,
     PoolExhausted,
     Oversize,
+    Replay,
     Decrypt,
     BadControl,
     FragmentedControl,
@@ -2711,7 +2816,10 @@ fn decrypt_udp_roaming_record(
 ) -> Result<Option<UdpRoamingControlIngress>, UdpRoamingControlError> {
     codec
         .decrypt_packet_in_place(record)
-        .map_err(|_| UdpRoamingControlError::Decrypt)?;
+        .map_err(|error| match error {
+            crate::protocol::packet::PacketError::ReplayDetected => UdpRoamingControlError::Replay,
+            _ => UdpRoamingControlError::Decrypt,
+        })?;
     if !crate::protocol::control_v2::is_control_v2(record) {
         return Ok(None);
     }
@@ -2754,9 +2862,11 @@ fn decode_udp_roaming_ingress(
     client: &mut UdpClient,
     encrypted_payload: &[u8],
     pool: &BufferPool,
+    ingress: &mut UdpIngressCounters,
 ) -> Result<UdpRoamingIngress, UdpRoamingControlError> {
     let reassembled_record;
     let record = if crate::protocol::data_frag::is_data_fragment(encrypted_payload) {
+        ingress.data_fragments += 1;
         if !client.data_frag_enabled {
             return Err(UdpRoamingControlError::FragmentNotNegotiated);
         }
@@ -2785,6 +2895,7 @@ fn decode_udp_roaming_ingress(
         let mut codec = lock_or_recover(&client.rx_codec, "udp::roaming_decrypt");
         decrypt_udp_roaming_record(&mut codec, plaintext.as_vec_mut())?
     };
+    ingress.decrypted_records += 1;
     Ok(match control {
         Some(control) => UdpRoamingIngress::Control(control),
         None => UdpRoamingIngress::Data(plaintext),
@@ -2819,6 +2930,7 @@ fn prepare_udp_roaming_uplink(
     pool: &BufferPool,
     profile: &ProfileRuntime,
     addr: SocketAddr,
+    ingress: &mut UdpIngressCounters,
 ) -> Option<UdpPreparedUplink> {
     let session_id = client.authenticated_session_id()?;
     let recordizer_active = client.rx_recordizer.is_some();
@@ -2871,6 +2983,10 @@ fn prepare_udp_roaming_uplink(
                 .note_internal_drop(InternalDrop::Oversize);
         }
         if let Err(error) = decode_result {
+            ingress.recordizer_rejects += 1;
+            if error == crate::protocol::recordizer::RecordizerError::ResourceLimit {
+                ingress.recordizer_resource_rejects += 1;
+            }
             log::debug!(
                 "UDP roaming recordizer decode error from {} on profile '{}': {}",
                 addr,
@@ -2914,6 +3030,7 @@ async fn forward_udp_roaming_uplink(
     addr: SocketAddr,
     obfs_key: Option<[u8; 32]>,
     tun_tx: &TunIngress,
+    ingress: &mut UdpIngressCounters,
 ) {
     let UdpPreparedUplink {
         first,
@@ -2950,6 +3067,7 @@ async fn forward_udp_roaming_uplink(
             &upload_tx,
             &recv_ctr,
             &client_dropped,
+            ingress,
         )
         .await;
     }
@@ -3006,6 +3124,7 @@ async fn handle_udp_roaming_ingress(
     tasks: &super::ProfileTasks,
     obfs_key: Option<[u8; 32]>,
     routed: crate::transport_core::udp_roaming::UdpRoutedIngress<UdpRoamingDatagram>,
+    ingress: &mut UdpIngressCounters,
 ) {
     let lookup = routed.lookup();
     let received_path = routed.received_path();
@@ -3137,7 +3256,7 @@ async fn handle_udp_roaming_ingress(
             }
             return;
         }
-        match decode_udp_roaming_ingress(client, roaming_payload, &tun_tx.pool) {
+        match decode_udp_roaming_ingress(client, roaming_payload, &tun_tx.pool, ingress) {
             Ok(UdpRoamingIngress::Control(control)) => {
                 if ingress_path == UdpRoamingIngressPath::Draining {
                     // Previous-path receive drain exists only for already in-flight DATA and
@@ -3170,6 +3289,7 @@ async fn handle_udp_roaming_ingress(
                     &tun_tx.pool,
                     profile,
                     received_path.peer(),
+                    ingress,
                 ) else {
                     return;
                 };
@@ -3190,7 +3310,13 @@ async fn handle_udp_roaming_ingress(
                     UdpRoamingControlError::Oversize => profile
                         .udp_buffer_counters
                         .note_internal_drop(InternalDrop::Oversize),
-                    _ => {}
+                    UdpRoamingControlError::Replay => ingress.replay_rejects += 1,
+                    UdpRoamingControlError::Decrypt => ingress.decrypt_rejects += 1,
+                    UdpRoamingControlError::BadFragment
+                    | UdpRoamingControlError::FragmentNotNegotiated => {
+                        ingress.fragment_rejects += 1;
+                    }
+                    _ => ingress.roaming_rejects += 1,
                 }
                 log::debug!(
                     "UDP roaming ingress rejected on profile '{}' ({error:?})",
@@ -3211,6 +3337,7 @@ async fn handle_udp_roaming_ingress(
                 received_path.peer(),
                 obfs_key,
                 tun_tx,
+                ingress,
             )
             .await;
             return;
@@ -3558,6 +3685,7 @@ async fn handle_udp_datagram(
     handshake_permits: &Arc<Semaphore>,
     tasks: &super::ProfileTasks,
     obfs_key: Option<[u8; 32]>,
+    ingress: &mut UdpIngressCounters,
 ) {
     // Decide whether this datagram is QUIC-masked. For an ESTABLISHED session we honour
     // the choice recorded at handshake time — a QUIC data packet is a short header over
@@ -3837,7 +3965,9 @@ async fn handle_udp_datagram(
             }
             let reassembled_record;
             let payload = if crate::protocol::data_frag::is_data_fragment(payload) {
+                ingress.data_fragments += 1;
                 if is_awaiting_auth || !client.data_frag_enabled {
+                    ingress.fragment_rejects += 1;
                     log::debug!(
                         "UDP drop from {} on profile '{}': DATA_FRAG_V1 was not negotiated",
                         addr,
@@ -3855,6 +3985,7 @@ async fn handle_udp_datagram(
                     }
                     Ok(None) => return,
                     Err(error) => {
+                        ingress.fragment_rejects += 1;
                         log::debug!(
                             "UDP drop from {} on profile '{}': bad data fragment ({})",
                             addr,
@@ -3896,6 +4027,7 @@ async fn handle_udp_datagram(
             {
                 let mut rx = lock_or_recover(&client.rx_codec, "udp::decrypt");
                 if let Err(e) = rx.decrypt_packet_in_place(plaintext.as_vec_mut()) {
+                    ingress.note_decrypt_error(&e);
                     log::debug!(
                         "UDP decrypt error from {} on profile '{}': {}",
                         addr,
@@ -3905,6 +4037,7 @@ async fn handle_udp_datagram(
                     return;
                 }
             }
+            ingress.decrypted_records += 1;
             if is_awaiting_auth && plaintext.as_ref() == crate::protocol::auth_routes::ACK {
                 if let Some(confirmation) = client.auth_confirmation.take() {
                     let _ = confirmation.send(payload.to_vec());
@@ -3956,6 +4089,10 @@ async fn handle_udp_datagram(
                         .note_internal_drop(InternalDrop::Oversize);
                 }
                 if let Err(error) = decode_result {
+                    ingress.recordizer_rejects += 1;
+                    if error == crate::protocol::recordizer::RecordizerError::ResourceLimit {
+                        ingress.recordizer_resource_rejects += 1;
+                    }
                     log::debug!(
                         "UDP recordizer decode error from {} on profile '{}': {}",
                         addr,
@@ -4024,6 +4161,7 @@ async fn handle_udp_datagram(
                         &upload_tx,
                         &recv_ctr,
                         &client_dropped,
+                        ingress,
                     )
                     .await;
                 }
@@ -4135,18 +4273,21 @@ async fn handle_udp_datagram(
                     // Keep exit-node/default iroutes out of the host routing table. The
                     // direct branch still enters the common TUN downlink forwarder, so UDP
                     // receives the same MTU, fragmentation, rate and encryption treatment.
-                    let _ = tun_tx
-                        .send_client_packet(
-                            profile,
-                            source_session_id.expect("authenticated UDP session has an id"),
-                            exit_access,
-                            ServerTunPacket::Pooled(plaintext),
-                        )
-                        .await;
+                    ingress.note_delivery(
+                        tun_tx
+                            .send_client_packet(
+                                profile,
+                                source_session_id.expect("authenticated UDP session has an id"),
+                                exit_access,
+                                ServerTunPacket::Pooled(plaintext),
+                            )
+                            .await,
+                    );
                 } else if upload_tx
                     .as_ref()
                     .is_none_or(|tx| tx.try_send(ServerTunPacket::Pooled(plaintext)).is_err())
                 {
+                    ingress.pacing_drops += 1;
                     // Never await a full per-client pacing queue in this shared receive loop:
                     // one capped peer must not head-of-line block every UDP session.
                     client_dropped.record(1);
@@ -4158,6 +4299,8 @@ async fn handle_udp_datagram(
                         addr,
                         profile.name
                     );
+                } else {
+                    ingress.pacing_queued += 1;
                 }
             }
             return;
@@ -5553,7 +5696,7 @@ async fn handle_udp_auth(
             Vec::with_capacity(crate::protocol::packet::TLS_RECORD_HEADER
                 + crate::protocol::packet::MAX_RECORD_SIZE);
         let mut recordizer =
-            writer_recordizer_runtime.map(crate::protocol::recordizer::Recordizer::new);
+            writer_recordizer_runtime.map(crate::protocol::recordizer::Recordizer::new_udp);
         let mut udp_send_scratch =
             crate::transport_core::udp_batch::BatchScratch::new(
                 crate::transport_core::udp_batch::MAX_BATCH,
@@ -6521,6 +6664,15 @@ mod tests {
             .is_some());
         assert_eq!(
             decrypt_udp_roaming_record(&mut receiver, &mut replay).err(),
+            Some(UdpRoamingControlError::Replay)
+        );
+
+        let mut corrupted = sender
+            .encrypt_packet(b"fresh authenticated data", &[])
+            .unwrap();
+        *corrupted.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            decrypt_udp_roaming_record(&mut receiver, &mut corrupted).err(),
             Some(UdpRoamingControlError::Decrypt)
         );
 
