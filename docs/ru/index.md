@@ -125,6 +125,7 @@
 | [Цепочка 0.8.4: reconnect и автозапуск панели](reports/CHAINED-SERVERS-084-2026-10-30.md) | Повтор post_up, один клиентский процесс, 9 сценариев и reboot A/B без отдельной клиентской службы |
 | [Qeli 0.8.0: 34 VPN-режима](reports/benchmarks/vpn_protocol_benchmark_repeat_2026-09-01.md) | Полный датированный сравнительный прогон, CPU/RSS и ограничения интерпретации |
 | [Qeli 0.8.6 и FPTN 0.4.6](reports/benchmarks/qeli_086_vs_fptn_046_2026-12-13.md) | TCP P1/P4, UDP-потолки и CPU на одном стенде |
+| [Qeli 0.8.7 Beta: пропускная способность Linux amd64](reports/benchmarks/qeli_0.8.7_linux_amd64_throughput_68e200b1_2026-12-18.md) | 12 профилей, TCP P1/P4, UDP-потолки, IPv4/IPv6 и SHA `68e200b1` |
 | [COMPARISON.md](reports/COMPARISON.md) | Сравнение с WireGuard, OpenVPN и V2Ray |
 
 ## Технологии и измерения

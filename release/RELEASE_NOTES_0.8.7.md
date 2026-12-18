@@ -38,7 +38,7 @@ Linux amd64/arm64 — отдельные бинарники и `.deb`; Windows x
 
 Для комплекта прошёл [CI](https://github.com/litvinovtd/qeli/actions/runs/50178219890). На готовом Linux amd64-бинарнике пройдены **20 автоматизированных проверок**, включая IPv4/IPv6, DNS, MTU, совместимость с прежней версией и **100 TCP- и 100 UDP-переключений**. Это Beta: испытания на всех физических устройствах не завершены.
 
-[Скоростные замеры 0.8.7 по 12 профилям](release087-speed-ceiling-68e200b1-20261218/REPORT.ru.md): TCP P1/P4, подтверждённые UDP-потолки и потери для IPv4/IPv6 в обоих направлениях. В отчёте указаны SHA проверенного Linux amd64-бинарника и параметры стенда.
+[Скоростные замеры Qeli 0.8.7 по 12 профилям](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/ru/reports/benchmarks/qeli_0.8.7_linux_amd64_throughput_68e200b1_2026-12-18.md): TCP P1/P4, предельная скорость UDP и потери для IPv4/IPv6 в обоих направлениях. Замеры выполнены на готовом Linux amd64-бинарнике этого комплекта (SHA-256 `68e200b1…`) и характеризуют испытанный стенд.
 
 Docker-образ публикуется отдельно. Перед использованием `ghcr.io/litvinovtd/qeli:0.8.7` дождитесь успешной публикации образа.
 
@@ -78,6 +78,6 @@ Linux amd64/arm64 standalone binaries and `.deb` packages; Windows x64 GUI and C
 
 The [package CI passed](https://github.com/litvinovtd/qeli/actions/runs/50178219890). The packaged Linux amd64 binary passed **20 automated checks**, including IPv4/IPv6, DNS, MTU, legacy compatibility, and **100 TCP plus 100 UDP path switches**. This is a Beta: testing across all physical devices is not complete.
 
-[0.8.7 performance results for all 12 profiles (Russian)](release087-speed-ceiling-68e200b1-20261218/REPORT.ru.md): TCP P1/P4, confirmed UDP ceilings and packet loss for IPv4/IPv6 in both directions. The report includes the tested Linux amd64 binary's SHA and the testbed settings.
+[Qeli 0.8.7 throughput results for all 12 profiles](https://github.com/litvinovtd/qeli/blob/v0.8.7/docs/eng/reports/benchmarks/qeli_0.8.7_linux_amd64_throughput_68e200b1_2026-12-18.md): TCP P1/P4, UDP throughput ceilings, and packet loss over IPv4 and IPv6 in both directions. These measurements describe the testbed and use the packaged Linux amd64 binary from this release (SHA-256 `68e200b1…`).
 
 The Docker image is published separately. Wait for successful image publication before using `ghcr.io/litvinovtd/qeli:0.8.7`.
