@@ -79,13 +79,25 @@ pub struct PacketCodec {
 
 /// Round function for the nonce PRP: first 6 bytes of SHA256(key‖round‖half).
 fn prp_round(key: &[u8; 32], round: u8, half: &[u8; 6]) -> [u8; 6] {
-    let mut h = Sha256::new();
-    h.update(key);
-    h.update([round]);
-    h.update(half);
-    let d = h.finalize();
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    let digest = {
+        let mut input = zeroize::Zeroizing::new([0u8; 32 + 1 + 6]);
+        input[..32].copy_from_slice(key);
+        input[32] = round;
+        input[33..].copy_from_slice(half);
+        ring::digest::digest(&ring::digest::SHA256, &input[..])
+    };
+    #[cfg(not(all(feature = "server", target_os = "linux")))]
+    let digest = {
+        let mut h = Sha256::new();
+        h.update(key);
+        h.update([round]);
+        h.update(half);
+        h.finalize()
+    };
+    let bytes: &[u8] = digest.as_ref();
     let mut out = [0u8; 6];
-    out.copy_from_slice(&d[..6]);
+    out.copy_from_slice(&bytes[..6]);
     out
 }
 

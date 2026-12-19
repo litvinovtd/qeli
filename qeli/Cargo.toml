@@ -55,7 +55,7 @@ default = ["server", "client"]
 # the web stack. A client-only build (`--no-default-features --features client-bin`)
 # excludes all of these and cross-compiles to mipsel/aarch64.
 # Every server build includes session roaming: shipped profiles and Quick Start enable it.
-server = ["dep:regex", "dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:rcgen", "dep:axum", "dep:axum-server", "dep:qrcode", "dep:tokio-util", "tokio/fs", "experimental-roaming"]
+server = ["dep:regex", "dep:ring", "dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:rcgen", "dep:axum", "dep:axum-server", "dep:qrcode", "dep:tokio-util", "tokio/fs", "experimental-roaming"]
 client = []
 # Standard standalone and FFI clients carry the same roaming state machine. Runtime
 # capability negotiation still falls back safely on unsupported platforms and peers.
@@ -175,6 +175,10 @@ webpki-roots = { version = "1.0.10", optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"], optional = true }
 
 jni = { version = "0.21", default-features = false, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Reuse the SHA-256 backend already linked into Linux server builds by rustls.
+ring = { version = "0.17.14", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
