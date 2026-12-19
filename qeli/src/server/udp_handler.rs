@@ -5901,7 +5901,7 @@ async fn handle_udp_auth(
                         },
                         count => {
                             udp_downlink.dequeued.add(count);
-                            for packet in queued_packets.drain(..count) {
+                            for packet in &queued_packets[..count] {
                                 if !packet.is_empty()
                                     && !crate::protocol::ctrl::is_ctrl(packet.as_ref())
                                     && !crate::protocol::control_v2::is_control_v2(packet.as_ref())
@@ -5921,6 +5921,7 @@ async fn handle_udp_auth(
                                     payloads.push(packet.to_vec());
                                 }
                             }
+                            wire_pool.recycle_batch(&mut queued_packets, count);
                             if priority_control {
                                 if let Some(payload) = recordizer.as_mut().and_then(|mux| mux.flush()) {
                                     payloads.push(payload);

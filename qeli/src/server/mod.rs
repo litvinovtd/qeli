@@ -31,6 +31,7 @@ mod roaming_metrics;
 mod session_drops;
 mod tun_dispatch;
 mod tun_metrics;
+mod tun_read;
 pub mod udp_handler;
 pub mod update;
 pub mod usage;
@@ -7500,24 +7501,19 @@ async fn run_profile_generation(
         }
     }
 
-    // One shared fixed-budget pool feeds every queue's TUN reader. Size each slot exactly as
-    // the configured read buffer (the kernel writes directly into it), while retaining at
-    // least one slot per queue even for an intentionally huge read buffer. Pool exhaustion
-    // applies backpressure before the next read; it never allocates a fallback or drops a
-    // packet already removed from the kernel.
     let tun_buf_size = pcfg.performance.tun.read_buffer_size;
-    let tun_read_buffer_count = server_tun_read_buffer_count(queues.len(), tun_buf_size);
-    let tun_read_pool = BufferPool::new(tun_read_buffer_count, tun_buf_size).map_err(|error| {
-        anyhow::anyhow!(
-            "profile '{name}': cannot allocate bounded TUN read pool ({tun_read_buffer_count} x {tun_buf_size} bytes): {error}"
-        )
-    })?;
+    let frame_bytes = pcfg.tun.mtu as usize + if dev_type == DeviceType::Tap { 14 } else { 0 };
+    let tun_read =
+        tun_read::ReadPools::new(queues.len(), tun_buf_size, frame_bytes).map_err(|error| {
+            anyhow::anyhow!("profile '{name}': cannot allocate TUN read pools: {error}")
+        })?;
     log::info!(
-        "Profile '{}': bounded TUN read pool = {} buffers x {} bytes ({:.1} MiB)",
+        "Profile '{}': TUN read pool = {} buffers x {} bytes (read limit {}, {:.1} MiB total)",
         name,
-        tun_read_buffer_count,
+        tun_read.primary.buffer_count(),
+        tun_read.primary.buffer_capacity(),
         tun_buf_size,
-        tun_read_buffer_count.saturating_mul(tun_buf_size) as f64 / (1024.0 * 1024.0)
+        tun_read.payload_bytes as f64 / (1024.0 * 1024.0)
     );
     let tun_write_buffer_capacity =
         crate::protocol::packet::TLS_RECORD_HEADER + crate::protocol::packet::MAX_RECORD_SIZE;
@@ -7936,6 +7932,9 @@ async fn run_profile_generation(
     // helper. Its fatal exit is delivered to the async owner so the teardown guard
     // dismantles this generation and the profile supervisor can rebuild it.
     let (tun_fatal_tx, mut tun_fatal_rx) = mpsc::channel::<String>(1);
+    profile
+        .tun_metrics
+        .configure(tun_read.primary.buffer_count(), tun_read.payload_bytes);
     for (qi, ((reader_fd, writer_fd), mut in_rx)) in reader_fds
         .into_iter()
         .zip(writer_fds)
@@ -7949,9 +7948,16 @@ async fn run_profile_generation(
             let name_r = name.clone();
             let is_tap_reader = is_tap;
             let stop = reader_stop.clone();
-            let pool = tun_read_pool.clone();
+            let pool = tun_read.primary.clone();
+            let overflow = tun_read.overflow.clone();
+            let mut read_tail = Vec::new();
+            if let Err(error) = read_tail.try_reserve_exact(tun_read.tail_bytes) {
+                spawn_err = Some(anyhow::anyhow!(
+                    "cannot allocate TUN reader q{qi} scratch: {error}"
+                ));
+                break;
+            }
             let tun_metrics = profile.tun_metrics.clone();
-            tun_metrics.configure(tun_read_buffer_count, tun_buf_size);
             let mut pool_stop = reader_pool_stop.subscribe();
             let fatal = tun_fatal_tx.clone();
             let runtime = tokio::runtime::Handle::current();
@@ -7974,6 +7980,21 @@ async fn run_profile_generation(
                     }
                     log::info!("TUN reader q{} for profile '{}' started", qi, name_r);
                     let mut last_read_done: Option<Instant> = None;
+                    // A starved reader waits before reading again. Teardown wakes either
+                    // pool wait so a parked reader cannot retain its descriptor.
+                    let mut acquire = |pool: &BufferPool| {
+                        pool.try_acquire().or_else(|| {
+                            let started = Instant::now();
+                            let acquired = runtime.block_on(async {
+                                tokio::select! {
+                                    packet = pool.acquire() => packet,
+                                    _ = pool_stop.changed() => None,
+                                }
+                            });
+                            tun_metrics.pool_wait.record(started.elapsed());
+                            acquired
+                        })
+                    };
                     loop {
                         // BEFORE parking, not only after an interrupt. A teardown that happens
                         // while this thread is still starting up would otherwise find it about
@@ -7984,120 +8005,60 @@ async fn run_profile_generation(
                         if stop.load(std::sync::atomic::Ordering::Relaxed) {
                             break;
                         }
-                        // The normal path is a lock-free semaphore try-acquire. Only actual
-                        // downstream congestion enters the runtime to wait, and teardown has
-                        // an explicit wake arm so a pool-starved reader cannot pin its fd.
-                        let Some(mut packet) = pool.try_acquire().or_else(|| {
-                            let started = Instant::now();
-                            let acquired = runtime.block_on(async {
-                                tokio::select! {
-                                    packet = pool.acquire() => packet,
-                                    _ = pool_stop.changed() => None,
-                                }
-                            });
-                            tun_metrics.pool_wait.record(started.elapsed());
-                            acquired
-                        }) else {
+                        let Some(mut packet) = acquire(&pool) else {
                             break;
                         };
-                        // ###################################################################
-                        // PERFORMANCE-CRITICAL — do not "simplify" this back to `resize`.
-                        //
-                        // Rewriting these five lines as the obvious
-                        //
-                        //     let read_buffer = packet.as_vec_mut();
-                        //     read_buffer.resize(tun_buf_size, 0);          // <- WAS THIS
-                        //     let n = unsafe {
-                        //         libc::read(reader_fd,
-                        //                    read_buffer.as_mut_ptr() as *mut libc::c_void,
-                        //                    read_buffer.len())
-                        //     };
-                        //     ...
-                        //     packet.as_vec_mut().truncate(n as usize);     // <- AND THIS
-                        //
-                        // costs ~13% of DOWNLOAD throughput. That form shipped in 0.7.15 and
-                        // was reverted here; if a future change ever needs to go back to it,
-                        // the block above is the exact code to restore.
-                        //
-                        // Why it is so expensive: a pooled buffer returns with `len == 0`
-                        // (PooledBuffer::drop clears it), so `resize` re-zeroes all 64 KiB
-                        // (`perf.tun.read_buffer_size`) before a ~1.4 KiB packet lands in it —
-                        // ~62k packets/s x 64 KiB is ~4 GB/s of stores that are immediately
-                        // overwritten. 0.7.14 was fast because it kept ONE buffer outside the
-                        // loop and never re-zeroed it.
-                        //
-                        // Measured, not guessed (scripts/ab_crossver_downlink.py,
-                        // scripts/ab_memset_fix.py; raw data in docs/data/benchmarks/ab_*.json):
-                        //   S14/C14 721 | S14/C15 734 (+1.7%) | S15/C14 631 (-12.5%)
-                        //     -> the regression follows the SERVER, the client is innocent
-                        //   fixed vs 0.7.15: plain +10.9%, fake-tls +12.5%, obfs +18.2%
-                        // A bigger downlink pool does NOT help (16 MiB gave -0.3%): the cost
-                        // is the memset, not the queue depth.
-                        //
-                        // Read straight into the pooled allocation's SPARE capacity instead.
-                        // `spare_capacity_mut` hands out the uninitialised tail; `read` writes
-                        // the first `n` bytes and `set_len(n)` publishes exactly those, so no
-                        // uninitialised byte is ever readable through the Vec.
-                        // ###################################################################
-                        let read_buffer = packet.as_vec_mut();
-                        read_buffer.clear();
-                        let spare = read_buffer.spare_capacity_mut();
-                        let read_len = tun_buf_size.min(spare.len());
                         let read_started = Instant::now();
                         if let Some(done) = last_read_done {
                             tun_metrics
                                 .between_reads
                                 .record(read_started.saturating_duration_since(done));
                         }
-                        let n = unsafe {
-                            libc::read(
-                                reader_fd.as_raw_fd(),
-                                spare.as_mut_ptr() as *mut libc::c_void,
-                                read_len,
-                            )
-                        };
-                        let read_error = (n < 0).then(std::io::Error::last_os_error);
+                        let result = tun_read::read(
+                            reader_fd.as_raw_fd(),
+                            tun_buf_size,
+                            packet.as_vec_mut(),
+                            &mut read_tail,
+                        );
                         let read_done = Instant::now();
                         tun_metrics
                             .kernel_read
                             .record(read_done.duration_since(read_started));
                         last_read_done = Some(read_done);
-                        if n > 0 {
-                            tun_metrics.read_packet(n as usize);
-                            // SAFETY: `read` initialised exactly `n` bytes of the spare tail,
-                            // and `n <= read_len <= capacity`.
-                            unsafe { read_buffer.set_len(n as usize) };
-                        }
-                        if n < 0 {
-                            let err = read_error.expect("negative read retains its errno");
-                            // Blocking read: only EINTR is retryable (the fd is no longer
-                            // O_NONBLOCK, so WouldBlock can't happen).
-                            if err.kind() == std::io::ErrorKind::Interrupted {
-                                // ...unless the interruption WAS the stop request. This is the
-                                // whole cost of the shutdown path on the packet hot path: one
-                                // relaxed load, on a branch that essentially never runs.
-                                if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                                    break;
+                        let n = match result {
+                            Ok(0) => {
+                                if !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                    let _ = fatal.try_send(format!(
+                                        "TUN reader q{qi} reached unexpected EOF"
+                                    ));
                                 }
-                                continue;
+                                break;
                             }
-                            let _ = fatal.try_send(format!("TUN reader q{qi} failed: {err}"));
-                            log::error!("TUN read error q{} on profile '{}': {}", qi, name_r, err);
-                            break;
-                        }
-                        if n == 0 {
-                            if !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                                let _ = fatal
-                                    .try_send(format!("TUN reader q{qi} reached unexpected EOF"));
+                            Ok(n) => n,
+                            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(err) => {
+                                let _ = fatal.try_send(format!("TUN reader q{qi} failed: {err}"));
+                                log::error!(
+                                    "TUN read error q{} on profile '{}': {}",
+                                    qi,
+                                    name_r,
+                                    err
+                                );
+                                break;
                             }
-                            break;
+                        };
+                        tun_metrics.read_packet(n);
+                        if !read_tail.is_empty() {
+                            let overflow =
+                                overflow.as_ref().expect("read spill has an overflow pool");
+                            let Some(mut full) = acquire(overflow) else {
+                                break;
+                            };
+                            full.as_vec_mut().extend_from_slice(&packet);
+                            full.as_vec_mut().extend_from_slice(&read_tail);
+                            packet = full;
                         }
-                        // Length was published by `set_len(n)` right after the read, so the
-                        // old `truncate(n as usize)` that stood here is a no-op — it is left
-                        // out deliberately. Re-adding it is harmless on its own, but it only
-                        // makes sense together with the `resize` form, which is the slow one
-                        // (see the PERFORMANCE-CRITICAL block above before changing either).
-                        debug_assert_eq!(packet.len(), n as usize);
+                        debug_assert_eq!(packet.len(), n);
                         if is_tap_reader {
                             if let Some(reply) = server_tap_control_reply(
                                 &packet,
@@ -8169,7 +8130,7 @@ async fn run_profile_generation(
         // dedicated TUN writer thread below.
         {
             let fwd_profile = profile.clone();
-            let read_pool = tun_read_pool.clone();
+            let read_pool = tun_read.primary.clone();
             let profile_policy = profile_policy.clone();
             let icmp_tx = in_txs[qi].clone();
             // The address our ICMP errors come from: this profile's TUN address, i.e. the
@@ -8431,7 +8392,8 @@ async fn run_profile_generation(
                         ServerTunPacket::Pooled(packet) => Some(packet),
                         ServerTunPacket::Fragment(_) => None,
                     }));
-                    read_pool.recycle_batch(&mut completed);
+                    let count = completed.len();
+                    read_pool.recycle_batch(&mut completed, count);
                 }
             });
         }

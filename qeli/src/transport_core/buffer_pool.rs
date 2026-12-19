@@ -138,25 +138,23 @@ impl BufferPool {
         self.try_acquire_with(|| self.inner.take_buffer())
     }
 
-    /// Return a completed batch under one lock and publish its permits together.
-    /// Buffers from other pools take their ordinary drop path.
+    /// Return the completed prefix under one lock and publish its permits together.
+    /// The unprocessed suffix stays queued. A mixed prefix uses ordinary drops.
     #[cfg(any(test, feature = "server"))]
-    pub(crate) fn recycle_batch(&self, buffers: &mut Vec<PooledBuffer>) {
-        if buffers.is_empty() {
+    pub(crate) fn recycle_batch(&self, buffers: &mut Vec<PooledBuffer>, count: usize) {
+        if count == 0 {
             return;
         }
-        if buffers
+        if buffers[..count]
             .iter()
             .any(|buffer| !Arc::ptr_eq(&self.inner, &buffer.pool))
         {
-            buffers.clear();
+            drop(buffers.drain(..count));
             return;
         }
-
-        let count = buffers.len();
         let mut available = self.inner.available();
         debug_assert!(available.len() + count <= self.inner.buffer_count);
-        available.extend(buffers.drain(..).map(|mut packet| {
+        available.extend(buffers.drain(..count).map(|mut packet| {
             let mut buffer = packet.buffer.take().expect("batch owns this allocation");
             buffer.clear();
             buffer
@@ -404,7 +402,10 @@ mod tests {
         let mut batch = vec![pool.try_acquire().unwrap(), packet];
         assert!(pool.try_acquire().is_none());
 
-        pool.recycle_batch(&mut batch);
+        pool.recycle_batch(&mut batch, 1);
+        assert_eq!(batch[0].as_ref(), b"payload");
+        assert_eq!(pool.inner.permits.available_permits(), 1);
+        pool.recycle_batch(&mut batch, 1);
         assert!(batch.is_empty());
         assert_eq!(pool.inner.permits.available_permits(), 2);
         let packet = pool.try_acquire().unwrap();
@@ -412,7 +413,7 @@ mod tests {
         assert!(packet.is_empty());
 
         batch.extend([packet, other.try_acquire().unwrap()]);
-        pool.recycle_batch(&mut batch);
+        pool.recycle_batch(&mut batch, 2);
         assert!(batch.is_empty());
         assert_eq!(pool.inner.permits.available_permits(), 2);
         assert_eq!(other.inner.permits.available_permits(), 1);

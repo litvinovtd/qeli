@@ -183,10 +183,10 @@ pub(crate) struct TunSnapshot {
 }
 
 impl TunMetrics {
-    pub(super) fn configure(&self, slots: usize, slot_bytes: usize) {
+    pub(super) fn configure(&self, slots: usize, budget_bytes: usize) {
         self.pool_slots.store(slots as u64, Ordering::Relaxed);
         self.pool_budget_bytes
-            .store(slots.saturating_mul(slot_bytes) as u64, Ordering::Relaxed);
+            .store(budget_bytes as u64, Ordering::Relaxed);
     }
     pub(super) fn read_packet(&self, bytes: usize) {
         self.packets.fetch_add(1, Ordering::Relaxed);
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn stages_count_only_explicit_samples_and_do_not_allocate_per_packet() {
         let m = TunMetrics::default();
-        m.configure(512, 65535);
+        m.configure(512, 512 * 65535);
         m.read_packet(1200);
         m.read_packet(1280);
         m.pool_wait.record(Duration::from_micros(220));
