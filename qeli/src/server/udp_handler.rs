@@ -1232,7 +1232,7 @@ async fn forward_udp_uplink_packet(
     path_mtu: &Option<Arc<std::sync::atomic::AtomicU32>>,
     udp_payload_budget: &Option<Arc<std::sync::atomic::AtomicU32>>,
     client_info: &Option<crate::server::handler::ClientInfoCell>,
-    src_guard: &Option<crate::server::acl::SrcGuard>,
+    src_guard: Option<&crate::server::acl::SrcGuard>,
     dst_acl: &crate::server::acl::DstAcl,
     bandwidth_limit: &Option<Arc<std::sync::atomic::AtomicU32>>,
     upload_tx: &Option<mpsc::Sender<ServerTunPacket>>,
@@ -1335,10 +1335,7 @@ async fn forward_udp_uplink_packet(
     if packet.is_empty() {
         return;
     }
-    if src_guard
-        .as_ref()
-        .is_some_and(|guard| !guard.allows_packet(&packet))
-    {
+    if src_guard.is_some_and(|guard| !guard.allows_packet(&packet)) {
         ingress.uplink_policy_drops += 1;
         log::debug!("dropped UDP packet from {} - forged source address", addr);
         return;
@@ -1715,7 +1712,7 @@ struct UdpClient {
     dst_acl: crate::server::acl::DstAcl,
     /// Which SOURCE addresses this session may claim. Mirrors
     /// `SessionShared.src_guard` on the TCP path.
-    src_guard: Option<crate::server::acl::SrcGuard>,
+    src_guard: Option<Arc<crate::server::acl::SrcGuard>>,
     /// Per-family authorization for an internal `/0` exit route.
     exit_access: crate::server::ExitAccess,
     /// Shared with this client's `SessionShared`; raised by `kick_all` (kick, quota
@@ -2200,6 +2197,7 @@ pub(crate) async fn run_udp_server(
         handler::server_wire_buffer_capacity(pcfg) + crate::protocol::roaming::UDP_SHORT_HEADER_LEN,
     );
 
+    let mut decoded_packets = Vec::new();
     let mut ingress = UdpIngressCounters::default();
     let mut last_ingress_sample = (0, ingress);
     // Keep the signal subscription across receive batches. Creating a new Ctrl+C
@@ -2239,16 +2237,26 @@ pub(crate) async fn run_udp_server(
                     if super::peer_observation::datagram(&profile, &recv_buf[..n], addr) {
                         continue;
                     }
+                    // The address directory owns the wire mode from ClientHello onward.
+                    // Copy just the classification before dispatch and recheck the session
+                    // under its write lock when handling the datagram.
+                    let (session_quic, may_use_roaming) = {
+                        let guard = sessions.read().await;
+                        let client = guard.get(&addr);
+                        #[cfg(feature = "experimental-roaming")]
+                        let can_roam = client.is_none_or(UdpClient::roaming_enabled);
+                        #[cfg(not(feature = "experimental-roaming"))]
+                        let can_roam = false;
+                        (client.map(|client| client.quic_enabled), can_roam)
+                    };
+                    #[cfg(not(feature = "experimental-roaming"))]
+                    let _ = may_use_roaming;
                     #[cfg(feature = "experimental-roaming")]
                     {
                         // Legacy and roaming short headers deliberately share their QUIC-shaped
                         // first byte. Route only after the full eight-byte CID resolves in the
                         // authenticated registry. If it does not, a known address must retain its
                         // legacy path so an AUTH retransmit can still recover a lost AuthOK.
-                        let may_use_roaming = {
-                            let guard = sessions.read().await;
-                            guard.get(&addr).is_none_or(UdpClient::roaming_enabled)
-                        };
                         let roaming_header = may_use_roaming
                             .then(|| crate::protocol::roaming::decode_udp_short(&recv_buf[..n]).ok())
                             .flatten()
@@ -2294,7 +2302,7 @@ pub(crate) async fn run_udp_server(
                     // A continuation fragment of a ClientHello already being reassembled
                     // (addr in frag_pending) is NOT a new session — don't re-charge the
                     // new-session rate limiter for each fragment.
-                    let is_new_session = !sessions.read().await.contains_key(&addr)
+                    let is_new_session = session_quic.is_none()
                         && !frag_pending.contains_key(&addr);
                     if is_new_session {
                         // AWG junk (AmneziaWG-style Jc on UDP): a client may prepend `jc`
@@ -2334,6 +2342,8 @@ pub(crate) async fn run_udp_server(
                         addr,
                         ingress_ifindex,
                         &recv_buf[..n],
+                        session_quic,
+                        &mut decoded_packets,
                         worker_id,
                         &tun_tx,
                         quic_config,
@@ -2934,7 +2944,7 @@ struct UdpPreparedUplink {
     path_mtu: Option<Arc<std::sync::atomic::AtomicU32>>,
     udp_payload_budget: Option<Arc<std::sync::atomic::AtomicU32>>,
     client_info: Option<crate::server::handler::ClientInfoCell>,
-    src_guard: Option<crate::server::acl::SrcGuard>,
+    src_guard: Option<Arc<crate::server::acl::SrcGuard>>,
     dst_acl: crate::server::acl::DstAcl,
     bandwidth_limit: Option<Arc<std::sync::atomic::AtomicU32>>,
     upload_tx: Option<mpsc::Sender<ServerTunPacket>>,
@@ -3084,7 +3094,7 @@ async fn forward_udp_roaming_uplink(
             &path_mtu,
             &udp_payload_budget,
             &client_info,
-            &src_guard,
+            src_guard.as_deref(),
             &dst_acl,
             &bandwidth_limit,
             &upload_tx,
@@ -3715,6 +3725,8 @@ async fn handle_udp_datagram(
     addr: SocketAddr,
     ingress_ifindex: u32,
     data: &[u8],
+    session_quic: Option<bool>,
+    decoded_packets: &mut Vec<PooledBuffer>,
     worker_id: usize,
     tun_tx: &TunIngress,
     quic_config: &QuicMaskingConfig,
@@ -3731,10 +3743,6 @@ async fn handle_udp_datagram(
     // the server mirrors the client's choice for the whole connection, exactly like it
     // already does for fragmentation. `quic.enabled` now only governs whether the server
     // stamps `quic=1` into the qeli:// links it generates. (#69)
-    let session_quic = {
-        let guard = sessions.read().await;
-        guard.get(&addr).map(|c| c.quic_enabled)
-    };
     let treat_as_quic = match session_quic {
         Some(q) => q,
         None => looks_like_quic_initial(data),
@@ -4086,8 +4094,7 @@ async fn handle_udp_datagram(
             let direct_control = false;
             let recordizer_active =
                 !is_awaiting_auth && client.rx_recordizer.is_some() && !direct_control;
-            let mut decoded_first = None;
-            let mut decoded_extra = Vec::new();
+            debug_assert!(decoded_packets.is_empty());
             if recordizer_active && !plaintext.is_empty() {
                 let mut pool_exhausted_drops = 0_u64;
                 let mut oversize_drops = 0_u64;
@@ -4106,11 +4113,7 @@ async fn handle_udp_datagram(
                                 return;
                             }
                             packet.as_vec_mut().extend_from_slice(bytes);
-                            if decoded_first.is_none() {
-                                decoded_first = Some(packet);
-                            } else {
-                                decoded_extra.push(packet);
-                            }
+                            decoded_packets.push(packet);
                         });
                 let total_drops = pool_exhausted_drops.saturating_add(oversize_drops);
                 client.dropped.record(total_drops);
@@ -4125,6 +4128,7 @@ async fn handle_udp_datagram(
                         .note_internal_drop(InternalDrop::Oversize);
                 }
                 if let Err(error) = decode_result {
+                    decoded_packets.clear();
                     ingress.recordizer_rejects += 1;
                     if error == crate::protocol::recordizer::RecordizerError::ResourceLimit {
                         ingress.recordizer_resource_rejects += 1;
@@ -4177,7 +4181,7 @@ async fn handle_udp_datagram(
             if recordizer_active {
                 drop(plaintext);
                 let session_id = source_session_id.expect("authenticated UDP session has an id");
-                for packet in decoded_first.into_iter().chain(decoded_extra) {
+                for packet in decoded_packets.drain(..) {
                     forward_udp_uplink_packet(
                         ServerTunPacket::Pooled(packet),
                         sessions,
@@ -4191,7 +4195,7 @@ async fn handle_udp_datagram(
                         &path_mtu,
                         &udp_payload_budget,
                         &client_info,
-                        &src_guard,
+                        src_guard.as_deref(),
                         &dst_acl,
                         &bandwidth_limit,
                         &upload_tx,
@@ -5341,11 +5345,11 @@ async fn handle_udp_auth(
                 .into_iter()
                 .chain(assigned.ipv6.map(std::net::IpAddr::V6))
                 .collect();
-            client.src_guard = Some(crate::server::acl::SrcGuard::new_dual(
+            client.src_guard = Some(Arc::new(crate::server::acl::SrcGuard::new_dual(
                 &assigned_sources,
                 &src_subnets,
                 &crate::util::log_identity(&username),
-            ));
+            )));
             client.exit_access = exit_access;
             client.wire_pool = Some(wire_pool.clone());
         }
