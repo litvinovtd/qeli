@@ -91,6 +91,8 @@ const SERVER_TUN_READ_POOL_BYTES: usize = 32 * 1024 * 1024;
 /// Independent client→TUN budget. Keeping the directions separate prevents a slow downlink
 /// forwarder from consuming every allocation needed to drain authenticated uplink records.
 const SERVER_TUN_WRITE_POOL_BYTES: usize = 32 * 1024 * 1024;
+/// Bound the number of already-queued packets drained on one wakeup.
+const SERVER_TUN_HANDOFF_BATCH: usize = 32;
 
 fn server_tun_read_buffer_count(queue_count: usize, buffer_capacity: usize) -> usize {
     (SERVER_TUN_READ_POOL_BYTES / buffer_capacity.max(1))
@@ -213,8 +215,32 @@ async fn reply_to_inter_profile_source(
 }
 
 #[derive(Clone)]
+enum TunIngressWriters {
+    Pinned(mpsc::Sender<ServerTunPacket>),
+    ByLease(Arc<[mpsc::Sender<ServerTunPacket>]>),
+}
+
+impl TunIngressWriters {
+    fn for_lease(&self, primary: IpAddr) -> &mpsc::Sender<ServerTunPacket> {
+        match self {
+            Self::Pinned(sender) => sender,
+            Self::ByLease(writers) => {
+                // Lease pools normally allocate successive addresses. The primary lease
+                // keeps UDP packets on the same writer across roaming and delegated routes,
+                // while unrelated sessions on the same reuseport worker can use other queues.
+                let slot = match primary {
+                    IpAddr::V4(address) => u64::from(u32::from(address)),
+                    IpAddr::V6(address) => u128::from(address) as u64,
+                };
+                &writers[(slot % writers.len() as u64) as usize]
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct TunIngress {
-    pub(crate) sender: mpsc::Sender<ServerTunPacket>,
+    writers: TunIngressWriters,
     /// Direct client-to-client path into the same downlink forwarder that normally drains
     /// this TUN queue.  A default `client_subnet` (the exit-node case) must never be
     /// installed as the Linux host's default route: doing so would recursively capture the
@@ -300,17 +326,18 @@ impl TunIngress {
             }
             return Ok(TunIngressDelivery::PolicyDrop);
         }
-        let relay_destination = {
+        let (relay_destination, source_lease) = {
             let sessions = profile.sessions.read().await;
             // SrcGuard describes configured permissions, not live route ownership. A
             // conflicting iroute can be skipped during admission, and a broader prefix
             // or exit default must not impersonate an exact lease or narrower iroute.
             // Recheck here after pacing/queueing, on every TCP/UDP ingress path.
-            if profile.tun_addresses.contains(&meta.source)
-                || !sessions.source_owned_by(source_session_id, meta.source)
-            {
+            if profile.tun_addresses.contains(&meta.source) {
                 return Ok(TunIngressDelivery::PolicyDrop);
             }
+            let Some(owner) = sessions.source_owner(source_session_id, meta.source) else {
+                return Ok(TunIngressDelivery::PolicyDrop);
+            };
             let destination = if profile.config.routing.client_to_client {
                 let destination = sessions.client_relay_destination(
                     source_session_id,
@@ -347,7 +374,7 @@ impl TunIngress {
             {
                 return Ok(TunIngressDelivery::PolicyDrop);
             }
-            destination
+            (destination, owner.client_ip)
         };
         if let Some(destination) = relay_destination {
             self.forwarder
@@ -363,8 +390,9 @@ impl TunIngress {
                 .map(|()| TunIngressDelivery::Forwarded)
                 .map_err(|error| mpsc::error::SendError(error.0.packet))
         } else {
-            let full = self.sender.capacity() == 0;
-            self.sender.send(packet).await?;
+            let writer = self.writers.for_lease(source_lease);
+            let full = writer.capacity() == 0;
+            writer.send(packet).await?;
             Ok(TunIngressDelivery::TunQueued { full })
         }
     }
@@ -778,9 +806,13 @@ impl SessionMap {
     /// A refused/unregistered iroute does not grant source ownership, and a removed,
     /// superseded or closing session cannot inject a paced/queued tail through an old Arc.
     fn source_owned_by(&self, session_id: u64, source: std::net::IpAddr) -> bool {
+        self.source_owner(session_id, source).is_some()
+    }
+
+    fn source_owner(&self, session_id: u64, source: IpAddr) -> Option<&Arc<SessionShared>> {
         self.get_by_address(source)
             .or_else(|| self.route_lookup(source))
-            .is_some_and(|owner| owner.session_id == session_id && self.is_current_owner(owner))
+            .filter(|owner| owner.session_id == session_id && self.is_current_owner(owner))
     }
 
     /// Whether an active session owns an IPv6 address for upstream NDP proxying.
@@ -8054,7 +8086,6 @@ async fn run_profile_generation(
                             packet_buffer.truncate(ip_len);
                         }
                         tun_metrics.reader_depth(out_tx.max_capacity() - out_tx.capacity());
-                        let dispatch_started = Instant::now();
                         let dispatch = tun_dispatch::send(
                             &out_tx,
                             ServerForwardPacket {
@@ -8062,8 +8093,8 @@ async fn run_profile_generation(
                                 relay: None,
                                 inter_profile: None,
                             },
+                            |wait| tun_metrics.dispatch_wait.record(wait),
                         );
-                        tun_metrics.dispatch_wait.record(dispatch_started.elapsed());
                         if dispatch.is_err() {
                             if !stop.load(std::sync::atomic::Ordering::Relaxed) {
                                 let _ = fatal
@@ -8109,237 +8140,245 @@ async fn run_profile_generation(
                 .and_then(|address| address.parse::<std::net::Ipv6Addr>().ok());
             tokio::spawn(async move {
                 let forwarding = &fwd_profile.tun_metrics.downlink_forwarding;
+                let mut batch = Vec::with_capacity(SERVER_TUN_HANDOFF_BATCH);
                 // Per-stream writers own recordization and encryption after this handoff.
-                while let Some(ServerForwardPacket {
-                    packet,
-                    relay,
-                    inter_profile: cross,
-                }) = out_rx.recv().await
-                {
-                    forwarding.received.add(1);
-                    let meta = match crate::protocol::ip::parse_ip_packet(&packet) {
-                        Ok(meta) => meta,
-                        Err(_) => continue,
-                    };
-                    let dest_ip = meta.destination;
-                    if let Some(handoff) = &cross {
-                        let Some(source) = handoff.source.upgrade() else {
-                            continue;
+                while out_rx.recv_many(&mut batch, SERVER_TUN_HANDOFF_BATCH).await != 0 {
+                    for ServerForwardPacket {
+                        packet,
+                        relay,
+                        inter_profile: cross,
+                    } in batch.drain(..)
+                    {
+                        forwarding.received.add(1);
+                        let meta = match crate::protocol::ip::parse_ip_packet(&packet) {
+                            Ok(meta) => meta,
+                            Err(_) => continue,
                         };
-                        let sessions = source.sessions.read().await;
-                        if !source.ready.load(std::sync::atomic::Ordering::Acquire)
-                            || !inter_profile::peer_at(&sessions, meta.source)
-                                .is_some_and(|owner| owner.session_id == handoff.source_id)
-                        {
-                            continue;
-                        }
-                    } else if relay.is_none()
-                        && profile_policy
-                            .foreign(&fwd_profile.name, meta.source)
-                            .await
-                            .is_some()
-                    {
-                        // The kernel path is never a substitute for an authenticated
-                        // exception, including if an iroute changed while enqueued.
-                        continue;
-                    }
-                    let sessions = fwd_profile.sessions.read().await;
-                    if external_ipv6_off
-                        && meta.source.is_ipv6()
-                        && relay.is_none()
-                        && !fwd_profile.tun_addresses.contains(&meta.source)
-                        && inter_profile::peer_at(&sessions, meta.source).is_none()
-                    {
-                        continue;
-                    }
-                    // Exact pool-IP match first; then longest-prefix-match the client
-                    // routes (iroute) so a packet to a client's extra address / LAN behind
-                    // it is delivered into that client's tunnel, not dropped (#13).
-                    let target = if cross.is_some() {
-                        inter_profile::peer_at(&sessions, dest_ip)
-                    } else {
-                        sessions
-                            .get_by_address(dest_ip)
-                            .or_else(|| sessions.route_lookup(dest_ip))
-                    };
-                    if let Some(session) = target {
-                        if cross
-                            .as_ref()
-                            .is_some_and(|handoff| handoff.target_id != session.session_id)
-                        {
-                            continue;
-                        }
-                        if relay.is_some_and(|handoff| {
-                            !sessions.relay_handoff_is_current(handoff, meta.source, session)
-                        }) {
-                            continue;
-                        }
-                        // Client isolation: unless routing.client_to_client is enabled,
-                        // drop packets whose SOURCE is ALSO a client tunnel IP (client
-                        // A → client B). Internet return traffic (external source) is
-                        // unaffected. This flag was previously parsed but never enforced,
-                        // so clients could always reach each other regardless.
-                        if cross.is_none() && !fwd_profile.config.routing.client_to_client {
-                            let src_ip = meta.source;
-                            // "Is the SOURCE a client?" has to be asked the same way the
-                            // DESTINATION was resolved two lines up: pool address OR any
-                            // subnet routed to a client (iroute).
-                            //
-                            // Checking only `by_ip` looked at the pool and stopped there,
-                            // while `SrcGuard` deliberately lets a client send from any
-                            // address inside its own `client_subnets` — the site-to-site
-                            // case. So client A with `client_subnets = 192.168.50.0/24`
-                            // could source a packet from 192.168.50.9 to client B's tunnel
-                            // address: the uplink guard passed it (that source IS A's), the
-                            // isolation check saw an address absent from `by_ip` and treated
-                            // it as ordinary internet traffic, and B's reply routed straight
-                            // back into A's tunnel via `route_lookup`. A full bidirectional
-                            // channel with isolation switched ON. (Audit 2026-08-04.)
-                            if sessions.get_by_address(src_ip).is_some()
-                                || sessions.source_route_lookup(src_ip).is_some()
+                        let dest_ip = meta.destination;
+                        if let Some(handoff) = &cross {
+                            let Some(source) = handoff.source.upgrade() else {
+                                continue;
+                            };
+                            let sessions = source.sessions.read().await;
+                            if !source.ready.load(std::sync::atomic::Ordering::Acquire)
+                                || !inter_profile::peer_at(&sessions, meta.source)
+                                    .is_some_and(|owner| owner.session_id == handoff.source_id)
                             {
                                 continue;
                             }
+                        } else if relay.is_none()
+                            && profile_policy
+                                .foreign(&fwd_profile.name, meta.source)
+                                .await
+                                .is_some()
+                        {
+                            // The kernel path is never a substitute for an authenticated
+                            // exception, including if an iroute changed while enqueued.
+                            continue;
                         }
-                        // Downlink path MTU (#13). The origin sized this packet against the
-                        // path up to OUR TUN; it knows nothing about the leg from here to the
-                        // client. When the client has told us its path is narrower, an
-                        // oversized packet handed to the transport is dropped somewhere
-                        // downstream and nobody is told — the black hole where a connection
-                        // establishes and then stalls on the first big transfer.
-                        //
-                        // So behave like the router we are: answer the origin with ICMP
-                        // Fragmentation Needed carrying the real next-hop MTU (RFC 1191) and
-                        // drop the packet. PMTUD then converges and the flow continues at a
-                        // size that fits. `downlink_mtu` returns None unless a client actually
-                        // reported something narrower, so a pre-#13 client changes nothing.
-                        // Set when an oversized non-DF packet was split instead of dropped;
-                        // the send below then emits the pieces in place of the original.
-                        let mut fragmented: Option<Vec<ServerTunPacket>> = None;
-                        let mut session_mtu =
-                            session.downlink_mtu(fwd_profile.config.tun.mtu, meta.version);
-                        if cross.is_some() {
-                            session_mtu =
-                                inter_profile_mtu(session_mtu, fwd_profile.config.tun.mtu);
+                        let sessions = fwd_profile.sessions.read().await;
+                        if external_ipv6_off
+                            && meta.source.is_ipv6()
+                            && relay.is_none()
+                            && !fwd_profile.tun_addresses.contains(&meta.source)
+                            && inter_profile::peer_at(&sessions, meta.source).is_none()
+                        {
+                            continue;
                         }
-                        if let Some(mtu) = session_mtu {
-                            if packet.len() > mtu as usize {
-                                if let Some(handoff) = cross.as_ref().filter(|_| {
-                                    dest_ip.is_ipv6() || crate::protocol::icmp::has_df(&packet)
-                                }) {
-                                    session.dropped.record(1);
-                                    // Opposite-direction handoffs can run concurrently.
-                                    // Do not hold the destination session lock while
-                                    // resolving the source again for the ICMP reply.
-                                    drop(sessions);
-                                    reply_to_inter_profile_source(
-                                        handoff,
-                                        meta.source,
-                                        &packet,
-                                        mtu,
-                                    )
-                                    .await;
+                        // Exact pool-IP match first; then longest-prefix-match the client
+                        // routes (iroute) so a packet to a client's extra address / LAN behind
+                        // it is delivered into that client's tunnel, not dropped (#13).
+                        let target = if cross.is_some() {
+                            inter_profile::peer_at(&sessions, dest_ip)
+                        } else {
+                            sessions
+                                .get_by_address(dest_ip)
+                                .or_else(|| sessions.route_lookup(dest_ip))
+                        };
+                        if let Some(session) = target {
+                            if cross
+                                .as_ref()
+                                .is_some_and(|handoff| handoff.target_id != session.session_id)
+                            {
+                                continue;
+                            }
+                            if relay.is_some_and(|handoff| {
+                                !sessions.relay_handoff_is_current(handoff, meta.source, session)
+                            }) {
+                                continue;
+                            }
+                            // Client isolation: unless routing.client_to_client is enabled,
+                            // drop packets whose SOURCE is ALSO a client tunnel IP (client
+                            // A → client B). Internet return traffic (external source) is
+                            // unaffected. This flag was previously parsed but never enforced,
+                            // so clients could always reach each other regardless.
+                            if cross.is_none() && !fwd_profile.config.routing.client_to_client {
+                                let src_ip = meta.source;
+                                // "Is the SOURCE a client?" has to be asked the same way the
+                                // DESTINATION was resolved two lines up: pool address OR any
+                                // subnet routed to a client (iroute).
+                                //
+                                // Checking only `by_ip` looked at the pool and stopped there,
+                                // while `SrcGuard` deliberately lets a client send from any
+                                // address inside its own `client_subnets` — the site-to-site
+                                // case. So client A with `client_subnets = 192.168.50.0/24`
+                                // could source a packet from 192.168.50.9 to client B's tunnel
+                                // address: the uplink guard passed it (that source IS A's), the
+                                // isolation check saw an address absent from `by_ip` and treated
+                                // it as ordinary internet traffic, and B's reply routed straight
+                                // back into A's tunnel via `route_lookup`. A full bidirectional
+                                // channel with isolation switched ON. (Audit 2026-08-04.)
+                                if sessions.get_by_address(src_ip).is_some()
+                                    || sessions.source_route_lookup(src_ip).is_some()
+                                {
                                     continue;
                                 }
-                                // Only DF packets get the error: without DF the origin is
-                                // entitled to expect fragmentation instead, and answering
-                                // anyway would be a lie about why it was dropped. Those are
-                                // dropped as they already were — no regression, just visible.
-                                if meta.version == crate::protocol::ip::IpVersion::V6 {
-                                    if let Some(err) = icmpv6_router_ip.and_then(|ip| {
-                                        crate::protocol::icmp::packet_too_big_v6(
+                            }
+                            // Downlink path MTU (#13). The origin sized this packet against the
+                            // path up to OUR TUN; it knows nothing about the leg from here to the
+                            // client. When the client has told us its path is narrower, an
+                            // oversized packet handed to the transport is dropped somewhere
+                            // downstream and nobody is told — the black hole where a connection
+                            // establishes and then stalls on the first big transfer.
+                            //
+                            // So behave like the router we are: answer the origin with ICMP
+                            // Fragmentation Needed carrying the real next-hop MTU (RFC 1191) and
+                            // drop the packet. PMTUD then converges and the flow continues at a
+                            // size that fits. `downlink_mtu` returns None unless a client actually
+                            // reported something narrower, so a pre-#13 client changes nothing.
+                            // Set when an oversized non-DF packet was split instead of dropped;
+                            // the send below then emits the pieces in place of the original.
+                            let mut fragmented: Option<Vec<ServerTunPacket>> = None;
+                            let mut session_mtu =
+                                session.downlink_mtu(fwd_profile.config.tun.mtu, meta.version);
+                            if cross.is_some() {
+                                session_mtu =
+                                    inter_profile_mtu(session_mtu, fwd_profile.config.tun.mtu);
+                            }
+                            if let Some(mtu) = session_mtu {
+                                if packet.len() > mtu as usize {
+                                    if let Some(handoff) = cross.as_ref().filter(|_| {
+                                        dest_ip.is_ipv6() || crate::protocol::icmp::has_df(&packet)
+                                    }) {
+                                        session.dropped.record(1);
+                                        // Opposite-direction handoffs can run concurrently.
+                                        // Do not hold the destination session lock while
+                                        // resolving the source again for the ICMP reply.
+                                        drop(sessions);
+                                        reply_to_inter_profile_source(
+                                            handoff,
+                                            meta.source,
                                             &packet,
-                                            ip,
-                                            u32::from(mtu),
+                                            mtu,
                                         )
-                                    }) {
-                                        let _ = icmp_tx.try_send(ServerTunPacket::Fragment(err));
+                                        .await;
+                                        continue;
                                     }
-                                } else if crate::protocol::icmp::has_df(&packet) {
-                                    if let Some(err) = icmp_router_ip.and_then(|ip| {
-                                        crate::protocol::icmp::frag_needed(&packet, ip, mtu)
-                                    }) {
-                                        // Best-effort, like every other TUN write here: a full
-                                        // queue drops the notice rather than blocking the
-                                        // forwarder for every other session.
-                                        let _ = icmp_tx.try_send(ServerTunPacket::Fragment(err));
-                                    }
-                                } else if let Some(frags) =
-                                    crate::protocol::icmp::fragment_ipv4(&packet, mtu as usize)
-                                {
-                                    // No DF: the sender is entitled to fragmentation rather than
-                                    // an error, and qeli forwards in userspace so the kernel
-                                    // never gets to do it. These used to be dropped with a debug
-                                    // line — a black hole for exactly the traffic that said it
-                                    // did not want one. Forward the pieces instead; the client's
-                                    // stack reassembles them. (Audit 2026-07-30, #10.)
-                                    fragmented = Some(
-                                        frags.into_iter().map(ServerTunPacket::Fragment).collect(),
-                                    );
-                                } else {
-                                    log::debug!(
+                                    // Only DF packets get the error: without DF the origin is
+                                    // entitled to expect fragmentation instead, and answering
+                                    // anyway would be a lie about why it was dropped. Those are
+                                    // dropped as they already were — no regression, just visible.
+                                    if meta.version == crate::protocol::ip::IpVersion::V6 {
+                                        if let Some(err) = icmpv6_router_ip.and_then(|ip| {
+                                            crate::protocol::icmp::packet_too_big_v6(
+                                                &packet,
+                                                ip,
+                                                u32::from(mtu),
+                                            )
+                                        }) {
+                                            let _ =
+                                                icmp_tx.try_send(ServerTunPacket::Fragment(err));
+                                        }
+                                    } else if crate::protocol::icmp::has_df(&packet) {
+                                        if let Some(err) = icmp_router_ip.and_then(|ip| {
+                                            crate::protocol::icmp::frag_needed(&packet, ip, mtu)
+                                        }) {
+                                            // Best-effort, like every other TUN write here: a full
+                                            // queue drops the notice rather than blocking the
+                                            // forwarder for every other session.
+                                            let _ =
+                                                icmp_tx.try_send(ServerTunPacket::Fragment(err));
+                                        }
+                                    } else if let Some(frags) =
+                                        crate::protocol::icmp::fragment_ipv4(&packet, mtu as usize)
+                                    {
+                                        // No DF: the sender is entitled to fragmentation rather than
+                                        // an error, and qeli forwards in userspace so the kernel
+                                        // never gets to do it. These used to be dropped with a debug
+                                        // line — a black hole for exactly the traffic that said it
+                                        // did not want one. Forward the pieces instead; the client's
+                                        // stack reassembles them. (Audit 2026-07-30, #10.)
+                                        fragmented = Some(
+                                            frags
+                                                .into_iter()
+                                                .map(ServerTunPacket::Fragment)
+                                                .collect(),
+                                        );
+                                    } else {
+                                        log::debug!(
                                         "downlink: dropped {} B non-DF packet for {} (path MTU {}) \
                                          — cannot fragment (options, or MTU too small)",
                                         packet.len(),
                                         dest_ip,
                                         mtu
                                     );
-                                }
-                                if fragmented.is_none() {
-                                    session.dropped.record(1);
-                                    continue;
+                                    }
+                                    if fragmented.is_none() {
+                                        session.dropped.record(1);
+                                        continue;
+                                    }
                                 }
                             }
-                        }
-                        // Flow-pin each packet to one of the session's bonded streams
-                        // (by inner 5-tuple) so a connection stays in order. Each stream
-                        // carries its own crypto, so encrypt with the picked codec.
-                        //
-                        // The hash comes from the ORIGINAL datagram and is reused for each of
-                        // its fragments: only the first fragment carries the L4 ports, so
-                        // hashing the pieces separately would scatter one datagram across
-                        // different bonded streams and deliver it out of order.
-                        let flow = crate::protocol::flow_hash(&packet);
-                        // Borrow the original packet as a one-element slice. The old
-                        // `unwrap_or_else(|| vec![packet])` allocated a container Vec for every
-                        // ordinary downlink packet even when fragmentation was not involved.
-                        let packets = fragmented
-                            .as_deref()
-                            .unwrap_or_else(|| std::slice::from_ref(&packet));
-                        for packet in packets {
-                            if let Some((writer, wire_pool)) = session.pick_stream(flow) {
-                                // The selected stream now owns recordization and AEAD. Queue
-                                // bounded plaintext so boundaries can be changed without
-                                // crossing bonded streams.
-                                let Some(mut queued) = wire_pool.try_acquire() else {
-                                    forwarding.pool_unavailable.add(1);
-                                    session.dropped.record(1);
-                                    continue;
-                                };
-                                if packet.len() > queued.capacity() {
-                                    forwarding.oversize.add(1);
-                                    session.dropped.record(1);
-                                    continue;
-                                }
-                                queued.as_vec_mut().extend_from_slice(packet);
-                                if session.queue_downlink(&writer, queued) {
-                                    forwarding.queued.add(1);
+                            // Flow-pin each packet to one of the session's bonded streams
+                            // (by inner 5-tuple) so a connection stays in order. Each stream
+                            // carries its own crypto, so encrypt with the picked codec.
+                            //
+                            // The hash comes from the ORIGINAL datagram and is reused for each of
+                            // its fragments: only the first fragment carries the L4 ports, so
+                            // hashing the pieces separately would scatter one datagram across
+                            // different bonded streams and deliver it out of order.
+                            let flow = crate::protocol::flow_hash(&packet);
+                            // Borrow the original packet as a one-element slice. The old
+                            // `unwrap_or_else(|| vec![packet])` allocated a container Vec for every
+                            // ordinary downlink packet even when fragmentation was not involved.
+                            let packets = fragmented
+                                .as_deref()
+                                .unwrap_or_else(|| std::slice::from_ref(&packet));
+                            for packet in packets {
+                                if let Some((writer, wire_pool)) = session.pick_stream(flow) {
+                                    // The selected stream now owns recordization and AEAD. Queue
+                                    // bounded plaintext so boundaries can be changed without
+                                    // crossing bonded streams.
+                                    let Some(mut queued) = wire_pool.try_acquire() else {
+                                        forwarding.pool_unavailable.add(1);
+                                        session.dropped.record(1);
+                                        continue;
+                                    };
+                                    if packet.len() > queued.capacity() {
+                                        forwarding.oversize.add(1);
+                                        session.dropped.record(1);
+                                        continue;
+                                    }
+                                    queued.as_vec_mut().extend_from_slice(packet);
+                                    if session.queue_downlink(&writer, queued) {
+                                        forwarding.queued.add(1);
+                                    } else {
+                                        forwarding.queue_rejected.add(1);
+                                    }
                                 } else {
-                                    forwarding.queue_rejected.add(1);
+                                    forwarding.no_writer.add(1);
                                 }
-                            } else {
-                                forwarding.no_writer.add(1);
                             }
+                        } else {
+                            forwarding.no_route.add(1);
                         }
-                    } else {
-                        forwarding.no_route.add(1);
                     }
                 }
             });
         }
 
         // Inbound: client -> bounded in_rx -> TUN[qi]. The dedicated writer consumes the
-        // Tokio receiver directly with `blocking_recv`: the former async bridge plus a
+        // Tokio receiver directly: the former async bridge plus a
         // second 256-slot std channel dropped bursts between two otherwise healthy queues.
         {
             let name_w = name.clone();
@@ -8361,118 +8400,117 @@ async fn run_profile_generation(
                         }
                     }
                     log::info!("TUN writer q{} for profile '{}' started", qi, name_w);
+                    let mut batch = Vec::with_capacity(SERVER_TUN_HANDOFF_BATCH);
                     // `ProfileTeardown` raises `stop_w` and try-sends one empty wake packet.
                     // If the queue is full the writer is already runnable; if it is empty the
-                    // wake releases `blocking_recv`. This keeps teardown bounded without an
+                    // wake releases `blocking_recv_many`. This keeps teardown bounded without an
                     // idle polling timer or a second channel.
                     'writer: loop {
-                        let packet = match in_rx.blocking_recv() {
-                            Some(packet) => packet,
-                            None => {
-                                if !stop_w.load(std::sync::atomic::Ordering::Relaxed) {
-                                    let _ = fatal_w.try_send(format!(
-                                        "TUN writer q{qi} lost all ingress senders"
-                                    ));
-                                }
-                                break 'writer;
+                        if in_rx.blocking_recv_many(&mut batch, SERVER_TUN_HANDOFF_BATCH) == 0 {
+                            if !stop_w.load(std::sync::atomic::Ordering::Relaxed) {
+                                let _ = fatal_w
+                                    .try_send(format!("TUN writer q{qi} lost all ingress senders"));
                             }
-                        };
-                        if stop_w.load(std::sync::atomic::Ordering::Relaxed) {
                             break 'writer;
                         }
-                        if packet.is_empty() {
-                            continue;
-                        }
-                        // TAP prepends an Ethernet header (dst = gateway_mac; src = a MAC
-                        // derived from the client src-IP for ARP attribution); TUN writes the
-                        // raw IP packet as-is.
-                        let tap_frame = if is_tap_writer {
-                            let meta = match crate::protocol::ip::parse_ip_packet(&packet) {
-                                Ok(meta) => meta,
-                                Err(error) => {
-                                    // A TAP fd accepts complete Ethernet frames only. Never
-                                    // fall back to writing an invalid raw L3 packet here: that
-                                    // silently turns a malformed ingress record into a TAP
-                                    // data-plane black hole.
-                                    log::debug!(
-                                        "TUN writer q{} '{}': dropped packet that cannot be \
+                        for packet in batch.drain(..) {
+                            if stop_w.load(std::sync::atomic::Ordering::Relaxed) {
+                                break 'writer;
+                            }
+                            if packet.is_empty() {
+                                continue;
+                            }
+                            // TAP prepends an Ethernet header (dst = gateway_mac; src = a MAC
+                            // derived from the client src-IP for ARP attribution); TUN writes the
+                            // raw IP packet as-is.
+                            let tap_frame = if is_tap_writer {
+                                let meta = match crate::protocol::ip::parse_ip_packet(&packet) {
+                                    Ok(meta) => meta,
+                                    Err(error) => {
+                                        // A TAP fd accepts complete Ethernet frames only. Never
+                                        // fall back to writing an invalid raw L3 packet here: that
+                                        // silently turns a malformed ingress record into a TAP
+                                        // data-plane black hole.
+                                        log::debug!(
+                                            "TUN writer q{} '{}': dropped packet that cannot be \
                                          encapsulated for TAP: {}",
+                                            qi,
+                                            name_w,
+                                            error
+                                        );
+                                        continue 'writer;
+                                    }
+                                };
+                                let src_ip_mac = mac_from_ip(meta.source);
+                                let Some(frame) =
+                                    prepend_ethernet_header(&packet, &gw_mac, &src_ip_mac)
+                                else {
+                                    log::debug!(
+                                        "TUN writer q{} '{}': dropped packet with no TAP ethertype",
                                         qi,
-                                        name_w,
-                                        error
+                                        name_w
                                     );
                                     continue 'writer;
+                                };
+                                frame
+                            } else {
+                                Vec::new()
+                            };
+                            let buf: &[u8] = if is_tap_writer { &tap_frame } else { &packet };
+                            loop {
+                                let n = unsafe {
+                                    libc::write(
+                                        writer_fd.as_raw_fd(),
+                                        buf.as_ptr() as *const libc::c_void,
+                                        buf.len(),
+                                    )
+                                };
+                                if n == buf.len() as isize {
+                                    break;
                                 }
-                            };
-                            let src_ip_mac = mac_from_ip(meta.source);
-                            let Some(frame) =
-                                prepend_ethernet_header(&packet, &gw_mac, &src_ip_mac)
-                            else {
-                                log::debug!(
-                                    "TUN writer q{} '{}': dropped packet with no TAP ethertype",
-                                    qi,
-                                    name_w
-                                );
-                                continue 'writer;
-                            };
-                            frame
-                        } else {
-                            Vec::new()
-                        };
-                        let buf: &[u8] = if is_tap_writer { &tap_frame } else { &packet };
-                        loop {
-                            let n = unsafe {
-                                libc::write(
-                                    writer_fd.as_raw_fd(),
-                                    buf.as_ptr() as *const libc::c_void,
-                                    buf.len(),
-                                )
-                            };
-                            if n == buf.len() as isize {
-                                break;
-                            }
-                            if n >= 0 {
-                                let message = format!(
+                                if n >= 0 {
+                                    let message = format!(
                                     "TUN writer q{qi} performed a partial packet write ({n}/{})",
                                     buf.len()
                                 );
-                                log::warn!("{message} — stopping the writer");
-                                let _ = fatal_w.try_send(message);
-                                break 'writer;
-                            }
-                            let err = std::io::Error::last_os_error();
-                            match err.raw_os_error() {
-                                // Interrupted — retry the same buffer, UNLESS the interruption was
-                                // the teardown signal aimed at exactly this case.
-                                Some(libc::EINTR) => {
-                                    if stop_w.load(std::sync::atomic::Ordering::Relaxed) {
-                                        break 'writer;
+                                    log::warn!("{message} — stopping the writer");
+                                    let _ = fatal_w.try_send(message);
+                                    break 'writer;
+                                }
+                                let err = std::io::Error::last_os_error();
+                                match err.raw_os_error() {
+                                    // Interrupted — retry the same buffer, UNLESS the interruption was
+                                    // the teardown signal aimed at exactly this case.
+                                    Some(libc::EINTR) => {
+                                        if stop_w.load(std::sync::atomic::Ordering::Relaxed) {
+                                            break 'writer;
+                                        }
+                                        continue;
                                     }
-                                    continue;
-                                }
-                                // NB: on Linux EAGAIN == EWOULDBLOCK (same value) — listing one.
-                                Some(libc::ENOBUFS) | Some(libc::EAGAIN) => {
-                                    // TX queue full — drop this packet like a congested link.
-                                    log::debug!(
-                                        "TUN writer q{} '{}': dropped packet ({})",
-                                        qi,
-                                        name_w,
-                                        err
-                                    );
-                                    break;
-                                }
-                                _ => {
-                                    // Bad fd / device gone — stop the writer rather than silently
-                                    // discarding every future packet on a dead descriptor.
-                                    log::warn!(
+                                    // NB: on Linux EAGAIN == EWOULDBLOCK (same value) — listing one.
+                                    Some(libc::ENOBUFS) | Some(libc::EAGAIN) => {
+                                        // TX queue full — drop this packet like a congested link.
+                                        log::debug!(
+                                            "TUN writer q{} '{}': dropped packet ({})",
+                                            qi,
+                                            name_w,
+                                            err
+                                        );
+                                        break;
+                                    }
+                                    _ => {
+                                        // Bad fd / device gone — stop the writer rather than silently
+                                        // discarding every future packet on a dead descriptor.
+                                        log::warn!(
                                         "TUN writer q{} '{}': fatal write error ({}) — stopping",
                                         qi,
                                         name_w,
                                         err
                                     );
-                                    let _ =
-                                        fatal_w.try_send(format!("TUN writer q{qi} failed: {err}"));
-                                    break 'writer;
+                                        let _ = fatal_w
+                                            .try_send(format!("TUN writer q{qi} failed: {err}"));
+                                        break 'writer;
+                                    }
                                 }
                             }
                         }
@@ -8736,7 +8774,7 @@ async fn run_profile_generation(
                             addr.hash(&mut h);
                             let queue = (h.finish() as usize) % in_txs.len();
                             TunIngress {
-                                sender: in_txs[queue].clone(),
+                                writers: TunIngressWriters::Pinned(in_txs[queue].clone()),
                                 forwarder: direct_out_txs[queue].clone(),
                                 pool: tun_write_pool.clone(),
                                 profile_policy: profile_policy.clone(),
@@ -8852,7 +8890,7 @@ async fn run_profile_generation(
                 TransportProtocol::Udp => {
                     // N UDP workers, each on its own SO_REUSEPORT socket. The kernel
                     // flow-hashes datagrams across them (a client sticks to one worker), so
-                    // UDP decrypt spreads across cores. Each worker drains into one TUN queue.
+                    // UDP decrypt spreads across cores. Delivery to TUN is sharded by lease.
                     let workers = nq;
                     // Bind the entire SO_REUSEPORT group before advertising readiness.
                     // A failure in a later worker must close every earlier socket.
@@ -8874,11 +8912,12 @@ async fn run_profile_generation(
                     }
                     let mut worker_set = tokio::task::JoinSet::new();
                     let mut roaming_workers = listener_roaming_workers.into_iter();
+                    let writers = TunIngressWriters::ByLease(in_txs.into());
                     for (wid, (socket, udp_buffer)) in bound_sockets.into_iter().enumerate() {
                         let udp_state = state.clone();
                         let udp_profile = profile.clone();
                         let tun_tx_udp = TunIngress {
-                            sender: in_txs[wid % in_txs.len()].clone(),
+                            writers: writers.clone(),
                             forwarder: direct_out_txs[wid % direct_out_txs.len()].clone(),
                             pool: tun_write_pool.clone(),
                             profile_policy: profile_policy.clone(),
@@ -9267,6 +9306,22 @@ mod tests {
         assert_eq!(env.pool, "fd42::/64");
         assert_eq!(env.wan, "wan6");
         assert!(env.pool_ipv4.is_empty());
+    }
+
+    #[test]
+    fn udp_tun_writers_distribute_primary_leases_without_moving_a_lease() {
+        let (first, _) = mpsc::channel(1);
+        let (second, _) = mpsc::channel(1);
+        let writers = TunIngressWriters::ByLease(vec![first.clone(), second.clone()].into());
+
+        let first_lease = "10.9.0.2".parse().unwrap();
+        let second_lease = "10.9.0.3".parse().unwrap();
+        assert!(writers.for_lease(first_lease).same_channel(&first));
+        assert!(writers.for_lease(second_lease).same_channel(&second));
+        assert!(writers.for_lease(first_lease).same_channel(&first));
+        assert!(writers
+            .for_lease("fd00::3".parse().unwrap())
+            .same_channel(&second));
     }
 
     #[test]

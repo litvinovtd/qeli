@@ -147,6 +147,7 @@ impl UdpDownlink {
 #[derive(Default)]
 pub(super) struct TunMetrics {
     pub pool_wait: Timing,
+    /// Time spent waiting after a producer found its handoff queue full.
     pub dispatch_wait: Timing,
     pub between_reads: Timing,
     pub kernel_read: Timing,

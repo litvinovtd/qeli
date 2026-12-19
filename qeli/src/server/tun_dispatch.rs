@@ -1,4 +1,5 @@
 //! Bounded handoff from a dedicated TUN reader thread to its async forwarder.
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{
     error::{SendError, TrySendError},
     Sender,
@@ -8,10 +9,19 @@ use tokio::sync::mpsc::{
 /// A full queue still applies the same backpressure and retains the same packet;
 /// neither the channel capacity nor the pool budget is enlarged. Call only from
 /// a dedicated blocking reader thread: the full-queue fallback can park it.
-pub(super) fn send<T>(sender: &Sender<T>, packet: T) -> Result<(), SendError<T>> {
+pub(super) fn send<T>(
+    sender: &Sender<T>,
+    packet: T,
+    record_wait: impl FnOnce(Duration),
+) -> Result<(), SendError<T>> {
     match sender.try_send(packet) {
         Ok(()) => Ok(()),
-        Err(TrySendError::Full(packet)) => sender.blocking_send(packet),
+        Err(TrySendError::Full(packet)) => {
+            let start = Instant::now();
+            let result = sender.blocking_send(packet);
+            record_wait(start.elapsed());
+            result
+        }
         Err(TrySendError::Closed(packet)) => Err(SendError(packet)),
     }
 }
@@ -20,12 +30,14 @@ pub(super) fn send<T>(sender: &Sender<T>, packet: T) -> Result<(), SendError<T>>
 mod tests {
     use super::*;
     use crate::transport_core::buffer_pool::BufferPool;
-    use std::time::Duration;
 
     #[tokio::test]
     async fn spare_capacity_does_not_enter_a_blocking_runtime() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        send(&tx, 7).unwrap();
+        send(&tx, 7, |_| {
+            panic!("spare capacity should not record a wait")
+        })
+        .unwrap();
         assert_eq!(rx.recv().await, Some(7));
         assert_eq!(tx.capacity(), 1);
     }
@@ -36,7 +48,9 @@ mod tests {
         tx.try_send(1).unwrap();
         let (finished, mut result) = tokio::sync::oneshot::channel();
         let thread = std::thread::spawn(move || {
-            let _ = finished.send(send(&tx, 2));
+            let mut waited = None;
+            send(&tx, 2, |wait| waited = Some(wait)).unwrap();
+            let _ = finished.send(waited.expect("full queue should record the wait"));
         });
         assert!(tokio::time::timeout(Duration::from_millis(20), &mut result)
             .await
@@ -45,7 +59,6 @@ mod tests {
         assert_eq!(rx.recv().await, Some(1));
         tokio::time::timeout(Duration::from_secs(5), result)
             .await
-            .unwrap()
             .unwrap()
             .unwrap();
         assert_eq!(rx.recv().await, Some(2));
@@ -59,7 +72,11 @@ mod tests {
         let packet = pool.try_acquire().unwrap();
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         drop(rx);
-        let error = send(&tx, packet).err().unwrap();
+        let error = send(&tx, packet, |_| {
+            panic!("closed queue should not record a wait")
+        })
+        .err()
+        .unwrap();
         assert!(pool.try_acquire().is_none());
         drop(error);
         assert!(pool.try_acquire().is_some());
