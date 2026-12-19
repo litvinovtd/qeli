@@ -176,6 +176,28 @@ impl UdpEgressFraming {
     }
 }
 
+/// Drain channel permits in one poll without parking an executor worker in
+/// `try_recv` when a concurrent sender has reserved a slot but not published it.
+/// A control packet ends the current batch. Any already-read suffix stays in
+/// order in `queued` for the next turn of the biased writer select.
+async fn recv_udp_downlink_batch(
+    receiver: &mut mpsc::Receiver<PooledBuffer>,
+    queued: &mut Vec<PooledBuffer>,
+) -> (usize, bool) {
+    if queued.is_empty() {
+        receiver
+            .recv_many(queued, crate::transport_core::udp_batch::MAX_BATCH)
+            .await;
+    }
+    match queued
+        .iter()
+        .position(|packet| crate::protocol::control_v2::is_control_v2(packet.as_ref()))
+    {
+        Some(index) => (index + 1, true),
+        None => (queued.len(), false),
+    }
+}
+
 #[cfg(target_os = "linux")]
 async fn send_udp_downlink_batch(
     egress: &UdpEgressSnapshot,
@@ -5750,7 +5772,7 @@ async fn handle_udp_auth(
         #[cfg(target_os = "linux")]
         let mut gso_disabled_epoch = None;
         'writer: loop {
-            writer_tun_metrics.writer_depth(writer_rx.len());
+            writer_tun_metrics.writer_depth(writer_rx.len() + queued_packets.len());
             let (current_egress, current_udp_payload_budget) =
                 writer_egress.snapshot_with_payload_budget(&writer_udp_payload_budget);
             let current_mux_payload_budget =
@@ -5868,37 +5890,18 @@ async fn handle_udp_auth(
                         None => continue,
                     }
                 }
-                msg = writer_rx.recv() => {
-                    match msg {
-                        Some(packet) => {
-                            let mut priority_control =
-                                crate::protocol::control_v2::is_control_v2(packet.as_ref());
-                            queued_packets.push(packet);
-                            if !priority_control {
-                                while queued_packets.len()
-                                    < crate::transport_core::udp_batch::MAX_BATCH
-                                {
-                                    match writer_rx.try_recv() {
-                                        Ok(packet) => {
-                                            let is_priority =
-                                                crate::protocol::control_v2::is_control_v2(
-                                                    packet.as_ref(),
-                                                );
-                                            queued_packets.push(packet);
-                                            if is_priority {
-                                                priority_control = true;
-                                                break;
-                                            }
-                                        }
-                                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                                            break;
-                                        }
-                                    }
-                                }
+                (count, priority_control) = recv_udp_downlink_batch(&mut writer_rx, &mut queued_packets) => {
+                    match count {
+                        0 => match recordizer.as_mut().and_then(|mux| mux.flush()) {
+                            Some(payload) => {
+                                payloads.push(payload);
+                                false
                             }
-                            udp_downlink.dequeued.add(queued_packets.len());
-                            for packet in queued_packets.drain(..) {
+                            None => break 'writer,
+                        },
+                        count => {
+                            udp_downlink.dequeued.add(count);
+                            for packet in queued_packets.drain(..count) {
                                 if !packet.is_empty()
                                     && !crate::protocol::ctrl::is_ctrl(packet.as_ref())
                                     && !crate::protocol::control_v2::is_control_v2(packet.as_ref())
@@ -5928,13 +5931,6 @@ async fn handle_udp_auth(
                             }
                             priority_control
                         }
-                        None => match recordizer.as_mut().and_then(|mux| mux.flush()) {
-                            Some(payload) => {
-                                payloads.push(payload);
-                                false
-                            }
-                            None => break 'writer,
-                        },
                     }
                 }
             };
@@ -6477,6 +6473,38 @@ mod manual_payload_tests;
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn udp_downlink_batch_leaves_packets_after_control_in_order() {
+        use super::*;
+
+        let pool = BufferPool::new(4, 64).unwrap();
+        let (sender, mut receiver) = mpsc::channel(4);
+        let control = crate::protocol::control_v2::MAGIC.as_slice();
+        for bytes in [b"before".as_slice(), control, b"after one", b"after two"] {
+            let mut packet = pool.try_acquire().unwrap();
+            packet.as_vec_mut().extend_from_slice(bytes);
+            sender.try_send(packet).unwrap();
+        }
+        drop(sender);
+
+        let mut queued = Vec::new();
+        let (count, priority) = recv_udp_downlink_batch(&mut receiver, &mut queued).await;
+        assert_eq!((count, priority), (2, true));
+        assert_eq!(queued[0].as_ref(), b"before");
+        assert_eq!(queued[1].as_ref(), control);
+        drop(queued.drain(..count));
+
+        let (count, priority) = recv_udp_downlink_batch(&mut receiver, &mut queued).await;
+        assert_eq!((count, priority), (2, false));
+        assert_eq!(queued[0].as_ref(), b"after one");
+        assert_eq!(queued[1].as_ref(), b"after two");
+        drop(queued.drain(..count));
+        assert_eq!(
+            recv_udp_downlink_batch(&mut receiver, &mut queued).await,
+            (0, false)
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn segmented_quic_downlink_preserves_complete_wire_datagrams() {
