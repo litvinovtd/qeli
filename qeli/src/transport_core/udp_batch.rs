@@ -336,7 +336,11 @@ mod imp {
         source: Option<super::super::udp_source::LocalAddress>,
         scratch: &mut BatchScratch,
     ) -> io::Result<Option<SegmentedSend>> {
-        let datagrams = &datagrams[..datagrams.len().min(scratch.capacity())];
+        // Mixed batches can emit a number of separate skbs in one syscall.
+        // Bound that burst separately from the equal-length single-skb path.
+        const MIXED_BATCH: usize = MAX_BATCH / 2;
+        let count = datagrams.len().min(scratch.capacity()).min(MIXED_BATCH);
+        let datagrams = &datagrams[..count];
         let mut group_ends = [0; MAX_BATCH];
         let mut groups = 0;
         let mut start = 0;
