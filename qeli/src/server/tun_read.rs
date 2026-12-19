@@ -5,7 +5,9 @@ use crate::transport_core::buffer_pool::BufferPool;
 
 use super::{server_tun_read_buffer_count, SERVER_TUN_READ_POOL_BYTES};
 
-const COMPACT_SLOT_BYTES: usize = 32 * 1024;
+// A slot fits the largest supported tunnel packet plus a TAP Ethernet header.
+// The overflow pool still covers the full configured kernel read limit.
+const COMPACT_SLOT_BYTES: usize = crate::protocol::packet::MAX_RECORD_SIZE;
 
 struct Layout {
     slots: usize,
@@ -124,12 +126,16 @@ mod tests {
 
     #[test]
     fn compact_layout_reserves_room_for_large_frames() {
-        let layout = Layout::new(2, 65_536, 1400);
-        assert_eq!(layout.slots, 1018);
-        assert_eq!(layout.slot_bytes, 32_768);
+        let frame_bytes = crate::protocol::packet::MAX_TUNNEL_MTU + 14;
+        let layout = Layout::new(2, 65_536, frame_bytes);
+        assert_eq!(layout.slots, 2002);
+        assert_eq!(layout.slot_bytes, COMPACT_SLOT_BYTES);
+        assert!(layout.slot_bytes >= frame_bytes);
         assert_eq!(layout.overflow_slots, 2);
-        assert_eq!(layout.tail_bytes, 32_768);
-        assert_eq!(layout.payload_bytes(65_536), SERVER_TUN_READ_POOL_BYTES);
+        assert_eq!(layout.slot_bytes + layout.tail_bytes, 65_536);
+        let bytes = layout.payload_bytes(65_536);
+        assert!(bytes <= SERVER_TUN_READ_POOL_BYTES);
+        assert!(bytes + layout.slot_bytes > SERVER_TUN_READ_POOL_BYTES);
     }
 
     #[test]
