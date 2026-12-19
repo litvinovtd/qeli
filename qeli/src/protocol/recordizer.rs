@@ -255,6 +255,31 @@ impl Recordizer {
     }
 
     pub fn push(&mut self, packet: &[u8], now: Instant) -> Result<Vec<Vec<u8>>, RecordizerError> {
+        let mut ready = Vec::new();
+        self.push_into(packet, now, &mut ready)?;
+        Ok(ready)
+    }
+
+    pub(crate) fn push_into(
+        &mut self,
+        packet: &[u8],
+        now: Instant,
+        ready: &mut Vec<Vec<u8>>,
+    ) -> Result<(), RecordizerError> {
+        let preceding_records = ready.len();
+        let result = self.append_packet(packet, now, ready);
+        if result.is_err() {
+            ready.truncate(preceding_records);
+        }
+        result
+    }
+
+    fn append_packet(
+        &mut self,
+        packet: &[u8],
+        now: Instant,
+        ready: &mut Vec<Vec<u8>>,
+    ) -> Result<(), RecordizerError> {
         if packet.is_empty()
             || packet.len() > self.config.max_packet_bytes
             || packet.len() > u16::MAX as usize
@@ -275,8 +300,6 @@ impl Recordizer {
         let total_len = packet.len() as u16;
         let mut offset = 0usize;
         let mut fragment_count = 0usize;
-        let mut ready = Vec::new();
-
         // Filling unused space with the head of the next packet increases the
         // number of records each packet depends on. On a lossy datagram carrier
         // this also fills reassembly slots with tails that will never arrive.
@@ -371,7 +394,7 @@ impl Recordizer {
                 ready.push(record);
             }
         }
-        Ok(ready)
+        Ok(())
     }
 
     pub fn flush_due(&mut self, now: Instant) -> Option<Vec<u8>> {

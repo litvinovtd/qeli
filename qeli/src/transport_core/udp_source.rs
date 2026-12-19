@@ -186,6 +186,46 @@ impl Control {
         }
         Ok(())
     }
+
+    #[cfg(all(target_os = "linux", any(feature = "server", test)))]
+    pub(crate) fn send_segments(
+        &mut self,
+        source: Option<LocalAddress>,
+        segment: u16,
+        header: &mut libc::msghdr,
+    ) -> io::Result<()> {
+        #[allow(clippy::unnecessary_cast)] // msghdr field types differ across libc targets.
+        let offset = if let Some(source) = source {
+            self.send(source, header)?;
+            header.msg_controllen as usize
+        } else {
+            self.0.fill(0);
+            self.receive(header);
+            0
+        };
+        let size = std::mem::size_of::<u16>() as libc::c_uint;
+        // SAFETY: CMSG_SPACE/CMSG_LEN only compute the ABI size of a u16 payload.
+        let end = offset + unsafe { libc::CMSG_SPACE(size) } as usize;
+        if end > std::mem::size_of_val(&self.0) {
+            return Err(invalid("UDP segmentation control exceeds storage"));
+        }
+        // SAFETY: offset is zero or an aligned CMSG_SPACE. The bounds above cover
+        // the complete header, payload and padding in this owned control buffer.
+        unsafe {
+            let cmsg = self
+                .0
+                .as_mut_ptr()
+                .cast::<u8>()
+                .add(offset)
+                .cast::<libc::cmsghdr>();
+            (*cmsg).cmsg_level = libc::IPPROTO_UDP;
+            (*cmsg).cmsg_type = libc::UDP_SEGMENT;
+            (*cmsg).cmsg_len = libc::CMSG_LEN(size) as _;
+            std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<u16>(), segment);
+        }
+        header.msg_controllen = end as _;
+        Ok(())
+    }
 }
 
 pub(crate) fn enable(socket: &tokio::net::UdpSocket) -> io::Result<()> {

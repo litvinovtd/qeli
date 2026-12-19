@@ -8108,6 +8108,7 @@ async fn run_profile_generation(
                 .as_deref()
                 .and_then(|address| address.parse::<std::net::Ipv6Addr>().ok());
             tokio::spawn(async move {
+                let forwarding = &fwd_profile.tun_metrics.downlink_forwarding;
                 // Per-stream writers own recordization and encryption after this handoff.
                 while let Some(ServerForwardPacket {
                     packet,
@@ -8115,6 +8116,7 @@ async fn run_profile_generation(
                     inter_profile: cross,
                 }) = out_rx.recv().await
                 {
+                    forwarding.received.add(1);
                     let meta = match crate::protocol::ip::parse_ip_packet(&packet) {
                         Ok(meta) => meta,
                         Err(_) => continue,
@@ -8310,17 +8312,27 @@ async fn run_profile_generation(
                                 // bounded plaintext so boundaries can be changed without
                                 // crossing bonded streams.
                                 let Some(mut queued) = wire_pool.try_acquire() else {
+                                    forwarding.pool_unavailable.add(1);
                                     session.dropped.record(1);
                                     continue;
                                 };
                                 if packet.len() > queued.capacity() {
+                                    forwarding.oversize.add(1);
                                     session.dropped.record(1);
                                     continue;
                                 }
                                 queued.as_vec_mut().extend_from_slice(packet);
-                                session.queue_downlink(&writer, queued);
+                                if session.queue_downlink(&writer, queued) {
+                                    forwarding.queued.add(1);
+                                } else {
+                                    forwarding.queue_rejected.add(1);
+                                }
+                            } else {
+                                forwarding.no_writer.add(1);
                             }
                         }
+                    } else {
+                        forwarding.no_route.add(1);
                     }
                 }
             });

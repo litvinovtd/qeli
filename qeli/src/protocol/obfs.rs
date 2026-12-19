@@ -1561,21 +1561,50 @@ impl ObfsUdp {
                 .map(|datagram| obfs_datagram_seal(key, datagram))
                 .collect()
         });
-        let wire: Vec<&[u8]> = match &sealed {
-            Some(sealed) => sealed.iter().map(|datagram| datagram.as_slice()).collect(),
-            None => datagrams.to_vec(),
-        };
+        let sealed_refs: Option<Vec<&[u8]>> = sealed
+            .as_ref()
+            .map(|batch| batch.iter().map(Vec::as_slice).collect());
+        let wire = sealed_refs.as_deref().unwrap_or(datagrams);
         self.sock
             .async_io(tokio::io::Interest::WRITABLE, || {
                 #[cfg(any(target_os = "linux", target_os = "android"))]
                 if let Some(source) = self.source {
                     return crate::transport_core::udp_batch::send_batch_from(
-                        &self.sock, &wire, peer, source, scratch,
+                        &self.sock, wire, peer, source, scratch,
                     );
                 }
-                crate::transport_core::udp_batch::send_batch_to(&self.sock, &wire, peer, scratch)
+                crate::transport_core::udp_batch::send_batch_to(&self.sock, wire, peer, scratch)
             })
             .await
+    }
+
+    /// Ask Linux to segment an already queued prefix of equal-length datagrams.
+    /// Keep the ordinary batch path for sealed packets and mixed or small batches.
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    pub(crate) async fn send_segmented_to(
+        &self,
+        datagrams: &[&[u8]],
+        peer: std::net::SocketAddr,
+    ) -> io::Result<Option<usize>> {
+        if self.key.is_some() {
+            return Ok(None);
+        }
+        let Some((segment, count)) = crate::transport_core::udp_batch::segment_prefix(datagrams)
+        else {
+            return Ok(None);
+        };
+        self.sock
+            .async_io(tokio::io::Interest::WRITABLE, || {
+                crate::transport_core::udp_batch::send_segments_to(
+                    &self.sock,
+                    &datagrams[..count],
+                    segment,
+                    peer,
+                    self.source,
+                )
+            })
+            .await
+            .map(Some)
     }
 
     /// Raw fd of the underlying UDP socket — used by the client to toggle

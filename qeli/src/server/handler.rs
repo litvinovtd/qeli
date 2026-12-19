@@ -727,12 +727,18 @@ impl SessionShared {
 
     /// Count a routed plaintext packet once when its writer accepts it. This is
     /// shared by TCP and UDP and excludes carrier overhead and protocol control traffic.
-    pub(super) fn queue_downlink(&self, writer: &mpsc::Sender<PooledBuffer>, packet: PooledBuffer) {
+    pub(super) fn queue_downlink(
+        &self,
+        writer: &mpsc::Sender<PooledBuffer>,
+        packet: PooledBuffer,
+    ) -> bool {
         let len = packet.len() as u64;
         if writer.try_send(packet).is_ok() {
             self.bytes_sent.fetch_add(len, Ordering::Relaxed);
+            true
         } else {
             self.dropped.record(1);
+            false
         }
     }
 

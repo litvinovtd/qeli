@@ -176,6 +176,58 @@ impl UdpEgressFraming {
     }
 }
 
+#[cfg(target_os = "linux")]
+async fn send_udp_downlink_batch(
+    egress: &UdpEgressSnapshot,
+    datagrams: &[&[u8]],
+    scratch: &mut crate::transport_core::udp_batch::BatchScratch,
+    gso_disabled_epoch: &mut Option<u64>,
+    counters: &super::tun_metrics::UdpDownlink,
+) -> (usize, std::io::Result<usize>) {
+    if matches!(egress.framing, UdpEgressFraming::Unmasked)
+        && *gso_disabled_epoch != Some(egress.path_epoch)
+    {
+        match egress
+            .socket
+            .send_segmented_to(datagrams, egress.peer)
+            .await
+        {
+            Ok(Some(sent)) => {
+                counters.gso_batches.add(1);
+                counters.gso_datagrams.add(sent);
+                return (sent, Ok(sent));
+            }
+            Ok(None) => {}
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(
+                        libc::EINVAL
+                            | libc::ENOPROTOOPT
+                            | libc::EOPNOTSUPP
+                            | libc::ENOSYS
+                            | libc::EIO
+                            | libc::EMSGSIZE
+                    )
+                ) =>
+            {
+                // Recheck the same packets with sendmmsg, including any genuine PMTU
+                // error. The next roaming path gets its own offload attempt.
+                *gso_disabled_epoch = Some(egress.path_epoch);
+                counters.gso_fallbacks.add(1);
+            }
+            Err(error) => return (datagrams.len(), Err(error)),
+        }
+    }
+    (
+        datagrams.len(),
+        egress
+            .socket
+            .send_batch_to(datagrams, egress.peer, scratch)
+            .await,
+    )
+}
+
 /// Copyable path metadata plus an `Arc` to the exact egress socket. Deliberately no `Debug`:
 /// the framing contains the complete destination CID in roaming builds.
 #[derive(Clone)]
@@ -2156,22 +2208,21 @@ pub(crate) async fn run_udp_server(
         Arc<crate::protocol::obfs::ObfsUdp>,
         u32,
     )>::new();
+    #[cfg(feature = "experimental-roaming")]
+    let roaming_ingress = UdpRoamingIngressContext {
+        profile: &profile,
+        sessions: &sessions,
+        worker_id,
+        tun_tx: &tun_tx,
+        tasks: &tasks,
+        obfs_key,
+    };
     loop {
         tokio::select! {
             roaming = roaming_worker.recv() => {
                 let event = roaming?;
                 #[cfg(feature = "experimental-roaming")]
-                handle_udp_roaming_ingress(
-                    &profile,
-                    &sessions,
-                    worker_id,
-                    &tun_tx,
-                    &tasks,
-                    obfs_key,
-                    event.0,
-                    &mut ingress,
-                )
-                .await;
+                handle_udp_roaming_ingress(&roaming_ingress, event.0, &mut ingress).await;
                 #[cfg(not(feature = "experimental-roaming"))]
                 match event {}
             }
@@ -2240,17 +2291,7 @@ pub(crate) async fn run_udp_server(
                             envelope,
                         ) {
                             Ok(crate::transport_core::udp_roaming::UdpIngressDispatch::Local(routed)) => {
-                                handle_udp_roaming_ingress(
-                                    &profile,
-                                    &sessions,
-                                    worker_id,
-                                    &tun_tx,
-                                    &tasks,
-                                    obfs_key,
-                                    routed,
-                                    &mut ingress,
-                                )
-                                .await;
+                                handle_udp_roaming_ingress(&roaming_ingress, routed, &mut ingress).await;
                             }
                             Ok(crate::transport_core::udp_roaming::UdpIngressDispatch::Queued) => {}
                             Err(failure) => note_udp_roaming_route_failure(&profile, failure),
@@ -3110,16 +3151,29 @@ fn encrypt_udp_roaming_control(
 }
 
 #[cfg(feature = "experimental-roaming")]
-async fn handle_udp_roaming_ingress(
-    profile: &Arc<ProfileRuntime>,
-    sessions: &Arc<RwLock<UdpSessionDirectory>>,
+struct UdpRoamingIngressContext<'a> {
+    profile: &'a Arc<ProfileRuntime>,
+    sessions: &'a Arc<RwLock<UdpSessionDirectory>>,
     worker_id: usize,
-    tun_tx: &TunIngress,
-    tasks: &super::ProfileTasks,
+    tun_tx: &'a TunIngress,
+    tasks: &'a super::ProfileTasks,
     obfs_key: Option<[u8; 32]>,
+}
+
+#[cfg(feature = "experimental-roaming")]
+async fn handle_udp_roaming_ingress(
+    context: &UdpRoamingIngressContext<'_>,
     routed: crate::transport_core::udp_roaming::UdpRoutedIngress<UdpRoamingDatagram>,
     ingress: &mut UdpIngressCounters,
 ) {
+    let UdpRoamingIngressContext {
+        profile,
+        sessions,
+        worker_id,
+        tun_tx,
+        tasks,
+        obfs_key,
+    } = *context;
     let lookup = routed.lookup();
     let received_path = routed.received_path();
     if usize::try_from(lookup.owner_worker_id()).ok() != Some(worker_id) {
@@ -5686,6 +5740,7 @@ async fn handle_udp_auth(
         );
         let mut record_id: u64 = rand::random();
         let mut padding = Vec::with_capacity(crate::protocol::packet::MAX_RECORD_SIZE);
+        #[cfg(feature = "experimental-roaming")]
         let mut encrypted_record =
             Vec::with_capacity(crate::protocol::packet::TLS_RECORD_HEADER
                 + crate::protocol::packet::MAX_RECORD_SIZE);
@@ -5696,6 +5751,10 @@ async fn handle_udp_auth(
                 crate::transport_core::udp_batch::MAX_BATCH,
             );
         let mut active_mux_payload_budget = writer_mux_payload_budget;
+        let udp_downlink = &writer_tun_metrics.udp_downlink;
+        let mut encrypted_batch = Vec::<Vec<u8>>::new();
+        #[cfg(target_os = "linux")]
+        let mut gso_disabled_epoch = None;
         'writer: loop {
             writer_tun_metrics.writer_depth(writer_rx.len());
             let (current_egress, current_udp_payload_budget) =
@@ -5841,6 +5900,7 @@ async fn handle_udp_auth(
                                     }
                                 }
                             }
+                            udp_downlink.dequeued.add(queued_packets.len());
                             let mut payloads = Vec::new();
                             for packet in queued_packets {
                                 if !packet.is_empty()
@@ -5851,14 +5911,12 @@ async fn handle_udp_auth(
                                         std::sync::atomic::Ordering::Relaxed);
                                 }
                                 if let Some(mux) = recordizer.as_mut() {
-                                    match mux.push(packet.as_ref(), std::time::Instant::now()) {
-                                        Ok(ready) => payloads.extend(ready),
-                                        Err(error) => {
-                                            log::debug!(
-                                                "server UDP recordizer dropped a packet: {error}"
-                                            );
-                                            writer_session.dropped.record(1);
-                                        }
+                                    if let Err(error) = mux.push_into(packet.as_ref(), std::time::Instant::now(), &mut payloads) {
+                                        log::debug!(
+                                            "server UDP recordizer dropped a packet: {error}"
+                                        );
+                                        udp_downlink.recordizer_rejected.add(1);
+                                        writer_session.dropped.record(1);
                                     }
                                 } else {
                                     payloads.push(packet.to_vec());
@@ -5884,21 +5942,30 @@ async fn handle_udp_auth(
             if writer_session.is_revoked() {
                 continue;
             }
-            let mut encrypted_records = Vec::with_capacity(payloads.len());
+            udp_downlink.records_produced.add(payloads.len());
+            // Reuse a normal batch of ciphertext buffers. A larger fragmented
+            // batch can use temporary slots up to the recordizer's existing limit.
+            encrypted_batch.truncate(crate::transport_core::udp_batch::MAX_BATCH);
+            let mut encrypted_count = 0;
             for payload in payloads {
+                if encrypted_count == encrypted_batch.len() {
+                    encrypted_batch.push(Vec::new());
+                }
                 if !handler::encrypt_server_stream_payload(
                     &writer_task_codec,
                     &payload,
                     active_mux_payload_budget,
                     &writer_profile_config,
-                    &mut encrypted_record,
+                    &mut encrypted_batch[encrypted_count],
                     &mut padding,
                 ) {
+                    udp_downlink.encryption_rejected.add(1);
                     writer_session.dropped.record(1);
                     continue;
                 }
-                encrypted_records.push(encrypted_record.clone());
+                encrypted_count += 1;
             }
+            let encrypted_records = &encrypted_batch[..encrypted_count];
             // Aggregate per-session DOWNLOAD throttle. The independent upload pacing task
             // applies the same limit concurrently. Limited sessions keep per-record pacing;
             // only an unlimited burst that is already queued is eligible for sendmmsg.
@@ -5921,20 +5988,16 @@ async fn handle_udp_auth(
                     .iter()
                     .all(|record| record.len() <= writer_record_budget)
                 {
-                    let wire_datagrams: Vec<Vec<u8>> = encrypted_records
-                        .iter()
-                        .map(|record| {
-                            let packet_number = if egress.framing.uses_packet_number() {
-                                writer_pn.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                            } else {
-                                0
-                            };
-                            egress
-                                .framing
-                                .wrap_into(record, packet_number, &mut quic_record)
-                                .to_vec()
-                        })
-                        .collect();
+                    let wrapped: Option<Vec<Vec<u8>>> = egress.framing.uses_packet_number().then(|| {
+                        encrypted_records.iter().map(|record| {
+                            let packet_number = writer_pn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let mut wire = Vec::with_capacity(record.len() + egress.framing.wrapper_len());
+                            egress.framing.wrap_into(record, packet_number, &mut wire);
+                            wire
+                        }).collect()
+                    });
+                    let wire_datagrams: Vec<&[u8]> = wrapped.as_deref().unwrap_or(encrypted_records)
+                        .iter().map(Vec::as_slice).collect();
                     while batch_sent < wire_datagrams.len() {
                         // Each datagram here is a complete record. Leave unsent records
                         // for the per-record path if PMTU changed between batch calls.
@@ -5943,13 +6006,16 @@ async fn handle_udp_auth(
                         }
                         let end = (batch_sent + crate::transport_core::udp_batch::MAX_BATCH)
                             .min(wire_datagrams.len());
-                        let datagrams: Vec<&[u8]> = wire_datagrams[batch_sent..end]
-                            .iter()
-                            .map(Vec::as_slice)
-                            .collect();
+                        let datagrams = &wire_datagrams[batch_sent..end];
                         let send_started=std::time::Instant::now();
-                        let sent=egress.socket.send_batch_to(&datagrams, egress.peer, &mut udp_send_scratch).await;
+                        #[cfg(target_os = "linux")]
+                        let (requested, sent) = send_udp_downlink_batch(
+                            &egress, datagrams, &mut udp_send_scratch, &mut gso_disabled_epoch, udp_downlink,
+                        ).await;
+                        #[cfg(target_os = "android")]
+                        let (requested, sent) = (datagrams.len(), egress.socket.send_batch_to(datagrams, egress.peer, &mut udp_send_scratch).await);
                         writer_tun_metrics.udp_send.record(send_started.elapsed());
+                        udp_downlink.note_send(requested, &sent);
                         match sent {
                             Ok(0) => break,
                             Ok(sent) => {
@@ -5969,7 +6035,10 @@ async fn handle_udp_auth(
                     }
                 }
             }
-            for encrypted_record in encrypted_records.into_iter().skip(batch_sent) {
+            if batch_sent != 0 {
+                udp_downlink.records_sent.add(batch_sent);
+            }
+            for encrypted_record in &encrypted_records[batch_sent..] {
                 let data = encrypted_record.as_slice();
                     let mut retried_at_floor = false;
                     let mut budget_restarts = 0u8;
@@ -6062,15 +6131,18 @@ async fn handle_udp_auth(
                                     .iter()
                                     .map(Vec::as_slice)
                                     .collect();
-                                match egress
+                                let send_started = std::time::Instant::now();
+                                let sent = egress
                                     .socket
                                     .send_batch_to(
                                         &datagrams,
                                         egress.peer,
                                         &mut udp_send_scratch,
                                     )
-                                    .await
-                                {
+                                    .await;
+                                writer_tun_metrics.udp_send.record(send_started.elapsed());
+                                udp_downlink.note_send(datagrams.len(), &sent);
+                                match sent {
                                     Ok(0) => {
                                         send_error = Some(std::io::Error::new(
                                             std::io::ErrorKind::WriteZero,
@@ -6110,6 +6182,8 @@ async fn handle_udp_auth(
                                     "UDP writer for {} dropped a fragmented record after send failure: {}",
                                     egress.peer, error
                                 );
+                            } else {
+                                udp_downlink.records_sent.add(1);
                             }
                             break 'budget_attempt;
                         }
@@ -6144,8 +6218,12 @@ async fn handle_udp_auth(
                             }
                             continue 'budget_attempt;
                         }
-                        match egress.socket.send_to(pkt, egress.peer).await {
-                            Ok(_) => {}
+                        let send_started = std::time::Instant::now();
+                        let sent = egress.socket.send_to(pkt, egress.peer).await.map(|_| 1);
+                        writer_tun_metrics.udp_send.record(send_started.elapsed());
+                        udp_downlink.note_send(1, &sent);
+                        match sent {
+                            Ok(_) => udp_downlink.records_sent.add(1),
                             Err(error)
                                 if data_frag_enabled
                                     && is_message_too_long(&error)

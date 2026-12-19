@@ -20,10 +20,8 @@
 //! deliberately varied record sizes intact.
 //!
 //!
-//! `recvmmsg`/`sendmmsg` move up to [`MAX_BATCH`] datagrams per syscall. Unlike `UDP_SEGMENT`
-//! (GSO) they place **no constraint on datagram sizes**, so the Recordizer's deliberately
-//! randomised record sizes — the `B` surface of the masking model — are untouched. That is the
-//! reason this is the first optimisation and GSO is not.
+//! `recvmmsg`/`sendmmsg` handle any mix of datagram sizes. Linux UDP segmentation
+//! is also available for an already queued prefix of equal-length datagrams.
 //!
 //! Every function here is non-blocking and expects the caller to own readiness (tokio's
 //! `async_io`/`readable`). The batch is never waited on: `recvmmsg` returns as soon as at
@@ -268,6 +266,60 @@ mod imp {
         send_batch_inner(socket, datagrams, Some(peer), Some(source), scratch)
     }
 
+    #[cfg(all(target_os = "linux", any(feature = "server", test)))]
+    pub(crate) fn segment_prefix(datagrams: &[&[u8]]) -> Option<(u16, usize)> {
+        let size = datagrams.first()?.len();
+        if size == 0 {
+            return None;
+        }
+        let count = datagrams
+            .iter()
+            .take(MAX_BATCH.min(65_507 / size))
+            .take_while(|datagram| datagram.len() == size)
+            .count();
+        (count >= 4).then_some((size as u16, count))
+    }
+
+    #[cfg(all(target_os = "linux", any(feature = "server", test)))]
+    pub(crate) fn send_segments_to(
+        socket: &tokio::net::UdpSocket,
+        datagrams: &[&[u8]],
+        segment: u16,
+        peer: SocketAddr,
+        source: Option<super::super::udp_source::LocalAddress>,
+    ) -> io::Result<usize> {
+        debug_assert!(datagrams.len() <= MAX_BATCH);
+        debug_assert!(datagrams
+            .iter()
+            .all(|datagram| datagram.len() == usize::from(segment)));
+        let name = socket2::SockAddr::from(peer);
+        let mut iovecs = [libc::iovec {
+            iov_base: std::ptr::null_mut(),
+            iov_len: 0,
+        }; MAX_BATCH];
+        for (iovec, datagram) in iovecs.iter_mut().zip(datagrams) {
+            iovec.iov_base = datagram.as_ptr() as *mut _;
+            iovec.iov_len = datagram.len();
+        }
+        // SAFETY: zero is a valid starting value for msghdr.
+        let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
+        header.msg_name = name.as_ptr() as *mut _;
+        header.msg_namelen = name.len();
+        header.msg_iov = iovecs.as_mut_ptr();
+        header.msg_iovlen = datagrams.len() as _;
+        let mut control = super::super::udp_source::Control::default();
+        control.send_segments(source, segment, &mut header)?;
+        // SAFETY: every initialized slice and all ancillary storage live through sendmsg.
+        let sent = unsafe { libc::sendmsg(socket.as_raw_fd(), &header, libc::MSG_DONTWAIT) };
+        if sent < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if sent as usize != usize::from(segment) * datagrams.len() {
+            return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        Ok(datagrams.len())
+    }
+
     fn send_batch_inner(
         socket: &tokio::net::UdpSocket,
         datagrams: &[&[u8]],
@@ -490,12 +542,58 @@ pub(crate) use imp::send_batch;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(unused_imports)] // Linux server builds own source-pinned replies.
 pub(crate) use imp::{recv_batch_local, send_batch_from};
+#[cfg(all(target_os = "linux", any(feature = "server", test)))]
+pub(crate) use imp::{segment_prefix, send_segments_to};
 pub(crate) use imp::{send_batch_to, BatchScratch};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::net::UdpSocket;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn segmentation_stops_at_a_different_datagram_length() {
+        let standard = &[0u8; 100];
+        let small = &[0u8; 50];
+        let mixed: [&[u8]; 6] = [standard, standard, standard, standard, small, standard];
+        assert_eq!(segment_prefix(&mixed), Some((100, 4)));
+        assert_eq!(segment_prefix(&mixed[1..]), None);
+        let jumbo: &[u8] = &[0u8; 16_000];
+        assert_eq!(segment_prefix(&[jumbo; 5]), Some((16_000, 4)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn segmented_send_preserves_individual_datagrams_and_order() {
+        let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let payloads = [[1u8; 100], [2u8; 100], [3u8; 100], [4u8; 100]];
+        let refs = payloads.each_ref().map(|payload| payload.as_slice());
+        match send_segments_to(&sender, &refs, 100, receiver.local_addr().unwrap(), None) {
+            Ok(sent) => assert_eq!(sent, payloads.len()),
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOPROTOOPT | libc::EOPNOTSUPP | libc::EIO)
+                ) =>
+            {
+                return
+            }
+            Err(error) => panic!("UDP segmentation test failed: {error}"),
+        }
+        for expected in payloads {
+            let mut datagram = [0; 200];
+            let size = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                receiver.recv(&mut datagram),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(&datagram[..size], expected.as_slice());
+        }
+    }
 
     async fn pair() -> (UdpSocket, UdpSocket) {
         let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();

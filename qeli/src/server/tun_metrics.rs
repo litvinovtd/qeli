@@ -3,6 +3,7 @@
 //! syscall and measures userspace dispatch, pool wait and scheduling stalls instead.
 use portable_atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
+use std::io;
 use std::time::Duration;
 
 const BOUNDS_US: [u64; 12] = [
@@ -56,12 +57,102 @@ impl Timing {
 }
 
 #[derive(Default)]
+pub(super) struct Counter(AtomicU64);
+
+impl Counter {
+    pub(super) fn add(&self, count: usize) {
+        self.0.fetch_add(count as u64, Ordering::Relaxed);
+    }
+
+    fn get(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DownlinkForwarding {
+    pub received: Counter,
+    pub no_route: Counter,
+    pub no_writer: Counter,
+    pub pool_unavailable: Counter,
+    pub oversize: Counter,
+    pub queue_rejected: Counter,
+    pub queued: Counter,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct DownlinkForwardingSnapshot {
+    pub received: u64,
+    pub no_route: u64,
+    pub no_writer: u64,
+    pub pool_unavailable: u64,
+    pub oversize: u64,
+    pub queue_rejected: u64,
+    pub queued: u64,
+}
+
+#[derive(Default)]
+pub(super) struct UdpDownlink {
+    pub dequeued: Counter,
+    pub recordizer_rejected: Counter,
+    pub records_produced: Counter,
+    pub encryption_rejected: Counter,
+    pub records_sent: Counter,
+    calls: Counter,
+    datagrams_requested: Counter,
+    datagrams_sent: Counter,
+    partial_batches: Counter,
+    send_errors: Counter,
+    pub gso_batches: Counter,
+    pub gso_datagrams: Counter,
+    pub gso_fallbacks: Counter,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct UdpDownlinkSnapshot {
+    pub dequeued: u64,
+    pub recordizer_rejected: u64,
+    pub records_produced: u64,
+    pub encryption_rejected: u64,
+    pub records_sent: u64,
+    pub calls: u64,
+    pub datagrams_requested: u64,
+    pub datagrams_sent: u64,
+    pub partial_batches: u64,
+    pub send_errors: u64,
+    #[serde(default)]
+    pub gso_batches: u64,
+    #[serde(default)]
+    pub gso_datagrams: u64,
+    #[serde(default)]
+    pub gso_fallbacks: u64,
+}
+
+impl UdpDownlink {
+    pub(super) fn note_send(&self, requested: usize, result: &io::Result<usize>) {
+        self.calls.add(1);
+        self.datagrams_requested.add(requested);
+        match result {
+            Ok(sent) => {
+                self.datagrams_sent.add(*sent);
+                if *sent < requested {
+                    self.partial_batches.add(1);
+                }
+            }
+            Err(_) => self.send_errors.add(1),
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct TunMetrics {
     pub pool_wait: Timing,
     pub dispatch_wait: Timing,
     pub between_reads: Timing,
     pub kernel_read: Timing,
     pub udp_send: Timing,
+    pub downlink_forwarding: DownlinkForwarding,
+    pub udp_downlink: UdpDownlink,
     packets: AtomicU64,
     bytes: AtomicU64,
     pool_slots: AtomicU64,
@@ -83,6 +174,10 @@ pub(crate) struct TunSnapshot {
     pub between_reads: TimingSnapshot,
     pub kernel_read: TimingSnapshot,
     pub udp_send: TimingSnapshot,
+    #[serde(default)]
+    pub downlink_forwarding: DownlinkForwardingSnapshot,
+    #[serde(default)]
+    pub udp_downlink: UdpDownlinkSnapshot,
     pub bucket_upper_us: [u64; BOUNDS_US.len()],
 }
 
@@ -106,6 +201,8 @@ impl TunMetrics {
     }
     pub(super) fn snapshot(&self) -> TunSnapshot {
         let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        let forwarding = &self.downlink_forwarding;
+        let udp = &self.udp_downlink;
         TunSnapshot {
             packets: get(&self.packets),
             bytes: get(&self.bytes),
@@ -118,6 +215,30 @@ impl TunMetrics {
             between_reads: self.between_reads.snapshot(),
             kernel_read: self.kernel_read.snapshot(),
             udp_send: self.udp_send.snapshot(),
+            downlink_forwarding: DownlinkForwardingSnapshot {
+                received: forwarding.received.get(),
+                no_route: forwarding.no_route.get(),
+                no_writer: forwarding.no_writer.get(),
+                pool_unavailable: forwarding.pool_unavailable.get(),
+                oversize: forwarding.oversize.get(),
+                queue_rejected: forwarding.queue_rejected.get(),
+                queued: forwarding.queued.get(),
+            },
+            udp_downlink: UdpDownlinkSnapshot {
+                dequeued: udp.dequeued.get(),
+                recordizer_rejected: udp.recordizer_rejected.get(),
+                records_produced: udp.records_produced.get(),
+                encryption_rejected: udp.encryption_rejected.get(),
+                records_sent: udp.records_sent.get(),
+                calls: udp.calls.get(),
+                datagrams_requested: udp.datagrams_requested.get(),
+                datagrams_sent: udp.datagrams_sent.get(),
+                partial_batches: udp.partial_batches.get(),
+                send_errors: udp.send_errors.get(),
+                gso_batches: udp.gso_batches.get(),
+                gso_datagrams: udp.gso_datagrams.get(),
+                gso_fallbacks: udp.gso_fallbacks.get(),
+            },
             bucket_upper_us: BOUNDS_US,
         }
     }
@@ -126,6 +247,23 @@ impl TunMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn udp_send_counters_distinguish_retries_from_accepted_datagrams() {
+        let metrics = TunMetrics::default();
+        metrics.udp_downlink.note_send(5, &Ok(3));
+        metrics.udp_downlink.note_send(2, &Ok(2));
+        metrics
+            .udp_downlink
+            .note_send(1, &Err(io::ErrorKind::WouldBlock.into()));
+        let udp = metrics.snapshot().udp_downlink;
+        assert_eq!(udp.calls, 3);
+        assert_eq!(udp.datagrams_requested, 8);
+        assert_eq!(udp.datagrams_sent, 5);
+        assert_eq!(udp.partial_batches, 1);
+        assert_eq!(udp.send_errors, 1);
+    }
+
     #[test]
     fn stages_count_only_explicit_samples_and_do_not_allocate_per_packet() {
         let m = TunMetrics::default();
