@@ -2202,12 +2202,10 @@ pub(crate) async fn run_udp_server(
 
     let mut ingress = UdpIngressCounters::default();
     let mut last_ingress_sample = (0, ingress);
-    let mut pending_batch = std::collections::VecDeque::<(
-        crate::transport::udp::PooledUdpDatagram,
-        std::net::SocketAddr,
-        Arc<crate::protocol::obfs::ObfsUdp>,
-        u32,
-    )>::new();
+    // Keep the signal subscription across receive batches. Creating a new Ctrl+C
+    // future in select would register and drop a listener whenever a batch wins.
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
     #[cfg(feature = "experimental-roaming")]
     let roaming_ingress = UdpRoamingIngressContext {
         profile: &profile,
@@ -2227,135 +2225,125 @@ pub(crate) async fn run_udp_server(
                 match event {}
             }
 
-            received = async {
-                // Drain the current batch one datagram at a time: the arm below is unchanged
-                // and still reasons about exactly one datagram.
-                if let Some(next) = pending_batch.pop_front() {
-                    Some(next)
-                } else {
-                    match received_rx.recv().await {
-                        Some(batch) => {
-                            pending_batch.extend(batch.into_inner());
-                            pending_batch.pop_front()
-                        }
-                        None => None,
-                    }
-                }
-            } => {
-                let Some((recv_buf, addr, socket, ingress_ifindex)) = received else {
+            received = received_rx.recv() => {
+                let Some(batch) = received else {
                     return receive_pump_stopped(&profile.name, &tasks);
                 };
-                let n = recv_buf.len();
-                ingress.dispatched_datagrams += 1;
-                udp_buffer.note_receive(n);
-                #[cfg(feature = "experimental-peer-control")]
-                if super::peer_observation::datagram(&profile, &recv_buf[..n], addr) {
-                    continue;
-                }
-                #[cfg(feature = "experimental-roaming")]
-                {
-                    // Legacy and roaming short headers deliberately share their QUIC-shaped
-                    // first byte. Route only after the full eight-byte CID resolves in the
-                    // authenticated registry. If it does not, a known address must retain its
-                    // legacy path so an AUTH retransmit can still recover a lost AuthOK.
-                    let may_use_roaming = {
-                        let guard = sessions.read().await;
-                        guard.get(&addr).is_none_or(UdpClient::roaming_enabled)
-                    };
-                    let roaming_header = may_use_roaming
-                        .then(|| crate::protocol::roaming::decode_udp_short(&recv_buf[..n]).ok())
-                        .flatten()
-                        .map(|(header, _)| header)
-                        .filter(|header| {
-                            profile
-                                .udp_roaming_registry
-                                .lookup(header.destination_cid())
-                                .is_some()
-                        });
-                    if let Some(header) = roaming_header {
-                        let received_worker = u32::try_from(worker_id).map_err(|_| {
-                            anyhow::anyhow!("UDP worker id exceeds roaming wire range")
-                        })?;
-                        let path = crate::transport_core::udp_roaming::UdpPath::new(
-                            received_worker,
-                            addr,
-                        );
-                        let envelope = UdpRoamingDatagram {
-                            datagram: recv_buf,
-                            socket: socket.clone(),
+                // Service timers and cross-worker ingress between bounded receive batches.
+                // Keep kernel receive order and recycle each allocation after dispatch.
+                for (recv_buf, addr, socket, ingress_ifindex) in batch.into_inner() {
+                    let n = recv_buf.len();
+                    ingress.dispatched_datagrams += 1;
+                    udp_buffer.note_receive(n);
+                    #[cfg(feature = "experimental-peer-control")]
+                    if super::peer_observation::datagram(&profile, &recv_buf[..n], addr) {
+                        continue;
+                    }
+                    #[cfg(feature = "experimental-roaming")]
+                    {
+                        // Legacy and roaming short headers deliberately share their QUIC-shaped
+                        // first byte. Route only after the full eight-byte CID resolves in the
+                        // authenticated registry. If it does not, a known address must retain its
+                        // legacy path so an AUTH retransmit can still recover a lost AuthOK.
+                        let may_use_roaming = {
+                            let guard = sessions.read().await;
+                            guard.get(&addr).is_none_or(UdpClient::roaming_enabled)
                         };
-                        match roaming_worker.fabric.route_ingress(
-                            header.destination_cid(),
-                            header.packet_number(),
-                            path,
-                            envelope,
-                        ) {
-                            Ok(crate::transport_core::udp_roaming::UdpIngressDispatch::Local(routed)) => {
-                                handle_udp_roaming_ingress(&roaming_ingress, routed, &mut ingress).await;
+                        let roaming_header = may_use_roaming
+                            .then(|| crate::protocol::roaming::decode_udp_short(&recv_buf[..n]).ok())
+                            .flatten()
+                            .map(|(header, _)| header)
+                            .filter(|header| {
+                                profile
+                                    .udp_roaming_registry
+                                    .lookup(header.destination_cid())
+                                    .is_some()
+                            });
+                        if let Some(header) = roaming_header {
+                            let received_worker = u32::try_from(worker_id).map_err(|_| {
+                                anyhow::anyhow!("UDP worker id exceeds roaming wire range")
+                            })?;
+                            let path = crate::transport_core::udp_roaming::UdpPath::new(
+                                received_worker,
+                                addr,
+                            );
+                            let envelope = UdpRoamingDatagram {
+                                datagram: recv_buf,
+                                socket: socket.clone(),
+                            };
+                            match roaming_worker.fabric.route_ingress(
+                                header.destination_cid(),
+                                header.packet_number(),
+                                path,
+                                envelope,
+                            ) {
+                                Ok(crate::transport_core::udp_roaming::UdpIngressDispatch::Local(routed)) => {
+                                    handle_udp_roaming_ingress(&roaming_ingress, routed, &mut ingress).await;
+                                }
+                                Ok(crate::transport_core::udp_roaming::UdpIngressDispatch::Queued) => {}
+                                Err(failure) => note_udp_roaming_route_failure(&profile, failure),
                             }
-                            Ok(crate::transport_core::udp_roaming::UdpIngressDispatch::Queued) => {}
-                            Err(failure) => note_udp_roaming_route_failure(&profile, failure),
+                            continue;
                         }
-                        continue;
                     }
-                }
-                // Rate-limit only NEW UDP sessions. Applying the limiter to
-                // every datagram (as the original code did) caps an active
-                // tunnel at 10 packets / 60 s and silently drops the rest,
-                // which is why a working handshake produced 100 % loss on the
-                // first sustained data flow.
-                // A continuation fragment of a ClientHello already being reassembled
-                // (addr in frag_pending) is NOT a new session — don't re-charge the
-                // new-session rate limiter for each fragment.
-                let is_new_session = !sessions.read().await.contains_key(&addr)
-                    && !frag_pending.contains_key(&addr);
-                if is_new_session {
-                    // AWG junk (AmneziaWG-style Jc on UDP): a client may prepend `jc`
-                    // throwaway decoy datagrams before its ClientHello to blur the
-                    // size/count fingerprint of the first packets. Drop them here —
-                    // BEFORE the new-session rate limiter, any crypto or the
-                    // reassembler — so junk is free and harmless (a lost / reordered
-                    // junk datagram never matters). Junk rides the same QUIC mask as
-                    // real datagrams, so peek through it first.
-                    // Detect the QUIC mask by signature (not the profile flag): a
-                    // udp-quic client wraps its junk in a QUIC long header just like its
-                    // ClientHello, so the early drop must peek through it even when this
-                    // profile's own `quic.enabled` is off. If detection misses, the junk
-                    // still gets dropped one stage later in handle_udp_datagram (pre-crypto).
-                    let is_junk = if looks_like_quic_initial(&recv_buf[..n]) {
-                        unwrap_quic_payload(&recv_buf[..n])
-                            .ok()
-                            .map(crate::protocol::udp_frag::is_junk)
-                            .unwrap_or(false)
-                    } else {
-                        crate::protocol::udp_frag::is_junk(&recv_buf[..n])
-                    };
-                    if is_junk {
-                        continue;
+                    // Rate-limit only NEW UDP sessions. Applying the limiter to
+                    // every datagram (as the original code did) caps an active
+                    // tunnel at 10 packets / 60 s and silently drops the rest,
+                    // which is why a working handshake produced 100 % loss on the
+                    // first sustained data flow.
+                    // A continuation fragment of a ClientHello already being reassembled
+                    // (addr in frag_pending) is NOT a new session — don't re-charge the
+                    // new-session rate limiter for each fragment.
+                    let is_new_session = !sessions.read().await.contains_key(&addr)
+                        && !frag_pending.contains_key(&addr);
+                    if is_new_session {
+                        // AWG junk (AmneziaWG-style Jc on UDP): a client may prepend `jc`
+                        // throwaway decoy datagrams before its ClientHello to blur the
+                        // size/count fingerprint of the first packets. Drop them here —
+                        // BEFORE the new-session rate limiter, any crypto or the
+                        // reassembler — so junk is free and harmless (a lost / reordered
+                        // junk datagram never matters). Junk rides the same QUIC mask as
+                        // real datagrams, so peek through it first.
+                        // Detect the QUIC mask by signature (not the profile flag): a
+                        // udp-quic client wraps its junk in a QUIC long header just like its
+                        // ClientHello, so the early drop must peek through it even when this
+                        // profile's own `quic.enabled` is off. If detection misses, the junk
+                        // still gets dropped one stage later in handle_udp_datagram (pre-crypto).
+                        let is_junk = if looks_like_quic_initial(&recv_buf[..n]) {
+                            unwrap_quic_payload(&recv_buf[..n])
+                                .ok()
+                                .map(crate::protocol::udp_frag::is_junk)
+                                .unwrap_or(false)
+                        } else {
+                            crate::protocol::udp_frag::is_junk(&recv_buf[..n])
+                        };
+                        if is_junk {
+                            continue;
+                        }
+                        if !profile.admit_new_connection(addr.ip()).await {
+                            continue;
+                        }
                     }
-                    if !profile.admit_new_connection(addr.ip()).await {
-                        continue;
-                    }
-                }
 
-                handle_udp_datagram(
-                    &server_state,
-                    &profile,
-                    &sessions,
-                    &mut frag_pending,
-                    &socket,
-                    addr,
-                    ingress_ifindex,
-                    &recv_buf[..n],
-                    worker_id,
-                    &tun_tx,
-                    quic_config,
-                    &handshake_permits,
-                    &tasks,
-                    obfs_key,
-                    &mut ingress,
-                )
-                .await;
+                    handle_udp_datagram(
+                        &server_state,
+                        &profile,
+                        &sessions,
+                        &mut frag_pending,
+                        &socket,
+                        addr,
+                        ingress_ifindex,
+                        &recv_buf[..n],
+                        worker_id,
+                        &tun_tx,
+                        quic_config,
+                        &handshake_permits,
+                        &tasks,
+                        obfs_key,
+                        &mut ingress,
+                    )
+                    .await;
+                }
             }
 
             _ = udp_buffer_tick.tick() => {
@@ -2651,7 +2639,7 @@ pub(crate) async fn run_udp_server(
                     .retain(|_, r| r.age() < crate::protocol::udp_frag::REASSEMBLY_TIMEOUT);
             }
 
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut shutdown => {
                 log::info!("UDP server for profile '{}' shutdown signal received", profile.name);
                 break;
             }

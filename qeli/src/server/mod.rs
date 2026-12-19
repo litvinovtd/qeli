@@ -391,9 +391,16 @@ impl TunIngress {
                 .map_err(|error| mpsc::error::SendError(error.0.packet))
         } else {
             let writer = self.writers.for_lease(source_lease);
-            let full = writer.capacity() == 0;
-            writer.send(packet).await?;
-            Ok(TunIngressDelivery::TunQueued { full })
+            match writer.try_send(packet) {
+                Ok(()) => Ok(TunIngressDelivery::TunQueued { full: false }),
+                Err(mpsc::error::TrySendError::Full(packet)) => {
+                    writer.send(packet).await?;
+                    Ok(TunIngressDelivery::TunQueued { full: true })
+                }
+                Err(mpsc::error::TrySendError::Closed(packet)) => {
+                    Err(mpsc::error::SendError(packet))
+                }
+            }
         }
     }
 }
@@ -8438,7 +8445,7 @@ async fn run_profile_generation(
                                             name_w,
                                             error
                                         );
-                                        continue 'writer;
+                                        continue;
                                     }
                                 };
                                 let src_ip_mac = mac_from_ip(meta.source);
@@ -8450,7 +8457,7 @@ async fn run_profile_generation(
                                         qi,
                                         name_w
                                     );
-                                    continue 'writer;
+                                    continue;
                                 };
                                 frame
                             } else {
