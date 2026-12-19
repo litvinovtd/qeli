@@ -184,9 +184,9 @@ async fn send_udp_downlink_batch(
     gso_disabled_epoch: &mut Option<u64>,
     counters: &super::tun_metrics::UdpDownlink,
 ) -> (usize, std::io::Result<usize>) {
-    if matches!(egress.framing, UdpEgressFraming::Unmasked)
-        && *gso_disabled_epoch != Some(egress.path_epoch)
-    {
+    // Framing has already produced complete wire datagrams. Equal lengths are
+    // sufficient for segmentation, including QUIC headers with distinct packet numbers.
+    if *gso_disabled_epoch != Some(egress.path_epoch) {
         match egress
             .socket
             .send_segmented_to(datagrams, egress.peer)
@@ -6465,6 +6465,64 @@ mod manual_payload_tests;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn segmented_quic_downlink_preserves_complete_wire_datagrams() {
+        use super::*;
+        use crate::transport_core::udp_batch::{BatchScratch, MAX_BATCH};
+
+        let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let framing = UdpEgressFraming::LegacyQuic([1, 2, 3, 4]);
+        let egress = UdpEgressSnapshot {
+            socket: Arc::new(crate::protocol::obfs::ObfsUdp::server(sender, None).unwrap()),
+            peer: receiver.local_addr().unwrap(),
+            framing,
+            path_epoch: 0,
+            budget_revision: 0,
+            reported_payload_ceiling: None,
+            manual_payload_size: None,
+        };
+        let wire: Vec<_> = (0..4)
+            .map(|number| {
+                let mut datagram = Vec::new();
+                framing.wrap_into(&[number as u8; 100], number, &mut datagram);
+                datagram
+            })
+            .collect();
+        let datagrams: Vec<_> = wire.iter().map(Vec::as_slice).collect();
+        let mut scratch = BatchScratch::new(MAX_BATCH);
+        let metrics = crate::server::tun_metrics::TunMetrics::default();
+        let mut disabled_epoch = None;
+        let (requested, sent) = send_udp_downlink_batch(
+            &egress,
+            &datagrams,
+            &mut scratch,
+            &mut disabled_epoch,
+            &metrics.udp_downlink,
+        )
+        .await;
+        assert_eq!(requested, wire.len());
+        assert_eq!(sent.unwrap(), wire.len());
+        if disabled_epoch.is_none() {
+            assert_eq!(
+                metrics.snapshot().udp_downlink.gso_datagrams,
+                wire.len() as u64
+            );
+        }
+        let mut received = [0; 256];
+        for expected in &wire {
+            let len = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                receiver.recv(&mut received),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(&received[..len], expected);
+        }
+    }
+
     #[tokio::test]
     async fn receive_pump_cancelled_by_owner_is_normal_shutdown() {
         let tasks = crate::profile_tasks::ProfileTasks::new("shutdown-race");
