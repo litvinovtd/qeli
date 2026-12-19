@@ -9,7 +9,7 @@
 # PATH_CHALLENGE and PATH_COMMIT and requires fresh encrypted retries to finish the handover;
 # pmtu moves to a narrower B and returns to A. pmtu-asym and pmtu-asym-uplink narrow one direction.
 # pmtu-recovery lowers the kernel route MTU on the active socket, then restores it.
-# pmtu-probe-loss drops only large downlink datagrams during live confirmation, then removes the fault.
+# pmtu-probe-loss and pmtu-probe-loss-uplink simulate a size-selective black hole during live confirmation.
 # Both verify independent PMTU and DATA_FRAG without replacing the session.
 # drain-reorder keeps authenticated fragments queued on old path A across commit, then verifies
 # deterministic reordering, bounded bidirectional receive drain, and duplicate DATA_FRAG on B.
@@ -61,9 +61,9 @@ DRAIN_DOWN_PID=
 NETNS_ETC=
 
 case "$CASE" in
-  success|rollback|supersede|commit-race|loss-replay|pmtu|pmtu-asym|pmtu-asym-uplink|pmtu-recovery|pmtu-probe-loss|drain-reorder|family-switch|frag-loss|nat-rebind|soak) ;;
+  success|rollback|supersede|commit-race|loss-replay|pmtu|pmtu-asym|pmtu-asym-uplink|pmtu-recovery|pmtu-probe-loss|pmtu-probe-loss-uplink|drain-reorder|family-switch|frag-loss|nat-rebind|soak) ;;
   *)
-    echo "usage: $0 [qeli-binary] [success|rollback|supersede|commit-race|loss-replay|pmtu|pmtu-asym|pmtu-asym-uplink|pmtu-recovery|pmtu-probe-loss|drain-reorder|family-switch|frag-loss|nat-rebind|soak]" >&2
+    echo "usage: $0 [qeli-binary] [success|rollback|supersede|commit-race|loss-replay|pmtu|pmtu-asym|pmtu-asym-uplink|pmtu-recovery|pmtu-probe-loss|pmtu-probe-loss-uplink|drain-reorder|family-switch|frag-loss|nat-rebind|soak]" >&2
     exit 2
     ;;
 esac
@@ -452,22 +452,39 @@ elif [ "$CASE" = nat-rebind ]; then
 elif [ "$CASE" = soak ]; then
   # shellcheck source=roaming_udp_netns_soak_case.sh
   run_case_helper "$SCRIPT_DIR/roaming_udp_netns_soak_case.sh" run_udp_soak_case || exit $?
-elif [ "$CASE" = pmtu-probe-loss ]; then
-  check "startup certified a 1472-byte downlink before confirmation loss" \
-    "wait_for 100 \"grep -q 'reverse-probe certified UDP downlink budget 1472 bytes' $WORK/server.log\""
-  filter=(-i qru-sr -o qru-ar -p udp --sport 4444 -m length --length 1281:65535 -j DROP)
+elif [[ "$CASE" == pmtu-probe-loss* ]]; then
+  if [ "$CASE" = pmtu-probe-loss-uplink ]; then
+    pmtu_log="$WORK/client.log"
+    startup_pattern='UDP path probe:.*uplink UDP payload budget 1472 '
+    lower_pattern='UDP live PMTU changed uplink payload budget to 1252 bytes'
+    restore_pattern='UDP live PMTU changed uplink payload budget to 1472 bytes'
+    port_match=--dport
+    source_link=qru-ar
+    destination_link=qru-sr
+  else
+    pmtu_log="$WORK/server.log"
+    startup_pattern='reverse-probe certified UDP downlink budget 1472 bytes'
+    lower_pattern='downlink budget 1252 bytes (was 1472)'
+    restore_pattern='downlink budget 1472 bytes (was 1252)'
+    port_match=--sport
+    source_link=qru-sr
+    destination_link=qru-ar
+  fi
+  check "startup certified 1472 bytes before confirmation loss" \
+    "wait_for 100 \"grep -q '$startup_pattern' $pmtu_log\""
+  filter=(-i "$source_link" -o "$destination_link" -p udp "$port_match" 4444 -m length --length 1281:65535 -j DROP)
   ip netns exec "$RTR_NS" iptables -I FORWARD 1 "${filter[@]}"
   ip netns exec "$CLI_NS" ping -n -i 0.2 -w 65 10.89.0.1 >"$WORK/pmtu-probe-loss-ping.log" 2>&1 &
   PING_PID=$!
-  check "failed large probes with small replies lowered the live downlink budget" \
-    "wait_for 450 \"grep -q 'downlink budget 548 bytes (was 1472)' $WORK/server.log\""
+  check "intermediate probes certified 1252 after losing the 1472-byte probes" \
+    "wait_for 500 \"grep -q '$lower_pattern' $pmtu_log\""
   check "the router dropped large UDP datagrams during confirmation" \
-    "test \"\$(rule_packets $RTR_NS '--sport 4444' '1281:65535')\" -gt 0"
-  resume_line=$(( $(wc -l <"$WORK/server.log") + 1 ))
+    "test \"\$(rule_packets $RTR_NS '$port_match 4444' '1281:65535')\" -gt 0"
+  resume_line=$(( $(wc -l <"$pmtu_log") + 1 ))
   ip netns exec "$RTR_NS" iptables -D FORWARD "${filter[@]}"
   check "exact probes restored 1472 after removing the temporary loss" \
-    "wait_for 140 \"tail -n +$resume_line $WORK/server.log | grep -q 'downlink budget 1472 bytes (was 548)'\""
-  check "same route and authenticated tunnel survived the downlink downgrade" \
+    "wait_for 140 \"tail -n +$resume_line $pmtu_log | grep -q '$restore_pattern'\""
+  check "same route and authenticated tunnel survived the downgrade" \
     "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && ! grep -Eq 'committed candidate|Connection error|Reconnecting in' $WORK/client.log"
   kill "$PING_PID" 2>/dev/null || true
   wait "$PING_PID" 2>/dev/null || true

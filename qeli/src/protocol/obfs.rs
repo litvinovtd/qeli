@@ -1445,6 +1445,14 @@ impl ObfsUdp {
         }
     }
 
+    #[cfg(feature = "client")]
+    pub(crate) fn try_send(&self, data: &[u8]) -> io::Result<usize> {
+        match &self.key {
+            Some(k) => self.sock.try_send(&obfs_datagram_seal(k, data)),
+            None => self.sock.try_send(data),
+        }
+    }
+
     /// Batched counterpart of [`Self::recv_buf`] / [`Self::recv_buf_from`].
     ///
     /// Waits for readiness once, then takes every datagram already queued in a single

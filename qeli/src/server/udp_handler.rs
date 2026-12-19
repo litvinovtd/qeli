@@ -1062,8 +1062,7 @@ async fn schedule_downlink_mtu_probe(
                 let Some(reported) = current.reported_payload_ceiling else {
                     continue;
                 };
-                let growth = now >= next_growth;
-                let mut targets = if growth {
+                let mut targets = if now >= next_growth {
                     next_growth = now + crate::protocol::pmtu::GROW_INTERVAL;
                     downlink_mtu_probe_budgets(
                         reported,
@@ -1075,21 +1074,14 @@ async fn schedule_downlink_mtu_probe(
                     .filter(|target| *target > current_budget)
                     .collect::<Vec<_>>()
                 } else {
-                    crate::protocol::pmtu::confirmation_budgets(
-                        current_budget,
-                        current.safe_payload_budget(),
-                    )
+                    Vec::new()
                 };
-                if growth && !targets.is_empty() {
-                    targets.push(current_budget);
-                }
                 // At the ceiling a discovery round still confirms the current size.
                 if targets.is_empty() {
-                    search.start_confirmation(current_budget, current.safe_payload_budget());
-                } else if growth {
-                    search.start_discovery(targets);
+                    search.start_confirmation(current_budget, current.peer.is_ipv6());
                 } else {
-                    search.start_confirmation(current_budget, current.safe_payload_budget());
+                    targets.push(current_budget);
+                    search.start_discovery(targets);
                 }
                 snapshot = current.clone();
             }
@@ -1115,6 +1107,7 @@ async fn schedule_downlink_mtu_probe(
                     search.clear();
                     continue;
                 };
+                let sent_at = tokio::time::Instant::now();
                 *lock_or_recover(&pending_probe, "udp::pmtu_send") = Some(DownlinkMtuProbe {
                     path_epoch: snapshot.path_epoch,
                     budget_revision: snapshot.budget_revision,
@@ -1124,9 +1117,9 @@ async fn schedule_downlink_mtu_probe(
                     udp_payload_budget: challenge.budget as u32,
                     acknowledged_at: None,
                 });
-                if let Err(error) =
-                    send_downlink_mtu_probe(local_addr, snapshot.peer, &packet, obfs_key)
-                {
+                let sent = send_downlink_mtu_probe(local_addr, snapshot.peer, &packet, obfs_key);
+                if let Err(error) = &sent {
+                    *lock_or_recover(&pending_probe, "udp::pmtu_send_failed") = None;
                     log::debug!(
                         "UDP {} on profile '{}': PMTU probe send failed at {} bytes: {}",
                         snapshot.peer,
@@ -1135,6 +1128,7 @@ async fn schedule_downlink_mtu_probe(
                         error
                     );
                 }
+                search.record_send(challenge.token, sent_at, sent, is_message_too_long);
             }
             if !search.is_active() {
                 *lock_or_recover(&pending_probe, "udp::pmtu_exhausted") = None;

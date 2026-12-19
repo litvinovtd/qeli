@@ -3,6 +3,7 @@
 //! This is only challenge correlation and timing. The carrier owner must bind each
 //! search to its path and budget revision, and must publish results atomically.
 use std::collections::VecDeque;
+use std::io;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -15,6 +16,7 @@ pub(crate) const RECOVERY_DELAY: Duration = Duration::from_secs(2);
 /// Allow the adaptive ladder to finish across ordinary confirmation ticks,
 /// but never let a slow or unreachable path delay confirmation indefinitely.
 const GROW_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
+const CONFIRM_SEARCH_TIMEOUT: Duration = Duration::from_secs(40);
 pub const TICK: Duration = Duration::from_millis(250);
 pub const INITIAL_TIMEOUT: Duration = Duration::from_secs(2);
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -38,10 +40,11 @@ pub struct ProbeSearch {
     confirmations: u8,
     timeout: Duration,
     discovery: bool,
-    discovery_deadline: Option<Instant>,
+    round_deadline: Option<Instant>,
     lower: Option<usize>,
     upper: Option<usize>,
     previously_certified: Option<usize>,
+    rechecked_current: bool,
 }
 
 impl Default for ProbeSearch {
@@ -52,10 +55,11 @@ impl Default for ProbeSearch {
             confirmations: 0,
             timeout: INITIAL_TIMEOUT,
             discovery: false,
-            discovery_deadline: None,
+            round_deadline: None,
             lower: None,
             upper: None,
             previously_certified: None,
+            rechecked_current: false,
         }
     }
 }
@@ -74,10 +78,26 @@ impl ProbeSearch {
         self.discovery = true;
     }
 
-    /// One fresh echo suffices to recheck an already certified size. Falling back
-    /// after its failure still requires three independent base-size confirmations.
-    pub fn start_confirmation(&mut self, current: usize, base: usize) {
-        self.start(confirmation_budgets(current, base));
+    /// Recheck the certified size, then try at most two intermediate wire sizes
+    /// before the family floor. A smaller echo triggers one final recheck of the
+    /// current size before three fresh echoes can certify the smaller budget.
+    pub fn start_confirmation(&mut self, current: usize, outer_ipv6: bool) {
+        let base =
+            crate::protocol::data_frag::conservative_udp_payload_budget(outer_ipv6).min(current);
+        let ip_udp_overhead = if outer_ipv6 { 48 } else { 28 };
+        let mut candidates = [1400, 1280]
+            .map(|mtu| mtu - ip_udp_overhead)
+            .into_iter()
+            .filter(|&budget| base < budget && budget < current)
+            .peekable();
+        let midpoint = (candidates.peek().is_none() && current - base > 1)
+            .then_some(base + (current - base) / 2);
+        self.start(
+            std::iter::once(current)
+                .chain(candidates)
+                .chain(midpoint)
+                .chain((base < current).then_some(base)),
+        );
         self.previously_certified = Some(current);
     }
 
@@ -86,10 +106,11 @@ impl ProbeSearch {
         self.challenge = None;
         self.confirmations = 0;
         self.discovery = false;
-        self.discovery_deadline = None;
+        self.round_deadline = None;
         self.lower = None;
         self.upper = None;
         self.previously_certified = None;
+        self.rechecked_current = false;
     }
 
     pub fn is_active(&self) -> bool {
@@ -101,15 +122,20 @@ impl ProbeSearch {
         self.discovery
     }
 
+    /// Select a probe. Its response timer and attempt count start only when the
+    /// socket accepts it, as reported by `record_send`.
     pub fn next_send(&mut self, now: Instant) -> Option<Challenge> {
-        if self.discovery {
-            let deadline = self
-                .discovery_deadline
-                .get_or_insert(now + GROW_SEARCH_TIMEOUT);
-            if now >= *deadline {
-                self.clear();
-                return None;
-            }
+        if !self.is_active() {
+            return None;
+        }
+        let round_timeout = if self.discovery {
+            GROW_SEARCH_TIMEOUT
+        } else {
+            CONFIRM_SEARCH_TIMEOUT
+        };
+        if now >= *self.round_deadline.get_or_insert(now + round_timeout) {
+            self.clear();
+            return None;
         }
         loop {
             if self.challenge.is_none() {
@@ -121,38 +147,68 @@ impl ProbeSearch {
                     deadline: now,
                 });
             }
-            let challenge = self.challenge.as_mut()?;
+            let challenge = self.challenge?;
             if challenge.sends != 0 && now < challenge.deadline {
                 return None;
             }
-            if challenge.sends >= SENDS {
-                if self.discovery {
-                    let failed = challenge.budget;
-                    self.upper = Some(self.upper.map_or(failed, |upper| upper.min(failed)));
-                    if let Some(lower) = self.lower {
-                        if lower >= failed {
-                            // A candidate that answered during discovery no longer
-                            // confirms: do not publish stale success after a path change.
-                            self.lower = None;
-                            self.candidates.clear();
-                        } else {
-                            self.candidates.clear();
-                            self.candidates.push_back(lower + (failed - lower) / 2);
-                        }
-                    }
-                }
-                self.challenge = None;
-                self.confirmations = 0;
-                continue;
+            let limit =
+                if self.rechecked_current && self.previously_certified == Some(challenge.budget) {
+                    1
+                } else {
+                    SENDS
+                };
+            if challenge.sends < limit {
+                return Some(challenge);
             }
-            challenge.sends += 1;
-            challenge.sent_at = now;
-            challenge.deadline = self
-                .discovery_deadline
-                .map_or(now + self.timeout, |deadline| {
-                    deadline.min(now + self.timeout)
+            self.reject_size(challenge.budget);
+        }
+    }
+
+    pub fn record_send(
+        &mut self,
+        token: u128,
+        sent_at: Instant,
+        result: io::Result<()>,
+        is_size_error: impl FnOnce(&io::Error) -> bool,
+    ) {
+        let Some(challenge) = self.challenge.as_mut().filter(|probe| probe.token == token) else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                challenge.sends += 1;
+                challenge.sent_at = sent_at;
+                challenge.deadline = self.round_deadline.map_or(sent_at + self.timeout, |end| {
+                    end.min(sent_at + self.timeout)
                 });
-            return Some(*challenge);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) if is_size_error(&error) => {
+                let budget = challenge.budget;
+                self.reject_size(budget);
+            }
+            Err(_) => self.clear(),
+        }
+    }
+
+    fn reject_size(&mut self, budget: usize) {
+        self.challenge = None;
+        self.confirmations = 0;
+        if self.discovery {
+            self.upper = Some(self.upper.map_or(budget, |upper| upper.min(budget)));
+            if let Some(lower) = self.lower {
+                self.candidates.clear();
+                if lower < budget {
+                    self.candidates.push_back(lower + (budget - lower) / 2);
+                } else {
+                    // This candidate previously answered but now fails confirmation.
+                    self.lower = None;
+                }
+            }
         }
     }
 
@@ -170,6 +226,16 @@ impl ProbeSearch {
         }
         if challenge.sends == 1 {
             self.timeout = adapt_reply_timeout(self.timeout, now.duration_since(challenge.sent_at));
+        }
+        if let Some(current) = self
+            .previously_certified
+            .filter(|&current| !self.rechecked_current && current > budget)
+        {
+            self.rechecked_current = true;
+            self.candidates.push_front(budget);
+            self.candidates.push_front(current);
+            self.challenge = None;
+            return None;
         }
         self.confirmations += 1;
         if self.discovery && self.confirmations == 1 {
@@ -299,19 +365,15 @@ pub(crate) fn socket_path_mtu(socket: &tokio::net::UdpSocket, ipv6: bool) -> Opt
     }
 }
 
-/// Confirm the current datagram first. Only after its bounded retries fail does
-/// a separately confirmed base establish that a size-selective failure occurred.
-pub fn confirmation_budgets(current: usize, base: usize) -> Vec<usize> {
-    if current > base {
-        vec![current, base]
-    } else {
-        vec![base]
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn send(search: &mut ProbeSearch, now: Instant) -> Option<Challenge> {
+        let probe = search.next_send(now)?;
+        search.record_send(probe.token, now, Ok(()), |_| false);
+        search.challenge
+    }
 
     #[test]
     fn outer_ceiling_does_not_inherit_small_inner_mtu() {
@@ -330,7 +392,7 @@ mod tests {
             let mut result = None;
             let mut echoes = Vec::new();
             for _ in 0..120 {
-                let Some(probe) = search.next_send(now) else {
+                let Some(probe) = send(&mut search, now) else {
                     break;
                 };
                 if probe.budget <= limit {
@@ -361,7 +423,7 @@ mod tests {
         let mut now = Instant::now();
         let mut replied_to_hint = false;
         for _ in 0..80 {
-            let Some(probe) = search.next_send(now) else {
+            let Some(probe) = send(&mut search, now) else {
                 break;
             };
             if probe.budget == 1400 && !replied_to_hint {
@@ -378,66 +440,143 @@ mod tests {
     }
 
     #[test]
-    fn current_confirmation_is_one_echo_but_downgrade_is_three() {
+    fn successful_current_confirmation_needs_one_echo() {
         let now = Instant::now();
         let mut search = ProbeSearch::default();
-        search.start_confirmation(1464, 548);
-        let current = search.next_send(now).unwrap();
-        assert_eq!(search.acknowledge(current.token, 1464, now), Some(1464));
-        search.start_confirmation(1464, 548);
-        search.next_send(now).unwrap();
-        search.next_send(now + INITIAL_TIMEOUT).unwrap();
-        let mut now = now + INITIAL_TIMEOUT * 2;
-        for index in 0..3 {
-            let base = search.next_send(now).unwrap();
-            assert_eq!(base.budget, 548);
-            assert_eq!(
-                search.acknowledge(base.token, 548, now),
-                (index == 2).then_some(548)
-            );
-            now += Duration::from_millis(20);
+        search.start_confirmation(1472, false);
+        let current = send(&mut search, now).unwrap();
+        assert_eq!(search.acknowledge(current.token, 1472, now), Some(1472));
+    }
+
+    #[test]
+    fn confirmation_certifies_intermediate_before_the_floor() {
+        for (outer_ipv6, limit) in [(false, 1252), (true, 1352), (false, 548)] {
+            let mut search = ProbeSearch::default();
+            search.start_confirmation(1472, outer_ipv6);
+            let mut now = Instant::now();
+            let mut echoes = Vec::new();
+            let confirmed = loop {
+                let probe = send(&mut search, now).expect("must reach a working size");
+                if probe.budget <= limit {
+                    echoes.push((probe.budget, probe.token));
+                    if let Some(size) = search.acknowledge(probe.token, probe.budget, now) {
+                        break size;
+                    }
+                } else {
+                    now = probe.deadline;
+                }
+            };
+            assert_eq!(confirmed, limit);
+            assert_eq!(echoes.len(), 4, "comparison plus three fresh echoes");
+            assert!(echoes.iter().all(|(budget, _)| *budget == limit));
+            assert!(echoes.windows(2).all(|pair| pair[0].1 != pair[1].1));
+            assert!(!search.is_active());
         }
     }
 
     #[test]
-    fn current_failure_requires_a_separately_confirmed_base() {
+    fn transient_loss_rechecks_current_size_before_downgrading() {
         let start = Instant::now();
         let mut search = ProbeSearch::default();
-        search.start(confirmation_budgets(1460, 548));
-        let first = search.next_send(start).unwrap();
-        assert_eq!(first.budget, 1460);
-        assert!(search.next_send(start + INITIAL_TIMEOUT / 2).is_none());
-        let retry = search.next_send(start + INITIAL_TIMEOUT).unwrap();
-        assert_eq!(first.token, retry.token);
-        let mut now = start + INITIAL_TIMEOUT * 2;
-        for index in 0..3 {
-            let base = search.next_send(now).unwrap();
-            assert_eq!(base.budget, 548);
-            assert_ne!(base.token, first.token);
-            assert_eq!(search.acknowledge(first.token, 548, now), None);
-            now += Duration::from_millis(20);
-            assert_eq!(
-                search.acknowledge(base.token, 548, now),
-                (index == 2).then_some(548)
-            );
-        }
-        assert!(!search.is_active());
-    }
-
-    #[test]
-    fn expired_echo_does_not_confirm_current_size() {
-        let start = Instant::now();
-        let mut search = ProbeSearch::default();
-        search.start_confirmation(1464, 548);
-        search.next_send(start).unwrap();
-        let retry = search.next_send(start + INITIAL_TIMEOUT).unwrap();
+        search.start_confirmation(1472, false);
+        let initial = send(&mut search, start).unwrap();
+        let retry = send(&mut search, initial.deadline).unwrap();
+        assert_eq!(initial.token, retry.token);
         assert_eq!(
             search.acknowledge(retry.token, retry.budget, retry.deadline),
             None
         );
-        let base = search.next_send(retry.deadline).unwrap();
-        assert_eq!(base.budget, 548);
-        assert_ne!(base.token, retry.token);
+        let middle = send(&mut search, retry.deadline).unwrap();
+        assert_eq!(middle.budget, 1372);
+        assert_eq!(
+            search.acknowledge(middle.token, middle.budget, retry.deadline),
+            None
+        );
+        let recheck = send(&mut search, retry.deadline).unwrap();
+        assert_eq!(recheck.budget, initial.budget);
+        assert_ne!(recheck.token, initial.token);
+        assert_eq!(
+            search.acknowledge(recheck.token, recheck.budget, retry.deadline),
+            Some(1472)
+        );
+    }
+
+    #[test]
+    fn socket_backpressure_does_not_consume_a_send_or_start_its_timer() {
+        let start = Instant::now();
+        let mut search = ProbeSearch::default();
+        search.start_confirmation(1472, false);
+        let selected = search.next_send(start).unwrap();
+        for tick in 0..12 {
+            let now = start + TICK * tick;
+            let probe = search.next_send(now).unwrap();
+            assert_eq!(probe.token, selected.token);
+            assert_eq!(probe.sends, 0);
+            search.record_send(
+                probe.token,
+                now,
+                Err(io::ErrorKind::WouldBlock.into()),
+                |_| false,
+            );
+            assert_eq!(search.acknowledge(probe.token, probe.budget, now), None);
+        }
+        let now = start + TICK * 12;
+        let first = send(&mut search, now).unwrap();
+        assert_eq!(first.sends, 1);
+        assert_eq!(first.deadline, now + INITIAL_TIMEOUT);
+        let retry = search.next_send(first.deadline).unwrap();
+        search.record_send(
+            retry.token,
+            first.deadline,
+            Err(io::ErrorKind::WouldBlock.into()),
+            |_| false,
+        );
+        let later = first.deadline + TICK;
+        let retry = send(&mut search, later).unwrap();
+        assert_eq!(retry.sends, 2);
+        assert_eq!(
+            search.acknowledge(retry.token, retry.budget, later),
+            Some(1472)
+        );
+    }
+
+    #[test]
+    fn persistent_socket_backpressure_expires_the_round() {
+        let start = Instant::now();
+        let mut search = ProbeSearch::default();
+        search.start_confirmation(1472, false);
+        let probe = search.next_send(start).unwrap();
+        search.record_send(
+            probe.token,
+            start,
+            Err(io::ErrorKind::WouldBlock.into()),
+            |_| false,
+        );
+        assert!(search.next_send(start + CONFIRM_SEARCH_TIMEOUT).is_none());
+        assert!(!search.is_active());
+    }
+
+    #[test]
+    fn only_a_local_size_error_advances_the_ladder_without_timeout() {
+        let start = Instant::now();
+        let mut search = ProbeSearch::default();
+        search.start_confirmation(1472, false);
+        let probe = search.next_send(start).unwrap();
+        search.record_send(
+            probe.token,
+            start,
+            Err(io::Error::other("size error")),
+            |_| true,
+        );
+        let middle = search.next_send(start).unwrap();
+        assert_eq!(middle.budget, 1372);
+        search.record_send(
+            middle.token,
+            start,
+            Err(io::ErrorKind::NotConnected.into()),
+            |_| false,
+        );
+        assert!(!search.is_active());
     }
 
     #[test]
@@ -470,7 +609,7 @@ mod tests {
                     return;
                 }
             }
-            if let Some(challenge) = search.next_send(now) {
+            if let Some(challenge) = send(&mut search, now) {
                 if challenge.budget <= 1368 {
                     replies.push_back((now + rtt, challenge.token, challenge.budget));
                 }
@@ -484,20 +623,20 @@ mod tests {
         let mut search = ProbeSearch::default();
         search.start_discovery([1472, 548]);
         let start = Instant::now();
-        search.next_send(start).unwrap();
-        assert!(search.next_send(start + GROW_SEARCH_TIMEOUT).is_none());
+        send(&mut search, start).unwrap();
+        assert!(send(&mut search, start + GROW_SEARCH_TIMEOUT).is_none());
         assert!(!search.is_active());
     }
 
     #[test]
     fn complete_outage_has_no_certified_downgrade() {
         let mut search = ProbeSearch::default();
-        search.start(confirmation_budgets(1460, 548));
+        search.start_confirmation(1472, false);
         let start = Instant::now();
-        for index in 0..4 {
-            assert!(search.next_send(start + INITIAL_TIMEOUT * index).is_some());
+        for index in 0..8 {
+            assert!(send(&mut search, start + INITIAL_TIMEOUT * index).is_some());
         }
-        assert!(search.next_send(start + INITIAL_TIMEOUT * 4).is_none());
+        assert!(send(&mut search, start + INITIAL_TIMEOUT * 8).is_none());
         assert!(!search.is_active());
     }
 
@@ -506,10 +645,10 @@ mod tests {
         let mut search = ProbeSearch::default();
         let start = Instant::now();
         search.start([1460]);
-        let old = search.next_send(start).unwrap();
+        let old = send(&mut search, start).unwrap();
         search.clear();
         search.start([548]);
-        let fresh = search.next_send(start).unwrap();
+        let fresh = send(&mut search, start).unwrap();
         assert_eq!(search.acknowledge(old.token, old.budget, start), None);
         assert_eq!(
             search.acknowledge(
