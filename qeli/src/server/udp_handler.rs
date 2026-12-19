@@ -184,18 +184,18 @@ async fn send_udp_downlink_batch(
     gso_disabled_epoch: &mut Option<u64>,
     counters: &super::tun_metrics::UdpDownlink,
 ) -> (usize, std::io::Result<usize>) {
-    // Framing has already produced complete wire datagrams. Equal lengths are
-    // sufficient for segmentation, including QUIC headers with distinct packet numbers.
+    // Framing has already produced complete wire datagrams. Segmentation can
+    // group those datagrams without changing their bytes or boundaries.
     if *gso_disabled_epoch != Some(egress.path_epoch) {
         match egress
             .socket
-            .send_segmented_to(datagrams, egress.peer)
+            .send_segmented_to(datagrams, egress.peer, scratch)
             .await
         {
-            Ok(Some(sent)) => {
-                counters.gso_batches.add(1);
-                counters.gso_datagrams.add(sent);
-                return (sent, Ok(sent));
+            Ok(Some(batch)) => {
+                counters.gso_batches.add(batch.gso_batches);
+                counters.gso_datagrams.add(batch.gso_datagrams);
+                return (batch.requested, Ok(batch.sent));
             }
             Ok(None) => {}
             Err(error)
@@ -5745,6 +5745,8 @@ async fn handle_udp_auth(
         let mut active_mux_payload_budget = writer_mux_payload_budget;
         let udp_downlink = &writer_tun_metrics.udp_downlink;
         let mut encrypted_batch = Vec::<Vec<u8>>::new();
+        let mut queued_packets = Vec::new();
+        let mut payloads = Vec::new();
         #[cfg(target_os = "linux")]
         let mut gso_disabled_epoch = None;
         'writer: loop {
@@ -5794,7 +5796,7 @@ async fn handle_udp_auth(
             #[cfg(not(feature = "experimental-roaming"))]
             let terminal_management = std::future::pending::<()>();
             tokio::pin!(terminal_management);
-            let (payloads, priority_control) = tokio::select! {
+            let priority_control = tokio::select! {
                 biased;
                 _terminal_event = &mut terminal_management => {
                     #[cfg(feature = "experimental-roaming")]
@@ -5859,7 +5861,10 @@ async fn handle_udp_auth(
                     match recordizer.as_mut().and_then(|mux| {
                         mux.flush_due(std::time::Instant::now())
                     }) {
-                        Some(payload) => (vec![payload], false),
+                        Some(payload) => {
+                            payloads.push(payload);
+                            false
+                        }
                         None => continue,
                     }
                 }
@@ -5868,7 +5873,7 @@ async fn handle_udp_auth(
                         Some(packet) => {
                             let mut priority_control =
                                 crate::protocol::control_v2::is_control_v2(packet.as_ref());
-                            let mut queued_packets = vec![packet];
+                            queued_packets.push(packet);
                             if !priority_control {
                                 while queued_packets.len()
                                     < crate::transport_core::udp_batch::MAX_BATCH
@@ -5893,8 +5898,7 @@ async fn handle_udp_auth(
                                 }
                             }
                             udp_downlink.dequeued.add(queued_packets.len());
-                            let mut payloads = Vec::new();
-                            for packet in queued_packets {
+                            for packet in queued_packets.drain(..) {
                                 if !packet.is_empty()
                                     && !crate::protocol::ctrl::is_ctrl(packet.as_ref())
                                     && !crate::protocol::control_v2::is_control_v2(packet.as_ref())
@@ -5922,16 +5926,20 @@ async fn handle_udp_auth(
                             if let Some(payload) = recordizer.as_mut().and_then(|mux| mux.finish_ready_batch()) {
                                 payloads.push(payload);
                             }
-                            (payloads, priority_control)
+                            priority_control
                         }
                         None => match recordizer.as_mut().and_then(|mux| mux.flush()) {
-                            Some(payload) => (vec![payload], false),
+                            Some(payload) => {
+                                payloads.push(payload);
+                                false
+                            }
                             None => break 'writer,
                         },
                     }
                 }
             };
             if writer_session.is_revoked() {
+                payloads.clear();
                 continue;
             }
             udp_downlink.records_produced.add(payloads.len());
@@ -5939,18 +5947,22 @@ async fn handle_udp_auth(
             // batch can use temporary slots up to the recordizer's existing limit.
             encrypted_batch.truncate(crate::transport_core::udp_batch::MAX_BATCH);
             let mut encrypted_count = 0;
-            for payload in payloads {
+            for payload in payloads.drain(..) {
                 if encrypted_count == encrypted_batch.len() {
                     encrypted_batch.push(Vec::new());
                 }
-                if !handler::encrypt_server_stream_payload(
+                let encrypted = handler::encrypt_server_stream_payload(
                     &writer_task_codec,
                     &payload,
                     active_mux_payload_budget,
                     &writer_profile_config,
                     &mut encrypted_batch[encrypted_count],
                     &mut padding,
-                ) {
+                );
+                if let Some(mux) = recordizer.as_mut() {
+                    mux.recycle_record(payload, crate::transport_core::udp_batch::MAX_BATCH);
+                }
+                if !encrypted {
                     udp_downlink.encryption_rejected.add(1);
                     writer_session.dropped.record(1);
                     continue;

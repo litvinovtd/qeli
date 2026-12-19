@@ -21,7 +21,7 @@
 //!
 //!
 //! `recvmmsg`/`sendmmsg` handle any mix of datagram sizes. Linux UDP segmentation
-//! is also available for an already queued prefix of equal-length datagrams.
+//! is also available for equal-length datagrams and an optional shorter final segment.
 //!
 //! Every function here is non-blocking and expects the caller to own readiness (tokio's
 //! `async_io`/`readable`). The batch is never waited on: `recvmmsg` returns as soon as at
@@ -320,6 +320,110 @@ mod imp {
         Ok(datagrams.len())
     }
 
+    #[cfg(all(target_os = "linux", any(feature = "server", test)))]
+    pub(crate) struct SegmentedSend {
+        pub(crate) requested: usize,
+        pub(crate) sent: usize,
+        pub(crate) gso_batches: usize,
+        pub(crate) gso_datagrams: usize,
+    }
+
+    #[cfg(all(target_os = "linux", any(feature = "server", test)))]
+    pub(crate) fn send_mixed_segments_to(
+        socket: &tokio::net::UdpSocket,
+        datagrams: &[&[u8]],
+        peer: SocketAddr,
+        source: Option<super::super::udp_source::LocalAddress>,
+        scratch: &mut BatchScratch,
+    ) -> io::Result<Option<SegmentedSend>> {
+        let datagrams = &datagrams[..datagrams.len().min(scratch.capacity())];
+        let mut group_ends = [0; MAX_BATCH];
+        let mut groups = 0;
+        let mut start = 0;
+        while start < datagrams.len() {
+            let size = datagrams[start].len();
+            let mut end = start + 1;
+            if size != 0 && size <= 65_507 / 2 {
+                let limit = datagrams.len().min(start + 65_507 / size);
+                while end < limit && datagrams[end].len() == size {
+                    end += 1;
+                }
+                // Linux keeps the remainder as a shorter last datagram. End
+                // the group there so no two original datagrams can merge.
+                if end < limit && (1..size).contains(&datagrams[end].len()) {
+                    end += 1;
+                }
+            }
+            group_ends[groups] = end;
+            groups += 1;
+            start = end;
+        }
+        if groups == datagrams.len() {
+            return Ok(None);
+        }
+
+        let name = socket2::SockAddr::from(peer);
+        for (iovec, datagram) in scratch.iovecs.iter_mut().zip(datagrams) {
+            iovec.iov_base = datagram.as_ptr() as *mut libc::c_void;
+            iovec.iov_len = datagram.len();
+        }
+        start = 0;
+        for (i, &end) in group_ends[..groups].iter().enumerate() {
+            let header = &mut scratch.headers[i].msg_hdr;
+            header.msg_name = name.as_ptr() as *mut libc::c_void;
+            header.msg_namelen = name.len();
+            header.msg_iov = std::ptr::addr_of_mut!(scratch.iovecs[start]);
+            header.msg_iovlen = (end - start) as _;
+            header.msg_control = std::ptr::null_mut();
+            header.msg_controllen = 0;
+            header.msg_flags = 0;
+            let control = &mut scratch.controls[i];
+            let prepared = if end > start + 1 {
+                control.send_segments(source, datagrams[start].len() as u16, header)
+            } else if let Some(source) = source {
+                control.send(source, header)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = prepared {
+                scratch.release_pointers(datagrams.len());
+                return Err(error);
+            }
+            start = end;
+        }
+
+        // SAFETY: name, headers, iovecs, control data and payloads are all
+        // alive for this call. Each header's iovec slice belongs to one group.
+        let sent = unsafe {
+            libc::sendmmsg(
+                socket.as_raw_fd(),
+                scratch.headers.as_mut_ptr(),
+                groups as libc::c_uint,
+                libc::MSG_DONTWAIT,
+            )
+        };
+        let error = (sent < 0).then(io::Error::last_os_error);
+        scratch.release_pointers(datagrams.len());
+        if let Some(error) = error {
+            return Err(error);
+        }
+        let mut result = SegmentedSend {
+            requested: datagrams.len(),
+            sent: 0,
+            gso_batches: 0,
+            gso_datagrams: 0,
+        };
+        for &end in group_ends.iter().take(sent as usize) {
+            let count = end - result.sent;
+            if count > 1 {
+                result.gso_batches += 1;
+                result.gso_datagrams += count;
+            }
+            result.sent = end;
+        }
+        Ok(Some(result))
+    }
+
     fn send_batch_inner(
         socket: &tokio::net::UdpSocket,
         datagrams: &[&[u8]],
@@ -543,7 +647,7 @@ pub(crate) use imp::send_batch;
 #[allow(unused_imports)] // Linux server builds own source-pinned replies.
 pub(crate) use imp::{recv_batch_local, send_batch_from};
 #[cfg(all(target_os = "linux", any(feature = "server", test)))]
-pub(crate) use imp::{segment_prefix, send_segments_to};
+pub(crate) use imp::{segment_prefix, send_mixed_segments_to, send_segments_to, SegmentedSend};
 pub(crate) use imp::{send_batch_to, BatchScratch};
 
 #[cfg(test)]
@@ -644,6 +748,60 @@ mod tests {
         }
         for (got, want) in received.iter().zip(payloads.iter()) {
             assert_eq!(got.as_ref(), want.as_slice());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn mixed_segmentation_preserves_short_tails_and_datagram_order() {
+        let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer = receiver.local_addr().unwrap();
+        let payloads = [100, 100, 63, 0, 50, 140, 51]
+            .into_iter()
+            .enumerate()
+            .map(|(index, len)| vec![index as u8; len])
+            .collect::<Vec<_>>();
+        let datagrams = payloads.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let mut scratch = BatchScratch::new(4);
+        let first = send_mixed_segments_to(&sender, &datagrams, peer, None, &mut scratch);
+        let SegmentedSend {
+            requested,
+            sent,
+            gso_batches,
+            gso_datagrams,
+        } = match first {
+            Ok(Some(batch)) => batch,
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOPROTOOPT | libc::EOPNOTSUPP | libc::EIO)
+                ) =>
+            {
+                return;
+            }
+            Ok(None) => panic!("no mixed segments selected"),
+            Err(error) => panic!("mixed segmentation failed: {error}"),
+        };
+        assert_eq!((requested, sent, gso_batches, gso_datagrams), (4, 4, 1, 3));
+        let second = send_mixed_segments_to(&sender, &datagrams[sent..], peer, None, &mut scratch)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (second.sent, second.gso_batches, second.gso_datagrams),
+            (3, 1, 2)
+        );
+
+        let mut received = [0; 256];
+        for expected in payloads {
+            let len = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                receiver.recv(&mut received),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(&received[..len], expected.as_slice());
         }
     }
 

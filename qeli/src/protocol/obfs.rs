@@ -1578,33 +1578,41 @@ impl ObfsUdp {
             .await
     }
 
-    /// Ask Linux to segment an already queued prefix of equal-length datagrams.
-    /// Keep the ordinary batch path for sealed packets and mixed or small batches.
+    /// Ask Linux to segment already queued datagrams while preserving their boundaries.
+    /// Keep the ordinary batch path for sealed packets or batches without eligible groups.
     #[cfg(all(target_os = "linux", feature = "server"))]
     pub(crate) async fn send_segmented_to(
         &self,
         datagrams: &[&[u8]],
         peer: std::net::SocketAddr,
-    ) -> io::Result<Option<usize>> {
+        scratch: &mut crate::transport_core::udp_batch::BatchScratch,
+    ) -> io::Result<Option<crate::transport_core::udp_batch::SegmentedSend>> {
+        use crate::transport_core::udp_batch::{self, SegmentedSend};
+
         if self.key.is_some() {
             return Ok(None);
         }
-        let Some((segment, count)) = crate::transport_core::udp_batch::segment_prefix(datagrams)
-        else {
-            return Ok(None);
-        };
+        let prefix = udp_batch::segment_prefix(datagrams);
         self.sock
             .async_io(tokio::io::Interest::WRITABLE, || {
-                crate::transport_core::udp_batch::send_segments_to(
-                    &self.sock,
-                    &datagrams[..count],
-                    segment,
-                    peer,
-                    self.source,
-                )
+                if let Some((segment, count)) = prefix {
+                    let sent = udp_batch::send_segments_to(
+                        &self.sock,
+                        &datagrams[..count],
+                        segment,
+                        peer,
+                        self.source,
+                    )?;
+                    return Ok(Some(SegmentedSend {
+                        requested: count,
+                        sent,
+                        gso_batches: 1,
+                        gso_datagrams: sent,
+                    }));
+                }
+                udp_batch::send_mixed_segments_to(&self.sock, datagrams, peer, self.source, scratch)
             })
             .await
-            .map(Some)
     }
 
     /// Raw fd of the underlying UDP socket — used by the client to toggle

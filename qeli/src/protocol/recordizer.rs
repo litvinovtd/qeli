@@ -175,6 +175,7 @@ pub struct Recordizer {
     datagram_carrier: bool,
     config: RuntimeConfig,
     current: Vec<u8>,
+    spare_records: Vec<Vec<u8>>,
     current_target: usize,
     current_packets: usize,
     deadline: Option<Instant>,
@@ -186,6 +187,7 @@ impl Recordizer {
         Self {
             datagram_carrier: false,
             current: Vec::with_capacity(config.max_payload_bytes),
+            spare_records: Vec::new(),
             current_target: 0,
             current_packets: 0,
             deadline: None,
@@ -402,6 +404,15 @@ impl Recordizer {
         self.flush()
     }
 
+    /// Return a consumed record to the sender's bounded batch of spare buffers.
+    #[cfg(any(feature = "server", test))]
+    pub(crate) fn recycle_record(&mut self, mut record: Vec<u8>, limit: usize) {
+        if self.spare_records.len() < limit {
+            record.clear();
+            self.spare_records.push(record);
+        }
+    }
+
     pub fn flush(&mut self) -> Option<Vec<u8>> {
         if self.current.is_empty() {
             return None;
@@ -409,9 +420,9 @@ impl Recordizer {
         self.deadline = None;
         self.current_target = 0;
         self.current_packets = 0;
-        let mut next = Vec::with_capacity(self.config.max_payload_bytes);
-        std::mem::swap(&mut self.current, &mut next);
-        Some(next)
+        let mut next = self.spare_records.pop().unwrap_or_default();
+        next.reserve(self.config.max_payload_bytes);
+        Some(std::mem::replace(&mut self.current, next))
     }
 
     fn ensure_record(&mut self, now: Instant) {
@@ -877,6 +888,31 @@ mod tests {
         assert_eq!(
             rx.decode(&record).unwrap(),
             vec![b"one".to_vec(), b"two".to_vec()]
+        );
+    }
+
+    #[test]
+    fn recycled_records_keep_their_allocation_and_encode_only_the_new_payload() {
+        let mut cfg = config(256);
+        cfg.opportunistic = true;
+        let mut tx = Recordizer::new_udp(cfg.clone());
+        let now = Instant::now();
+        assert!(tx.push(b"previous data", now).unwrap().is_empty());
+        let first = tx.finish_ready_batch().unwrap();
+        let allocation = first.as_ptr();
+        tx.recycle_record(first, 1);
+        tx.recycle_record(Vec::with_capacity(256), 1);
+        assert_eq!(tx.spare_records.len(), 1);
+
+        assert!(tx.push(b"second", now).unwrap().is_empty());
+        let second = tx.finish_ready_batch().unwrap();
+        assert_ne!(second.as_ptr(), allocation);
+        assert!(tx.push(b"new", now).unwrap().is_empty());
+        let third = tx.finish_ready_batch().unwrap();
+        assert_eq!(third.as_ptr(), allocation);
+        assert_eq!(
+            Reassembler::new(cfg).decode(&third).unwrap(),
+            vec![b"new".to_vec()]
         );
     }
 
