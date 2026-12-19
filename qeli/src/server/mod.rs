@@ -8169,6 +8169,7 @@ async fn run_profile_generation(
         // dedicated TUN writer thread below.
         {
             let fwd_profile = profile.clone();
+            let read_pool = tun_read_pool.clone();
             let profile_policy = profile_policy.clone();
             let icmp_tx = in_txs[qi].clone();
             // The address our ICMP errors come from: this profile's TUN address, i.e. the
@@ -8189,6 +8190,7 @@ async fn run_profile_generation(
             tokio::spawn(async move {
                 let forwarding = &fwd_profile.tun_metrics.downlink_forwarding;
                 let mut batch = Vec::with_capacity(SERVER_TUN_HANDOFF_BATCH);
+                let mut completed = Vec::with_capacity(SERVER_TUN_HANDOFF_BATCH);
                 // Per-stream writers own recordization and encryption after this handoff.
                 while out_rx.recv_many(&mut batch, SERVER_TUN_HANDOFF_BATCH).await != 0 {
                     forwarding.received.add(batch.len());
@@ -8196,14 +8198,14 @@ async fn run_profile_generation(
                         packet,
                         relay,
                         inter_profile: cross,
-                    } in batch.drain(..)
+                    } in &batch
                     {
-                        let meta = match crate::protocol::ip::parse_ip_packet(&packet) {
+                        let meta = match crate::protocol::ip::parse_ip_packet(packet) {
                             Ok(meta) => meta,
                             Err(_) => continue,
                         };
                         let dest_ip = meta.destination;
-                        if let Some(handoff) = &cross {
+                        if let Some(handoff) = cross {
                             let Some(source) = handoff.source.upgrade() else {
                                 continue;
                             };
@@ -8306,7 +8308,7 @@ async fn run_profile_generation(
                             if let Some(mtu) = session_mtu {
                                 if packet.len() > mtu as usize {
                                     if let Some(handoff) = cross.as_ref().filter(|_| {
-                                        dest_ip.is_ipv6() || crate::protocol::icmp::has_df(&packet)
+                                        dest_ip.is_ipv6() || crate::protocol::icmp::has_df(packet)
                                     }) {
                                         session.dropped.record(1);
                                         // Opposite-direction handoffs can run concurrently.
@@ -8316,7 +8318,7 @@ async fn run_profile_generation(
                                         reply_to_inter_profile_source(
                                             handoff,
                                             meta.source,
-                                            &packet,
+                                            packet,
                                             mtu,
                                         )
                                         .await;
@@ -8329,7 +8331,7 @@ async fn run_profile_generation(
                                     if meta.version == crate::protocol::ip::IpVersion::V6 {
                                         if let Some(err) = icmpv6_router_ip.and_then(|ip| {
                                             crate::protocol::icmp::packet_too_big_v6(
-                                                &packet,
+                                                packet,
                                                 ip,
                                                 u32::from(mtu),
                                             )
@@ -8337,9 +8339,9 @@ async fn run_profile_generation(
                                             let _ =
                                                 icmp_tx.try_send(ServerTunPacket::Fragment(err));
                                         }
-                                    } else if crate::protocol::icmp::has_df(&packet) {
+                                    } else if crate::protocol::icmp::has_df(packet) {
                                         if let Some(err) = icmp_router_ip.and_then(|ip| {
-                                            crate::protocol::icmp::frag_needed(&packet, ip, mtu)
+                                            crate::protocol::icmp::frag_needed(packet, ip, mtu)
                                         }) {
                                             // Best-effort, like every other TUN write here: a full
                                             // queue drops the notice rather than blocking the
@@ -8348,7 +8350,7 @@ async fn run_profile_generation(
                                                 icmp_tx.try_send(ServerTunPacket::Fragment(err));
                                         }
                                     } else if let Some(frags) =
-                                        crate::protocol::icmp::fragment_ipv4(&packet, mtu as usize)
+                                        crate::protocol::icmp::fragment_ipv4(packet, mtu as usize)
                                     {
                                         // No DF: the sender is entitled to fragmentation rather than
                                         // an error, and qeli forwards in userspace so the kernel
@@ -8387,13 +8389,13 @@ async fn run_profile_generation(
                             // different bonded streams and deliver it out of order.
                             let flow = std::cell::OnceCell::new();
                             let flow_hash =
-                                || *flow.get_or_init(|| crate::protocol::flow_hash(&packet));
+                                || *flow.get_or_init(|| crate::protocol::flow_hash(packet));
                             // Borrow the original packet as a one-element slice. The old
                             // `unwrap_or_else(|| vec![packet])` allocated a container Vec for every
                             // ordinary downlink packet even when fragmentation was not involved.
                             let packets = fragmented
                                 .as_deref()
-                                .unwrap_or_else(|| std::slice::from_ref(&packet));
+                                .unwrap_or_else(|| std::slice::from_ref(packet));
                             for packet in packets {
                                 if let Some(writer) = session.pick_stream(flow_hash) {
                                     // The selected stream now owns recordization and AEAD. Queue
@@ -8423,6 +8425,13 @@ async fn run_profile_generation(
                             forwarding.no_route.add(1);
                         }
                     }
+                    // Release the finished allocations together so a blocked
+                    // TUN reader can resume with more than one free slot.
+                    completed.extend(batch.drain(..).filter_map(|entry| match entry.packet {
+                        ServerTunPacket::Pooled(packet) => Some(packet),
+                        ServerTunPacket::Fragment(_) => None,
+                    }));
+                    read_pool.recycle_batch(&mut completed);
                 }
             });
         }
