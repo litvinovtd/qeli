@@ -5996,17 +5996,20 @@ async fn handle_udp_auth(
                             wire
                         }).collect()
                     });
-                    let wire_datagrams: Vec<&[u8]> = wrapped.as_deref().unwrap_or(encrypted_records)
-                        .iter().map(Vec::as_slice).collect();
-                    while batch_sent < wire_datagrams.len() {
+                    let wire_records = wrapped.as_deref().unwrap_or(encrypted_records);
+                    let mut datagrams = [&[] as &[u8]; crate::transport_core::udp_batch::MAX_BATCH];
+                    while batch_sent < wire_records.len() {
                         // Each datagram here is a complete record. Leave unsent records
                         // for the per-record path if PMTU changed between batch calls.
                         if writer_session.is_revoked() || !writer_egress.snapshot_is_current(&egress) {
                             break;
                         }
-                        let end = (batch_sent + crate::transport_core::udp_batch::MAX_BATCH)
-                            .min(wire_datagrams.len());
-                        let datagrams = &wire_datagrams[batch_sent..end];
+                        let end = (batch_sent + datagrams.len()).min(wire_records.len());
+                        let records = &wire_records[batch_sent..end];
+                        for (dst, record) in datagrams.iter_mut().zip(records) {
+                            *dst = record;
+                        }
+                        let datagrams = &datagrams[..records.len()];
                         let send_started=std::time::Instant::now();
                         #[cfg(target_os = "linux")]
                         let (requested, sent) = send_udp_downlink_batch(
@@ -6026,7 +6029,7 @@ async fn handle_udp_auth(
                                     "UDP writer batch send to {} stopped after {}/{} records: {}",
                                     egress.peer,
                                     batch_sent,
-                                    wire_datagrams.len(),
+                                    wire_records.len(),
                                     error
                                 );
                                 break;

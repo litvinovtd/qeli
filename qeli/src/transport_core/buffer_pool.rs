@@ -27,7 +27,7 @@ pub(crate) struct BufferPool {
 
 struct PoolInner {
     available: Mutex<Vec<Vec<u8>>>,
-    permits: Arc<Semaphore>,
+    permits: Semaphore,
     buffer_count: usize,
     buffer_capacity: usize,
 }
@@ -106,7 +106,7 @@ impl BufferPool {
         Ok(Self {
             inner: Arc::new(PoolInner {
                 available: Mutex::new(available),
-                permits: Arc::new(Semaphore::new(buffer_count)),
+                permits: Semaphore::new(buffer_count),
                 buffer_count,
                 buffer_capacity,
             }),
@@ -126,7 +126,7 @@ impl BufferPool {
     /// Reserve a pool slot, waiting when all slots are borrowed. Lazy pools allocate
     /// a slot on first use; exhausted pools never allocate a fallback slot.
     pub(crate) async fn acquire(&self) -> Option<PooledBuffer> {
-        let permit = self.inner.permits.clone().acquire_owned().await.ok()?;
+        let permit = self.inner.permits.acquire().await.ok()?;
         let buffer = self.inner.take_buffer().ok()?;
         permit.forget();
         Some(PooledBuffer::new(buffer, self.inner.clone()))
@@ -142,7 +142,7 @@ impl BufferPool {
         &self,
         take_buffer: impl FnOnce() -> io::Result<Vec<u8>>,
     ) -> Option<PooledBuffer> {
-        let permit = self.inner.permits.clone().try_acquire_owned().ok()?;
+        let permit = self.inner.permits.try_acquire().ok()?;
         let buffer = take_buffer().ok()?;
         permit.forget();
         Some(PooledBuffer::new(buffer, self.inner.clone()))

@@ -200,10 +200,11 @@ async fn reply_to_inter_profile_source(
     else {
         return;
     };
-    let Some((writer, pool)) = session.pick_stream(crate::protocol::flow_hash(&error)) else {
+    let Some(writer) = session.pick_stream(|| crate::protocol::flow_hash(&error)) else {
         return;
     };
-    let Some(mut queued) = pool
+    let Some(mut queued) = session
+        .wire_pool
         .try_acquire()
         .filter(|buf| buf.capacity() >= error.len())
     else {
@@ -5441,6 +5442,46 @@ mod usage_policy_tests {
     use super::*;
 
     #[test]
+    fn downlink_hashes_only_when_choosing_between_bonded_writers() {
+        let session = client_route_tests::session(108, "10.8.0.2".parse().unwrap());
+        let unused_hash = || panic!("a flow hash cannot affect this selection");
+        assert!(session.pick_stream(unused_hash).is_none());
+
+        let add_writer = |id| {
+            let (writer, _packets) = mpsc::channel(1);
+            session.streams.lock().unwrap().push(handler::StreamHandle {
+                #[cfg(feature = "experimental-roaming")]
+                logical_slot_id: id as u32,
+                #[cfg(feature = "experimental-roaming")]
+                ready: true,
+                stream_id: id,
+                #[cfg(target_os = "linux")]
+                tcp_sample: None,
+                codec: Arc::new(std::sync::Mutex::new(
+                    crate::protocol::packet::PacketCodec::new([0; 32]),
+                )),
+                writer: writer.clone(),
+                #[cfg(feature = "experimental-roaming")]
+                terminal_management: mpsc::channel(1).0,
+                kick_tx: mpsc::channel(1).0,
+                #[cfg(feature = "experimental-roaming")]
+                retire_tx: tokio::sync::watch::channel(false).0,
+                shutdown_tx: tokio::sync::watch::channel(false).0,
+            });
+            writer
+        };
+
+        let first = add_writer(0);
+        assert!(session
+            .pick_stream(unused_hash)
+            .unwrap()
+            .same_channel(&first));
+        let second = add_writer(1);
+        assert!(session.pick_stream(|| 2).unwrap().same_channel(&first));
+        assert!(session.pick_stream(|| 3).unwrap().same_channel(&second));
+    }
+
+    #[test]
     fn downlink_counts_only_packets_accepted_by_the_writer() {
         let session = client_route_tests::session(108, "10.8.0.2".parse().unwrap());
         let pool = BufferPool::new(2, 256).unwrap();
@@ -8150,13 +8191,13 @@ async fn run_profile_generation(
                 let mut batch = Vec::with_capacity(SERVER_TUN_HANDOFF_BATCH);
                 // Per-stream writers own recordization and encryption after this handoff.
                 while out_rx.recv_many(&mut batch, SERVER_TUN_HANDOFF_BATCH).await != 0 {
+                    forwarding.received.add(batch.len());
                     for ServerForwardPacket {
                         packet,
                         relay,
                         inter_profile: cross,
                     } in batch.drain(..)
                     {
-                        forwarding.received.add(1);
                         let meta = match crate::protocol::ip::parse_ip_packet(&packet) {
                             Ok(meta) => meta,
                             Err(_) => continue,
@@ -8344,7 +8385,9 @@ async fn run_profile_generation(
                             // its fragments: only the first fragment carries the L4 ports, so
                             // hashing the pieces separately would scatter one datagram across
                             // different bonded streams and deliver it out of order.
-                            let flow = crate::protocol::flow_hash(&packet);
+                            let flow = std::cell::OnceCell::new();
+                            let flow_hash =
+                                || *flow.get_or_init(|| crate::protocol::flow_hash(&packet));
                             // Borrow the original packet as a one-element slice. The old
                             // `unwrap_or_else(|| vec![packet])` allocated a container Vec for every
                             // ordinary downlink packet even when fragmentation was not involved.
@@ -8352,11 +8395,11 @@ async fn run_profile_generation(
                                 .as_deref()
                                 .unwrap_or_else(|| std::slice::from_ref(&packet));
                             for packet in packets {
-                                if let Some((writer, wire_pool)) = session.pick_stream(flow) {
+                                if let Some(writer) = session.pick_stream(flow_hash) {
                                     // The selected stream now owns recordization and AEAD. Queue
                                     // bounded plaintext so boundaries can be changed without
                                     // crossing bonded streams.
-                                    let Some(mut queued) = wire_pool.try_acquire() else {
+                                    let Some(mut queued) = session.wire_pool.try_acquire() else {
                                         forwarding.pool_unavailable.add(1);
                                         session.dropped.record(1);
                                         continue;

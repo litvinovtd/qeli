@@ -166,9 +166,6 @@ impl RateBucket {
     }
 }
 
-/// (plaintext writer-channel, shared bounded pool) selected for an outgoing flow.
-pub(crate) type StreamPick = (mpsc::Sender<PooledBuffer>, BufferPool);
-
 #[cfg(feature = "experimental-roaming")]
 pub(crate) struct TerminalManagementWrite {
     pub(crate) frames: Vec<Vec<u8>>,
@@ -683,11 +680,12 @@ impl SessionShared {
         lock_or_recover(&self.client_info, "reported_client").clone()
     }
 
-    /// Pick the (codec, writer, record pool) of the bonded stream this packet's flow is pinned
-    /// to (`flow_hash`). Pinning a flow to one stream keeps that inner connection's
-    /// packets ordered (round-robin striping reordered them); returns `None` only
-    /// if every stream has detached (session is dying).
-    pub(crate) fn pick_stream(&self, flow_hash: u64) -> Option<StreamPick> {
+    /// Pick the available writer for an outgoing flow. Evaluate its hash only
+    /// when the stream selection needs it.
+    pub(super) fn pick_stream(
+        &self,
+        flow_hash: impl FnOnce() -> u64,
+    ) -> Option<mpsc::Sender<PooledBuffer>> {
         let streams = lock_or_recover(&self.streams, "pick_stream");
         #[cfg(feature = "experimental-roaming")]
         if self.tcp_roaming.is_some() {
@@ -697,7 +695,7 @@ impl SessionShared {
                 return None;
             }
             let width = self.max_streams.max(1);
-            let desired = (flow_hash % u64::from(width)) as u32;
+            let desired = (flow_hash() % u64::from(width)) as u32;
             let selected = streams
                 .iter()
                 .filter(|stream| stream.ready)
@@ -713,16 +711,17 @@ impl SessionShared {
                             (slot + width - desired) % width
                         })
                 })?;
-            return Some((selected.writer.clone(), self.wire_pool.clone()));
+            return Some(selected.writer.clone());
         }
 
         // Preserve the exact legacy scheduler for normal and feature-disabled sessions. Merely
         // compiling roaming support must not alter stream selection for existing clients.
-        if streams.is_empty() {
-            return None;
-        }
-        let i = (flow_hash % streams.len() as u64) as usize;
-        Some((streams[i].writer.clone(), self.wire_pool.clone()))
+        let stream = match streams.as_slice() {
+            [] => return None,
+            [only] => only,
+            streams => &streams[(flow_hash() % streams.len() as u64) as usize],
+        };
+        Some(stream.writer.clone())
     }
 
     /// Count a routed plaintext packet once when its writer accepts it. This is
