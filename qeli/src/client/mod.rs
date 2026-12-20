@@ -10876,7 +10876,7 @@ async fn send_client_udp_record(
 #[allow(clippy::too_many_arguments)]
 async fn flush_client_udp_records(
     datagrams: &mut Vec<Vec<u8>>,
-    records: &mut Vec<(usize, Vec<u8>)>,
+    records: &mut Vec<(usize, Option<Vec<u8>>)>,
     record_budget: &mut usize,
     data_frag_enabled: bool,
     key: &[u8; 32],
@@ -10908,7 +10908,11 @@ async fn flush_client_udp_records(
                 return Err(failure.error);
             }
             let first_pending = records.partition_point(|(end, _)| *end <= failure.sent);
-            for (_, record) in &records[first_pending..] {
+            for (end, record) in &records[first_pending..] {
+                // On error the unsent datagrams still own unwrapped, complete records.
+                let record = record
+                    .as_deref()
+                    .unwrap_or_else(|| datagrams[end - 1].as_slice());
                 send_client_udp_record(
                     record,
                     record_budget,
@@ -11036,28 +11040,40 @@ async fn send_client_udp_payloads(
             }
             continue;
         }
-        let wire = match client_udp_record_datagrams(
-            wire_record,
-            *data_record_budget,
-            data_frag_enabled,
-            tx_data_frag_key,
-            tx_record_id,
+        let recovery_record = if matches!(
             framing,
-            quic_pn,
-            quic_record,
-            path_counters,
-        ) {
-            Ok(wire) => wire,
-            Err(error) => {
-                log::warn!("UDP data fragmentation failed: {error}");
-                if let Err(error) = flush!() {
-                    return client_udp_send_failure(&error);
+            crate::transport_core::udp_client_framing::UdpClientFraming::Unmasked
+        ) && (!data_frag_enabled
+            || wire_record.len() <= *data_record_budget)
+        {
+            // The datagram owns the original record needed for an EMSGSIZE retry.
+            datagrams.push(wire_record.clone());
+            None
+        } else {
+            let wire = match client_udp_record_datagrams(
+                wire_record,
+                *data_record_budget,
+                data_frag_enabled,
+                tx_data_frag_key,
+                tx_record_id,
+                framing,
+                quic_pn,
+                quic_record,
+                path_counters,
+            ) {
+                Ok(wire) => wire,
+                Err(error) => {
+                    log::warn!("UDP data fragmentation failed: {error}");
+                    if let Err(error) = flush!() {
+                        return client_udp_send_failure(&error);
+                    }
+                    return ClientUdpPayloadSendOutcome::EncodeFailed;
                 }
-                return ClientUdpPayloadSendOutcome::EncodeFailed;
-            }
+            };
+            datagrams.extend(wire);
+            Some(wire_record.clone())
         };
-        datagrams.extend(wire);
-        records.push((datagrams.len(), wire_record.clone()));
+        records.push((datagrams.len(), recovery_record));
         if datagrams.len() >= crate::transport_core::udp_batch::MAX_BATCH {
             if let Err(error) = flush!() {
                 log::warn!("UDP carrier batch send failed: {error}");
@@ -13007,6 +13023,7 @@ pub(crate) async fn run_udp_tunnel(
     let mut udp_send_scratch = crate::transport_core::udp_batch::BatchScratch::new(
         crate::transport_core::udp_batch::MAX_BATCH,
     );
+    let mut udp_ready_records = Vec::new();
     macro_rules! send_udp_control {
         ($frame:expr) => {
             send_client_udp_control_frame(
@@ -13614,16 +13631,14 @@ pub(crate) async fn run_udp_tunnel(
                         Duration::from_millis(hb_config.jitter_ms),
                     );
                 if let Some(mux) = udp_tx_recordizer.as_mut() {
-                    let mut payloads = match mux.push(
+                    if let Err(error) = mux.push_into(
                         ip_packet.as_ref(),
                         std::time::Instant::now(),
+                        &mut udp_ready_records,
                     ) {
-                        Ok(payloads) => payloads,
-                        Err(error) => {
-                            log::debug!("client UDP recordizer dropped a packet: {error}");
-                            continue;
-                        }
-                    };
+                        log::debug!("client UDP recordizer dropped a packet: {error}");
+                        continue;
+                    }
                     drop(ip_packet);
                     // The first packet was awaited by select. Drain only packets immediately
                     // available from the TUN backend, bounded to one socket batch. This adds no
@@ -13680,16 +13695,19 @@ pub(crate) async fn run_udp_tunnel(
                                 heartbeat_interval,
                                 Duration::from_millis(hb_config.jitter_ms),
                             );
-                        match mux.push(next_packet.as_ref(), std::time::Instant::now()) {
-                            Ok(ready) => payloads.extend(ready),
-                            Err(error) => {
-                                log::debug!("client UDP recordizer dropped a packet: {error}");
-                            }
+                        if let Err(error) = mux.push_into(
+                            next_packet.as_ref(),
+                            std::time::Instant::now(),
+                            &mut udp_ready_records,
+                        ) {
+                            log::debug!("client UDP recordizer dropped a packet: {error}");
                         }
                     }
-                    if let Some(payload) = mux.finish_ready_batch() { payloads.push(payload); }
+                    if let Some(payload) = mux.finish_ready_batch() {
+                        udp_ready_records.push(payload);
+                    }
                     let send_outcome = send_client_udp_payloads(
-                        &payloads,
+                        &udp_ready_records,
                         &mut client_tx,
                         &eff_obf,
                         mux_payload_budget,
@@ -13708,6 +13726,9 @@ pub(crate) async fn run_udp_tunnel(
                         &runtime_counters.udp.path,
                     )
                     .await;
+                    for record in udp_ready_records.drain(..) {
+                        mux.recycle_record(record, crate::transport_core::udp_batch::MAX_BATCH);
+                    }
                     match send_outcome {
                         ClientUdpPayloadSendOutcome::Sent => {}
                         ClientUdpPayloadSendOutcome::EncodeFailed => break 'udp,

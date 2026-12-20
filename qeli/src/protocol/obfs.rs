@@ -1535,13 +1535,13 @@ impl ObfsUdp {
                 .map(|d| obfs_datagram_seal(key, d))
                 .collect()
         });
-        let wire: Vec<&[u8]> = match &sealed {
-            Some(sealed) => sealed.iter().map(|d| d.as_slice()).collect(),
-            None => datagrams.to_vec(),
-        };
+        let sealed_refs: Option<Vec<&[u8]>> = sealed
+            .as_ref()
+            .map(|batch| batch.iter().map(Vec::as_slice).collect());
+        let wire = sealed_refs.as_deref().unwrap_or(datagrams);
         self.sock
             .async_io(tokio::io::Interest::WRITABLE, || {
-                crate::transport_core::udp_batch::send_batch(&self.sock, &wire, scratch)
+                crate::transport_core::udp_batch::send_batch(&self.sock, wire, scratch)
             })
             .await
     }

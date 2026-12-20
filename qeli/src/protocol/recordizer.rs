@@ -405,7 +405,7 @@ impl Recordizer {
     }
 
     /// Return a consumed record to the sender's bounded batch of spare buffers.
-    #[cfg(any(feature = "server", test))]
+    #[cfg(any(feature = "client", feature = "server", test))]
     pub(crate) fn recycle_record(&mut self, mut record: Vec<u8>, limit: usize) {
         if self.spare_records.len() < limit {
             record.clear();
