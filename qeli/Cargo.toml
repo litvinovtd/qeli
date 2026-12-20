@@ -174,7 +174,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 webpki-roots = { version = "1.0.10", optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"], optional = true }
 
-jni = { version = "0.21", default-features = false, optional = true }
+jni = { version = "0.22", default-features = false, optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
