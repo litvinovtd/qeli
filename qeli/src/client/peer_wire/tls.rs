@@ -37,6 +37,10 @@ fn provider(cipher: PeerCipher) -> Arc<rustls::crypto::CryptoProvider> {
 }
 
 pub(super) fn identity(key: &rcgen::KeyPair) -> Result<Identity> {
+    ensure!(
+        key.algorithm() == &rcgen::PKCS_ECDSA_P256_SHA256,
+        "direct identity must use the peer wire signature scheme"
+    );
     let signer =
         ring::sign::any_supported_type(&PrivatePkcs8KeyDer::from(key.serialized_der()).into())?;
     let spki = key.subject_public_key_info();

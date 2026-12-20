@@ -1765,7 +1765,7 @@ mod tests {
             grant: PeerGrant {
                 id: [1; 16],
                 addresses: Addresses { local, peer },
-                key: Arc::new(Zeroizing::new(rcgen::KeyPair::generate().unwrap())),
+                key: Arc::new(Zeroizing::new(peer_wire::generate_identity_key().unwrap())),
                 peer_key: [2; 32],
                 endpoint: "192.0.2.3:45444".parse().unwrap(),
                 lan: None,
