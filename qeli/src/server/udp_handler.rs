@@ -2078,17 +2078,15 @@ pub(crate) async fn run_udp_server(
         loop {
             // Block only for the first buffer; take whatever else is already recycled. The
             // batch is never padded out by waiting, so this costs no latency.
-            while slots.len() < crate::transport_core::udp_batch::MAX_BATCH {
-                if slots.is_empty() {
-                    match recycled_receivers.recv().await {
-                        Some(buffer) => slots.push(buffer),
-                        None => return,
-                    }
-                } else if let Ok(buffer) = recycled_receivers.try_recv() {
-                    slots.push(buffer);
-                } else {
+            let limit = crate::transport_core::udp_batch::MAX_BATCH;
+            if slots.is_empty() && recycled_receivers.recv_many(&mut slots, limit).await == 0 {
+                return;
+            }
+            while slots.len() < limit {
+                let Ok(buffer) = recycled_receivers.try_recv() else {
                     break;
-                }
+                };
+                slots.push(buffer);
             }
             for slot in slots.iter_mut() {
                 slot.clear();
@@ -2235,6 +2233,7 @@ pub(crate) async fn run_udp_server(
         tasks: &tasks,
         obfs_key,
     };
+    let mut recycled_batch = Vec::with_capacity(crate::transport_core::udp_batch::MAX_BATCH);
     loop {
         tokio::select! {
             roaming = roaming_worker.recv() => {
@@ -2250,7 +2249,8 @@ pub(crate) async fn run_udp_server(
                     return receive_pump_stopped(&profile.name, &tasks);
                 };
                 // Service timers and cross-worker ingress between bounded receive batches.
-                // Keep kernel receive order and recycle each allocation after dispatch.
+                // Keep kernel receive order. Buffers forwarded to a roaming owner still
+                // recycle through their own socket-local handle when that owner releases them.
                 for (recv_buf, addr, socket, ingress_ifindex) in batch.into_inner() {
                     let n = recv_buf.len();
                     ingress.dispatched_datagrams += 1;
@@ -2375,6 +2375,23 @@ pub(crate) async fn run_udp_server(
                         &mut ingress,
                     )
                     .await;
+                    recycled_batch.push(recv_buf.into_recycled_buffer());
+                }
+                if !recycled_batch.is_empty() {
+                    match receive_recycler.try_reserve_many(recycled_batch.len()) {
+                        Ok(permits) => {
+                            for (permit, buffer) in permits.zip(recycled_batch.drain(..)) {
+                                permit.send(buffer);
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => recycled_batch.clear(),
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            debug_assert!(false, "each UDP receive allocation has a recycler slot");
+                            for buffer in recycled_batch.drain(..) {
+                                let _ = receive_recycler.try_send(buffer);
+                            }
+                        }
+                    }
                 }
             }
 
