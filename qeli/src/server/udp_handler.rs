@@ -6330,7 +6330,8 @@ async fn handle_new_udp_client(
     let tx_data_frag_key = derive_data_frag_key(&server_to_client_key);
     let rx_data_frag_key = derive_data_frag_key(&client_to_server_key);
 
-    let mut server_tx = PacketCodec::new(server_to_client_key);
+    let mut server_tx =
+        PacketCodec::new_server_sender(server_to_client_key, crate::protocol::packet::Framing::Tls);
     let server_rx = PacketCodec::new(client_to_server_key);
 
     let static_shared = profile.static_keypair.derive_shared(&client_pub);

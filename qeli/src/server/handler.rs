@@ -2126,12 +2126,12 @@ async fn qeli_handshake<S: AsyncRead + AsyncWrite + Unpin>(
     let resume_secret = ();
     let (mut server_tx, mut server_rx) = if plain {
         (
-            PacketCodec::new_raw(server_to_client),
+            PacketCodec::new_server_sender(server_to_client, Framing::Raw),
             PacketCodec::new_raw(client_to_server),
         )
     } else {
         (
-            PacketCodec::new(server_to_client),
+            PacketCodec::new_server_sender(server_to_client, Framing::Tls),
             PacketCodec::new(client_to_server),
         )
     };

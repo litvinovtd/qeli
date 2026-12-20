@@ -55,6 +55,8 @@ pub enum Framing {
 
 pub struct PacketCodec {
     cipher: RecordCipher,
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    server_sealer: Option<Box<crate::crypto::cipher::ServerRecordSealer>>,
     counter: u64,
     /// 4-byte random seed mixed into every nonce. Unique per session/key.
     /// Prevents nonce reuse across reconnects that might accidentally reuse the same counter.
@@ -353,6 +355,19 @@ impl PacketCodec {
         Self::with_cipher(&key, RecordCipher::new(&key))
     }
 
+    /// Select the Linux server sealing provider for a send-side codec.
+    #[cfg(feature = "server")]
+    pub(crate) fn new_server_sender(key: [u8; 32], framing: Framing) -> Self {
+        let mut codec = Self::new(key);
+        codec.framing = framing;
+        #[cfg(target_os = "linux")]
+        {
+            let sealer = crate::crypto::cipher::ServerRecordSealer::new(&key);
+            codec.server_sealer = Some(Box::new(sealer));
+        }
+        codec
+    }
+
     #[cfg(feature = "experimental-peer-client")]
     pub(crate) fn new_peer(key: &[u8; 32], cipher: PeerCipher) -> Self {
         Self::with_cipher(key, RecordCipher::for_peer(key, cipher))
@@ -369,6 +384,8 @@ impl PacketCodec {
         };
         PacketCodec {
             cipher,
+            #[cfg(all(feature = "server", target_os = "linux"))]
+            server_sealer: None,
             counter: 0,
             nonce_seed,
             nonce_prp_key,
@@ -444,10 +461,7 @@ impl PacketCodec {
 
         self.counter = self.counter.wrapping_add(1);
 
-        let tag = match self
-            .cipher
-            .encrypt_in_place_detached(&nonce, &mut record[ct_start..])
-        {
+        let tag = match self.seal_record(&nonce, &mut record[ct_start..]) {
             Ok(tag) => tag,
             Err(_) => {
                 record.clear();
@@ -457,6 +471,18 @@ impl PacketCodec {
         record.extend_from_slice(&tag);
 
         Ok(())
+    }
+
+    fn seal_record(
+        &self,
+        nonce: &[u8; NONCE_SIZE],
+        body: &mut [u8],
+    ) -> Result<[u8; TAG_SIZE], crate::crypto::cipher::CryptoError> {
+        #[cfg(all(feature = "server", target_os = "linux"))]
+        if let Some(sealer) = &self.server_sealer {
+            return sealer.seal(nonce, body);
+        }
+        self.cipher.encrypt_in_place_detached(nonce, body)
     }
 
     /// Allocating compatibility wrapper for control/handshake paths and external callers.
@@ -1112,6 +1138,30 @@ mod tests {
             .unwrap();
 
         assert_eq!(record, expected);
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[test]
+    fn linux_server_records_match_the_existing_backend() {
+        let key = [0x27; 32];
+        let seed = [2, 4, 6, 8];
+        let prp_key = [0xA6; 32];
+        for framing in [Framing::Tls, Framing::Raw] {
+            let mut reference = conformance_codec(key, seed, prp_key, framing == Framing::Raw);
+            let mut sender = PacketCodec::new_server_sender(key, framing);
+            sender.nonce_seed = seed;
+            sender.nonce_prp_key = prp_key;
+            let mut record = Vec::new();
+            for (len, padding_len) in [(0, 0), (64, 0), (1200, 37), (1400, 128), (8000, 64)] {
+                let payload = vec![0xA5; len];
+                let padding = vec![0x5A; padding_len];
+                let expected = reference.encrypt_packet(&payload, &padding).unwrap();
+                sender
+                    .encrypt_packet_into(&payload, &padding, &mut record)
+                    .unwrap();
+                assert_eq!(record, expected);
+            }
+        }
     }
 
     #[test]
