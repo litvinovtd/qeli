@@ -8,10 +8,16 @@
 
 ### Русский
 
+- **Windows GUI:** журнал использует системный Consolas вместо Cascadia Mono. При
+  необработанной ошибке интерфейс показывает не больше одного окна Qeli;
+  диагностика и аварийное завершение сохраняются.
 - Начата разработка 0.8.8. Последний опубликованный выпуск — 0.8.7 Beta.
 
 ### English
 
+- **Windows GUI:** the log uses the system Consolas font instead of Cascadia Mono.
+  An unhandled UI error shows at most one Qeli dialog; diagnostics and crash
+  termination remain unchanged.
 - Development of 0.8.8 has started. The latest published release is 0.8.7 Beta.
 
 ## [0.8.7] — 2026-12-18

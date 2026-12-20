@@ -97,6 +97,7 @@ public static class CliRunner
         RunGroup("persistent Wintun lifecycle", () => PersistentWintunSelfTest.Run(Check));
         RunGroup("adapter mode selection", () => WindowsAdapterPolicySelfTest.Run(Check));
         RunGroup("desktop issue 69", () => DesktopIssue69SelfTest.Run(Check));
+        RunGroup("fatal UI dialog", () => FatalErrorDialogSelfTest.Run(Check));
         RunGroup("shared tray", () => TrayGroupSelfTest.Run(Check));
         RunGroup("owned IPv6 point-to-point policy", () => TunnelIpv6PolicySelfTest.Run(Check));
         RunGroup("WinDivert unit", () => WinDivertSelfTest.RunUnit(Check));

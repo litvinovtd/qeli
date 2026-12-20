@@ -8,6 +8,8 @@ namespace QeliWin;
 
 public partial class App : Application
 {
+    private readonly FatalErrorDialog _fatalErrorDialog = new();
+
     [DllImport("kernel32.dll")]
     private static extern bool AttachConsole(int processId);
     private const int AttachParentProcess = -1;
@@ -59,13 +61,15 @@ public partial class App : Application
 
     private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        RecordUnhandled("WPF dispatcher", e.Exception, terminating: true);
-        MessageBox.Show(e.Exception.ToString(), Loc.T("UnhandledError"),
-            MessageBoxButton.OK, MessageBoxImage.Error);
         // Continuing after an unhandled async-void/UI exception can leave the tunnel,
         // kill-switch and visible state disagreeing. The durable log is written first;
         // let WPF terminate the corrupted process and normal startup recovery clean up.
         e.Handled = false;
+        RecordUnhandled("WPF dispatcher", e.Exception, terminating: true);
+        _fatalErrorDialog.ShowOnce(
+            () => MessageBox.Show(e.Exception.ToString(), Loc.T("UnhandledError"),
+                MessageBoxButton.OK, MessageBoxImage.Error),
+            error => RecordUnhandled("WPF error dialog", error, terminating: true));
     }
 
     private static void OnAppDomainUnhandled(object sender, UnhandledExceptionEventArgs e)
