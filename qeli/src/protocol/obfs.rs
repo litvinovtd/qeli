@@ -1242,6 +1242,8 @@ pub struct ObfsUdp {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     source: Option<crate::transport_core::udp_source::LocalAddress>,
     key: Option<[u8; 32]>,
+    #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+    connected_gso_unsupported: std::sync::atomic::AtomicBool,
 }
 
 impl ObfsUdp {
@@ -1251,6 +1253,8 @@ impl ObfsUdp {
             key,
             #[cfg(any(target_os = "linux", target_os = "android"))]
             source: None,
+            #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+            connected_gso_unsupported: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1271,6 +1275,8 @@ impl ObfsUdp {
             sock: self.sock.clone(),
             key: self.key,
             source: Some(source),
+            #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+            connected_gso_unsupported: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1541,9 +1547,75 @@ impl ObfsUdp {
         let wire = sealed_refs.as_deref().unwrap_or(datagrams);
         self.sock
             .async_io(tokio::io::Interest::WRITABLE, || {
-                crate::transport_core::udp_batch::send_batch(&self.sock, wire, scratch)
+                use crate::transport_core::udp_batch;
+                #[cfg(target_os = "linux")]
+                if wire.len() > 1 {
+                    if let Some(sent) = self.try_client_gso(wire, scratch)? {
+                        return Ok(sent);
+                    }
+                }
+                let sent = udp_batch::send_batch(&self.sock, wire, scratch)?;
+                #[cfg(target_os = "linux")]
+                scratch.note_client_send(sent, 0, 0);
+                Ok(sent)
             })
             .await
+    }
+
+    /// Segment complete wire datagrams on a connected socket. If Linux rejects
+    /// the aggregate, retry the same bytes via the ordinary datagram syscall.
+    #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+    fn try_client_gso(
+        &self,
+        wire: &[&[u8]],
+        scratch: &mut crate::transport_core::udp_batch::BatchScratch,
+    ) -> io::Result<Option<usize>> {
+        use crate::transport_core::udp_batch::{self, SegmentedSend};
+        use std::sync::atomic::Ordering::Relaxed;
+
+        if self.connected_gso_unsupported.load(Relaxed) {
+            return Ok(None);
+        }
+        let result = if let Some((segment, count)) = udp_batch::segment_prefix(wire) {
+            udp_batch::send_segments_to(&self.sock, &wire[..count], segment, None, None).map(
+                |sent| {
+                    Some(SegmentedSend {
+                        requested: count,
+                        sent,
+                        gso_batches: 1,
+                        gso_datagrams: sent,
+                    })
+                },
+            )
+        } else {
+            udp_batch::send_mixed_segments_to(&self.sock, wire, None, None, scratch, wire.len())
+        };
+        match result {
+            Ok(Some(batch)) => {
+                debug_assert!(batch.sent <= batch.requested && batch.requested <= wire.len());
+                scratch.note_client_send(batch.sent, batch.gso_datagrams, batch.gso_batches);
+                Ok(Some(batch.sent))
+            }
+            Ok(None) => Ok(None),
+            Err(error) if error.raw_os_error() == Some(libc::EMSGSIZE) => Ok(None),
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(
+                        libc::EINVAL
+                            | libc::ENOPROTOOPT
+                            | libc::EOPNOTSUPP
+                            | libc::ENOSYS
+                            | libc::EIO
+                    )
+                ) =>
+            {
+                self.connected_gso_unsupported.store(true, Relaxed);
+                log::debug!(target: "qeli_udp_gso", "client UDP GSO unavailable: {error}");
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Batched send for an unconnected server socket. All datagrams target one immutable
@@ -1601,7 +1673,7 @@ impl ObfsUdp {
                         &self.sock,
                         &datagrams[..count],
                         segment,
-                        peer,
+                        Some(peer),
                         self.source,
                     )?;
                     return Ok(Some(SegmentedSend {
@@ -1614,7 +1686,7 @@ impl ObfsUdp {
                 udp_batch::send_mixed_segments_to(
                     &self.sock,
                     datagrams,
-                    peer,
+                    Some(peer),
                     self.source,
                     scratch,
                     mixed_limit,

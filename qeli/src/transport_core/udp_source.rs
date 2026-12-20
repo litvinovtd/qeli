@@ -187,7 +187,7 @@ impl Control {
         Ok(())
     }
 
-    #[cfg(all(target_os = "linux", any(feature = "server", test)))]
+    #[cfg(all(target_os = "linux", any(feature = "server", feature = "client", test)))]
     pub(crate) fn send_segments(
         &mut self,
         source: Option<LocalAddress>,
