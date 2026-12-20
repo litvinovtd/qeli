@@ -664,28 +664,13 @@ mod tests {
     }
 
     async fn handshake_policy_interop_with_rustls(compact: bool) {
-        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-        use std::sync::Arc;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        // On-the-fly self-signed cert for the borrowed domain. The client does not
-        // validate it; rustls just needs a cert to complete the handshake.
-        let gen =
-            rcgen::generate_simple_self_signed(vec!["www.microsoft.com".to_string()]).unwrap();
-        let cert_der = gen.cert.der().clone();
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(gen.signing_key.serialize_der()));
-
-        // TLS 1.3 only, AES-128-GCM only (what our record layer implements).
-        let mut provider = crate::crypto::tls_ring_provider();
-        provider.cipher_suites = vec![rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256];
-        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der], key)
-            .unwrap();
-        config.send_tls13_tickets = 0; // keep the post-handshake stream to app-data only
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        // Exercise the configured production rustls termination path for both
+        // ClientHello policies, including its post-handshake records.
+        let config = super::super::server::make_server_config("www.microsoft.com")
+            .expect("REALITY rustls config");
+        let acceptor = tokio_rustls::TlsAcceptor::from(config);
 
         let (mut client_io, server_io) = tokio::io::duplex(32 * 1024);
         let server = tokio::spawn(async move {

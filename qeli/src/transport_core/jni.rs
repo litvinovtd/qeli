@@ -7,6 +7,7 @@
 
 #![cfg(all(target_os = "android", feature = "transport-core-ffi"))]
 
+use super::config_jni::with_jni_env;
 use super::ffi::{
     qeli_client_abi_version, qeli_client_core_capabilities, qeli_client_free,
     qeli_client_network_plan_result, qeli_client_new, qeli_client_path_command_result,
@@ -16,9 +17,10 @@ use super::ffi::{
     qeli_client_state, qeli_client_stats, qeli_client_stop, QeliClientEvent, QeliClientStats,
     EVENT_V1_SIZE, NO_EVENT, OK,
 };
-use jni::objects::{JByteArray, JClass};
+use jni::objects::{JByteArray, JClass, JLongArray};
+use jni::strings::JNIString;
 use jni::sys::{jbyteArray, jint, jlong, jlongArray};
-use jni::JNIEnv;
+use jni::{jni_str, Env, EnvUnowned};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -131,7 +133,7 @@ fn guard<T>(fallback: T, operation: impl FnOnce() -> T) -> T {
 }
 
 fn udp_reachability_jni<'local>(
-    env: &JNIEnv<'local>,
+    env: &Env<'local>,
     config: &JByteArray<'local>,
     host: &JByteArray<'local>,
     timeout_ms: jint,
@@ -214,7 +216,7 @@ fn event_frame(event: &QeliClientEvent, payload: &[u8]) -> Vec<u8> {
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeAbiVersion(
-    _env: JNIEnv,
+    _env: EnvUnowned,
     _class: JClass,
 ) -> jint {
     qeli_client_abi_version() as jint
@@ -222,7 +224,7 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeAbiVersion(
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeCoreCapabilities(
-    _env: JNIEnv,
+    _env: EnvUnowned,
     _class: JClass,
 ) -> jlong {
     qeli_client_core_capabilities() as jlong
@@ -235,14 +237,14 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeCoreCapabilities(
 /// retries once and returns milliseconds to the first reply (`-1` on any failure).
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeUdpReachability<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     config: JByteArray<'local>,
     host: JByteArray<'local>,
     timeout_ms: jint,
 ) -> jlong {
-    guard(-1, || {
-        udp_reachability_jni(&env, &config, &host, timeout_ms, None)
+    with_jni_env(env, -1, |env| {
+        udp_reachability_jni(env, &config, &host, timeout_ms, None)
     })
 }
 
@@ -250,14 +252,14 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeUdpReachability<'local>
 /// invocation; cancellation drops its Rust future/socket instead of waiting out both retries.
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeUdpReachabilityCancellable<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     config: JByteArray<'local>,
     host: JByteArray<'local>,
     timeout_ms: jint,
     probe_id: jlong,
 ) -> jlong {
-    guard(-1, || {
+    with_jni_env(env, -1, |env| {
         let probe_id = match u64::try_from(probe_id) {
             Ok(value) if value != 0 => value,
             _ => return -1,
@@ -267,7 +269,7 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeUdpReachabilityCancella
             None => return -1,
         };
         udp_reachability_jni(
-            &env,
+            env,
             &config,
             &host,
             timeout_ms,
@@ -278,7 +280,7 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeUdpReachabilityCancella
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeCancelUdpReachability(
-    _env: JNIEnv,
+    _env: EnvUnowned,
     _class: JClass,
     probe_id: jlong,
 ) {
@@ -294,13 +296,13 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeCancelUdpReachability(
 /// Android native-handle convention and never exposes configuration bytes in an exception.
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeNew<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     config: JByteArray<'local>,
     platform_capabilities: jlong,
     event_capacity: jint,
 ) -> jlong {
-    guard(0, || {
+    with_jni_env(env, 0, |env| {
         if event_capacity < 0 {
             return 0;
         }
@@ -328,7 +330,7 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeNew<'local>(
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeStart(
-    _env: JNIEnv,
+    _env: EnvUnowned,
     _class: JClass,
     handle: jlong,
 ) -> jint {
@@ -339,12 +341,12 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeStart(
 /// Dispatchers.IO while its event pump continues to service protect/trust/NetworkPlan ACKs.
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeRunTransport<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     input: JByteArray<'local>,
 ) -> jint {
-    guard(super::ErrorCode::Panic as jint, || {
+    with_jni_env(env, super::ErrorCode::Panic as jint, |env| {
         let bytes = match env.convert_byte_array(&input) {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(_) => return super::ErrorCode::InvalidArgument as jint,
@@ -355,7 +357,7 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeRunTransport<'local>(
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeStop(
-    _env: JNIEnv,
+    _env: EnvUnowned,
     _class: JClass,
     handle: jlong,
 ) -> jint {
@@ -364,12 +366,12 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeStop(
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeSetDeviceId<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     device_id: JByteArray<'local>,
 ) -> jint {
-    guard(super::ErrorCode::Panic as jint, || {
+    with_jni_env(env, super::ErrorCode::Panic as jint, |env| {
         let bytes = match env.convert_byte_array(&device_id) {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(_) => return super::ErrorCode::InvalidArgument as jint,
@@ -381,7 +383,7 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeSetDeviceId<'local>(
 /// Return a non-negative state value or the negative ABI error code.
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeState(
-    _env: JNIEnv,
+    _env: EnvUnowned,
     _class: JClass,
     handle: jlong,
 ) -> jint {
@@ -398,11 +400,11 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeState(
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeStats(
-    env: JNIEnv,
+    env: EnvUnowned,
     _class: JClass,
     handle: jlong,
 ) -> jlongArray {
-    guard(std::ptr::null_mut(), || {
+    with_jni_env(env, std::ptr::null_mut(), |env| {
         let mut stats = QeliClientStats::default();
         let result = unsafe { qeli_client_stats(handle as u64, &mut stats) };
         if result != OK {
@@ -418,11 +420,11 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeStats(
             stats.udp_buffer_grows as jlong,
             stats.udp_recv_buffer_bytes as jlong,
         ];
-        let array = match env.new_long_array(values.len() as jint) {
+        let array = match JLongArray::new(env, values.len()) {
             Ok(array) => array,
             Err(_) => return std::ptr::null_mut(),
         };
-        if env.set_long_array_region(&array, 0, &values).is_err() {
+        if array.set_region(env, 0, &values).is_err() {
             return std::ptr::null_mut();
         }
         array.into_raw()
@@ -433,28 +435,29 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeStats(
 /// libraries omit this optional symbol; Kotlin reports telemetry as unavailable in that case.
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeCarrierDiagnostics(
-    mut env: JNIEnv,
+    env: EnvUnowned,
     _class: JClass,
     handle: jlong,
 ) -> jbyteArray {
-    guard(
+    with_jni_env(
+        env,
         std::ptr::null_mut(),
-        || match super::ffi::carrier_diagnostics(handle as u64) {
+        |env| match super::ffi::carrier_diagnostics(handle as u64) {
             Ok(payload) if payload.len() <= 64 * 1024 => env
                 .byte_array_from_slice(&payload)
                 .map(|array| array.into_raw())
                 .unwrap_or(std::ptr::null_mut()),
             Ok(_) => {
                 let _ = env.throw_new(
-                    "java/lang/IllegalStateException",
-                    "carrier diagnostics exceeded the native size limit",
+                    jni_str!("java/lang/IllegalStateException"),
+                    jni_str!("carrier diagnostics exceeded the native size limit"),
                 );
                 std::ptr::null_mut()
             }
             Err(code) => {
                 let _ = env.throw_new(
-                    "java/lang/IllegalStateException",
-                    format!("carrier diagnostics failed (rc={code})"),
+                    jni_str!("java/lang/IllegalStateException"),
+                    JNIString::from(format!("carrier diagnostics failed (rc={code})")),
                 );
                 std::ptr::null_mut()
             }
@@ -467,7 +470,7 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeCarrierDiagnostics(
 /// IllegalStateException, so Kotlin cannot silently confuse a broken native core with quiescence.
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativePollEvent<'local>(
-    mut env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jbyteArray {
@@ -517,35 +520,38 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativePollEvent<'local>(
         Ok(Some(event_frame(&event, &payload)))
     }));
 
-    match polled {
+    with_jni_env(env, std::ptr::null_mut(), |env| match polled {
         Ok(Ok(None)) => std::ptr::null_mut(),
         Ok(Ok(Some(frame))) => match env.byte_array_from_slice(&frame) {
             Ok(array) => array.into_raw(),
             Err(error) => {
                 let _ = env.throw_new(
-                    "java/lang/IllegalStateException",
-                    format!("cannot allocate native event frame: {error}"),
+                    jni_str!("java/lang/IllegalStateException"),
+                    JNIString::from(format!("cannot allocate native event frame: {error}")),
                 );
                 std::ptr::null_mut()
             }
         },
         Ok(Err(message)) => {
-            let _ = env.throw_new("java/lang/IllegalStateException", message);
+            let _ = env.throw_new(
+                jni_str!("java/lang/IllegalStateException"),
+                JNIString::from(message),
+            );
             std::ptr::null_mut()
         }
         Err(_) => {
             let _ = env.throw_new(
-                "java/lang/IllegalStateException",
-                "nativePollEvent panicked",
+                jni_str!("java/lang/IllegalStateException"),
+                jni_str!("nativePollEvent panicked"),
             );
             std::ptr::null_mut()
         }
-    }
+    })
 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeSetTunFd(
-    _env: JNIEnv,
+    _env: EnvUnowned,
     _class: JClass,
     handle: jlong,
     generation: jlong,
@@ -558,12 +564,12 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeSetTunFd(
 /// stable ABI error code. The JSON bytes are wiped after the C ABI has copied the plan.
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativePublishHandshakeNetwork<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     input: JByteArray<'local>,
 ) -> jlong {
-    guard(super::ErrorCode::Panic as jlong, || {
+    with_jni_env(env, super::ErrorCode::Panic as jlong, |env| {
         let bytes = match env.convert_byte_array(&input) {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(_) => return super::ErrorCode::InvalidArgument as jlong,
@@ -587,14 +593,14 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativePublishHandshakeNetwork
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeNetworkPlanResult<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     generation: jlong,
     result_code: jint,
     reason: JByteArray<'local>,
 ) -> jint {
-    guard(super::ErrorCode::Panic as jint, || {
+    with_jni_env(env, super::ErrorCode::Panic as jint, |env| {
         let bytes = match env.convert_byte_array(&reason) {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(_) => return super::ErrorCode::InvalidArgument as jint,
@@ -621,12 +627,12 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeNetworkPlanResult<'loca
 /// bind/protect/commit adapter has been supplied through the platform capability mask.
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativePathUpdate<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     input: JByteArray<'local>,
 ) -> jlong {
-    guard(super::ErrorCode::Panic as jlong, || {
+    with_jni_env(env, super::ErrorCode::Panic as jlong, |env| {
         let bytes = match env.convert_byte_array(&input) {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(_) => return super::ErrorCode::InvalidArgument as jlong,
@@ -650,7 +656,7 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativePathUpdate<'local>(
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativePathCommandResult<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     generation: jlong,
@@ -659,7 +665,7 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativePathCommandResult<'loca
     result_code: jint,
     reason: JByteArray<'local>,
 ) -> jint {
-    guard(super::ErrorCode::Panic as jint, || {
+    with_jni_env(env, super::ErrorCode::Panic as jint, |env| {
         let bytes = match env.convert_byte_array(&reason) {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(_) => return super::ErrorCode::InvalidArgument as jint,
@@ -685,14 +691,14 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativePathCommandResult<'loca
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeSocketProtectResult<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     request_sequence: jlong,
     result_code: jint,
     reason: JByteArray<'local>,
 ) -> jint {
-    guard(super::ErrorCode::Panic as jint, || {
+    with_jni_env(env, super::ErrorCode::Panic as jint, |env| {
         let bytes = match env.convert_byte_array(&reason) {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(_) => return super::ErrorCode::InvalidArgument as jint,
@@ -716,14 +722,14 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeSocketProtectResult<'lo
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeServerIdentityResult<'local>(
-    env: JNIEnv<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     request_sequence: jlong,
     result_code: jint,
     reason: JByteArray<'local>,
 ) -> jint {
-    guard(super::ErrorCode::Panic as jint, || {
+    with_jni_env(env, super::ErrorCode::Panic as jint, |env| {
         let bytes = match env.convert_byte_array(&reason) {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(_) => return super::ErrorCode::InvalidArgument as jint,
@@ -747,7 +753,7 @@ pub extern "system" fn Java_com_qeli_TransportCore_nativeServerIdentityResult<'l
 
 #[no_mangle]
 pub extern "system" fn Java_com_qeli_TransportCore_nativeFree(
-    _env: JNIEnv,
+    _env: EnvUnowned,
     _class: JClass,
     handle: jlong,
 ) -> jint {
