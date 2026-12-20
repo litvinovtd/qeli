@@ -93,12 +93,12 @@ impl Cipher {
     }
 }
 
-/// Linux server record sealing with the already linked AEAD provider.
+/// Record AEAD using the provider linked into Linux server builds.
 #[cfg(all(feature = "server", target_os = "linux"))]
-pub(crate) struct ServerRecordSealer(std::mem::MaybeUninit<ring::aead::LessSafeKey>);
+pub(crate) struct RingRecordAead(std::mem::MaybeUninit<ring::aead::LessSafeKey>);
 
 #[cfg(all(feature = "server", target_os = "linux"))]
-impl ServerRecordSealer {
+impl RingRecordAead {
     pub(crate) fn new(key: &[u8; KEY_SIZE]) -> Self {
         let key = ring::aead::UnboundKey::new(&ring::aead::CHACHA20_POLY1305, key)
             .expect("valid ChaCha20-Poly1305 key length");
@@ -124,10 +124,29 @@ impl ServerRecordSealer {
         out.copy_from_slice(tag.as_ref());
         Ok(out)
     }
+
+    pub(crate) fn open(
+        &self,
+        nonce: &[u8; NONCE_SIZE],
+        buffer: &mut [u8],
+        tag: &[u8; TAG_SIZE],
+    ) -> Result<(), CryptoError> {
+        // SAFETY: new initializes the key, and it remains initialized until Drop.
+        let key = unsafe { self.0.assume_init_ref() };
+        key.open_in_place_separate_tag(
+            ring::aead::Nonce::assume_unique_for_key(*nonce),
+            ring::aead::Aad::empty(),
+            ring::aead::Tag::from(*tag),
+            buffer,
+            0..,
+        )
+        .map(|_| ())
+        .map_err(|_| CryptoError::DecryptFailed)
+    }
 }
 
 #[cfg(all(feature = "server", target_os = "linux"))]
-impl Drop for ServerRecordSealer {
+impl Drop for RingRecordAead {
     fn drop(&mut self) {
         use zeroize::Zeroize;
 

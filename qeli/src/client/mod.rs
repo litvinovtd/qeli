@@ -12186,7 +12186,8 @@ pub(crate) async fn run_udp_tunnel(
     let rx_data_frag_key = derive_data_frag_key(&server_to_client);
     let tx_data_frag_key = derive_data_frag_key(&client_to_server);
     let mut client_rx = PacketCodec::new(server_to_client);
-    let mut client_tx = PacketCodec::new(client_to_server);
+    let mut client_tx =
+        PacketCodec::new_with_native_aead(client_to_server, crate::protocol::packet::Framing::Tls);
 
     // Same transcript the server bound the proof to. Order must match
     // server/udp_handler.rs: ClientHello, ServerHello, Cert, Finished.
