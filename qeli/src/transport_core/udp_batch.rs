@@ -335,11 +335,9 @@ mod imp {
         peer: SocketAddr,
         source: Option<super::super::udp_source::LocalAddress>,
         scratch: &mut BatchScratch,
+        mixed_limit: usize,
     ) -> io::Result<Option<SegmentedSend>> {
-        // Mixed batches can emit a number of separate skbs in one syscall.
-        // Bound that burst separately from the equal-length single-skb path.
-        const MIXED_BATCH: usize = MAX_BATCH / 2;
-        let count = datagrams.len().min(scratch.capacity()).min(MIXED_BATCH);
+        let count = datagrams.len().min(scratch.capacity()).min(mixed_limit);
         let datagrams = &datagrams[..count];
         let mut group_ends = [0; MAX_BATCH];
         let mut groups = 0;
@@ -767,8 +765,8 @@ mod tests {
             .map(|(index, len)| vec![index as u8; len])
             .collect::<Vec<_>>();
         let datagrams = payloads.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        let mut scratch = BatchScratch::new(4);
-        let first = send_mixed_segments_to(&sender, &datagrams, peer, None, &mut scratch);
+        let mut scratch = BatchScratch::new(MAX_BATCH);
+        let first = send_mixed_segments_to(&sender, &datagrams, peer, None, &mut scratch, 4);
         let SegmentedSend {
             requested,
             sent,
@@ -788,9 +786,16 @@ mod tests {
             Err(error) => panic!("mixed segmentation failed: {error}"),
         };
         assert_eq!((requested, sent, gso_batches, gso_datagrams), (4, 4, 1, 3));
-        let second = send_mixed_segments_to(&sender, &datagrams[sent..], peer, None, &mut scratch)
-            .unwrap()
-            .unwrap();
+        let second = send_mixed_segments_to(
+            &sender,
+            &datagrams[sent..],
+            peer,
+            None,
+            &mut scratch,
+            MAX_BATCH,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             (second.sent, second.gso_batches, second.gso_datagrams),
             (3, 1, 2)

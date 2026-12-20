@@ -205,13 +205,14 @@ async fn send_udp_downlink_batch(
     scratch: &mut crate::transport_core::udp_batch::BatchScratch,
     gso_disabled_epoch: &mut Option<u64>,
     counters: &super::tun_metrics::UdpDownlink,
+    mixed_limit: usize,
 ) -> (usize, std::io::Result<usize>) {
     // Framing has already produced complete wire datagrams. Segmentation can
     // group those datagrams without changing their bytes or boundaries.
     if *gso_disabled_epoch != Some(egress.path_epoch) {
         match egress
             .socket
-            .send_segmented_to(datagrams, egress.peer, scratch)
+            .send_segmented_to(datagrams, egress.peer, scratch, mixed_limit)
             .await
         {
             Ok(Some(batch)) => {
@@ -6016,6 +6017,14 @@ async fn handle_udp_auth(
                     });
                     let wire_records = wrapped.as_deref().unwrap_or(encrypted_records);
                     let mut datagrams = [&[] as &[u8]; crate::transport_core::udp_batch::MAX_BATCH];
+                    // Bound mixed bursts under light load. When the writer is a full
+                    // batch behind, send the already-encoded batch with fewer syscalls.
+                    #[cfg(target_os = "linux")]
+                    let mixed_limit = if writer_rx.len() >= datagrams.len() {
+                        datagrams.len()
+                    } else {
+                        datagrams.len() / 2
+                    };
                     while batch_sent < wire_records.len() {
                         // Each datagram here is a complete record. Leave unsent records
                         // for the per-record path if PMTU changed between batch calls.
@@ -6031,7 +6040,7 @@ async fn handle_udp_auth(
                         let send_started=std::time::Instant::now();
                         #[cfg(target_os = "linux")]
                         let (requested, sent) = send_udp_downlink_batch(
-                            &egress, datagrams, &mut udp_send_scratch, &mut gso_disabled_epoch, udp_downlink,
+                            &egress, datagrams, &mut udp_send_scratch, &mut gso_disabled_epoch, udp_downlink, mixed_limit,
                         ).await;
                         #[cfg(target_os = "android")]
                         let (requested, sent) = (datagrams.len(), egress.socket.send_batch_to(datagrams, egress.peer, &mut udp_send_scratch).await);
@@ -6567,6 +6576,7 @@ mod tests {
             &mut scratch,
             &mut disabled_epoch,
             &metrics.udp_downlink,
+            MAX_BATCH / 2,
         )
         .await;
         assert_eq!(requested, wire.len());

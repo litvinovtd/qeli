@@ -1586,6 +1586,7 @@ impl ObfsUdp {
         datagrams: &[&[u8]],
         peer: std::net::SocketAddr,
         scratch: &mut crate::transport_core::udp_batch::BatchScratch,
+        mixed_limit: usize,
     ) -> io::Result<Option<crate::transport_core::udp_batch::SegmentedSend>> {
         use crate::transport_core::udp_batch::{self, SegmentedSend};
 
@@ -1610,7 +1611,14 @@ impl ObfsUdp {
                         gso_datagrams: sent,
                     }));
                 }
-                udp_batch::send_mixed_segments_to(&self.sock, datagrams, peer, self.source, scratch)
+                udp_batch::send_mixed_segments_to(
+                    &self.sock,
+                    datagrams,
+                    peer,
+                    self.source,
+                    scratch,
+                    mixed_limit,
+                )
             })
             .await
     }
