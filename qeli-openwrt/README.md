@@ -885,10 +885,10 @@ feed. CI точного среза, проверки архитектур и с�
 
 ### 0.8.8 candidate source pin
 
-The feed pins `a7b118f55092af5e10f8c2c1bb256b3ef0ee661c`. Two stock OpenWrt SDK 24.10.4 Git exports with
+The feed pins `9bee388722a2b6fc4024b56f2d1c4e46e1c99667`. Two stock OpenWrt SDK 24.10.4 Git exports with
 empty download directories and distinct private mirror URLs produced the
-same `qeli-0.8.8.tar.zst` (37,404,748 bytes), SHA-256
-`8027aa0c7be4ee989f675d5467f1be1606860f56ca49fc2801db955546a117eb`. SDK `prepare` matched all 3,961 tracked
+same `qeli-0.8.8.tar.zst` (37,407,055 bytes), SHA-256
+`3ecc4c70bf65c96bff0dd22d9d4cdc643a3430141fa0de98081927e2d6cbd9ad`. SDK `prepare` matched all 3,961 tracked
 files. The public source URL is unchanged. This check covers the archive,
 not an IPK build or an in-device update.
 

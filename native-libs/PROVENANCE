@@ -7,8 +7,8 @@ the GUI clients silently carried an older realtls/FFI core than the repository d
 Nothing in review or CI could have caught that. This file records what the current
 binaries were actually built from, so the question has an answer.
 
-source-digest : df8b692e927875953d22458c16c9112f8f4b0a344863ff42598153b8d53ac9ee
-base-commit   : a7b118f55092af5e10f8c2c1bb256b3ef0ee661c
+source-digest : 9cc33f7420654cabc80061eac1e74e2e082738c7c2ed1acac40713a90cd340d8
+base-commit   : 9bee388722a2b6fc4024b56f2d1c4e46e1c99667
 dirty-sources : 0 file(s) modified vs base-commit at build time
 built-on      : VM302 (qeli-build); independent Windows/macOS and Android A/B jobs; execution timestamps are retained in build journals
 toolchain     : pinned inventories in native-libs/reproducibility/{desktop,android}.json
@@ -86,5 +86,6 @@ to the source in this tree and must be rebuilt before release.
 
 
 
-recorded-at   : 2026-12-21T12:05:31.787523+00:00 (provenance refresh, not compilation time)
-source-epoch  : desktop=1797853339, android=1797853339 (reproducibility input, not build time)
+
+recorded-at   : 2026-12-21T14:54:26.500109+00:00 (provenance refresh, not compilation time)
+source-epoch  : desktop=1797862580, android=1797862580 (reproducibility input, not build time)
