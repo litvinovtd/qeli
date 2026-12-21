@@ -93,6 +93,10 @@ async function main() {
     assert.equal(model.showsRealityHttp2, true);
     assert.equal(model.showsFakeTlsName, false);
     assert.equal(model.showsTlsFragmentation, false);
+    profile.obfuscation.mode = 'reality-tls';
+    profile.obfuscation.tls.reality_proxy.real_tls = false;
+    assert.equal(model.showsRealityHttp2, false);
+    assert.equal(model.showsTlsFragmentation, true, 'legacy REALITY still uses fake-TLS');
     profile.obfuscation.mode = 'obfs';
     assert.equal(model.showsRealitySettings, false);
     assert.equal(model.showsFakeTlsName, false);
@@ -120,7 +124,7 @@ async function main() {
       name:'vpn', settings_source:'running', endpoint:{transport:'udp'},
       saved_settings:{endpoint:{transport:'tcp'}, dns:{enabled:true}}, pending_restart:true,
       dns:{enabled:false, listen:'10.9.0.1', listen_ipv6:'fd42::1', push_servers:['1.1.1.1']},
-      wire:{mode:'fake-tls'}, tunnel:{ip_mode:'dual'},
+      wire:{mode:'fake-tls', tls_fragmentation_applicable:false}, tunnel:{ip_mode:'dual'},
       packet_path:{drops:{kernel:0}, tun:{reader_queue_peak:1}, buffers:[{receive_normalized_bytes:32768}]},
     };
     model.profiles = [profile];
@@ -138,6 +142,11 @@ async function main() {
     assert.match(html, />Packets dropped by server<\/dt>/);
 
     profile.endpoint.transport = 'tcp';
+    assert.equal(rowVisible(html, model, 'TLS record fragmentation'), false, 'the fake-tls name can still use genuine TLS');
+    profile.wire = {mode:'reality-tls', tls_fragmentation_applicable:true};
+    assert.equal(rowVisible(html, model, 'TLS record fragmentation'), true, 'legacy REALITY uses fake-TLS');
+    delete profile.wire.tls_fragmentation_applicable;
+    assert.equal(rowVisible(html, model, 'TLS record fragmentation'), false, 'an older worker cannot confirm applicability');
     profile.dns.enabled = true;
     profile.dns.push_servers = [];
     assert.equal(model.pushedDnsLabel, 'Use the profile DNS proxy');
@@ -177,10 +186,30 @@ async function main() {
     assert.equal(rowVisible(html, model, 'UDP kernel drops'), false);
     profile.connected = false;
     assert.equal(model.clientWire(profile).proto, 'udp');
+    assert.equal(model.diagnosticProtocolLabel, '');
     assert.equal(rowVisible(html, model, 'UDP kernel drops'), false);
+    assert.equal(rowVisible(html, model, 'Multipath'), false);
+    profile.proto = 'tcp';
+    profile.diagnostics.wire_proto = 'udp';
+    assert.equal(model.diagnosticProtocolLabel, 'UDP');
+    assert.equal(rowVisible(html, model, 'UDP kernel drops'), true);
     assert.equal(rowVisible(html, model, 'Multipath'), false);
     assert.match(html, /Last session snapshot/);
     assert.match(html, /x-show="profileIssue\(diagProfile\)"/);
+  });
+
+  await check('outbound UDP forms cannot select TCP-only modes and preserve their other draft fields', () => {
+    const {model, html} = component('client.html', 'clientPage');
+    assert.match(html, /<option :disabled="form.proto === 'udp'">reality-tls<\/option>/);
+    assert.match(html, /<option :disabled="form.proto === 'udp'">plain<\/option>/);
+    for (const [mode, expected] of [['plain', 'fake-tls'], ['reality-tls', 'fake-tls'], ['obfs', 'obfs']]) {
+      Object.assign(model.form, {proto:'udp', mode, sni:'fixture.example', rsid:'0011223344556677', front:'none'});
+      model.onClientTransportChange();
+      assert.equal(model.form.mode, expected);
+      assert.equal(model.form.sni, 'fixture.example');
+      assert.equal(model.form.rsid, '0011223344556677');
+      assert.equal(model.form.front, 'none');
+    }
   });
 
   await check('inline remove buttons share the DNS field size and an accessible name', () => {

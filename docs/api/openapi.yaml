@@ -10003,6 +10003,9 @@ components:
               type: boolean
             fragmentation:
               type: boolean
+            tls_fragmentation_applicable:
+              type: boolean
+              description: Whether the profile uses the TCP fake-TLS handshake, including the REALITY compatibility path.
             heartbeat:
               type: boolean
             heartbeat_interval_ms:
@@ -12933,6 +12936,12 @@ components:
                             const: 1
                           profile:
                             type: string
+                          wire_proto:
+                            type: string
+                            enum:
+                            - tcp
+                            - udp
+                            description: Transport of this diagnostic snapshot, when the client was started by the supervisor.
                           state:
                             type: string
                           updated_at_ms:

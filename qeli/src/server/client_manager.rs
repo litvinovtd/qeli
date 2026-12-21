@@ -343,6 +343,7 @@ impl ClientManager {
             .env("QELI_CLIENT_STATUS", status)
             .env("QELI_CLIENT_PROFILE", name)
             .env("QELI_CLIENT_ATTEMPT", &attempt)
+            .env("QELI_CLIENT_STATUS_PROTO", &config.server.protocol)
             .stdin(Stdio::from(startup))
             .kill_on_drop(true);
         let capture = LogCapture::start(&mut command, Path::new(&log))?;

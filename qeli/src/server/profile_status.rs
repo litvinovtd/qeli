@@ -14,6 +14,13 @@ pub(crate) struct View {
 
 impl View {
     pub fn from_config(profile: &ProfileConfig) -> Self {
+        let reality = &profile.obfuscation.tls.reality_proxy;
+        let tls_fragmentation_applicable = profile.bind.transport == "tcp"
+            && matches!(
+                profile.obfuscation.mode.as_str(),
+                "fake-tls" | "reality-tls"
+            )
+            && !(reality.enabled && reality.real_tls);
         Self {
             name: profile.name.clone(),
             enabled: profile.enabled,
@@ -64,6 +71,7 @@ impl View {
                     "fronting": profile.obfuscation.fronting,
                     "padding": profile.obfuscation.padding.enabled,
                     "fragmentation": profile.obfuscation.fragmentation.enabled,
+                    "tls_fragmentation_applicable": tls_fragmentation_applicable,
                     "heartbeat": profile.obfuscation.heartbeat.enabled,
                     "heartbeat_interval_ms": profile.obfuscation.heartbeat.interval_ms,
                     "shaping": profile.obfuscation.traffic_shaping.enabled,
@@ -114,13 +122,21 @@ impl View {
         if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
             return None;
         }
+        let mut shape = Self::from_config(&ProfileConfig::baseline()).fields;
+        // An older worker can still report all its settings. The UI will just
+        // omit this row when the worker cannot confirm its applicability.
+        if raw["settings"]["wire"]
+            .get("tls_fragmentation_applicable")
+            .is_none()
+        {
+            shape["wire"]
+                .as_object_mut()?
+                .remove("tls_fragmentation_applicable");
+        }
         Some(Self {
             name: name.into(),
             enabled: raw["enabled"].as_bool()?,
-            fields: select_fields(
-                &raw["settings"],
-                &Self::from_config(&ProfileConfig::baseline()).fields,
-            )?,
+            fields: select_fields(&raw["settings"], &shape)?,
         })
     }
 }
@@ -306,6 +322,34 @@ pub(crate) fn rows(saved: &ServerConfig, live: Option<&Snapshot>) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tls_fragmentation_visibility_uses_the_effective_handshake() {
+        let mut profile = ProfileConfig::baseline();
+        profile.bind.transport = "tcp".into();
+        profile.obfuscation.tls.reality_proxy.enabled = true;
+        for mode in ["fake-tls", "reality-tls"] {
+            profile.obfuscation.mode = mode.into();
+            for real_tls in [false, true] {
+                profile.obfuscation.tls.reality_proxy.real_tls = real_tls;
+                let view = View::from_config(&profile);
+                assert_eq!(
+                    view.fields["wire"]["tls_fragmentation_applicable"].as_bool(),
+                    Some(!real_tls)
+                );
+            }
+        }
+        let view = View::from_config(&profile);
+        let mut old = view.wire();
+        old["settings"]["wire"]
+            .as_object_mut()
+            .unwrap()
+            .remove("tls_fragmentation_applicable");
+        let projected = View::from_wire(&old).unwrap();
+        assert!(projected.fields["wire"]
+            .get("tls_fragmentation_applicable")
+            .is_none());
+    }
 
     fn config() -> ServerConfig {
         let mut config = ServerConfig::default();

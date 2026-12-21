@@ -2085,8 +2085,7 @@ function configPage() {
       return this.showsRealitySettings && proxy?.enabled === true && proxy.real_tls === true;
     },
     get showsTlsFragmentation() {
-      return this.profileUsesTransport('tcp') &&
-        this.cfg.profiles[this.activeTab].obfuscation?.mode === 'fake-tls' && !this.showsRealityHttp2;
+      return this.showsRealitySettings && !this.showsRealityHttp2;
     },
     onTransportChange(pi) {
       const p = this.cfg.profiles?.[pi];

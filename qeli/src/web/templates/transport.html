@@ -303,8 +303,8 @@
                 <dt x-show="isUdpProfile">QUIC</dt>
                 <dd x-show="isUdpProfile" x-text="yesNo(selectedProfile.wire.quic)"></dd>
                 <dt>Heartbeat</dt><dd x-text="selectedProfile.wire.heartbeat ? selectedProfile.wire.heartbeat_interval_ms + ' ms' : qeliT('Disabled')"></dd>
-                <dt x-show="isTcpProfile && selectedProfile.wire.mode === 'fake-tls'">TLS record fragmentation</dt>
-                <dd x-show="isTcpProfile && selectedProfile.wire.mode === 'fake-tls'" x-text="yesNo(selectedProfile.wire.fragmentation)"></dd>
+                <dt x-show="selectedProfile.wire.tls_fragmentation_applicable === true">TLS record fragmentation</dt>
+                <dd x-show="selectedProfile.wire.tls_fragmentation_applicable === true" x-text="yesNo(selectedProfile.wire.fragmentation)"></dd>
                 <dt>Traffic shaping</dt><dd x-text="yesNo(selectedProfile.wire.shaping)"></dd>
               </dl>
             </section>

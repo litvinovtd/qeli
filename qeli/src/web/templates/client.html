@@ -116,7 +116,7 @@
         <div class="min-w-0">
           <h2 id="client-diag-title" class="text-base font-semibold">Transport diagnostics</h2>
           <div class="transport-profile-address">
-            <span class="badge dui-badge dui-badge-sm" x-show="clientWire(diagProfile).proto" :class="clientWire(diagProfile).proto === 'udp' ? 'badge-udp' : 'badge-tcp'"
+            <span class="badge dui-badge dui-badge-sm" x-show="diagnosticProtocol" :class="diagnosticProtocol === 'udp' ? 'badge-udp' : 'badge-tcp'"
                   x-text="diagnosticProtocolLabel" data-i18n-skip></span>
             <code x-text="diagProfile ? diagProfile.name : ''" data-i18n-skip></code>
           </div>
@@ -290,7 +290,7 @@
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">Wire mode</label>
-                <select x-model="form.mode" class="inp dui-select dui-select-sm"><option>fake-tls</option><option>reality-tls</option><option>obfs</option><option>plain</option></select>
+                <select x-model="form.mode" class="inp dui-select dui-select-sm"><option>fake-tls</option><option :disabled="form.proto === 'udp'">reality-tls</option><option>obfs</option><option :disabled="form.proto === 'udp'">plain</option></select>
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">User</label>
@@ -493,7 +493,10 @@ function clientPage() {
     },
     formOpen: false,
     formConverting: false,
-    onClientTransportChange() { if (this.form.proto !== 'udp') this.form.quic = false; },
+    onClientTransportChange() {
+      if (this.form.proto !== 'udp') this.form.quic = false;
+      else if (['plain', 'reality-tls'].includes(this.form.mode)) this.form.mode = 'fake-tls';
+    },
     peerDirectSupported: '{{client_peer_direct_supported}}' === 'true',
     form: { saving:false, editing:false, rawMode:false, raw:'', revision:null, name:'', server:'', proto:'tcp', mode:'fake-tls', user:'', pass:'', dev:'', key:'', sni:'', rsid:'', obfs_key:'', front:'websocket', awg:false, jc:0, jmin:40, jmax:300, quic:false, ipv6:'auto', include:'', exclude:'', lan_subnet_ipv6:'', allow_ipv4_leak:false, allow_ipv6_leak:false, gateway:false, route_local:false, peer_direct:false, peer_direct_idle:false, autostart:false },
     blankForm() { return { saving:false, editing:false, rawMode:false, raw:'', revision:null, name:'', server:'', proto:'tcp', mode:'fake-tls', user:'', pass:'', dev:'', key:'', sni:'', rsid:'', obfs_key:'', front:'websocket', awg:false, jc:0, jmin:40, jmax:300, quic:false, ipv6:'auto', include:'', exclude:'', lan_subnet_ipv6:'', allow_ipv4_leak:false, allow_ipv6_leak:false, gateway:false, route_local:false, peer_direct:false, peer_direct_idle:false, autostart:false }; },
@@ -624,12 +627,15 @@ function clientPage() {
     clientWire(profile) {
       return (profile?.connected ? profile.running_wire : profile) || {};
     },
-    get diagnosticProtocolLabel() { return this.clientWire(this.diagProfile).proto?.toUpperCase() || ''; },
+    get diagnosticProtocol() {
+      const profile = this.diagProfile;
+      const proto = profile?.connected ? profile.running_wire?.proto : profile?.diagnostics?.wire_proto;
+      return proto === 'tcp' || proto === 'udp' ? proto : null;
+    },
+    get diagnosticProtocolLabel() { return this.diagnosticProtocol?.toUpperCase() || ''; },
     diagnosticUsesTransport(transport) {
-      // Old snapshots don't record the transport. Don't label their counters
-      // using an INI that may have been edited after the process was started.
-      return this.diagProfile?.connected === true && !!this.diagProfile.diagnostics &&
-        this.diagProfile.running_wire?.proto === transport;
+      // Do not guess the transport of a legacy snapshot from the current INI.
+      return !!this.diagProfile?.diagnostics && this.diagnosticProtocol === transport;
     },
     diagValue(path, fallback = '—') {
       let value = this.diagProfile && this.diagProfile.diagnostics;
