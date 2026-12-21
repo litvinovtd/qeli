@@ -16,8 +16,12 @@ internal object PingPolicy {
         else -> UNREACHABLE
     }
     fun reachable(value: Long?) = value != null && (value >= 0 || value == CONNECTED_WITHOUT_RTT)
-    fun <T> tunnelNetwork(networks: Iterable<T>, isVpn: (T) -> Boolean, hasOwnAddress: (T) -> Boolean): T? =
-        networks.filter { isVpn(it) && hasOwnAddress(it) }.singleOrNull()
+    fun <T> tunnelNetwork(
+        networks: Iterable<T>,
+        isVpn: (T) -> Boolean,
+        hasOwnAddress: (T) -> Boolean,
+        matchesPublishedNetwork: (T) -> Boolean = { true },
+    ): T? = networks.filter { matchesPublishedNetwork(it) && isVpn(it) && hasOwnAddress(it) }.singleOrNull()
 }
 
 /** UI-thread ledger: a slow older tap must never overwrite a newer probe result. */

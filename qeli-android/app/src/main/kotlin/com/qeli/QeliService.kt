@@ -78,7 +78,9 @@ class VpnServiceImpl : VpnService() {
     // reconnect fallback instead of waiting for their dead-connection timeout.
     @Volatile private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var screenReceiver: BroadcastReceiver? = null
-    private var wakeReconnectJob: Job? = null
+    @Volatile private var wakeReconnectJob: Job? = null
+    @Volatile private var wakeProbeSession: WakeProbeSession? = null
+    private var wakeCalibrationJob: Job? = null
     @Volatile private var roamingUpdateJob: Job? = null
     @Volatile private var carrierReplacementJob: Job? = null
     private val waitingForCarrierReplacement = AtomicBoolean(false)
@@ -159,6 +161,16 @@ class VpnServiceImpl : VpnService() {
     private var recoveryRecordArmed = false
 
     private class ServerKickException(message: String) : IllegalStateException(message)
+
+    private class WakeProbeSession(
+        val core: TransportCore,
+        val attempt: AndroidCarrierAttempt<Network>,
+        val generation: Long,
+        val vpnNetworkHandle: Long,
+        val localIp: String,
+        val gateway: String,
+        val check: AndroidWakeCheck = AndroidWakeCheck(),
+    )
 
     companion object {
         private const val MAX_CARRIER_DNS_REQUESTS = 2
@@ -1638,6 +1650,9 @@ class VpnServiceImpl : VpnService() {
                         plan.tunnelGateway,
                         plan.addresses.joinToString { "${it.address}/${it.prefixLength}" },
                     )
+                    activeCarrierAttempt?.let { attempt ->
+                        prepareWakeProbe(scope, core, attempt, plan, network)
+                    }
                     releaseTunnelWakeLock()
                     broadcastLog(
                         "Android VPN CONNECTED: generation=${plan.generation} " +
@@ -1829,7 +1844,10 @@ class VpnServiceImpl : VpnService() {
             runNativeTransportOnCarrier(core, config, carrierGeneration, attempt)
         } finally {
             synchronized(this) {
-                if (activeCarrierAttempt === attempt) activeCarrierAttempt = null
+                if (activeCarrierAttempt === attempt) {
+                    activeCarrierAttempt = null
+                    clearWakeProbeSession()
+                }
             }
         }
     }
@@ -2777,6 +2795,7 @@ class VpnServiceImpl : VpnService() {
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> {
                         screenOffAt = SystemClock.elapsedRealtime()
+                        wakeReconnectJob?.cancel()
                         debugLog("Screen turned off")
                     }
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
@@ -2808,13 +2827,56 @@ class VpnServiceImpl : VpnService() {
         }
     }
 
-    /** Wait for the physical link to be usable after screen-on, then replace the native
-     * generation while retaining the fail-closed TUN. A screen-off interval can age
-     * the carrier or its NAT state even when no CPU suspend was detected. */
+    /** Calibrate once after publication; some servers or per-app policies never pass ICMP.
+     * An unconfirmed gateway can prove a live path, but silence alone then proves nothing. */
+    private fun prepareWakeProbe(
+        scope: CoroutineScope,
+        core: TransportCore,
+        attempt: AndroidCarrierAttempt<Network>,
+        plan: TransportCoreNetworkPlan,
+        vpnNetworkHandle: Long,
+    ) {
+        clearWakeProbeSession()
+        if (activeConfig?.reconnectEnabled != true || plan.tunnelGateway.isBlank()) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val session = WakeProbeSession(
+            core, attempt, plan.generation, vpnNetworkHandle, plan.tunnelAddress, plan.tunnelGateway,
+        )
+        wakeProbeSession = session
+        wakeCalibrationJob = scope.launch {
+            if (!isCurrentWakeProbe(session)) return@launch
+            val result = probeWakeGateway(cm, session, AndroidWakeCheck.PROBE_TIMEOUT_MS)
+            if (isCurrentWakeProbe(session)) session.check.observe(result)
+        }
+    }
+
+    private fun isCurrentWakeProbe(session: WakeProbeSession): Boolean =
+        wakeProbeSession === session && !stopping && !userRequestedDisconnect &&
+            !pausedByTrustedWifi && !trustedPauseInFlight && liveStatus == STATUS_CONNECTED &&
+            transportCore === session.core && activeCarrierAttempt === session.attempt &&
+            !session.attempt.invalidated && activePlanGeneration == session.generation
+
+    private suspend fun probeWakeGateway(
+        cm: ConnectivityManager,
+        session: WakeProbeSession,
+        timeoutMs: Int,
+    ): TunnelEchoResult = TunnelPing.probe(
+        cm, session.localIp, session.gateway, timeoutMs, session.vpnNetworkHandle,
+    )
+
+    @Synchronized
+    private fun clearWakeProbeSession() {
+        wakeProbeSession = null
+        wakeCalibrationJob?.cancel()
+        wakeCalibrationJob = null
+    }
+
+    /** A usable physical link does not prove that the *existing* carrier survived the nap. */
     private fun scheduleWakeReconnect(screenOffMs: Long) {
         // Wake also helps a reconnect already waiting for the same physical Network.
         carrierGate.signalChange()
         if (screenOffMs < 1_000L || liveStatus != STATUS_CONNECTED) return
+        val sessionAtWake = wakeProbeSession
         wakeReconnectJob?.cancel()
         wakeReconnectJob = coroutineScope?.launch {
             val cm = getSystemService(ConnectivityManager::class.java) ?: return@launch
@@ -2825,14 +2887,6 @@ class VpnServiceImpl : VpnService() {
                 delay(250)
             }
             if (liveStatus == STATUS_CONNECTED) {
-                // Only cycle the tunnel if the physical path actually CHANGED while the screen
-                // was off. Reconnecting on every wake tore down healthy tunnels dozens of times
-                // an hour on a normally-used phone, and each cycle costs a full handshake plus —
-                // until the fix below — a step of reconnect backoff, so a user who merely checks
-                // their phone often ended up with the tunnel down more than up. A path that died
-                // silently (NAT rebinding, a dozing AP) does NOT change this signature, but the
-                // data plane's own dead-link detector notices it within seconds and reconnects,
-                // so nothing is lost by waiting for real evidence instead of guessing.
                 val net = currentNetwork ?: return@launch
                 // The screen-wake budget expiring does not make an APIPA-only link usable.
                 // Network callbacks and transport liveness still handle a real outage.
@@ -2840,6 +2894,10 @@ class VpnServiceImpl : VpnService() {
                 val signature = physicalNetworkSignature(cm, net)
                 val before = networkSignatures[net]
                 if (signature == before) {
+                    if (screenOffMs >= AndroidWakeCheck.MIN_SCREEN_OFF_MS && sessionAtWake != null) {
+                        checkWakeGateway(cm, sessionAtWake, net, signature, screenOffMs)
+                        return@launch
+                    }
                     broadcastLog(
                         "Device woke after ${screenOffMs / 1000}s screen-off — same network, " +
                             "keeping the tunnel"
@@ -2855,6 +2913,45 @@ class VpnServiceImpl : VpnService() {
                 // that follow the reconnect do not read as yet another change.
                 networkSignatures[net] = signature
                 switchedNetwork("Device woke after ${screenOffMs / 1000}s screen-off", wake = true)
+            }
+        }
+    }
+
+    private suspend fun checkWakeGateway(
+        cm: ConnectivityManager,
+        session: WakeProbeSession,
+        network: Network,
+        signature: AndroidPhysicalNetworkSignature,
+        screenOffMs: Long,
+    ) {
+        val owner = currentCoroutineContext()[Job]
+        val pathUpdateAtWake = pathUpdateSequence.get()
+        fun current(): Boolean =
+            owner?.isActive == true && screenOffAt == 0L && isCurrentWakeProbe(session) &&
+                currentNetwork == network && session.attempt.network == network &&
+                networkSignatures[network] == signature && pathUpdateSequence.get() == pathUpdateAtWake &&
+                !waitingForCarrierReplacement.get() && roamingUpdateJob?.isActive != true
+        if (!current()) return
+        val result = session.check.afterWake(screenOffMs, ::current) { timeoutMs ->
+            probeWakeGateway(cm, session, timeoutMs)
+        }
+        synchronized(this) {
+            if (!current()) return
+            val context = "Device woke after ${screenOffMs / 1000}s screen-off — same network"
+            when (result) {
+                AndroidWakeCheck.Decision.SKIP -> Unit
+                AndroidWakeCheck.Decision.ALIVE ->
+                    broadcastLog("$context, keeping the tunnel (VPN gateway replied)")
+                AndroidWakeCheck.Decision.INCONCLUSIVE ->
+                    broadcastLog("$context, keeping the tunnel (VPN gateway check inconclusive)")
+                AndroidWakeCheck.Decision.RECOVER -> {
+                    // Finish on the same path and generation that began the probe. A newer
+                    // callback/reconnect owns recovery otherwise. Keep the existing fail-closed TUN.
+                    if (!usableCarrierNetwork(cm, network) || physicalNetworkSignature(cm, network) != signature) {
+                        return
+                    }
+                    switchedNetwork("$context, VPN gateway did not reply", wake = true)
+                }
             }
         }
     }
@@ -3014,6 +3111,7 @@ class VpnServiceImpl : VpnService() {
     private fun unregisterScreenReceiver() {
         wakeReconnectJob?.cancel()
         wakeReconnectJob = null
+        clearWakeProbeSession()
         screenOffAt = 0L
         val receiver = screenReceiver
         screenReceiver = null

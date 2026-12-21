@@ -8,6 +8,10 @@
 
 ### Русский
 
+- **Android:** после 30 секунд с выключенным экраном клиент проверяет VPN-шлюз
+  через текущий туннель, даже если сеть не изменилась. Два таймаута от ранее
+  отвечавшего шлюза запускают штатное восстановление. Живой туннель и kill switch
+  не меняются; отсутствие поддержки ICMP не вызывает реконнект.
 - **Ядро и roaming:** упрощены смена сетевого пути и восстановление соединений,
   доработан UDP-рекордайзер. Поиск PMTU ведётся отдельно для каждого направления.
 - **Linux UDP:** сервер обрабатывает входящие пакеты ограниченными пачками,
@@ -30,6 +34,10 @@
 
 ### English
 
+- **Android:** after at least 30 seconds with the screen off, the client checks
+  the VPN gateway through the current tunnel even if the network is unchanged.
+  Two timeouts from a previously responsive gateway trigger normal recovery.
+  A healthy tunnel and the kill switch remain unchanged; unavailable ICMP does not trigger a reconnect.
 - **Core and roaming:** simplified network handovers and recovery and improved
   UDP recordization. PMTU probing handles each direction separately.
 - **Linux UDP:** the server processes ingress in bounded batches, distributes
