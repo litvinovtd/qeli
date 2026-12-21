@@ -206,41 +206,30 @@ struct LiveUdpMtuProbe {
     search: crate::protocol::pmtu::ProbeSearch,
     path_epoch: u64,
     budget_revision: u64,
-    // Lowest kernel hint in this search. Only the probe ladder may refresh it;
-    // raising the data budget requires the current search's exact echoes.
+    // A live search can refresh a kernel hint. A bound proven by EMSGSIZE
+    // survives that refresh for the active physical path.
     path_mtu_ceiling: Option<u32>,
-    // The safe fallback after a real send failure. Keep it across searches and
-    // same-path handovers. Partial growth must not defer recovery of the old
-    // working size to the ordinary ten-minute growth interval.
     emsgsize_path_mtu_ceiling: Option<u32>,
-    emsgsize_recovery_target: Option<usize>,
 }
 
 impl LiveUdpMtuProbe {
-    fn remember_emsgsize(
-        &mut self,
-        payload_budget: usize,
-        previous_payload_budget: usize,
-        outer_ipv6: bool,
-    ) {
+    fn cap_socket_mtu(&self, observed: Option<u32>) -> Option<u32> {
+        match (self.emsgsize_path_mtu_ceiling, observed) {
+            (Some(limit), Some(mtu)) => Some(limit.min(mtu)),
+            (limit, observed) => limit.or(observed),
+        }
+    }
+
+    fn remember_emsgsize(&mut self, payload_budget: usize, outer_ipv6: bool) {
         let ip_udp_overhead = if outer_ipv6 { 48 } else { 28 };
         let limit = u32::try_from(payload_budget + ip_udp_overhead)
             .expect("a UDP payload budget fits in a u32");
-        self.emsgsize_path_mtu_ceiling = Some(
-            self.emsgsize_path_mtu_ceiling
-                .map_or(limit, |saved| saved.min(limit)),
-        );
-        self.emsgsize_recovery_target = Some(
-            self.emsgsize_recovery_target
-                .map_or(previous_payload_budget, |saved| {
-                    saved.max(previous_payload_budget)
-                }),
-        );
-        self.remember_path_mtu(Some(limit));
+        self.emsgsize_path_mtu_ceiling = self.cap_socket_mtu(Some(limit));
+        self.remember_path_mtu(None);
     }
 
     fn remember_path_mtu(&mut self, observed: Option<u32>) -> Option<u32> {
-        if let Some(mtu) = observed {
+        if let Some(mtu) = self.cap_socket_mtu(observed) {
             self.path_mtu_ceiling = Some(self.path_mtu_ceiling.map_or(mtu, |saved| saved.min(mtu)));
         }
         self.path_mtu_ceiling
@@ -258,42 +247,12 @@ impl LiveUdpMtuProbe {
         *self = Self {
             path_mtu_ceiling: saved_limit,
             emsgsize_path_mtu_ceiling: saved_limit,
-            emsgsize_recovery_target: self.emsgsize_recovery_target.filter(|_| !path_changed),
             ..Self::default()
         };
     }
 
     fn refresh_growth_ceiling(&mut self, observed: Option<u32>) {
-        self.path_mtu_ceiling = observed;
-    }
-
-    fn growth_retry_interval(&self) -> Duration {
-        if self.emsgsize_path_mtu_ceiling.is_some() {
-            UDP_MTU_REPROBE_INTERVAL
-        } else {
-            crate::protocol::pmtu::GROW_INTERVAL
-        }
-    }
-
-    fn accept_certified_growth(&mut self, payload_budget: usize, outer_ipv6: bool) -> bool {
-        let ip_udp_overhead = if outer_ipv6 { 48 } else { 28 };
-        let mtu = payload_budget + ip_udp_overhead;
-        if self
-            .emsgsize_path_mtu_ceiling
-            .is_some_and(|limit| mtu > limit as usize)
-        {
-            if self
-                .emsgsize_recovery_target
-                .is_some_and(|target| payload_budget >= target)
-            {
-                self.emsgsize_path_mtu_ceiling = None;
-                self.emsgsize_recovery_target = None;
-                return true;
-            }
-            self.emsgsize_path_mtu_ceiling =
-                Some(u32::try_from(mtu).expect("a certified UDP payload budget fits in a u32"));
-        }
-        false
+        self.path_mtu_ceiling = self.cap_socket_mtu(observed);
     }
 
     fn is_active(&self) -> bool {
@@ -10043,97 +10002,27 @@ mod mtu_ladder_tests {
         probe.refresh_growth_ceiling(Some(1500));
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1472);
 
-        probe.remember_emsgsize(1452, 1472, false);
-        assert_eq!(probe.emsgsize_path_mtu_ceiling, Some(1480));
-        probe.remember_emsgsize(1432, 1452, false);
+        probe.remember_emsgsize(1452, false);
+        assert_eq!(probe.cap_socket_mtu(Some(1500)), Some(1480));
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1452);
+        probe.refresh_growth_ceiling(None);
+        assert_eq!(payload(probe.remember_path_mtu(None)), 1452);
+
+        probe.remember_emsgsize(1432, false);
         probe.reset_after_handover(false);
-        assert_eq!(probe.emsgsize_path_mtu_ceiling, Some(1460));
-        assert_eq!(probe.emsgsize_recovery_target, Some(1472));
+        probe.refresh_growth_ceiling(Some(1500));
         assert_eq!(payload(probe.remember_path_mtu(None)), 1432);
 
         probe.reset_after_handover(true);
-        assert_eq!(probe.emsgsize_recovery_target, None);
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1472);
         assert_eq!(payload(probe.remember_path_mtu(Some(1480))), 1452);
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1452);
 
         probe.reset_after_handover(true);
-        probe.remember_emsgsize(1432, 1452, true);
+        probe.remember_emsgsize(1432, true);
         probe.refresh_growth_ceiling(Some(1500));
-        assert_eq!(probe.path_mtu_ceiling, Some(1500));
-        assert_eq!(probe.emsgsize_path_mtu_ceiling, Some(1480));
-    }
-
-    #[test]
-    fn live_probe_releases_emsgsize_limit_only_after_certified_growth() {
-        use tokio::time::Instant;
-
-        let mut probe = super::LiveUdpMtuProbe::default();
-        probe.remember_emsgsize(1452, 1472, false);
-        assert_eq!(
-            probe.growth_retry_interval(),
-            super::UDP_MTU_REPROBE_INTERVAL
-        );
-        probe.refresh_growth_ceiling(Some(1500));
-        assert_eq!(probe.path_mtu_ceiling, Some(1500));
-        probe.search.start_discovery([1453, 1452]);
-        let now = Instant::now();
-        let failed = probe.search.next_send(now).unwrap();
-        probe.search.record_send(
-            failed.token,
-            now,
-            Err(std::io::ErrorKind::InvalidData.into()),
-            |_| true,
-        );
-        for i in 0..3 {
-            let sent = now + std::time::Duration::from_secs(i);
-            let challenge = probe.search.next_send(sent).unwrap();
-            assert_eq!(challenge.budget, 1452);
-            probe
-                .search
-                .record_send(challenge.token, sent, Ok(()), |_| false);
-            let certified = probe.search.acknowledge(challenge.token, 1452, sent);
-            assert_eq!(certified, (i == 2).then_some(1452));
-            if let Some(budget) = certified {
-                assert!(!probe.accept_certified_growth(budget, false));
-            }
-        }
-        assert_eq!(probe.emsgsize_path_mtu_ceiling, Some(1480));
-        // A partially successful growth round is useful, but the original
-        // budget is still worth checking again at the recovery cadence.
-        assert!(!probe.accept_certified_growth(1460, false));
-        assert_eq!(probe.emsgsize_path_mtu_ceiling, Some(1488));
-        assert_eq!(probe.emsgsize_recovery_target, Some(1472));
-        assert_eq!(
-            probe.growth_retry_interval(),
-            super::UDP_MTU_REPROBE_INTERVAL
-        );
-
-        // A missing kernel hint also permits a bounded trial, not a budget increase.
-        probe.refresh_growth_ceiling(None);
-        assert_eq!(probe.path_mtu_ceiling, None);
-        probe.search.start_discovery([1472, 1452]);
-        for i in 0..3 {
-            let sent = now + std::time::Duration::from_secs(5 + i);
-            let challenge = probe.search.next_send(sent).unwrap();
-            assert_eq!(challenge.budget, 1472);
-            probe
-                .search
-                .record_send(challenge.token, sent, Ok(()), |_| false);
-            assert_eq!(probe.search.acknowledge(challenge.token, 1452, sent), None);
-            let certified = probe.search.acknowledge(challenge.token, 1472, sent);
-            assert_eq!(certified, (i == 2).then_some(1472));
-            assert_eq!(probe.emsgsize_path_mtu_ceiling, Some(1488));
-            if let Some(budget) = certified {
-                assert!(probe.accept_certified_growth(budget, false));
-            }
-        }
-        assert_eq!(probe.emsgsize_path_mtu_ceiling, None);
-        assert_eq!(probe.emsgsize_recovery_target, None);
-        assert_eq!(
-            probe.growth_retry_interval(),
-            crate::protocol::pmtu::GROW_INTERVAL
-        );
+        assert_eq!(probe.path_mtu_ceiling, Some(1480));
     }
 }
 
@@ -13348,11 +13237,7 @@ pub(crate) async fn run_udp_tunnel(
                 udp_budget_revision = udp_budget_revision.wrapping_add(1);
                 live_mtu_probe.clear();
                 if live_mtu_reprobe_enabled {
-                    live_mtu_probe.remember_emsgsize(
-                        effective_payload_budget,
-                        previous,
-                        socket.peer_is_ipv6(),
-                    );
+                    live_mtu_probe.remember_emsgsize(effective_payload_budget, socket.peer_is_ipv6());
                     next_mtu_growth =
                         tokio::time::Instant::now() + crate::protocol::pmtu::RECOVERY_DELAY;
                     live_mtu_due.reset_at(next_mtu_growth);
@@ -13611,7 +13496,8 @@ pub(crate) async fn run_udp_tunnel(
                 let socket_mtu = crate::protocol::pmtu::socket_path_mtu(
                     socket.raw_socket(), socket.peer_is_ipv6(),
                 );
-                let route_mtu_increased = socket_mtu.zip(live_mtu_probe.path_mtu_ceiling)
+                let route_mtu_increased = live_mtu_probe.cap_socket_mtu(socket_mtu)
+                    .zip(live_mtu_probe.path_mtu_ceiling)
                     .is_some_and(|(current, previous)| current > previous);
                 let grow = now >= next_mtu_growth || route_mtu_increased;
                 if grow {
@@ -13621,7 +13507,7 @@ pub(crate) async fn run_udp_tunnel(
                 }
                 let path_mtu_ceiling = live_mtu_probe.path_mtu_ceiling;
                 let mut candidates: Vec<usize> = if grow {
-                    next_mtu_growth = now + live_mtu_probe.growth_retry_interval();
+                    next_mtu_growth = now + crate::protocol::pmtu::GROW_INTERVAL;
                     let outer_overhead = UDP_RECORD_PROBE_OVERHEAD + wrapper + 8
                         + if socket.peer_is_ipv6() { 40 } else { 20 };
                     let ceiling = crate::protocol::pmtu::probe_ceiling(
@@ -14448,8 +14334,6 @@ pub(crate) async fn run_udp_tunnel(
                                     if decreased {
                                         next_mtu_growth = tokio::time::Instant::now() + crate::protocol::pmtu::RECOVERY_DELAY;
                                         live_mtu_due.reset_at(next_mtu_growth);
-                                    } else if changed && live_mtu_probe.accept_certified_growth(new_payload_budget, socket.peer_is_ipv6()) {
-                                        next_mtu_growth = tokio::time::Instant::now() + crate::protocol::pmtu::GROW_INTERVAL;
                                     }
                                     uplink_udp_payload_budget = new_payload_budget;
                                     runtime_counters.udp.path.set(tun_mtu as u32, new_payload_budget, data_frag_enabled, "probe", decreased.then_some("current_size_unconfirmed"));
