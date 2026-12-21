@@ -8,7 +8,7 @@
 # commit-race changes to C while the platform is still committing B; loss-replay drops the first
 # PATH_CHALLENGE and PATH_COMMIT and requires fresh encrypted retries to finish the handover;
 # pmtu moves to a narrower B and returns to A. pmtu-asym and pmtu-asym-uplink narrow one direction.
-# pmtu-recovery lowers the kernel route MTU on the active socket, then restores it.
+# pmtu-recovery verifies an EMSGSIZE ceiling on path A and reprobes after switching to B.
 # pmtu-probe-loss and pmtu-probe-loss-uplink simulate a size-selective black hole during live confirmation.
 # Both verify independent PMTU and DATA_FRAG without replacing the session.
 # drain-reorder keeps authenticated fragments queued on old path A across commit, then verifies
@@ -493,19 +493,24 @@ elif [ "$CASE" = pmtu-recovery ]; then
   check "startup certified a 1472-byte uplink before the route MTU changed" \
     "grep -q 'UDP path probe:.*uplink UDP payload budget 1472 ' $WORK/client.log"
   carrier_route=(10.41.3.2/32 via 10.41.1.1 dev qru-a)
-  ip netns exec "$CLI_NS" ip route replace "${carrier_route[@]}" mtu 1280
-  ip netns exec "$CLI_NS" ping -n -i 0.2 -c 70 -W1 -M do -s 1350 10.89.0.1 \
+  ip netns exec "$CLI_NS" ip route replace "${carrier_route[@]}" mtu 1480
+  ip netns exec "$CLI_NS" ping -n -i 0.2 -c 175 -W1 -M do -s 1372 10.89.0.1 \
     >"$WORK/pmtu-recovery-ping.log" 2>&1 &
   PING_PID=$!
   check "real EMSGSIZE lowered uplink budget on the existing socket" \
-    "wait_for 60 \"grep -q 'send budget synchronized 1472 -> 1252 bytes after EMSGSIZE' $WORK/client.log\""
+    "wait_for 60 \"grep -q 'send budget synchronized 1472 -> 1452 bytes after EMSGSIZE' $WORK/client.log\""
+  RESTORE_START=$(( $(wc -l <"$WORK/client.log") + 1 ))
   ip netns exec "$CLI_NS" ip route replace "${carrier_route[@]}"
-  check "the active socket re-probed 1472 before the normal confirmation interval" \
-    "wait_for 140 \"grep -q 'UDP live PMTU changed uplink payload budget to 1472 bytes' $WORK/client.log\""
-  check "the restored route carried an MTU-sized inner packet" \
-    "ip netns exec $CLI_NS ping -M do -s 1350 -c 3 -W 2 10.89.0.1"
-  check "recovery stayed on the original tunnel and session" \
-    "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && ! grep -Eq 'committed candidate|Connection error|Reconnecting in' $WORK/client.log"
+  check "the active path retains 1452 despite the higher socket MTU" \
+    "wait_for 160 \"tail -n +$RESTORE_START $WORK/client.log | grep -q 'keeping 1452-byte payload (socket MTU Some(1500), path MTU ceiling Some(1480))'\""
+  check "the socket kept its ceiling and carried an MTU-sized inner packet" \
+    "ip netns exec $CLI_NS ping -M do -s 1372 -c 3 -W 2 10.89.0.1 && ! tail -n +$RESTORE_START $WORK/client.log | grep -Eq 'budget to 1472 bytes|committed candidate|Reconnecting in'"
+  SWITCH_START=$(( $(wc -l <"$WORK/client.log") + 1 ))
+  ip netns exec "$CLI_NS" ip route replace default via 10.41.2.1 dev qru-b metric 50
+  check "a different WAN committed and re-probed its own larger budget" \
+    "wait_for 250 \"tail -n +$SWITCH_START $WORK/client.log | grep -q 'UDP make-before-break committed candidate' && tail -n +$SWITCH_START $WORK/client.log | grep -q 'UDP live PMTU changed uplink payload budget to 1472 bytes'\""
+  check "WAN change preserved the tunnel and authenticated session" \
+    "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && ! grep -Eq 'Connection error|Reconnecting in' $WORK/client.log"
   wait "$PING_PID" 2>/dev/null || true
 elif [[ "$CASE" == pmtu || "$CASE" == pmtu-asym* ]]; then
   if wait_for 100 "grep -q 'UDP path probe: inner MTU .* uplink UDP payload budget' $WORK/client.log"; then

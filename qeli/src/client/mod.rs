@@ -206,14 +206,30 @@ struct LiveUdpMtuProbe {
     search: crate::protocol::pmtu::ProbeSearch,
     path_epoch: u64,
     budget_revision: u64,
-    // Keep the lowest kernel observation within a search. A later growth search
-    // starts from a fresh observation, so a temporary route exception can expire.
+    // A live search can refresh a kernel hint. A bound proven by EMSGSIZE
+    // survives that refresh for the active physical path.
     path_mtu_ceiling: Option<u32>,
+    emsgsize_path_mtu_ceiling: Option<u32>,
 }
 
 impl LiveUdpMtuProbe {
+    fn cap_socket_mtu(&self, observed: Option<u32>) -> Option<u32> {
+        match (self.emsgsize_path_mtu_ceiling, observed) {
+            (Some(limit), Some(mtu)) => Some(limit.min(mtu)),
+            (limit, observed) => limit.or(observed),
+        }
+    }
+
+    fn remember_emsgsize(&mut self, payload_budget: usize, outer_ipv6: bool) {
+        let ip_udp_overhead = if outer_ipv6 { 48 } else { 28 };
+        let limit = u32::try_from(payload_budget + ip_udp_overhead)
+            .expect("a UDP payload budget fits in a u32");
+        self.emsgsize_path_mtu_ceiling = self.cap_socket_mtu(Some(limit));
+        self.remember_path_mtu(None);
+    }
+
     fn remember_path_mtu(&mut self, observed: Option<u32>) -> Option<u32> {
-        if let Some(mtu) = observed {
+        if let Some(mtu) = self.cap_socket_mtu(observed) {
             self.path_mtu_ceiling = Some(self.path_mtu_ceiling.map_or(mtu, |saved| saved.min(mtu)));
         }
         self.path_mtu_ceiling
@@ -226,12 +242,17 @@ impl LiveUdpMtuProbe {
         ))
     }
 
-    fn reset_path(&mut self) {
-        *self = Self::default();
+    fn reset_after_handover(&mut self, path_changed: bool) {
+        let saved_limit = self.emsgsize_path_mtu_ceiling.filter(|_| !path_changed);
+        *self = Self {
+            path_mtu_ceiling: saved_limit,
+            emsgsize_path_mtu_ceiling: saved_limit,
+            ..Self::default()
+        };
     }
 
     fn refresh_growth_ceiling(&mut self, observed: Option<u32>) {
-        self.path_mtu_ceiling = observed;
+        self.path_mtu_ceiling = self.cap_socket_mtu(observed);
     }
 
     fn is_active(&self) -> bool {
@@ -9981,13 +10002,27 @@ mod mtu_ladder_tests {
         probe.refresh_growth_ceiling(Some(1500));
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1472);
 
-        probe.reset_path();
+        probe.remember_emsgsize(1452, false);
+        assert_eq!(probe.cap_socket_mtu(Some(1500)), Some(1480));
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1452);
+        probe.refresh_growth_ceiling(None);
+        assert_eq!(payload(probe.remember_path_mtu(None)), 1452);
+
+        probe.remember_emsgsize(1432, false);
+        probe.reset_after_handover(false);
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(payload(probe.remember_path_mtu(None)), 1432);
+
+        probe.reset_after_handover(true);
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1472);
         assert_eq!(payload(probe.remember_path_mtu(Some(1480))), 1452);
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1452);
 
-        probe.reset_path();
-        assert_eq!(payload(probe.remember_path_mtu(Some(1480))), 1452);
+        probe.reset_after_handover(true);
+        probe.remember_emsgsize(1432, true);
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(probe.path_mtu_ceiling, Some(1480));
     }
 }
 
@@ -13202,6 +13237,7 @@ pub(crate) async fn run_udp_tunnel(
                 udp_budget_revision = udp_budget_revision.wrapping_add(1);
                 live_mtu_probe.clear();
                 if live_mtu_reprobe_enabled {
+                    live_mtu_probe.remember_emsgsize(effective_payload_budget, socket.peer_is_ipv6());
                     next_mtu_growth =
                         tokio::time::Instant::now() + crate::protocol::pmtu::RECOVERY_DELAY;
                     live_mtu_due.reset_at(next_mtu_growth);
@@ -13460,7 +13496,8 @@ pub(crate) async fn run_udp_tunnel(
                 let socket_mtu = crate::protocol::pmtu::socket_path_mtu(
                     socket.raw_socket(), socket.peer_is_ipv6(),
                 );
-                let route_mtu_increased = socket_mtu.zip(live_mtu_probe.path_mtu_ceiling)
+                let route_mtu_increased = live_mtu_probe.cap_socket_mtu(socket_mtu)
+                    .zip(live_mtu_probe.path_mtu_ceiling)
                     .is_some_and(|(current, previous)| current > previous);
                 let grow = now >= next_mtu_growth || route_mtu_increased;
                 if grow {
@@ -14115,6 +14152,13 @@ pub(crate) async fn run_udp_tunnel(
                                 receive_task: old_receive_task,
                                 _udp_buffer: std::mem::replace(&mut udp_buffer, next_udp_buffer),
                             });
+                            use crate::transport_core::path::PathUpdateReason;
+                            let path_changed = matches!(prepared.update.reason,
+                                PathUpdateReason::NetworkChanged | PathUpdateReason::DefaultRouteChanged)
+                                || socket.raw_socket().local_addr().ok().map(|addr| addr.ip())
+                                    != next_socket.raw_socket().local_addr().ok().map(|addr| addr.ip())
+                                || socket.raw_socket().peer_addr().ok().map(|addr| addr.ip())
+                                    != next_socket.raw_socket().peer_addr().ok().map(|addr| addr.ip());
                             socket = next_socket;
                             udp_buffer.relabel(socket.raw_socket(), "client UDP migrated");
                             udp_framing = next_framing;
@@ -14135,7 +14179,7 @@ pub(crate) async fn run_udp_tunnel(
                             data_record_budget = next_record_budget;
                             max_empty_record_padding = next_padding_budget;
                             keep_df_after_live_probe = manual_udp_payload_size.is_some();
-                            live_mtu_probe.reset_path();
+                            live_mtu_probe.reset_after_handover(path_changed);
                             if manual_udp_payload_size.is_some() && !begin_mtu_probe(&socket) {
                                 result = Err(anyhow::anyhow!("cannot enforce DF for manual UDP payload after path change"));
                                 break 'udp;

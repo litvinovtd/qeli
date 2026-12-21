@@ -151,12 +151,12 @@ async fn live_pmtu_ceiling_survives_kernel_route_refresh() {
     );
     send_probe(&first, &receiver, &mut state, 1452).await;
 
-    state.reset_path();
+    state.reset_after_handover(true);
     let second = connected_sender().await;
     send_probe(&second, &receiver, &mut state, 1472).await;
 
     set_route_mtu("1480");
-    state.reset_path();
+    state.reset_after_handover(true);
     let third = connected_sender().await;
     send_probe(&third, &receiver, &mut state, 1452).await;
 }
