@@ -77,6 +77,32 @@ class Ipv6ReleaseMatrixContractTest(unittest.TestCase):
                                         capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, expected, result.stderr)
 
+    def test_udp_l4_gso_checks_segment_size_instead_of_aggregate_size(self):
+        # Observed on the fixture router before segmentation. A 1252-byte
+        # UDP payload plus 28 bytes of IPv4/UDP headers fits MTU 1280 exactly.
+        segment = carrier.largest_segment_ip_length
+        self.assertEqual(segment(2020, 20, False, 5, 42, 1252), 1280)
+        self.assertEqual(segment(1571, 20, False, 5, 42, 548), 576)
+        self.assertEqual(segment(2020, 20, False, 5, 42, 1253), 1281)
+        self.assertEqual(segment(1974, 20, False, 0, 0, 0), 1974)
+
+    def test_unknown_or_inconsistent_gso_metadata_is_not_a_length_exemption(self):
+        for fragmented, gso_type, header_length, gso_size in (
+            (True, 5, 42, 1252), (False, 3, 42, 1252), (False, 5, 41, 1252),
+            (False, 5, 42, 0), (False, 5, 42, 1992),
+        ):
+            with self.subTest(gso_type=gso_type, gso_size=gso_size, fragmented=fragmented):
+                self.assertIsNone(carrier.largest_segment_ip_length(
+                    2020, 20, fragmented, gso_type, header_length, gso_size))
+
+    def test_ipv4_quic_waits_for_data_plane_then_still_requires_the_ping(self):
+        case = matrix.CASE_SCRIPT.read_text(encoding="utf8")
+        ready = case.index("UDP QUIC tunnel reader is active before the IPv4 traffic check")
+        self.assertIn("wait_for 100", case[:ready])
+        self.assertIn('bad "UDP QUIC tunnel reader is active before the IPv4 traffic check"', case[ready:])
+        self.assertIn('check "inner IPv4 traffic crosses the tunnel"', case[ready:])
+        self.assertIn("ping -4 -c3 -W2 198.18.46.1", case[ready:])
+
     def test_mtu_pair_mandates_real_wire_capture_for_both_modes(self):
         source = matrix.MTU_SCRIPT.read_text(encoding="utf8")
         for mode in ("pmtu", "mtu"):

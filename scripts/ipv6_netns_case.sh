@@ -524,6 +524,16 @@ if [ "$ACTIVE_CHECKS" = 4 ] || [ "$ACTIVE_CHECKS" = dual ]; then
     "ip netns exec $CLI_NS ip -4 addr show dev $TUN_IF | grep -q '10.86.0.2/$CLIENT_IPV4_PREFIX'"
   check_eventually "IPv4 target route uses the tunnel" \
     "ip netns exec $CLI_NS ip -4 route get 198.18.46.1 | grep -q 'dev $TUN_IF'"
+  if [ "$TRANSPORT:$WIRE" = udp:quic ]; then
+    # TUN addresses and routes appear before the UDP runtime adopts the
+    # network transaction. Require real reader readiness before probing;
+    # a reader that never starts still fails this case.
+    if wait_for 100 "grep -Eq 'TUN reader (registered with the transport runtime|started)' '$WORK/client.log'"; then
+      ok "UDP QUIC tunnel reader is active before the IPv4 traffic check"
+    else
+      bad "UDP QUIC tunnel reader is active before the IPv4 traffic check"
+    fi
+  fi
   check "inner IPv4 traffic crosses the tunnel" \
     "ip netns exec $CLI_NS ping -4 -c3 -W2 198.18.46.1"
 fi
