@@ -890,9 +890,9 @@ be changed on the server **without re-issuing links** (see "What is NOT pushed" 
 | `max_streams` | `obf.multipath.max_streams` (when `obf.multipath.enabled`) | how many parallel connections to open |
 | `multipath_adaptive` | `obf.multipath.adaptive` | auto-ramp the stream count |
 
-An empty `dns` = the client keeps its own resolvers. The default `dns.listen` (`10.9.0.1`) is
-pushed **only** when the in-tunnel proxy actually runs — otherwise it resolves nowhere and would
-black-hole the client's DNS.
+An empty `dns` = the client keeps its own resolvers. When `dns.listen` is omitted,
+the proxy uses the current profile's IPv4 `tun.address`. The proxy address is pushed
+to the client **only** while the in-tunnel DNS proxy is running.
 
 > **Clients never invent public DNS resolvers.** With `dns = tunnel`, the shared plan
 > selects the profile's `dns_servers`, then the server push. Without a resolver, a split
@@ -3881,7 +3881,7 @@ unreadable chain fails profile startup.
 | Key | Default | Purpose |
 |---|---|---|
 | `dns.enabled` | `false` | enable the in-tunnel DNS proxy (requires the firewall CLI except for IPv6 listeners in `manual`) |
-| `dns.listen` | `10.9.0.1` | listen address (usually the tun IP) |
+| `dns.listen` | `tun.address` | IPv4 listen address; if omitted, uses the profile's configured TUN address |
 | `dns.listen_ipv6` | — | IPv6 listener; required with `dns.enabled` in `dual`/`ipv6` and must equal `tun.ipv6_address` |
 | `dns.port` | `53` | the port the **server-side proxy** listens on. Clients are still told 53, and qeli redirects 53 to this port; a non-53 port requires `iptables` for IPv4 and `ip6tables` for managed IPv6; in `manual`, the administrator provides IPv6 redirection |
 | `dns.upstream` | `1.1.1.1, 8.8.8.8` | unique IP-literal upstream resolvers (comma-separated), maximum 16 |
@@ -4158,7 +4158,7 @@ Server-side routing for the profile (client-side routing keys are in the "Client
 | `routing.peer_direct_cipher` | `auto` | Cipher policy for direct TCP/UDP in this profile. Applied after a worker restart. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
 | `routing.forward_private` | `true` | with NAT44 disabled, enable source-preserving IPv4 transit through the server; with `routing.nat.enabled = true`, this key adds no separate LAN permits; inactive in IPv6-only mode |
 | `routing.nat.enabled` | `false` | IPv4 NAT44/MASQUERADE for client Internet traffic; rejected in IPv6-only mode. TUN traffic to destinations outside RFC1918 through any interface other than the selected WAN is dropped even with `FORWARD ACCEPT`; RFC1918 destinations (`10/8`, `172.16/12`, `192.168/16`) retain the administrator firewall policy and can leave another interface without NAT. For LANs using other address ranges, use source-preserving routing without NAT or the selected WAN |
-| `routing.nat.interface` | `eth0` | IPv4 NAT WAN; empty and the historical `eth0` default mean auto. Auto requires a readable, unambiguous default-route listing: ECMP, equal-best metrics, command failure and no usable listing are refused without a `route get` fallback. A different explicit name must exist in the worker network namespace; its routing is administrator-managed. WAN is selected for the profile generation; changing the default route does not automatically move NAT44 — see [operations](OPERATIONS.md). |
+| `routing.nat.interface` | — | IPv4 NAT WAN. An empty value, `auto`, and the legacy value `eth0` select the WAN automatically. To select `eth0` explicitly, use `if:eth0`. Auto requires a readable, unambiguous default-route listing: ECMP, equal-best metrics, command failure and no usable listing are refused without a `route get` fallback. An explicitly selected device must exist in the worker network namespace; its routing is administrator-managed. WAN is selected for the profile generation; changing the default route does not automatically move NAT44 — see [operations](OPERATIONS.md). |
 | `routing.ipv6.mode` | `off` | `off` — block IPv6 transit; `manual` — administrator-owned routing/firewall/forwarding; `route` — forward with client addresses; `nat66` — forward with MASQUERADE. Only with `firewall = managed` do `off`, `route` and `nat66` require `ip6tables`. In `external`, `off` is enforced inside Qeli, and saved `route`/`nat66` install nothing. [Details](IPV6.md#manual). |
 | `routing.ipv6.interface` | — | IPv6 uplink; empty = IPv6 default route when present. Required by `nat66`, optional for LAN-only `route`. In `manual`, supplies the default NDP uplink and hook metadata without configuring routing/firewall. In managed `route`/`nat66`, the selected device must exist during rule setup. Empty auto selection rejects ECMP/equal-priority different WANs; `nat66` also refuses a failed/unusable default-route listing without a `route get` fallback. LAN-only `route` without a default route remains valid. In nat66, selection lasts until profile reinstallation; routing through another interface is blocked by the off-WAN guard. In route, current kernel routes determine egress. |
 | `routing.ipv6.ndp_proxy` | `off` | Upstream NDP responder: `off`, best-effort `auto`, or mandatory `required`; enabled only with `routing.ipv6.mode = route` or `manual`. Egress `off`/`nat66` requires `ndp_proxy = off`; `required` does not verify packet delivery |

@@ -78,10 +78,28 @@ for sec,fn,typ,var in [("profile","profile_from","ProfileConfig","p"),("auth","a
  if sec=="profile":
   for old,new in (("bo","base.obfuscation"),("o","p.obfuscation"),("bp","base.performance"),("pf","p.performance")):
    body=re.sub(r"\b"+old+r"\.",new+".",body)
- for r in re.finditer(r"\b"+var+r'\.([\w.]+)\s*=\s*s\s*\.\s*(str_or|bool_or|parse_or)\(\s*"([^"]+)"\s*,\s*(?:&)?(?:base\.([\w.]+)|(true|false|[0-9_]+))',body,re.S):
-  try:v=walk(typ,r[4].split(".")) if r[4] else r[5];error=None
-  except (ValueError,KeyError) as e:v=None;error=str(e)
-  inventory[sec+"."+r[3]]={"value":v,"struct":typ,"field":r[1],"accessor":r[2],"error":error}
+ fields = {}
+ pattern = (
+     r"\b" + var + r'\.([\w.]+)\s*=\s*s\s*\.\s*(str_or|bool_or|parse_or)'
+     r'\(\s*"([^"]+)"\s*,\s*&?'
+     r"(?:(base|" + var + r")\.([\w.]+)|(true|false|[0-9_]+))"
+ )
+ for match in re.finditer(pattern, body, re.S):
+  field, accessor, key, scope, fallback, literal = match.groups()
+  try:
+   if scope == var:
+    # A fallback to an already read field depends on the operator's value,
+    # so the reference should name the corresponding INI key, not its default.
+    v = fields[fallback]
+   elif scope == "base":
+    v = walk(typ, fallback.split("."))
+   else:
+    v = literal
+   error = None
+  except (ValueError, KeyError) as e:
+   v, error = None, str(e)
+  fields[field] = key
+  inventory[sec+"."+key] = {"value":v,"struct":typ,"field":field,"accessor":accessor,"error":error}
 
 
 def documented_scalar_defaults(text):
@@ -127,6 +145,8 @@ class ServerDefaultDocumentationTests(unittest.TestCase):
         self.assertEqual(len(inventory),141,"update reader extractor/coverage when source changes")
         peer = inventory["profile.routing.peer_direct"]
         self.assertEqual((peer["field"], peer["accessor"], peer["value"]), ("routing.peer_direct", "bool_or", "false"))
+        dns = inventory["profile.dns.listen"]
+        self.assertEqual((dns["field"], dns["accessor"], dns["value"]), ("dns.listen", "str_or", "tun.address"))
         self.assertFalse({k:v["error"] for k,v in inventory.items() if v["error"]})
         for lang in ("ru","eng"):
             docs=documented_scalar_defaults((ROOT/f"docs/{lang}/manuals/CONFIG.md").read_text(encoding="utf-8"))
