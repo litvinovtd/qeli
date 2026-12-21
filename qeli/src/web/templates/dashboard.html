@@ -1,4 +1,4 @@
-<div x-data="dashboard">
+<div x-data="dashboard" class="dashboard-console" @qeli-dashboard-chart.window="selectChart($event.detail)" @qeli-dashboard-restore.window="chooseRestore()">
   <div x-show="loadError" role="alert" class="card p-3 mb-4 text-xs text-red-400 dui-card" x-text="loadError"></div>
   <div x-show="restoreIssue" role="alert" class="card p-3 mb-4 text-sm text-red-400 dui-card">
     <strong>Restore may be partially applied. Check the current files before retrying or restarting.</strong>
@@ -9,217 +9,109 @@
     </div>
   </div>
 
-  <!-- ═══ OPERATIONAL WARNINGS (e.g. NAT enabled but iptables missing) ═══ -->
-  <template x-for="w in warnings" :key="w">
-    <div class="card p-3 mb-4 flex items-start gap-2.5 dui-card flex-row"
-         style="background:rgba(255,176,32,.08);border-color:rgba(255,176,32,.35)">
-      <svg class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--amber,#ffb020)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
-      <span class="text-xs leading-snug" style="color:var(--txt)" x-text="qeliT(w)" data-i18n-skip></span>
-    </div>
-  </template>
+  <input class="dui-file-input dui-file-input-sm" type="file" x-ref="restoreFile" :disabled="restoreBusy" accept=".gz,.tgz,application/gzip" style="display:none" @change="restore($event)">
 
-  <!-- Host load + live throughput (Tier-1 observability) -->
-  <div class="grid lg:grid-cols-2 gap-4 mb-6">
-    <!-- Host load -->
-    <div class="card host-load-card dui-card">
-      <div class="host-load-header">
-        <div class="host-load-heading">
-          <span x-show="hostHealthState !== 'healthy'" class="host-load-state"
-            :class="hostHealthClass" aria-hidden="true"></span>
-          <div class="min-w-0">
-            <h3 class="host-load-title">Host load</h3>
-            <div x-show="hostHealthLabel" class="host-load-status" x-text="hostHealthLabel"></div>
-          </div>
-        </div>
-        <div class="host-load-actions">
-          <span class="host-load-pid" x-text="processId"></span>
-          <a href="api/backup" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" title="Download /etc/qeli backup (.tar.gz). Local routing hook files are excluded.">⤓ Backup</a>
-          <input class="dui-file-input dui-file-input-sm" type="file" x-ref="restoreFile" :disabled="restoreBusy" accept=".gz,.tgz,application/gzip" style="display:none" @change="restore($event)">
-          <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="restoreBusy" @click="$refs.restoreFile.click()" title="Restore /etc/qeli from a backup .tar.gz">⤒ Restore</button>
-        </div>
-      </div>
-
-      <div class="host-load-body">
-        <div class="host-load-rings">
-          <div class="host-load-ring">
-            <svg viewBox="0 0 80 80" role="img" :aria-label="'CPU ' + cpuLabel">
-              <circle cx="40" cy="40" r="30" fill="none" stroke="var(--line)" stroke-width="8"/>
-              <circle cx="40" cy="40" r="30" fill="none" stroke="var(--blue-2)" stroke-width="8" stroke-linecap="round"
-                transform="rotate(-90 40 40)" stroke-dasharray="188.5"
-                :stroke-dashoffset="cpuDashOffset"/>
-              <text x="40" y="38" text-anchor="middle" class="host-load-ring-value" x-text="cpuLabel"></text>
-              <text x="40" y="52" text-anchor="middle" class="host-load-ring-label" x-text="cpuCoreLabel"></text>
-            </svg>
-          </div>
-          <div class="host-load-ring">
-            <svg viewBox="0 0 80 80" role="img" :aria-label="'RAM ' + memoryLabel">
-              <circle cx="40" cy="40" r="30" fill="none" stroke="var(--line)" stroke-width="8"/>
-              <circle cx="40" cy="40" r="30" fill="none" stroke="var(--host-memory,#f59e0b)" stroke-width="8" stroke-linecap="round"
-                transform="rotate(-90 40 40)" stroke-dasharray="188.5"
-                :stroke-dashoffset="memoryDashOffset"/>
-              <text x="40" y="38" text-anchor="middle" class="host-load-ring-value" x-text="memoryLabel"></text>
-              <text x="40" y="52" text-anchor="middle" class="host-load-ring-label">RAM</text>
-            </svg>
-          </div>
-        </div>
-
-        <div class="host-resource-list">
-          <div class="host-load-average">
-            <div class="host-load-average-heading">
-              <div class="host-load-label">Average load</div>
-              <div class="host-load-hint">1 / 5 / 15 min</div>
-            </div>
-            <div class="host-load-average-value" x-text="loadAverageSummary"></div>
-          </div>
-          <div class="host-resource-row">
-            <div class="host-resource-meta">
-              <span class="host-load-label">memory</span>
-              <span class="host-resource-value" x-text="memorySummary"></span>
-            </div>
-            <div class="host-resource-meter" role="progressbar" aria-label="Memory usage" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="memoryPercent">
-              <span class="host-resource-fill host-resource-fill-memory" :style="'width:' + memoryBarWidth"></span>
-            </div>
-          </div>
-          <div class="host-resource-row" :class="diskToneClass">
-            <div class="host-resource-meta">
-              <span class="host-load-label">disk</span>
-              <span class="host-resource-value" x-text="diskLabel"></span>
-            </div>
-            <div class="host-resource-meter" role="progressbar" aria-label="Disk usage" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="diskPercent">
-              <span class="host-resource-fill host-resource-fill-disk" :style="'width:' + diskBarWidth"></span>
-            </div>
-          </div>
-        </div>
-
-        <dl class="host-runtime-grid">
-          <div class="host-runtime-item">
-            <dt>qeli proc</dt>
-            <dd><strong x-text="processCpuLabel"></strong><span x-text="processMemoryLabel"></span></dd>
-          </div>
-          <div class="host-runtime-item">
-            <dt>WAN net</dt>
-            <dd><strong class="host-network-down" x-text="networkRx"></strong><span class="host-network-up" x-text="networkTx"></span><span class="host-runtime-unit">Mbps</span></dd>
-          </div>
-          <div class="host-runtime-item">
-            <dt>Connections</dt>
-            <dd><strong x-text="'TCP ' + tcpConnections"></strong><span x-text="'UDP ' + udpConnections"></span></dd>
-          </div>
-          <div class="host-runtime-item">
-            <dt>Host uptime</dt>
-            <dd><strong x-text="upStr"></strong></dd>
-          </div>
-        </dl>
-      </div>
-    </div>
-    <!-- Tunnel throughput chart -->
-    <div class="card p-4 dui-card">
-      <div class="flex items-center justify-between mb-2">
-        <h3 class="text-sm font-semibold text-white">Tunnel throughput</h3>
-        <div class="flex items-center gap-3 text-xs" style="color:var(--txt-mut)">
-          <span x-show="metricsErr" class="text-red-400" x-text="qeliT('Metrics unavailable')"></span>
-          <span><span class="inline-block w-2 h-2 rounded-sm align-middle" style="background:var(--blue-2)"></span> ↓ <span class="text-white font-mono" x-text="sys.down_mbps || 0"></span></span>
-          <span><span class="inline-block w-2 h-2 rounded-sm align-middle" style="background:var(--green-2,#10b981)"></span> ↑ <span class="text-white font-mono" x-text="sys.up_mbps || 0"></span></span>
-          <span style="color:var(--txt-dim)">Mbps</span>
-          <button class="btn btn-ghost btn-sm py-0.5 px-2 dui-btn dui-btn-sm dui-btn-ghost" @click="showLoad = !showLoad" :class="showLoad ? 'text-amber-400' : ''" :aria-pressed="showLoad" title="Overlay host CPU % (dashed) and client count (dotted)">Load overlay</button>
-        </div>
-      </div>
-      <svg viewBox="0 0 334 104" preserveAspectRatio="none" class="w-full" style="height:118px">
-        <line x1="0" y1="52" x2="334" y2="52" stroke="var(--line)" stroke-width="1"/>
-        <path :d="chart.area" fill="var(--blue-2)" opacity="0.12"/>
-        <path :d="chart.down" fill="none" stroke="var(--blue-2)" stroke-width="2" vector-effect="non-scaling-stroke"/>
-        <path :d="chart.up" fill="none" stroke="var(--green-2,#10b981)" stroke-width="2" vector-effect="non-scaling-stroke"/>
-        <path x-show="showLoad" :d="chart.cpu" fill="none" stroke="var(--amber,#f59e0b)" stroke-width="1.5" stroke-dasharray="3 2" vector-effect="non-scaling-stroke" opacity="0.85"/>
-        <path x-show="showLoad" :d="chart.clients" fill="none" stroke="var(--txt-mut)" stroke-width="1.5" stroke-dasharray="1 2" vector-effect="non-scaling-stroke" opacity="0.7"/>
-      </svg>
-      <div class="flex justify-between text-xs mt-1" style="color:var(--txt-dim)">
-        <span x-text="qeliTf('peak {} Mbps', chart.max)"></span>
-        <span x-text="points.length ? qeliTf('−{}s … now', points.length) : 'collecting…'"></span>
-      </div>
-    </div>
-  </div>
-
-  <!-- Stat cards -->
-  <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-    <div class="stat-card">
-      <div class="stat-val text-blue-400" x-text="sessionTotalsAvailable ? totalClients : '—'">0</div>
-      <div class="stat-lbl">Connected clients</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-val text-white" x-text="profiles.length">0</div>
-      <div class="stat-lbl">Active profiles</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-val text-emerald-400" x-text="totalSent">—</div>
-      <div class="stat-lbl">Total sent</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-val text-violet-400" x-text="totalRecv">—</div>
-      <div class="stat-lbl">Total received</div>
-    </div>
-  </div>
-
-  <!-- Roaming rollout observability (shown only for explicitly-enabled profiles) -->
-  <div class="card p-4 mb-6 dui-card" x-show="roamingProfiles.length > 0">
-    <div class="flex items-start justify-between gap-3 flex-wrap mb-3">
-      <div>
-        <h3 class="text-sm font-semibold text-white">Session roaming</h3>
-        <p class="text-xs mt-1" style="color:var(--txt-dim)">Authenticated worker-lifetime outcomes. Counters reset when the data-plane worker restarts.</p>
-      </div>
-      <span x-show="roamingRuntimeUnavailable" class="badge text-amber-300 dui-badge dui-badge-sm">runtime unavailable</span>
-    </div>
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      <div class="rounded-lg p-3" style="background:var(--bg);border:1px solid var(--line)">
-        <div class="text-lg font-bold text-white" x-text="roamingProfiles.length"></div>
-        <div class="text-[10px] uppercase tracking-wide" style="color:var(--txt-dim)">enabled profiles</div>
-      </div>
-      <div class="rounded-lg p-3" style="background:var(--bg);border:1px solid var(--line)">
-        <div class="text-lg font-bold text-emerald-400" x-text="roamingTotals.commits + ' / ' + roamingTotals.attempts"></div>
-        <div class="text-[10px] uppercase tracking-wide" style="color:var(--txt-dim)">commits / attempts</div>
-      </div>
-      <div class="rounded-lg p-3" style="background:var(--bg);border:1px solid var(--line)">
-        <div class="text-lg font-bold" :class="roamingTotals.failures ? 'text-amber-400' : 'text-white'" x-text="roamingTotals.failures"></div>
-        <div class="text-[10px] uppercase tracking-wide" style="color:var(--txt-dim)">failed / grace expired</div>
-      </div>
-      <div class="rounded-lg p-3" style="background:var(--bg);border:1px solid var(--line)">
-        <div class="text-lg font-bold text-blue-400" x-text="roamingTotals.pending"></div>
-        <div class="text-[10px] uppercase tracking-wide" style="color:var(--txt-dim)">pending paths</div>
-      </div>
-    </div>
-    <div class="flex flex-wrap gap-2 mt-3">
-      <template x-for="p in roamingProfiles" :key="'roaming-' + p.name">
-        <span class="badge font-mono dui-badge dui-badge-sm" :class="p.roaming.runtime_available ? '' : 'text-amber-300'"
-          x-text="roamingProfileSummary(p)"></span>
-      </template>
-    </div>
-  </div>
-  <!-- Profiles row -->
-  <div class="profile-grid mb-6" x-show="profiles.length > 0">
-    <template x-for="p in profiles" :key="p.name">
-      <div class="profile-card card flex items-center justify-between dui-card flex-row">
-        <div class="flex items-center gap-2 min-w-0">
-          <div class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0"
-            :style="p.bind.transport === 'udp' ? 'background:#2d1b5e' : 'background:#1a3260'">
-            <span class="text-xs font-bold" :class="p.bind.transport === 'udp' ? 'text-violet-300' : 'text-blue-300'"
-              x-text="p.bind.transport.toUpperCase()"></span>
-          </div>
-          <div class="min-w-0">
-            <div class="text-sm font-semibold text-white truncate" :title="p.name" x-text="p.name"></div>
-            <div class="text-xs text-slate-500 truncate" :title="p.bind.address + ':' + p.bind.port" x-text="p.bind.address + ':' + p.bind.port"></div>
-          </div>
-        </div>
-        <div class="text-right flex-shrink-0 ml-2">
-          <div class="text-lg font-bold text-white" x-text="sessionTotalsAvailable ? p.client_count : '—'"></div>
-          <div class="text-xs text-slate-500">clients</div>
-        </div>
-      </div>
+  <div class="dash-resource-mobile" aria-label="Host load">
+    <template x-for="resource in headerResources" :key="resource.key">
+      <button type="button" class="dash-resource" :class="resource.tone" :title="resource.title"
+              @click="selectChart(resource.key)" :aria-pressed="chartView === resource.key">
+        <span x-text="resource.label" data-i18n-skip></span> <strong x-text="resource.value" data-i18n-skip></strong>
+      </button>
     </template>
+    <a class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" href="api/backup">Backup</a>
+    <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" type="button" :disabled="restoreBusy" @click="chooseRestore()">Restore</button>
+  </div>
+  <div class="dash-summary" role="status">
+    <span class="dash-service-state" :class="serviceTone"><i class="dash-dot" aria-hidden="true"></i><strong x-text="serviceLabel"></strong></span>
+    <span>Sessions <strong x-text="sessionCountLabel"></strong></span>
+    <span>Profiles <strong x-text="readyProfilesLabel" :title="qeliT('Ready listeners / enabled profiles')"></strong></span>
+    <button type="button" @click="selectConnections('peers')">Direct pairs <strong x-text="directPairsLabel"></strong></button>
+    <span>Losses (60 s) <strong :class="dropTone" x-text="recentDropsLabel"></strong></span>
+    <span>Roaming <strong :class="roamingTone" x-text="roamingLabel" :title="roamingTitle"></strong></span>
   </div>
 
-  <!-- Clients table -->
-  <div class="card dui-card">
-    <div class="flex flex-col gap-3 px-5 py-4 border-b border-[#21314e] xl:flex-row xl:items-center xl:justify-between">
+  <div class="dash-workspace">
+    <div class="dash-primary">
+      <section class="dash-section dash-chart" aria-labelledby="dash-chart-title">
+        <div class="dash-section-heading">
+          <h2 id="dash-chart-title">Traffic and load</h2>
+          <div class="dash-chart-legend">
+            <template x-for="series in chart.series" :key="series.key">
+              <span class="dash-legend-item" :class="'dash-series-' + series.color">
+                <i class="dash-legend-dot" aria-hidden="true"></i>
+                <span x-text="series.label"></span>
+                <strong x-text="series.current" data-i18n-skip></strong>
+                <small x-text="series.peakLabel" data-i18n-skip></small>
+              </span>
+            </template>
+          </div>
+          <div class="segmented dui-join" role="group" aria-label="Graph view">
+            <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="chartView === 'vpn'" @click="selectChart('vpn')">VPN</button>
+            <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="chartView === 'wan'" @click="selectChart('wan')">WAN</button>
+            <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="resourceChart" @click="selectChart('cpu')">Resources</button>
+          </div>
+        </div>
+        <div class="dash-chart-choices" x-show="resourceChart" role="group" aria-label="Resource graph">
+          <template x-for="resource in resourceCharts" :key="resource.key">
+            <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :class="chartView === resource.key ? 'dash-active-choice' : ''" :aria-pressed="chartView === resource.key" @click="selectChart(resource.key)" x-text="resource.label" data-i18n-skip></button>
+          </template>
+        </div>
+        <p x-show="metricsErr" class="dash-inline-warning" role="status">Metrics unavailable</p>
+        <div class="dash-chart-body">
+          <div class="dash-chart-axis" aria-hidden="true">
+            <template x-for="tick in chart.ticks" :key="tick"><span x-text="tick" data-i18n-skip></span></template>
+          </div>
+          <div class="dash-chart-content">
+            <svg viewBox="0 0 640 120" preserveAspectRatio="none" class="dash-plot" role="img" :aria-label="chart.label">
+              <path d="M0 0H640 M0 30H640 M0 60H640 M0 90H640 M0 120H640" class="dash-plot-grid" />
+              <path :d="chart.primaryPath" :class="chart.primaryClass" vector-effect="non-scaling-stroke" />
+              <path :d="chart.secondaryPath" :class="chart.secondaryClass" vector-effect="non-scaling-stroke" />
+            </svg>
+            <div class="dash-chart-times"><template x-for="(label, index) in chart.times" :key="index"><span x-text="label" data-i18n-skip></span></template></div>
+          </div>
+        </div>
+        <div class="dash-chart-footer" x-text="chart.caption"></div>
+      </section>
+      <section class="dash-section" aria-labelledby="dash-profile-title">
+        <div class="dash-section-heading"><h2 id="dash-profile-title">Profiles</h2><a href="transport" class="dash-link">Transport status</a></div>
+        <p x-show="healthError" role="status" class="dash-inline-warning" x-text="qeliT(healthError)"></p>
+        <div class="overflow-x-auto">
+          <table class="dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Profiles">
+            <thead role="rowgroup"><tr role="row">
+              <th class="tbl-th" scope="col">Profile</th><th class="tbl-th" scope="col">Listener</th><th class="tbl-th" scope="col">State</th>
+              <th class="tbl-th text-right" scope="col">Sessions</th><th class="tbl-th text-right" scope="col">Direct pairs</th>
+              <th class="tbl-th text-right" scope="col">Roaming</th><th class="tbl-th text-right" scope="col">Losses (60 s)</th>
+            </tr></thead>
+            <tbody role="rowgroup">
+              <template x-for="p in profiles" :key="p.name">
+                <tr role="row">
+                  <td class="tbl-td record-title" role="cell" data-label="Profile">
+                    <a :href="profileLink(p.name)" class="dash-profile-link"><span class="badge dui-badge dui-badge-sm" :class="transportBadge(p.bind.transport)" x-text="p.bind.transport.toUpperCase()" data-i18n-skip></span><strong x-text="p.name" data-i18n-skip></strong></a>
+                  </td>
+                  <td class="tbl-td" role="cell" data-label="Listener" x-text="listenerLabel(p)" data-i18n-skip></td>
+                  <td class="tbl-td" role="cell" data-label="State"><span class="dash-state" :class="profileTone(p)"><i class="dash-dot" aria-hidden="true"></i><span x-text="profileStateLabel(p)"></span></span></td>
+                  <td class="tbl-td text-right" role="cell" data-label="Sessions" x-text="profileSessions(p)"></td>
+                  <td class="tbl-td text-right" role="cell" data-label="Direct pairs" x-text="profilePairs(p)"></td>
+                  <td class="tbl-td text-right" role="cell" data-label="Roaming" x-text="profileRoaming(p)" :title="roamingProfileSummary(p)" data-i18n-skip></td>
+                  <td class="tbl-td text-right" role="cell" data-label="Losses (60 s)" :class="profileDropTone(p)" x-text="profileDrops(p)"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <p x-show="!profiles.length && loaded" class="dash-empty">No profiles</p>
+        </div>
+      </section>
+
+  <section class="dash-section dash-connections" aria-label="Connections">
+    <div class="dash-connection-toolbar">
+    <div class="dash-section-heading dash-connection-tabs" role="group" aria-label="Connection view">
+      <button type="button" class="dash-tab" :aria-pressed="connectionView === 'inbound'" @click="selectConnections('inbound')"><span>Incoming</span> <strong x-text="sessionCountLabel"></strong></button>
+      <button type="button" class="dash-tab" :aria-pressed="connectionView === 'outbound'" @click="selectConnections('outbound')"><span>Outgoing</span> <strong x-text="outboundCountLabel"></strong></button>
+      <button type="button" class="dash-tab" :aria-pressed="connectionView === 'peers'" @click="selectConnections('peers')"><span>Direct pairs</span> <strong x-text="directPairsLabel"></strong></button>
+    </div>
+    <div class="dash-filters dash-inbound-filters" x-show="connectionView === 'inbound'">
       <div class="flex items-center gap-3">
-        <h2 class="text-sm font-semibold text-white">Connected Clients</h2>
+        <h2 class="sr-only">Connected Clients</h2>
         <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
       </div>
       <div class="panel-toolbar panel-filters">
@@ -233,6 +125,86 @@
             <option data-i18n-skip :value="p.name" x-text="p.name"></option>
           </template>
         </select>
+        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
+          <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
+          <svg x-show="!loading" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          Refresh
+        </button>
+      </div>
+    </div>
+    </div>
+    <div x-show="connectionView === 'inbound'">
+
+    <div x-show="loaded && !loading && !loadError && clients.length === 0" class="dash-empty">
+      <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8z"/></svg>
+      <span x-text="(totalClients || search.trim() || filterProfile) ? 'No matching clients' : 'No clients connected'"></span>
+    </div>
+
+    <div class="overflow-x-auto" x-show="clients.length > 0">
+    <table role="table" aria-label="Connected Clients" class="dash-table w-full responsive-table responsive-sessions dui-table dui-table-sm">
+      <thead role="rowgroup">
+        <tr role="row">
+          <th scope="col" role="columnheader" class="tbl-th">Username</th>
+          <th scope="col" role="columnheader" class="tbl-th">Profile</th>
+          <th scope="col" role="columnheader" class="tbl-th">IP Address</th>
+          <th scope="col" role="columnheader" class="tbl-th">Peer</th>
+          <th scope="col" role="columnheader" class="tbl-th" title="Self-reported by the client, not verified by the server">Client</th>
+          <th scope="col" role="columnheader" class="tbl-th">Uptime</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">↑ Sent</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">↓ Recv</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right" title="Packets dropped by writer backpressure / rate-limit">Drop</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
+        </tr>
+      </thead>
+      <tbody role="rowgroup">
+        <template x-for="c in clients" :key="clientKey(c)">
+          <tr role="row">
+            <td class="tbl-td record-title record-wide font-medium text-white" role="cell" data-label="Username">
+              <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" x-show="hasTcpDetails(c)" @click="openTcpDetails(c)"
+                      :aria-label="qeliTf('TCP diagnostics for {}', c.username)" x-text="c.username" data-i18n-skip></button>
+              <span x-show="!hasTcpDetails(c)" x-text="c.username" data-i18n-skip></span>
+              <button type="button" x-show="c.bandwidth_limit_mbps > 0" class="dash-limit" @click="openBw(c)" :disabled="!statusFresh || !sessionTotalsAvailable" :title="limitLabel(c)" :aria-label="limitLabel(c)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 17a8 8 0 1 1 16 0M12 17l4-5M4 17h2m12 0h2"/></svg>
+              </button>
+            </td>
+            <td class="tbl-td" role="cell" data-label="Profile">
+              <span class="badge dui-badge dui-badge-sm" style="max-width:100%" :class="transportBadge(clientTransport(c))" :title="c.profile">
+                <span class="dash-long-name" x-text="c.profile"></span>
+              </span>
+              <span x-show="(c.streams || 1) > 1" class="text-xs text-slate-500 ml-1" :title="qeliTf('{} bonded streams', c.streams)" x-text="'×' + c.streams"></span>
+            </td>
+            <td class="tbl-td dash-address" x-text="clientAddresses(c)" role="cell" data-label="IP Address"></td>
+            <td class="tbl-td dash-address" x-text="c.peer || '—'" role="cell" data-label="Peer"></td>
+            <td class="tbl-td text-xs" :title="qeliT(c.client_version ? 'Self-reported by the client, not verified' : 'This client does not report its version')" role="cell" data-label="Client">
+              <span x-show="c.client_version" class="text-slate-300" x-text="c.client_version"></span>
+              <span x-show="c.client_version && c.client_platform" class="text-slate-500 ml-1" x-text="c.client_platform"></span>
+              <span x-show="!c.client_version" class="text-slate-600">—</span>
+            </td>
+            <td class="tbl-td text-slate-300" x-text="dur(c.connected_secs)" role="cell" data-label="Uptime"></td>
+            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_sent)" role="cell" data-label="↑ Sent"></td>
+            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_recv)" role="cell" data-label="↓ Recv"></td>
+            <td class="tbl-td text-right text-xs" :class="(c.dropped||0) > 0 ? 'text-amber-400' : 'text-slate-600'" x-text="c.dropped || 0" role="cell" data-label="Drop"></td>
+            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
+              <div class="flex items-center justify-end gap-1.5">
+                <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="openBw(c)" :disabled="!statusFresh || !sessionTotalsAvailable" title="Set bandwidth" aria-label="Set bandwidth">
+                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span class="record-action-text" aria-hidden="true">Set bandwidth</span>
+                </button>
+                <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="kick(c)" :disabled="!statusFresh || !sessionTotalsAvailable" title="Kick" aria-label="Kick">
+                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg><span class="record-action-text" aria-hidden="true">Kick</span>
+                </button>
+              </div>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+    </div>
+
+    <div x-show="loaded" class="dash-pagination">
+      <span class="text-xs" style="color:var(--txt-dim)"
+            x-text="pageRangeLabel"></span>
+      <span class="dash-muted"><span>Session traffic</span> · ↑ <strong x-text="totalSent"></strong> · ↓ <strong x-text="totalRecv"></strong></span>
+      <div class="dash-pagination-controls">
         <select class="inp inp-compact inp-fit dui-select dui-select-sm"
                 aria-label="Sort by" x-model="sortMode" @change="resetPage()">
           <option value="uptime_desc">Longest online</option>
@@ -247,90 +219,101 @@
           <option value="50">50 rows</option>
           <option value="100">100 rows</option>
         </select>
-        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
-          <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
-          <svg x-show="!loading" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-          Refresh
-        </button>
-      </div>
-    </div>
-
-    <div x-show="loaded && !loading && !loadError && clients.length === 0" class="py-16 text-center text-slate-600 text-sm">
-      <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8z"/></svg>
-      <span x-text="(totalClients || search.trim() || filterProfile) ? 'No matching clients' : 'No clients connected'"></span>
-    </div>
-
-    <div class="overflow-x-auto" x-show="clients.length > 0">
-    <table role="table" aria-label="Connected Clients" class="w-full responsive-table responsive-sessions dui-table dui-table-sm">
-      <thead role="rowgroup">
-        <tr role="row">
-          <th scope="col" role="columnheader" class="tbl-th">Profile</th>
-          <th scope="col" role="columnheader" class="tbl-th">Username</th>
-          <th scope="col" role="columnheader" class="tbl-th">IP Address</th>
-          <th scope="col" role="columnheader" class="tbl-th">Peer</th>
-          <th scope="col" role="columnheader" class="tbl-th" title="Self-reported by the client, not verified by the server">Client</th>
-          <th scope="col" role="columnheader" class="tbl-th">Uptime</th>
-          <th scope="col" role="columnheader" class="tbl-th text-right">↑ Sent</th>
-          <th scope="col" role="columnheader" class="tbl-th text-right">↓ Recv</th>
-          <th scope="col" role="columnheader" class="tbl-th text-right" title="Packets dropped by writer backpressure / rate-limit">Drop</th>
-          <th scope="col" role="columnheader" class="tbl-th text-right">Bandwidth</th>
-          <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
-        </tr>
-      </thead>
-      <tbody role="rowgroup">
-        <template x-for="c in clients" :key="clientKey(c)">
-          <tr role="row">
-            <td class="tbl-td" role="cell" data-label="Profile">
-              <span class="badge dui-badge dui-badge-sm" style="max-width:100%" :class="c.profile.includes('udp') ? 'badge-udp' : 'badge-tcp'" :title="c.profile">
-                <span class="truncate" x-text="c.profile"></span>
-              </span>
-              <span x-show="(c.streams || 1) > 1" class="text-xs text-slate-500 ml-1" :title="qeliTf('{} bonded streams', c.streams)" x-text="'×' + c.streams"></span>
-            </td>
-            <td class="tbl-td record-title record-wide font-medium text-white" role="cell" data-label="Username">
-              <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" x-show="hasTcpDetails(c)" @click="openTcpDetails(c)"
-                      :aria-label="qeliTf('TCP diagnostics for {}', c.username)" x-text="c.username" data-i18n-skip></button>
-              <span x-show="!hasTcpDetails(c)" x-text="c.username" data-i18n-skip></span>
-            </td>
-            <td class="tbl-td font-mono text-slate-300 text-xs" x-text="c.ip" role="cell" data-label="IP Address"></td>
-            <td class="tbl-td font-mono text-slate-400 text-xs" x-text="c.peer || '—'" role="cell" data-label="Peer"></td>
-            <td class="tbl-td text-xs" :title="qeliT(c.client_version ? 'Self-reported by the client, not verified' : 'This client does not report its version')" role="cell" data-label="Client">
-              <span x-show="c.client_version" class="text-slate-300" x-text="c.client_version"></span>
-              <span x-show="c.client_version && c.client_platform" class="text-slate-500 ml-1" x-text="c.client_platform"></span>
-              <span x-show="!c.client_version" class="text-slate-600">—</span>
-            </td>
-            <td class="tbl-td text-slate-300" x-text="dur(c.connected_secs)" role="cell" data-label="Uptime"></td>
-            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_sent)" role="cell" data-label="↑ Sent"></td>
-            <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_recv)" role="cell" data-label="↓ Recv"></td>
-            <td class="tbl-td text-right text-xs" :class="(c.dropped||0) > 0 ? 'text-amber-400' : 'text-slate-600'" x-text="c.dropped || 0" role="cell" data-label="Drop"></td>
-            <td class="tbl-td text-right" role="cell" data-label="Bandwidth">
-              <span x-show="c.bandwidth_limit_mbps === 0" class="text-slate-500 text-xs">∞</span>
-              <span x-show="c.bandwidth_limit_mbps > 0" class="text-slate-300" x-text="c.bandwidth_limit_mbps + ' Mbps'"></span>
-            </td>
-            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
-              <div class="flex items-center justify-end gap-1.5">
-                <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="openBw(c)" title="Set bandwidth" aria-label="Set bandwidth">
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span class="record-action-text" aria-hidden="true">Set bandwidth</span>
-                </button>
-                <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="kick(c)" title="Kick" aria-label="Kick">
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg><span class="record-action-text" aria-hidden="true">Kick</span>
-                </button>
-              </div>
-            </td>
-          </tr>
-        </template>
-      </tbody>
-    </table>
-    </div>
-
-    <div x-show="clients.length > 0" class="flex flex-col gap-2 px-5 py-3 border-t border-[#21314e] sm:flex-row sm:items-center sm:justify-between">
-      <span class="text-xs" style="color:var(--txt-dim)"
-            x-text="pageRangeLabel"></span>
-      <div class="flex items-center gap-2">
         <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setPage(page - 1)" :disabled="safePage <= 1">Previous</button>
         <span class="text-xs font-mono" style="color:var(--txt-mut)" x-text="pageLabel"></span>
         <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setPage(page + 1)" :disabled="safePage >= pageCount">Next</button>
       </div>
     </div>
+    </div>
+    <div x-show="connectionView === 'outbound'" x-cloak>
+      <div class="dash-filters">
+        <a href="client" class="dash-link">Client connections</a>
+        <input type="search" class="inp inp-compact panel-search dui-input dui-input-sm" maxlength="256" placeholder="Search clients…" aria-label="Search clients…" x-model="outboundSearch">
+        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="outboundLoading" @click="loadOutbound()">Refresh</button>
+      </div>
+      <p x-show="outboundError" class="dash-inline-warning" role="alert" x-text="qeliT(outboundError)"></p>
+      <p x-show="!outboundLoaded && outboundLoading" class="dash-empty">Loading…</p>
+      <p x-show="outboundLoaded && !outboundLoading && !outboundError && !filteredOutbound.length" class="dash-empty">No matching client profiles</p>
+      <div class="overflow-x-auto" x-show="filteredOutbound.length">
+        <table class="dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Outgoing">
+          <thead role="rowgroup"><tr role="row"><th class="tbl-th" scope="col">Profile</th><th class="tbl-th" scope="col">Server</th><th class="tbl-th" scope="col">Mode</th><th class="tbl-th" scope="col">Status</th><th class="tbl-th" scope="col">IP Address</th><th class="tbl-th text-right" scope="col">↑ Sent</th><th class="tbl-th text-right" scope="col">↓ Recv</th><th class="tbl-th text-right" scope="col">Actions</th></tr></thead>
+          <tbody role="rowgroup"><template x-for="p in filteredOutbound" :key="p.name">
+            <tr role="row">
+              <td class="tbl-td record-title" role="cell" data-label="Profile"><a class="dash-link" :href="outboundLink(p.name)" x-text="p.name" data-i18n-skip></a><span x-show="p.autostart" class="dash-muted" title="Autostart"> ↻</span></td>
+              <td class="tbl-td dash-address" role="cell" data-label="Server" x-text="p.server" data-i18n-skip></td>
+              <td class="tbl-td" role="cell" data-label="Mode"><span class="badge dui-badge dui-badge-sm" :class="transportBadge(outboundWire(p).proto)" x-text="outboundWire(p).proto || '—'" data-i18n-skip></span> <span x-text="outboundWire(p).mode || '—'" data-i18n-skip></span></td>
+              <td class="tbl-td" role="cell" data-label="Status"><span class="dash-state" :class="outboundTone(p)"><i class="dash-dot" aria-hidden="true"></i><span x-text="outboundLabel(p)"></span></span></td>
+              <td class="tbl-td dash-address" role="cell" data-label="IP Address" x-text="outboundAddr(p)" data-i18n-skip></td>
+              <td class="tbl-td text-right" role="cell" data-label="↑ Sent" x-text="outboundBytes(p, 'tx_bytes')"></td>
+              <td class="tbl-td text-right" role="cell" data-label="↓ Recv" x-text="outboundBytes(p, 'rx_bytes')"></td>
+              <td class="tbl-td record-actions text-right" role="cell" data-label="Actions"><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="outboundActionDisabled(p)" @click="changeOutbound(p)" x-text="p.connected ? 'Disconnect' : 'Connect'"></button> <a class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :href="outboundLink(p.name)">Details</a></td>
+            </tr>
+          </template></tbody>
+        </table>
+      </div>
+    </div>
+    <div x-show="connectionView === 'peers'" x-cloak>
+      <div class="dash-filters">
+        <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by profile" x-model="peerProfile" @change="resetPeerPage()"><option value="">Select profile</option><template x-for="p in peerProfiles" :key="p.name"><option :value="p.name" x-text="p.name" data-i18n-skip></option></template></select>
+        <input type="search" class="inp inp-compact panel-search dui-input dui-input-sm" maxlength="64" x-model="peerSearch" @input.debounce.250ms="resetPeerPage()" placeholder="Find user, VPN IP or subnet" aria-label="Find user, VPN IP or subnet">
+        <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Direct peer path" x-model="peerPath" @change="resetPeerPage()"><option value="">All paths</option><option value="udp">Direct UDP</option><option value="tcp">Direct TCP</option><option value="server">Via server</option><option value="stale">Outdated reports</option><option value="unreported">No reports</option></select>
+        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerProfile" @click="loadPeers()">Refresh</button>
+        <a x-show="peerProfile" :href="profileLink(peerProfile, true)" class="dash-link">Details</a>
+      </div>
+      <p x-show="peerLoading && !peerData" class="dash-empty">Loading direct peer status…</p>
+      <p x-show="peerError" class="dash-inline-warning" role="alert" x-text="qeliT(peerError)"></p>
+      <p x-show="!peerProfile && !peerLoading && !peerError" class="dash-empty">No eligible direct peer profiles</p>
+      <p x-show="peerData && !peerData.total && !peerError" class="dash-empty">No matching direct peers</p>
+      <div class="overflow-x-auto" x-show="peerRows.length">
+        <table class="dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Direct pairs">
+          <thead role="rowgroup"><tr role="row"><th class="tbl-th" scope="col">First account</th><th class="tbl-th" scope="col">Second account</th><th class="tbl-th" scope="col">First direction</th><th class="tbl-th" scope="col">Second direction</th><th class="tbl-th" scope="col">Status</th><th class="tbl-th" scope="col">Actions</th></tr></thead>
+          <tbody role="rowgroup"><template x-for="pair in peerRows" :key="pair.id"><tr role="row">
+            <td class="tbl-td record-title" role="cell" data-label="First account"><strong x-text="peerAccount(pair, 0)" data-i18n-skip></strong><div class="dash-muted" x-text="peerAddress(pair, 0)" data-i18n-skip></div></td>
+            <td class="tbl-td" role="cell" data-label="Second account"><strong x-text="peerAccount(pair, 1)" data-i18n-skip></strong><div class="dash-muted" x-text="peerAddress(pair, 1)" data-i18n-skip></div></td>
+            <td class="tbl-td" role="cell" data-label="First direction" x-text="peerDirection(pair, 0)"></td>
+            <td class="tbl-td" role="cell" data-label="Second direction" x-text="peerDirection(pair, 1)"></td>
+            <td class="tbl-td" role="cell" data-label="Status" x-text="peerPairState(pair)"></td>
+            <td class="tbl-td record-actions" role="cell" data-label="Actions"><a class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :href="profileLink(peerProfile, true)">Details</a></td>
+          </tr></template></tbody>
+        </table>
+        <div class="dash-pagination"><span x-text="peerRange"></span><div class="flex gap-2"><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerOffset" @click="peerPage(-1)">Previous</button><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerHasNext" @click="peerPage(1)">Next</button></div></div>
+      </div>
+      <p class="dash-muted">Paths and traffic counters come from the sending client. Pauses expire on worker restart.</p>
+    </div>
+  </section>
+  </div>
+  <aside class="dash-rail" aria-label="Server diagnostics">
+    <section class="dash-section">
+      <h2>Accounted traffic</h2>
+      <dl class="dash-key-values"><dt>↑ Total sent</dt><dd x-text="accountedSentLabel"></dd><dt>↓ Total received</dt><dd x-text="accountedRecvLabel"></dd></dl>
+      <p class="dash-muted" title="Accounted totals can change when per-user counters are reset.">Accounted through the server</p>
+      <p class="dash-inline-warning" x-show="usageError" x-text="qeliT(usageError)" role="status"></p>
+    </section>
+    <section class="dash-section"><h2>Service and host</h2>
+      <dl class="dash-key-values">
+        <dt>Host uptime</dt><dd x-text="upStr"></dd>
+        <dt>PID</dt><dd x-text="processId"></dd>
+        <dt>Average load</dt><dd x-text="loadAverageSummary" title="1 / 5 / 15 min"></dd>
+        <dt>Firewall</dt><dd x-text="firewallLabel"></dd>
+        <dt>Connections</dt><dd x-text="connectionCounts" data-i18n-skip></dd>
+        <dt x-show="roamingProfiles.length">Failed / grace expired</dt><dd x-show="roamingProfiles.length" x-text="roamingFailures"></dd>
+        <dt x-show="roamingProfiles.length">Pending paths</dt><dd x-show="roamingProfiles.length" x-text="roamingPending"></dd>
+      </dl>
+      <p x-show="roamingProfiles.length" class="dash-muted">Counters reset when the data-plane worker restarts.</p>
+    </section>
+    <section class="dash-section">
+      <h2>Needs attention</h2>
+      <p x-show="attentionKnown && !attention.length" class="dash-state dash-healthy"><i class="dash-dot" aria-hidden="true"></i> No active warnings</p>
+      <p x-show="!attentionKnown && !attention.length" class="dash-muted">Status unavailable</p>
+      <ul class="dash-alert-list"><template x-for="item in attention" :key="item.key"><li :class="'dash-alert-' + item.severity"><i class="dash-dot" aria-hidden="true"></i><div><a x-show="item.profile" :href="profileLink(item.profile)" class="dash-link" x-text="item.profile" data-i18n-skip></a><span x-text="qeliT(item.message)" data-i18n-skip></span></div></li></template></ul>
+    </section>
+    <section class="dash-section"><h2>Recent administrative actions</h2>
+      <p x-show="eventError" role="status" class="dash-inline-warning" x-text="qeliT(eventError)"></p>
+      <p x-show="eventsLoaded && !eventError && !events.length" class="dash-muted">No matching actions</p>
+      <ul class="dash-events"><template x-for="(entry, index) in events" :key="index + ':' + entry.at + ':' + entry.action"><li><time x-text="eventTime(entry)" data-i18n-skip></time><span><strong :class="eventTone(entry)" x-text="eventAction(entry)"></strong><small x-show="entry.target" x-text="entry.target" data-i18n-skip></small></span></li></template></ul>
+      <a href="logs?view=operations" class="dash-link">Administrative actions →</a>
+    </section>
+  </aside>
   </div>
 
   <dialog x-ref="tcpDetails" class="transport-details-dialog dui-card" aria-labelledby="tcp-details-title" @cancel.prevent="closeTcpDetails()" @click.self="closeTcpDetails()">
@@ -402,6 +385,15 @@
 function dashboard() {
   return {
     clients: [],
+    connectionView: 'inbound', chartView: 'vpn',
+    statusFresh: false, workerOk: null, firewall: null,
+    healthProfiles: [], healthSummary: null, healthLoaded: false, healthError: '', healthLoading: false, healthSequence: 0,
+    healthRecent: false, healthExpiryTimer: null, healthWorkerOk: null,
+    usage: null, usageError: '', events: [], eventsLoaded: false, eventError: '',
+    slowSequence: 0, slowLoading: false, slowTimer: null, overviewTimer: null,
+    outbound: [], outboundSearch: '', outboundLoaded: false, outboundError: '', outboundLoading: false, outboundSequence: 0,
+    outboundPending: [], outboundTimers: [],
+    peerProfile: '', peerSearch: '', peerPath: '', peerOffset: 0, peerData: null, peerError: '', peerLoading: false, peerSequence: 0,
     matchingCount: 0,
     clientCount: 0,
     sessionTotalsAvailable: true,
@@ -429,7 +421,7 @@ function dashboard() {
     metricsErr: false,
     systemMetricsErr: false,
     metricsLoaded: false,
-    showLoad: false,
+
 
     resetPage() { this.requestedPage = 1; return this.load(); },
     get pageCount() { return Math.max(1, Math.ceil(this.matchingCount / this.loadedPageSize)); },
@@ -531,109 +523,179 @@ function dashboard() {
       }, { attempts: 0, commits: 0, failures: 0, pending: 0 });
     },
     roamingProfileSummary(profile) {
+      if (!this.statusFresh || !profile.roaming?.enabled || !profile.roaming.runtime_available) return this.qeliT('Runtime unavailable');
       const stats = this.roamingStats(profile);
       return profile.name + ' · ' + stats.transport + ' · '
         + stats.commits + '/' + stats.attempts + ' ' + this.qeliT('commits') + ' · '
         + stats.failures + ' ' + this.qeliT('failed') + ' · '
         + stats.pending + ' ' + this.qeliT('pending');
     },
-    get totalSent() { return this.sessionTotalsAvailable ? fmt(this.sentBytes) : '—'; },
-    get totalRecv() { return this.sessionTotalsAvailable ? fmt(this.recvBytes) : '—'; },
-    hasMetric(value) {
-      return value !== undefined && value !== null && Number.isFinite(Number(value));
+    get totalSent() { return this.sessionTotalsAvailable ? this.fmt(this.sentBytes) : '—'; },
+    get totalRecv() { return this.sessionTotalsAvailable ? this.fmt(this.recvBytes) : '—'; },
+    hasMetric(value) { return typeof value === 'number' && Number.isFinite(value); },
+    resourceTone(value) { return !this.hasMetric(value) ? 'dash-unknown' : value >= 90 ? 'dash-critical' : value >= 75 ? 'dash-warning' : 'dash-healthy'; },
+    numberLabel(value) { return this.hasMetric(value) ? String(value) : '—'; },
+    formatPercent(value) { return this.hasMetric(value) ? Math.round(value) + '%' : '—'; },
+    get cpuValue() { return this.systemMetricsErr || this.sys.cpu_available === false ? null : this.sys.cpu_pct; },
+    get ramValue() { return this.systemMetricsErr || this.sys.mem_available === false ? null : this.sys.mem_pct; },
+    get diskValue() { return this.systemMetricsErr ? null : this.sys.disk_pct; },
+    get rssValue() { return this.systemMetricsErr || this.sys.rss_available === false ? null : this.sys.proc?.rss_bytes; },
+    get headerResources() {
+      return [
+        {key:'cpu', label:'CPU', value:this.formatPercent(this.cpuValue), tone:this.resourceTone(this.cpuValue), title:this.qeliT('Host CPU')},
+        {key:'ram', label:'RAM', value:this.formatPercent(this.ramValue), tone:this.resourceTone(this.ramValue), title:this.hasMetric(this.ramValue) && this.hasMetric(this.sys.mem_used) && this.hasMetric(this.sys.mem_total) ? this.fmt(this.sys.mem_used) + ' / ' + this.fmt(this.sys.mem_total) : this.qeliT('Memory')},
+        {key:'disk', label:this.qeliT('Disk'), value:this.formatPercent(this.diskValue), tone:this.resourceTone(this.diskValue), title:this.qeliT('Disk usage')},
+        {key:'rss', label:'RSS', value:this.hasMetric(this.rssValue) ? this.fmt(this.rssValue) : '—', tone:this.hasMetric(this.rssValue) ? 'dash-neutral' : 'dash-unknown', title:this.qeliT('Qeli process memory')},
+      ];
     },
-    metricPercent(value) {
-      return this.hasMetric(value) ? Math.min(100, Math.max(0, Number(value))) : 0;
+    get resourceCharts() {
+      return [...this.headerResources.map(({key,label}) => ({key,label})), {key:'sessions',label:this.qeliT('Sessions')}];
     },
-    get processId() { return 'pid ' + ((this.sys.proc && this.sys.proc.pid) || '—'); },
-    get hostHealthState() {
-      if (!this.metricsLoaded) return 'loading';
-      if (this.systemMetricsErr) return 'unavailable';
-      const values = [this.sys.cpu_pct, this.sys.mem_pct, this.sys.disk_pct]
-        .filter(value => this.hasMetric(value))
-        .map(Number);
-      if (!values.length) return 'unavailable';
-      return values.some(value => value >= 90) ? 'warning' : 'healthy';
+    get resourceChart() { return !['vpn','wan'].includes(this.chartView); },
+    selectChart(view) {
+      if (!['vpn','wan','cpu','ram','disk','rss','sessions'].includes(view)) return;
+      this.chartView = view;
+      this.$dispatch?.('qeli-dashboard-selected', view);
     },
-    get hostHealthLabel() {
-      if (this.hostHealthState === 'healthy') return '';
-      const labels = {
-        loading: 'Collecting metrics…',
-        unavailable: 'Metrics unavailable',
-        warning: 'Attention required',
+    get serviceLabel() {
+      return this.qeliT(!this.statusFresh ? 'Status unavailable' : this.workerOk === false ? 'VPN worker unavailable' : this.workerOk === true ? 'Server online' : 'Status unavailable');
+    },
+    get serviceTone() { return !this.statusFresh || this.workerOk === null ? 'dash-unknown' : this.workerOk ? 'dash-healthy' : 'dash-critical'; },
+    get sessionCountLabel() { return this.statusFresh && this.sessionTotalsAvailable ? this.numberLabel(this.clientCount) : '—'; },
+    get healthFresh() { return this.healthLoaded && this.healthRecent && !this.healthError && this.statusFresh; },
+    healthFor(p) { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true ? this.healthProfiles.find(profile => profile.name === p.name) : null; },
+    get readyProfilesLabel() {
+      if (!this.healthFresh) return '—';
+      const enabled = this.healthProfiles.filter(p => p.status !== 'disabled');
+      if (this.workerOk === false) return '0/' + enabled.length;
+      if (this.workerOk !== true || this.healthWorkerOk !== true || enabled.some(p => p.listeners_ready == null)) return '—';
+      return enabled.filter(p => p.listeners_ready === true).length + '/' + enabled.length;
+    },
+    transportBadge(proto) { return String(proto || '').toLowerCase() === 'udp' ? 'badge-udp' : String(proto || '').toLowerCase() === 'tcp' ? 'badge-tcp' : 'badge-off'; },
+    clientTransport(c) { return this.profiles.find(p => p.name === c.profile)?.bind?.transport || ''; },
+    clientAddresses(c) { return Array.isArray(c.addresses) && c.addresses.length ? c.addresses.join(' · ') : c.ip || '—'; },
+    limitLabel(c) { return qeliTf('Speed limit: {} Mbps', c.bandwidth_limit_mbps); },
+    listenerLabel(p) {
+      const address = p.bind?.address, port = p.bind?.port;
+      if (typeof address !== 'string' || port == null) return '—';
+      return (address.includes(':') && !address.startsWith('[') ? '[' + address + ']' : address) + ':' + port;
+    },
+    profileLink(name, peers = false) { return 'transport?' + new URLSearchParams({profile:name,...(peers ? {view:'peers'} : {})}); },
+    outboundLink(name) { return 'client?' + new URLSearchParams({profile:name}); },
+    profileState(p) {
+      if (!this.statusFresh) return 'unknown';
+      if (p.enabled === false) return 'disabled';
+      if (this.workerOk === false) return 'unavailable';
+      const health = this.healthFor(p);
+      if (!health || health.listeners_ready == null) return 'unknown';
+      return health.listeners_ready ? 'ready' : 'unavailable';
+    },
+    profileStateLabel(p) {
+      const label = {ready:'Ready', disabled:'Disabled', unavailable:'Unavailable', unknown:'Unknown'}[this.profileState(p)];
+      const health = this.healthFor(p);
+      return this.qeliT(label) + (health?.pending_restart === true ? ' · ' + this.qeliT('Pending restart') : '');
+    },
+    profileTone(p) { return {ready:'dash-healthy', disabled:'dash-neutral', unavailable:'dash-critical',unknown:'dash-unknown'}[this.profileState(p)]; },
+    profileSessions(p) { return this.statusFresh && this.sessionTotalsAvailable ? this.numberLabel(p.client_count) : '—'; },
+    profilePairs(p) { return this.numberLabel(this.healthFor(p)?.direct_pairs); },
+    profileDrops(p) { return this.numberLabel(this.healthFor(p)?.dropped_last_60s); },
+    profileDropTone(p) { return this.healthFor(p)?.dropped_last_60s > 0 ? 'dash-warning' : ''; },
+    get recentDropsLabel() { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true ? this.numberLabel(this.healthSummary?.dropped_last_60s) : '—'; },
+    get dropTone() { return this.healthSummary?.dropped_last_60s > 0 && this.recentDropsLabel !== '—' ? 'dash-warning' : ''; },
+    get peerProfiles() { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true ? this.healthProfiles.filter(p => p.runtime_available && p.status !== 'disabled' && p.routing?.peer_direct === true) : []; },
+    get directPairsLabel() {
+      if (!this.healthFresh || this.workerOk !== true || this.healthWorkerOk !== true) return '—';
+      const enabled = this.healthProfiles.filter(p => p.status !== 'disabled');
+      if (enabled.some(p => !p.runtime_available)) return '—';
+      if (this.peerProfiles.some(p => !this.hasMetric(p.direct_pairs))) return '—';
+      return String(this.peerProfiles.reduce((n,p) => n + p.direct_pairs,0));
+    },
+    profileRoaming(p) {
+      if (!this.statusFresh || this.workerOk !== true || p.enabled === false || !p.roaming?.enabled || !p.roaming.runtime_available) return '—';
+      const stats = this.roamingStats(p);
+      return stats.commits + '/' + stats.attempts;
+    },
+    get roamingKnown() { return this.statusFresh && this.workerOk === true && !this.roamingRuntimeUnavailable; },
+    get roamingLabel() { return this.roamingKnown && this.roamingProfiles.length ? this.roamingTotals.commits + '/' + this.roamingTotals.attempts : '—'; },
+    get roamingTone() { return this.roamingKnown && this.roamingTotals.failures > 0 ? 'dash-warning' : ''; },
+    get roamingTitle() {
+      return this.roamingKnown ? this.qeliT('Counters reset when the data-plane worker restarts.') : this.qeliT('Runtime unavailable');
+    },
+    get roamingFailures() { return this.roamingKnown ? this.roamingTotals.failures : '—'; },
+    get roamingPending() { return this.roamingKnown ? this.roamingTotals.pending : '—'; },
+    get processId() { return this.systemMetricsErr ? '—' : this.sys.proc?.pid || '—'; },
+    get loadAverageSummary() { return !this.systemMetricsErr && Array.isArray(this.sys.load) && this.sys.load.length === 3 ? this.sys.load.join(' · ') : '—'; },
+    get firewallLabel() { return this.statusFresh && typeof this.firewall === 'string' ? this.firewall : '—'; },
+    get connectionCounts() { return this.systemMetricsErr || !this.sys.conns ? '—' : 'TCP ' + this.numberLabel(this.sys.conns.tcp) + ' · UDP ' + this.numberLabel(this.sys.conns.udp); },
+    get accountedSentLabel() { return this.usage && !this.usageError ? this.fmt(this.usage.bytes_sent) : '—'; },
+    get accountedRecvLabel() { return this.usage && !this.usageError ? this.fmt(this.usage.bytes_recv) : '—'; },
+    get attentionKnown() { return this.healthFresh && !this.systemMetricsErr && this.metricsLoaded && this.outboundLoaded && !this.outboundError; },
+    get attention() {
+      const items = [];
+      const add = (severity, message, profile = '') => {
+        if (typeof message !== 'string' || !message) return;
+        const key = profile + ':' + message;
+        if (!items.some(item => item.key === key)) items.push({key, severity, message, profile});
       };
-      return this.qeliT(labels[this.hostHealthState] || '');
+      // Keep operational warnings even when a later read fails; freshness is explicit.
+      for (const warning of this.warnings) add(warning.startsWith('Firewall external:') ? 'info' : 'warning', warning);
+      if (!this.statusFresh && this.loadError) add('critical', this.loadError);
+      if (this.statusFresh && this.workerOk === false) add('critical', 'VPN worker unavailable');
+      if (this.healthError) add('warning', this.healthError);
+      for (const profile of this.healthProfiles) {
+        for (const alert of profile.alerts || []) {
+          // A stale recent-loss counter cannot continue to claim recent losses.
+          if ((!this.healthFresh || this.workerOk !== true || this.healthWorkerOk !== true) && alert.code === 'recent_session_drops') continue;
+          if (alert.severity === 'critical' || alert.severity === 'warning') add(alert.severity, alert.message, profile.name);
+        }
+      }
+      const hostWarningPrefixes = {cpu:'Host CPU at ',ram:'Host memory at ',disk:'Disk '};
+      for (const r of this.headerResources) {
+        const prefix = hostWarningPrefixes[r.key];
+        if ((r.tone === 'dash-warning' || r.tone === 'dash-critical') &&
+            !(prefix && this.warnings.some(w=>w.startsWith(prefix)))) {
+          add(r.tone === 'dash-critical' ? 'critical' : 'warning', r.label + ' ' + r.value);
+        }
+      }
+      if (this.outboundLoaded && !this.outboundError) for (const p of this.outbound) {
+        if (p.cleanup_error) add('critical', p.cleanup_error, '');
+        else if (p.connected && (p.diagnostics_stale || p.state === 'error')) add('warning', this.outboundLabel(p) + ' · ' + p.name);
+      }
+      return items.sort((a,b) => ({critical:0,warning:1,info:2}[a.severity] - {critical:0,warning:1,info:2}[b.severity]));
     },
-    get hostHealthClass() { return 'host-load-state-' + this.hostHealthState; },
-    get cpuPercent() { return this.metricPercent(this.sys.cpu_pct); },
-    get cpuDashOffset() { return 188.5 * (1 - this.cpuPercent / 100); },
-    get cpuLabel() { return this.hasMetric(this.sys.cpu_pct) ? Math.round(this.cpuPercent) + '%' : '—'; },
-    get cpuCoreLabel() { return this.hasMetric(this.sys.cores) ? 'CPU·' + Number(this.sys.cores) + 'c' : 'CPU'; },
-    get memoryPercent() { return this.metricPercent(this.sys.mem_pct); },
-    get memoryDashOffset() { return 188.5 * (1 - this.memoryPercent / 100); },
-    get memoryLabel() { return this.hasMetric(this.sys.mem_pct) ? Math.round(this.memoryPercent) + '%' : '—'; },
-    get memoryBarWidth() { return this.memoryPercent + '%'; },
-    get memorySummary() {
-      if (!this.hasMetric(this.sys.mem_used) || !this.hasMetric(this.sys.mem_total)) return '—';
-      return this.fmt(this.sys.mem_used) + ' / ' + this.fmt(this.sys.mem_total);
-    },
-    get diskPercent() { return this.metricPercent(this.sys.disk_pct); },
-    get diskBarWidth() { return this.diskPercent + '%'; },
-    get diskLabel() { return this.hasMetric(this.sys.disk_pct) ? Math.round(this.diskPercent) + '%' : '—'; },
-    get diskToneClass() {
-      return this.diskPercent >= 90
-        ? 'host-resource-danger'
-        : this.diskPercent >= 75 ? 'host-resource-warning' : '';
-    },
-    get loadAverageSummary() {
-      const load = Array.isArray(this.sys.load) ? this.sys.load.slice(0, 3) : [];
-      return load.length ? load.join(' · ') : '—';
-    },
-    get processCpuLabel() {
-      const value = this.sys.proc && this.sys.proc.cpu_pct;
-      return this.hasMetric(value) ? 'CPU ' + Number(value) + '%' : 'CPU —';
-    },
-    get processMemoryLabel() {
-      const value = this.sys.proc && this.sys.proc.rss_bytes;
-      return this.hasMetric(value) ? 'RSS ' + this.fmt(value) : 'RSS —';
-    },
-    get networkRx() {
-      const value = this.sys.net && this.sys.net.rx_mbps;
-      return '↓' + (this.hasMetric(value) ? Number(value) : '—');
-    },
-    get networkTx() {
-      const value = this.sys.net && this.sys.net.tx_mbps;
-      return '↑' + (this.hasMetric(value) ? Number(value) : '—');
-    },
-    get tcpConnections() {
-      const value = this.sys.conns && this.sys.conns.tcp;
-      return this.hasMetric(value) ? Number(value) : '—';
-    },
-    get udpConnections() {
-      const value = this.sys.conns && this.sys.conns.udp;
-      return this.hasMetric(value) ? Number(value) : '—';
-    },
+    eventTime(entry) { return new Date(entry.at * 1000).toLocaleTimeString(window.qeliLang?.()); },
+    eventAction(entry) { return this.qeliT(entry.action === 'Office route update' ? 'Subnet route update' : entry.action); },
+    eventTone(entry) { return entry.outcome || entry.accepted === false || entry.status >= 400 ? 'dash-warning' : ''; },
+    chooseRestore() { if (!this.destroyed && !this.restoreBusy) this.$refs.restoreFile.click(); },
     get pageRangeLabel() { return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.matchingCount + ' sessions'; },
     get pageLabel() { return 'Page ' + this.safePage + ' of ' + this.pageCount; },
 
     async init() {
+      this.loadMetrics();
       await this.load();
       if (this.destroyed) return;
-      this.loadMetrics();
+      this.loadOverview(); this.loadSlow();
       this.refreshTimer = qeliPoll(async () => { await this.load(true); return !this.loadError; }, 10000);
       this.metricsTimer = qeliPoll(async () => { await this.loadMetrics(true); return !this.metricsErr; }, 2000);
+      this.overviewTimer = qeliPoll(async () => { await this.loadOverview(true); return !this.healthError; }, 10000);
+      this.slowTimer = qeliPoll(async () => { await this.loadSlow(true); return !this.usageError || !this.eventError || !this.outboundError; }, 30000);
       this.visibilityHandler = () => {
-        if (!this.destroyed && !document.hidden && !qeliPolling.paused) { this.load(true); this.loadMetrics(true); }
+        if (!this.destroyed && !document.hidden && !qeliPolling.paused) {
+          this.load(true); this.loadMetrics(true); this.loadOverview(true); this.loadSlow(true);
+        }
       };
       document.addEventListener('visibilitychange', this.visibilityHandler);
     },
     destroy() {
       this.destroyed = true;
-      this.loadSequence++; this.metricsSequence++;
+      this.loadSequence++; this.metricsSequence++; this.healthSequence++; this.slowSequence++; this.outboundSequence++; this.peerSequence++;
       this.loading = false;
-      qeliStopPoll(this.refreshTimer); qeliStopPoll(this.metricsTimer);
+      qeliStopPoll(this.refreshTimer); qeliStopPoll(this.metricsTimer); qeliStopPoll(this.overviewTimer); qeliStopPoll(this.slowTimer);
+      for (const timer of this.outboundTimers) clearTimeout(timer);
+      clearTimeout(this.healthExpiryTimer);
+      this.outboundTimers = [];
       if (this.visibilityHandler) document.removeEventListener('visibilitychange', this.visibilityHandler);
-      this.refreshTimer = this.metricsTimer = this.visibilityHandler = null;
+      this.refreshTimer = this.metricsTimer = this.overviewTimer = this.slowTimer = this.visibilityHandler = null;
     },
 
     // Restore /etc/qeli from an uploaded backup .tar.gz (server snapshots first).
@@ -685,7 +747,7 @@ function dashboard() {
         ]);
         if (this.destroyed || sequence !== this.metricsSequence) return;
         if (s.ok) this.sys = s;
-        const validPoints = m.ok && Array.isArray(m.points || []);
+        const validPoints = m.ok && Array.isArray(m.points);
         if (validPoints) this.points = m.points || [];
         this.systemMetricsErr = !s.ok;
         this.metricsErr = !(s.ok && validPoints);
@@ -695,29 +757,224 @@ function dashboard() {
         }
       } finally {
         this.metricsPending--;
-        if (!this.destroyed && sequence === this.metricsSequence) this.metricsLoaded = true;
+        if (!this.destroyed && sequence === this.metricsSequence) {
+          this.metricsLoaded = true;
+          this.$dispatch?.('qeli-dashboard-metrics', this.headerResources);
+        }
       }
     },
     get upStr() {
-      if (!this.hasMetric(this.sys.uptime_secs)) return '—';
+      if (this.systemMetricsErr || !this.hasMetric(this.sys.uptime_secs)) return '—';
       const s = Number(this.sys.uptime_secs), d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
       return d ? qeliTf('{}d {}h', d, h) : qeliTf('{}h {}m', h, Math.floor((s % 3600) / 60));
     },
-    // Build the SVG path strings for the throughput chart from the 1 s ring buffer.
+    // One scale per view. Do not mix percent, bytes, sessions and Mbps on one axis.
     get chart() {
-      const pts = this.points, W = 334, H = 104;
-      if (!pts.length) return { down: '', up: '', area: '', max: '0' };
-      const max = Math.max(1, ...pts.map(p => Math.max(p.down_mbps, p.up_mbps)));
-      const n = pts.length, xs = i => (n <= 1 ? W : (i / (n - 1)) * W), ys = v => H - (v / max) * H;
-      const line = key => pts.map((p, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(p[key]).toFixed(1)}`).join(' ');
-      const down = line('down_mbps');
-      // Host-load overlays on their own scales: cpu% 0..100, clients 0..maxClients.
-      const maxClients = Math.max(1, ...pts.map(p => p.clients || 0));
-      const path = fn => pts.map((p, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${(H - fn(p) * H).toFixed(1)}`).join(' ');
-      const cpu = path(p => Math.min(100, p.cpu_pct || 0) / 100);
-      const clients = path(p => (p.clients || 0) / maxClients);
-      return { down, up: line('up_mbps'), area: down ? `${down} L${W},${H} L0,${H} Z` : '', max: max.toFixed(0), cpu, clients, maxClients };
+      const defs = {
+        vpn: {label:'VPN', unit:'Mbps', keys:['down_mbps','up_mbps'], labels:['↓ To clients','↑ From clients'], colors:['blue','green'], current:[this.sys.down_mbps,this.sys.up_mbps], available:this.sys.tunnel_available !== false && this.sys.session_totals_available !== false, valid:p=>p.tunnel_available !== false},
+        wan: {label:'WAN', unit:'Mbps', keys:['wan_rx_mbps','wan_tx_mbps'], labels:['↓ Recv','↑ Sent'], colors:['blue','green'], current:[this.sys.net?.rx_mbps,this.sys.net?.tx_mbps], available:this.sys.wan_available !== false, valid:()=>true},
+        cpu:{label:'CPU',unit:'%',keys:['cpu_pct'],labels:['CPU'],colors:['blue'],current:[this.cpuValue],available:true,valid:p=>p.cpu_available !== false},
+        ram:{label:'RAM',unit:'%',keys:['mem_pct'],labels:['RAM'],colors:['amber'],current:[this.ramValue],available:true,valid:p=>p.mem_available !== false},
+        disk:{label:'Disk',unit:'%',keys:['disk_pct'],labels:['Disk'],colors:['blue'],current:[this.diskValue],available:true,valid:()=>true},
+        rss:{label:'RSS',unit:'bytes',keys:['rss_bytes'],labels:['RSS'],colors:['violet'],current:[this.rssValue],available:true,valid:()=>true},
+        sessions:{label:'Sessions',unit:'count',keys:['clients'],labels:['Sessions'],colors:['green'],current:[this.sys.clients],available:this.sys.session_totals_available !== false,valid:p=>p.tunnel_available !== false},
+      };
+      const d = defs[this.chartView] || defs.vpn;
+      const pts = this.points.filter(p => this.hasMetric(p.t));
+      const last = pts.at(-1)?.t;
+      const first = pts[0]?.t;
+      const period = this.hasMetric(last) && this.hasMetric(first) ? Math.max(1,last-first) : 1;
+      const val = (p,key) => d.valid(p) && this.hasMetric(p[key]) && p[key] >= 0 ? p[key] : null;
+      const values = pts.flatMap(p => d.keys.map(key => val(p,key))).filter(v => v !== null);
+      const peak = values.length ? Math.max(...values) : 0;
+      const magnitude = peak > 0 ? Math.pow(10, Math.floor(Math.log10(peak))) : 1;
+      const max = d.unit === '%' ? 100 : Math.max(d.unit === 'count' ? 4 : 1, Math.ceil(peak/magnitude)*magnitude);
+      const format = v => !this.hasMetric(v) ? '—' : d.unit === 'bytes' ? this.fmt(v) : d.unit === 'count' ? String(Math.round(v)) : d.unit === '%' ? Math.round(v) + '%' : v.toLocaleString(window.qeliLang?.(),{maximumFractionDigits:2}) + ' ' + this.qeliT('Mbps');
+      const series = d.keys.map((key,index) => {
+        let path = '', previous = null, previousTime = null, highest = null;
+        for (const p of pts) {
+          const value = val(p,key);
+          if (value === null) { previous = null; previousTime = null; continue; }
+          highest = highest === null ? value : Math.max(highest,value);
+          const x = 640*(p.t-first)/period, y = 120*(1-Math.max(0,Math.min(1,value/max)));
+          path += (previous === null || p.t-previousTime > 5 || p.t < previousTime ? 'M' : 'L') + x.toFixed(1) + ',' + y.toFixed(1) + ' ';
+          previous = value; previousTime = p.t;
+        }
+        return {key,label:this.qeliT(d.labels[index]),color:d.colors[index],path:path.trim(),current:format(!this.systemMetricsErr && d.available ? d.current[index] : null),peakLabel:this.qeliT('Peak') + ' ' + format(highest)};
+      });
+      const times = pts.length > 1 ? [0,.25,.5,.75,1].map(f => new Date((first+period*f)*1000).toLocaleTimeString(window.qeliLang?.(),{hour:'2-digit',minute:'2-digit',second:'2-digit'})) : [];
+      return { label:this.qeliT(d.label), series, ticks:[1,.75,.5,.25,0].map(f=>format(max*f)), times,
+        caption:this.metricsErr ? this.qeliT('Metrics unavailable') : pts.length < 2 ? this.qeliT('Collecting metrics…') : qeliTf('History: {}', this.dur(last-first)),
+        primaryPath:series[0]?.path || '', secondaryPath:series[1]?.path || '',
+        primaryClass:'dash-plot-line dash-series-' + (series[0]?.color || 'blue'),secondaryClass:'dash-plot-line dash-series-' + (series[1]?.color || 'green')};
     },
+    async loadOverview(background = false) {
+      if (this.destroyed || (background && this.healthLoading)) return;
+      const sequence = ++this.healthSequence; this.healthLoading = true;
+      try {
+        const reply = await apiFetch('api/transport/health');
+        if (sequence !== this.healthSequence || this.destroyed) return;
+        if (!reply.ok || !Array.isArray(reply.profiles) || !reply.summary ||
+            typeof reply.worker_ok !== 'boolean' || reply.profiles.some(p=>!p || typeof p.name !== 'string' || !Array.isArray(p.alerts))) throw new Error(reply.error || 'Transport health unavailable');
+        this.healthProfiles = reply.profiles; this.healthSummary = reply.summary;
+        this.healthLoaded = true; this.healthError = ''; this.healthWorkerOk = reply.worker_ok;
+        this.healthRecent = true;
+        clearTimeout(this.healthExpiryTimer);
+        this.healthExpiryTimer = setTimeout(() => {
+          if (!this.destroyed) {
+            this.healthRecent = false;
+            this.peerData = null;
+            if (this.connectionView === 'peers') this.peerError = 'Direct peer status is unavailable';
+          }
+        }, 60000);
+        if (this.connectionView === 'peers') {
+          if (!this.peerProfiles.some(p => p.name === this.peerProfile)) {
+            this.peerProfile = this.peerProfiles[0]?.name || ''; this.peerOffset = 0; this.peerData = null;
+          }
+          await this.loadPeers(true);
+        }
+        if (this.connectionView === 'outbound') await this.loadOutbound(true);
+      } catch (error) {
+        if (sequence === this.healthSequence && !this.destroyed) {
+          this.healthError = error.message; this.healthRecent = false; clearTimeout(this.healthExpiryTimer); this.peerSequence++; this.peerData = null; this.peerLoading = false;
+        }
+      } finally { if (sequence === this.healthSequence && !this.destroyed) this.healthLoading = false; }
+    },
+    async loadSlow(background = false) {
+      if (this.destroyed || (background && this.slowLoading)) return;
+      const sequence = ++this.slowSequence; this.slowLoading = true;
+      // Independent feeds: accounting must remain available if the worker/outgoing client is down.
+      const current = () => !this.destroyed && sequence === this.slowSequence;
+      const read = async (url, apply, errorKey) => {
+        try {
+          const reply = await apiFetch(url);
+          if (!current()) return;
+          if (!reply.ok) throw new Error(reply.error || 'Request failed');
+          apply(reply); this[errorKey] = '';
+        } catch (error) { if (current()) this[errorKey] = error.message; }
+      };
+      try {
+        await Promise.all([
+          read('api/usage/summary', reply => {
+            if (![reply.bytes_sent,reply.bytes_recv].every(v => this.hasMetric(v) && v >= 0)) throw new Error('Usage accounting is unavailable');
+            this.usage = reply;
+          }, 'usageError'),
+          read('api/logs/operations', reply => {
+            if (!Array.isArray(reply.entries)) throw new Error('Operation journal unavailable');
+            this.events = reply.entries.slice(0,5); this.eventsLoaded = true;
+          }, 'eventError'),
+          this.loadOutbound(true),
+        ]);
+      } finally { if (current()) this.slowLoading = false; }
+    },
+    async selectConnections(view) {
+      if (!['inbound','outbound','peers'].includes(view) || this.destroyed) return;
+      this.connectionView = view;
+      if (view === 'inbound') return this.load();
+      if (view === 'outbound') return this.loadOutbound();
+      if (!this.healthFresh) return this.loadOverview();
+      if (!this.peerProfiles.some(p => p.name === this.peerProfile)) this.peerProfile = this.peerProfiles[0]?.name || '';
+      return this.resetPeerPage();
+    },
+    get outboundCountLabel() {
+      if (!this.outboundLoaded || this.outboundError) return '—';
+      return String(this.outbound.filter(p=>this.outboundState(p)==='up').length);
+    },
+    get filteredOutbound() {
+      const q = this.outboundSearch.trim().toLowerCase();
+      return this.outbound.filter(p => !q || [p.name,p.user,p.server,p.tun_ip].some(value => String(value || '').toLowerCase().includes(q)));
+    },
+    outboundWire(p) { return p.connected ? (p.running_wire || {}) : p; },
+    outboundState(p) {
+      if (this.outboundError) return 'unknown';
+      if (!p.connected) return p.cleanup_error ? 'error' : 'down';
+      if (p.diagnostics_stale) return 'unknown';
+      return p.state || 'connecting';
+    },
+    outboundLabel(p) {
+      if (!p.connected && p.cleanup_error) return this.qeliT('Network cleanup unconfirmed');
+      return this.qeliT({up:'Connected',down:'Disconnected',error:'Error or retrying',connecting:'Process running; connecting',unknown:'Telemetry outdated'}[this.outboundState(p)] || 'Unknown');
+    },
+    outboundTone(p) { return {up:'dash-healthy',down:'dash-neutral',error:'dash-warning',connecting:'dash-neutral',unknown:'dash-unknown'}[this.outboundState(p)]; },
+    outboundAddr(p) { return this.outboundState(p) === 'up' ? p.tun_ip || '—' : '—'; },
+    outboundBytes(p,key) {
+      const value = p.diagnostics?.stats?.[key];
+      return this.outboundState(p) === 'up' && this.hasMetric(value) ? this.fmt(value) : '—';
+    },
+    outboundActionDisabled(p) { return this.outboundPending.includes(p.name) || Boolean(this.outboundError) || (!p.connected && (!p.revision || p.invalid || p.cleanup_error)); },
+    async loadOutbound(background = false) {
+      if (this.destroyed || (background && this.outboundLoading)) return;
+      const sequence = ++this.outboundSequence; this.outboundLoading = true;
+      try {
+        const reply = await apiFetch('api/client/profiles');
+        if (this.destroyed || sequence !== this.outboundSequence) return;
+        if (!reply.ok || !Array.isArray(reply.profiles)) throw new Error(reply.error || 'Request failed');
+        this.outbound = reply.profiles; this.outboundLoaded = true; this.outboundError = '';
+      } catch (error) {
+        if (!this.destroyed && sequence === this.outboundSequence) this.outboundError = error.message;
+      } finally { if (!this.destroyed && sequence === this.outboundSequence) this.outboundLoading = false; }
+    },
+    async changeOutbound(p) {
+      if (this.destroyed || this.outboundActionDisabled(p)) return;
+      const {name,connected,revision,gateway} = p;
+      this.outboundPending.push(name);
+      let deferred = false;
+      try {
+        if (!connected && gateway && !await qeliConfirm('Connect full tunnel','All traffic from this host will use the VPN. Connecting can interrupt SSH and access to this panel.',{danger:true,label:'Connect'})) return;
+        if (this.destroyed) return;
+        const action = connected ? 'disconnect' : 'connect';
+        const reply = await apiFetch('api/client/profiles/' + encodeURIComponent(name) + '/' + action, {method:'POST',...(connected ? {} : {headers:{'X-Qeli-Revision':revision}})});
+        if (this.destroyed) return;
+        this.$dispatch('notify',{msg:reply.ok ? reply.message : reply.error,type:reply.ok ? 'success':'error'});
+        if (connected || !reply.ok) await this.loadOutbound();
+        else {
+          const timer = setTimeout(async () => {
+            this.outboundTimers = this.outboundTimers.filter(v=>v!==timer);
+            if (this.destroyed) return;
+            try { await this.loadOutbound(); } finally { this.outboundPending = this.outboundPending.filter(v=>v!==name); }
+          },1500);
+          this.outboundTimers.push(timer); deferred = true;
+        }
+      } catch (error) {
+        if (!this.destroyed) this.$dispatch('notify',{msg:error.message,type:'error'});
+      } finally { if (!this.destroyed && !deferred) this.outboundPending = this.outboundPending.filter(v=>v!==name); }
+    },
+    get peerRows() { return this.healthFresh && this.healthWorkerOk === true && this.workerOk === true ? this.peerData?.pairs || [] : []; },
+    get peerHasNext() { return this.peerData && this.peerData.offset + this.peerData.page_size < this.peerData.total; },
+    get peerRange() { return this.peerData ? qeliTf('Showing {}–{} of {} pairs',this.peerData.offset+1,this.peerData.offset+this.peerRows.length,this.peerData.total) : '—'; },
+    resetPeerPage() { this.peerOffset = 0; this.peerData = null; return this.loadPeers(); },
+    peerPage(direction) {
+      if (!this.peerData || this.peerLoading) return;
+      const next = this.peerData.offset + direction*this.peerData.page_size;
+      if (next < 0 || next >= this.peerData.total) return;
+      this.peerOffset = next; return this.loadPeers();
+    },
+    async loadPeers(background = false) {
+      if (this.destroyed || this.connectionView !== 'peers' || (background && this.peerLoading)) return;
+      if (!this.peerProfiles.some(p => p.name === this.peerProfile)) { this.peerData = null; this.peerLoading = false; return; }
+      const sequence = ++this.peerSequence; this.peerLoading = true; this.peerError = '';
+      const profile = this.peerProfile;
+      try {
+        const query = new URLSearchParams({profile,offset:this.peerOffset});
+        if (this.peerSearch.trim()) query.set('search',this.peerSearch.trim());
+        if (this.peerPath) query.set('path',this.peerPath);
+        const reply = await apiFetch('api/transport/peers?' + query);
+        if (this.destroyed || sequence !== this.peerSequence || this.peerProfile !== profile || this.connectionView !== 'peers') return;
+        const v = reply.status;
+        if (!reply.ok || !v || !Array.isArray(v.pairs) || !Number.isSafeInteger(v.total) || v.total < 0 || !Number.isSafeInteger(v.page_size) || v.page_size <= 0 || v.offset !== this.peerOffset) throw new Error(reply.error || 'Direct peer status is unavailable');
+        this.peerData = v;
+        if (this.peerOffset > 0 && this.peerOffset >= v.total) { this.peerOffset = 0; await this.loadPeers(); }
+      } catch (error) {
+        if (!this.destroyed && sequence === this.peerSequence && this.peerProfile === profile) { this.peerData = null; this.peerError = error.message; }
+      } finally { if (!this.destroyed && sequence === this.peerSequence) this.peerLoading = false; }
+    },
+    peerAccount(pair,index) { return pair.endpoints?.[index]?.user || '—'; },
+    peerAddress(pair,index) { return pair.endpoints?.[index]?.vpn_address || '—'; },
+    peerDirection(pair,index) {
+      const report = pair.endpoints?.[index]?.report;
+      return this.qeliT(!report ? 'No reports' : report.stale ? 'Outdated reports' : ({udp:'Direct UDP',tcp:'Direct TCP',server:'Via server'}[report.path] || 'Unknown'));
+    },
+    peerPairState(pair) { return this.qeliT(({invited:'Invited',awaiting_ack:'Awaiting acknowledgment',authorized:'Authorized'})[pair.status] || 'Unknown'); },
 
     async load(background = false) {
       if (this.destroyed || (background && this.pendingLoads)) return;
@@ -750,12 +1007,16 @@ function dashboard() {
           if (!st.ok || !Array.isArray(st.profiles || [])) throw new Error(st.error || qeliT('Request failed'));
           this.profiles = st.profiles || [];
           this.warnings = st.warnings || [];
+          this.statusFresh = true;
+          this.workerOk = typeof st.worker_ok === 'boolean' ? st.worker_ok : null;
+          this.firewall = st.firewall || null;
           this.sessionTotalsAvailable = st.session_totals_available ?? (st.worker_ok !== false);
           this.clientCount = st.client_count || 0;
           this.sentBytes = st.bytes_sent || 0;
           this.recvBytes = st.bytes_recv || 0;
         });
         const clientRead = (async () => {
+          if (this.connectionView !== 'inbound') return;
           let cl = await fetchPage();
           for (const useFirstPage of [false, true]) {
             if (this.destroyed || sequence !== this.loadSequence) return;
@@ -774,6 +1035,7 @@ function dashboard() {
         })();
         const updates = await Promise.allSettled([statusRead, clientRead]);
         if (this.destroyed || sequence !== this.loadSequence) return;
+        if (updates[0].status === 'rejected') this.statusFresh = false;
         const errors = updates.filter(result => result.status === 'rejected')
           .map(result => result.reason?.message || qeliT('Request failed'));
         this.loadError = [...new Set(errors)].join(' · ');
@@ -786,19 +1048,25 @@ function dashboard() {
     },
 
     async kick(c) {
-      if (!await qeliConfirm('Kick client',
+      if (this.destroyed || !await qeliConfirm('Kick client',
                              () => qeliTf('Kick "{}" from "{}"?', c.username, c.profile),
                              { danger: true, label: 'Kick' })) return;
-      const r = await apiFetch(`api/clients/${encodeURIComponent(c.username)}/kick`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ profile: c.profile }),
-      });
-      if (r.ok) {
-        this.$dispatch('notify', { msg: r.message, type: 'success' });
-        await this.load();
-      } else {
-        this.$dispatch('notify', { msg: r.error, type: 'error' });
+      if (this.destroyed || !this.statusFresh || !this.sessionTotalsAvailable) return;
+      try {
+        const r = await apiFetch(`api/clients/${encodeURIComponent(c.username)}/kick`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ profile: c.profile }),
+        });
+        if (this.destroyed) return;
+        if (r.ok) {
+          this.$dispatch('notify', { msg: r.message, type: 'success' });
+          await this.load();
+        } else {
+          this.$dispatch('notify', { msg: r.error, type: 'error' });
+        }
+      } catch (error) {
+        if (!this.destroyed) this.$dispatch('notify', { msg: error.message, type: 'error' });
       }
     },
 

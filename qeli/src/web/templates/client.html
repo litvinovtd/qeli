@@ -407,7 +407,12 @@ function clientPage() {
     connectionPending: [],
     importSequence: 0, importSaving: false,
     init() {
-      this.load();
+      this.load().then(() => {
+        if (this.destroyed || this.loadError) return;
+        const name = new URLSearchParams(window.location?.search || '').get('profile');
+        const profile = this.profiles.find(p => p.name === name);
+        if (profile) this.openDiagnostics(profile);
+      });
       this.timer = qeliPoll(async () => { await this.refresh(true); return !this.loadError; }, 5000);
     },
     destroy() {

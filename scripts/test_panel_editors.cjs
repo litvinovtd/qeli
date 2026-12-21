@@ -1908,6 +1908,118 @@ async function main() {
     assert(!model.metricsErr);assert.equal(model.sys.cpu_pct,17);
     const after=model.loadMetrics();model.destroy();for(const req of pending.slice(4))req.resolve({ok:false});await after;assert(!model.metricsErr);
   });
+  await check('dashboard resource colors, chart views and missing samples are honest',()=>{
+    const {model,events}=component('dashboard.html','dashboard');
+    model.sys={cpu_pct:74.9,mem_pct:75,disk_pct:90,proc:{rss_bytes:180000000},net:{rx_mbps:3,tx_mbps:4},down_mbps:1,up_mbps:2,clients:4};
+    assert.deepEqual(Array.from(model.headerResources,r=>r.tone),['dash-healthy','dash-warning','dash-critical','dash-neutral']);
+    model.points=[
+      {t:100,down_mbps:1,up_mbps:2,wan_rx_mbps:3,wan_tx_mbps:4,cpu_pct:13,mem_pct:68,disk_pct:73,rss_bytes:180000000,clients:4,tunnel_available:true},
+      {t:101,down_mbps:0,up_mbps:0,wan_rx_mbps:null,wan_tx_mbps:null,cpu_pct:20,mem_pct:69,disk_pct:74,rss_bytes:181000000,clients:0,tunnel_available:false},
+      {t:102,down_mbps:2,up_mbps:3,wan_rx_mbps:5,wan_tx_mbps:9,cpu_pct:27,mem_pct:70,disk_pct:75,rss_bytes:182000000,clients:5,tunnel_available:true},
+    ];
+    const paths=new Set();
+    for(const view of ['vpn','wan','cpu','ram','disk','rss','sessions']){
+      model.selectChart(view);assert.equal(model.chartView,view);
+      assert(model.chart.primaryPath.startsWith('M'));assert(!model.chart.primaryPath.includes('NaN'));
+      assert.equal(model.chart.series.length,['vpn','wan'].includes(view)?2:1);
+      paths.add(model.chart.primaryPath);
+    }
+    assert(paths.size >= 5);assert.equal(events.at(-1)[0],'qeli-dashboard-selected');
+    model.selectChart('vpn');assert.equal((model.chart.primaryPath.match(/M/g)||[]).length,2);
+    model.selectChart('wan');assert.equal((model.chart.primaryPath.match(/M/g)||[]).length,2);
+    model.sys.cpu_available=false;model.sys.mem_available=false;model.sys.rss_available=false;model.sys.disk_pct=null;
+    assert(model.headerResources.every(r=>r.value==='—' && r.tone==='dash-unknown'));
+    model.selectChart('invalid');assert.equal(model.chartView,'wan');
+  });
+  await check('dashboard distinguishes ready listeners, authenticated roaming, recent drops and unknown health',async()=>{
+    const {model,html}=component('dashboard.html','dashboard',{apiFetch:async()=>({ok:true,worker_ok:true,summary:{dropped_last_60s:2},profiles:[
+      {name:'arbitrary',status:'active',runtime_available:true,listeners_ready:true,routing:{peer_direct:true},direct_pairs:2,dropped_last_60s:2,alerts:[{severity:'warning',code:'recent_session_drops',message:'recent'}]},
+      {name:'tcp-name',status:'ready',runtime_available:true,listeners_ready:false,routing:{peer_direct:false},alerts:[{severity:'critical',message:'listener failed'}]},
+      {name:'off',status:'disabled',runtime_available:true,listeners_ready:null,alerts:[]},
+    ]})});
+    model.statusFresh=true;model.workerOk=true;model.sessionTotalsAvailable=true;
+    model.profiles=[
+      {name:'arbitrary',enabled:true,client_count:4,bind:{transport:'udp'},roaming:{enabled:true,runtime_available:true,transport:'udp',udp:{commits_total:3,attempts_total:3}}},
+      {name:'tcp-name',enabled:true,client_count:0,bind:{transport:'tcp'}},
+    ];
+    await model.loadOverview();assert.equal(model.readyProfilesLabel,'1/2');assert.equal(model.directPairsLabel,'2');assert.equal(model.recentDropsLabel,'2');
+    assert.equal(model.roamingLabel,'3/3');assert.equal(model.profileState(model.profiles[1]),'unavailable');
+    assert.equal(model.transportBadge(model.clientTransport({profile:'arbitrary'})),'badge-udp');
+    assert.equal(model.transportBadge(model.clientTransport({profile:'tcp-name'})),'badge-tcp');
+    assert.equal(model.transportBadge(model.clientTransport({profile:'missing'})),'badge-off');
+    assert(html.includes('x-show="c.bandwidth_limit_mbps > 0"'));assert(html.includes(':title="limitLabel(c)"'));
+    model.healthRecent=false;assert.equal(model.recentDropsLabel,'—');assert.equal(model.directPairsLabel,'—');
+    assert(!model.attention.some(a=>a.message==='recent'));assert(model.attention.some(a=>a.message==='listener failed'));
+  });
+  await check('dashboard independent accounting and outgoing reads do not invent values',async()=>{
+    const requests=[];
+    const {model}=component('dashboard.html','dashboard',{apiFetch:async url=>{
+      requests.push(url);
+      if(url==='api/usage/summary')return {ok:true,bytes_sent:82400,bytes_recv:16700};
+      if(url==='api/logs/operations')return {ok:false,error:'journal failed'};
+      if(url==='api/client/profiles')return {ok:true,profiles:[
+        {name:'active',connected:true,state:'up',diagnostics:{stats:{tx_bytes:12,rx_bytes:34}},running_wire:{proto:'udp',mode:'fake-tls'}},
+        {name:'stale',connected:true,state:'up',diagnostics_stale:true,diagnostics:{stats:{tx_bytes:100}}},
+        {name:'stopped',connected:false,state:'down',diagnostics:{stats:{tx_bytes:900}}},
+      ]};
+      throw Error(url);
+    }});
+    await model.loadSlow();assert.equal(model.usage.bytes_sent,82400);assert.equal(model.eventError,'journal failed');
+    assert.equal(model.outboundCountLabel,'1');assert.notEqual(model.outboundBytes(model.outbound[0],'tx_bytes'),'—');
+    assert.equal(model.outboundBytes(model.outbound[1],'tx_bytes'),'—');assert.equal(model.outboundBytes(model.outbound[2],'tx_bytes'),'—');
+    await model.selectConnections('outbound');assert.equal(model.connectionView,'outbound');assert(requests.includes('api/client/profiles'));
+    model.outboundSearch='stale';assert.equal(model.filteredOutbound.length,1);
+  });
+  await check('dashboard outbound connection confirms gateway and preserves reviewed revision',async()=>{
+    const writes=[];let confirmed=false;
+    const {model}=component('dashboard.html','dashboard',{qeliConfirm:async()=>confirmed,apiFetch:async(url,opts)=>{
+      if(opts?.method==='POST'){writes.push({url,opts});return {ok:true};}
+      return {ok:true,profiles:[]};
+    }});
+    await model.changeOutbound({name:'full',connected:false,gateway:true,revision:'reviewed'});
+    assert.equal(writes.length,0);
+    confirmed=true;await model.changeOutbound({name:'full',connected:false,gateway:true,revision:'reviewed'});
+    assert.equal(writes[0].opts.headers['X-Qeli-Revision'],'reviewed');
+    await model.changeOutbound({name:'active',connected:true});
+    assert(writes[1].url.endsWith('/disconnect'));assert.equal(writes[1].opts.headers,undefined);
+  });
+  await check('dashboard direct pairs use profile, filter and pagination and discard obsolete responses',async()=>{
+    const requests=[];
+    const {model}=component('dashboard.html','dashboard',{apiFetch:url=>new Promise(resolve=>requests.push({url,resolve}))});
+    model.statusFresh=true;model.workerOk=true;model.healthWorkerOk=true;model.healthLoaded=true;model.healthRecent=true;
+    model.healthProfiles=['one','two'].map(name=>({name,status:'active',runtime_available:true,routing:{peer_direct:true}}));
+    const response=(offset=0)=>({ok:true,status:{offset,total:3,page_size:2,pairs:[{id:'p',endpoints:[{user:'a',report:{path:'udp'}},{user:'b',report:{path:'tcp',stale:true}}],status:'authorized'}]}});
+    const start=model.selectConnections('peers');
+    assert(requests[0].url.includes('profile=one'));
+    model.peerProfile='two';model.peerPath='udp';model.peerSearch='bob';
+    const next=model.resetPeerPage();assert(requests[1].url.includes('profile=two')&&requests[1].url.includes('search=bob')&&requests[1].url.includes('path=udp'));
+    requests[1].resolve(response());await next;requests[0].resolve({ok:false,error:'obsolete'});await start;
+    assert.equal(model.peerError,'');assert.equal(model.peerDirection(model.peerRows[0],0),'Direct UDP');assert.equal(model.peerDirection(model.peerRows[0],1),'Outdated reports');
+    const page=model.peerPage(1);assert(requests[2].url.includes('offset=2'));requests[2].resolve(response(2));await page;
+    assert.equal(model.peerHasNext,false);
+  });
+  await check('dashboard header delegates graph and restore actions to the active console',()=>{
+    const {model,events}=component('layout.html','app');model.page='dashboard';model.$refs={dashActions:{open:true}};
+    model.setDashboardResources([{key:'cpu',value:'90%'}]);assert.equal(model.dashboardResources.length,1);
+    model.dashboardSelect('cpu');assert.equal(model.dashboardChart,'cpu');assert.equal(events.at(-1)[0],'qeli-dashboard-chart');
+    model.requestDashboardRestore();assert.equal(model.$refs.dashActions.open,false);assert.equal(events.at(-1)[0],'qeli-dashboard-restore');
+  });
+  await check('dashboard detail links open the selected transport, client and operation journal views',async()=>{
+    const transport=component('transport.html','transportHealthPage',{window:{location:{search:'?profile=udp-quic&view=peers'}}});
+    let profile,peerView=false;
+    transport.model.refresh=async()=>{transport.model.profiles=[{name:'udp-quic'}];};
+    transport.model.openDetails=p=>{profile=p.name;};
+    transport.model.selectPeers=()=>{peerView=true;};
+    transport.model.init();await Promise.resolve();await Promise.resolve();
+    assert.equal(profile,'udp-quic');assert(peerView);
+    const client=component('client.html','clientPage',{window:{location:{search:'?profile=office-link'}}});
+    let outbound;
+    client.model.load=async()=>{client.model.profiles=[{name:'office-link'}];};
+    client.model.openDiagnostics=p=>{outbound=p.name;};
+    client.model.init();await Promise.resolve();await Promise.resolve();assert.equal(outbound,'office-link');
+    const logs=component('logs.html','logsPage',{window:{location:{search:'?view=operations'}}});
+    let operations=false;logs.model.showOperations=()=>{operations=true;};logs.model.init();assert(operations);
+  });
   for(const ok of [true,false]) await check('dashboard bandwidth '+(ok?'success':'failure')+' owns its original modal',async()=>{
     let finish,writes=0;const {model}=component('dashboard.html','dashboard',{apiFetch:()=>{writes++;return new Promise(r=>finish=r);}});
     model.load=async()=>{}; model.openBw({username:'A',profile:'p',bandwidth_limit_mbps:1});

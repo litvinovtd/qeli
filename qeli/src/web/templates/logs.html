@@ -234,7 +234,10 @@ function logsPage() {
         if (!this.destroyed) this.operationsLoading = false;
       }
     },
-    init() { this.load().then(() => this.scrollBottom()); },
+    init() {
+      if (new URLSearchParams(window.location?.search || '').get('view') === 'operations') this.showOperations();
+      else this.load().then(() => this.scrollBottom());
+    },
 
     get allLevelsSelected() {
       return this.selectedLevels.length === 0;

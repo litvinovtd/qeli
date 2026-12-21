@@ -102,6 +102,66 @@ pub async fn get_usage(
     Ok(Json(json!({ "ok": true, "usage": out })))
 }
 
+/// A bounded dashboard projection of the durable accounting snapshot. Unlike
+/// live session totals this includes disconnected accounts, and reflects resets.
+/// Do not expose per-account data or depend on a responding VPN worker here.
+pub async fn summary(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::AuthGuard,
+) -> Result<Json<Value>, AuthError> {
+    Ok(Json(match state.usage.reload_snapshot_async().await {
+        Ok(snapshot) => {
+            let (sent, received) = accounted_totals(snapshot.values());
+            json!({"ok": true, "bytes_sent": sent, "bytes_recv": received})
+        }
+        Err(error) => {
+            log::error!("usage summary: cannot refresh accounting state: {error}");
+            super::err_json("Usage accounting is unavailable")
+        }
+    }))
+}
+
+fn accounted_totals<'a>(
+    entries: impl Iterator<Item = &'a crate::server::usage::UserUsage>,
+) -> (u64, u64) {
+    entries.fold((0u64, 0u64), |(sent, received), usage| {
+        (
+            sent.saturating_add(usage.used_down),
+            received.saturating_add(usage.used_up),
+        )
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn dashboard_accounting_uses_split_counters_and_saturates() {
+    use crate::server::usage::UserUsage;
+    let rows = [
+        UserUsage {
+            used_down: 50,
+            used_up: 7,
+            used_bytes: 999,
+            ..Default::default()
+        },
+        UserUsage {
+            used_down: 2,
+            used_up: 11,
+            ..Default::default()
+        },
+    ];
+    assert_eq!(accounted_totals(rows.iter()), (52, 18));
+    let max = UserUsage {
+        used_down: u64::MAX,
+        used_up: u64::MAX,
+        ..Default::default()
+    };
+    assert_eq!(
+        accounted_totals(rows.iter().chain(std::iter::once(&max))),
+        (u64::MAX, u64::MAX)
+    );
+    assert_eq!(accounted_totals(std::iter::empty()), (0, 0));
+}
+
 /// Set a user's data cap (GB; 0 = unlimited) and/or expiry (unix seconds; null =
 /// never). Goes through the worker so it edits the authoritative users DB, saves
 /// the file, and the enforcement sees it immediately.

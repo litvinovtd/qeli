@@ -8,6 +8,12 @@
 
 ### Русский
 
+- **Веб-панель:** компактный дашборд с общей сводкой, цветовой индикацией
+  CPU/RAM/диска, переключаемыми графиками VPN/WAN/ресурсов, таблицами профилей,
+  входящих и исходящих подключений и Direct Peer. Учтённый трафик включает
+  сохранённые счётчики отключённых пользователей, а лимит скорости отображается
+  компактной иконкой. Обновлена общая типографика Inter, сохранены диагностика,
+  управление сессиями, резервное копирование и восстановление.
 - **Android:** после 30 секунд с выключенным экраном клиент проверяет VPN-шлюз
   через текущий туннель, даже если сеть не изменилась. Два таймаута от ранее
   отвечавшего шлюза запускают штатное восстановление. Живой туннель и kill switch
@@ -34,6 +40,11 @@
 
 ### English
 
+- **Web panel:** compact operations dashboard with color-coded CPU/RAM/disk,
+  switchable VPN/WAN/resource charts, profile, incoming/outgoing and Direct Peer
+  tables. Accounted traffic includes persisted counters of disconnected users;
+  a compact icon marks effective speed limits. Unified Inter typography and
+  retained diagnostics, session actions, backup and restore.
 - **Android:** after at least 30 seconds with the screen off, the client checks
   the VPN gateway through the current tunnel even if the network is unchanged.
   Two timeouts from a previously responsive gateway trigger normal recovery.

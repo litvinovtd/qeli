@@ -107,6 +107,7 @@ pub fn routes() -> Router<Arc<ServerState>> {
         )
         // Per-user lifetime usage + data caps / expiry (Tier-2)
         .route("/usage", get(usage::get_usage))
+        .route("/usage/summary", get(usage::summary))
         .route("/usage/{username}/limit", post(usage::set_limit))
         .route("/usage/{username}/reset", post(usage::reset_usage))
         .route("/clients/{username}/kick", post(status::kick_client))

@@ -30,7 +30,7 @@ mod tests {
 
     #[test]
     fn roaming_rollout_uses_one_transport_aware_dashboard_contract() {
-        assert!(DASHBOARD.contains("Session roaming"));
+        assert!(DASHBOARD.contains("roamingLabel"));
         assert!(!DASHBOARD.contains("(experimental)"));
         assert!(DASHBOARD
             .contains("profile.enabled !== false && profile.roaming && profile.roaming.enabled"));
@@ -39,5 +39,26 @@ mod tests {
         assert!(DASHBOARD.contains("stats.active_candidates"));
         assert!(DASHBOARD.contains("stats.orphaned_sessions"));
         assert!(DASHBOARD.contains("Counters reset when the data-plane worker restarts"));
+    }
+
+    #[test]
+    fn operator_console_keeps_the_three_connection_views_and_live_actions() {
+        for marker in [
+            "selectConnections('inbound')",
+            "selectConnections('outbound')",
+            "selectConnections('peers')",
+            "api/usage/summary",
+            "api/transport/health",
+            "api/transport/peers?",
+            "api/logs/operations",
+            "api/client/profiles",
+            "limitLabel(c)",
+            "openTcpDetails(c)",
+            "kick(c)",
+            "saveBw()",
+            "qeli-dashboard-restore",
+        ] {
+            assert!(DASHBOARD.contains(marker), "missing {marker}");
+        }
     }
 }

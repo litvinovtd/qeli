@@ -405,7 +405,7 @@ async function main() {
     const fs=require('node:fs');
     const path=require('node:path');
     const web=path.join(__dirname,'../qeli/src/web');
-    const tables={dashboard:1,users:2,blocked:2,quickstart:1,client:1};
+    const tables={dashboard:4,users:2,blocked:2,quickstart:1,client:1};
     for (const [page,count] of Object.entries(tables)) {
       const source=fs.readFileSync(path.join(web,'templates',page+'.html'),'utf8');
       const rendered=[...source.matchAll(/<table\b[^>]*\bclass="[^"]*\bresponsive-table\b[^"]*"[^>]*>/g)];

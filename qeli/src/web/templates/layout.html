@@ -217,7 +217,9 @@ async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
   @qeli-confirm.window="onConfirmRequest($event.detail)"
   @focusin.window="confirmFocusIn($event)"
       @keydown.escape.window="sidebarOpen = false"
-      @qeli-polling-change.window="pollPaused = $event.detail.paused">
+      @qeli-polling-change.window="pollPaused = $event.detail.paused"
+      @qeli-dashboard-metrics.window="setDashboardResources($event.detail)"
+      @qeli-dashboard-selected.window="dashboardChart = $event.detail">
 
 <div class="bg-grid"></div>
 <div class="bg-glow bg-glow--1"></div>
@@ -374,12 +376,27 @@ async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
     </div>
     <!-- The counters are supporting detail, not controls — dropped below md so the
          page title and the drawer toggle keep the full topbar width. -->
-    <div class="hidden md:flex items-center gap-4 text-xs flex-shrink-0" style="color:var(--txt-dim)">
-      <span>Inbound sessions: <strong class="text-white" x-text="activeInboundSessions">—</strong></span>
+    <div class="panel-topbar-summary hidden md:flex items-center gap-4 text-xs flex-shrink-0" style="color:var(--txt-dim)">
+      <span x-show="page !== 'dashboard'">Inbound sessions: <strong class="text-white" x-text="activeInboundSessions">—</strong></span>
+      <div class="dash-resource-header" x-show="page === 'dashboard'" aria-label="Host load">
+        <template x-for="resource in dashboardResources" :key="resource.key">
+          <button type="button" class="dash-resource" :class="resource.tone" :title="resource.title"
+                  @click="dashboardSelect(resource.key)" :aria-pressed="dashboardChart === resource.key">
+            <span x-text="resource.label" data-i18n-skip></span> <strong x-text="resource.value" data-i18n-skip></strong>
+          </button>
+        </template>
+      </div>
       <span class="flex items-center gap-1.5">
         <span class="panel-poll-dot w-1.5 h-1.5 rounded-full" :data-paused="pollPaused" aria-hidden="true"></span>
         Status refresh <strong class="text-white" x-text="pollPaused ? qeliT('Paused') : qeliTf('{}s', 10)">10s</strong>
       </span>
+      <details class="dash-actions-menu" x-show="page === 'dashboard'" x-ref="dashActions" @click.outside="closeDashboardActions()" @keydown.escape.stop="closeDashboardActions()">
+        <summary class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost">Actions ⋯</summary>
+        <div class="dash-actions-popover">
+          <a href="api/backup" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="closeDashboardActions()">Backup</a>
+          <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="requestDashboardRestore()">Restore</button>
+        </div>
+      </details>
     </div>
   </header>
 
@@ -507,6 +524,7 @@ function app() {
     pollPaused: qeliPolling.paused,
     destroyed: false, statusSequence: 0, statusPending: 0, statusTimer: null,
     activeInboundSessions: '—',
+    dashboardResources: [], dashboardChart: 'vpn',
     toast: { show: false, msg: '', type: 'success', _t: null },
     confirmModal: { show: false, title: '', message: '', danger: false, label: 'Confirm', cancelLabel: 'Cancel', alternateLabel: '', _resolve: null },
     sidebarOpen: false,   // drawer state; only meaningful below the md breakpoint
@@ -518,6 +536,10 @@ function app() {
     // CSP Alpine resolves helpers through the component scope, not window globals.
     qeliT(text) { return window.qeliT(text); },
     qeliTf(text, ...values) { return window.qeliTf(text, ...values); },
+    setDashboardResources(values) { if (this.page === 'dashboard' && Array.isArray(values)) this.dashboardResources = values; },
+    dashboardSelect(key) { this.dashboardChart = key; this.$dispatch('qeli-dashboard-chart', key); },
+    closeDashboardActions() { if (this.$refs?.dashActions) this.$refs.dashActions.open = false; },
+    requestDashboardRestore() { this.closeDashboardActions(); this.$dispatch('qeli-dashboard-restore'); },
 
     get availableLanguages() { return window.QELI_LANGS || [{code:'en',name:'English'}, {code:'ru',name:'Русский'}]; },
     get selectedLanguage() { return typeof window.qeliLang === 'function' ? window.qeliLang() : 'en'; },

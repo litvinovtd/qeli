@@ -30,6 +30,13 @@ pub struct Point {
     pub cpu_pct: f64,
     pub mem_pct: f64,
     pub clients: usize,
+    pub wan_rx_mbps: Option<f64>,
+    pub wan_tx_mbps: Option<f64>,
+    pub disk_pct: Option<f64>,
+    pub rss_bytes: Option<u64>,
+    pub tunnel_available: bool,
+    pub cpu_available: bool,
+    pub mem_available: bool,
 }
 
 /// Previous-sample counters needed to turn monotonic totals into rates.
@@ -139,6 +146,9 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
     };
     let bytes_now = aggregate.map(|total| (total.bytes_sent, total.bytes_recv));
     let (up_mbps, down_mbps) = tunnel_rates(prev.bytes, bytes_now, dt);
+    let tunnel_available = prev.bytes.is_some() && bytes_now.is_some();
+    let wan_available = prev.net.is_some() && net_now.is_some();
+    let cpu_available = prev.cpu.is_some() && cpu_now.is_some();
 
     prev.cpu = cpu_now;
     prev.proc_cpu = proc_now;
@@ -159,6 +169,8 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
         0.0
     };
 
+    let disk = disk_pct("/").map(round1);
+    let rss = proc_now.map(|sample| sample.rss_bytes);
     let point = Point {
         t,
         up_mbps: round1(up_mbps),
@@ -166,6 +178,13 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
         cpu_pct: round1(cpu_pct),
         mem_pct: round1(mem_pct),
         clients,
+        wan_rx_mbps: wan_available.then(|| round1(rx_mbps)),
+        wan_tx_mbps: wan_available.then(|| round1(tx_mbps)),
+        disk_pct: disk,
+        rss_bytes: rss,
+        tunnel_available,
+        cpu_available,
+        mem_available: mem_total > 0,
     };
     {
         let mut h = m.history.lock().await;
@@ -176,7 +195,7 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
     }
 
     let (l1, l5, l15) = load.unwrap_or((0.0, 0.0, 0.0));
-    let proc_rss = proc_now.map(|sample| sample.rss_bytes).unwrap_or(0);
+    let proc_rss = rss.unwrap_or(0);
     let snap = json!({
         "ok": true,
         "t": t,
@@ -187,7 +206,12 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
         "mem_total": mem_total,
         "mem_pct": round1(mem_pct),
         "load": [round2(l1), round2(l5), round2(l15)],
-        "disk_pct": disk_pct("/").map(round1),
+        "disk_pct": disk,
+        "cpu_available": cpu_available,
+        "mem_available": mem_total > 0,
+        "rss_available": rss.is_some(),
+        "wan_available": wan_available,
+        "tunnel_available": tunnel_available,
         "proc": { "pid": pid, "cpu_pct": round1(proc_pct), "rss_bytes": proc_rss },
         "net": { "rx_mbps": round1(rx_mbps), "tx_mbps": round1(tx_mbps) },
         "conns": { "tcp": tcp, "udp": udp },
@@ -665,5 +689,15 @@ mod tests {
             m.history_json().await["points"].as_array().unwrap().len(),
             5
         );
+        let history = m.history_json().await;
+        let points = history["points"].as_array().unwrap();
+        assert_eq!(points[0]["tunnel_available"], false);
+        assert_eq!(points[1]["tunnel_available"], false);
+        assert_eq!(points[2]["tunnel_available"], false);
+        assert_eq!(points[3]["tunnel_available"], false);
+        assert_eq!(points[4]["tunnel_available"], true);
+        for key in ["wan_rx_mbps", "wan_tx_mbps", "disk_pct", "rss_bytes"] {
+            assert!(points[4].get(key).is_some());
+        }
     }
 }

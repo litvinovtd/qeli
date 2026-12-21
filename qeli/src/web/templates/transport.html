@@ -500,7 +500,14 @@ function transportHealthPage() {
     fmt(value) { return window.fmt ? window.fmt(value) : String(value); },
     qeliT(value) { return window.qeliT ? window.qeliT(value) : value; },
     init() {
-      this.refresh();
+      this.refresh().then(() => {
+        if (this.destroyed || this.error) return;
+        const query = new URLSearchParams(window.location?.search || '');
+        const profile = this.profiles.find(p => p.name === query.get('profile'));
+        if (!profile) return;
+        this.openDetails(profile);
+        if (query.get('view') === 'peers') this.selectPeers();
+      });
       this.timer = qeliPoll(async () => { await this.refresh(true); await this.refreshPeers(true); return !this.error; }, 5000);
     },
     destroy() {
