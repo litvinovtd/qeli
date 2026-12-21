@@ -773,8 +773,14 @@ Probe behavior and limits to keep in mind:
   including when the inner MTU is explicit. If startup cannot confirm a size,
   the first live check can retry. A committed WAN change restarts discovery
   from the safe size on the new path. A later growth search refreshes its
-  kernel ceiling. An EMSGSIZE fallback alone does not establish a permanent
-  ceiling for the socket. The state machine
+  kernel ceiling. A smaller kernel MTU observed after EMSGSIZE remains a ceiling
+  until the physical path changes, including after the route cache expires.
+  Without a reliable hint, the conservative budget remains temporary. Both client
+  and server retry discovery two seconds after a reduction, then every 30 seconds
+  until the old budget or the retained ceiling is reached. Growth requires exact
+  probe responses. A shared server UDP listener normally exposes no per-peer MTU,
+  so its fallback is recovered through independent reverse-direction probes.
+  The state machine
   uses the existing socket receive loop (there is no competing reader), tries only rungs above
   the currently certified uplink budget and requires three independently random exact
   challenge/ACK confirmations before widening it. A success atomically updates the record,

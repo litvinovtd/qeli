@@ -265,6 +265,7 @@ struct UdpEgressSnapshot {
     reported_payload_ceiling: Option<u16>,
     /// Operator policy, not a certified path measurement. Preserved across roaming.
     manual_payload_size: Option<u16>,
+    pmtu_policy: crate::protocol::pmtu::PathMtuPolicy,
 }
 
 impl UdpEgressSnapshot {
@@ -424,6 +425,7 @@ impl UdpActiveEgress {
                 budget_revision: 0,
                 reported_payload_ceiling: None,
                 manual_payload_size: None,
+                pmtu_policy: Default::default(),
             })),
             #[cfg(feature = "experimental-roaming")]
             Arc::new(std::sync::Mutex::new(None)),
@@ -447,6 +449,7 @@ impl UdpActiveEgress {
                 budget_revision: 0,
                 reported_payload_ceiling: None,
                 manual_payload_size: None,
+                pmtu_policy: Default::default(),
             })),
             Arc::new(std::sync::Mutex::new(None)),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -631,12 +634,19 @@ impl UdpActiveEgress {
             || current.peer != peer
             || current.budget_revision != budget_revision
             || current
+                .pmtu_policy
+                .cap_payload(certified as usize, current.peer.is_ipv6())
+                < certified as usize
+            || current
                 .reported_payload_ceiling
                 .is_some_and(|ceiling| certified > u32::from(ceiling))
         {
             return None;
         }
         let previous = payload_budget.swap(certified, std::sync::atomic::Ordering::Relaxed);
+        if certified < previous {
+            current.pmtu_policy.note_reduction(previous as usize);
+        }
         if previous != certified {
             current.budget_revision = current.budget_revision.wrapping_add(1);
         }
@@ -744,6 +754,7 @@ impl UdpActiveEgress {
             budget_revision: current.budget_revision.wrapping_add(1),
             reported_payload_ceiling: None,
             manual_payload_size: current.manual_payload_size,
+            pmtu_policy: Default::default(),
         };
         Ok(())
     }
@@ -764,9 +775,15 @@ impl UdpActiveEgress {
         }
         let safe = current.safe_payload_budget();
         let previous = payload_budget.fetch_min(safe as u32, std::sync::atomic::Ordering::Relaxed);
-        if previous as usize > safe {
-            current.budget_revision = current.budget_revision.wrapping_add(1);
-        }
+        // A shared unconnected listener normally has no per-peer kernel hint.
+        // Retain a ceiling only if this exact socket supplies a smaller MTU.
+        let ipv6 = current.peer.is_ipv6();
+        let observed_mtu =
+            crate::protocol::pmtu::socket_path_mtu(current.socket.raw_socket(), ipv6);
+        current
+            .pmtu_policy
+            .note_size_error(previous as usize, observed_mtu, ipv6);
+        current.budget_revision = current.budget_revision.wrapping_add(1);
         safe.min(previous as usize)
     }
 }
@@ -1117,6 +1134,12 @@ async fn schedule_downlink_mtu_probe(
                                 due = now + crate::protocol::pmtu::RECOVERY_DELAY;
                                 next_growth = due;
                             } else {
+                                if confirmed > previous as usize {
+                                    next_growth = now
+                                        + snapshot
+                                            .pmtu_policy
+                                            .growth_interval(confirmed, snapshot.peer.is_ipv6());
+                                }
                                 due = now
                                     + crate::protocol::pmtu::CONFIRM_INTERVAL
                                     + std::time::Duration::from_millis(u64::from(
@@ -1138,9 +1161,16 @@ async fn schedule_downlink_mtu_probe(
                     continue;
                 };
                 let mut targets = if now >= next_growth {
-                    next_growth = now + crate::protocol::pmtu::GROW_INTERVAL;
+                    next_growth = now
+                        + current
+                            .pmtu_policy
+                            .growth_interval(current_budget, current.peer.is_ipv6());
+                    let ceiling = current
+                        .pmtu_policy
+                        .cap_payload(reported as usize, current.peer.is_ipv6())
+                        as u16;
                     downlink_mtu_probe_budgets(
-                        reported,
+                        ceiling,
                         current.peer.is_ipv6(),
                         current.socket.seal_overhead(),
                         current.framing,
@@ -6558,6 +6588,7 @@ mod tests {
             budget_revision: 0,
             reported_payload_ceiling: None,
             manual_payload_size: None,
+            pmtu_policy: Default::default(),
         };
         let wire: Vec<_> = (0..4)
             .map(|number| {
@@ -7343,6 +7374,152 @@ mod tests {
                 1200,
             ),
             Some(1200)
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires private Linux netns, lo MTU1280, QELI_SERVER_PMTU_FIXTURE=1"]
+    async fn downlink_emsgsize_retains_the_exact_connected_socket_ceiling() {
+        use std::sync::atomic::AtomicU32;
+        assert_eq!(
+            std::env::var("QELI_SERVER_PMTU_FIXTURE").as_deref(),
+            Ok("1")
+        );
+        let receiver = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer = receiver.local_addr().unwrap();
+        let raw = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::DGRAM,
+            Some(socket2::Protocol::UDP),
+        )
+        .unwrap();
+        raw.set_nonblocking(true).unwrap();
+        raw.bind(
+            &"127.0.0.1:0"
+                .parse::<std::net::SocketAddr>()
+                .unwrap()
+                .into(),
+        )
+        .unwrap();
+        raw.connect(&peer.into()).unwrap();
+        super::set_probe_df(&raw, false).unwrap();
+        let socket = std::sync::Arc::new(crate::protocol::obfs::ObfsUdp::new(
+            tokio::net::UdpSocket::from_std(raw.into()).unwrap(),
+            None,
+        ));
+        let error = socket.send_to(&[0x42; 1472], peer).await.unwrap_err();
+        assert!(super::is_message_too_long(&error));
+        let active = super::UdpActiveEgress::new_legacy(socket, peer, false, [0; 4]);
+        let cell = AtomicU32::new(1472);
+        let before = active.snapshot();
+        assert_eq!(
+            active.downgrade_payload_budget(before.path_epoch, &cell),
+            548
+        );
+        let path = active.snapshot();
+        assert_eq!(path.pmtu_policy.cap_mtu(Some(1500)), Some(1280));
+        assert_eq!(
+            active.certify_payload_budget(path.path_epoch, peer, path.budget_revision, &cell, 1472),
+            None
+        );
+        assert_eq!(
+            active.certify_payload_budget(path.path_epoch, peer, path.budget_revision, &cell, 1252),
+            Some(548)
+        );
+    }
+
+    #[tokio::test]
+    async fn downlink_pmtu_distinguishes_a_kernel_ceiling_from_the_shared_listener_fallback() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let socket = std::sync::Arc::new(crate::protocol::obfs::ObfsUdp::new(
+            tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            None,
+        ));
+        let peer = "127.0.0.1:41001".parse().unwrap();
+        let active = super::UdpActiveEgress::new_legacy(socket, peer, false, [0; 4]);
+        let cell = AtomicU32::new(1472);
+        let initial = active.snapshot();
+        assert_eq!(
+            active.certify_payload_budget(
+                initial.path_epoch,
+                peer,
+                initial.budget_revision,
+                &cell,
+                1252
+            ),
+            Some(1472)
+        );
+        let narrowed = active.snapshot();
+        assert_eq!(
+            narrowed.pmtu_policy.growth_interval(1252, false),
+            crate::protocol::pmtu::CONFIRM_INTERVAL
+        );
+        assert_eq!(
+            active.certify_payload_budget(
+                narrowed.path_epoch,
+                peer,
+                narrowed.budget_revision,
+                &cell,
+                1472
+            ),
+            Some(1252)
+        );
+        let first = active.snapshot();
+        assert_eq!(
+            active.downgrade_payload_budget(first.path_epoch, &cell),
+            548
+        );
+        let reduced = active.snapshot();
+        assert_eq!(reduced.pmtu_policy.cap_mtu(None), None);
+        assert_eq!(
+            reduced.pmtu_policy.growth_interval(548, false),
+            crate::protocol::pmtu::CONFIRM_INTERVAL
+        );
+        assert_eq!(
+            active.certify_payload_budget(
+                reduced.path_epoch,
+                peer,
+                reduced.budget_revision,
+                &cell,
+                1400
+            ),
+            Some(548)
+        );
+        assert_eq!(cell.load(Ordering::Relaxed), 1400);
+        let middle = active.snapshot();
+        assert_eq!(
+            middle.pmtu_policy.growth_interval(1400, false),
+            crate::protocol::pmtu::CONFIRM_INTERVAL
+        );
+        assert_eq!(
+            active.downgrade_payload_budget(middle.path_epoch, &cell),
+            548
+        );
+        let floor = active.snapshot();
+        // A second error at the floor must also invalidate an in-flight probe.
+        active.downgrade_payload_budget(floor.path_epoch, &cell);
+        assert_eq!(
+            active.certify_payload_budget(
+                floor.path_epoch,
+                peer,
+                floor.budget_revision,
+                &cell,
+                1472
+            ),
+            None
+        );
+        {
+            let mut path = active.0.write().unwrap();
+            path.pmtu_policy.note_size_error(1472, Some(1480), false);
+        }
+        let path = active.snapshot();
+        assert_eq!(
+            active.certify_payload_budget(path.path_epoch, peer, path.budget_revision, &cell, 1472),
+            None
+        );
+        assert_eq!(
+            active.certify_payload_budget(path.path_epoch, peer, path.budget_revision, &cell, 1452),
+            Some(548)
         );
     }
 

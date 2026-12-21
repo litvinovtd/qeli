@@ -1,7 +1,7 @@
 //! Bounded, directional PMTU confirmation shared by the UDP client and server.
 //!
-//! This is only challenge correlation and timing. The carrier owner must bind each
-//! search to its path and budget revision, and must publish results atomically.
+//! The carrier owner binds each search to its path and budget revision,
+//! and publishes results atomically.
 use std::collections::VecDeque;
 use std::io;
 use std::time::Duration;
@@ -23,6 +23,64 @@ const MIN_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_TIMEOUT: Duration = Duration::from_secs(5);
 const SENDS: u8 = 2;
 const CONFIRMATIONS: u8 = 3;
+
+/// Per-direction evidence retained for one physical path. A conservative send
+/// fallback is temporary. Only a smaller kernel MTU observed after EMSGSIZE may
+/// bound future probes even after the OS route cache expires.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PathMtuPolicy {
+    kernel_ceiling: Option<u32>,
+    recovery_target: Option<usize>,
+}
+
+impl PathMtuPolicy {
+    pub(crate) fn note_size_error(
+        &mut self,
+        previous_payload: usize,
+        observed_mtu: Option<u32>,
+        outer_ipv6: bool,
+    ) {
+        let overhead = if outer_ipv6 { 48 } else { 28 };
+        let floor = crate::protocol::data_frag::conservative_udp_payload_budget(outer_ipv6);
+        if let Some(mtu) = observed_mtu.filter(|&mtu| {
+            (mtu as usize)
+                .checked_sub(overhead)
+                .is_some_and(|payload| floor <= payload && payload < previous_payload)
+        }) {
+            self.kernel_ceiling = self.cap_mtu(Some(mtu));
+        }
+        self.note_reduction(previous_payload);
+    }
+
+    pub(crate) fn note_reduction(&mut self, previous_payload: usize) {
+        self.recovery_target = Some(self.recovery_target.unwrap_or(0).max(previous_payload));
+    }
+
+    pub(crate) fn cap_mtu(&self, observed: Option<u32>) -> Option<u32> {
+        match (self.kernel_ceiling, observed) {
+            (Some(limit), Some(mtu)) => Some(limit.min(mtu)),
+            (limit, observed) => limit.or(observed),
+        }
+    }
+
+    pub(crate) fn cap_payload(&self, payload: usize, outer_ipv6: bool) -> usize {
+        let overhead = if outer_ipv6 { 48 } else { 28 };
+        self.kernel_ceiling.map_or(payload, |mtu| {
+            payload.min((mtu as usize).saturating_sub(overhead))
+        })
+    }
+
+    pub(crate) fn growth_interval(&self, current: usize, outer_ipv6: bool) -> Duration {
+        if self
+            .recovery_target
+            .is_some_and(|target| self.cap_payload(target, outer_ipv6) > current)
+        {
+            CONFIRM_INTERVAL
+        } else {
+            GROW_INTERVAL
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Challenge {
@@ -303,7 +361,7 @@ pub(crate) fn receive_payload_ceiling(inner_mtu: i32, wrapper: usize, outer_ipv6
 }
 
 /// Read the connected carrier's kernel PMTU without changing the socket policy.
-#[cfg(any(feature = "client", test))]
+#[cfg(any(feature = "client", all(target_os = "linux", feature = "server"), test))]
 pub(crate) fn socket_path_mtu(socket: &tokio::net::UdpSocket, ipv6: bool) -> Option<u32> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -368,6 +426,52 @@ pub(crate) fn socket_path_mtu(socket: &tokio::net::UdpSocket, ipv6: bool) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmed_shrink_retains_recovery_cadence_through_partial_growth() {
+        let mut policy = PathMtuPolicy::default();
+        policy.note_reduction(1472);
+        assert_eq!(policy.cap_mtu(None), None);
+        assert_eq!(policy.growth_interval(548, false), CONFIRM_INTERVAL);
+        assert_eq!(policy.growth_interval(1252, false), CONFIRM_INTERVAL);
+        assert_eq!(policy.growth_interval(1472, false), GROW_INTERVAL);
+    }
+
+    #[test]
+    fn emsgsize_without_a_smaller_kernel_hint_keeps_recovery_temporary() {
+        for ipv6 in [false, true] {
+            let overhead = if ipv6 { 48 } else { 28 };
+            let previous = 1500 - overhead;
+            let floor = crate::protocol::data_frag::conservative_udp_payload_budget(ipv6);
+            for hint in [None, Some(1500), Some(9000), Some(0), Some(overhead as u32)] {
+                let mut policy = PathMtuPolicy::default();
+                policy.note_size_error(previous, hint, ipv6);
+                assert_eq!(policy.cap_mtu(None), None);
+                assert_eq!(policy.cap_payload(previous, ipv6), previous);
+                assert_eq!(policy.growth_interval(floor, ipv6), CONFIRM_INTERVAL);
+                assert_eq!(policy.growth_interval(previous - 1, ipv6), CONFIRM_INTERVAL);
+                assert_eq!(policy.growth_interval(previous, ipv6), GROW_INTERVAL);
+            }
+        }
+    }
+
+    #[test]
+    fn emsgsize_kernel_ceiling_survives_cache_expiry_without_freezing_the_floor() {
+        for ipv6 in [false, true] {
+            let overhead = if ipv6 { 48 } else { 28 };
+            let mut policy = PathMtuPolicy::default();
+            policy.note_size_error(1500 - overhead, Some(1480), ipv6);
+            assert_eq!(policy.cap_mtu(None), Some(1480));
+            assert_eq!(policy.cap_mtu(Some(1500)), Some(1480));
+            assert_eq!(policy.cap_payload(1500, ipv6), 1480 - overhead);
+            let floor = crate::protocol::data_frag::conservative_udp_payload_budget(ipv6);
+            assert_eq!(policy.growth_interval(floor, ipv6), CONFIRM_INTERVAL);
+            assert_eq!(policy.growth_interval(1480 - overhead, ipv6), GROW_INTERVAL);
+            policy.note_size_error(1480 - overhead, Some(1460), ipv6);
+            policy.note_size_error(floor, None, ipv6);
+            assert_eq!(policy.cap_mtu(Some(9000)), Some(1460));
+        }
+    }
 
     fn send(search: &mut ProbeSearch, now: Instant) -> Option<Challenge> {
         let probe = search.next_send(now)?;
