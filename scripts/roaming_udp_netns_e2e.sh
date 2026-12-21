@@ -8,7 +8,8 @@
 # commit-race changes to C while the platform is still committing B; loss-replay drops the first
 # PATH_CHALLENGE and PATH_COMMIT and requires fresh encrypted retries to finish the handover;
 # pmtu moves to a narrower B and returns to A. pmtu-asym and pmtu-asym-uplink narrow one direction.
-# pmtu-recovery verifies an EMSGSIZE ceiling on path A and reprobes after switching to B.
+# pmtu-recovery verifies that a higher kernel hint cannot lift an EMSGSIZE budget
+# until larger probes succeed, first on the same path A, then after switching to B.
 # pmtu-probe-loss and pmtu-probe-loss-uplink simulate a size-selective black hole during live confirmation.
 # Both verify independent PMTU and DATA_FRAG without replacing the session.
 # drain-reorder keeps authenticated fragments queued on old path A across commit, then verifies
@@ -494,23 +495,54 @@ elif [ "$CASE" = pmtu-recovery ]; then
     "grep -q 'UDP path probe:.*uplink UDP payload budget 1472 ' $WORK/client.log"
   carrier_route=(10.41.3.2/32 via 10.41.1.1 dev qru-a)
   ip netns exec "$CLI_NS" ip route replace "${carrier_route[@]}" mtu 1480
-  ip netns exec "$CLI_NS" ping -n -i 0.2 -c 175 -W1 -M do -s 1372 10.89.0.1 \
+  ip netns exec "$CLI_NS" ping -n -i 0.2 -w 180 -W1 -M do -s 1372 10.89.0.1 \
     >"$WORK/pmtu-recovery-ping.log" 2>&1 &
   PING_PID=$!
   check "real EMSGSIZE lowered uplink budget on the existing socket" \
     "wait_for 60 \"grep -q 'send budget synchronized 1472 -> 1452 bytes after EMSGSIZE' $WORK/client.log\""
+  # A real forwarding PMTU models per-datagram size (including UDP GSO).
+  # A FORWARD length match may instead drop a whole GSO aggregate of fitting
+  # datagrams. Suppress the router's ICMP size advice to keep the client hint
+  # high while a real bottleneck still rejects larger probes.
+  bottleneck=(10.41.3.2/32 dev qru-sr)
+  ip netns exec "$RTR_NS" ip route add "${bottleneck[@]}" mtu 1480 || exit 2
+  filter=(-p icmp --icmp-type fragmentation-needed -m comment --comment qeli-pmtu-recovery-bottleneck -j DROP)
+  ip netns exec "$RTR_NS" iptables -I OUTPUT 1 "${filter[@]}" || exit 2
+  oversized_probe_count() {
+    ip netns exec "$RTR_NS" iptables-save -c | awk '
+      /qeli-pmtu-recovery-bottleneck/ {
+        value=$1; gsub(/^\[/, "", value); split(value, counter, ":")
+        print counter[1]; exit
+      }'
+  }
   RESTORE_START=$(( $(wc -l <"$WORK/client.log") + 1 ))
-  ip netns exec "$CLI_NS" ip route replace "${carrier_route[@]}"
-  check "the active path retains 1452 despite the higher socket MTU" \
-    "wait_for 160 \"tail -n +$RESTORE_START $WORK/client.log | grep -q 'keeping 1452-byte payload (socket MTU Some(1500), path MTU ceiling Some(1480))'\""
-  check "the socket kept its ceiling and carried an MTU-sized inner packet" \
-    "ip netns exec $CLI_NS ping -M do -s 1372 -c 3 -W 2 10.89.0.1 && ! tail -n +$RESTORE_START $WORK/client.log | grep -Eq 'budget to 1472 bytes|committed candidate|Reconnecting in'"
+  ip netns exec "$CLI_NS" ip route replace "${carrier_route[@]}" mtu 1500 || exit 2
+  check "the restored route hint triggers a real larger probe" \
+    "wait_for 220 'test \"\$(oversized_probe_count)\" -gt 0'"
+  sleep 6
+  check "data continues despite unanswered larger probes" \
+    "ip netns exec $CLI_NS ping -M do -s 1372 -c 3 -W 2 10.89.0.1"
+  check "unanswered larger probes do not raise the live budget" \
+    "! tail -n +$RESTORE_START $WORK/client.log | grep -Eq 'UDP live PMTU changed uplink payload budget|committed candidate|Reconnecting in'"
+  UNBLOCK_START=$(( $(wc -l <"$WORK/client.log") + 1 ))
+  ip netns exec "$RTR_NS" ip route del "${bottleneck[@]}" || exit 2
+  ip netns exec "$RTR_NS" iptables -D OUTPUT "${filter[@]}" || exit 2
+  check "successful probes restore 1472 on the same route without a handover" \
+    "wait_for 450 \"tail -n +$UNBLOCK_START $WORK/client.log | grep -q 'UDP live PMTU changed uplink payload budget to 1472 bytes'\" && \
+     ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -q '^10.41.3.2 via 10.41.1.1 dev qru-a' && \
+     ! grep -Eq 'committed candidate|Connection error|Reconnecting in' $WORK/client.log"
+  # Put back the exact carrier route owned by Qeli before testing its move.
+  # The explicit MTU above was an operator modification made by this fixture.
+  ip netns exec "$CLI_NS" ip route replace "${carrier_route[@]}" || exit 2
+  check "the original carrier route has no fixture MTU override before WAN change" \
+    "ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -Eq '^10\\.41\\.3\\.2 via 10\\.41\\.1\\.1 dev qru-a[[:space:]]*$'"
   SWITCH_START=$(( $(wc -l <"$WORK/client.log") + 1 ))
   ip netns exec "$CLI_NS" ip route replace default via 10.41.2.1 dev qru-b metric 50
   check "a different WAN committed and re-probed its own larger budget" \
     "wait_for 250 \"tail -n +$SWITCH_START $WORK/client.log | grep -q 'UDP make-before-break committed candidate' && tail -n +$SWITCH_START $WORK/client.log | grep -q 'UDP live PMTU changed uplink payload budget to 1472 bytes'\""
   check "WAN change preserved the tunnel and authenticated session" \
     "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && ! grep -Eq 'Connection error|Reconnecting in' $WORK/client.log"
+  kill -INT "$PING_PID" 2>/dev/null || true
   wait "$PING_PID" 2>/dev/null || true
 elif [[ "$CASE" == pmtu || "$CASE" == pmtu-asym* ]]; then
   if wait_for 100 "grep -q 'UDP path probe: inner MTU .* uplink UDP payload budget' $WORK/client.log"; then
