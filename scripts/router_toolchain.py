@@ -1,4 +1,5 @@
 """One explicit toolchain/flag policy for router helpers; not a hermetic build."""
+from pathlib import Path
 import re
 import shlex
 from native_lab import LabConnection, ensure_rust_targets
@@ -99,20 +100,32 @@ def ensure_router_toolchain(client, targets):
     identities["cargo-zigbuild"] = executable
     return identities
 
-def _pinned_cargo_environment(remote_root, pin, flags):
+def router_zig_setup(wrapper):
+    """Install the exact committed adapter in an owned remote/CI build directory."""
+    source = Path(__file__).with_name("router_zig.py").read_text(encoding="utf-8")
+    return (f"(umask 077 && printf %s {shlex.quote(source)} > {shlex.quote(wrapper)}) && "
+            f"chmod 700 {shlex.quote(wrapper)}")
+
+
+def _pinned_cargo_environment(remote_root, pin, flags, zig_wrapper=None):
     # +pin selects Cargo, but Cargo may still select build.rustc from config.
     # Resolve the same pin explicitly; a failed/invalid resolution stops first.
     # Owned mktemp source paths otherwise enter file!()/panic locations and LLVM output.
     flags = (flags + " " if flags else "") + f"--remap-path-prefix={remote_root}=/usr/src/qeli"
     profile_env = " ".join(key + "=" + shlex.quote(value)
                            for key, value in router_release_environment().items())
+    # cargo-zigbuild 0.23 prefers an ambient Python ziglang package over
+    # ZIG_PATH. Disable that discovery to keep the verified native Zig pin.
+    zig_env = (f"CARGO_ZIGBUILD_PYTHON_PATH=/bin/false "
+               f"CARGO_ZIGBUILD_ZIG_PATH={shlex.quote(zig_wrapper)} "
+               if zig_wrapper else "")
     return (f'QELI_ROUTER_RUSTC="$(rustup which --toolchain {pin} rustc)" && '
             'test -x "$QELI_ROUTER_RUSTC" && '
             "env -u CARGO_ENCODED_RUSTFLAGS -u RUSTC -u CARGO_BUILD_RUSTC "
             "-u CARGO_BUILD_RUSTFLAGS "
             'RUSTC="$QELI_ROUTER_RUSTC" '
             "RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' "
-            f"{profile_env} "
+            f"{profile_env} {zig_env}"
             f"RUSTFLAGS={shlex.quote(flags)} "
             f"CARGO_TARGET_DIR={shlex.quote(remote_root + '/target')} "
             f"CARGO_BUILD_BUILD_DIR={shlex.quote(remote_root + '/target')} "
@@ -134,7 +147,9 @@ def router_cargo_prefix(remote_root, target):
         raise ValueError("unsafe router build root")
     pin = ROUTER_NIGHTLY if TARGETS[target] else ROUTER_RUST
     flags = "-C link-arg=-msoft-float" if TARGETS[target] else ""
-    return _pinned_cargo_environment(remote_root, pin, flags)
+    wrapper = remote_root + "/router-zig"
+    return (router_zig_setup(wrapper) + " && " +
+            _pinned_cargo_environment(remote_root, pin, flags, zig_wrapper=wrapper))
 
 
 def router_build_command(remote_root, target, binary="qeli-client"):

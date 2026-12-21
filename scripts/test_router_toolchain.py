@@ -112,6 +112,11 @@ class RouterToolchainTests(unittest.TestCase):
         self.assertEqual(dict(line.split('=',1) for line in output.splitlines()), expected)
         workflow = (root/'.github/workflows/ci.yml').read_text().split('  keenetic-cross:',1)[1]
         self.assertIn('Canonical standalone router release profile\n        working-directory: .\n        run: python3 scripts/router_toolchain.py --print-release-profile >> "$GITHUB_ENV"', workflow)
+        self.assertIn('install -m 700 ../scripts/router_zig.py "$RUNNER_TEMP/qeli-router-zig"', workflow)
+        self.assertIn('export CARGO_ZIGBUILD_ZIG_PATH="$RUNNER_TEMP/qeli-router-zig"', workflow)
+        self.assertIn('export CARGO_ZIGBUILD_PYTHON_PATH=/bin/false', workflow)
+        self.assertNotIn('CARGO_ZIGBUILD_ZIG_PATH', policy.router_host_cargo_prefix(
+            '/var/tmp/qeli-keenetic-verify.ABC123'))
         for key,value in expected.items():
             self.assertIn(key+'='+value, policy.router_build_command(ROOT,'x86_64-unknown-linux-musl'))
 
@@ -125,6 +130,8 @@ class RouterToolchainTests(unittest.TestCase):
             self.assertIn("RUSTFLAGS="+__import__("shlex").quote(flags),command)
             self.assertIn("-Z build-std=std,panic_abort " if nightly else "zigbuild --locked",command)
             self.assertIn("--jobs 1",command)
+            self.assertIn('CARGO_ZIGBUILD_ZIG_PATH='+ROOT+'/router-zig', command)
+            self.assertIn('CARGO_ZIGBUILD_PYTHON_PATH=/bin/false', command)
             self.assertIn('rustup which --toolchain '+(policy.ROUTER_NIGHTLY if nightly else policy.ROUTER_RUST)+' rustc',command)
             self.assertIn('test -x "$QELI_ROUTER_RUSTC"',command)
             self.assertIn('RUSTC="$QELI_ROUTER_RUSTC"',command)

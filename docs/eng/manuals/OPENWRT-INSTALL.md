@@ -418,6 +418,11 @@ See [Q31 audit](../reports/audit-0.8.2/AUDIT-Q31-OPENWRT-CONTROLS.md).
 
 ## Release build checks
 
+Maintainer Zig builds and router CI use `scripts/router_zig.py` with the pinned
+native Zig. The adapter removes only the ignored `-Wl,-O1` linker option, including
+in rustc response files. Rust optimization, fat LTO, linker diagnostics and exit
+status are preserved. SDK builds keep their own toolchain.
+
 Build from a clean, committed checkout. Generate the source archive with the
 OpenWrt SDK and pass it to `python scripts/release_preflight.py <branch>` in
 `QELI_OPENWRT_SOURCE_ARCHIVE`. Check that `PKG_SOURCE_VERSION` is a full commit

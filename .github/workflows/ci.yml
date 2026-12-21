@@ -1103,6 +1103,10 @@ jobs:
           test -x "$QELI_ROUTER_RUSTC"
           export RUSTC="$QELI_ROUTER_RUSTC"
           export CARGO_TARGET_DIR="$PWD/target" CARGO_BUILD_BUILD_DIR="$PWD/target"
+          # Keep native Zig pinned and drop only its ignored -Wl,-O1 option.
+          install -m 700 ../scripts/router_zig.py "$RUNNER_TEMP/qeli-router-zig"
+          export CARGO_ZIGBUILD_PYTHON_PATH=/bin/false
+          export CARGO_ZIGBUILD_ZIG_PATH="$RUNNER_TEMP/qeli-router-zig"
           sed -i 's/^crate-type = \["rlib", "cdylib", "staticlib"\]$/crate-type = ["rlib"]/' Cargo.toml
           grep -qxF 'crate-type = ["rlib"]' Cargo.toml
           if [ "${{ matrix.arch }}" = "mipsel" ]; then

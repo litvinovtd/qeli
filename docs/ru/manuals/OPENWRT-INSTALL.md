@@ -396,6 +396,11 @@ QELI_OPENWRT_ROOTFS_TEMPLATE, QELI_OPENWRT_RPCD_TEMPLATE, QELI_OPENWRT_LUCI_IPK;
 
 ## Проверка сборки перед выпуском
 
+Сборки сопровождающего через Zig и router CI используют `scripts/router_zig.py`
+с закреплённым native Zig. Адаптер удаляет только игнорируемый параметр линкера
+`-Wl,-O1`, включая response-файлы rustc. Оптимизация Rust, fat LTO, диагностика
+линкера и код завершения сохраняются. SDK использует свой toolchain.
+
 Собирайте из чистой зафиксированной рабочей копии. Для проверки источника
 сгенерируйте архив средствами OpenWrt SDK и передайте его через
 `QELI_OPENWRT_SOURCE_ARCHIVE` в `python scripts/release_preflight.py <branch>`.
