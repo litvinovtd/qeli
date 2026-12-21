@@ -127,6 +127,7 @@ General analysis, the security model and published benchmarks. Detailed release-
 | [Qeli 0.8.0: 34 VPN modes](reports/benchmarks/vpn_protocol_benchmark_repeat_2026-09-01.md) | Full dated cross-protocol run, CPU/RSS, and interpretation limits |
 | [Qeli 0.8.6 vs FPTN 0.4.6](reports/benchmarks/qeli_086_vs_fptn_046_2026-12-13.md) | TCP P1/P4, UDP ceilings and CPU on one testbed |
 | [Qeli 0.8.7 Beta: Linux amd64 throughput](reports/benchmarks/qeli_0.8.7_linux_amd64_throughput_68e200b1_2026-12-18.md) | 12 profiles, TCP P1/P4, UDP ceilings, IPv4/IPv6, and tested SHA `68e200b1` |
+| [Qeli dev: Linux amd64 core optimizations](reports/benchmarks/qeli_dev_linux_amd64_core_355321ba_2026-12-21.md) | Mixed load, UDP ceiling and latency at commit `355321ba`, not a release benchmark |
 | [COMPARISON.md](reports/COMPARISON.md) | Comparison with WireGuard, OpenVPN and V2Ray |
 
 ## Technologies and measurements

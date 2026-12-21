@@ -8,6 +8,15 @@
 
 ### Русский
 
+- **Ядро и roaming:** упрощены смена сетевого пути и восстановление соединений,
+  доработан UDP-рекордайзер. Поиск PMTU ведётся отдельно для каждого направления.
+- **Linux UDP:** сервер обрабатывает входящие пакеты ограниченными пачками,
+  распределяет их между писателями TUN и переиспользует буферы. Серверный
+  и клиентский UDP GSO уменьшают число отправок; обычный путь остаётся
+  резервом при недоступности пакетной передачи.
+- **Совместимость:** обновлены зависимости и лицензии. Android JNI
+  переведён на новый интерфейс библиотеки, сохранены совместимость REALTLS
+  и прежняя схема подписей Direct Peer. Исправлена сборка UDP-пакетов на musl.
 - **Веб-панель:** форма профиля, статус транспорта и диагностика исходящих
   подключений показывают только применимые поля. Статус учитывает настройки
   запущенного профиля до перезапуска; последний снимок клиента сохраняет
@@ -16,10 +25,19 @@
 - **Windows GUI:** журнал использует системный Consolas вместо Cascadia Mono. При
   необработанной ошибке интерфейс показывает не больше одного окна Qeli;
   диагностика и аварийное завершение сохраняются.
-- Начата разработка 0.8.8. Последний опубликованный выпуск — 0.8.7 Beta.
+- [Сравнение ядра на Linux amd64](docs/ru/reports/benchmarks/qeli_dev_linux_amd64_core_355321ba_2026-12-21.md):
+  измерен коммит `355321ba`, а не итоговый бинарник 0.8.8.
 
 ### English
 
+- **Core and roaming:** simplified network handovers and recovery and improved
+  UDP recordization. PMTU probing handles each direction separately.
+- **Linux UDP:** the server processes ingress in bounded batches, distributes
+  it across TUN writers and reuses buffers. Server and client UDP GSO reduce
+  send calls, with the regular path as a fallback when batching is unavailable.
+- **Compatibility:** updated dependencies and licenses. Migrated Android JNI
+  to the library's new API, preserved REALTLS interoperability and the
+  existing Direct Peer signature scheme, and fixed the UDP batch build on musl.
 - **Web panel:** the profile form, transport status, and outbound diagnostics
   show only applicable fields. Status uses the running profile until restart,
   and the last client snapshot keeps its own transport after disconnect.
@@ -27,7 +45,8 @@
 - **Windows GUI:** the log uses the system Consolas font instead of Cascadia Mono.
   An unhandled UI error shows at most one Qeli dialog; diagnostics and crash
   termination remain unchanged.
-- Development of 0.8.8 has started. The latest published release is 0.8.7 Beta.
+- [Linux amd64 core comparison](docs/eng/reports/benchmarks/qeli_dev_linux_amd64_core_355321ba_2026-12-21.md):
+  measured commit `355321ba`, not the final 0.8.8 binary.
 
 ## [0.8.7] — 2026-12-18
 

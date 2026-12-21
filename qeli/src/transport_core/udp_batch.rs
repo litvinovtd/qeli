@@ -432,7 +432,7 @@ mod imp {
                 socket.as_raw_fd(),
                 scratch.headers.as_mut_ptr(),
                 groups as libc::c_uint,
-                libc::MSG_DONTWAIT,
+                libc::MSG_DONTWAIT as _,
             )
         };
         let error = (sent < 0).then(io::Error::last_os_error);
