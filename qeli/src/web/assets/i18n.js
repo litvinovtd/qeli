@@ -417,7 +417,8 @@
       "Expires within 14 days": "Истекает в течение 14 дней",
       "Last recorded traffic: {}": "Последний учтённый трафик: {}",
       "Invalid direct peer filter": "Некорректный фильтр прямой связи",
-      "Packet losses by stage": "Потери пакетов по этапам",
+      "UDP packet processing": "Обработка пакетов UDP",
+      "TUN pipeline": "Обработка пакетов TUN",
       "Packets in the last {} s": "Пакеты за последние {} с",
       "Total since worker start": "Всего с запуска обработчика",
       "UDP socket drops": "Потери в UDP-сокете",
@@ -759,8 +760,11 @@
       'Automatic': 'Автоматически',
       'TX queue': 'Очередь TX',
       'Advertised routes': 'Анонсируемые маршруты',
-      'DNS and wire': 'DNS и транспорт',
+      'Transport settings': 'Настройки транспорта',
       'DNS proxy': 'DNS-прокси',
+      'Use the profile DNS proxy': 'DNS-прокси профиля',
+      'HTTP Host': 'Имя хоста HTTP',
+      'The TCP junk packet count must match the server.': 'В TCP число служебных пакетов должно совпадать с сервером.',
       'DNS listen': 'DNS-слушатель',
       'DNS upstreams': 'Внешние DNS',
       'None': 'Нет',
@@ -2196,8 +2200,8 @@
       // ── config: DNS / routes ──
       'Push DNS to clients': 'Передавать DNS клиентам',
       'DNS servers handed to connecting clients (INI': 'DNS-серверы, выдаваемые подключающимся клиентам (INI',
-      '). Leave empty to push none. Independent of the DNS proxy below.':
-        '). Оставьте пустым, чтобы ничего не передавать. Не зависит от DNS-прокси ниже.',
+      '). An explicit list works with the proxy off. An empty list uses the proxy if it is enabled.':
+        '). Явный список работает и без прокси. Если список пуст, используется DNS-прокси профиля, когда он включён.',
       '+ Add pushed DNS server': '+ Добавить передаваемый DNS-сервер',
       'description (optional)': 'описание (необязательно)',
       'Free-text note for this route. Saved to the config; has no effect on routing.':

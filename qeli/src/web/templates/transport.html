@@ -164,33 +164,42 @@
                 </template>
               </ul>
             </section>
-            <template x-if="workerOk && selectedProfile.packet_path">
+            <template x-if="liveUdpPacketPath.drops || liveUdpPacketPath.fragmentation || hasReceiveBuffers">
               <section class="transport-detail-section">
-                <h3>Packet losses by stage</h3>
-                <p class="transport-detail-note" x-text="dropWindowLabel()"></p>
-                <dl class="diag-grid">
-                  <template x-for="item in packetLosses" :key="item.key">
-                    <div class="contents">
-                      <dt x-text="translate(item.label)"></dt>
-                      <dd x-text="dropValue(item.key)" data-i18n-skip></dd>
-                    </div>
-                  </template>
-                </dl>
-                <p class="transport-detail-note">These counters cover the server's packet path. Network losses beyond the server are measured separately.</p>
-                <dl class="diag-grid" x-show="selectedProfile.packet_path.fragmentation || selectedProfile.packet_path.tun">
+                <h3>UDP packet processing</h3>
+                <div x-show="liveUdpPacketPath.drops">
+                  <p class="transport-detail-note" x-text="dropWindowLabel()"></p>
+                  <dl class="diag-grid">
+                    <template x-for="item in packetLosses" :key="item.key">
+                      <div class="contents">
+                        <dt x-text="translate(item.label)"></dt>
+                        <dd x-text="dropValue(item.key)" data-i18n-skip></dd>
+                      </div>
+                    </template>
+                  </dl>
+                  <p class="transport-detail-note">These counters cover the server's packet path. Network losses beyond the server are measured separately.</p>
+                </div>
+                <dl class="diag-grid" x-show="liveUdpPacketPath.fragmentation">
                   <dt>Fragmented records</dt><dd x-text="pathMetric('fragmentation', 'fragmented_records')" data-i18n-skip></dd>
                   <dt>Created fragments</dt><dd x-text="pathMetric('fragmentation', 'fragments_created')" data-i18n-skip></dd>
+                </dl>
+                <dl class="diag-grid" x-show="hasReceiveBuffers">
+                  <dt>Granted UDP receive buffers</dt>
+                  <dd x-text="receiveBuffers(liveUdpPacketPath.buffers)" data-i18n-skip></dd>
+                </dl>
+              </section>
+            </template>
+            <template x-if="hasTunPipeline">
+              <section class="transport-detail-section">
+                <h3>TUN pipeline</h3>
+                <dl class="diag-grid">
                   <dt>TUN reader queue peak</dt><dd x-text="pathMetric('tun', 'reader_queue_peak')" data-i18n-skip></dd>
                   <dt>TUN writer queue peak</dt><dd x-text="pathMetric('tun', 'writer_queue_peak')" data-i18n-skip></dd>
                   <dt>TUN packet pool budget</dt><dd x-text="pathMetric('tun', 'pool_budget_bytes', true)" data-i18n-skip></dd>
                 </dl>
-                <dl class="diag-grid" x-show="hasReceiveBuffers">
-                  <dt>Granted UDP receive buffers</dt>
-                  <dd x-text="receiveBuffers(selectedProfile.packet_path.buffers)" data-i18n-skip></dd>
-                </dl>
               </section>
             </template>
-            <template x-if="workerOk && selectedProfile.udp_receive_queue">
+            <template x-if="liveTransportDetails && isUdpProfile && selectedProfile.udp_receive_queue">
               <section class="transport-detail-section">
                 <h3>UDP receive queue</h3>
                 <div class="transport-queue-usage">
@@ -265,33 +274,47 @@
                 <dt>Tunnel MTU</dt><dd x-text="selectedProfile.tunnel.mtu"></dd>
                 <dt>Queues</dt><dd x-text="selectedProfile.tunnel.queues===0 ? qeliT('Automatic') : selectedProfile.tunnel.queues"></dd>
                 <dt>TX queue</dt><dd x-text="selectedProfile.tunnel.tx_queue_len"></dd>
-                <dt>NAT</dt><dd x-text="yesNo(selectedProfile.routing.nat) + (selectedProfile.routing.nat ? ' · ' + selectedProfile.routing.nat_interface : '')"></dd>
+                <dt x-show="selectedProfile.tunnel.ip_mode !== 'ipv6'">NAT</dt>
+                <dd x-show="selectedProfile.tunnel.ip_mode !== 'ipv6'" x-text="yesNo(selectedProfile.routing.nat) + (selectedProfile.routing.nat ? ' · ' + selectedProfile.routing.nat_interface : '')"></dd>
                 <dt x-show="selectedProfile.tunnel.ip_mode !== 'ipv4'">IPv6 forwarding</dt>
                 <dd x-show="selectedProfile.tunnel.ip_mode !== 'ipv4'" x-text="selectedProfile.routing.ipv6_mode + (selectedProfile.routing.ipv6_interface ? ' · ' + selectedProfile.routing.ipv6_interface : ' · ' + qeliT('Automatic')) + (selectedProfile.routing.ipv6_ndp_proxy !== 'off' ? ' · NDP ' + selectedProfile.routing.ipv6_ndp_proxy + (selectedProfile.routing.ipv6_ndp_proxy_interface ? '/' + selectedProfile.routing.ipv6_ndp_proxy_interface : '') : '')"></dd>
                 <dt>Advertised routes</dt><dd x-text="selectedProfile.routing.advertised_routes"></dd>
               </dl>
             </section>
             <section class="transport-detail-section">
-              <h3>DNS and wire</h3>
+              <h3>DNS</h3>
               <dl class="diag-grid">
                 <dt>DNS proxy</dt><dd x-text="yesNo(selectedProfile.dns.enabled)"></dd>
-                <dt>DNS listen</dt><dd x-text="selectedProfile.dns.listen + ':' + selectedProfile.dns.port"></dd>
-                <dt x-show="selectedProfile.dns.listen_ipv6">DNS listen IPv6</dt>
-                <dd x-show="selectedProfile.dns.listen_ipv6" x-text="'[' + selectedProfile.dns.listen_ipv6 + ']:' + selectedProfile.dns.port"></dd>
-                <dt>DNS upstreams</dt><dd x-text="selectedProfile.dns.upstreams.join(', ') || qeliT('None')"></dd>
+                <dt x-show="showsDnsListenIpv4">DNS listen</dt>
+                <dd x-show="showsDnsListenIpv4" x-text="selectedProfile.dns.listen + ':' + selectedProfile.dns.port"></dd>
+                <dt x-show="showsDnsListenIpv6">DNS listen IPv6</dt>
+                <dd x-show="showsDnsListenIpv6" x-text="'[' + selectedProfile.dns.listen_ipv6 + ']:' + selectedProfile.dns.port"></dd>
+                <dt x-show="selectedProfile.dns.enabled">DNS upstreams</dt>
+                <dd x-show="selectedProfile.dns.enabled" x-text="selectedProfile.dns.upstreams.join(', ') || qeliT('None')"></dd>
+                <dt>Push DNS to clients</dt><dd x-text="pushedDnsLabel"></dd>
+              </dl>
+            </section>
+            <section class="transport-detail-section">
+              <h3>Transport settings</h3>
+              <dl class="diag-grid">
                 <dt>Masking mode</dt><dd x-text="selectedProfile.wire.mode" data-i18n-skip></dd>
-                <dt>Multipath</dt><dd x-text="multipathLabel(selectedProfile.wire)" data-i18n-skip></dd>
-                <dt>QUIC</dt><dd x-text="yesNo(selectedProfile.wire.quic)"></dd>
+                <dt x-show="isTcpProfile">Multipath</dt>
+                <dd x-show="isTcpProfile" x-text="multipathLabel(selectedProfile.wire)" data-i18n-skip></dd>
+                <dt x-show="isUdpProfile">QUIC</dt>
+                <dd x-show="isUdpProfile" x-text="yesNo(selectedProfile.wire.quic)"></dd>
                 <dt>Heartbeat</dt><dd x-text="selectedProfile.wire.heartbeat ? selectedProfile.wire.heartbeat_interval_ms + ' ms' : qeliT('Disabled')"></dd>
-                <dt>Fragmentation</dt><dd x-text="yesNo(selectedProfile.wire.fragmentation)"></dd>
+                <dt x-show="isTcpProfile && selectedProfile.wire.mode === 'fake-tls'">TLS record fragmentation</dt>
+                <dd x-show="isTcpProfile && selectedProfile.wire.mode === 'fake-tls'" x-text="yesNo(selectedProfile.wire.fragmentation)"></dd>
                 <dt>Traffic shaping</dt><dd x-text="yesNo(selectedProfile.wire.shaping)"></dd>
               </dl>
             </section>
             <section class="transport-detail-section">
               <h3>Buffers and limits</h3>
               <dl class="diag-grid">
-                <dt>TCP send / receive</dt><dd x-text="tcpBuffer(selectedProfile.buffers.tcp_send) + ' / ' + tcpBuffer(selectedProfile.buffers.tcp_recv)"></dd>
-                <dt>UDP send / receive</dt><dd x-text="fmt(selectedProfile.buffers.udp_send) + ' / ' + fmt(selectedProfile.buffers.udp_recv) + (selectedProfile.buffers.udp_recv_auto ? ' · ' + qeliT('Automatic') : '')"></dd>
+                <dt x-show="isTcpProfile">TCP send / receive</dt>
+                <dd x-show="isTcpProfile" x-text="tcpBuffer(selectedProfile.buffers.tcp_send) + ' / ' + tcpBuffer(selectedProfile.buffers.tcp_recv)"></dd>
+                <dt x-show="isUdpProfile">UDP send / receive</dt>
+                <dd x-show="isUdpProfile" x-text="fmt(selectedProfile.buffers.udp_send) + ' / ' + fmt(selectedProfile.buffers.udp_recv) + (selectedProfile.buffers.udp_recv_auto ? ' · ' + qeliT('Automatic') : '')"></dd>
                 <dt>TUN read</dt><dd x-text="fmt(selectedProfile.buffers.tun_read)"></dd>
                 <dt>Max clients</dt><dd x-text="selectedProfile.limits.max_clients"></dd>
                 <dt>Handshake timeout</dt><dd x-text="qeliTf('{} s', selectedProfile.limits.handshake_timeout_secs)"></dd>
@@ -740,8 +763,28 @@ function transportHealthPage() {
     pathMetric(section, field, size = false) {
       return this.metric(this.selectedProfile?.packet_path?.[section]?.[field], size);
     },
-    get hasReceiveBuffers() {
-      return Boolean(this.selectedProfile?.packet_path?.buffers?.length);
+    // The health API projects the worker view into the top-level fields. The
+    // nested saved_settings are only a pending edit, never the active transport.
+    get isTcpProfile() { return this.selectedProfile?.endpoint?.transport === 'tcp'; },
+    get isUdpProfile() { return this.selectedProfile?.endpoint?.transport === 'udp'; },
+    get liveTransportDetails() {
+      return this.workerOk && this.selectedProfile?.settings_source === 'running';
+    },
+    get liveUdpPacketPath() {
+      return (this.liveTransportDetails && this.isUdpProfile && this.selectedProfile.packet_path) || {};
+    },
+    get hasReceiveBuffers() { return Boolean(this.liveUdpPacketPath.buffers?.length); },
+    get hasTunPipeline() { return this.liveTransportDetails && Boolean(this.selectedProfile.packet_path?.tun); },
+    get pushedDnsLabel() {
+      const dns = this.selectedProfile?.dns;
+      return dns?.push_servers?.join(', ') || this.qeliT(dns?.enabled ? 'Use the profile DNS proxy' : 'None');
+    },
+    get showsDnsListenIpv4() {
+      return this.selectedProfile?.dns?.enabled === true && this.selectedProfile.tunnel?.ip_mode !== 'ipv6';
+    },
+    get showsDnsListenIpv6() {
+      return this.selectedProfile?.dns?.enabled === true && this.selectedProfile.tunnel?.ip_mode !== 'ipv4' &&
+        Boolean(this.selectedProfile.dns.listen_ipv6);
     },
     peerPathCount(path) {
       return this.number(this.peers?.paths?.[path]);

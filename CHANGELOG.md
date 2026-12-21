@@ -8,6 +8,10 @@
 
 ### Русский
 
+- **Веб-панель:** форма профиля, статус транспорта и диагностика исходящих
+  подключений показывают только применимые поля. Статус учитывает настройки
+  запущенного профиля до перезапуска; сохранённый INI не меняется
+  ([#69](https://github.com/litvinovtd/qeli/issues/69)).
 - **Windows GUI:** журнал использует системный Consolas вместо Cascadia Mono. При
   необработанной ошибке интерфейс показывает не больше одного окна Qeli;
   диагностика и аварийное завершение сохраняются.
@@ -15,6 +19,9 @@
 
 ### English
 
+- **Web panel:** the profile form, transport status, and outbound diagnostics
+  show only applicable fields. Status uses the running profile until restart;
+  saved INI values are unchanged ([#69](https://github.com/litvinovtd/qeli/issues/69)).
 - **Windows GUI:** the log uses the system Consolas font instead of Cascadia Mono.
   An unhandled UI error shows at most one Qeli dialog; diagnostics and crash
   termination remain unchanged.

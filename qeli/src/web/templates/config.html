@@ -1011,12 +1011,11 @@
               <div class="text-xs text-slate-500">Forward client DNS queries through the server, prevents DNS leaks</div>
             </div>
           </div>
-          <!-- Push DNS to clients — independent of the local resolver below. Sets the INI
-               `dns.push_servers`; the server hands these to connecting clients. Empty = push
-               nothing (clients keep whatever they configured). Works even with the proxy off. -->
+          <!-- Explicit DNS push works even without a local proxy; with no explicit
+               resolver for the assigned family, the server falls back to its enabled proxy. -->
           <div>
             <label class="field-label">Push DNS to clients</label>
-            <p class="field-desc">DNS servers handed to connecting clients (INI <span class="font-mono">dns.push_servers</span>). Leave empty to push none. Independent of the DNS proxy below.</p>
+            <p class="field-desc">DNS servers handed to connecting clients (INI <span class="font-mono">dns.push_servers</span>). An explicit list works with the proxy off. An empty list uses the proxy if it is enabled.</p>
             <div class="space-y-2 mt-1.5">
               <template x-for="(srv, i) in (cfg.profiles[activeTab].dns.push_servers || [])" :key="i">
                 <div class="flex gap-2">
@@ -1032,7 +1031,7 @@
           </div>
           <div x-show="cfg.profiles[activeTab].dns.enabled" class="space-y-4">
             <div class="grid grid-cols-3 gap-4">
-              <div>
+              <div x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
                 <label for="config-profile-dns-listen" class="field-label">IPv4 listen address</label>
                 <p class="field-desc">Should match the IPv4 VPN gateway</p>
                 <input id="config-profile-dns-listen" class="inp font-mono dui-input dui-input-sm" type="text" x-model="cfg.profiles[activeTab].dns.listen" @input="markDirty()">
@@ -1172,7 +1171,7 @@
                   <option value="aes-256-gcm">aes-256-gcm (AES-NI)</option>
                 </select>
               </div>
-              <div x-show="cfg.profiles[activeTab].obfuscation.mode === 'obfs'">
+              <div x-show="profileUsesTransport('tcp') && cfg.profiles[activeTab].obfuscation.mode === 'obfs'">
                 <label for="config-profile-obfuscation-fronting" class="field-label">obfs fronting</label>
                 <p class="field-desc">websocket wraps the nonce exchange in an HTTP Upgrade (beats "fully-encrypted" DPI). Must match the client.</p>
                 <select id="config-profile-obfuscation-fronting" class="inp dui-select dui-select-sm" x-model="cfg.profiles[activeTab].obfuscation.fronting" @change="markDirty()">
@@ -1220,22 +1219,17 @@
           </div>
 
           <!-- TLS masking -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t border-[#21314e]" x-show="showsFakeTlsName || showsRealitySettings">
             <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">TLS Masking</div>
-            <div class="grid grid-cols-2 gap-4">
+            <div class="grid grid-cols-2 gap-4" x-show="showsFakeTlsName">
               <div>
                 <label for="config-profile-obfuscation-tls-server-name" class="field-label">SNI (Server Name)</label>
                 <p class="field-desc">SNI in generated fake-TLS share links. REALITY links use the proxy target automatically.</p>
                 <input id="config-profile-obfuscation-tls-server-name" class="inp dui-input dui-input-sm" type="text" x-model="cfg.profiles[activeTab].obfuscation.tls.server_name" @input="markDirty()" placeholder="www.cloudflare.com">
               </div>
             </div>
-            <!-- SNI pool -->
-            <div class="mt-4">
-              <label class="field-label">Decoy SNI pool</label>
-              <p class="field-desc">Candidate camouflage hostnames. <strong>Not applied yet</strong> — SNI rotation currently draws from the built-in list in the code, so editing this pool changes nothing at runtime; it is stored for the follow-up that will consume it.</p>
-            </div>
             <!-- REALITY — TCP-only TLS-shaped outer transport; hidden on UDP profiles (#11) -->
-            <div class="mt-4 p-3.5 rounded-lg" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') === 'tcp' && ['fake-tls', 'reality-tls'].includes(cfg.profiles[activeTab].obfuscation.mode)" style="background:linear-gradient(180deg,rgba(0,230,118,.05),transparent),var(--bg-2);border:1px solid rgba(0,230,118,.22)">
+            <div class="mt-4 p-3.5 rounded-lg" x-show="showsRealitySettings" style="background:linear-gradient(180deg,rgba(0,230,118,.05),transparent),var(--bg-2);border:1px solid rgba(0,230,118,.22)">
               <div class="field-toggle mb-2">
                 <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled) ? 'true' : 'false'" aria-labelledby="config-reality-flagship-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="toggleReality(activeTab)"></button>
                 <div>
@@ -1367,7 +1361,7 @@
           </div>
 
           <!-- Fragmentation -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t border-[#21314e]" x-show="showsTlsFragmentation">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.fragmentation.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-fragmentation-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.fragmentation.enabled = !cfg.profiles[activeTab].obfuscation.fragmentation.enabled, markDirty()]"></button>
               <div>
@@ -1392,7 +1386,7 @@
           </div>
 
           <!-- Reality HTTP/2 carrier -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t border-[#21314e]" x-show="showsRealityHttp2">
             <div class="field-toggle mb-3">
               <div>
                 <div class="text-sm font-medium text-white">Reality HTTP/2 carrier</div>
@@ -1604,7 +1598,7 @@
           </div>
 
           <!-- QUIC (UDP-only masking — hidden on TCP profiles, #11) -->
-          <div class="pt-3 border-t border-[#21314e]" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') === 'udp'">
+          <div class="pt-3 border-t border-[#21314e]" x-show="profileUsesTransport('udp')">
             <div class="field-toggle">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.quic.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-quic-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.quic.enabled = !cfg.profiles[activeTab].obfuscation.quic.enabled, markDirty()]"></button>
               <div>
@@ -1617,7 +1611,7 @@
           </div>
 
           <!-- Multipath (stream bonding) — TCP-only, hidden on UDP profiles (#11) -->
-          <section class="config-tuning-panel" aria-labelledby="config-profile-obfuscation-multipath-label" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') !== 'udp'">
+          <section class="config-tuning-panel" aria-labelledby="config-profile-obfuscation-multipath-label" x-show="profileUsesTransport('tcp')">
             <div class="field-toggle">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-multipath-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.multipath = cfg.profiles[activeTab].obfuscation.multipath || {}, cfg.profiles[activeTab].obfuscation.multipath.enabled = !cfg.profiles[activeTab].obfuscation.multipath.enabled, markDirty()]"></button>
               <div>
@@ -1678,7 +1672,7 @@
             </div>
           </section>
 
-          <section class="config-tuning-panel" aria-labelledby="config-tcp-settings-title">
+          <section class="config-tuning-panel" aria-labelledby="config-tcp-settings-title" x-show="profileUsesTransport('tcp')">
             <h3 id="config-tcp-settings-title" class="config-tuning-title">TCP Settings</h3>
             <div class="field-toggle">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].performance.tcp.nodelay) ? 'true' : 'false'" aria-labelledby="config-profile-performance-tcp-nodelay-label" class="toggle-wrap mt-0.5 dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].performance.tcp.nodelay = !cfg.profiles[activeTab].performance.tcp.nodelay, markDirty()]"></button>
@@ -2072,6 +2066,28 @@ function configPage() {
       this.markDirty();
     },
 
+    profileUsesTransport(transport) {
+      const profile = this.cfg.profiles?.[this.activeTab];
+      return !!profile && (profile.bind?.transport || 'tcp') === transport;
+    },
+    get showsRealitySettings() {
+      return this.profileUsesTransport('tcp') &&
+        ['fake-tls', 'reality-tls'].includes(this.cfg.profiles[this.activeTab].obfuscation?.mode);
+    },
+    get showsFakeTlsName() {
+      const obf = this.cfg.profiles?.[this.activeTab]?.obfuscation;
+      const proxy = obf?.tls?.reality_proxy;
+      return obf?.mode === 'fake-tls' &&
+        !(this.showsRealitySettings && proxy?.enabled && proxy.short_ids?.length);
+    },
+    get showsRealityHttp2() {
+      const proxy = this.cfg.profiles?.[this.activeTab]?.obfuscation?.tls?.reality_proxy;
+      return this.showsRealitySettings && proxy?.enabled === true && proxy.real_tls === true;
+    },
+    get showsTlsFragmentation() {
+      return this.profileUsesTransport('tcp') &&
+        this.cfg.profiles[this.activeTab].obfuscation?.mode === 'fake-tls' && !this.showsRealityHttp2;
+    },
     onTransportChange(pi) {
       const p = this.cfg.profiles?.[pi];
       if (!p) return;

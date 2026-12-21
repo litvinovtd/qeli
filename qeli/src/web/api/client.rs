@@ -282,6 +282,9 @@ pub async fn list_profiles(
         let mut s = profile_summary(&name);
         let observed = state.client_manager.observation(&name).await;
         s["connected"] = json!(observed.running);
+        if let Some(wire) = observed.wire {
+            s["running_wire"] = json!({"proto": wire.protocol, "mode": wire.mode});
+        }
         let snapshot = crate::outbound_status::read(&ClientManager::status_path(&name), &name);
         s["state"] = json!(if observed.running {
             "connecting"

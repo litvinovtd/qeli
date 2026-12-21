@@ -4067,7 +4067,9 @@ paths:
       - Server-side outgoing tunnels
       summary: List outgoing tunnel profiles and their current state
       description: Lists profiles this Qeli server runs as a client. `connected` means the process is alive, while
-        `state` is `up`, `connecting`, `error`, or `down`. `tun_ip` can appear after connection. `diagnostics` contains
+        `state` is `up`, `connecting`, `error`, or `down`. `running_wire` describes the transport and mode
+        from the active process startup, while the top-level `proto` and `mode` describe the saved INI.
+        `tun_ip` can appear after connection. `diagnostics` contains
         the client status snapshot when available, including the last snapshot after the process stops. `log_tail`
         contains recent lines. Only a fresh snapshot from the current process can report `up`. The
         server sets `diagnostics_stale` when freshness can be evaluated and reports unconfirmed shutdown
@@ -4075,7 +4077,9 @@ paths:
       x-qeli-ru:
         summary: Исходящие туннели и их текущее состояние
         description: Список профилей, которые этот Qeli-сервер сам запускает как клиент. `connected` сообщает, жив
-          ли процесс, а `state` — `up`, `connecting`, `error` или `down`. `tun_ip` может появиться после подключения.
+          ли процесс, а `state` — `up`, `connecting`, `error` или `down`. `running_wire` содержит транспорт и
+          режим, с которыми запущен процесс; верхнеуровневые `proto` и `mode` относятся к сохранённому INI.
+          `tun_ip` может появиться после подключения.
           `diagnostics` содержит снимок состояния клиента при наличии, в том числе последний снимок после остановки.
           `log_tail` — последние строки. Для `up` нужен свежий снимок текущего процесса. Сервер
           отмечает устаревший снимок в `diagnostics_stale` и сообщает о неподтверждённой очистке
@@ -12891,6 +12895,20 @@ components:
                         pattern: ^[0-9a-f]{64}$
                       connected:
                         type: boolean
+                      running_wire:
+                        type: object
+                        required:
+                        - proto
+                        - mode
+                        properties:
+                          proto:
+                            type: string
+                            enum:
+                            - tcp
+                            - udp
+                          mode:
+                            type: string
+                        additionalProperties: false
                       state:
                         type: string
                         enum:

@@ -40,6 +40,7 @@ struct ManagedClient {
     child: Child,
     attempt: String,
     device: String,
+    wire: ClientWire,
     capture: Option<LogCapture>,
     stopping: bool,
 }
@@ -50,9 +51,16 @@ struct CleanupFailure {
     error: String,
 }
 
+#[derive(Clone)]
+pub(crate) struct ClientWire {
+    pub protocol: String,
+    pub mode: String,
+}
+
 pub(crate) struct ClientObservation {
     pub running: bool,
     pub attempt: Option<String>,
+    pub wire: Option<ClientWire>,
     pub cleanup_error: Option<String>,
 }
 
@@ -204,7 +212,7 @@ impl ClientManager {
 
     pub(crate) async fn observation(&self, name: &str) -> ClientObservation {
         let mut running = self.running.lock().await;
-        let (alive, attempt, reap) = match running.get(name) {
+        let (alive, attempt, wire, reap) = match running.get(name) {
             Some(owned) => match owned.try_lock() {
                 Ok(mut process) => {
                     let alive = match process.child.try_wait() {
@@ -220,16 +228,18 @@ impl ClientManager {
                             .capture
                             .as_ref()
                             .is_none_or(|capture| capture.task.is_finished());
+                    let current = alive && !process.stopping;
                     (
                         alive,
-                        (alive && !process.stopping).then(|| process.attempt.clone()),
+                        current.then(|| process.attempt.clone()),
+                        current.then(|| process.wire.clone()),
                         reap,
                     )
                 }
                 // During graceful stop there can be no fresh readiness confirmation.
-                Err(_) => (true, None, false),
+                Err(_) => (true, None, None, false),
             },
-            None => (false, None, false),
+            None => (false, None, None, false),
         };
         if reap {
             running.remove(name);
@@ -237,6 +247,7 @@ impl ClientManager {
         ClientObservation {
             running: alive,
             attempt,
+            wire,
             cleanup_error: self.cleanup_failure(name).map(|failure| failure.error),
         }
     }
@@ -343,6 +354,11 @@ impl ClientManager {
             child,
             attempt,
             device,
+            // Report the wire mode of this exact startup snapshot, not a later edit on disk.
+            wire: ClientWire {
+                protocol: config.server.protocol.clone(),
+                mode: config.obfuscation.mode.clone(),
+            },
             capture: Some(capture),
             stopping: false,
         };
@@ -615,9 +631,41 @@ mod tests {
             child,
             attempt: "fixture".into(),
             device: "fixture0".into(),
+            wire: super::ClientWire {
+                protocol: "udp".into(),
+                mode: "fake-tls".into(),
+            },
             capture: None,
             stopping: false,
         }))
+    }
+
+    #[tokio::test]
+    async fn observation_reports_only_the_current_outbound_wire() {
+        let manager = ClientManager::new();
+        let child = ready_child("echo ready; exec sleep 30").await;
+        let process = fixture_child(child);
+        manager
+            .running
+            .lock()
+            .await
+            .insert("fixture".into(), process.clone());
+
+        let live = manager.observation("fixture").await;
+        assert!(live.running);
+        assert_eq!(live.attempt.as_deref(), Some("fixture"));
+        let live_wire = live.wire.unwrap();
+        assert_eq!(live_wire.protocol, "udp");
+        assert_eq!(live_wire.mode, "fake-tls");
+
+        let mut guard = process.lock().await;
+        let busy = manager.observation("fixture").await;
+        assert!(busy.running && busy.wire.is_none());
+        guard.stopping = true;
+        drop(guard);
+        let stopping = manager.observation("fixture").await;
+        assert!(stopping.running && stopping.wire.is_none());
+        assert!(stopping.attempt.is_none());
     }
 
     #[tokio::test]

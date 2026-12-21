@@ -56,6 +56,133 @@ function userMutationFixture() {
   return {apiFetch,writes,finish:response=>finish(response)};
 }
 async function main() {
+  // Evaluate the condition actually attached to a terms/values row, not just
+  // the helper it is supposed to call. Both halves must disappear together.
+  function rowVisible(html, model, label) {
+    const row = [...html.matchAll(/<dt x-show="([^"]+)">([^<]+)<\/dt>\s*<dd x-show="([^"]+)"/g)]
+      .find(([, , text]) => text === label);
+    assert.ok(row, label);
+    assert.equal(row[1], row[3], label);
+    return Boolean(vm.runInNewContext('with (model) { (' + row[1] + ') }', {model}));
+  }
+
+  await check('server profile form filters transport and IP settings without stripping dormant values on save', async () => {
+    const {model, html} = component('config.html', 'configPage');
+    const profile = {
+      name:'vpn', bind:{transport:'udp'}, tun:{ip_mode:'ipv6'}, dns:{
+        enabled:false, listen:'10.9.0.1', listen_ipv6:'fd42::1', push_servers:['2001:4860:4860::8888'],
+      },
+      performance:{tcp:{nodelay:false, send_buffer_size:65536}},
+      obfuscation:{mode:'fake-tls', fragmentation:{enabled:true}, tls:{
+        server_name:'fixture.example', sni_pool:['another.example'], reality_proxy:{enabled:false, short_ids:[]},
+      }},
+    };
+    model.cfg.profiles = [profile];
+    model.activeTab = 0;
+    assert.match(html, /aria-labelledby="config-tcp-settings-title" x-show="profileUsesTransport\('tcp'\)"/);
+    assert.match(html, /x-show="cfg\.profiles\[activeTab\]\.tun\.ip_mode !== 'ipv6'">\s*<label for="config-profile-dns-listen"/);
+    assert.match(html, /\+ Add pushed DNS server[\s\S]+x-show="cfg\.profiles\[activeTab\]\.dns\.enabled"/);
+    assert.equal(model.profileUsesTransport('tcp'), false);
+    assert.equal(model.showsFakeTlsName, true);
+    assert.equal(model.showsTlsFragmentation, false);
+
+    profile.bind.transport = 'tcp';
+    assert.equal(model.showsRealitySettings, true);
+    assert.equal(model.showsTlsFragmentation, true);
+    profile.obfuscation.tls.reality_proxy = {enabled:true, real_tls:true, short_ids:['0011223344556677']};
+    assert.equal(model.showsRealityHttp2, true);
+    assert.equal(model.showsFakeTlsName, false);
+    assert.equal(model.showsTlsFragmentation, false);
+    profile.obfuscation.mode = 'obfs';
+    assert.equal(model.showsRealitySettings, false);
+    assert.equal(model.showsFakeTlsName, false);
+    assert.equal(model.showsTlsFragmentation, false);
+
+    profile.bind.transport = 'udp';
+    model.loaded = true;
+    model.revision = 'r1';
+    model._original = JSON.stringify(model.cfg);
+    model.cfg.logging.level = 'debug';
+    let write;
+    model.sendConfigWrite = async (url, method, body) => {
+      assert.equal(url, 'api/config');
+      assert.equal(method, 'PUT');
+      write = body;
+      return {ok:true, revision:'r2'};
+    };
+    assert.equal(await model.writeConfig('form'), true);
+    assert.deepEqual(JSON.parse(JSON.stringify(write.config.profiles[0])), profile);
+  });
+
+  await check('transport status follows running fields, hides off DNS listeners, and keeps common diagnostics', () => {
+    const {model, html} = component('transport.html', 'transportHealthPage');
+    const profile = {
+      name:'vpn', settings_source:'running', endpoint:{transport:'udp'},
+      saved_settings:{endpoint:{transport:'tcp'}, dns:{enabled:true}}, pending_restart:true,
+      dns:{enabled:false, listen:'10.9.0.1', listen_ipv6:'fd42::1', push_servers:['1.1.1.1']},
+      wire:{mode:'fake-tls'}, tunnel:{ip_mode:'dual'},
+      packet_path:{drops:{kernel:0}, tun:{reader_queue_peak:1}, buffers:[{receive_normalized_bytes:32768}]},
+    };
+    model.profiles = [profile];
+    model.selectedName = profile.name;
+    model.workerOk = true;
+    for (const [label, visible] of [
+      ['QUIC', true], ['Multipath', false], ['TCP send / receive', false], ['UDP send / receive', true],
+      ['DNS listen', false], ['DNS listen IPv6', false], ['DNS upstreams', false],
+    ]) assert.equal(rowVisible(html, model, label), visible, label);
+    assert.equal(model.pushedDnsLabel, '1.1.1.1');
+    assert.equal(model.hasReceiveBuffers, true);
+    assert.equal(model.hasTunPipeline, true);
+    assert.match(html, /x-if="liveTransportDetails && isUdpProfile && selectedProfile.udp_receive_queue"/);
+    assert.match(html, /displayAlerts\(selectedProfile\)/);
+    assert.match(html, />Packets dropped by server<\/dt>/);
+
+    profile.endpoint.transport = 'tcp';
+    profile.dns.enabled = true;
+    profile.dns.push_servers = [];
+    assert.equal(model.pushedDnsLabel, 'Use the profile DNS proxy');
+    profile.tunnel.ip_mode = 'ipv6';
+    for (const [label, visible] of [
+      ['QUIC', false], ['Multipath', true], ['TCP send / receive', true], ['UDP send / receive', false],
+      ['DNS listen', false], ['DNS listen IPv6', true], ['DNS upstreams', true],
+    ]) assert.equal(rowVisible(html, model, label), visible, label);
+    assert.equal(model.liveUdpPacketPath.drops, undefined);
+    assert.equal(model.hasTunPipeline, true);
+    profile.tunnel.ip_mode = 'ipv4';
+    assert.equal(rowVisible(html, model, 'DNS listen'), true);
+    assert.equal(rowVisible(html, model, 'DNS listen IPv6'), false);
+
+    profile.settings_source = 'saved';
+    profile.endpoint.transport = 'udp';
+    assert.equal(model.liveUdpPacketPath.drops, undefined, 'saved settings must not enable live counters');
+    assert.equal(model.hasTunPipeline, false);
+  });
+
+  await check('outbound diagnostics never infer the transport of a running or historical snapshot from disk', () => {
+    const {model, html} = component('client.html', 'clientPage');
+    const profile = {connected:true, proto:'tcp', mode:'reality-tls',
+      running_wire:{proto:'udp', mode:'fake-tls'}, diagnostics:{stats:{udp_kernel_drops:0}}};
+    model.diagProfile = profile;
+    assert.equal(model.clientWire(profile).mode, 'fake-tls');
+    assert.equal(model.diagnosticProtocolLabel, 'UDP');
+    for (const label of ['UDP kernel drops', 'UDP internal drops', 'UDP receive buffer'])
+      assert.equal(rowVisible(html, model, label), true, label);
+    assert.equal(rowVisible(html, model, 'Multipath'), false);
+    profile.proto = 'udp';
+    profile.running_wire = {proto:'tcp', mode:'fake-tls'};
+    assert.equal(rowVisible(html, model, 'UDP kernel drops'), false);
+    assert.equal(rowVisible(html, model, 'Multipath'), true);
+    delete profile.running_wire;
+    assert.equal(model.diagnosticProtocolLabel, '');
+    assert.equal(rowVisible(html, model, 'UDP kernel drops'), false);
+    profile.connected = false;
+    assert.equal(model.clientWire(profile).proto, 'udp');
+    assert.equal(rowVisible(html, model, 'UDP kernel drops'), false);
+    assert.equal(rowVisible(html, model, 'Multipath'), false);
+    assert.match(html, /Last session snapshot/);
+    assert.match(html, /x-show="profileIssue\(diagProfile\)"/);
+  });
+
   await check('inline remove buttons share the DNS field size and an accessible name', () => {
     for (const [file, count] of [['config.html', 14], ['users.html', 4]]) {
       const html = fs.readFileSync(path.join(templates, file), 'utf8');

@@ -51,8 +51,8 @@
             </td>
             <td class="tbl-td record-wide font-mono text-slate-300 text-xs" x-text="p.server" role="cell" data-label="Server"></td>
             <td class="tbl-td text-xs" role="cell" data-label="Mode">
-              <span class="badge dui-badge dui-badge-sm" :class="p.proto==='udp' ? 'badge-udp' : 'badge-tcp'" x-text="p.proto"></span>
-              <span class="badge badge-off whitespace-nowrap dui-badge dui-badge-sm" x-text="p.mode || '—'"></span>
+              <span class="badge dui-badge dui-badge-sm" x-show="clientWire(p).proto" :class="clientWire(p).proto === 'udp' ? 'badge-udp' : 'badge-tcp'" x-text="clientWire(p).proto"></span>
+              <span class="badge badge-off whitespace-nowrap dui-badge dui-badge-sm" x-text="clientWire(p).mode || '—'"></span>
             </td>
             <td class="tbl-td" role="cell" data-label="Status">
               <span class="badge dui-badge dui-badge-sm"
@@ -116,8 +116,8 @@
         <div class="min-w-0">
           <h2 id="client-diag-title" class="text-base font-semibold">Transport diagnostics</h2>
           <div class="transport-profile-address">
-            <span class="badge dui-badge dui-badge-sm" x-show="diagProfile && diagProfile.proto" :class="diagProfile && diagProfile.proto === 'udp' ? 'badge-udp' : 'badge-tcp'"
-                  x-text="diagProfile && diagProfile.proto ? diagProfile.proto.toUpperCase() : ''" data-i18n-skip></span>
+            <span class="badge dui-badge dui-badge-sm" x-show="clientWire(diagProfile).proto" :class="clientWire(diagProfile).proto === 'udp' ? 'badge-udp' : 'badge-tcp'"
+                  x-text="diagnosticProtocolLabel" data-i18n-skip></span>
             <code x-text="diagProfile ? diagProfile.name : ''" data-i18n-skip></code>
           </div>
         </div>
@@ -156,9 +156,12 @@
               <dt>Reconnects</dt><dd x-text="diagValue('reconnects')"></dd>
               <dt>Sent</dt><dd x-text="diagBytes('stats.tx_bytes')"></dd>
               <dt>Received</dt><dd x-text="diagBytes('stats.rx_bytes')"></dd>
-              <dt>UDP kernel drops</dt><dd x-text="diagValue('stats.udp_kernel_drops')"></dd>
-              <dt>UDP internal drops</dt><dd x-text="diagValue('stats.udp_internal_drops')"></dd>
-              <dt>UDP receive buffer</dt><dd x-text="diagBytes('stats.udp_recv_buffer_bytes')"></dd>
+              <dt x-show="diagnosticUsesTransport('udp')">UDP kernel drops</dt>
+              <dd x-show="diagnosticUsesTransport('udp')" x-text="diagValue('stats.udp_kernel_drops')"></dd>
+              <dt x-show="diagnosticUsesTransport('udp')">UDP internal drops</dt>
+              <dd x-show="diagnosticUsesTransport('udp')" x-text="diagValue('stats.udp_internal_drops')"></dd>
+              <dt x-show="diagnosticUsesTransport('udp')">UDP receive buffer</dt>
+              <dd x-show="diagnosticUsesTransport('udp')" x-text="diagBytes('stats.udp_recv_buffer_bytes')"></dd>
             </dl>
           </section>
         </div>
@@ -177,7 +180,8 @@
               <dt>Kill switch</dt><dd x-text="diagBoolean('plan.kill_switch')"></dd>
               <dt>Allow native IPv4 outside tunnel</dt><dd x-text="diagBoolean('plan.allow_ipv4_leak')"></dd>
               <dt>Allow native IPv6 outside tunnel</dt><dd x-text="diagBoolean('plan.allow_ipv6_leak')"></dd>
-              <dt>Multipath</dt><dd x-text="diagValue('plan.max_streams')"></dd>
+              <dt x-show="diagnosticUsesTransport('tcp')">Multipath</dt>
+              <dd x-show="diagnosticUsesTransport('tcp')" x-text="diagValue('plan.max_streams')"></dd>
             </dl>
           </section>
           <section class="transport-detail-section" x-show="diagList('plan.addresses').length">
@@ -300,15 +304,16 @@
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">TUN device <span class="text-slate-600">(optional — auto vpnN if blank)</span></label>
                 <input x-model="form.dev" class="inp font-mono dui-input dui-input-sm" placeholder="vpn0" maxlength="15">
               </div>
-              <div x-show="form.mode==='fake-tls' || form.mode==='reality-tls'">
-                <label class="block text-xs font-medium text-slate-400 mb-1.5">SNI</label>
+              <div x-show="form.mode === 'fake-tls' || (form.proto === 'tcp' && (form.mode === 'reality-tls' || (form.mode === 'obfs' && form.front === 'websocket')))">
+                <label class="block text-xs font-medium text-slate-400 mb-1.5" x-show="form.mode !== 'obfs'">SNI</label>
+                <label class="block text-xs font-medium text-slate-400 mb-1.5" x-show="form.mode === 'obfs'">HTTP Host</label>
                 <input x-model="form.sni" class="inp dui-input dui-input-sm" placeholder="www.microsoft.com">
               </div>
               <div class="col-span-2">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">Pinned server key (hex) <span class="text-slate-600">(required for reality-tls)</span></label>
                 <input x-model="form.key" class="inp font-mono text-xs dui-input dui-input-sm" placeholder="from qeli show-identity">
               </div>
-              <div x-show="form.mode==='reality-tls'" class="col-span-2">
+              <div x-show="form.proto === 'tcp' && ['fake-tls', 'reality-tls'].includes(form.mode)" class="col-span-2">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">REALITY short_id</label>
                 <input x-model="form.rsid" class="inp font-mono text-xs dui-input dui-input-sm">
               </div>
@@ -316,12 +321,13 @@
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">obfs pre-shared key</label>
                 <input x-model="form.obfs_key" class="inp dui-input dui-input-sm">
               </div>
-              <div x-show="form.mode==='obfs'">
+              <div x-show="form.proto === 'tcp' && form.mode === 'obfs'">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">obfs fronting</label>
                 <select x-model="form.front" class="inp dui-select dui-select-sm"><option value="websocket">websocket</option><option value="none">none</option></select>
               </div>
-              <div x-show="form.mode==='obfs'" class="col-span-2">
-                <label class="flex items-center gap-2 text-xs text-slate-300"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.awg"> AmneziaWG junk (must match the server's jc)</label>
+              <div x-show="form.mode === 'obfs' || (form.proto === 'udp' && form.mode === 'fake-tls')" class="col-span-2">
+                <label class="flex items-center gap-2 text-xs text-slate-300"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.awg"> AmneziaWG junk</label>
+                <p class="text-[11px] text-slate-500" x-show="form.proto === 'tcp'">The TCP junk packet count must match the server.</p>
                 <div x-show="form.awg" class="grid grid-cols-3 gap-2 mt-2">
                   <div><label class="block text-[11px] text-slate-500 mb-1">jc (0–128)</label><input type="number" min="0" max="128" x-model.number="form.jc" class="inp dui-input dui-input-sm"></div>
                   <div><label class="block text-[11px] text-slate-500 mb-1">jmin</label><input type="number" min="0" max="1400" x-model.number="form.jmin" class="inp dui-input dui-input-sm"></div>
@@ -346,7 +352,7 @@
                 <p class="text-[11px] text-slate-500 mb-1.5">Comma-separated IPv4/IPv6 CIDRs kept on their matching-family physical path.</p>
                 <input class="inp font-mono dui-input dui-input-sm" type="text" x-model="form.exclude" placeholder="192.168.50.0/24, 2001:db8:50::/48">
               </div>
-              <div class="col-span-2">
+              <div class="col-span-2" x-show="form.ipv6 !== 'off' || form.lan_subnet_ipv6">
                 <label class="block text-xs font-medium text-slate-400 mb-1.5">IPv6 LAN behind this client</label>
                 <p class="text-[11px] text-slate-500 mb-1.5">One routed IPv6 CIDR for gateway mode. Configure the same prefix as this user's client_subnet on the server.</p>
                 <input class="inp font-mono dui-input dui-input-sm" type="text" x-model="form.lan_subnet_ipv6" placeholder="fd42:50::/64">
@@ -614,6 +620,16 @@ function clientPage() {
       } catch(error) {
         if (!this.destroyed && this.diagOpen && sequence === this.logSequence) this.logError=error.message;
       } finally { if(sequence === this.logSequence)this.logLoading=false; }
+    },
+    clientWire(profile) {
+      return (profile?.connected ? profile.running_wire : profile) || {};
+    },
+    get diagnosticProtocolLabel() { return this.clientWire(this.diagProfile).proto?.toUpperCase() || ''; },
+    diagnosticUsesTransport(transport) {
+      // Old snapshots don't record the transport. Don't label their counters
+      // using an INI that may have been edited after the process was started.
+      return this.diagProfile?.connected === true && !!this.diagProfile.diagnostics &&
+        this.diagProfile.running_wire?.proto === transport;
     },
     diagValue(path, fallback = '—') {
       let value = this.diagProfile && this.diagProfile.diagnostics;
