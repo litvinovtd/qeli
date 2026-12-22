@@ -249,20 +249,16 @@ totals **once a second** and keeps a 300-point ring buffer (= 5 minutes). The en
 are `/api/system` (latest snapshot) and `/api/metrics` (the history the chart draws) —
 nothing parses `/proc` per request.
 
-- **Host load** — CPU % (and the core count), RAM % plus absolute used / total, load
-  average (1/5/15), used-space percentage of `/`, a **qeli proc** line (the data-plane
-  worker's pid, its top-style CPU %, where 100% is one fully busy core, and RSS), **WAN net**
-  — ↓/↑ Mbps across the host's physical interfaces (`lo`, `vpn*`, `tun*` are skipped so the
-  tunnel isn't counted twice), and **conns · uptime** — established TCP sockets and UDP
-  sockets owned by that worker, plus host uptime. Unrelated services in the same network
-  namespace are not counted. If the sampler is unreachable the heading shows "· unavailable".
-- **Tunnel throughput** — the aggregate rate across all live sessions (↓ server→client,
-  ↑ client→server) and a 5-minute chart labelled with the peak. The **Load overlay** button
-  overlays host CPU % (dashed) and the client count (dotted).
-
-Below them are the *Connected clients / Active profiles / Total sent / Total received*
-tiles, the per-profile cards and the live-client table (10 s refresh). On narrow screens the
-session list shows cards with the connection details and actions.
+- The header displays CPU, RAM, disk and data-plane worker RSS with load-dependent
+  colours. Select a resource to switch its graph.
+- **Traffic and load** switches between VPN, WAN and resource graphs with current
+  and peak values. WAN accounts for the host's physical interfaces rather than the
+  tunnel traffic.
+- The compact overview shows profile readiness, sessions, direct pairs, losses
+  over the past 60 seconds and roaming. Connection tabs separate incoming,
+  outgoing and direct connections. Accounted traffic includes persisted counters
+  from disconnected users. Select the status refresh interval in the header
+  (5/10/15/30/60 s). Unavailable data is not displayed as zero.
 
 ### Status
 
@@ -350,7 +346,10 @@ the control socket and take effect immediately.
   "unlimited".
 
 ### Backup / Restore
-The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* card.
+The **Backup** and **Restore** buttons are in the dashboard header's **Actions**
+menu (next to the resource summary on narrow screens). Backup preparation is
+shown in the panel, download errors stay on the dashboard, and a second backup
+request is not dispatched while the first is running.
 
 - **Backup** (`GET /api/backup`) — the browser downloads
   `qeli-backup-<unixtime>.tar.gz`: a portable archive of managed files under **`/etc/qeli`** —
@@ -363,6 +362,9 @@ The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* 
   on your machine. If any critical file (identity, `server.conf`, the users database)
   turned out to be unreadable, the download is **refused** with an
   explanation rather than handing you an archive that only looks complete.
+  If the archive passes mandatory validation but tar reports warnings, the
+  panel indicates that some optional files may be missing. Details are written
+  to the server log; review the archive contents before relying on it.
   The active config, users database, existing identity keys and enabled HTTPS panel
   TLS files need absolute paths within `/etc/qeli`. Take a manual backup when critical
   files live elsewhere. A disabled profile with no identity key on disk can be backed up and restored
@@ -410,11 +412,16 @@ The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* 
   Every archive entry must be a regular file or a directory under `qeli/`.
   A path component consisting of `..` is forbidden. Names such as
   `site..east.conf` are supported.
-- **A restore is reversible.** Before publishing anything the server snapshots the
+- Before publishing anything the server snapshots the
   current state to `/etc/qeli/.pre-restore-<tag>.tgz` (`0600`, the newest 5 are kept). If
-  the snapshot can't be taken the restore is **refused** — otherwise the change would be
-  irreversible. To roll back: `tar xzf /etc/qeli/.pre-restore-<tag>.tgz -C /etc` and
-  restart.
+  the snapshot can't be taken the restore is **refused**. The snapshot is intended
+  for manual recovery of the previous tree: extracting it over the live directory
+  does not remove files introduced after it and is not an exact rollback.
+  Review the snapshot and current files before restarting. The panel rejects
+  archives larger than 16 MiB before reading them into memory. After publication,
+  it shows the snapshot path and required restart. Unconfirmed or partial results
+  remain visible in the current browser tab until explicitly acknowledged after
+  verification; never automatically repeat a restore.
 - Extraction goes into a staging directory, never straight into `/etc/qeli`: the content
   is vetted again (no executable files; `post_up`/`post_down` and `password_command`
   **cannot be introduced or changed** by a restore — the same rule the config editor
@@ -728,9 +735,11 @@ It also refuses a custom `auth.users_file` from that snapshot for user operation
 they pinned before will no longer match. In other words rotating means re-issuing the
 config/link to all of that profile's clients, so don't do it "just in case".
 
-The Identity list reads the persisted key. After rotation it shows the new key even
-while the running worker still holds the old one; coordinate client pin updates with
-the explicit worker restart.
+The Identity list shows the saved and confirmed active public keys separately,
+and indicates when a restart is required because the keys differ. If the active
+key cannot be confirmed, the saved one is not presented as active. After an
+unconfirmed rotation, copying and rotating are disabled until keys are read again.
+Coordinate client pin updates with the explicit worker restart.
 
 ### Subnet routes
 
@@ -744,8 +753,9 @@ a gateway inherits the profile's advertised routes, the preview retains them
 as explicit routes in the new list. The existing limit of 256 pushed routes per account applies.
 
 **Apply routes** saves the entire reviewed update under one users-file
-lock. If the plan changed after preview, run the preview again. Reconnect the
-gateways to receive the new pushed routes. For direct paths, enable server-side
+lock. If the plan changed after preview, run the preview again. A reload request
+is not confirmation of application; verify it before reconnecting the gateways
+to receive the new pushed routes. For direct paths, enable server-side
 direct subnet routing and configure both gateways using the
 [Direct Peer guide](DIRECT-PEER.md#direct-routing-between-ipv4-networks-behind-linux-gateways).
 
@@ -974,6 +984,8 @@ integration API. It records the action, target when supplied, API token name
 or panel administrator, time, and response result. It keeps up to 200 entries in
 `$STATE_DIRECTORY/panel-actions.json` (default `/var/lib/qeli`).
 Request bodies, credentials and response bodies are omitted.
+The panel shows the number of journal write failures since the panel process
+started. A nonzero count means the retained history may be incomplete.
 
 Shows the **tail of the file** named by `logging.file` (`GET /api/logs`).
 
@@ -1280,7 +1292,11 @@ browser's time zone, or select **No expiry**. The form initially selects a date
 90 days ahead. At expiry the server rejects the token. Rotation preserves scope
 and expiry. Successful access updates the last-use timestamp at most once per minute.
 Qeli displays the secret when issuing or rotating the token. Copy it then.
-Use **API → Methods** to search and copy a request.
+Use **API → Methods** to search and copy a request and view its minimum token
+scope. Request examples use time limits without automatically retrying writes.
+The configuration example skips the worker restart when the server confirms
+that it is not required. If token issuance or rotation is unconfirmed, check
+the list and integration before retrying; the generated token cannot be recovered.
 
 If you roll back to an older token verifier, newly issued scoped or expiring
 tokens are rejected. A permanent administrator token remains compatible.

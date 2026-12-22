@@ -100,11 +100,13 @@ struct ApiMethod {
     path: &'static str,
     en: &'static str,
     ru: &'static str,
+    required_scope: &'static str,
 }
 
 macro_rules! catalog {
     ($($method:ident $path:literal => $handler:path, $en:literal, $ru:literal;)*) => {
-        &[$(ApiMethod { method: stringify!($method), path: concat!("/api/v1", $path), en: $en, ru: $ru }),*]
+        &[$(ApiMethod { method: stringify!($method), path: concat!("/api/v1", $path), en: $en, ru: $ru,
+            required_scope: crate::web::api_access::required_scope(&axum::http::Method::$method, $path) }),*]
     };
 }
 

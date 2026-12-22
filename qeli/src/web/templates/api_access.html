@@ -1,4 +1,4 @@
-<div class="api-access" x-data="apiAccessPage" @change.window="languageChanged()" x-cloak>
+<div class="api-access" x-data="apiAccessPage" @qeli-language-change.window="languageChanged()" x-cloak>
   <div class="api-page-toolbar">
     <div class="qeli-tabs" role="group" aria-label="API">
       <button class="qeli-tab" type="button" :aria-pressed="view === 'tokens'" @click="showTokens()">API tokens</button>
@@ -17,18 +17,18 @@
         <h2 id="api-token-title">API tokens</h2>
         <p>Use a separate token for each integration. Monitoring tokens can check VPN readiness and read metrics. VPN operators can manage VPN accounts and sessions.</p>
       </div>
-      <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="openCreate()" :disabled="busy || !loaded || !!secret"
+      <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="openCreate()" :disabled="busy || !loaded || !!secret || tokenUnconfirmed"
               x-show="!creating">Create token</button>
     </header>
 
     <form class="api-token-form" x-show="creating" @submit.prevent="mutate('POST', name.trim())">
       <label class="api-token-field">
         <span>Token name</span>
-        <input x-ref="tokenName" class="inp dui-input dui-input-sm" x-model="name" maxlength="64" placeholder="automation" autocomplete="off" required>
+        <input x-ref="tokenName" class="inp dui-input dui-input-sm" x-model="name" maxlength="64" placeholder="automation" autocomplete="off" :disabled="busy || tokenUnconfirmed" required>
       </label>
       <label class="api-token-field api-token-field-compact">
         <span>Access</span>
-        <select class="inp dui-select dui-select-sm" x-model="scope">
+        <select class="inp dui-select dui-select-sm" x-model="scope" :disabled="busy || tokenUnconfirmed">
           <option value="monitoring">Monitoring only</option>
           <option value="vpn_operator">VPN operator</option>
           <option value="admin">Administrator</option>
@@ -37,12 +37,12 @@
       <div class="api-token-field api-token-expiry-field">
         <label for="api-token-expiry-mode">Token lifetime</label>
         <div class="api-token-expiry-controls">
-          <select id="api-token-expiry-mode" class="inp dui-select dui-select-sm" x-model="expiryMode">
+          <select id="api-token-expiry-mode" class="inp dui-select dui-select-sm" x-model="expiryMode" :disabled="busy || tokenUnconfirmed">
             <option value="date">Until a date</option>
             <option value="unlimited">No expiry</option>
           </select>
           <input class="inp dui-input dui-input-sm" type="date" x-model="expiryDate" :min="todayDate()"
-                 x-show="expiryMode === 'date'" :disabled="expiryMode !== 'date'" :required="expiryMode === 'date'"
+                 x-show="expiryMode === 'date'" :disabled="expiryMode !== 'date' || busy || tokenUnconfirmed" :required="expiryMode === 'date'"
                  aria-label="Expiration date" aria-describedby="api-token-expiry-note">
         </div>
       </div>
@@ -68,6 +68,10 @@
       <span x-text="t(tokenError)" data-i18n-skip></span>
       <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="loadTokens()" :disabled="busy">Reload</button>
     </div>
+    <div class="api-notice" role="alert" x-show="tokenUnconfirmed">
+      <span>Token operation unconfirmed. Check the refreshed list and integration before retrying. A generated token value cannot be recovered.</span>
+      <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="busy || !loaded" @click="tokenUnconfirmed=false">Acknowledge after checking</button>
+    </div>
     <p class="api-empty" role="status" x-show="!loaded && busy">Loading tokens…</p>
     <p class="api-empty" x-show="loaded && !tokens.length">No API tokens issued.</p>
     <div x-show="tokens.length" class="api-token-list">
@@ -87,9 +91,9 @@
               <p class="text-slate-400" x-text="tokenActivity(entry)"></p>
             </div>
             <div class="api-actions">
-              <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="busy || !!secret"
+              <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="busy || !!secret || !loaded || tokenUnconfirmed"
                       @click="mutate('PUT', entry.name, entry.revision)" x-show="!tokenExpired(entry)" aria-label="Rotate token">Reissue</button>
-              <button type="button" class="btn btn-ghost btn-sm api-danger dui-btn dui-btn-sm dui-btn-ghost" :disabled="busy || !!secret"
+              <button type="button" class="btn btn-ghost btn-sm api-danger dui-btn dui-btn-sm dui-btn-ghost" :disabled="busy || !!secret || !loaded || tokenUnconfirmed"
                       @click="mutate('DELETE', entry.name, entry.revision)" aria-label="Revoke token">Revoke</button>
             </div>
           </li>
@@ -139,6 +143,7 @@
         <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyEndpoint()" title="Copy endpoint" aria-label="Copy endpoint"></button>
       </div>
       <p class="api-summary" x-text="methodDescription(activeMethod)" data-i18n-skip></p>
+      <p class="api-request-hint" x-show="activeMethodScope"><span>Minimum access:</span> <strong x-text="activeMethodScope"></strong></p>
       <div class="api-command">
         <header class="api-command-head">
           <div>
@@ -150,7 +155,7 @@
         <pre tabindex="0" aria-label="Bash command" data-i18n-skip><code x-text="curlExample(activeMethod)"></code></pre>
       </div>
       <p class="api-request-hint" x-show="usesBodyFile(activeMethod)">Save the JSON body as request.json before running this request.</p>
-      <p class="api-request-hint" x-show="isConfigExample(activeMethod)">This example changes the selected profile's MTU and requests a worker restart.</p>
+      <p class="api-request-hint" x-show="isConfigExample(activeMethod)">This example changes the selected profile's MTU and requests a worker restart only when required.</p>
       <div class="api-setup">
         <p>Set QELI_API_TOKEN in the same shell before running the request.</p>
         <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyTokenSetup()" title="Copy token setup" aria-label="Copy token setup"></button>
@@ -195,6 +200,9 @@ if jq -e '.needs_full_restart == true' <<< "$saved" > /dev/null; then
   printf '%s\n' ${apiShellQuote(t('Review the saved settings and use the panel to restart Qeli.'))} >&2
   exit 1
 fi
+if jq -e '.requires_restart == false' <<< "$saved" > /dev/null; then
+  exit 0
+fi
 applied=$(jq -e '{expected_revision: (.revision | select(type == "string" and length > 0))}' <<< "$saved")
 qeli_api -X POST -H 'Content-Type: application/json' \
   --data-binary "$applied" "$QELI_API_URL/server/restart" | qeli_ok`,
@@ -236,7 +244,7 @@ function apiShellQuote(value) { return "'" + value.replaceAll("'", "'\"'\"'") + 
 document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () => ({
   view: 'tokens', language: qeliLang(), name: '', scope: 'monitoring', expiryMode: 'date', expiryDate: '', secret: '', tokens: [], methods: [],
   filter: '', verb: '', selectedKey: 'GET /api/v1/status', mobileDetail: false,
-  tokenError: '', methodsError: '', busy: false, loaded: false, loadingMethods: false, creating: false,
+  tokenError: '', tokenUnconfirmed: false, methodsError: '', busy: false, loaded: false, loadingMethods: false, creating: false,
   init() { this.loadTokens(); },
   languageChanged() { this.language = qeliLang(); },
   t(label) { return this.language === 'en' ? label : qeliT(label); },
@@ -258,6 +266,7 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
   relativePath(entry) { return entry.path.slice('/api/v1'.length); },
   methodKey(entry) { return entry.method + ' ' + entry.path; },
   methodDescription(entry) { return entry ? (this.language === 'ru' ? entry.ru : entry.en) : ''; },
+  get activeMethodScope() { return this.activeMethod?.required_scope ? this.apiScope({scope:this.activeMethod.required_scope}) : ''; },
   get filteredMethods() {
     const query = this.filter.trim().toLowerCase();
     return this.methods.filter(entry => (!this.verb || entry.method === this.verb) &&
@@ -315,7 +324,7 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
     return [
       ...setup, ...(setup.length ? [''] : []),
       'printf \'Authorization: Bearer %s\\n\' "${QELI_API_TOKEN:?}" |',
-      '  curl -fsS --header @-' + verb + ' \\',
+      '  curl -fsS --connect-timeout 10 --max-time 180 --header @-' + verb + ' \\',
       ...(payload ? ["    -H 'Content-Type: application/json' --data-binary " + payload + ' \\'] : []),
       '    ' + url + ' |',
       '  jq -e ' + this.responseFilter(),
@@ -330,7 +339,7 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
       '',
       'qeli_api() {',
       '  printf "Authorization: Bearer %s\\n" "$QELI_API_TOKEN" |',
-      '    curl -fsS --header @- "$@"',
+      '    curl -fsS --connect-timeout 10 --max-time 180 --header @- "$@"',
       '}',
       'qeli_ok() {',
       '  jq -e ' + this.responseFilter(),
@@ -376,10 +385,11 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
   },
   get canIssue() {
     const expiresAt = this.expiresAt;
-    return !this.busy && this.loaded && !this.secret && !!this.name.trim() &&
+    return !this.busy && !this.tokenUnconfirmed && this.loaded && !this.secret && !!this.name.trim() &&
       (expiresAt === null || expiresAt > Date.now() / 1000);
   },
   openCreate() {
+    if (this.busy || this.tokenUnconfirmed || !this.loaded || this.secret) return;
     const date = new Date();
     date.setDate(date.getDate() + 90);
     this.expiryMode = 'date';
@@ -416,7 +426,7 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
     } finally { this.loadingMethods = false; }
   },
   async mutate(method, name, revision) {
-    if (!name || this.busy || this.secret || !this.loaded || (method === 'POST' && !this.canIssue)) return;
+    if (!name || this.busy || this.tokenUnconfirmed || this.secret || !this.loaded || (method === 'POST' && !this.canIssue)) return;
     if (method !== 'POST' && (typeof revision !== 'string' || !revision)) {
       this.tokenError = 'Token revision unavailable. Reload the list before continuing.';
       return;
@@ -431,8 +441,9 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
         method, headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(method === 'POST' ? {name, scope:this.scope, expires_at:this.expiresAt} : {name, expected_revision:revision}),
       });
-      if (!result.ok || (method !== 'DELETE' && typeof result.token !== 'string')) {
-        if (result.kind === 'token_revision_conflict' || result.confirmation_unknown) await this.refreshTokens();
+      if (!result.ok || (method !== 'DELETE' && (typeof result.token !== 'string' || !result.token))) {
+        if (result.confirmation_unknown || (result.ok && method !== 'DELETE')) this.tokenUnconfirmed = true;
+        if (result.kind === 'token_revision_conflict' || this.tokenUnconfirmed) await this.refreshTokens();
         this.tokenError = result.error || 'Invalid API token response';
         return;
       }

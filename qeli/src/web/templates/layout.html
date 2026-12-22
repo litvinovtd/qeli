@@ -481,7 +481,7 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
       <details class="dash-actions-menu hidden md:block" x-show="page === 'dashboard'" x-ref="dashActions" @click.outside="closeDashboardActions()" @keydown.escape.stop="closeDashboardActions()">
         <summary class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost">Actions ⋯</summary>
         <div class="dash-actions-popover">
-          <a href="api/backup" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="closeDashboardActions()">Backup</a>
+          <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="requestDashboardBackup()">Backup</button>
           <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="requestDashboardRestore()">Restore</button>
         </div>
       </details>
@@ -636,6 +636,7 @@ function app() {
     dashboardSelect(key) { this.dashboardChart = key; this.$dispatch('qeli-dashboard-chart', key); },
     closeDashboardActions() { if (this.$refs?.dashActions) this.$refs.dashActions.open = false; },
     requestDashboardRestore() { this.closeDashboardActions(); this.$dispatch('qeli-dashboard-restore'); },
+    requestDashboardBackup() { this.closeDashboardActions(); this.$dispatch('qeli-dashboard-backup'); },
 
     get availableLanguages() { return window.QELI_LANGS || [{code:'en',name:'English'}, {code:'ru',name:'Русский'}]; },
     get selectedLanguage() { return typeof window.qeliLang === 'function' ? window.qeliLang() : 'en'; },
@@ -917,12 +918,25 @@ document.addEventListener('alpine:init', () => Alpine.data('app', app));
 
 // Semver helpers for the opt-in update check — numeric compare, never lexical
 // (else "0.7.10" would sort before "0.7.9").
-function normVer(s) { s = String(s || '').trim().replace(/^v/i, ''); return s.split(/[-+]/)[0] || '0'; }
+function normVer(s) { return String(s || '').trim().replace(/^v/i, '').split('+')[0] || '0'; }
 function verNewer(a, b) {
-  const pa = normVer(a).split('.').map(n => parseInt(n, 10) || 0);
-  const pb = normVer(b).split('.').map(n => parseInt(n, 10) || 0);
-  const n = Math.max(pa.length, pb.length);
-  for (let i = 0; i < n; i++) { const x = pa[i] || 0, y = pb[i] || 0; if (x !== y) return x > y; }
+  const parse = value => {
+    const m = normVer(value).match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/);
+    return m && {core:m.slice(1,4).map(Number), pre:m[4]?.split('.') || []};
+  };
+  const pa = parse(a), pb = parse(b);
+  if (!pa || !pb) return false;
+  for (let i = 0; i < 3; i++) if (pa.core[i] !== pb.core[i]) return pa.core[i] > pb.core[i];
+  if (!pa.pre.length || !pb.pre.length) return !pa.pre.length && !!pb.pre.length;
+  for (let i = 0; i < Math.min(pa.pre.length, pb.pre.length); i++) {
+    const x = pa.pre[i], y = pb.pre[i];
+    if (x === y) continue;
+    const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y);
+    if (xn && yn) return Number(x) > Number(y);
+    if (xn !== yn) return !xn;
+    return x > y;
+  }
+  if (pa.pre.length !== pb.pre.length) return pa.pre.length > pb.pre.length;
   return false;
 }
 

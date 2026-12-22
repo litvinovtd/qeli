@@ -244,6 +244,22 @@ pub(crate) async fn snapshot(state: &super::ServerState, expected: Option<&str>)
         .iter()
         .map(|(name, p)| (name.clone(), p.ready.load(Ordering::Acquire)))
         .collect();
+    // Public material only, separate from settings comparison: a rotated key
+    // on disk is not a change to the running profile's INI fields.
+    let active_public_keys: BTreeMap<_, String> = profiles
+        .iter()
+        .filter(|(name, _)| readiness.get(*name) == Some(&true))
+        .map(|(name, p)| {
+            let key = p
+                .static_keypair
+                .public
+                .as_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            (name.clone(), key)
+        })
+        .collect();
     drop(profiles);
     drop(overrides);
     let path = state.config_path.lock().await.clone();
@@ -269,6 +285,7 @@ pub(crate) async fn snapshot(state: &super::ServerState, expected: Option<&str>)
         .filter(|(revision, _)| Some(revision.as_str()) == expected)
         .map(|(_, saved)| pending_settings(&active, saved));
     json!({"scope":"profile_settings_v1", "worker_pid":std::process::id(), "profiles":views, "readiness":readiness,
+        "active_public_keys":active_public_keys,
         "config_revision":saved.as_ref().map(|(revision,_)|revision),"pending_restart":pending})
 }
 

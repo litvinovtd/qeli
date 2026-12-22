@@ -46,6 +46,14 @@ async function run(component) {
     assert(m.operationResult({...old,accepted:false,outcome:'saved_unconfirmed'}).includes('Saved without worker confirmation'));
     assert(!html.includes('x-html='));assert(html.includes('x-text="change.field"'));
   });
+  await check('journal write failures remain visible even if a later read fails', async()=>{
+    let response={ok:true,entries:[entry(1)],write_failures:2};
+    const {model:m,html}=component('logs.html','logsPage',{apiFetch:async()=>response});
+    await m.loadOperations();assert.equal(m.operationWriteFailures,2);
+    response={ok:false,error:'fixture'};await m.loadOperations();assert.equal(m.operationWriteFailures,2);
+    response={ok:true,entries:[],write_failures:0};await m.loadOperations();assert.equal(m.operationWriteFailures,0);
+    assert.match(html,/operationWriteFailures > 0/);
+  });
   return passed;
 }
 module.exports={run};

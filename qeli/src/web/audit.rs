@@ -15,6 +15,7 @@ use std::{
     io::{self, Read},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -23,6 +24,7 @@ pub(super) mod changes;
 const LIMIT: usize = 200;
 const MAX_FILE: u64 = 384 * 1024;
 const MAX_RESPONSE: u64 = 1024 * 1024;
+static WRITE_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -156,6 +158,7 @@ fn append(path: &Path, entry: Entry) -> anyhow::Result<()> {
 async fn append_entry(journal: PathBuf, entry: Entry) {
     let result = tokio::task::spawn_blocking(move || append(&journal, entry)).await;
     if !matches!(result, Ok(Ok(()))) {
+        WRITE_FAILURES.fetch_add(1, Ordering::Relaxed);
         log::warn!("Could not record a panel operation: {result:?}");
     }
 }
@@ -369,7 +372,7 @@ pub(super) async fn list(
         match tokio::task::spawn_blocking(move || read(&path(&store))).await {
             Ok(Ok(mut entries)) => {
                 entries.reverse();
-                json!({"ok": true, "entries": entries})
+                json!({"ok": true, "entries": entries, "write_failures": WRITE_FAILURES.load(Ordering::Relaxed)})
             }
             _ => json!({"ok": false, "error": "Operation journal unavailable"}),
         },

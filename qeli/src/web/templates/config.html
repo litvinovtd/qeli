@@ -517,7 +517,7 @@
         </h3>
         <p class="text-xs text-slate-500 mb-4">Each profile has its own pinned public key. Set it as <span class="font-mono">auth.server_public_key</span> on that profile's clients (anti-MITM). Replaces the old "SSH in and run <span class="font-mono">qeli show-identity</span>" step.</p>
         <div x-show="identityError" role="alert" class="text-xs text-red-300 mb-3" x-text="identityError"></div>
-        <button x-show="identityError" class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" @click="loadIdentity()" :disabled="action || identityLoading">Reload</button>
+        <button class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" @click="loadIdentity()" :disabled="action || identityLoading">Reload</button>
         <div x-show="identityLoading" class="text-xs text-slate-500">Loading keys…</div>
         <div class="space-y-2" x-show="!identityLoading">
           <template x-for="id in identity" :key="id.name">
@@ -538,11 +538,19 @@
                   </div>
                 </div>
                 <div class="identity-card-field">
-                  <div class="identity-card-label">Public key</div>
+                  <div class="identity-card-label">Saved public key</div>
                   <div class="identity-card-value-row">
-                    <input aria-label="Public key" class="inp font-mono text-xs identity-card-key dui-input dui-input-sm" readonly :value="id.public_key || id.error || ''" @focus="$event.target.select()">
-                    <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyText(id.public_key)" x-show="id.public_key" title="Copy key" aria-label="Copy key"></button>
+                    <input aria-label="Saved public key" class="inp font-mono text-xs identity-card-key dui-input dui-input-sm" readonly :disabled="identityLoading || !!identityError" :value="id.public_key || id.error || ''" @focus="$event.target.select()">
+                    <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyIdentityKey(id, false)" x-show="id.public_key" :disabled="identityLoading || !!identityError || action" title="Copy saved key" aria-label="Copy saved key"></button>
                   </div>
+                </div>
+                <div class="identity-card-field">
+                  <div class="identity-card-label">Active public key</div>
+                  <div class="identity-card-value-row">
+                    <input aria-label="Active public key" class="inp font-mono text-xs identity-card-key dui-input dui-input-sm" readonly :disabled="identityLoading || !!identityError" :value="id.active_public_key || qeliT(id.active_state === 'inactive' ? 'Profile not running' : 'Active key unconfirmed')" @focus="$event.target.select()">
+                    <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyIdentityKey(id, true)" x-show="id.active_public_key" :disabled="identityLoading || !!identityError || action" title="Copy active key" aria-label="Copy active key"></button>
+                  </div>
+                  <div class="qeli-caption" x-show="id.active_public_key && id.public_key && id.active_public_key !== id.public_key">Saved key differs from the active key. Restart required.</div>
                 </div>
               </div>
             </div>
@@ -1755,7 +1763,7 @@
                 <div class="text-sm text-white" x-text="historyTime(entry.created)"></div>
                 <div class="qeli-caption font-mono truncate" style="color:var(--txt-dim)" x-text="entry.revision.slice(0,12) + ' · ' + fmt(entry.bytes)"></div>
               </div>
-              <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="restoreHistory(entry)" :disabled="action || dirty || hasReservationDraft() || historyRestoring===entry.id">
+              <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="restoreHistory(entry)" :disabled="action || !loaded || !!historyError || historyLoading || dirty || hasReservationDraft() || historyRestoring===entry.id">
                 <span x-text="qeliT(historyRestoring===entry.id ? 'Restoring…' : 'Restore')"></span>
               </button>
             </div>
@@ -1950,7 +1958,8 @@ function configPage() {
         if (!d || d.ok !== true) throw new Error(d?.error || 'Load failed');
         if (!Array.isArray(d.profiles) || d.profiles.some(p => !p || typeof p.name !== 'string')) throw new Error('Invalid configuration response');
         // Identity responses contain public information only; retain that explicit contract.
-        this.identity = d.profiles.map(p => ({name:p.name,bind:p.bind || '',public_key:p.public_key || '',error:p.error || ''}));
+        this.identity = d.profiles.map(p => ({name:p.name,bind:p.bind || '',public_key:p.public_key || '',error:p.error || '',
+          active_state:p.active_state || 'unknown',active_public_key:p.active_state === 'active' ? (p.active_public_key || '') : ''}));
         this.identityLoaded = true; this.identityError = ''; return true;
       } catch (e) {
         if (!this.destroyed && sequence === this.identitySequence) this.identityError = e.message;
@@ -1969,11 +1978,23 @@ function configPage() {
         this.identityRotating = name;
         const r = await apiFetch('api/identity/' + encodeURIComponent(name) + '/rotate', {method:'POST'});
         if (this.destroyed) return false;
-        if (!r || r.ok !== true) throw new Error(r?.error || 'Rotate failed');
+        if (!r || r.ok !== true) {
+          if (r?.confirmation_unknown) {
+            this.identityError = qeliT('Identity rotation unconfirmed. Reload keys before copying or rotating again.');
+            this.identityLoaded = false;
+          }
+          throw new Error(r?.error || 'Rotate failed');
+        }
         this.$dispatch('notify', {msg:r.message || 'Identity rotated',type:'warn'});
         await this.loadIdentity(); return true;
       } catch (e) {
-        if (!this.destroyed) this.$dispatch('notify', {msg:qeliT(e.message),type:'error'});
+        if (!this.destroyed) {
+          if (this.identityRotating && !this.identityError) {
+            this.identityError = qeliT(e.message);
+            this.identityLoaded = false;
+          }
+          this.$dispatch('notify', {msg:qeliT(e.message),type:'error'});
+        }
         return false;
       } finally { this.identityRotating = null; this.action = null; }
     },
@@ -1981,6 +2002,11 @@ function configPage() {
     async copyText(text) {
       const copied = await qeliCopyText(text);
       if (!this.destroyed) this.$dispatch('notify', {msg:copied ? 'Copied' : 'Copy failed',type:copied ? 'success' : 'error'});
+    },
+    async copyIdentityKey(id, active) {
+      if (this.destroyed || this.identityLoading || this.identityError || this.action || !this.identity.includes(id)) return;
+      const key = active ? id.active_public_key : id.public_key;
+      if (key) await this.copyText(key);
     },
 
     async hashAdminPw() {
@@ -2242,6 +2268,7 @@ function configPage() {
         if (r?.confirmation_unknown) {
           this.loaded = false;
           this.loadError = qeliT(r.error);
+          this.historyOpen = false;
         }
         if (!r || r.ok !== true) throw new Error(r?.error || 'Save failed');
         if (typeof r.revision !== 'string' || !r.revision.trim()) {
@@ -2327,7 +2354,7 @@ function configPage() {
       return new Date(seconds*1000).toLocaleString(window.qeliLang?.()==='ru' ? 'ru-RU' : 'en-US');
     },
     async restoreHistory(entry) {
-      if (!this.loaded || this.dirty || this.hasReservationDraft() || this.historyError || !this.historyOpen || !this.history.includes(entry) || !this.beginAction('restore')) return false;
+      if (!this.loaded || this.dirty || this.hasReservationDraft() || this.historyError || this.historyLoading || !this.historyOpen || !this.history.includes(entry) || !this.beginAction('restore')) return false;
       const stamp = this.editorStamp(), revision = this.revision, sequence = this.historySequence, id = entry.id;
       try {
         if (typeof revision !== 'string' || !revision.trim()) throw new Error('Settings revision unavailable. Reload before saving.');

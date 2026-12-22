@@ -2016,6 +2016,7 @@ async function main() {
     model.setDashboardResources([{key:'cpu',value:'90%'}]);assert.equal(model.dashboardResources.length,1);
     model.dashboardSelect('cpu');assert.equal(model.dashboardChart,'cpu');assert.equal(events.at(-1)[0],'qeli-dashboard-chart');
     model.requestDashboardRestore();assert.equal(model.$refs.dashActions.open,false);assert.equal(events.at(-1)[0],'qeli-dashboard-restore');
+    model.$refs.dashActions.open=true;model.requestDashboardBackup();assert.equal(model.$refs.dashActions.open,false);assert.equal(events.at(-1)[0],'qeli-dashboard-backup');
   });
   await check('dashboard detail links open the selected transport, client and operation journal views',async()=>{
     const transport=component('transport.html','transportHealthPage',{window:{location:{search:'?profile=udp-quic&view=peers'}}});
@@ -2607,6 +2608,8 @@ async function main() {
     await model.copyRequest();
     assert.match(copied,/expected_revision/);
     assert.match(copied,/server\/restart/);
+    assert.match(copied,/\.requires_restart == false/);
+    assert.match(copied,/--connect-timeout 10 --max-time 180/);
     model.verb='';
     model.filter='пользователь vpn';
     assert.equal(model.filteredMethods.length,1);
@@ -2690,8 +2693,88 @@ async function main() {
     response = {ok:false,error:'subsequent preflight failed'};
     await model.restore(event());
     assert.equal(model.restoreIssue.snapshot,'rollback-fixture.tar.gz');
-    response = {ok:true}; await model.restore(event());
-    assert.equal(model.restoreIssue,null);
+    model.acknowledgeRestore();
+    response = {ok:true,rollback_snapshot:'saved-fixture.tar.gz'}; await model.restore(event());
+    assert.equal(model.restoreIssue.kind,'saved');
+    assert.equal(model.restoreIssue.snapshot,'saved-fixture.tar.gz');
+    model.acknowledgeRestore(); assert.equal(model.restoreIssue,null);
+  });
+  await check('dashboard restore preflights size, persists unconfirmed results and requires acknowledgement', async () => {
+    let reads=0,writes=0,selected=0;
+    const storage=new Map();
+    const options={sessionStorage:{
+      getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key),
+    },apiFetch:async()=>{writes++;return {ok:false,confirmation_unknown:true,error:'fixture'};}};
+    const {model,context}=component('dashboard.html','dashboard',options);
+    context.qeliConfirm=async()=>true;
+    model.$refs={restoreFile:{click:()=>selected++}};
+    const event=size=>({target:{files:[{name:'fixture.gz',size,arrayBuffer:async()=>{reads++;return new ArrayBuffer(0);}}]}});
+    await model.restore(event(17*1024*1024));assert.equal(reads,0);assert.equal(writes,0);
+    await model.restore(event(1));assert.equal(writes,1);assert.equal(model.restoreIssue.kind,'unknown');
+    model.chooseRestore();assert.equal(selected,0);
+    await model.restore(event(1));assert.equal(writes,1);
+    const second=component('dashboard.html','dashboard',options).model;
+    second.recallRestore();assert.equal(second.restoreIssue.kind,'unknown');
+    second.acknowledgeRestore();assert.equal(storage.size,0);
+  });
+  await check('dashboard backup handles failures, validates download metadata and suppresses duplicate requests', async () => {
+    let resolve,reads=0,clicked=0,revoked=0;
+    const link={click(){clicked++;},remove(){}};
+    const {model}=component('dashboard.html','dashboard',{
+      AbortController, URL:{createObjectURL:()=> 'blob:fixture',revokeObjectURL:()=>revoked++},
+      document:{readyState:'loading',addEventListener(){},removeEventListener(){},getElementById(){return null;},createElement:()=>link,body:{appendChild(){}}},
+      fetch:async()=>{reads++;return new Promise(r=>resolve=r);},
+    });
+    const response=(ok,headers={},detail='fixture')=>({ok,status:ok?200:409,headers:{get:k=>headers[k]||null},text:async()=>detail,blob:async()=>({size:12})});
+    let run=model.downloadBackup();await model.downloadBackup();assert.equal(reads,1);
+    resolve(response(false));await run;assert.equal(model.backupError,true);assert.equal(clicked,0);assert.equal(model.backupMessage,'fixture');
+    run=model.downloadBackup();resolve(response(true,{'Content-Type':'text/html'}));await run;assert.equal(clicked,0);assert.equal(model.backupError,true);
+    run=model.downloadBackup();resolve(response(true,{'Content-Type':'application/gzip','Content-Disposition':'attachment; filename="qeli-backup-123.tar.gz"','X-Qeli-Backup-Warning':'1'}));await run;
+    assert.equal(clicked,1);assert.equal(link.download,'qeli-backup-123.tar.gz');assert.match(model.backupMessage,/warnings/);assert.equal(model.backupBusy,false);
+  });
+  await check('identity UI separates saved and confirmed active keys and blocks copying after unknown rotation', async () => {
+    let reply={ok:true,profiles:[{name:'p',public_key:'saved',active_state:'active',active_public_key:'active'}]};
+    const {model,context}=component('config.html','configPage',{apiFetch:async()=>reply});
+    context.qeliConfirm=async()=>true;
+    const copied=[];model.copyText=async key=>copied.push(key);
+    await model.loadIdentity();const entry=model.identity[0];
+    await model.copyIdentityKey(entry,true);await model.copyIdentityKey(entry,false);
+    assert.deepEqual(copied,['active','saved']);
+    reply={ok:false,confirmation_unknown:true,error:'fixture'};
+    await model.rotateIdentity('p');assert.match(model.identityError,/unconfirmed/);
+    await model.copyIdentityKey(entry,true);assert.equal(copied.length,2);
+    reply={ok:true,profiles:[{name:'p',public_key:'new',active_state:'unknown',active_public_key:'stale'}]};
+    await model.loadIdentity();assert.equal(model.identity[0].active_public_key,'');
+    await model.copyIdentityKey(entry,false);assert.equal(copied.length,2);
+    await model.copyIdentityKey(model.identity[0],false);assert.equal(copied.at(-1),'new');
+  });
+  await check('API language event and unconfirmed token operations require explicit review', async () => {
+    let factory,lang='en',writes=0;
+    const {model,html}=component('api_access.html','apiAccessPage',{
+      qeliLang:()=>lang,apiAccessPage:()=>factory(),Alpine:{data:(_,fn)=>factory=fn},
+      document:{addEventListener:(name,fn)=>{if(name==='alpine:init')fn();}},
+      apiFetch:async(_,opts)=>opts?.method ? (writes++,{ok:false,confirmation_unknown:true,error:'fixture'}) : {ok:true,tokens:[{name:'fixture',revision:'r'}]},
+    });
+    const entry={en:'English',ru:'Russian'};lang='ru';model.languageChanged();
+    assert.match(html,/@qeli-language-change\.window/);assert.equal(model.methodDescription(entry),'Russian');
+    await model.loadTokens();await model.mutate('PUT','fixture','r');
+    assert.equal(writes,1);assert.equal(model.tokenUnconfirmed,true);assert.equal(model.secret,'');
+    await model.mutate('PUT','fixture','r');assert.equal(writes,1);
+  });
+  await check('release comparison distinguishes prereleases and ignores build metadata', () => {
+    const {context}=component('layout.html','app');
+    assert(context.verNewer('v0.8.8','v0.8.8-rc.2'));
+    assert(context.verNewer('v0.8.8-rc.10','v0.8.8-rc.2'));
+    assert(!context.verNewer('v0.8.8-rc.1','v0.8.8'));
+    assert(!context.verNewer('v0.8.8+build.2','v0.8.8+build.1'));
+  });
+  await check('office route save distinguishes queued reload from application and invalidates unconfirmed preview', async () => {
+    let reply={ok:true,reload_requested:true};
+    const {model}=component('transport.html','transportHealthPage',{apiFetch:async()=>reply});
+    model.selectedName='p';model.officeSelected=['a','b'];model.officePlan={revision:'r'};
+    await model.requestOfficeRoutes(true);assert.match(model.officeMessage,/not confirmed/);assert.equal(model.officePlan,null);
+    model.officePlan={revision:'r'};reply={ok:false,confirmation_unknown:true,error:'fixture'};
+    await model.requestOfficeRoutes(true);assert.match(model.officeError,/Preview/);assert.equal(model.officePlan,null);
   });
   await check('dashboard still updates the session table if the status feed fails', async () => {
     const {model} = component('dashboard.html','dashboard',{apiFetch:async url => {

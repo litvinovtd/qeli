@@ -403,8 +403,8 @@ pub async fn download_backup(
         build_portable_backup(&config_path, &retained_hooks, until)
     })
     .await;
-    let bytes = match out {
-        Ok((_, Ok(bytes))) => bytes,
+    let (bytes, warning) = match out {
+        Ok((_, Ok(archive))) => archive,
         Ok((_, Err((status, error)))) => return Ok((status, error).into_response()),
         Err(error) => {
             return Ok((
@@ -429,6 +429,9 @@ pub async fn download_backup(
     if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{fname}\"")) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }
+    if warning {
+        h.insert("x-qeli-backup-warning", HeaderValue::from_static("1"));
+    }
     Ok(resp)
 }
 
@@ -436,7 +439,7 @@ fn build_portable_backup(
     config_path: &str,
     retained_hooks: &[String],
     until: Instant,
-) -> Result<Vec<u8>, (StatusCode, String)> {
+) -> Result<(Vec<u8>, bool), (StatusCode, String)> {
     let internal = |error: String| (StatusCode::INTERNAL_SERVER_ERROR, error);
     let incompatible = |error: String| (StatusCode::CONFLICT, error);
     let plan = backup_preflight(config_path, until)?;
@@ -460,6 +463,7 @@ fn build_portable_backup(
         .output_bounded(until, PORTABLE_ARCHIVE_LIMIT, None)
         .map_err(|error| internal(format!("tar execution failed: {error}")))?;
     let tar_error = String::from_utf8_lossy(&output.stderr);
+    let warning = !output.status.success() || !tar_error.trim().is_empty();
     if !output.stdout.starts_with(&[0x1f, 0x8b]) {
         return Err(internal(format!("tar failed: {}", tar_error.trim())));
     }
@@ -501,7 +505,13 @@ fn build_portable_backup(
     )
     .map_err(|error| incompatible(format!("backup cannot be restored: {error}")))?;
     archive_budget(until).map_err(internal)?;
-    Ok(bytes)
+    if warning {
+        log::warn!(
+            "Portable backup passed critical-file validation but tar reported warnings: {}",
+            tar_error.trim().chars().take(2048).collect::<String>()
+        );
+    }
+    Ok((bytes, warning))
 }
 
 /// Query string for `POST /api/restore`. (Р1)
@@ -646,13 +656,17 @@ pub async fn restore_backup(
     // every non-browser caller (curl, a deploy script, uptime monitoring) read "success".
     // The body shape is unchanged — the panel's apiFetch parses JSON on any status. (S-13)
     let (status, payload) = match result {
-        Ok((_, Ok(msg))) => {
+        Ok((_, Ok(result))) => {
             // Notify (Tier-3): a successful restore changed /etc/qeli on disk.
             crate::server::notify::fire(
                 crate::server::notify::Event::Restore,
                 "config restored from an uploaded backup",
             );
-            (StatusCode::OK, json!({ "ok": true, "message": msg }))
+            (
+                StatusCode::OK,
+                json!({ "ok": true, "message": result.message,
+                "restart_required": true, "rollback_snapshot": result.rollback_snapshot }),
+            )
         }
         Ok((_, Err(e))) => (
             restore_error_status(&e.error),
@@ -841,13 +855,19 @@ fn lock_restore_dependencies(
     Ok(guards)
 }
 
+#[derive(Debug)]
+struct RestoreSuccess {
+    message: String,
+    rollback_snapshot: String,
+}
+
 fn restore_blocking(
     data: &[u8],
     exact: bool,
     config_path: &str,
     until: Instant,
     retained_hooks: &[String],
-) -> Result<String, RestoreFailure> {
+) -> Result<RestoreSuccess, RestoreFailure> {
     archive_budget(until)?;
     if data.len() < 3 || data[0] != 0x1f || data[1] != 0x8b {
         return Err("not a gzip archive".into());
@@ -1060,11 +1080,15 @@ fn restore_blocking(
     } else {
         "OVERLAY restore — files in the archive replaced their live copies. Files absent from the archive were kept. User records are not merged."
     };
-    Ok(format!(
+    let message = format!(
         "restored {count} file(s) into /etc/qeli (pre-restore backup saved to {}).{pruned} \
          {mode} Restart the server to apply.",
         bak.display()
-    ))
+    );
+    Ok(RestoreSuccess {
+        message,
+        rollback_snapshot: bak.to_string_lossy().into_owned(),
+    })
 }
 
 fn discard_unused_restore_snapshot(snapshot: &Path) {

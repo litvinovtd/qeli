@@ -732,11 +732,14 @@ function transportHealthPage() {
           method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
         });
         if (this.destroyed || sequence !== this.officeRequest) return;
-        if (!reply.ok) throw new Error(reply.error || 'Could not prepare subnet routes');
+        if (!reply.ok) {
+          if (apply && (reply.confirmation_unknown || reply.published)) throw new Error('Route save unconfirmed. Preview the current routes again before retrying.');
+          throw new Error(reply.error || 'Could not prepare subnet routes');
+        }
         if (apply) {
           this.officePlan = null;
           this.officeMessage = reply.reload_requested
-            ? 'Routes saved. Reconnect the gateways to receive the new routes.'
+            ? 'Routes saved. Worker reload requested, not confirmed. Verify the reload before reconnecting the gateways.'
             : 'Routes saved. Reload the worker and reconnect the gateways.';
         } else {
           this.officePlan = reply;

@@ -29,6 +29,7 @@
       </header>
       <p class="px-4 py-3 text-xs text-slate-400" role="status" x-show="operationsLoading">Loading…</p>
       <p class="px-4 py-3 text-xs text-red-400" role="alert" x-show="operationsError" x-text="qeliT(operationsError)"></p>
+      <p class="px-4 py-3 text-xs text-red-400" role="alert" x-show="operationWriteFailures > 0" x-text="qeliTf('Administrative journal may be incomplete: {} write failures since panel start.', operationWriteFailures)"></p>
       <p class="px-4 py-3 text-xs text-slate-400" x-show="!operationsLoading && !operationsError && !filteredOperations.length">No matching actions</p>
       <ul class="divide-y qeli-divider" role="list">
         <template x-for="(entry, index) in pagedOperations" :key="safeOperationPage + ':' + index + ':' + entry.at + ':' + entry.action + ':' + entry.target">
@@ -150,7 +151,7 @@
 function logsPage() {
   return {
     lines: [],
-    logView: 'logs', operations: [], operationFilter: '', operationPage: 1, operationPageSize: 50, operationsLoading: false, operationsError: '',
+    logView: 'logs', operations: [], operationFilter: '', operationPage: 1, operationPageSize: 50, operationsLoading: false, operationsError: '', operationWriteFailures: 0,
     filtered: [],
     logPath: '',
     loading: false,
@@ -226,6 +227,7 @@ function logsPage() {
         if (this.destroyed) return;
         if (!reply.ok || !Array.isArray(reply.entries)) throw new Error(reply.error || 'Operation journal unavailable');
         this.operations = reply.entries;
+        this.operationWriteFailures = Number.isSafeInteger(reply.write_failures) && reply.write_failures >= 0 ? reply.write_failures : 0;
         this.setOperationPage(this.operationPage);
         this.operationsError = '';
       } catch (error) {

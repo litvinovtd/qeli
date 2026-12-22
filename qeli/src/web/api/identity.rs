@@ -70,7 +70,48 @@ pub async fn list_identity(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
 ) -> Result<Json<Value>, AuthError> {
-    Ok(identity_transaction(state, None).await)
+    let Json(mut reply) = identity_transaction(state, None).await;
+    if reply["ok"] == true {
+        // The disk transaction has completed before querying the worker.
+        // A missing/older worker must never make saved keys look active.
+        let runtime = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            super::status::control(json!({"cmd":"profile-settings"})),
+        )
+        .await
+        .ok()
+        .flatten()
+        .filter(|r| r["ok"] == true)
+        .and_then(|r| serde_json::from_str::<Value>(r["message"].as_str()?).ok());
+        annotate_active_keys(&mut reply, runtime.as_ref());
+    }
+    Ok(Json(reply))
+}
+
+fn annotate_active_keys(reply: &mut Value, runtime: Option<&Value>) {
+    let keys = runtime
+        .filter(|raw| raw["scope"] == "profile_settings_v1")
+        .and_then(|raw| raw["active_public_keys"].as_object());
+    if let Some(profiles) = reply["profiles"].as_array_mut() {
+        for profile in profiles {
+            let Some(name) = profile["name"].as_str() else {
+                continue;
+            };
+            let key = keys.and_then(|map| map.get(name));
+            let active = key
+                .and_then(Value::as_str)
+                .filter(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+            let state = if active.is_some() {
+                "active"
+            } else if keys.is_some() && key.is_none() {
+                "inactive"
+            } else {
+                "unknown"
+            };
+            profile["active_state"] = json!(state);
+            profile["active_public_key"] = json!(active);
+        }
+    }
 }
 
 /// A running worker retains its loaded key until restart.
@@ -85,6 +126,26 @@ pub async fn rotate_identity(
 #[cfg(test)]
 mod tests {
     use super::format_bind_endpoint;
+
+    #[test]
+    fn reports_only_confirmed_runtime_public_keys() {
+        use serde_json::json;
+        let saved = "a".repeat(64);
+        let running = "b".repeat(64);
+        let mut reply = json!({"profiles":[{"name":"p","public_key":saved},{"name":"off"}]});
+        super::annotate_active_keys(&mut reply, None);
+        assert_eq!(reply["profiles"][0]["active_state"], "unknown");
+        super::annotate_active_keys(
+            &mut reply,
+            Some(&json!({"scope":"profile_settings_v1","active_public_keys":{"p":running}})),
+        );
+        assert_eq!(reply["profiles"][0]["active_state"], "active");
+        assert_ne!(
+            reply["profiles"][0]["active_public_key"],
+            reply["profiles"][0]["public_key"]
+        );
+        assert_eq!(reply["profiles"][1]["active_state"], "inactive");
+    }
 
     #[cfg(unix)]
     #[tokio::test]

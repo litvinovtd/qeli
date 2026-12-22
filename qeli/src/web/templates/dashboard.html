@@ -1,12 +1,15 @@
-<div x-data="dashboard" class="dashboard-console" @qeli-dashboard-chart.window="selectChart($event.detail)" @qeli-dashboard-restore.window="chooseRestore()" @qeli-polling-change.window="dashboardPollingChanged($event.detail.paused)" @qeli-status-refresh-change.window="statusCadenceChanged($event.detail)">
+<div x-data="dashboard" class="dashboard-console" @qeli-dashboard-chart.window="selectChart($event.detail)" @qeli-dashboard-restore.window="chooseRestore()" @qeli-dashboard-backup.window="downloadBackup()" @qeli-polling-change.window="dashboardPollingChanged($event.detail.paused)" @qeli-status-refresh-change.window="statusCadenceChanged($event.detail)">
   <div x-show="loadError" role="alert" class="qeli-notice" data-kind="error" x-text="loadError"></div>
-  <div x-show="restoreIssue" role="alert" class="card p-3 mb-4 text-sm text-red-400 dui-card">
-    <strong>Restore may be partially applied. Check the current files before retrying or restarting.</strong>
+  <div x-show="backupBusy || backupMessage" role="status" class="qeli-notice" :data-kind="backupError ? 'error' : 'info'" x-text="backupBusy ? qeliT('Preparing backup…') : backupMessage"></div>
+  <div x-show="restoreBusy" role="status" class="qeli-notice" data-kind="info">Restore in progress…</div>
+  <div x-show="restoreIssue" role="alert" class="qeli-notice" :data-kind="restoreIssueTone">
+    <strong x-text="qeliT(restoreIssueTitle)"></strong>
     <p x-text="restoreIssueMessage"></p>
     <div x-show="restoreIssueSnapshot" class="mt-2 flex flex-wrap gap-2 items-center">
       <code class="break-all" x-text="restoreIssueSnapshot"></code>
       <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="copyRestoreSnapshot()">Copy snapshot path</button>
     </div>
+    <button x-show="!restoreBusy" type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="acknowledgeRestore()">Acknowledge after checking</button>
   </div>
 
   <input class="dui-file-input dui-file-input-sm" type="file" x-ref="restoreFile" :disabled="restoreBusy" accept=".gz,.tgz,application/gzip" style="display:none" @change="restore($event)">
@@ -18,7 +21,7 @@
         <span x-text="resource.label" data-i18n-skip></span> <strong x-text="resource.value" data-i18n-skip></strong>
       </button>
     </template>
-    <a class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" href="api/backup">Backup</a>
+    <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" type="button" :disabled="backupBusy || restoreBusy" @click="downloadBackup()">Backup</button>
     <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" type="button" :disabled="restoreBusy" @click="chooseRestore()">Restore</button>
   </div>
   <div class="qeli-summary dash-summary" role="status">
@@ -310,6 +313,7 @@
     </section>
     <section class="dash-section"><h2>Recent administrative actions</h2>
       <p x-show="eventError" role="status" class="qeli-notice-inline" x-text="qeliT(eventError)"></p>
+      <p x-show="eventWriteFailures > 0" role="alert" class="qeli-notice-inline" x-text="qeliTf('Administrative journal may be incomplete: {} write failures since panel start.', eventWriteFailures)"></p>
       <p x-show="eventsLoaded && !eventError && !events.length" class="qeli-muted">No matching actions</p>
       <ul class="dash-events"><template x-for="(entry, index) in events" :key="index + ':' + entry.at + ':' + entry.action"><li><time x-text="eventTime(entry)" data-i18n-skip></time><span><strong :class="eventTone(entry)" x-text="eventAction(entry)"></strong><small x-show="entry.target" x-text="entry.target" data-i18n-skip></small></span></li></template></ul>
       <a href="logs?view=operations" class="qeli-link">Administrative actions →</a>
@@ -390,7 +394,7 @@ function dashboard() {
     statusFresh: false, statusReadError: '', inboundFresh: false, profilesKnown: false, pollingPaused: false, workerOk: null, firewall: null,
     healthProfiles: [], healthSummary: null, healthLoaded: false, healthError: '', healthLoading: false, healthSequence: 0,
     healthRecent: false, healthExpiryTimer: null, healthWorkerOk: null,
-    usage: null, usageError: '', events: [], eventsLoaded: false, eventError: '',
+    usage: null, usageError: '', events: [], eventsLoaded: false, eventError: '', eventWriteFailures: 0,
     slowSequence: 0, slowLoading: false, slowTimer: null, overviewTimer: null,
     outbound: [], outboundSearch: '', outboundLoaded: false, outboundError: '', outboundListingError: '', outboundLoading: false, outboundSequence: 0,
     outboundPending: [], outboundTimers: [],
@@ -405,6 +409,13 @@ function dashboard() {
     loading: false, loaded: false, loadError: '',
     loadSequence: 0, pendingLoads: 0, metricsSequence: 0, metricsPending: 0,
     restoreBusy: false, restoreIssue: null,
+    backupBusy: false, backupMessage: '', backupError: false, backupController: null,
+    get restoreIssueTitle() {
+      if (this.restoreIssue?.kind === 'saved') return 'Backup restored on disk. Restart required to apply.';
+      if (this.restoreIssue?.kind === 'unknown') return 'Restore result unconfirmed. Check the current files before retrying or restarting.';
+      return 'Restore may be partially applied. Check the current files before retrying or restarting.';
+    },
+    get restoreIssueTone() { return this.restoreIssue?.kind === 'saved' ? 'info' : 'error'; },
     get restoreIssueMessage() { return this.restoreIssue?.message || ''; },
     get restoreIssueSnapshot() { return this.restoreIssue?.snapshot || ''; },
     destroyed: false, refreshTimer: null, metricsTimer: null, visibilityHandler: null,
@@ -663,11 +674,75 @@ function dashboard() {
     eventTime(entry) { return new Date(entry.at * 1000).toLocaleTimeString(window.qeliLang?.()); },
     eventAction(entry) { return this.qeliT(entry.action === 'Office route update' ? 'Subnet route update' : entry.action); },
     eventTone(entry) { return entry.outcome || entry.accepted === false || entry.status >= 400 ? 'qeli-tone-warning' : ''; },
-    chooseRestore() { if (!this.destroyed && !this.restoreBusy) this.$refs.restoreFile.click(); },
+    chooseRestore() {
+      if (this.destroyed || this.restoreBusy || this.backupBusy) return;
+      if (this.restoreIssue) {
+        this.$dispatch('notify', {msg:this.qeliT('Check and acknowledge the previous restore first.'),type:'warn'});
+        return;
+      }
+      this.$refs.restoreFile.click();
+    },
+    restoreStorageKey() { return 'qeli-restore-state:' + (window.location?.pathname || '/'); },
+    rememberRestore(issue) {
+      this.restoreIssue = issue;
+      try {
+        if (issue) sessionStorage.setItem(this.restoreStorageKey(), JSON.stringify(issue));
+        else sessionStorage.removeItem(this.restoreStorageKey());
+      } catch {}
+    },
+    recallRestore() {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(this.restoreStorageKey()) || 'null');
+        if (saved && ['saved','partial','unknown'].includes(saved.kind) && typeof saved.message === 'string') this.restoreIssue = saved;
+      } catch {}
+    },
+    acknowledgeRestore() { if (!this.restoreBusy) this.rememberRestore(null); },
+    async downloadBackup() {
+      if (this.destroyed || this.backupBusy || this.restoreBusy) return;
+      const controller = new AbortController();
+      this.backupController = controller;
+      this.backupBusy = true; this.backupError = false; this.backupMessage = '';
+      const deadline = setTimeout(() => controller.abort(), 90000);
+      try {
+        const response = await fetch('api/backup', {credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal});
+        if (this.destroyed) return;
+        if (!response.ok) {
+          if (response.status === 401) throw new Error(this.qeliT('Session expired. Reload the page.'));
+          const detail = (await response.text()).slice(0, 2048);
+          throw new Error(detail || this.qeliT('Could not download backup.'));
+        }
+        const type = response.headers.get('Content-Type') || '';
+        const disposition = response.headers.get('Content-Disposition') || '';
+        const name = disposition.match(/filename="(qeli-backup-[0-9]+\.tar\.gz)"/i)?.[1];
+        if (!/^application\/gzip(?:;|$)/i.test(type) || !/^attachment;/i.test(disposition) || !name) throw new Error(this.qeliT('Unexpected backup download response.'));
+        const blob = await response.blob();
+        if (this.destroyed) return;
+        if (!blob.size || blob.size > 16 * 1024 * 1024) throw new Error(this.qeliT('Unexpected backup download response.'));
+        const url = URL.createObjectURL(blob), link = document.createElement('a');
+        let started = false;
+        try {
+          link.href = url; link.download = name;
+          document.body.appendChild(link); link.click(); started = true;
+        } finally {
+          link.remove();
+          if (started) setTimeout(() => URL.revokeObjectURL(url), 1000);
+          else URL.revokeObjectURL(url);
+        }
+        this.backupMessage = this.qeliT(response.headers.get('X-Qeli-Backup-Warning') === '1'
+          ? 'Backup downloaded with warnings. Some optional files may be missing; inspect the server log.'
+          : 'Backup download started.');
+      } catch (error) {
+        if (!this.destroyed) { this.backupError = true; this.backupMessage = error.message || this.qeliT('Could not download backup.'); }
+      } finally {
+        clearTimeout(deadline);
+        if (this.backupController === controller) { this.backupController = null; this.backupBusy = false; }
+      }
+    },
     get pageRangeLabel() { return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.matchingCount + ' sessions'; },
     get pageLabel() { return 'Page ' + this.safePage + ' of ' + this.pageCount; },
 
     async init() {
+      this.recallRestore();
       this.loadMetrics();
       await this.load();
       if (this.destroyed) return;
@@ -694,6 +769,7 @@ function dashboard() {
     get canUseInbound() { return !this.pollingPaused && this.statusFresh && this.inboundFresh && this.sessionTotalsAvailable; },
     destroy() {
       this.destroyed = true;
+      this.backupController?.abort();
       this.loadSequence++; this.metricsSequence++; this.healthSequence++; this.slowSequence++; this.outboundSequence++; this.peerSequence++;
       this.loading = false;
       qeliStopPoll(this.refreshTimer); qeliStopPoll(this.metricsTimer); qeliStopPoll(this.overviewTimer); qeliStopPoll(this.slowTimer);
@@ -707,7 +783,15 @@ function dashboard() {
     // Restore /etc/qeli from an uploaded backup .tar.gz (server snapshots first).
     async restore(ev) {
       const file = ev.target.files[0];
-      if (!file || this.destroyed || this.restoreBusy) return;
+      if (!file || this.destroyed || this.restoreBusy || this.backupBusy) return;
+      if (this.restoreIssue) {
+        this.$dispatch('notify', {msg:this.qeliT('Check and acknowledge the previous restore first.'),type:'warn'});
+        ev.target.value = ''; return;
+      }
+      if (Number.isFinite(file.size) && file.size > 16 * 1024 * 1024) {
+        this.$dispatch('notify', {msg:this.qeliT('Backup archive exceeds the 16 MiB limit.'),type:'error'});
+        ev.target.value = ''; return;
+      }
       this.restoreBusy = true;
       try {
         const mode = await qeliConfirm('Restore /etc/qeli',
@@ -719,14 +803,20 @@ function dashboard() {
 
         const buf = await file.arrayBuffer();
         if (this.destroyed) return;
+        // Persist uncertainty before dispatch; navigation or lost responses must
+        // not make an in-progress restore look like an untouched server.
+        const previous = this.restoreIssue;
+        this.rememberRestore({kind:'unknown',message:this.qeliT('Restore result unconfirmed. Check the current files before retrying or restarting.'),snapshot:''});
         const r = await apiFetch('api/restore' + (mode === true ? '?exact=1' : ''), {
           method: 'POST', headers: { 'Content-Type': 'application/gzip' }, body: buf,
         });
         if (this.destroyed) return;
-        if (r.ok) this.restoreIssue = null;
+        if (r.ok) this.rememberRestore({kind:'saved',message:r.message || '',snapshot:r.rollback_snapshot || ''});
         else if (r.publication_started) {
-          this.restoreIssue = {message:r.error || 'Restore failed', snapshot:r.rollback_snapshot || ''};
-        }
+          this.rememberRestore({kind:'partial',message:r.error || 'Restore failed', snapshot:r.rollback_snapshot || ''});
+        } else if (r.confirmation_unknown) {
+          this.rememberRestore({kind:'unknown',message:r.error || '',snapshot:previous?.snapshot || ''});
+        } else this.rememberRestore(previous);
         this.$dispatch('notify', { msg: r.ok ? (r.message || 'restored') : (r.error || 'restore failed'), type: r.ok ? 'success' : 'error' });
       } catch (e) {
         if (!this.destroyed) this.$dispatch('notify', { msg: qeliT('restore failed: ') + e.message, type: 'error' });
@@ -868,6 +958,7 @@ function dashboard() {
           read('api/logs/operations', reply => {
             if (!Array.isArray(reply.entries)) throw new Error('Operation journal unavailable');
             this.events = reply.entries.slice(0,5); this.eventsLoaded = true;
+            this.eventWriteFailures = Number.isSafeInteger(reply.write_failures) && reply.write_failures >= 0 ? reply.write_failures : 0;
           }, 'eventError'),
           this.loadOutbound(true),
         ]);

@@ -8,6 +8,15 @@
 
 ### Русский
 
+- **Веб-панель:** управляемое скачивание резервных копий с диагностикой ошибок
+  и предупреждений, проверка размера архива до загрузки, сохранение статуса
+  восстановления и пути к снимку до подтверждения. Сохранённые и действующие
+  публичные ключи различаются; неподтверждённая ротация блокирует копирование
+  до перечитывания. Добавлены предупреждение о неполном журнале действий,
+  точный статус обновления маршрутов, минимальные права методов API, проверка
+  необходимости перезапуска в примерах, корректные блокировки истории и токенов,
+  смена языка описаний API и сравнение предрелизных версий. Обновлены руководства.
+
 - **Веб-панель:** настраиваемый интервал обновления статуса (5/10/15/30/60 с)
   с сохранением выбора. Общий опрос дашборда и хедера больше не дублируется.
   Запросы записи ограничены по времени без автоматического повтора, ошибки
@@ -52,6 +61,14 @@
   измерен коммит `355321ba`, а не итоговый бинарник 0.8.8.
 
 ### English
+
+- **Web panel:** controlled backup downloads with error and warning diagnostics,
+  archive-size preflight and persistent restore result/snapshot information.
+  Saved and confirmed active public keys are distinguished; unconfirmed rotation
+  blocks copying until the keys are read again. Added incomplete audit journal
+  warnings, accurate route reload status, API minimum scopes, conditional
+  restart in examples, history and token action guards, API language switching,
+  and prerelease-aware version comparison. Updated the manuals.
 
 - **Web panel:** configurable status refresh (5/10/15/30/60 s), remembered
   locally. The dashboard and header share status polling. Bounded write
