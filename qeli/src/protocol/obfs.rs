@@ -1238,6 +1238,10 @@ fn obfs_datagram_open_in_place(key: &[u8; 32], datagram: &mut [u8]) -> Option<us
 /// socket API the handlers use (`send_to`/`recv_from` on the server, the
 /// connected `send`/`recv` on the client).
 pub struct ObfsUdp {
+    // Written only for an asynchronous error on this exact connected socket.
+    // No per-datagram atomic operation is added to the normal RX/TX path.
+    #[cfg(any(feature = "client", test))]
+    pmtu_error_mtu: std::sync::atomic::AtomicU32,
     sock: std::sync::Arc<tokio::net::UdpSocket>,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     source: Option<crate::transport_core::udp_source::LocalAddress>,
@@ -1247,9 +1251,33 @@ pub struct ObfsUdp {
 }
 
 impl ObfsUdp {
+    #[cfg(any(feature = "client", test))]
+    pub(crate) fn retain_pmtu_error_mtu(&self, mtu: Option<u32>) {
+        if let Some(mtu) = mtu.filter(|&mtu| {
+            self.sock.peer_addr().is_ok_and(|peer| {
+                mtu as usize
+                    >= crate::protocol::data_frag::conservative_udp_payload_budget(peer.is_ipv6())
+                        + if peer.is_ipv6() { 48 } else { 28 }
+            })
+        }) {
+            self.pmtu_error_mtu
+                .fetch_min(mtu, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(any(feature = "client", test))]
+    pub(crate) fn pmtu_error_mtu(&self) -> Option<u32> {
+        let mtu = self
+            .pmtu_error_mtu
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (mtu != u32::MAX).then_some(mtu)
+    }
+
     pub fn new(sock: tokio::net::UdpSocket, key: Option<[u8; 32]>) -> Self {
         Self {
             sock: std::sync::Arc::new(sock),
+            #[cfg(any(feature = "client", test))]
+            pmtu_error_mtu: std::sync::atomic::AtomicU32::new(u32::MAX),
             key,
             #[cfg(any(target_os = "linux", target_os = "android"))]
             source: None,
@@ -1273,6 +1301,8 @@ impl ObfsUdp {
     ) -> Self {
         Self {
             sock: self.sock.clone(),
+            #[cfg(any(feature = "client", test))]
+            pmtu_error_mtu: std::sync::atomic::AtomicU32::new(u32::MAX),
             key: self.key,
             source: Some(source),
             #[cfg(all(target_os = "linux", any(feature = "client", test)))]
@@ -1477,14 +1507,20 @@ impl ObfsUdp {
     ) -> io::Result<usize> {
         let received = self
             .sock
-            .async_io(tokio::io::Interest::READABLE, || {
-                crate::transport_core::udp_batch::recv_batch(
-                    &self.sock,
-                    &mut *slots,
-                    addrs.as_deref_mut(),
-                    scratch,
-                )
-            })
+            // recvmmsg is one read operation that can return data or a
+            // pending socket error. Match Tokio's recv READABLE | ERROR mask:
+            // error-only readiness must not wait for another user datagram.
+            .async_io(
+                tokio::io::Interest::READABLE | tokio::io::Interest::ERROR,
+                || {
+                    crate::transport_core::udp_batch::recv_batch(
+                        &self.sock,
+                        &mut *slots,
+                        addrs.as_deref_mut(),
+                        scratch,
+                    )
+                },
+            )
             .await?;
         self.open_batch(slots, received);
         Ok(received)

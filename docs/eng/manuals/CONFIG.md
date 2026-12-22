@@ -775,6 +775,11 @@ Probe behavior and limits to keep in mind:
   from the safe size on the new path. A later growth search refreshes its
   kernel ceiling. A smaller kernel MTU observed after EMSGSIZE remains a ceiling
   until the physical path changes, including after the route cache expires.
+  This includes errors during startup/live probes and asynchronous errors consumed
+  by the receive pump. A plain kernel hint without a size error remains refreshable.
+  `UDP PMTU` events distinguish direction, attempted/current payload bytes, observed
+  kernel MTU, retained kernel-MTU ceiling, path epoch and budget revision. A search
+  candidate is not an accepted data budget. Search starts are logged at debug level.
   Without a reliable hint, the conservative budget remains temporary. Both client
   and server retry discovery two seconds after a reduction, then every 30 seconds
   until the old budget or the retained ceiling is reached. Growth requires exact

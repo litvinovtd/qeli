@@ -47,9 +47,28 @@ impl PathMtuPolicy {
                 .checked_sub(overhead)
                 .is_some_and(|payload| floor <= payload && payload < previous_payload)
         }) {
-            self.kernel_ceiling = self.cap_mtu(Some(mtu));
+            self.note_kernel_size_error(mtu, outer_ipv6);
         }
         self.note_reduction(previous_payload);
+    }
+
+    /// A connected carrier reported EMSGSIZE through RX. Its failed datagram
+    /// need not be the current (already smaller) data record.
+    pub(crate) fn note_kernel_size_error(&mut self, mtu: u32, outer_ipv6: bool) {
+        let overhead = if outer_ipv6 { 48 } else { 28 };
+        if (mtu as usize).checked_sub(overhead).is_some_and(|payload| {
+            payload >= crate::protocol::data_frag::conservative_udp_payload_budget(outer_ipv6)
+        }) {
+            self.kernel_ceiling = self.cap_mtu(Some(mtu));
+        }
+    }
+
+    pub(crate) fn log_event(&self, context: std::fmt::Arguments<'_>) {
+        log::info!(
+            "UDP PMTU {context}; kernel_mtu_ceiling={:?} recovery_payload_target={:?}",
+            self.kernel_ceiling,
+            self.recovery_target
+        );
     }
 
     pub(crate) fn note_reduction(&mut self, previous_payload: usize) {
@@ -470,6 +489,24 @@ mod tests {
             policy.note_size_error(1480 - overhead, Some(1460), ipv6);
             policy.note_size_error(floor, None, ipv6);
             assert_eq!(policy.cap_mtu(Some(9000)), Some(1460));
+        }
+    }
+
+    #[test]
+    fn receive_size_evidence_is_distinct_from_an_ordinary_kernel_hint() {
+        for ipv6 in [false, true] {
+            let mut policy = PathMtuPolicy::default();
+            assert_eq!(policy.cap_mtu(Some(1480)), Some(1480));
+            assert_eq!(policy.cap_mtu(Some(1500)), Some(1500));
+            policy.note_kernel_size_error(0, ipv6);
+            assert_eq!(policy.cap_mtu(None), None);
+            policy.note_kernel_size_error(1480, ipv6);
+            assert_eq!(policy.cap_mtu(None), Some(1480));
+            assert_eq!(policy.cap_mtu(Some(1500)), Some(1480));
+            policy.note_kernel_size_error(1500, ipv6);
+            assert_eq!(policy.cap_mtu(Some(9000)), Some(1480));
+            policy.note_kernel_size_error(1460, ipv6);
+            assert_eq!(policy.cap_mtu(Some(1500)), Some(1460));
         }
     }
 

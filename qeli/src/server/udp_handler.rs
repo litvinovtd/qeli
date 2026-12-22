@@ -650,6 +650,12 @@ impl UdpActiveEgress {
         if previous != certified {
             current.budget_revision = current.budget_revision.wrapping_add(1);
         }
+        if previous != certified {
+            current.pmtu_policy.log_event(format_args!(
+                "direction=downlink event=certified previous_payload={previous} current_payload={certified} peer={} path_epoch={} budget_revision={}",
+                current.peer, current.path_epoch, current.budget_revision,
+            ));
+        }
         Some(previous)
     }
 
@@ -759,6 +765,27 @@ impl UdpActiveEgress {
         Ok(())
     }
 
+    fn remember_probe_size_error(&self, attempted: &UdpEgressSnapshot, payload: usize) {
+        let mut current = self
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.path_epoch != attempted.path_epoch
+            || current.budget_revision != attempted.budget_revision
+            || current.peer != attempted.peer
+            || !current.socket.same_path(&attempted.socket)
+        {
+            return;
+        }
+        let ipv6 = current.peer.is_ipv6();
+        let mtu = crate::protocol::pmtu::socket_path_mtu(current.socket.raw_socket(), ipv6);
+        current.pmtu_policy.note_size_error(payload, mtu, ipv6);
+        current.pmtu_policy.log_event(format_args!(
+            "direction=downlink event=probe_size_error attempted_payload={payload} kernel_mtu={mtu:?} peer={} path_epoch={} budget_revision={}",
+            current.peer, current.path_epoch, current.budget_revision,
+        ));
+    }
+
     /// A stale send failure cannot mutate a newer path. On the same path even a
     /// repeated floor decision invalidates in-flight growth probes.
     fn downgrade_payload_budget(
@@ -784,6 +811,10 @@ impl UdpActiveEgress {
             .pmtu_policy
             .note_size_error(previous as usize, observed_mtu, ipv6);
         current.budget_revision = current.budget_revision.wrapping_add(1);
+        current.pmtu_policy.log_event(format_args!(
+            "direction=downlink event=data_size_error previous_payload={previous} current_payload={} kernel_mtu={observed_mtu:?} peer={} path_epoch={} budget_revision={}",
+            safe.min(previous as usize), current.peer, current.path_epoch, current.budget_revision,
+        ));
         safe.min(previous as usize)
     }
 }
@@ -1224,6 +1255,9 @@ async fn schedule_downlink_mtu_probe(
                 });
                 let sent = send_downlink_mtu_probe(local_addr, snapshot.peer, &packet, obfs_key);
                 if let Err(error) = &sent {
+                    if is_message_too_long(error) {
+                        active_egress.remember_probe_size_error(&snapshot, challenge.budget);
+                    }
                     *lock_or_recover(&pending_probe, "udp::pmtu_send_failed") = None;
                     log::debug!(
                         "UDP {} on profile '{}': PMTU probe send failed at {} bytes: {}",
@@ -7412,6 +7446,21 @@ mod tests {
         let active = super::UdpActiveEgress::new_legacy(socket, peer, false, [0; 4]);
         let cell = AtomicU32::new(1472);
         let before = active.snapshot();
+        active.remember_probe_size_error(&before, 1472);
+        assert_eq!(
+            active.snapshot().pmtu_policy.cap_mtu(Some(1500)),
+            Some(1280)
+        );
+        assert_eq!(
+            active.certify_payload_budget(
+                before.path_epoch,
+                peer,
+                before.budget_revision,
+                &cell,
+                1472
+            ),
+            None
+        );
         assert_eq!(
             active.downgrade_payload_budget(before.path_epoch, &cell),
             548

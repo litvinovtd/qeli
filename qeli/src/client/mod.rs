@@ -226,6 +226,30 @@ impl LiveUdpMtuProbe {
         self.pmtu_policy
             .note_size_error(previous_payload, observed_mtu, outer_ipv6);
         self.remember_path_mtu(None);
+        self.pmtu_policy.log_event(format_args!(
+            "direction=uplink event=size_error previous_payload={previous_payload} kernel_mtu={observed_mtu:?} path_epoch={} budget_revision={}",
+            self.path_epoch, self.budget_revision,
+        ));
+    }
+
+    fn remember_probe_error(
+        &mut self,
+        socket: &crate::protocol::obfs::ObfsUdp,
+        attempted_payload: usize,
+        phase: &str,
+    ) {
+        let mtu =
+            crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), socket.peer_is_ipv6());
+        // EMSGSIZE may belong to a larger preceding probe. Retain the kernel
+        // evidence even when the current (smaller) attempt already fits it.
+        socket.retain_pmtu_error_mtu(mtu);
+        self.pmtu_policy
+            .note_size_error(attempted_payload, mtu, socket.peer_is_ipv6());
+        self.observe_socket_mtu(socket);
+        self.pmtu_policy.log_event(format_args!(
+            "direction=uplink event=probe_size_error phase={phase} attempted_payload={attempted_payload} kernel_mtu={mtu:?} path_epoch={} budget_revision={}",
+            self.path_epoch, self.budget_revision,
+        ));
     }
 
     fn remember_path_mtu(&mut self, observed: Option<u32>) -> Option<u32> {
@@ -235,7 +259,22 @@ impl LiveUdpMtuProbe {
         self.path_mtu_ceiling
     }
 
+    fn absorb_socket_advisory(&mut self, socket: &crate::protocol::obfs::ObfsUdp) {
+        if let Some(mtu) = socket.pmtu_error_mtu() {
+            let before = self.pmtu_policy.cap_mtu(None);
+            self.pmtu_policy
+                .note_kernel_size_error(mtu, socket.peer_is_ipv6());
+            if self.pmtu_policy.cap_mtu(None) != before {
+                self.pmtu_policy.log_event(format_args!(
+                    "direction=uplink event=retained_size_evidence kernel_mtu={mtu} path_epoch={} budget_revision={}",
+                    self.path_epoch, self.budget_revision,
+                ));
+            }
+        }
+    }
+
     fn observe_socket_mtu(&mut self, socket: &crate::protocol::obfs::ObfsUdp) -> Option<u32> {
+        self.absorb_socket_advisory(socket);
         self.remember_path_mtu(crate::protocol::pmtu::socket_path_mtu(
             socket.raw_socket(),
             socket.peer_is_ipv6(),
@@ -243,6 +282,10 @@ impl LiveUdpMtuProbe {
     }
 
     fn reset_after_handover(&mut self, path_changed: bool) {
+        self.pmtu_policy.log_event(format_args!(
+            "direction=uplink event=handover path_changed={path_changed} evidence_reset={path_changed} path_epoch={} budget_revision={}",
+            self.path_epoch, self.budget_revision,
+        ));
         let pmtu_policy = if path_changed {
             Default::default()
         } else {
@@ -9402,6 +9445,15 @@ async fn probe_udp_mtu(
                         // Keep PMTU learned during startup, including an asynchronous
                         // ICMP update delivered while waiting for the probe echo.
                         let sent = tokio::time::timeout_at(deadline, socket.send(pkt)).await;
+                        if let Ok(Err(error)) = &sent {
+                            if udp_message_too_large(error) {
+                                probe_state.remember_probe_error(
+                                    socket,
+                                    pkt.len() + socket.seal_overhead(),
+                                    "startup_send",
+                                );
+                            }
+                        }
                         probe_state.observe_socket_mtu(socket);
                         if !matches!(sent, Ok(Ok(_))) {
                             break;
@@ -9480,6 +9532,14 @@ async fn probe_udp_mtu(
                                     }
                                 }
                                 Ok(Ok(_)) => continue,
+                                Ok(Err(error)) if udp_message_too_large(&error) => {
+                                    probe_state.remember_probe_error(
+                                        socket,
+                                        pkt.len() + socket.seal_overhead(),
+                                        "startup_receive",
+                                    );
+                                    break;
+                                }
                                 _ => break,
                             }
                         }
@@ -10011,6 +10071,43 @@ mod mtu_ladder_tests {
             probe.pmtu_policy.growth_interval(548, false),
             crate::protocol::pmtu::GROW_INTERVAL
         );
+    }
+
+    #[tokio::test]
+    async fn receive_mtu_evidence_is_socket_owned_connected_and_monotonic() {
+        for ipv6 in [false, true] {
+            let bind = if ipv6 { "[::1]:0" } else { "127.0.0.1:0" };
+            let receiver = tokio::net::UdpSocket::bind(bind).await.unwrap();
+            let socket = crate::protocol::obfs::ObfsUdp::new(
+                tokio::net::UdpSocket::bind(bind).await.unwrap(),
+                None,
+            );
+            socket.retain_pmtu_error_mtu(Some(1480));
+            assert_eq!(socket.pmtu_error_mtu(), None);
+            socket
+                .raw_socket()
+                .connect(receiver.local_addr().unwrap())
+                .await
+                .unwrap();
+            socket.retain_pmtu_error_mtu(Some(0));
+            assert_eq!(socket.pmtu_error_mtu(), None);
+            socket.retain_pmtu_error_mtu(Some(1480));
+            socket.retain_pmtu_error_mtu(Some(1500));
+            let mut probe = super::LiveUdpMtuProbe::default();
+            probe.absorb_socket_advisory(&socket);
+            probe.reset_after_handover(false);
+            probe.refresh_growth_ceiling(Some(1500));
+            assert_eq!(probe.path_mtu_ceiling, Some(1480));
+            socket.retain_pmtu_error_mtu(Some(1460));
+            probe.absorb_socket_advisory(&socket);
+            probe.refresh_growth_ceiling(Some(1500));
+            assert_eq!(probe.path_mtu_ceiling, Some(1460));
+            let fresh = crate::protocol::obfs::ObfsUdp::new(
+                tokio::net::UdpSocket::bind(bind).await.unwrap(),
+                None,
+            );
+            assert_eq!(fresh.pmtu_error_mtu(), None);
+        }
     }
 
     #[test]
@@ -11664,7 +11761,9 @@ fn spawn_client_udp_receive_pump(
                     // errors for outgoing probes. This is not receive EOF.
                     // Keeping the pump alive lets the owner handle the next
                     // send using the kernel's updated PMTU without losing RX.
-                    log::debug!("UDP receive PMTU advisory; keeping receive pump: {error}");
+                    let mtu = crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), socket.peer_is_ipv6());
+                    socket.retain_pmtu_error_mtu(mtu);
+                    log::info!("UDP PMTU direction=uplink event=receive_advisory path_epoch={path_epoch} kernel_mtu={mtu:?}; keeping receive pump: {error}");
                     continue;
                 }
                 Err(error) => {
@@ -13529,6 +13628,20 @@ pub(crate) async fn run_udp_tunnel(
                 }
                 let wrapper = socket.seal_overhead() + udp_framing.wrapper_len();
                 let now = tokio::time::Instant::now();
+                live_mtu_probe.absorb_socket_advisory(&socket);
+                let capped_payload = live_mtu_probe.pmtu_policy.cap_payload(
+                    uplink_udp_payload_budget, socket.peer_is_ipv6());
+                if capped_payload < uplink_udp_payload_budget {
+                    match crate::protocol::data_frag::unfragmented_record_budget_with_wrapper(
+                        capped_payload, socket.seal_overhead(), udp_framing.wrapper_len(),
+                    ) {
+                        Ok(budget) => data_record_budget = budget,
+                        Err(error) => { result = Err(error.into()); break 'udp; }
+                    }
+                    // The loop head publishes the revision and resizes pending
+                    // records before another data send or probe ACK can widen it.
+                    continue 'udp;
+                }
                 let socket_mtu = crate::protocol::pmtu::socket_path_mtu(
                     socket.raw_socket(), socket.peer_is_ipv6(),
                 );
@@ -13571,6 +13684,7 @@ pub(crate) async fn run_udp_tunnel(
                         uplink_udp_payload_budget, socket_mtu, path_mtu_ceiling,
                     );
                 }
+                log::debug!("UDP PMTU direction=uplink event=search_start growth={grow} current_payload={uplink_udp_payload_budget} kernel_mtu={socket_mtu:?} path_mtu_ceiling={path_mtu_ceiling:?} candidates={candidates:?} budget_revision={udp_budget_revision} policy={:?}", live_mtu_probe.pmtu_policy);
                 if begin_mtu_probe(&socket) {
                     #[cfg(feature = "experimental-roaming")]
                     let active_path_epoch = udp_roaming.as_ref().map(|state| state.active_epoch()).unwrap_or(0);
@@ -13613,7 +13727,8 @@ pub(crate) async fn run_udp_tunnel(
                         let sent = socket.try_send(send_data).map(|_| ());
                         if let Err(error) = &sent {
                             if udp_message_too_large(error) {
-                                live_mtu_probe.observe_socket_mtu(&socket);
+                                live_mtu_probe.remember_probe_error(&socket,
+                                    send_data.len() + socket.seal_overhead(), "live_send");
                             }
                             log::trace!("UDP live PMTU probe send failed: {error}");
                         }
@@ -14202,6 +14317,11 @@ pub(crate) async fn run_udp_tunnel(
                                     != next_socket.raw_socket().local_addr().ok().map(|addr| addr.ip())
                                 || socket.raw_socket().peer_addr().ok().map(|addr| addr.ip())
                                     != next_socket.raw_socket().peer_addr().ok().map(|addr| addr.ip());
+                            if !path_changed {
+                                // Publish a received advisory before releasing the
+                                // old socket on a same-physical-path handover.
+                                live_mtu_probe.absorb_socket_advisory(&socket);
+                            }
                             socket = next_socket;
                             udp_buffer.relabel(socket.raw_socket(), "client UDP migrated");
                             udp_framing = next_framing;
@@ -14390,8 +14510,10 @@ pub(crate) async fn run_udp_tunnel(
                                     finish_mtu_probe(&socket, true);
                                     if changed {
                                         log::info!(
-                                            "UDP live PMTU changed uplink payload budget to {} bytes (revision {})",
-                                            new_payload_budget, udp_budget_revision,
+                                            "UDP live PMTU changed uplink payload budget to {} bytes (revision {}, path epoch {}, kernel MTU ceiling {:?}, observed MTU {:?})",
+                                            new_payload_budget, udp_budget_revision, active_path_epoch,
+                                            live_mtu_probe.pmtu_policy.cap_mtu(None),
+                                            crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), socket.peer_is_ipv6()),
                                         );
                                     }
                                 }

@@ -140,6 +140,11 @@ async fn live_pmtu_ceiling_survives_kernel_route_refresh() {
         1452
     );
     assert_eq!(state.path_mtu_ceiling, Some(1480));
+    assert_eq!(
+        state.pmtu_policy.cap_mtu(None),
+        Some(1480),
+        "startup EMSGSIZE must retain kernel evidence"
+    );
     let original_addr = first.raw_socket().local_addr().unwrap();
 
     set_route_mtu("1500");
@@ -149,6 +154,7 @@ async fn live_pmtu_ceiling_survives_kernel_route_refresh() {
         crate::protocol::pmtu::socket_path_mtu(first.raw_socket(), false),
         Some(1500)
     );
+    state.refresh_growth_ceiling(Some(1500));
     send_probe(&first, &receiver, &mut state, 1452).await;
 
     state.reset_after_handover(true);
@@ -334,6 +340,11 @@ fn size_failure_is_not_a_carrier_failure() {
 
 #[cfg(target_os = "linux")]
 fn inject_size_advisory(socket: &UdpSocket) {
+    inject_size_advisory_with_mtu(socket, 1280);
+}
+
+#[cfg(target_os = "linux")]
+fn inject_size_advisory_with_mtu(socket: &UdpSocket, mtu: u16) {
     use socket2::{Domain, Protocol, Socket, Type};
     fn checksum(data: &[u8]) -> u16 {
         let mut sum = 0u32;
@@ -354,7 +365,7 @@ fn inject_size_advisory(socket: &UdpSocket) {
     let mut packet = [0u8; 44];
     packet[0] = 3; // ICMP destination unreachable / fragmentation needed.
     packet[1] = 4;
-    packet[6..8].copy_from_slice(&1280u16.to_be_bytes());
+    packet[6..8].copy_from_slice(&mtu.to_be_bytes());
     let ip = &mut packet[8..28];
     ip[0] = 0x45;
     ip[2..4].copy_from_slice(&1500u16.to_be_bytes());
@@ -505,4 +516,136 @@ async fn permanently_unusable_floor_fails_with_bounded_retries() {
     assert!(udp_message_too_large(&error));
     assert_eq!(budget, 548);
     assert_eq!(socket.raw_socket().local_addr().unwrap(), original);
+}
+
+/// Real ICMP -> EMSGSIZE -> natural kernel expiry on the same socket. Unlike
+/// route replacement this exercises Linux's exception timer with ongoing data.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires private Linux netns, lo MTU1500, QELI_NATURAL_PMTU_FIXTURE=1"]
+async fn probe_ceiling_survives_natural_kernel_expiry_and_receive_advisory() {
+    assert_eq!(
+        std::env::var("QELI_NATURAL_PMTU_FIXTURE").as_deref(),
+        Ok("1")
+    );
+    assert_ne!(
+        std::fs::read_link("/proc/self/ns/net").unwrap(),
+        std::fs::read_link("/proc/1/ns/net").unwrap()
+    );
+    // This sysctl is per-netns. Never write it in the host namespace.
+    std::fs::write("/proc/sys/net/ipv4/route/mtu_expires", "2\n").unwrap();
+    for (index, asynchronous) in [false, true].into_iter().enumerate() {
+        let receiver = UdpSocket::bind(format!("127.0.0.{}:0", index + 2))
+            .await
+            .unwrap();
+        let raw = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        raw.connect(receiver.local_addr().unwrap()).await.unwrap();
+        let sender = Arc::new(crate::protocol::obfs::ObfsUdp::new(raw, None));
+        let address = sender.raw_socket().local_addr().unwrap();
+        assert!(begin_mtu_probe(&sender));
+        assert_eq!(
+            crate::protocol::pmtu::socket_path_mtu(sender.raw_socket(), false),
+            Some(1500)
+        );
+        let mut state = LiveUdpMtuProbe::default();
+        let mut tasks = crate::transport_core::tasks::TaskGroup::default();
+        let mut pump = None;
+        let (tx, _rx) = mpsc::channel(4);
+        if asynchronous {
+            pump = Some(spawn_client_udp_receive_pump(
+                sender.clone(),
+                7,
+                tx,
+                &tasks.spawner(),
+                crate::transport_core::receive_queue::ReceiveQueue::new(
+                    Default::default(),
+                    "natural PMTU fixture",
+                ),
+            ));
+        }
+        if asynchronous {
+            tokio::task::yield_now().await;
+        }
+        inject_size_advisory_with_mtu(sender.raw_socket(), 1480);
+        if asynchronous {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while sender.pmtu_error_mtu() != Some(1480) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "RX advisory missing: kernel MTU {:?}, pending error {:?}",
+                    crate::protocol::pmtu::socket_path_mtu(sender.raw_socket(), false),
+                    socket2::SockRef::from(sender.raw_socket()).take_error()
+                )
+            });
+            // The current small record still fits, so no send-side budget change
+            // is available to notify the owner. It must absorb the RX evidence.
+            state.observe_socket_mtu(&sender);
+        } else {
+            let error = sender.send(&[0x42; 1472]).await.unwrap_err();
+            assert!(udp_message_too_large(&error));
+            state.remember_probe_error(&sender, 1472, "natural_expiry_fixture");
+        }
+        assert_eq!(state.pmtu_policy.cap_mtu(None), Some(1480));
+        let mut received = [0; 1600];
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                // Linux may reject the oversized packet before consuming the
+                // pending ICMP error. Drain that bounded advisory before small
+                // fixture traffic, just as the production retry path does.
+                let mut sent = false;
+                for _ in 0..4 {
+                    match sender.send(&[0x42; 64]).await {
+                        Ok(_) => {
+                            sent = true;
+                            break;
+                        }
+                        Err(error) if udp_message_too_large(&error) => {}
+                        Err(error) => panic!("small fixture send failed: {error}"),
+                    }
+                }
+                assert!(sent, "pending size advisories must be bounded");
+                assert_eq!(receiver.recv(&mut received).await.unwrap(), 64);
+                if crate::protocol::pmtu::socket_path_mtu(sender.raw_socket(), false) == Some(1500)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("kernel PMTU expired naturally without reconnecting or replacing routes");
+        // Repeat the exact live growth refresh after the OS forgot the bound.
+        for _ in 0..2 {
+            state.absorb_socket_advisory(&sender);
+            state.refresh_growth_ceiling(crate::protocol::pmtu::socket_path_mtu(
+                sender.raw_socket(),
+                false,
+            ));
+            assert_eq!(state.path_mtu_ceiling, Some(1480));
+            assert_eq!(state.pmtu_policy.cap_payload(1472, false), 1452);
+            let probe = crate::protocol::udp_frag::mtu_probe_v2_datagram(7, 1452).unwrap();
+            assert_eq!(sender.send(&probe).await.unwrap(), 1452);
+            assert_eq!(receiver.recv(&mut received).await.unwrap(), 1452);
+        }
+        assert_eq!(sender.raw_socket().local_addr().unwrap(), address);
+        if let Some(mut pump) = pump {
+            pump.finish().await;
+        }
+        tasks.finish().await;
+        // A genuine new path owns a fresh socket and permits a new search.
+        state.reset_after_handover(true);
+        let raw = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        raw.connect(receiver.local_addr().unwrap()).await.unwrap();
+        let next = crate::protocol::obfs::ObfsUdp::new(raw, None);
+        state.observe_socket_mtu(&next);
+        assert_eq!(state.path_mtu_ceiling, Some(1500));
+        assert!(begin_mtu_probe(&next));
+        assert_eq!(next.send(&[0x42; 1472]).await.unwrap(), 1472);
+        assert_eq!(receiver.recv(&mut received).await.unwrap(), 1472);
+        eprintln!("natural expiry: async={asynchronous} kernel=1500 retained_ceiling=1480 payload=1452 new_path_payload=1472");
+    }
 }
