@@ -4,6 +4,45 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('shared status semantics distinguish unavailable, unknown and ready across panel pages', () => {
+    const {model: transport}=component('transport.html','transportHealthPage');
+    const {model: dashboard}=component('dashboard.html','dashboard');
+    transport.workerOk=true;dashboard.workerOk=true;dashboard.statusFresh=true;
+    for (const [profile,state] of [
+      [{status:'active',listeners_ready:true},'ready'],
+      [{status:'ready',listeners_ready:false},'unavailable'],
+      [{status:'ready',listeners_ready:null},'unknown'],
+      [{status:'disabled',enabled:false,listeners_ready:null},'disabled'],
+    ]) {
+      dashboard.healthFor=()=>profile;
+      assert.equal(transport.availability(profile),state);
+      assert.equal(dashboard.profileState(profile),state);
+      assert.equal(transport.availabilityTone(profile),dashboard.profileTone(profile));
+    }
+    transport.error='offline';dashboard.statusFresh=false;
+    assert.equal(transport.availability({listeners_ready:true}),'unknown');
+    assert.equal(dashboard.profileState({listeners_ready:true}),'unknown');
+    const {model: client}=component('client.html','clientPage');
+    for(const [profile,state] of [
+      [{connected:true,state:'up',diagnostics:{}},'up'],
+      [{connected:true,state:'up',diagnostics_stale:true,diagnostics:{}},'unknown'],
+      [{connected:true,state:'up'},'connecting'],
+      [{connected:false,cleanup_error:'fixture'},'error'],
+      [{connected:false},'down'],
+    ]) {
+      assert.equal(client.displayState(profile),state);
+      assert.equal(dashboard.outboundState(profile),state);
+      assert.equal(client.statusTone(profile),dashboard.outboundTone(profile));
+    }
+  });
+  await check('state-driven native dialogs only change the top-layer state when needed', () => {
+    const {context}=component('layout.html','app');
+    const calls=[];
+    const dlg={isConnected:true,open:false,showModal(){calls.push('open');this.open=true;},close(){calls.push('close');this.open=false;}};
+    for(const visible of [false,true,true,false,false,true])context.window.qeliUi.syncDialog(dlg,visible);
+    dlg.isConnected=false;context.window.qeliUi.syncDialog(dlg,false);
+    assert.deepEqual(calls,['open','close','open']);
+  });
   await check('backup restore requires an explicit mode, cancels on dismissal and guards navigation', async () => {
     const flush = () => new Promise(resolve => setImmediate(resolve));
     const fixture = () => {
@@ -31,7 +70,7 @@ async function main() {
       assert.equal(shell.confirmModal.alternateLabel, 'Restore as overlay');
       assert.match(shell.confirmParagraphs.join(' '), /entire users database/);
       assert.match(html, /@click\.self="confirmResolve\(false\)"/);
-      assert.match(html, /@keydown\.escape\.window="confirmModal\.show && confirmResolve\(false\)"/);
+      assert.match(html, /@cancel\.prevent="confirmResolve\(false\)"/);
       assert.match(html, /modal-close\b[^"]*" @click="confirmResolve\(false\)"/);
       shell.confirmResolve(mode);
       await restore;
@@ -205,7 +244,7 @@ async function main() {
   });
   await check('delivery history lists both channels and keeps the original recipient across settings edits', async () => {
     const {model, context, html} = component('notifications.html', 'notificationsPage');
-    assert(html.indexOf('class="card notify-history ') > html.indexOf('class="notify-save card '));
+    assert(html.indexOf('class="qeli-list-surface notify-history"') > html.indexOf('class="notify-save card '));
     const deliveries = {
       ok: true,
       supervisor: {
@@ -336,9 +375,16 @@ async function main() {
     await model.quickStart(model.modes[0]);assert.equal(writes,1);assert.equal(model.qs.done,null);
   });
   await check('partial VPN block-list failure retains VPN snapshot while panel journal updates', async () => {
-    const {model}=component('blocked.html','blockedPage',{apiFetch:async()=>({ok:true,vpn_available:false,vpn_error:'worker unavailable',blocked:{vpn:null,panel:[{ip:'192.0.2.1'}]}})});
+    const {model,context}=component('blocked.html','blockedPage',{apiFetch:async()=>({ok:true,vpn_available:false,vpn_error:'worker unavailable',blocked:{vpn:null,panel:[{ip:'192.0.2.1',unblock_in_secs:18}]}})});
     model.blocked.vpn=[{ip:'192.0.2.2',unblock_in_secs:90}];await model.load();
     assert.equal(model.blocked.vpn[0].ip,'192.0.2.2');assert.equal(model.blocked.panel[0].ip,'192.0.2.1');assert.match(model.error,/unavailable/);
+    assert.equal(model.vpnAvailable,false);assert.equal(model.panelAvailable,true);
+    model.tick();assert.equal(model.blocked.vpn[0].unblock_in_secs,90);assert.equal(model.blocked.panel[0].unblock_in_secs,17);
+    context.apiFetch=async()=>({ok:false,error:'panel unavailable'});
+    await model.load();assert(!model.vpnAvailable&&!model.panelAvailable);
+    model.tick();assert.equal(model.blocked.panel[0].unblock_in_secs,17);
+    context.apiFetch=async()=>({ok:true,blocked:{vpn:[],panel:[]}});
+    await model.load();assert(model.vpnAvailable&&model.panelAvailable);
   });
   await check('saving an explicit network mode releases rollback-only drafts', async () => {
     const {model}=component('config.html','configPage',{apiFetch:async()=>({ok:true,revision:'r2'})});

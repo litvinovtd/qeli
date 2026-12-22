@@ -129,6 +129,15 @@ class TemplateAudit(HTMLParser):
         elif "card" in classes or "modal" in classes or tag == "dialog": expected = "dui-card"
         if expected and expected not in classes:
             fail(self.path, self.line, f"shared daisyUI component missing: {expected}")
+        if tag == "table" and "qeli-table" not in classes:
+            fail(self.path, self.line, "table must use the shared panel typography and spacing")
+        if tag == "dialog":
+            if "qeli-dialog" not in classes or not data.get("aria-labelledby") or not data.get("@cancel.prevent"):
+                fail(self.path, self.line, "native dialog must use shared styles, a title and an explicit cancel handler")
+        if {"modal-bg", "transport-kind", "users-pagination", "notify-switch"} & classes:
+            fail(self.path, self.line, "obsolete panel presentation class")
+        if "qeli-icon" in classes and data.get("aria-hidden") != "true":
+            fail(self.path, self.line, "decorative shared icon must be hidden from assistive technology")
 
         # Login keeps its standalone layout and the same shared component controls.
         bespoke_login = self.path.name == "login.html"

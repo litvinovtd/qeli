@@ -8,6 +8,10 @@
 
 ### Русский
 
+- **Веб-панель:** единые компактные таблицы, вкладки, индикаторы состояния,
+  бейджи транспорта, формы и диалоги во всех разделах. Удалены устаревшие
+  и дублирующиеся стили. При недоступности журнала блокировок последний снимок
+  не выдаётся за актуальный пустой список; доступный журнал остаётся рабочим.
 - **Веб-панель:** компактный дашборд с общей сводкой, цветовой индикацией
   CPU/RAM/диска, переключаемыми графиками VPN/WAN/ресурсов, таблицами профилей,
   входящих и исходящих подключений и Direct Peer. Учтённый трафик включает
@@ -40,6 +44,10 @@
 
 ### English
 
+- **Web panel:** consistent compact tables, tabs, status indicators, transport
+  badges, forms and dialogs throughout the panel. Removed obsolete and duplicate
+  styles. An unavailable block journal no longer resembles a current empty list;
+  the available journal remains usable.
 - **Web panel:** compact operations dashboard with color-coded CPU/RAM/disk,
   switchable VPN/WAN/resource charts, profile, incoming/outgoing and Direct Peer
   tables. Accounted traffic includes persisted counters of disconnected users;

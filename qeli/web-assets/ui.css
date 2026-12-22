@@ -1,0 +1,123 @@
+/* Qeli shared presentation primitives. Page-specific CSS may change layout,
+   not the meaning of controls, colors or typography. */
+:root {
+  --qeli-text:.875rem; --qeli-small:.8rem; --qeli-caption:.73rem;
+  --qeli-heading:1rem; --qeli-control:2rem;
+  --qeli-success:var(--green-2); --qeli-warning:var(--amber); --qeli-critical:var(--red);
+  --qeli-info:var(--blue-2); --qeli-neutral:var(--txt); --qeli-unknown:var(--txt-mut);
+}
+body { font-size:var(--qeli-text); line-height:1.45; font-weight:400; }
+.panel-page-title { font-size:1.125rem; line-height:1.3; font-weight:700; letter-spacing:-.018em; }
+.panel-main :where(h2,h3) { font-weight:600; letter-spacing:-.012em; }
+.panel-main .text-xs { font-size:.78rem; line-height:1.4; }
+.panel-main :where(.diag-grid dd,.transport-row-count dd) { font-variant-numeric:tabular-nums; }
+.field-label { display:block; font-size:.8125rem; font-weight:600; color:var(--txt-mut); margin-bottom:.35rem; }
+.field-desc { font-size:.75rem; line-height:1.45; color:var(--txt-mut); margin-bottom:.375rem; }
+.section-hdr { color:var(--txt); border-color:var(--line); font-weight:600; letter-spacing:-.012em; }
+.qeli-address { font-family:'Inter',system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.qeli-muted { color:var(--txt-mut); }
+.qeli-caption { font-size:var(--qeli-caption); line-height:1.4; }
+.qeli-divider { border-color:var(--line); }
+:root .qeli-option { color:var(--txt-mut); border-color:transparent; background:transparent; }
+:root .qeli-option:hover:not(:disabled) { color:var(--txt); background:var(--bg-2); }
+:root .qeli-option:is([aria-pressed=true],[aria-current=true],.active) {
+  color:var(--txt); border-color:color-mix(in srgb,var(--blue) 33%,var(--line));
+  background:color-mix(in srgb,var(--blue) 12%,var(--bg-card));
+}
+.qeli-table { font-variant-numeric:tabular-nums; }
+.qeli-table .tbl-th { background:transparent; padding:.45rem .55rem; font-size:var(--qeli-caption); line-height:1.35; letter-spacing:.025em; white-space:normal; }
+.qeli-table .tbl-td { padding:.45rem .55rem; font-size:var(--qeli-small); line-height:1.4; border-color:var(--line-soft); overflow-wrap:anywhere; }
+.qeli-table .record-actions { white-space:normal; }
+.qeli-name { white-space:normal; overflow-wrap:anywhere; }
+.qeli-list-surface { border:0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); border-radius:0!important; background:transparent; }
+.qeli-link { color:var(--blue-2); font-weight:500; text-decoration:none; }
+.qeli-link:hover { text-decoration:underline; }
+.qeli-tone-success { color:var(--qeli-success); }
+.qeli-tone-warning { color:var(--qeli-warning); }
+.qeli-tone-critical { color:var(--qeli-critical); }
+.qeli-tone-info { color:var(--qeli-info); }
+.qeli-tone-neutral { color:var(--qeli-neutral); }
+.qeli-tone-unknown { color:var(--qeli-unknown); }
+.qeli-dot { display:inline-block; flex:none; width:.48rem; height:.48rem; border-radius:50%; background:currentColor; }
+.qeli-state { display:inline-flex; align-items:center; gap:.4rem; overflow-wrap:anywhere; }
+.qeli-state .qeli-dot { align-self:center; }
+.badge-tcp,.badge-info,.badge-blue { background:color-mix(in srgb,var(--blue) 14%,transparent); color:var(--blue-2); }
+.badge-udp { background:color-mix(in srgb,var(--violet) 22%,transparent); color:#ddd6fe; }
+html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21b6; }
+.badge-on,.badge-green { background:color-mix(in srgb,var(--green) 14%,transparent); color:var(--qeli-success); }
+.badge-off,.badge-gray { background:color-mix(in srgb,var(--txt-mut) 12%,transparent); color:var(--txt-mut); }
+.badge-red { background:color-mix(in srgb,var(--red) 13%,transparent); color:var(--qeli-critical); }
+.badge-warning { background:color-mix(in srgb,var(--amber) 14%,transparent); color:var(--qeli-warning); }
+.qeli-tabs { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .9rem; }
+.qeli-tab { border:0; background:none; border-bottom:2px solid transparent; color:var(--txt-mut); font-size:.84rem; padding:.4rem .2rem .55rem; cursor:pointer; white-space:normal; }
+.qeli-tab[aria-pressed=true] { border-bottom-color:var(--blue-2); color:var(--blue-2); font-weight:600; }
+.qeli-tab:disabled { opacity:.55; cursor:not-allowed; }
+.qeli-tab:focus-visible,.qeli-link:focus-visible { outline:2px solid var(--blue-2); outline-offset:2px; border-radius:3px; }
+.qeli-summary { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 0; min-height:2.6rem; padding:.2rem 0 .65rem; border-bottom:1px solid var(--line); font-size:.8125rem; margin:.4rem 0; }
+.qeli-summary > * { display:inline-flex; align-items:center; gap:.4rem; padding:0 .9rem; border-inline-end:1px solid var(--line); min-width:0; }
+.qeli-summary > :first-child { padding-left:0; }
+.qeli-summary > :last-child { border-inline-end:0; }
+.qeli-summary strong,.qeli-summary dd { font-weight:600; font-variant-numeric:tabular-nums; margin:0; }
+.qeli-summary dt { color:var(--txt-mut); }
+.qeli-summary button { cursor:pointer; }
+.qeli-summary button:hover { color:var(--blue-2); }
+.qeli-pagination { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.4rem; color:var(--txt-mut); font-size:var(--qeli-caption); padding:.65rem 0; border-top:1px solid var(--line-soft); }
+.qeli-pagination-controls { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem; }
+.qeli-pagination-controls :is(.inp,.btn,.dui-btn) { min-height:1.85rem; height:1.85rem; font-size:var(--qeli-caption); }
+.qeli-empty { padding:.9rem .35rem; font-size:var(--qeli-small); color:var(--txt-mut); }
+.qeli-notice { --notice-color:var(--qeli-info); display:block; min-width:0; padding:.6rem .8rem; margin:.35rem 0 .75rem; color:var(--notice-color); background:color-mix(in srgb,var(--notice-color) 7%,var(--bg)); border:1px solid color-mix(in srgb,var(--notice-color) 28%,var(--line)); border-radius:var(--qeli-radius-sm); font-size:var(--qeli-small); overflow-wrap:anywhere; }
+.qeli-notice[data-kind="warning"] { --notice-color:var(--qeli-warning); }
+.qeli-notice[data-kind="error"],.qeli-notice[data-kind="critical"] { --notice-color:var(--qeli-critical); }
+.qeli-notice[data-kind="success"] { --notice-color:var(--qeli-success); }
+.qeli-notice-inline { color:var(--qeli-warning); font-size:var(--qeli-small); margin:.4rem 0; overflow-wrap:anywhere; }
+.qeli-notice-inline[data-kind="error"],.qeli-notice-inline[data-kind="critical"] { color:var(--qeli-critical); }
+.qeli-notice-inline[data-kind="info"] { color:var(--qeli-info); }
+/* Native modal surfaces are shared by editors, diagnostics and confirmation. */
+.qeli-dialog {
+  --qeli-dialog-width:35rem; position:fixed; inset:0; margin:auto; padding:0;
+  width:min(var(--qeli-dialog-width),calc(100% - 2rem)); max-width:none;
+  max-height:calc(100dvh - 2rem); color:var(--txt); border:1px solid var(--line);
+  border-radius:var(--radius); background:var(--bg-card); overflow:hidden;
+  box-shadow:0 24px 60px -20px rgba(0,0,0,.45);
+}
+.qeli-dialog-sm { --qeli-dialog-width:28rem; }
+.qeli-dialog-md { --qeli-dialog-width:35rem; }
+.qeli-dialog-lg { --qeli-dialog-width:45rem; }
+.qeli-dialog-wide { --qeli-dialog-width:66rem; }
+.qeli-dialog:not([open]) { display:none; }
+.qeli-dialog[open] { display:flex; flex-direction:column; }
+.qeli-dialog::backdrop { background:rgba(4,7,14,.62); backdrop-filter:blur(3px); }
+.qeli-dialog-panel { flex:1 1 auto; min-width:0; min-height:0; width:100%; max-height:inherit; display:flex; flex-direction:column; overflow:auto; background:var(--bg-card); border:0; border-radius:inherit; }
+.qeli-dialog-header { display:flex; flex:none; align-items:flex-start; justify-content:space-between; gap:.75rem; padding:.9rem 1.15rem; border-bottom:1px solid var(--line); background:var(--bg-card); }
+.qeli-dialog-header h3 { font-size:var(--qeli-heading); font-weight:600; }
+.qeli-dialog-body { flex:1 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; padding:1rem 1.15rem; }
+.qeli-dialog-footer { display:flex; flex:none; justify-content:flex-end; flex-wrap:wrap; gap:.45rem; padding:.75rem 1.15rem; border-top:1px solid var(--line); }
+.qeli-dialog .modal-close { flex:none; width:var(--qeli-control); height:var(--qeli-control); padding:0; justify-content:center; }
+.qeli-switch-row { display:flex; align-items:flex-start; gap:.65rem; }
+.row-action-menu,.dash-actions-popover { padding:.3rem; border:1px solid var(--line); border-radius:var(--qeli-radius-sm); background:var(--bg-card); color:var(--txt); box-shadow:0 12px 28px rgba(0,0,0,.2); }
+/* Reusable glyphs use local CSS masks, including under a reverse-proxy base path. */
+.qeli-icon { display:inline-block; flex:none; background-color:currentColor; mask:var(--qeli-icon) center/contain no-repeat; }
+.qeli-icon-refresh { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4%204v5h.582m15.356%202A8.001%208.001%200%20004.582%209m0%200H9m11%2011v-5h-.581m0%200a8.003%208.003%200%2001-15.357-2m15.357%202H15%22%2F%3E%3C%2Fsvg%3E"); }
+.qeli-icon-info { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M13%2016h-1v-4h-1m1-4h.01M21%2012a9%209%200%2011-18%200%209%209%200%200118%200z%22%2F%3E%3C%2Fsvg%3E"); }
+.qeli-icon-plus { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%205v14M5%2012h14%22%2F%3E%3C%2Fsvg%3E"); }
+.qeli-icon-edit { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M11%205H6a2%202%200%2000-2%202v11a2%202%200%20002%202h11a2%202%200%20002-2v-5m-1.414-9.414a2%202%200%20112.828%202.828L11.828%2015H9v-2.828l8.586-8.586z%22%2F%3E%3C%2Fsvg%3E"); }
+.qeli-icon-close { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M6%2018L18%206M6%206l12%2012%22%2F%3E%3C%2Fsvg%3E"); }
+.qeli-icon-bolt { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M13%202L3%2014h9l-1%208%2010-12h-9l1-8z%22%2F%3E%3C%2Fsvg%3E"); }
+.qeli-login { min-height:100vh; min-height:100dvh; display:grid; place-items:center; padding:4rem 1.25rem 1.5rem; position:relative; }
+.qeli-login-card { position:relative; z-index:1; width:100%; max-width:24rem; padding:2rem 1.8rem; box-shadow:0 24px 60px -20px rgba(0,0,0,.4); }
+.qeli-login .brand { display:flex; flex-direction:column; align-items:center; gap:.875rem; margin-bottom:1.6rem; }
+.qeli-login .brand h1 { font-size:1.25rem; font-weight:700; letter-spacing:-.02em; }
+.qeli-login .brand p { color:var(--txt-mut); margin-top:.3rem; }
+.qeli-login .field { margin-bottom:1rem; }
+.qeli-login .field-label { display:block; }
+.qeli-login :is(.inp,#btn) { width:100%; min-height:2.6rem; }
+.qeli-login .err { display:none; }
+.qeli-login .err.show { display:block; }
+.qeli-login .foot { margin-top:1.2rem; text-align:center; font-size:var(--qeli-caption); color:var(--txt-mut); }
+.qeli-login .spin { width:15px; height:15px; border:2px solid rgba(255,255,255,.5); border-top-color:transparent; border-radius:50%; animation:spin .7s linear infinite; }
+@media(max-width:639px) {
+  .qeli-summary > * { padding-inline:.45rem; font-size:.78rem; }
+  .qeli-dialog { width:calc(100% - 1rem); max-height:calc(100dvh - 1rem); }
+  .qeli-dialog-header,.qeli-dialog-body,.qeli-dialog-footer { padding-inline:.8rem; }
+  .qeli-pagination { align-items:flex-start; }
+}

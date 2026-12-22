@@ -50,7 +50,6 @@
 :root .dui-toggle:is(:checked,[aria-checked=true]) { background:var(--color-primary); color:#fff; }
 :root .dui-toggle:disabled { opacity:.5; }
 :root .dui-card { border-radius:var(--radius); }
-:root .dui-card.modal { overflow:hidden; }
 /* Author component display rules must not reveal closed native overlays. */
 dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 :root .dui-badge { height:auto; min-height:1.25rem; border:0; padding:2px 9px; border-radius:999px; }
@@ -76,11 +75,6 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
   width:100%; height:auto; min-height:2rem; padding:.1875rem .55rem;
   border:1px solid transparent; border-radius:8px; background:transparent;
   color:var(--txt-mut); font-weight:400; text-align:left; white-space:normal;
-}
-:root .dui-btn.api-method-button:hover:not(:disabled) { color:var(--txt); background:var(--bg-2); }
-:root .dui-btn.api-method-button[aria-current=true] {
-  color:var(--txt); border-color:color-mix(in srgb,var(--blue) 33%,var(--line));
-  background:color-mix(in srgb,var(--blue) 12%,var(--bg-card));
 }
 .api-method-button .api-path { min-width:0; }
 

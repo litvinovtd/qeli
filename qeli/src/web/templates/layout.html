@@ -35,6 +35,54 @@
 // endpoint failures back off locally. No focus/visibility event silently resumes them.
 // Manual reads remain possible. Only the explicit resume control resets the breaker.
 var qeliPolling = { paused: false, epoch: 0, polls: new Set() };
+// One presentation contract for the dashboard, transport status and outbound
+// client list. These helpers never change saved configuration or transport state.
+window.qeliUi = {
+  protocolBadge(value) {
+    return {tcp:'badge-tcp',udp:'badge-udp'}[String(value || '').toLowerCase()] || 'badge-gray';
+  },
+  protocolLabel(value) {
+    const protocol = String(value || '').toLowerCase();
+    return protocol === 'tcp' || protocol === 'udp' ? protocol.toUpperCase() : '—';
+  },
+  profileAvailability(profile, workerOk, fresh = true) {
+    if (!fresh) return 'unknown';
+    if (profile?.enabled === false || profile?.status === 'disabled') return 'disabled';
+    if (workerOk === false || profile?.listeners_ready === false || profile?.status === 'unavailable') return 'unavailable';
+    if (workerOk !== true || profile?.listeners_ready !== true) return 'unknown';
+    return 'ready';
+  },
+  profileLabel(state) {
+    return {ready:'Ready',disabled:'Disabled',unavailable:'Unavailable',unknown:'Unknown'}[state] || 'Unknown';
+  },
+  profileTone(state) {
+    return {ready:'qeli-tone-success',disabled:'qeli-tone-neutral',unavailable:'qeli-tone-critical',unknown:'qeli-tone-unknown'}[state] || 'qeli-tone-unknown';
+  },
+  clientState(profile, readError = '') {
+    if (!profile) return 'unknown';
+    if (!profile.connected && profile.cleanup_error) return 'error';
+    if (readError) return 'unknown';
+    if (!profile.connected) return 'down';
+    if (!profile.diagnostics) return 'connecting';
+    if (profile.diagnostics_stale === true) return 'unknown';
+    return profile.state || 'connecting';
+  },
+  clientLabel(profile, state) {
+    if (state === 'error' && !profile?.connected && profile?.cleanup_error) return 'Network cleanup unconfirmed';
+    return {up:'Connected',down:'Disconnected',error:'Error or retrying',connecting:'Process running; connecting',unknown:'Telemetry outdated'}[state] || 'Unknown';
+  },
+  clientTone(profile, state) {
+    if (state === 'error') return profile?.cleanup_error || profile?.diagnostics?.state === 'failed' ? 'qeli-tone-critical' : 'qeli-tone-warning';
+    return {up:'qeli-tone-success',down:'qeli-tone-neutral',connecting:'qeli-tone-info',unknown:'qeli-tone-unknown'}[state] || 'qeli-tone-unknown';
+  },
+  // State-driven native dialogs (CSP Alpine x-effect). Native top-layer
+  // semantics isolate focus and allow confirmation over an already open editor.
+  syncDialog(element, visible) {
+    if (!element || !element.isConnected) return;
+    if (visible && !element.open) element.showModal();
+    else if (!visible && element.open) element.close();
+  },
+};
 function qeliPollingChanged() {
   if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
     window.dispatchEvent(new CustomEvent('qeli-polling-change', {detail: {paused:qeliPolling.paused}}));
@@ -259,7 +307,7 @@ async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
       Status
     </a>
     <a href="quickstart" class="nav-link" :class="{ active: page === 'quickstart' }" :aria-current="page === 'quickstart' ? 'page' : null">
-      <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+      <span class="qeli-icon qeli-icon-bolt w-4 h-4 flex-shrink-0" aria-hidden="true"></span>
       Quick start
     </a>
     <a href="users" class="nav-link" :class="{ active: page === 'users' }" :aria-current="page === 'users' ? 'page' : null">
@@ -412,7 +460,7 @@ async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
         <a :href="update.url" target="_blank" rel="noopener noreferrer" class="underline whitespace-nowrap" style="color:var(--blue-2)">View release</a>
       </div>
       <button @click="update.show=false" class="opacity-60 hover:opacity-100 flex-shrink-0 dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" title="Dismiss" aria-label="Dismiss">
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        <span class="qeli-icon qeli-icon-close w-4 h-4" aria-hidden="true"></span>
       </button>
     </div>
     <!-- Copy-paste update command (the operator runs it on the server; qeli never installs anything). -->
@@ -460,8 +508,7 @@ async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
      be translated by the i18n walker, and blocks the whole tab. The users page had a local
      version of this; it now uses this one. Pages reach it through the global qeliConfirm()
      below, mirroring how they already reach the toast via a window event. -->
-<div x-cloak x-show="confirmModal.show" class="modal-bg" @click.self="confirmResolve(false)"
-     @keydown.escape.window="confirmModal.show && confirmResolve(false)">
+<dialog x-cloak class="qeli-dialog qeli-dialog-sm dui-card" id="qeli-confirm-dialog" @keydown.tab="confirmTab($event)" aria-labelledby="qeli-confirm-title" x-effect="syncDialog($el, confirmModal.show)" @cancel.prevent="confirmResolve(false)" @click.self="confirmResolve(false)">
   <!-- Header / body / footer, the same three zones every other modal in the panel uses, so
        this one does not read as a foreign element. The first version was a single p-6 box:
        the title sat 8px above the text while the blank line between paragraphs was wider,
@@ -469,30 +516,30 @@ async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
        buttons floated against the body with nothing dividing them.
        Borders use var(--line) rather than the hard-coded #21314e the older modals carry —
        that literal is a dark-theme navy and is simply wrong under data-theme=light. -->
-  <div class="modal dui-card" id="qeli-confirm-dialog" @click.stop @keydown.tab="confirmTab($event)" style="max-width:440px" role="dialog" aria-modal="true" aria-labelledby="qeli-confirm-title" tabindex="-1">
-    <div class="flex items-start justify-between gap-4 px-6 pt-5 pb-4" style="border-bottom:1px solid var(--line)">
+  <div class="qeli-dialog-panel" @click.stop>
+    <div class="qeli-dialog-header">
       <h3 id="qeli-confirm-title" class="text-base font-semibold text-white leading-snug" x-text="qeliT(confirmModal.title)"></h3>
       <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="confirmResolve(false)" :aria-label="qeliT('Close')">
-        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
       </button>
     </div>
     <!-- One <p> per paragraph with an even rhythm, instead of leaning on pre-line and a
          blank line — that produced a gap taller than the one under the heading. Single
          newlines inside a paragraph are still honoured. -->
-    <div class="px-6 py-5 space-y-2.5">
+    <div class="qeli-dialog-body space-y-2.5">
       <template x-for="(para, i) in confirmParagraphs" :key="i">
         <p class="text-sm leading-relaxed" style="color:var(--txt-mut);white-space:pre-line" x-text="para"></p>
       </template>
     </div>
-    <div class="flex flex-wrap gap-2 justify-end px-6 pt-4 pb-5" style="border-top:1px solid var(--line)">
-      <button id="qeli-confirm-cancel" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="confirmResolve(false)" x-text="qeliT(confirmModal.cancelLabel)"></button>
+    <div class="qeli-dialog-footer">
+      <button id="qeli-confirm-cancel" autofocus class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="confirmResolve(false)" x-text="qeliT(confirmModal.cancelLabel)"></button>
       <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" x-show="confirmModal.alternateLabel"
               @click="confirmResolve('alternate')" x-text="qeliT(confirmModal.alternateLabel)"></button>
-      <button class="btn dui-btn dui-btn-sm dui-btn-ghost" :class="confirmModal.danger ? 'btn-danger' : 'btn-primary'"
+      <button class="btn dui-btn dui-btn-sm" :class="confirmModal.danger ? 'btn-danger dui-btn-error' : 'btn-primary dui-btn-primary'"
               @click="confirmResolve(true)" x-text="qeliT(confirmModal.label)"></button>
     </div>
   </div>
-</div>
+</dialog>
 
 <script>
 // Promise-based replacement for the browser's native dialog, usable from any page:
@@ -536,6 +583,9 @@ function app() {
     // CSP Alpine resolves helpers through the component scope, not window globals.
     qeliT(text) { return window.qeliT(text); },
     qeliTf(text, ...values) { return window.qeliTf(text, ...values); },
+    syncDialog(element, visible) { window.qeliUi.syncDialog(element, Boolean(visible)); },
+    protocolBadge(value) { return window.qeliUi.protocolBadge(value); },
+    protocolLabel(value) { return window.qeliUi.protocolLabel(value); },
     setDashboardResources(values) { if (this.page === 'dashboard' && Array.isArray(values)) this.dashboardResources = values; },
     dashboardSelect(key) { this.dashboardChart = key; this.$dispatch('qeli-dashboard-chart', key); },
     closeDashboardActions() { if (this.$refs?.dashActions) this.$refs.dashActions.open = false; },

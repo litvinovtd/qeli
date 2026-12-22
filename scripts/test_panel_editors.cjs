@@ -456,9 +456,9 @@ async function main() {
   });
   await check('transport status distinguishes loading, stale and unavailable snapshots', async () => {
     let response = {ok:true, worker_ok:true, generated_at_ms:1796745600000, profiles:[
-      {name:'idle',status:'ready',alerts:[],direct_pairs:0},
+      {name:'idle',status:'ready',listeners_ready:true,alerts:[],direct_pairs:0},
       {name:'paused',status:'disabled',alerts:[{severity:'warning',message:'old'}]},
-      {name:'busy',status:'active',direct_pairs:2,alerts:[{severity:'warning',message:'drop'}],
+      {name:'busy',status:'active',listeners_ready:true,direct_pairs:2,alerts:[{severity:'warning',message:'drop'}],
         endpoint:{address:'2001:db8::11',port:443,transport:'udp'}},
     ], summary:{sessions:2,dropped:42}};
     const {model} = component('transport.html','transportHealthPage',{apiFetch:async()=>response});
@@ -484,7 +484,7 @@ async function main() {
     assert.equal(model.snapshotTime(),lastUpdate);
     assert.equal(model.visibleProfiles[0].name,'busy');
     response={ok:true,worker_ok:true,session_totals_available:false,profiles:[
-      {name:'vpn',status:'ready',alerts:[],sessions:0,direct_pairs:2}
+      {name:'vpn',status:'ready',listeners_ready:true,alerts:[],sessions:0,direct_pairs:2}
     ],summary:{sessions:0,dropped:0}};
     await model.refresh();
     assert(model.workerOk && !model.sessionTotalsAvailable);
@@ -1787,7 +1787,9 @@ async function main() {
     assert.equal(model.blocked.vpn.length, 1); assert.equal(model.blocked.vpn[0].unblock_in_secs, 0);
     context.apiFetch = async () => ({ ok: false, error: 'fixture unavailable' });
     await model.load(true); model.tick(); assert.equal(model.blocked.vpn.length, 1);
-    assert(html.includes('loaded && !loading && !error && blocked.vpn.length === 0'));
+    assert(!model.vpnAvailable && !model.panelAvailable);
+    assert(html.includes('loaded && !loading && vpnAvailable && blocked.vpn.length === 0'));
+    assert(html.includes('loaded && !loading && panelAvailable && blocked.panel.length === 0'));
     context.apiFetch = async () => ({ ok: true, blocked: { vpn: [], panel: [] } });
     await model.load(); assert.equal(model.blocked.vpn.length, 0); assert.equal(model.error, '');
   });
@@ -1911,7 +1913,7 @@ async function main() {
   await check('dashboard resource colors, chart views and missing samples are honest',()=>{
     const {model,events}=component('dashboard.html','dashboard');
     model.sys={cpu_pct:74.9,mem_pct:75,disk_pct:90,proc:{rss_bytes:180000000},net:{rx_mbps:3,tx_mbps:4},down_mbps:1,up_mbps:2,clients:4};
-    assert.deepEqual(Array.from(model.headerResources,r=>r.tone),['dash-healthy','dash-warning','dash-critical','dash-neutral']);
+    assert.deepEqual(Array.from(model.headerResources,r=>r.tone),['qeli-tone-success','qeli-tone-warning','qeli-tone-critical','qeli-tone-neutral']);
     model.points=[
       {t:100,down_mbps:1,up_mbps:2,wan_rx_mbps:3,wan_tx_mbps:4,cpu_pct:13,mem_pct:68,disk_pct:73,rss_bytes:180000000,clients:4,tunnel_available:true},
       {t:101,down_mbps:0,up_mbps:0,wan_rx_mbps:null,wan_tx_mbps:null,cpu_pct:20,mem_pct:69,disk_pct:74,rss_bytes:181000000,clients:0,tunnel_available:false},
@@ -1928,7 +1930,7 @@ async function main() {
     model.selectChart('vpn');assert.equal((model.chart.primaryPath.match(/M/g)||[]).length,2);
     model.selectChart('wan');assert.equal((model.chart.primaryPath.match(/M/g)||[]).length,2);
     model.sys.cpu_available=false;model.sys.mem_available=false;model.sys.rss_available=false;model.sys.disk_pct=null;
-    assert(model.headerResources.every(r=>r.value==='—' && r.tone==='dash-unknown'));
+    assert(model.headerResources.every(r=>r.value==='—' && r.tone==='qeli-tone-unknown'));
     model.selectChart('invalid');assert.equal(model.chartView,'wan');
   });
   await check('dashboard distinguishes ready listeners, authenticated roaming, recent drops and unknown health',async()=>{
@@ -1946,7 +1948,7 @@ async function main() {
     assert.equal(model.roamingLabel,'3/3');assert.equal(model.profileState(model.profiles[1]),'unavailable');
     assert.equal(model.transportBadge(model.clientTransport({profile:'arbitrary'})),'badge-udp');
     assert.equal(model.transportBadge(model.clientTransport({profile:'tcp-name'})),'badge-tcp');
-    assert.equal(model.transportBadge(model.clientTransport({profile:'missing'})),'badge-off');
+    assert.equal(model.transportBadge(model.clientTransport({profile:'missing'})),'badge-gray');
     assert(html.includes('x-show="c.bandwidth_limit_mbps > 0"'));assert(html.includes(':title="limitLabel(c)"'));
     model.healthRecent=false;assert.equal(model.recentDropsLabel,'—');assert.equal(model.directPairsLabel,'—');
     assert(!model.attention.some(a=>a.message==='recent'));assert(model.attention.some(a=>a.message==='listener failed'));

@@ -4,13 +4,13 @@
   <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-3 mb-5">
     <div class="flex flex-wrap items-center gap-3">
       <!-- View toggle -->
-      <div class="segmented dui-join" role="group" aria-label="Configuration editor view">
-        <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :disabled="action || loading || saving || restarting" :aria-pressed="view==='form'"
+      <div class="qeli-tabs" role="group" aria-label="Configuration editor view">
+        <button class="qeli-tab" type="button" :disabled="action || loading || saving || restarting" :aria-pressed="view==='form'"
           @click="switchView('form')">Form</button>
-        <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :disabled="action || loading || saving || restarting" :aria-pressed="view==='raw'"
+        <button class="qeli-tab" type="button" :disabled="action || loading || saving || restarting" :aria-pressed="view==='raw'"
           @click="switchView('raw')">INI</button>
       </div>
-      <div x-show="dirty" class="badge dui-badge dui-badge-sm" style="background:#422006;color:#fbbf24">● Unsaved changes</div>
+      <div x-show="dirty" class="badge dui-badge dui-badge-sm badge-warning">● Unsaved changes</div>
       <div x-show="loading" class="w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
     </div>
     <div class="flex flex-wrap items-center gap-2">
@@ -24,14 +24,14 @@
       <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="applyRestart()" :disabled="action || !loaded || loading || saving || restarting"
          :title="qeliT(dirty ? 'Save changes and confirm any required restart' : 'Restart the server and disconnect active VPN sessions')">
         <div x-show="restarting" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
-        <svg x-show="!restarting" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+        <span x-show="!restarting" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
         <span x-text="restarting ? 'Restarting…' : ((dirty || needsFullRestart) ? 'Apply & Restart' : 'Restart server')"></span>
       </button>
     </div>
   </div>
 
-  <div x-show="loadError" x-cloak class="card p-4 mb-5 text-red-300 dui-card" role="alert" x-text="loadError"></div>
-  <div x-show="loaded && defaultsError" x-cloak class="card p-4 mb-5 text-red-300 dui-card" role="alert" x-text="defaultsError"></div>
+  <div x-show="loadError" x-cloak class="qeli-notice" data-kind="error" role="alert" x-text="loadError"></div>
+  <div x-show="loaded && defaultsError" x-cloak class="qeli-notice" data-kind="error" role="alert" x-text="defaultsError"></div>
   <div x-show="loaded && needsFullRestart" x-cloak class="card p-4 mb-5 text-sm dui-card" role="status">
     <strong>Full Qeli restart pending.</strong>
     <span>Use Apply &amp; Restart on systemd, or restart the entire container.</span>
@@ -39,7 +39,7 @@
 
   <!-- Restart hint -->
   <div class="flex items-start gap-3 p-4 rounded-xl mb-5 text-sm" style="background:linear-gradient(180deg,rgba(74,158,255,.06),transparent),var(--bg-2);border:1px solid rgba(74,158,255,.22)">
-    <svg class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+    <span class="qeli-icon qeli-icon-info w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" aria-hidden="true"></span>
     <span style="color:var(--txt-mut)">Saving applies compatible changes immediately. If other changes require a restart, the panel asks before disconnecting active sessions.</span>
   </div>
 
@@ -52,13 +52,13 @@
         <div class="config-profile-nav-heading">
           <span class="config-profile-nav-title">Settings</span>
         </div>
-        <button type="button" class="config-profile-add dui-card" @click="addProfile()" :disabled="action || !defaultProfile || loading || saving || restarting" title="Add profile">
-          <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
+        <button type="button" class="btn btn-primary btn-sm dui-btn dui-btn-sm dui-btn-primary config-profile-add" @click="addProfile()" :disabled="action || !defaultProfile || loading || saving || restarting" title="Add profile">
+          <span class="qeli-icon qeli-icon-plus w-4 h-4 flex-shrink-0" aria-hidden="true"></span>
           <span>Add profile</span>
         </button>
       </div>
       <div class="config-profile-nav-body" role="group" aria-label="Configuration sections">
-        <button type="button" class="config-profile-tab config-profile-global dui-card"
+        <button type="button" class="config-profile-tab config-profile-global qeli-option"
           :class="activeTab === '__global' ? 'active' : ''"
           :aria-pressed="activeTab === '__global'"
           @click="activeTab = '__global'">
@@ -67,13 +67,12 @@
         </button>
         <span class="config-profile-separator" aria-hidden="true" x-show="(cfg.profiles || []).length > 0"></span>
         <template x-for="(p, i) in cfg.profiles || []" :key="i">
-          <button type="button" class="config-profile-tab dui-card"
+          <button type="button" class="config-profile-tab qeli-option"
             :class="activeTab === i ? 'active' : ''"
             :aria-pressed="activeTab === i"
             :title="p.name || qeliTf('Profile {}', i+1)"
             @click="activeTab = i">
-            <span class="transport-kind" :class="p.bind.transport === 'udp' ? 'transport-kind-udp' : 'transport-kind-tcp'"
-              x-text="p.bind.transport === 'udp' ? 'UDP' : 'TCP'"></span>
+            <span class="badge dui-badge dui-badge-sm" :class="protocolBadge(p.bind.transport)" x-text="protocolLabel(p.bind.transport)" data-i18n-skip></span>
             <span class="config-profile-tab-name" x-text="p.name || qeliTf('Profile {}', i+1)" data-i18n-skip></span>
             <span x-show="p.enabled === false" class="badge badge-off dui-badge dui-badge-sm" style="font-size:.6rem">off</span>
           </button>
@@ -208,7 +207,7 @@
           </div>
 
           <!-- Require pinned server key -->
-          <div class="field-toggle pt-3 border-t border-[#21314e]">
+          <div class="field-toggle pt-3 border-t qeli-divider">
             <button type="button" role="switch" :aria-checked="(cfg.auth.require_client_key_proof) ? 'true' : 'false'" aria-labelledby="config-auth-require-client-key-proof-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.auth.require_client_key_proof = !cfg.auth.require_client_key_proof, markDirty()]"></button>
             <div>
               <div id="config-auth-require-client-key-proof-label" class="text-sm font-medium text-white">Require pinned server key</div>
@@ -225,7 +224,7 @@
             </div>
           </div>
 
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Brute-force protection — VPN authentication</div>
             <p class="field-desc mb-3">Locks out source IPs after repeated failed VPN logins. Independent of the web-panel login policy (set in the Web UI card below).</p>
             <div class="field-toggle mb-3">
@@ -433,7 +432,7 @@
             </div>
 
             <!-- Panel-login brute-force (independent of the VPN-auth policy) -->
-            <div class="col-span-3 pt-3 mt-1 border-t border-[#21314e]">
+            <div class="col-span-3 pt-3 mt-1 border-t qeli-divider">
               <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Brute-force protection — panel login</div>
               <p class="field-desc mb-3">Locks out source IPs after repeated failed admin logins to this panel. Separate from the VPN-auth policy (Authentication card).</p>
               <div class="field-toggle mb-3">
@@ -962,7 +961,7 @@
           </div>
 
           <!-- Advertised (pushed) routes -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <label class="field-label">Pushed routes</label>
             <p class="field-desc">Routes advertised to clients — they install them automatically (e.g. reach a LAN behind the server)</p>
             <div class="space-y-2 mt-1.5">
@@ -1106,7 +1105,7 @@
         <div id="sec-dhcp" class="card p-5 space-y-4 cfg-anchor dui-card" x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
           <div class="section-hdr">DHCP Server <span class="text-xs font-normal text-slate-500 ml-2">(for a local server-side TAP segment)</span></div>
           <div class="flex items-start gap-3 p-3 rounded-lg text-xs" style="background:var(--bg-2);border:1px solid var(--line);color:var(--txt-mut)">
-            <svg class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            <span class="qeli-icon qeli-icon-info w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" aria-hidden="true"></span>
             <span>qeli sessions receive their authenticated addresses from the built-in <strong class="text-white">IP pool</strong> (the <span class="font-mono">Pool</span> section above — <span class="font-mono">VPN subnet (CIDR)</span> / static reservations), <strong>not</strong> from DHCP. Enable this DHCPv4 server only for other devices on a local server-side TAP segment. It does not turn qeli into a transparent Ethernet bridge between sessions. Leave it off for normal TUN and qeli-client TAP profiles.</span>
           </div>
           <div class="field-toggle mb-2">
@@ -1190,7 +1189,7 @@
             </div>
 
             <!-- AmneziaWG junk: TCP obfs, or any UDP wire mode -->
-            <div x-show="cfg.profiles[activeTab].obfuscation.mode === 'obfs' || cfg.profiles[activeTab].bind.transport === 'udp'" class="mt-4 pt-3 border-t border-[#21314e]">
+            <div x-show="cfg.profiles[activeTab].obfuscation.mode === 'obfs' || cfg.profiles[activeTab].bind.transport === 'udp'" class="mt-4 pt-3 border-t qeli-divider">
               <div class="field-toggle">
                 <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.awg.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-awg-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.awg.enabled = !cfg.profiles[activeTab].obfuscation.awg.enabled, markDirty()]"></button>
                 <div>
@@ -1219,7 +1218,7 @@
           </div>
 
           <!-- TLS masking -->
-          <div class="pt-3 border-t border-[#21314e]" x-show="showsFakeTlsName || showsRealitySettings">
+          <div class="pt-3 border-t qeli-divider" x-show="showsFakeTlsName || showsRealitySettings">
             <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">TLS Masking</div>
             <div class="grid grid-cols-2 gap-4" x-show="showsFakeTlsName">
               <div>
@@ -1289,7 +1288,7 @@
                     <div class="flex flex-wrap gap-2">
                       <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[ensureReality(activeTab), cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.push(''), markDirty()]">+ Add short_id</button>
                       <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[ensureReality(activeTab), cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.push(randomHex(16)), markDirty()]">
-                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                        <span class="qeli-icon qeli-icon-bolt w-3 h-3" aria-hidden="true"></span>
                         Generate
                       </button>
                     </div>
@@ -1300,7 +1299,7 @@
           </div>
 
           <!-- Padding -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.padding.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-padding-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.padding.enabled = !cfg.profiles[activeTab].obfuscation.padding.enabled, markDirty()]"></button>
               <div>
@@ -1333,7 +1332,7 @@
           </div>
 
           <!-- Heartbeat -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.heartbeat.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-heartbeat-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.heartbeat.enabled = !cfg.profiles[activeTab].obfuscation.heartbeat.enabled, markDirty()]"></button>
               <div>
@@ -1361,7 +1360,7 @@
           </div>
 
           <!-- Fragmentation -->
-          <div class="pt-3 border-t border-[#21314e]" x-show="showsTlsFragmentation">
+          <div class="pt-3 border-t qeli-divider" x-show="showsTlsFragmentation">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.fragmentation.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-fragmentation-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.fragmentation.enabled = !cfg.profiles[activeTab].obfuscation.fragmentation.enabled, markDirty()]"></button>
               <div>
@@ -1386,7 +1385,7 @@
           </div>
 
           <!-- Reality HTTP/2 carrier -->
-          <div class="pt-3 border-t border-[#21314e]" x-show="showsRealityHttp2">
+          <div class="pt-3 border-t qeli-divider" x-show="showsRealityHttp2">
             <div class="field-toggle mb-3">
               <div>
                 <div class="text-sm font-medium text-white">Reality HTTP/2 carrier</div>
@@ -1396,7 +1395,7 @@
           </div>
 
           <!-- Traffic normalization -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-normalization-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled = !cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled, markDirty()]"></button>
               <div>
@@ -1429,7 +1428,7 @@
           </div>
 
           <!-- Traffic shaping (idle cover traffic) -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-shaping-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled = !cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled, markDirty()]"></button>
               <div>
@@ -1464,7 +1463,7 @@
                 <label for="config-profile-obfuscation-traffic-shaping-max-size" class="field-label">Cover size max (bytes)</label>
                 <input id="config-profile-obfuscation-traffic-shaping-max-size" class="inp dui-input dui-input-sm" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.max_size" @input="markDirty()">
               </div>
-              <div class="col-span-2 flex items-start gap-3 pt-2 border-t border-[#21314e]">
+              <div class="col-span-2 flex items-start gap-3 pt-2 border-t qeli-divider">
                 <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-shaping-stealth-label" class="toggle-wrap mt-0.5 dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth = !cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth, markDirty()]"></button>
                 <div>
                   <div id="config-profile-obfuscation-traffic-shaping-stealth-label" class="text-sm font-medium text-white">Stealth — trade speed for DPI cover</div>
@@ -1576,7 +1575,7 @@
           </section>
 
           <!-- Anti-fingerprinting -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-anti-fingerprinting-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled = !cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled, markDirty()]"></button>
               <div>
@@ -1598,7 +1597,7 @@
           </div>
 
           <!-- QUIC (UDP-only masking — hidden on TCP profiles, #11) -->
-          <div class="pt-3 border-t border-[#21314e]" x-show="profileUsesTransport('udp')">
+          <div class="pt-3 border-t qeli-divider" x-show="profileUsesTransport('udp')">
             <div class="field-toggle">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.quic.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-quic-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.quic.enabled = !cfg.profiles[activeTab].obfuscation.quic.enabled, markDirty()]"></button>
               <div>
@@ -1715,7 +1714,7 @@
 
   <!-- ═══ RAW INI VIEW ═══ -->
   <div x-show="view === 'raw'" x-cloak class="card overflow-hidden dui-card">
-    <div class="flex items-center justify-between px-5 py-3 border-b border-[#21314e]">
+    <div class="flex items-center justify-between px-5 py-3 border-b qeli-divider">
       <span id="config-ini-label" class="text-xs font-medium text-slate-400 font-mono">on-disk INI — verbatim, comments preserved</span>
       <span class="text-xs text-slate-600 font-mono" x-text="rawPath"></span>
     </div>
@@ -1733,18 +1732,18 @@
   </div>
 
   <!-- Private, bounded pre-save config history. -->
-  <div x-cloak x-show="historyOpen" class="modal-bg" @click.self="closeHistory()" @keydown.escape.window="closeHistory()">
-    <div class="modal dui-card" @click.stop style="max-width:680px" role="dialog" aria-modal="true" aria-labelledby="config-history-title">
-      <div class="flex items-center justify-between gap-3 px-6 pt-5 pb-4" style="border-bottom:1px solid var(--line)">
+  <dialog x-cloak class="qeli-dialog qeli-dialog-lg dui-card" aria-labelledby="config-history-title" x-effect="syncDialog($el, historyOpen)" @cancel.prevent="closeHistory()" @click.self="closeHistory()">
+    <div class="qeli-dialog-panel" @click.stop>
+      <div class="qeli-dialog-header">
         <div>
           <h3 id="config-history-title" class="text-base font-semibold text-white">Configuration history</h3>
           <p class="text-xs mt-1" style="color:var(--txt-dim)">Private snapshots created before panel writes; newest ten are retained.</p>
         </div>
         <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeHistory()" :disabled="action" :aria-label="qeliT('Close')">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+          <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
         </button>
       </div>
-      <div class="p-6 max-h-[70vh] overflow-y-auto">
+      <div class="qeli-dialog-body">
         <div x-show="historyError" role="alert" class="text-sm text-red-300 mb-3" x-text="historyError"></div>
         <button x-show="historyError" class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" @click="openHistory()" :disabled="action || historyLoading">Reload</button>
         <div x-show="historyLoading" class="text-sm" style="color:var(--txt-mut)">Loading history…</div>
@@ -1754,7 +1753,7 @@
             <div class="flex items-center justify-between gap-4 p-3 rounded-lg" style="background:var(--bg-2);border:1px solid var(--line)">
               <div class="min-w-0">
                 <div class="text-sm text-white" x-text="historyTime(entry.created)"></div>
-                <div class="text-[11px] font-mono truncate" style="color:var(--txt-dim)" x-text="entry.revision.slice(0,12) + ' · ' + fmt(entry.bytes)"></div>
+                <div class="qeli-caption font-mono truncate" style="color:var(--txt-dim)" x-text="entry.revision.slice(0,12) + ' · ' + fmt(entry.bytes)"></div>
               </div>
               <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="restoreHistory(entry)" :disabled="action || dirty || hasReservationDraft() || historyRestoring===entry.id">
                 <span x-text="qeliT(historyRestoring===entry.id ? 'Restoring…' : 'Restore')"></span>
@@ -1764,7 +1763,7 @@
         </div>
       </div>
     </div>
-  </div>
+  </dialog>
 
 </div>
 

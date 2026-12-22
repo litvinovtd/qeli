@@ -14,97 +14,15 @@
 <!-- i18n: same DOM-translation layer + language dropdown as the main panel. -->
 <script defer src="assets/i18n.js"></script>
 <link rel="stylesheet" href="assets/app.css">
-<style>
-  :root{
-    --bg:#080b14; --bg-card:#111a2e; --bg-2:#0d1322;
-    --line:rgba(120,150,210,.14); --txt:#e8edf7; --txt-mut:#93a2c0; --txt-dim:#6b7a9b;
-    --blue:#4a9eff; --blue-2:#6fb7ff; --green:#00e676; --red:#ff5d6c;
-    --glow-blue:0 0 40px -10px rgba(74,158,255,.55);
-  }
-  html[data-theme=light]{
-    --bg:#f3f6fb; --bg-card:#fff; --bg-2:#eaeef6;
-    --line:rgba(31,58,110,.16); --txt:#101a2c; --txt-mut:#475569; --txt-dim:#64748b;
-    --blue:#2f7fe6; --blue-2:#1d6fe0; --red:#b91c1c; --glow-blue:0 8px 24px -12px rgba(47,127,230,.45);
-  }
-  html[data-theme=light] .bg-grid{ display:none }
-  html[data-theme=light] .bg-glow{ opacity:.12 }
-  html[data-theme=light] .card{ box-shadow:0 24px 60px -20px rgba(15,26,44,.28) }
-  *{margin:0;padding:0;box-sizing:border-box}
-  body{
-    font-family:'Inter',system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--txt);
-    min-height:100vh; min-height:100dvh; display:grid; place-items:center; padding:64px 20px 24px;
-    -webkit-font-smoothing:antialiased; overflow-x:hidden; position:relative;
-  }
-  .bg-grid{ position:fixed; inset:0; z-index:0; pointer-events:none;
-    background:
-      linear-gradient(rgba(74,158,255,.04) 1px,transparent 1px) 0 0/52px 52px,
-      linear-gradient(90deg,rgba(74,158,255,.04) 1px,transparent 1px) 0 0/52px 52px,
-      radial-gradient(ellipse 70% 50% at 50% 0%,#11203b 0%,var(--bg) 60%);
-    mask-image:radial-gradient(ellipse 80% 70% at 50% 30%,#000 30%,transparent 85%); }
-  .bg-glow{ position:fixed; z-index:0; border-radius:50%; filter:blur(90px); opacity:.5; pointer-events:none; }
-  .bg-glow--1{ top:-120px; left:50%; transform:translateX(-60%); width:480px; height:420px; background:radial-gradient(circle,rgba(74,158,255,.45),transparent 70%); }
-  .bg-glow--2{ bottom:-160px; right:10%; width:420px; height:420px; background:radial-gradient(circle,rgba(0,230,118,.22),transparent 70%); }
-
-  .card{
-    position:relative; z-index:1; width:100%; max-width:380px;
-    background:linear-gradient(180deg,rgba(255,255,255,.02),transparent),var(--bg-card);
-    border:1px solid var(--line); border-radius:18px; padding:34px 30px 30px;
-    box-shadow:0 30px 80px -24px rgba(0,0,0,.7);
-  }
-  .brand{ display:flex; flex-direction:column; align-items:center; gap:14px; margin-bottom:26px; }
-  .brand svg{ filter:drop-shadow(0 0 10px rgba(74,158,255,.45)); }
-  .brand h1{ font-size:20px; font-weight:800; letter-spacing:-.02em; line-height:1.2; }
-  .brand p{ font-size:13px; color:var(--txt-dim); margin-top:5px; }
-
-  label{ display:block; font-size:12px; font-weight:600; color:var(--txt-mut); margin-bottom:6px; }
-  .field{ margin-bottom:16px; }
-  input{
-    width:100%; background:var(--bg-2); border:1px solid var(--line); border-radius:10px;
-    padding:12px 13px; font-size:14px; color:var(--txt); outline:none; font-family:inherit;
-    transition:border-color .15s, box-shadow .15s;
-  }
-  input:focus{ border-color:rgba(74,158,255,.55); box-shadow:0 0 0 3px rgba(74,158,255,.12); }
-  input::placeholder{ color:var(--txt-dim); opacity:1; }
-  /* Keep Chrome/Safari autofill on-theme — no cream-yellow fields. */
-  input:-webkit-autofill,
-  input:-webkit-autofill:hover,
-  input:-webkit-autofill:focus,
-  input:-webkit-autofill:active{
-    -webkit-text-fill-color:var(--txt);
-    -webkit-box-shadow:0 0 0 1000px var(--bg-2) inset;
-    box-shadow:0 0 0 1000px var(--bg-2) inset;
-    caret-color:var(--txt); border:1px solid var(--line);
-    transition:background-color 9999s ease-out 0s;
-  }
-  input:-webkit-autofill:focus{ border-color:rgba(74,158,255,.55); }
-
-  :where(#loginForm) > button{
-    width:100%; margin-top:16px; padding:12px; border:none; border-radius:10px; cursor:pointer;
-    font-family:inherit; font-size:14px; font-weight:700; color:#fff;
-    background:linear-gradient(110deg,#2268c2,#1754ad); box-shadow:var(--glow-blue);
-    transition:box-shadow .2s, opacity .2s; display:flex; align-items:center; justify-content:center; gap:8px;
-  }
-  :where(#loginForm) > button:hover:not(:disabled){ box-shadow:0 0 46px -6px rgba(74,158,255,.7); }
-  :where(#loginForm) > button:disabled{ opacity:.6; cursor:not-allowed; }
-  .spin{ width:15px; height:15px; border:2px solid rgba(255,255,255,.5); border-top-color:transparent; border-radius:50%; animation:spin .7s linear infinite; }
-  @keyframes spin{ to{ transform:rotate(360deg); } }
-
-  .err{
-    display:none; margin-bottom:16px; padding:10px 12px; border-radius:9px; font-size:13px;
-    background:rgba(255,93,108,.1); border:1px solid rgba(255,93,108,.3); color:var(--red);
-  }
-  .err.show{ display:block; }
-  .foot{ margin-top:20px; text-align:center; font-size:11px; color:var(--txt-dim); }
-</style>
 </head>
-<body>
+<body class="qeli-login">
 <div class="bg-grid"></div>
 <div class="bg-glow bg-glow--1"></div>
 <div class="bg-glow bg-glow--2"></div>
 <!-- The same compact language choices as the sidebar; no form submission. -->
 <div class="sidebar-choice-group login-language-controls" data-qeli-language-controls role="group" aria-label="Language"></div>
 
-<form class="card dui-card" id="loginForm" method="post" action="api/login" autocomplete="on">
+<form class="card dui-card qeli-login-card" id="loginForm" method="post" action="api/login" autocomplete="on">
   <div class="brand">
     <svg width="48" height="48" viewBox="0 0 120 120" fill="none">
       <circle cx="54" cy="54" r="30" stroke="#4a9eff" stroke-width="11" fill="none"/>
@@ -118,19 +36,19 @@
     </div>
   </div>
 
-  <div class="err" id="err" role="alert"></div>
+  <div class="err qeli-notice" data-kind="error" id="err" role="alert"></div>
   <noscript><p>JavaScript is required to sign in to the panel.</p></noscript>
 
   <div class="field">
-    <label for="username">Username</label>
-    <input class="dui-input dui-input-sm" id="username" name="username" type="text" placeholder="admin" autocomplete="username" autofocus required>
+    <label class="field-label" for="username">Username</label>
+    <input class="inp dui-input dui-input-sm" id="username" name="username" type="text" placeholder="admin" autocomplete="username" autofocus required>
   </div>
   <div class="field">
-    <label for="password">Password</label>
+    <label class="field-label" for="password">Password</label>
     <input class="dui-input dui-input-sm" id="password" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required>
   </div>
 
-  <button class="dui-btn dui-btn-sm dui-btn-primary" type="submit" id="btn" disabled>
+  <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" type="submit" id="btn" disabled>
     <span id="btnText">Sign in</span>
     <span class="spin" id="btnSpin" style="display:none"></span>
   </button>

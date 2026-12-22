@@ -1,8 +1,8 @@
 <div class="api-access" x-data="apiAccessPage" @change.window="languageChanged()" x-cloak>
   <div class="api-page-toolbar">
-    <div class="segmented dui-join" role="group" aria-label="API">
-      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'tokens'" @click="showTokens()">API tokens</button>
-      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'methods'" @click="showMethods()">Methods</button>
+    <div class="qeli-tabs" role="group" aria-label="API">
+      <button class="qeli-tab" type="button" :aria-pressed="view === 'tokens'" @click="showTokens()">API tokens</button>
+      <button class="qeli-tab" type="button" :aria-pressed="view === 'methods'" @click="showMethods()">Methods</button>
     </div>
     <div class="api-base">
       <span>Base URL</span>
@@ -121,7 +121,7 @@
       <ul role="list" class="api-method-list" x-show="filteredMethods.length">
         <template x-for="entry in filteredMethods" :key="methodKey(entry)">
           <li>
-            <button type="button" class="api-method-button dui-btn dui-btn-sm dui-btn-ghost" :aria-current="isSelected(entry) ? 'true' : null"
+            <button type="button" class="api-method-button qeli-option dui-btn dui-btn-sm dui-btn-ghost" :aria-current="isSelected(entry) ? 'true' : null"
                     @click="selectMethod(entry)">
               <span class="api-verb" :data-method="entry.method" x-text="entry.method" data-i18n-skip></span>
               <code class="api-path" x-text="relativePath(entry)" data-i18n-skip></code>

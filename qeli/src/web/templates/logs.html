@@ -1,8 +1,8 @@
 <div x-data="logsPage">
   <div class="panel-toolbar mb-4">
-    <div class="segmented dui-join" role="group" aria-label="Log contents">
-      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="logView === 'logs'" @click="showLogs()">Server log</button>
-      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="logView === 'operations'" @click="showOperations()">Administrative actions</button>
+    <div class="qeli-tabs" role="group" aria-label="Log contents">
+      <button class="qeli-tab" type="button" :aria-pressed="logView === 'logs'" @click="showLogs()">Server log</button>
+      <button class="qeli-tab" type="button" :aria-pressed="logView === 'operations'" @click="showOperations()">Administrative actions</button>
     </div>
   </div>
   <div x-show="logView === 'operations'">
@@ -19,18 +19,18 @@
       </div>
       <button type="button" class="btn btn-ghost btn-sm ml-auto dui-btn dui-btn-sm dui-btn-ghost" @click="loadOperations()" :disabled="operationsLoading">
         <div x-show="operationsLoading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
-        <svg x-show="!operationsLoading" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+        <span x-show="!operationsLoading" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
         Refresh
       </button>
     </div>
-    <section class="card dui-card" aria-labelledby="operations-title">
-      <header class="px-4 py-3 border-b border-[#21314e]">
+    <section class="qeli-list-surface" aria-labelledby="operations-title">
+      <header class="px-4 py-3 border-b qeli-divider">
         <h2 id="operations-title" class="font-semibold">Administrative actions</h2>
       </header>
       <p class="px-4 py-3 text-xs text-slate-400" role="status" x-show="operationsLoading">Loading…</p>
       <p class="px-4 py-3 text-xs text-red-400" role="alert" x-show="operationsError" x-text="qeliT(operationsError)"></p>
       <p class="px-4 py-3 text-xs text-slate-400" x-show="!operationsLoading && !operationsError && !filteredOperations.length">No matching actions</p>
-      <ul class="divide-y border-[#21314e]" role="list">
+      <ul class="divide-y qeli-divider" role="list">
         <template x-for="(entry, index) in pagedOperations" :key="safeOperationPage + ':' + index + ':' + entry.at + ':' + entry.action + ':' + entry.target">
           <li class="px-4 py-3 text-xs">
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -59,9 +59,9 @@
           </li>
         </template>
       </ul>
-      <div x-show="filteredOperations.length > 0" class="users-pagination flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between border-t border-[#21314e]">
+      <div x-show="filteredOperations.length > 0" class="qeli-pagination flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between border-t qeli-divider">
         <span class="text-xs" style="color:var(--txt-dim)" x-text="operationRangeLabel" data-i18n-skip></span>
-        <div class="users-pagination-buttons" role="navigation" aria-label="Administrative actions pages">
+        <div class="qeli-pagination-controls" role="navigation" aria-label="Administrative actions pages">
           <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setOperationPage(safeOperationPage - 1)" :disabled="safeOperationPage <= 1">Previous</button>
           <span class="text-xs tabular-nums" style="color:var(--txt-mut)" x-text="operationPageLabel"></span>
           <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setOperationPage(safeOperationPage + 1)" :disabled="safeOperationPage >= operationPageCount">Next</button>
@@ -92,7 +92,7 @@
       </label>
       <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
         <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
-        <svg x-show="!loading" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+        <span x-show="!loading" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
         Refresh
       </button>
       <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="scrollBottom()">
@@ -125,17 +125,17 @@
     </div>
   </div>
 
-  <div x-show="error" role="alert" class="text-xs text-red-400 mb-3" x-text="error"></div>
+  <div x-show="error" role="alert" class="qeli-notice-inline" data-kind="error" x-text="error"></div>
 
   <!-- Log output -->
-  <div class="card overflow-hidden dui-card" style="font-family:'JetBrains Mono','Fira Code',monospace">
+  <div class="card overflow-hidden dui-card font-mono">
     <div id="log-container" class="overflow-auto" style="height:calc(100vh - 260px);background:var(--log-bg);padding:12px 0">
       <div x-show="loaded && !loading && !error && filtered.length === 0" class="text-center text-slate-600 text-sm py-12">
         No log entries match the current filter
       </div>
       <template x-for="line in filtered" :key="line.index">
         <div class="flex hover:bg-white/5 group px-3 py-0.5" style="min-height:22px">
-          <div class="w-7 text-slate-700 text-right mr-3 flex-shrink-0 text-[10px] leading-[22px]" x-text="line.index + 1"></div>
+          <div class="w-7 text-slate-700 text-right mr-3 flex-shrink-0 qeli-caption leading-[22px]" x-text="line.index + 1"></div>
           <div class="flex-1 text-[11.5px] leading-[22px] whitespace-pre-wrap break-all"
             :class="lineColor(line.text)" x-text="line.text"></div>
         </div>

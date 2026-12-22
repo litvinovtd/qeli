@@ -1,5 +1,5 @@
 <div x-data="dashboard" class="dashboard-console" @qeli-dashboard-chart.window="selectChart($event.detail)" @qeli-dashboard-restore.window="chooseRestore()">
-  <div x-show="loadError" role="alert" class="card p-3 mb-4 text-xs text-red-400 dui-card" x-text="loadError"></div>
+  <div x-show="loadError" role="alert" class="qeli-notice" data-kind="error" x-text="loadError"></div>
   <div x-show="restoreIssue" role="alert" class="card p-3 mb-4 text-sm text-red-400 dui-card">
     <strong>Restore may be partially applied. Check the current files before retrying or restarting.</strong>
     <p x-text="restoreIssueMessage"></p>
@@ -21,8 +21,8 @@
     <a class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" href="api/backup">Backup</a>
     <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" type="button" :disabled="restoreBusy" @click="chooseRestore()">Restore</button>
   </div>
-  <div class="dash-summary" role="status">
-    <span class="dash-service-state" :class="serviceTone"><i class="dash-dot" aria-hidden="true"></i><strong x-text="serviceLabel"></strong></span>
+  <div class="qeli-summary dash-summary" role="status">
+    <span class="dash-service-state" :class="serviceTone"><i class="qeli-dot" aria-hidden="true"></i><strong x-text="serviceLabel"></strong></span>
     <span>Sessions <strong x-text="sessionCountLabel"></strong></span>
     <span>Profiles <strong x-text="readyProfilesLabel" :title="qeliT('Ready listeners / enabled profiles')"></strong></span>
     <button type="button" @click="selectConnections('peers')">Direct pairs <strong x-text="directPairsLabel"></strong></button>
@@ -56,7 +56,7 @@
             <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :class="chartView === resource.key ? 'dash-active-choice' : ''" :aria-pressed="chartView === resource.key" @click="selectChart(resource.key)" x-text="resource.label" data-i18n-skip></button>
           </template>
         </div>
-        <p x-show="metricsErr" class="dash-inline-warning" role="status">Metrics unavailable</p>
+        <p x-show="metricsErr" class="qeli-notice-inline" role="status">Metrics unavailable</p>
         <div class="dash-chart-body">
           <div class="dash-chart-axis" aria-hidden="true">
             <template x-for="tick in chart.ticks" :key="tick"><span x-text="tick" data-i18n-skip></span></template>
@@ -73,10 +73,10 @@
         <div class="dash-chart-footer" x-text="chart.caption"></div>
       </section>
       <section class="dash-section" aria-labelledby="dash-profile-title">
-        <div class="dash-section-heading"><h2 id="dash-profile-title">Profiles</h2><a href="transport" class="dash-link">Transport status</a></div>
-        <p x-show="healthError" role="status" class="dash-inline-warning" x-text="qeliT(healthError)"></p>
+        <div class="dash-section-heading"><h2 id="dash-profile-title">Profiles</h2><a href="transport" class="qeli-link">Transport status</a></div>
+        <p x-show="healthError" role="status" class="qeli-notice-inline" x-text="qeliT(healthError)"></p>
         <div class="overflow-x-auto">
-          <table class="dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Profiles">
+          <table class="qeli-table dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Profiles">
             <thead role="rowgroup"><tr role="row">
               <th class="tbl-th" scope="col">Profile</th><th class="tbl-th" scope="col">Listener</th><th class="tbl-th" scope="col">State</th>
               <th class="tbl-th text-right" scope="col">Sessions</th><th class="tbl-th text-right" scope="col">Direct pairs</th>
@@ -89,7 +89,7 @@
                     <a :href="profileLink(p.name)" class="dash-profile-link"><span class="badge dui-badge dui-badge-sm" :class="transportBadge(p.bind.transport)" x-text="p.bind.transport.toUpperCase()" data-i18n-skip></span><strong x-text="p.name" data-i18n-skip></strong></a>
                   </td>
                   <td class="tbl-td" role="cell" data-label="Listener" x-text="listenerLabel(p)" data-i18n-skip></td>
-                  <td class="tbl-td" role="cell" data-label="State"><span class="dash-state" :class="profileTone(p)"><i class="dash-dot" aria-hidden="true"></i><span x-text="profileStateLabel(p)"></span></span></td>
+                  <td class="tbl-td" role="cell" data-label="State"><span class="qeli-state" :class="profileTone(p)"><i class="qeli-dot" aria-hidden="true"></i><span x-text="profileStateLabel(p)"></span></span></td>
                   <td class="tbl-td text-right" role="cell" data-label="Sessions" x-text="profileSessions(p)"></td>
                   <td class="tbl-td text-right" role="cell" data-label="Direct pairs" x-text="profilePairs(p)"></td>
                   <td class="tbl-td text-right" role="cell" data-label="Roaming" x-text="profileRoaming(p)" :title="roamingProfileSummary(p)" data-i18n-skip></td>
@@ -98,16 +98,16 @@
               </template>
             </tbody>
           </table>
-          <p x-show="!profiles.length && loaded" class="dash-empty">No profiles</p>
+          <p x-show="!profiles.length && loaded" class="qeli-empty">No profiles</p>
         </div>
       </section>
 
   <section class="dash-section dash-connections" aria-label="Connections">
     <div class="dash-connection-toolbar">
-    <div class="dash-section-heading dash-connection-tabs" role="group" aria-label="Connection view">
-      <button type="button" class="dash-tab" :aria-pressed="connectionView === 'inbound'" @click="selectConnections('inbound')"><span>Incoming</span> <strong x-text="sessionCountLabel"></strong></button>
-      <button type="button" class="dash-tab" :aria-pressed="connectionView === 'outbound'" @click="selectConnections('outbound')"><span>Outgoing</span> <strong x-text="outboundCountLabel"></strong></button>
-      <button type="button" class="dash-tab" :aria-pressed="connectionView === 'peers'" @click="selectConnections('peers')"><span>Direct pairs</span> <strong x-text="directPairsLabel"></strong></button>
+    <div class="dash-section-heading qeli-tabs dash-connection-tabs" role="group" aria-label="Connection view">
+      <button type="button" class="qeli-tab" :aria-pressed="connectionView === 'inbound'" @click="selectConnections('inbound')"><span>Incoming</span> <strong x-text="sessionCountLabel"></strong></button>
+      <button type="button" class="qeli-tab" :aria-pressed="connectionView === 'outbound'" @click="selectConnections('outbound')"><span>Outgoing</span> <strong x-text="outboundCountLabel"></strong></button>
+      <button type="button" class="qeli-tab" :aria-pressed="connectionView === 'peers'" @click="selectConnections('peers')"><span>Direct pairs</span> <strong x-text="directPairsLabel"></strong></button>
     </div>
     <div class="dash-filters dash-inbound-filters" x-show="connectionView === 'inbound'">
       <div class="flex items-center gap-3">
@@ -127,7 +127,7 @@
         </select>
         <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
           <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
-          <svg x-show="!loading" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          <span x-show="!loading" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
           Refresh
         </button>
       </div>
@@ -135,13 +135,13 @@
     </div>
     <div x-show="connectionView === 'inbound'">
 
-    <div x-show="loaded && !loading && !loadError && clients.length === 0" class="dash-empty">
+    <div x-show="loaded && !loading && !loadError && clients.length === 0" class="qeli-empty">
       <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8z"/></svg>
       <span x-text="(totalClients || search.trim() || filterProfile) ? 'No matching clients' : 'No clients connected'"></span>
     </div>
 
     <div class="overflow-x-auto" x-show="clients.length > 0">
-    <table role="table" aria-label="Connected Clients" class="dash-table w-full responsive-table responsive-sessions dui-table dui-table-sm">
+    <table role="table" aria-label="Connected Clients" class="qeli-table dash-table w-full responsive-table responsive-sessions dui-table dui-table-sm">
       <thead role="rowgroup">
         <tr role="row">
           <th scope="col" role="columnheader" class="tbl-th">Username</th>
@@ -169,12 +169,12 @@
             </td>
             <td class="tbl-td" role="cell" data-label="Profile">
               <span class="badge dui-badge dui-badge-sm" style="max-width:100%" :class="transportBadge(clientTransport(c))" :title="c.profile">
-                <span class="dash-long-name" x-text="c.profile"></span>
+                <span class="qeli-name" x-text="c.profile"></span>
               </span>
               <span x-show="(c.streams || 1) > 1" class="text-xs text-slate-500 ml-1" :title="qeliTf('{} bonded streams', c.streams)" x-text="'×' + c.streams"></span>
             </td>
-            <td class="tbl-td dash-address" x-text="clientAddresses(c)" role="cell" data-label="IP Address"></td>
-            <td class="tbl-td dash-address" x-text="c.peer || '—'" role="cell" data-label="Peer"></td>
+            <td class="tbl-td qeli-address" x-text="clientAddresses(c)" role="cell" data-label="IP Address"></td>
+            <td class="tbl-td qeli-address" x-text="c.peer || '—'" role="cell" data-label="Peer"></td>
             <td class="tbl-td text-xs" :title="qeliT(c.client_version ? 'Self-reported by the client, not verified' : 'This client does not report its version')" role="cell" data-label="Client">
               <span x-show="c.client_version" class="text-slate-300" x-text="c.client_version"></span>
               <span x-show="c.client_version && c.client_platform" class="text-slate-500 ml-1" x-text="c.client_platform"></span>
@@ -187,10 +187,10 @@
             <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
               <div class="flex items-center justify-end gap-1.5">
                 <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="openBw(c)" :disabled="!statusFresh || !sessionTotalsAvailable" title="Set bandwidth" aria-label="Set bandwidth">
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span class="record-action-text" aria-hidden="true">Set bandwidth</span>
+                  <span class="qeli-icon qeli-icon-bolt w-3 h-3" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">Set bandwidth</span>
                 </button>
                 <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="kick(c)" :disabled="!statusFresh || !sessionTotalsAvailable" title="Kick" aria-label="Kick">
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg><span class="record-action-text" aria-hidden="true">Kick</span>
+                  <span class="qeli-icon qeli-icon-close w-3 h-3" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">Kick</span>
                 </button>
               </div>
             </td>
@@ -200,11 +200,11 @@
     </table>
     </div>
 
-    <div x-show="loaded" class="dash-pagination">
+    <div x-show="loaded" class="qeli-pagination">
       <span class="text-xs" style="color:var(--txt-dim)"
             x-text="pageRangeLabel"></span>
-      <span class="dash-muted"><span>Session traffic</span> · ↑ <strong x-text="totalSent"></strong> · ↓ <strong x-text="totalRecv"></strong></span>
-      <div class="dash-pagination-controls">
+      <span class="qeli-muted"><span>Session traffic</span> · ↑ <strong x-text="totalSent"></strong> · ↓ <strong x-text="totalRecv"></strong></span>
+      <div class="qeli-pagination-controls">
         <select class="inp inp-compact inp-fit dui-select dui-select-sm"
                 aria-label="Sort by" x-model="sortMode" @change="resetPage()">
           <option value="uptime_desc">Longest online</option>
@@ -227,23 +227,23 @@
     </div>
     <div x-show="connectionView === 'outbound'" x-cloak>
       <div class="dash-filters">
-        <a href="client" class="dash-link">Client connections</a>
+        <a href="client" class="qeli-link">Client connections</a>
         <input type="search" class="inp inp-compact panel-search dui-input dui-input-sm" maxlength="256" placeholder="Search clients…" aria-label="Search clients…" x-model="outboundSearch">
         <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="outboundLoading" @click="loadOutbound()">Refresh</button>
       </div>
-      <p x-show="outboundError" class="dash-inline-warning" role="alert" x-text="qeliT(outboundError)"></p>
-      <p x-show="!outboundLoaded && outboundLoading" class="dash-empty">Loading…</p>
-      <p x-show="outboundLoaded && !outboundLoading && !outboundError && !filteredOutbound.length" class="dash-empty">No matching client profiles</p>
+      <p x-show="outboundError" class="qeli-notice-inline" role="alert" x-text="qeliT(outboundError)"></p>
+      <p x-show="!outboundLoaded && outboundLoading" class="qeli-empty">Loading…</p>
+      <p x-show="outboundLoaded && !outboundLoading && !outboundError && !filteredOutbound.length" class="qeli-empty">No matching client profiles</p>
       <div class="overflow-x-auto" x-show="filteredOutbound.length">
-        <table class="dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Outgoing">
+        <table class="qeli-table dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Outgoing">
           <thead role="rowgroup"><tr role="row"><th class="tbl-th" scope="col">Profile</th><th class="tbl-th" scope="col">Server</th><th class="tbl-th" scope="col">Mode</th><th class="tbl-th" scope="col">Status</th><th class="tbl-th" scope="col">IP Address</th><th class="tbl-th text-right" scope="col">↑ Sent</th><th class="tbl-th text-right" scope="col">↓ Recv</th><th class="tbl-th text-right" scope="col">Actions</th></tr></thead>
           <tbody role="rowgroup"><template x-for="p in filteredOutbound" :key="p.name">
             <tr role="row">
-              <td class="tbl-td record-title" role="cell" data-label="Profile"><a class="dash-link" :href="outboundLink(p.name)" x-text="p.name" data-i18n-skip></a><span x-show="p.autostart" class="dash-muted" title="Autostart"> ↻</span></td>
-              <td class="tbl-td dash-address" role="cell" data-label="Server" x-text="p.server" data-i18n-skip></td>
+              <td class="tbl-td record-title" role="cell" data-label="Profile"><a class="qeli-link" :href="outboundLink(p.name)" x-text="p.name" data-i18n-skip></a><span x-show="p.autostart" class="qeli-muted" title="Autostart"> ↻</span></td>
+              <td class="tbl-td qeli-address" role="cell" data-label="Server" x-text="p.server" data-i18n-skip></td>
               <td class="tbl-td" role="cell" data-label="Mode"><span class="badge dui-badge dui-badge-sm" :class="transportBadge(outboundWire(p).proto)" x-text="outboundWire(p).proto || '—'" data-i18n-skip></span> <span x-text="outboundWire(p).mode || '—'" data-i18n-skip></span></td>
-              <td class="tbl-td" role="cell" data-label="Status"><span class="dash-state" :class="outboundTone(p)"><i class="dash-dot" aria-hidden="true"></i><span x-text="outboundLabel(p)"></span></span></td>
-              <td class="tbl-td dash-address" role="cell" data-label="IP Address" x-text="outboundAddr(p)" data-i18n-skip></td>
+              <td class="tbl-td" role="cell" data-label="Status"><span class="qeli-state" :class="outboundTone(p)"><i class="qeli-dot" aria-hidden="true"></i><span x-text="outboundLabel(p)"></span></span></td>
+              <td class="tbl-td qeli-address" role="cell" data-label="IP Address" x-text="outboundAddr(p)" data-i18n-skip></td>
               <td class="tbl-td text-right" role="cell" data-label="↑ Sent" x-text="outboundBytes(p, 'tx_bytes')"></td>
               <td class="tbl-td text-right" role="cell" data-label="↓ Recv" x-text="outboundBytes(p, 'rx_bytes')"></td>
               <td class="tbl-td record-actions text-right" role="cell" data-label="Actions"><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="outboundActionDisabled(p)" @click="changeOutbound(p)" x-text="p.connected ? 'Disconnect' : 'Connect'"></button> <a class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :href="outboundLink(p.name)">Details</a></td>
@@ -258,27 +258,27 @@
         <input type="search" class="inp inp-compact panel-search dui-input dui-input-sm" maxlength="64" x-model="peerSearch" @input.debounce.250ms="resetPeerPage()" placeholder="Find user, VPN IP or subnet" aria-label="Find user, VPN IP or subnet">
         <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Direct peer path" x-model="peerPath" @change="resetPeerPage()"><option value="">All paths</option><option value="udp">Direct UDP</option><option value="tcp">Direct TCP</option><option value="server">Via server</option><option value="stale">Outdated reports</option><option value="unreported">No reports</option></select>
         <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerProfile" @click="loadPeers()">Refresh</button>
-        <a x-show="peerProfile" :href="profileLink(peerProfile, true)" class="dash-link">Details</a>
+        <a x-show="peerProfile" :href="profileLink(peerProfile, true)" class="qeli-link">Details</a>
       </div>
-      <p x-show="peerLoading && !peerData" class="dash-empty">Loading direct peer status…</p>
-      <p x-show="peerError" class="dash-inline-warning" role="alert" x-text="qeliT(peerError)"></p>
-      <p x-show="!peerProfile && !peerLoading && !peerError" class="dash-empty">No eligible direct peer profiles</p>
-      <p x-show="peerData && !peerData.total && !peerError" class="dash-empty">No matching direct peers</p>
+      <p x-show="peerLoading && !peerData" class="qeli-empty">Loading direct peer status…</p>
+      <p x-show="peerError" class="qeli-notice-inline" role="alert" x-text="qeliT(peerError)"></p>
+      <p x-show="!peerProfile && !peerLoading && !peerError" class="qeli-empty">No eligible direct peer profiles</p>
+      <p x-show="peerData && !peerData.total && !peerError" class="qeli-empty">No matching direct peers</p>
       <div class="overflow-x-auto" x-show="peerRows.length">
-        <table class="dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Direct pairs">
+        <table class="qeli-table dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Direct pairs">
           <thead role="rowgroup"><tr role="row"><th class="tbl-th" scope="col">First account</th><th class="tbl-th" scope="col">Second account</th><th class="tbl-th" scope="col">First direction</th><th class="tbl-th" scope="col">Second direction</th><th class="tbl-th" scope="col">Status</th><th class="tbl-th" scope="col">Actions</th></tr></thead>
           <tbody role="rowgroup"><template x-for="pair in peerRows" :key="pair.id"><tr role="row">
-            <td class="tbl-td record-title" role="cell" data-label="First account"><strong x-text="peerAccount(pair, 0)" data-i18n-skip></strong><div class="dash-muted" x-text="peerAddress(pair, 0)" data-i18n-skip></div></td>
-            <td class="tbl-td" role="cell" data-label="Second account"><strong x-text="peerAccount(pair, 1)" data-i18n-skip></strong><div class="dash-muted" x-text="peerAddress(pair, 1)" data-i18n-skip></div></td>
+            <td class="tbl-td record-title" role="cell" data-label="First account"><strong x-text="peerAccount(pair, 0)" data-i18n-skip></strong><div class="qeli-muted" x-text="peerAddress(pair, 0)" data-i18n-skip></div></td>
+            <td class="tbl-td" role="cell" data-label="Second account"><strong x-text="peerAccount(pair, 1)" data-i18n-skip></strong><div class="qeli-muted" x-text="peerAddress(pair, 1)" data-i18n-skip></div></td>
             <td class="tbl-td" role="cell" data-label="First direction" x-text="peerDirection(pair, 0)"></td>
             <td class="tbl-td" role="cell" data-label="Second direction" x-text="peerDirection(pair, 1)"></td>
             <td class="tbl-td" role="cell" data-label="Status" x-text="peerPairState(pair)"></td>
             <td class="tbl-td record-actions" role="cell" data-label="Actions"><a class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :href="profileLink(peerProfile, true)">Details</a></td>
           </tr></template></tbody>
         </table>
-        <div class="dash-pagination"><span x-text="peerRange"></span><div class="flex gap-2"><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerOffset" @click="peerPage(-1)">Previous</button><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerHasNext" @click="peerPage(1)">Next</button></div></div>
+        <div class="qeli-pagination"><span x-text="peerRange"></span><div class="flex gap-2"><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerOffset" @click="peerPage(-1)">Previous</button><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerHasNext" @click="peerPage(1)">Next</button></div></div>
       </div>
-      <p class="dash-muted">Paths and traffic counters come from the sending client. Pauses expire on worker restart.</p>
+      <p class="qeli-muted">Paths and traffic counters come from the sending client. Pauses expire on worker restart.</p>
     </div>
   </section>
   </div>
@@ -286,8 +286,8 @@
     <section class="dash-section">
       <h2>Accounted traffic</h2>
       <dl class="dash-key-values"><dt>↑ Total sent</dt><dd x-text="accountedSentLabel"></dd><dt>↓ Total received</dt><dd x-text="accountedRecvLabel"></dd></dl>
-      <p class="dash-muted" title="Accounted totals can change when per-user counters are reset.">Accounted through the server</p>
-      <p class="dash-inline-warning" x-show="usageError" x-text="qeliT(usageError)" role="status"></p>
+      <p class="qeli-muted" title="Accounted totals can change when per-user counters are reset.">Accounted through the server</p>
+      <p class="qeli-notice-inline" x-show="usageError" x-text="qeliT(usageError)" role="status"></p>
     </section>
     <section class="dash-section"><h2>Service and host</h2>
       <dl class="dash-key-values">
@@ -299,34 +299,34 @@
         <dt x-show="roamingProfiles.length">Failed / grace expired</dt><dd x-show="roamingProfiles.length" x-text="roamingFailures"></dd>
         <dt x-show="roamingProfiles.length">Pending paths</dt><dd x-show="roamingProfiles.length" x-text="roamingPending"></dd>
       </dl>
-      <p x-show="roamingProfiles.length" class="dash-muted">Counters reset when the data-plane worker restarts.</p>
+      <p x-show="roamingProfiles.length" class="qeli-muted">Counters reset when the data-plane worker restarts.</p>
     </section>
     <section class="dash-section">
       <h2>Needs attention</h2>
-      <p x-show="attentionKnown && !attention.length" class="dash-state dash-healthy"><i class="dash-dot" aria-hidden="true"></i> No active warnings</p>
-      <p x-show="!attentionKnown && !attention.length" class="dash-muted">Status unavailable</p>
-      <ul class="dash-alert-list"><template x-for="item in attention" :key="item.key"><li :class="'dash-alert-' + item.severity"><i class="dash-dot" aria-hidden="true"></i><div><a x-show="item.profile" :href="profileLink(item.profile)" class="dash-link" x-text="item.profile" data-i18n-skip></a><span x-text="qeliT(item.message)" data-i18n-skip></span></div></li></template></ul>
+      <p x-show="attentionKnown && !attention.length" class="qeli-state qeli-tone-success"><i class="qeli-dot" aria-hidden="true"></i> No active warnings</p>
+      <p x-show="!attentionKnown && !attention.length" class="qeli-muted">Status unavailable</p>
+      <ul class="dash-alert-list"><template x-for="item in attention" :key="item.key"><li :class="'dash-alert-' + item.severity"><i class="qeli-dot" aria-hidden="true"></i><div><a x-show="item.profile" :href="profileLink(item.profile)" class="qeli-link" x-text="item.profile" data-i18n-skip></a><span x-text="qeliT(item.message)" data-i18n-skip></span></div></li></template></ul>
     </section>
     <section class="dash-section"><h2>Recent administrative actions</h2>
-      <p x-show="eventError" role="status" class="dash-inline-warning" x-text="qeliT(eventError)"></p>
-      <p x-show="eventsLoaded && !eventError && !events.length" class="dash-muted">No matching actions</p>
+      <p x-show="eventError" role="status" class="qeli-notice-inline" x-text="qeliT(eventError)"></p>
+      <p x-show="eventsLoaded && !eventError && !events.length" class="qeli-muted">No matching actions</p>
       <ul class="dash-events"><template x-for="(entry, index) in events" :key="index + ':' + entry.at + ':' + entry.action"><li><time x-text="eventTime(entry)" data-i18n-skip></time><span><strong :class="eventTone(entry)" x-text="eventAction(entry)"></strong><small x-show="entry.target" x-text="entry.target" data-i18n-skip></small></span></li></template></ul>
-      <a href="logs?view=operations" class="dash-link">Administrative actions →</a>
+      <a href="logs?view=operations" class="qeli-link">Administrative actions →</a>
     </section>
   </aside>
   </div>
 
-  <dialog x-ref="tcpDetails" class="transport-details-dialog dui-card" aria-labelledby="tcp-details-title" @cancel.prevent="closeTcpDetails()" @click.self="closeTcpDetails()">
-    <header class="transport-details-header">
+  <dialog x-ref="tcpDetails" class="qeli-dialog qeli-dialog-lg transport-details-dialog dui-card" aria-labelledby="tcp-details-title" @cancel.prevent="closeTcpDetails()" @click.self="closeTcpDetails()">
+    <header class="qeli-dialog-header transport-details-header">
       <div>
         <h2 id="tcp-details-title">TCP session diagnostics</h2>
         <p x-text="tcpLabel" data-i18n-skip></p>
       </div>
       <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeTcpDetails()" :aria-label="qeliT('Close')" autofocus>
-        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
       </button>
     </header>
-    <div class="transport-details-body transport-detail-stack" x-ref="tcpDetailsBody" tabindex="0">
+    <div class="qeli-dialog-body transport-details-body transport-detail-stack" x-ref="tcpDetailsBody" tabindex="0">
       <div class="panel-toolbar">
         <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="loadTcpDetails()" :disabled="tcpLoading">Refresh</button>
         <span class="text-xs text-slate-400" role="status" x-show="tcpLoading">Loading…</span>
@@ -351,25 +351,25 @@
   </dialog>
 
   <!-- Bandwidth modal -->
-  <div x-cloak x-show="bwModal.show" class="modal-bg" @click.self="bwModal.show = false">
-    <div class="modal p-6 dui-card" @click.stop>
-      <div class="flex items-start justify-between gap-3 mb-5">
+  <dialog x-cloak class="qeli-dialog qeli-dialog-sm dui-card" aria-labelledby="qeli-bandwidth-title" x-effect="syncDialog($el, bwModal.show)" @cancel.prevent="bwModal.show = false" @click.self="bwModal.show = false">
+    <div class="qeli-dialog-panel" @click.stop>
+      <div class="qeli-dialog-header">
         <div class="min-w-0 break-words">
-          <h3 class="text-base font-semibold text-white mb-1">Set Bandwidth</h3>
+          <h3 id="qeli-bandwidth-title" class="text-base font-semibold text-white mb-1">Set Bandwidth</h3>
           <p class="text-sm text-slate-400">
             User: <strong class="text-white" x-text="bwModal.username"></strong>
             — Profile: <strong class="text-white" x-text="bwModal.profile"></strong>
           </p>
         </div>
         <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="bwModal.show = false" :aria-label="qeliT('Close')">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+          <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
         </button>
       </div>
-      <div class="mb-4">
-        <label class="block text-xs font-medium text-slate-400 mb-1.5">Limit (Mbps) — 0 = inherit group or unlimited</label>
+      <div class="qeli-dialog-body">
+        <label class="field-label">Limit (Mbps) — 0 = inherit group or unlimited</label>
         <input class="inp dui-input dui-input-sm" type="number" min="0" x-model.number="bwModal.mbps" @keyup.enter="saveBw()">
       </div>
-      <div class="flex gap-2 justify-end">
+      <div class="qeli-dialog-footer">
         <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="bwModal.show = false">Cancel</button>
         <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="saveBw()" :disabled="bwModal.saving">
           <div x-show="bwModal.saving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
@@ -377,7 +377,7 @@
         </button>
       </div>
     </div>
-  </div>
+  </dialog>
 
 </div>
 
@@ -533,7 +533,7 @@ function dashboard() {
     get totalSent() { return this.sessionTotalsAvailable ? this.fmt(this.sentBytes) : '—'; },
     get totalRecv() { return this.sessionTotalsAvailable ? this.fmt(this.recvBytes) : '—'; },
     hasMetric(value) { return typeof value === 'number' && Number.isFinite(value); },
-    resourceTone(value) { return !this.hasMetric(value) ? 'dash-unknown' : value >= 90 ? 'dash-critical' : value >= 75 ? 'dash-warning' : 'dash-healthy'; },
+    resourceTone(value) { return !this.hasMetric(value) ? 'qeli-tone-unknown' : value >= 90 ? 'qeli-tone-critical' : value >= 75 ? 'qeli-tone-warning' : 'qeli-tone-success'; },
     numberLabel(value) { return this.hasMetric(value) ? String(value) : '—'; },
     formatPercent(value) { return this.hasMetric(value) ? Math.round(value) + '%' : '—'; },
     get cpuValue() { return this.systemMetricsErr || this.sys.cpu_available === false ? null : this.sys.cpu_pct; },
@@ -545,7 +545,7 @@ function dashboard() {
         {key:'cpu', label:'CPU', value:this.formatPercent(this.cpuValue), tone:this.resourceTone(this.cpuValue), title:this.qeliT('Host CPU')},
         {key:'ram', label:'RAM', value:this.formatPercent(this.ramValue), tone:this.resourceTone(this.ramValue), title:this.hasMetric(this.ramValue) && this.hasMetric(this.sys.mem_used) && this.hasMetric(this.sys.mem_total) ? this.fmt(this.sys.mem_used) + ' / ' + this.fmt(this.sys.mem_total) : this.qeliT('Memory')},
         {key:'disk', label:this.qeliT('Disk'), value:this.formatPercent(this.diskValue), tone:this.resourceTone(this.diskValue), title:this.qeliT('Disk usage')},
-        {key:'rss', label:'RSS', value:this.hasMetric(this.rssValue) ? this.fmt(this.rssValue) : '—', tone:this.hasMetric(this.rssValue) ? 'dash-neutral' : 'dash-unknown', title:this.qeliT('Qeli process memory')},
+        {key:'rss', label:'RSS', value:this.hasMetric(this.rssValue) ? this.fmt(this.rssValue) : '—', tone:this.hasMetric(this.rssValue) ? 'qeli-tone-neutral' : 'qeli-tone-unknown', title:this.qeliT('Qeli process memory')},
       ];
     },
     get resourceCharts() {
@@ -560,7 +560,7 @@ function dashboard() {
     get serviceLabel() {
       return this.qeliT(!this.statusFresh ? 'Status unavailable' : this.workerOk === false ? 'VPN worker unavailable' : this.workerOk === true ? 'Server online' : 'Status unavailable');
     },
-    get serviceTone() { return !this.statusFresh || this.workerOk === null ? 'dash-unknown' : this.workerOk ? 'dash-healthy' : 'dash-critical'; },
+    get serviceTone() { return !this.statusFresh || this.workerOk === null ? 'qeli-tone-unknown' : this.workerOk ? 'qeli-tone-success' : 'qeli-tone-critical'; },
     get sessionCountLabel() { return this.statusFresh && this.sessionTotalsAvailable ? this.numberLabel(this.clientCount) : '—'; },
     get healthFresh() { return this.healthLoaded && this.healthRecent && !this.healthError && this.statusFresh; },
     healthFor(p) { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true ? this.healthProfiles.find(profile => profile.name === p.name) : null; },
@@ -571,7 +571,7 @@ function dashboard() {
       if (this.workerOk !== true || this.healthWorkerOk !== true || enabled.some(p => p.listeners_ready == null)) return '—';
       return enabled.filter(p => p.listeners_ready === true).length + '/' + enabled.length;
     },
-    transportBadge(proto) { return String(proto || '').toLowerCase() === 'udp' ? 'badge-udp' : String(proto || '').toLowerCase() === 'tcp' ? 'badge-tcp' : 'badge-off'; },
+    transportBadge(proto) { return window.qeliUi.protocolBadge(proto); },
     clientTransport(c) { return this.profiles.find(p => p.name === c.profile)?.bind?.transport || ''; },
     clientAddresses(c) { return Array.isArray(c.addresses) && c.addresses.length ? c.addresses.join(' · ') : c.ip || '—'; },
     limitLabel(c) { return qeliTf('Speed limit: {} Mbps', c.bandwidth_limit_mbps); },
@@ -583,25 +583,21 @@ function dashboard() {
     profileLink(name, peers = false) { return 'transport?' + new URLSearchParams({profile:name,...(peers ? {view:'peers'} : {})}); },
     outboundLink(name) { return 'client?' + new URLSearchParams({profile:name}); },
     profileState(p) {
-      if (!this.statusFresh) return 'unknown';
-      if (p.enabled === false) return 'disabled';
-      if (this.workerOk === false) return 'unavailable';
       const health = this.healthFor(p);
-      if (!health || health.listeners_ready == null) return 'unknown';
-      return health.listeners_ready ? 'ready' : 'unavailable';
+      return window.qeliUi.profileAvailability(health ? {...health,enabled:p.enabled} : p, this.workerOk, this.statusFresh);
     },
     profileStateLabel(p) {
-      const label = {ready:'Ready', disabled:'Disabled', unavailable:'Unavailable', unknown:'Unknown'}[this.profileState(p)];
+      const label = window.qeliUi.profileLabel(this.profileState(p));
       const health = this.healthFor(p);
       return this.qeliT(label) + (health?.pending_restart === true ? ' · ' + this.qeliT('Pending restart') : '');
     },
-    profileTone(p) { return {ready:'dash-healthy', disabled:'dash-neutral', unavailable:'dash-critical',unknown:'dash-unknown'}[this.profileState(p)]; },
+    profileTone(p) { return window.qeliUi.profileTone(this.profileState(p)); },
     profileSessions(p) { return this.statusFresh && this.sessionTotalsAvailable ? this.numberLabel(p.client_count) : '—'; },
     profilePairs(p) { return this.numberLabel(this.healthFor(p)?.direct_pairs); },
     profileDrops(p) { return this.numberLabel(this.healthFor(p)?.dropped_last_60s); },
-    profileDropTone(p) { return this.healthFor(p)?.dropped_last_60s > 0 ? 'dash-warning' : ''; },
+    profileDropTone(p) { return this.healthFor(p)?.dropped_last_60s > 0 ? 'qeli-tone-warning' : ''; },
     get recentDropsLabel() { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true ? this.numberLabel(this.healthSummary?.dropped_last_60s) : '—'; },
-    get dropTone() { return this.healthSummary?.dropped_last_60s > 0 && this.recentDropsLabel !== '—' ? 'dash-warning' : ''; },
+    get dropTone() { return this.healthSummary?.dropped_last_60s > 0 && this.recentDropsLabel !== '—' ? 'qeli-tone-warning' : ''; },
     get peerProfiles() { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true ? this.healthProfiles.filter(p => p.runtime_available && p.status !== 'disabled' && p.routing?.peer_direct === true) : []; },
     get directPairsLabel() {
       if (!this.healthFresh || this.workerOk !== true || this.healthWorkerOk !== true) return '—';
@@ -617,7 +613,7 @@ function dashboard() {
     },
     get roamingKnown() { return this.statusFresh && this.workerOk === true && !this.roamingRuntimeUnavailable; },
     get roamingLabel() { return this.roamingKnown && this.roamingProfiles.length ? this.roamingTotals.commits + '/' + this.roamingTotals.attempts : '—'; },
-    get roamingTone() { return this.roamingKnown && this.roamingTotals.failures > 0 ? 'dash-warning' : ''; },
+    get roamingTone() { return this.roamingKnown && this.roamingTotals.failures > 0 ? 'qeli-tone-warning' : ''; },
     get roamingTitle() {
       return this.roamingKnown ? this.qeliT('Counters reset when the data-plane worker restarts.') : this.qeliT('Runtime unavailable');
     },
@@ -652,9 +648,9 @@ function dashboard() {
       const hostWarningPrefixes = {cpu:'Host CPU at ',ram:'Host memory at ',disk:'Disk '};
       for (const r of this.headerResources) {
         const prefix = hostWarningPrefixes[r.key];
-        if ((r.tone === 'dash-warning' || r.tone === 'dash-critical') &&
+        if ((r.tone === 'qeli-tone-warning' || r.tone === 'qeli-tone-critical') &&
             !(prefix && this.warnings.some(w=>w.startsWith(prefix)))) {
-          add(r.tone === 'dash-critical' ? 'critical' : 'warning', r.label + ' ' + r.value);
+          add(r.tone === 'qeli-tone-critical' ? 'critical' : 'warning', r.label + ' ' + r.value);
         }
       }
       if (this.outboundLoaded && !this.outboundError) for (const p of this.outbound) {
@@ -665,7 +661,7 @@ function dashboard() {
     },
     eventTime(entry) { return new Date(entry.at * 1000).toLocaleTimeString(window.qeliLang?.()); },
     eventAction(entry) { return this.qeliT(entry.action === 'Office route update' ? 'Subnet route update' : entry.action); },
-    eventTone(entry) { return entry.outcome || entry.accepted === false || entry.status >= 400 ? 'dash-warning' : ''; },
+    eventTone(entry) { return entry.outcome || entry.accepted === false || entry.status >= 400 ? 'qeli-tone-warning' : ''; },
     chooseRestore() { if (!this.destroyed && !this.restoreBusy) this.$refs.restoreFile.click(); },
     get pageRangeLabel() { return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.matchingCount + ' sessions'; },
     get pageLabel() { return 'Page ' + this.safePage + ' of ' + this.pageCount; },
@@ -885,17 +881,9 @@ function dashboard() {
       return this.outbound.filter(p => !q || [p.name,p.user,p.server,p.tun_ip].some(value => String(value || '').toLowerCase().includes(q)));
     },
     outboundWire(p) { return p.connected ? (p.running_wire || {}) : p; },
-    outboundState(p) {
-      if (this.outboundError) return 'unknown';
-      if (!p.connected) return p.cleanup_error ? 'error' : 'down';
-      if (p.diagnostics_stale) return 'unknown';
-      return p.state || 'connecting';
-    },
-    outboundLabel(p) {
-      if (!p.connected && p.cleanup_error) return this.qeliT('Network cleanup unconfirmed');
-      return this.qeliT({up:'Connected',down:'Disconnected',error:'Error or retrying',connecting:'Process running; connecting',unknown:'Telemetry outdated'}[this.outboundState(p)] || 'Unknown');
-    },
-    outboundTone(p) { return {up:'dash-healthy',down:'dash-neutral',error:'dash-warning',connecting:'dash-neutral',unknown:'dash-unknown'}[this.outboundState(p)]; },
+    outboundState(p) { return window.qeliUi.clientState(p, this.outboundError); },
+    outboundLabel(p) { return this.qeliT(window.qeliUi.clientLabel(p, this.outboundState(p))); },
+    outboundTone(p) { return window.qeliUi.clientTone(p, this.outboundState(p)); },
     outboundAddr(p) { return this.outboundState(p) === 'up' ? p.tun_ip || '—' : '—'; },
     outboundBytes(p,key) {
       const value = p.diagnostics?.stats?.[key];
