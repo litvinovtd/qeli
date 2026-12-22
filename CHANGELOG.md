@@ -8,10 +8,16 @@
 
 ### Русский
 
+- **Дашборд:** при открытии прямых пар автоматически выбирается профиль
+  с активными парами; ручной выбор сохраняется при обновлении. В списке
+  профилей показаны счётчики пар, пустой профиль отличён от фильтра без
+  результатов и недоступного состояния воркера. Индикатор ограничения
+  скорости выделен контрастной плашкой без текстового столбца; из автоматически
+  обновляемых списков подключений убраны лишние кнопки ручного обновления.
 - **Дашборд:** светлая рабочая область без серого фона, самостоятельный заголовок
   подключений, общая строка вкладок и фильтров, длительность истории
   в заголовке графика. Убраны дублирующие пояснения и индикатор загрузки,
-  уточнены подписи роуминга, локализован режим фаервола; у старых действий
+  уточнены подписи роуминга, режим фаервола показан как в INI; у старых действий
   показывается дата.
 - **Веб-панель:** унифицированы высота однострочных записей и размеры
   кнопок-иконок в таблицах; увеличен шрифт вкладок и уменьшен зазор
@@ -87,10 +93,16 @@
 
 ### English
 
+- **Dashboard:** direct pairs open a profile with active pairs by default;
+  manual selection survives refreshes. The profile selector shows pair counts,
+  and empty, filtered, or unavailable peer lists have distinct messages.
+  The speed limit indicator uses a more visible compact badge; automatically
+  refreshed connection lists no longer have redundant manual refresh buttons.
+
 - **Dashboard:** white workspace in the light theme, separate connection view
   titles, a shared tab and filter row, history duration in the chart heading,
   reduced auxiliary text and duplicate loading indicator, clearer roaming
-  labels, localized firewall mode and dates on older events.
+  labels, literal INI firewall mode values and dates on older events.
 - **Web panel:** consistent single-line table rows and icon action sizes,
   larger tab labels and a closer active underline.
 

@@ -4,9 +4,89 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('dashboard direct-pair view opens a profile with pairs and respects manual selection', async () => {
+    const makeProfile=(name,direct_pairs,runtime_available=true)=>({
+      name,status:'active',runtime_available,routing:{peer_direct:true},direct_pairs,alerts:[]
+    });
+    let profiles=[makeProfile('msk-direct',0),makeProfile('udp-quic',1)];
+    let workerOk=true;
+    const requests=[];
+    const {model,html}=component('dashboard.html','dashboard',{apiFetch:async url=>{
+      requests.push(url);
+      if(url==='api/transport/health') return {ok:true,worker_ok:workerOk,profiles,summary:{dropped_last_60s:0}};
+      const query=new URLSearchParams(url.split('?')[1]);
+      const count=profiles.find(p=>p.name===query.get('profile'))?.direct_pairs || 0;
+      const total=query.get('search') ? 0 : count;
+      return {ok:true,status:{offset:Number(query.get('offset')),total,page_size:50,pairs:total?[{id:'fixture'}]:[]}};
+    }});
+    model.statusFresh=true;model.statusAt=Date.now();model.workerOk=true;
+    await model.loadOverview();assert.equal(model.directPairsLabel,'1');
+    await model.selectConnections('peers');
+    assert.equal(model.peerProfile,'udp-quic');
+    assert.equal(model.peerRows.length,1);
+    assert(requests.at(-1).includes('profile=udp-quic'));
+    assert.equal(model.peerProfileLabel(profiles[0]),'msk-direct (0)');
+    assert.equal(model.peerProfileLabel(profiles[1]),'udp-quic (1)');
+    assert.equal(model.peerProfileLabel(makeProfile('pending',null)),'pending (—)');
+
+    model.peerProfile='msk-direct';await model.changePeerProfile();
+    assert(model.peerProfilePinned);assert.equal(model.directPairsLabel,'1');
+    assert.equal(model.peerListMessage,'No direct peer records in the selected profile');
+    await model.loadOverview();
+    assert.equal(model.peerProfile,'msk-direct','keep manual selection on background refresh');
+    model.peerSearch='fixture';await model.resetPeerPage();
+    assert.equal(model.peerListMessage,'No matching direct peers');
+    model.peerSearch='';model.peerProfile='';await model.changePeerProfile();
+    assert.equal(model.peerProfile,'udp-quic');assert(!model.peerProfilePinned);
+
+    profiles=[makeProfile('msk-direct',2),makeProfile('udp-quic',0)];
+    await model.loadOverview();
+    assert.equal(model.peerProfile,'msk-direct','automatic selection follows a now-active profile');
+    assert.equal(model.directPairsLabel,'2');
+    model.peerProfile='udp-quic';await model.changePeerProfile();
+    workerOk=false;await model.loadOverview();
+    assert.equal(model.peerProfile,'udp-quic');
+    assert.equal(model.peerListMessage,'Direct peer status is unavailable');
+    assert.equal(model.peerRows.length,0);
+    workerOk=true;await model.loadOverview();
+    assert.equal(model.peerProfile,'udp-quic','the manual selection survives temporary loss of the worker');
+    assert.equal(model.peerListMessage,'No direct peer records in the selected profile');
+    profiles=[makeProfile('msk-direct',0,false)];
+    await model.loadOverview();assert.equal(model.peerListMessage,'Direct peer status is unavailable');
+    profiles=[];await model.loadOverview();assert.equal(model.peerProfile,'');
+    assert.equal(model.peerListMessage,'No eligible direct peer profiles');
+    assert(html.includes('x-text="peerProfileLabel(p)"'));
+    assert(html.includes('@change="changePeerProfile()"'));
+    assert(html.includes('title="Total direct pairs across profiles"'));
+  });
+  await check('automatic peer profile changes reject a late response from the old profile', async () => {
+    const makeProfile=(name,direct_pairs)=>({name,status:'active',runtime_available:true,routing:{peer_direct:true},direct_pairs,alerts:[]});
+    let profiles=[makeProfile('first',0),makeProfile('second',0)];
+    const pending=[];
+    const {model}=component('dashboard.html','dashboard',{apiFetch:url=>{
+      if(url==='api/transport/health') return Promise.resolve({ok:true,worker_ok:true,profiles,summary:{dropped_last_60s:0}});
+      return new Promise(resolve=>pending.push({url,resolve}));
+    }});
+    model.statusFresh=true;model.statusAt=Date.now();model.workerOk=true;
+    await model.loadOverview();
+    const original=model.selectConnections('peers');
+    assert(pending[0].url.includes('profile=first'));
+    profiles=[makeProfile('first',0),makeProfile('second',1)];
+    const refresh=model.loadOverview(true);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert(pending[1].url.includes('profile=second'));
+    pending[1].resolve({ok:true,status:{offset:0,total:1,page_size:50,pairs:[{id:'current'}]}});
+    await refresh;
+    pending[0].resolve({ok:true,status:{offset:0,total:0,page_size:50,pairs:[]}});
+    await original;
+    assert.equal(model.peerProfile,'second');
+    assert.equal(model.peerRows[0].id,'current');
+    assert.equal(model.peerListMessage,'');
+    assert(!model.peerLoading);
+  });
   await check('dashboard headings, chart history, and connection controls use one compact layout', () => {
     const fs = require('node:fs'), path = require('node:path');
-    const {model,html} = component('dashboard.html','dashboard',{window:{qeliLang:()=> 'en-GB',qeliT:s=>s}});
+    const {model,html,context} = component('dashboard.html','dashboard',{window:{qeliLang:()=> 'en-GB',qeliT:s=>s}});
     for (const [view,title] of [['inbound','Connected clients'],['outbound','Outgoing connections'],['peers','Direct pairs']]) {
       model.connectionView=view;
       assert.equal(model.connectionTitle,title);
@@ -20,14 +100,23 @@ async function main() {
     assert(!html.includes('Accounted through the server'));
     assert(!html.includes('>Counters reset when the data-plane worker restarts.</p>'));
     assert(!html.includes('class="sr-only">Connected Clients'));
+    const toolbar=html.slice(html.indexOf('dash-connection-toolbar'),html.indexOf('<div x-show="connectionView === \'inbound\'" :aria-busy="loading">'));
     for (const binding of ['search','outboundSearch','peerSearch','filterProfile','peerProfile','peerPath']) {
       assert.equal((html.match(new RegExp('x-model="' + binding + '"','g')) || []).length,1,binding);
-      assert(html.slice(html.indexOf('dash-connection-toolbar'),html.indexOf('<div x-show="connectionView === \'inbound\'">')).includes('x-model="' + binding + '"'));
+      assert(toolbar.includes('x-model="' + binding + '"'));
     }
+    assert(!toolbar.includes('>Refresh<'));
+    assert(!/@click="(?:load|loadOutbound|loadPeers)\(\)"/.test(toolbar));
+    assert(html.includes('this.refreshTimer = qeliPoll'));
+    assert(html.includes('this.overviewTimer = qeliPoll'));
+    assert(html.includes('@click="loadTcpDetails()"'));
+    assert(html.includes('x-show="loading && !loaded"'));
     model.statusFresh=true;
-    for (const [mode,label] of [['managed','Managed'],['external','External']]) {
-      model.firewall=mode; assert.equal(model.firewallLabel,label);
+    context.window.qeliT=s=>'translated '+s;
+    for (const mode of ['managed','external']) {
+      model.firewall=mode; assert.equal(model.firewallLabel,mode);
     }
+    assert(html.includes('x-text="firewallLabel" data-i18n-skip'));
     model.statusFresh=false; assert.equal(model.firewallLabel,'—');
     const today=new Date(), yesterday=new Date(today);
     yesterday.setDate(yesterday.getDate()-1);
@@ -39,6 +128,10 @@ async function main() {
     assert(layout.includes('data-page="{{page}}"'));
     assert.match(css,/html\[data-theme=light\] \.panel-main\[data-page=dashboard\]\s*\{\s*background:var\(--bg-card\)/);
     assert(!css.includes('dash-chart-footer'));
+    assert(!css.includes('.dash-refresh'));
+    assert.match(css,/\.dash-limit\s*\{[^}]*width:1\.5rem; height:1\.25rem;[^}]*background:color-mix\(in srgb,var\(--qeli-warning\) 18%,var\(--bg-card\)\)/);
+    assert.match(css,/\.dash-limit svg\s*\{[^}]*width:1rem; height:1rem/);
+    assert.match(html,/<button[^>]*x-show="c.bandwidth_limit_mbps > 0"[^>]*class="dash-limit"[^>]*:title="limitLabel\(c\)"[^>]*:aria-label="limitLabel\(c\)"/);
   });
   await check('tables share compact single-line rows and icon controls without shrinking mobile hit targets; tabs share typography', () => {
     const fs = require('node:fs'), path = require('node:path');

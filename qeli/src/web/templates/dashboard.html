@@ -28,7 +28,7 @@
     <span class="dash-service-state" :class="serviceTone"><i class="qeli-dot" aria-hidden="true"></i><strong x-text="serviceLabel"></strong></span>
     <span>Sessions <strong x-text="sessionCountLabel"></strong></span>
     <span>Profiles <strong x-text="readyProfilesLabel" :title="qeliT('Ready listeners / enabled profiles')"></strong></span>
-    <button type="button" @click="selectConnections('peers')">Direct pairs <strong x-text="directPairsLabel"></strong></button>
+    <button type="button" title="Total direct pairs across profiles" @click="selectConnections('peers')">Direct pairs <strong x-text="directPairsLabel"></strong></button>
     <span>Losses (60 s) <strong :class="dropTone" x-text="recentDropsLabel"></strong></span>
     <span>Roaming <strong :class="roamingTone" x-text="roamingLabel" :title="roamingTitle"></strong></span>
   </div>
@@ -115,7 +115,7 @@
     <div class="qeli-tabs dash-connection-tabs" role="group" aria-label="Connection view">
       <button type="button" class="qeli-tab" :aria-pressed="connectionView === 'inbound'" @click="selectConnections('inbound')"><span>Incoming</span> <strong x-text="sessionCountLabel"></strong></button>
       <button type="button" class="qeli-tab" :aria-pressed="connectionView === 'outbound'" @click="selectConnections('outbound')"><span>Outgoing</span> <strong x-text="outboundCountLabel"></strong></button>
-      <button type="button" class="qeli-tab" :aria-pressed="connectionView === 'peers'" @click="selectConnections('peers')"><span>Direct pairs</span> <strong x-text="directPairsLabel"></strong></button>
+      <button type="button" class="qeli-tab" title="Total direct pairs across profiles" :aria-pressed="connectionView === 'peers'" @click="selectConnections('peers')"><span>Direct pairs</span> <strong x-text="directPairsLabel"></strong></button>
     </div>
     <div class="dash-filters" x-show="connectionView === 'inbound'">
         <input class="inp inp-compact panel-search dui-input dui-input-sm" type="search"
@@ -128,26 +128,21 @@
             <option data-i18n-skip :value="p.name" x-text="p.name"></option>
           </template>
         </select>
-        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost dash-refresh" @click="load()" :disabled="loading" title="Refresh" aria-label="Refresh">
-          <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
-          <span x-show="!loading" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
-          <span class="dash-refresh-text">Refresh</span>
-        </button>
     </div>
     <div class="dash-filters" x-show="connectionView === 'outbound'" x-cloak>
         <a href="client" class="qeli-link">Client connections</a>
         <input type="search" class="inp inp-compact panel-search dui-input dui-input-sm" maxlength="256" placeholder="Search clients…" aria-label="Search clients…" x-model="outboundSearch">
-        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="outboundLoading" @click="loadOutbound()">Refresh</button>
     </div>
     <div class="dash-filters" x-show="connectionView === 'peers'" x-cloak>
-        <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by profile" x-model="peerProfile" @change="resetPeerPage()"><option value="">Select profile</option><template x-for="p in peerProfiles" :key="p.name"><option :value="p.name" x-text="p.name" data-i18n-skip></option></template></select>
+        <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by profile" x-model="peerProfile" @change="changePeerProfile()"><option value="">Automatic profile selection</option><template x-for="p in peerProfiles" :key="p.name"><option :value="p.name" x-text="peerProfileLabel(p)" data-i18n-skip></option></template></select>
         <input type="search" class="inp inp-compact panel-search dui-input dui-input-sm" maxlength="64" x-model="peerSearch" @input.debounce.250ms="resetPeerPage()" placeholder="Find user, VPN IP or subnet" aria-label="Find user, VPN IP or subnet">
         <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Direct peer path" x-model="peerPath" @change="resetPeerPage()"><option value="">All paths</option><option value="udp">Direct UDP</option><option value="tcp">Direct TCP</option><option value="server">Via server</option><option value="stale">Outdated reports</option><option value="unreported">No reports</option></select>
-        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerProfile" @click="loadPeers()">Refresh</button>
         <a x-show="peerProfile" :href="profileLink(peerProfile, true)" class="qeli-link">Details</a>
     </div>
     </div>
-    <div x-show="connectionView === 'inbound'">
+    <div x-show="connectionView === 'inbound'" :aria-busy="loading">
+
+    <p x-show="loading && !loaded" class="qeli-empty" role="status">Loading…</p>
 
     <div x-show="loaded && !loading && inboundFresh && clients.length === 0" class="qeli-empty">
       <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8z"/></svg>
@@ -178,7 +173,7 @@
                       :aria-label="qeliTf('TCP diagnostics for {}', c.username)" x-text="c.username" data-i18n-skip></button>
               <span x-show="!hasTcpDetails(c)" x-text="c.username" data-i18n-skip></span>
               <button type="button" x-show="c.bandwidth_limit_mbps > 0" class="dash-limit" @click="openBw(c)" :disabled="!canOpenBw(c)" :title="limitLabel(c)" :aria-label="limitLabel(c)">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 17a8 8 0 1 1 16 0M12 17l4-5M4 17h2m12 0h2"/></svg>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="M4 17a8 8 0 1 1 16 0M12 17l4-5M4 17h2m12 0h2"/></svg>
               </button>
             </td>
             <td class="tbl-td" role="cell" data-label="Profile">
@@ -239,7 +234,7 @@
       </div>
     </div>
     </div>
-    <div x-show="connectionView === 'outbound'" x-cloak>
+    <div x-show="connectionView === 'outbound'" :aria-busy="outboundLoading" x-cloak>
       <p x-show="outboundError" class="qeli-notice-inline" role="alert" x-text="qeliT(outboundError)"></p>
       <p x-show="outboundListingError" class="qeli-notice-inline" role="alert" x-text="qeliT(outboundListingError)"></p>
       <p x-show="!outboundLoaded && outboundLoading" class="qeli-empty">Loading…</p>
@@ -262,11 +257,9 @@
         </table>
       </div>
     </div>
-    <div x-show="connectionView === 'peers'" x-cloak>
-      <p x-show="peerLoading && !peerData" class="qeli-empty">Loading direct peer status…</p>
+    <div x-show="connectionView === 'peers'" :aria-busy="peerLoading" x-cloak>
       <p x-show="peerError" class="qeli-notice-inline" role="alert" x-text="qeliT(peerError)"></p>
-      <p x-show="!peerProfile && !peerLoading && !peerError" class="qeli-empty">No eligible direct peer profiles</p>
-      <p x-show="peerData && !peerData.total && !peerError" class="qeli-empty">No matching direct peers</p>
+      <p x-show="peerListMessage" class="qeli-empty" role="status" x-text="peerListMessage"></p>
       <div class="overflow-x-auto" x-show="peerRows.length">
         <table class="qeli-table dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Direct pairs">
           <thead role="rowgroup"><tr role="row"><th class="tbl-th" scope="col">First account</th><th class="tbl-th" scope="col">Second account</th><th class="tbl-th" scope="col">First direction</th><th class="tbl-th" scope="col">Second direction</th><th class="tbl-th" scope="col">Status</th><th class="tbl-th" scope="col">Actions</th></tr></thead>
@@ -296,7 +289,7 @@
         <dt>Host uptime</dt><dd x-text="upStr"></dd>
         <dt>PID</dt><dd x-text="processId"></dd>
         <dt>Average load</dt><dd x-text="loadAverageSummary" title="1 / 5 / 15 min"></dd>
-        <dt>Firewall</dt><dd x-text="firewallLabel"></dd>
+        <dt>Firewall</dt><dd x-text="firewallLabel" data-i18n-skip></dd>
         <dt>Connections</dt><dd x-text="connectionCounts" data-i18n-skip></dd>
         <dt x-show="roamingProfiles.length">Roaming: failed / grace expired</dt><dd x-show="roamingProfiles.length" x-text="roamingFailures"></dd>
         <dt x-show="roamingProfiles.length">Roaming: pending paths</dt><dd x-show="roamingProfiles.length" x-text="roamingPending"></dd>
@@ -402,7 +395,7 @@ function dashboard() {
     slowSequence: 0, slowLoading: false, slowTimer: null, overviewTimer: null,
     outbound: [], outboundSearch: '', outboundLoaded: false, outboundError: '', outboundListingError: '', outboundLoading: false, outboundSequence: 0,
     outboundPending: [], outboundTimers: [],
-    peerProfile: '', peerSearch: '', peerPath: '', peerOffset: 0, peerData: null, peerError: '', peerLoading: false, peerSequence: 0,
+    peerProfile: '', peerProfilePinned: false, peerSearch: '', peerPath: '', peerOffset: 0, peerData: null, peerError: '', peerLoading: false, peerSequence: 0,
     matchingCount: 0,
     clientCount: null,
     sessionTotalsAvailable: true,
@@ -614,11 +607,35 @@ function dashboard() {
     profileDropTone(p) { return this.healthFor(p)?.dropped_last_60s > 0 ? 'qeli-tone-warning' : ''; },
     get recentDropsLabel() { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true ? this.numberLabel(this.healthSummary?.dropped_last_60s) : '—'; },
     get dropTone() { return this.healthSummary?.dropped_last_60s > 0 && this.recentDropsLabel !== '—' ? 'qeli-tone-warning' : ''; },
-    get peerProfiles() { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true ? this.healthProfiles.filter(p => p.runtime_available && p.status !== 'disabled' && p.routing?.peer_direct === true) : []; },
+    get peerInventoryKnown() { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true; },
+    get peerInventoryComplete() {
+      return this.peerInventoryKnown && !this.healthProfiles.some(p => p.status !== 'disabled' && !p.runtime_available);
+    },
+    get peerProfiles() { return this.peerInventoryKnown ? this.healthProfiles.filter(p => p.runtime_available && p.status !== 'disabled' && p.routing?.peer_direct === true) : []; },
+    get peerProfileAvailable() { return this.peerProfiles.some(p => p.name === this.peerProfile); },
+    peerProfileLabel(p) { return p.name + ' (' + this.numberLabel(p.direct_pairs) + ')'; },
+    syncPeerProfile() {
+      // The global tab count covers every profile, while the list is scoped to
+      // one profile. Prefer a profile with pairs, but never override a manual
+      // selection or a filtered/paged view during an ordinary refresh.
+      if (!this.peerInventoryKnown) return;
+      const profiles = this.peerProfiles;
+      const current = profiles.find(p => p.name === this.peerProfile);
+      if (this.peerProfilePinned && (current || !this.peerInventoryComplete)) return;
+      if (!current) this.peerProfilePinned = false;
+      const preferred = profiles.reduce((best,p) =>
+        this.hasMetric(p.direct_pairs) && p.direct_pairs > 0 &&
+        (!best || p.direct_pairs > best.direct_pairs) ? p : best, null);
+      if (current && (this.peerSearch.trim() || this.peerPath || this.peerOffset > 0 ||
+          current.direct_pairs > 0 || !preferred)) return;
+      const next = preferred?.name || current?.name || profiles[0]?.name || '';
+      if (next === this.peerProfile) return;
+      this.peerProfile = next;
+      this.peerOffset = 0; this.peerData = null; this.peerError = '';
+      this.peerSequence++; this.peerLoading = false;
+    },
     get directPairsLabel() {
-      if (!this.healthFresh || this.workerOk !== true || this.healthWorkerOk !== true) return '—';
-      const enabled = this.healthProfiles.filter(p => p.status !== 'disabled');
-      if (enabled.some(p => !p.runtime_available)) return '—';
+      if (!this.peerInventoryComplete) return '—';
       if (this.peerProfiles.some(p => !this.hasMetric(p.direct_pairs))) return '—';
       return String(this.peerProfiles.reduce((n,p) => n + p.direct_pairs,0));
     },
@@ -638,7 +655,7 @@ function dashboard() {
     get processId() { return this.systemMetricsErr ? '—' : this.sys.proc?.pid || '—'; },
     get loadAverageSummary() { return !this.systemMetricsErr && Array.isArray(this.sys.load) && this.sys.load.length === 3 ? this.sys.load.join(' · ') : '—'; },
     get firewallLabel() {
-      return this.statusFresh && typeof this.firewall === 'string' ? this.qeliT(({managed:'Managed',external:'External'})[this.firewall] || this.firewall) : '—';
+      return this.statusFresh && typeof this.firewall === 'string' ? this.firewall : '—';
     },
     get connectionCounts() { return this.systemMetricsErr || !this.sys.conns ? '—' : 'TCP ' + this.numberLabel(this.sys.conns.tcp) + ' · UDP ' + this.numberLabel(this.sys.conns.udp); },
     get accountedSentLabel() { return this.usage && !this.usageError ? this.fmt(this.usage.bytes_sent) : '—'; },
@@ -966,9 +983,7 @@ function dashboard() {
         this.healthAt = Date.now();
         this.armHealthExpiry();
         if (this.connectionView === 'peers') {
-          if (!this.peerProfiles.some(p => p.name === this.peerProfile)) {
-            this.peerProfile = this.peerProfiles[0]?.name || ''; this.peerOffset = 0; this.peerData = null;
-          }
+          this.syncPeerProfile();
           await this.loadPeers(true);
         }
         if (this.connectionView === 'outbound') await this.loadOutbound(true);
@@ -1012,7 +1027,7 @@ function dashboard() {
       if (view === 'inbound') return this.load();
       if (view === 'outbound') return this.loadOutbound();
       if (!this.healthFresh) return this.loadOverview();
-      if (!this.peerProfiles.some(p => p.name === this.peerProfile)) this.peerProfile = this.peerProfiles[0]?.name || '';
+      this.syncPeerProfile();
       return this.resetPeerPage();
     },
     get outboundCountLabel() {
@@ -1070,7 +1085,24 @@ function dashboard() {
         if (!this.destroyed) this.$dispatch('notify',{msg:error.message,type:'error'});
       } finally { if (!this.destroyed && !deferred) this.outboundPending = this.outboundPending.filter(v=>v!==name); }
     },
-    get peerRows() { return this.healthFresh && this.healthWorkerOk === true && this.workerOk === true ? this.peerData?.pairs || [] : []; },
+    get peerRows() { return this.peerProfileAvailable ? this.peerData?.pairs || [] : []; },
+    get peerListMessage() {
+      if (this.peerError) return '';
+      if ((this.peerLoading || (!this.peerInventoryKnown && this.healthLoading)) && !this.peerData)
+        return this.qeliT('Loading direct peer status…');
+      if (!this.peerInventoryKnown || (this.peerProfile && !this.peerProfileAvailable) ||
+          (!this.peerProfile && !this.peerInventoryComplete))
+        return this.qeliT('Direct peer status is unavailable');
+      if (!this.peerProfile) return this.qeliT('No eligible direct peer profiles');
+      if (this.peerData?.total === 0)
+        return this.qeliT(this.peerSearch.trim() || this.peerPath ? 'No matching direct peers' : 'No direct peer records in the selected profile');
+      return '';
+    },
+    changePeerProfile() {
+      this.peerProfilePinned = !!this.peerProfile;
+      this.syncPeerProfile();
+      return this.resetPeerPage();
+    },
     get peerHasNext() { return this.peerData && this.peerData.offset + this.peerData.page_size < this.peerData.total; },
     get peerRange() { return this.peerData ? qeliTf('Showing {}–{} of {} pairs',this.peerData.offset+1,this.peerData.offset+this.peerRows.length,this.peerData.total) : '—'; },
     resetPeerPage() { this.peerOffset = 0; this.peerData = null; return this.loadPeers(); },
@@ -1081,8 +1113,11 @@ function dashboard() {
       this.peerOffset = next; return this.loadPeers();
     },
     async loadPeers(background = false) {
-      if (this.destroyed || this.connectionView !== 'peers' || (background && this.peerLoading)) return;
-      if (!this.peerProfiles.some(p => p.name === this.peerProfile)) { this.peerData = null; this.peerLoading = false; return; }
+      if (this.destroyed || this.connectionView !== 'peers') return;
+      if (!this.peerProfileAvailable) {
+        this.peerSequence++; this.peerData = null; this.peerError = ''; this.peerLoading = false; return;
+      }
+      if (background && this.peerLoading) return;
       const sequence = ++this.peerSequence; this.peerLoading = true; this.peerError = '';
       const profile = this.peerProfile;
       try {

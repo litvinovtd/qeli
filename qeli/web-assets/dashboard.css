@@ -47,9 +47,10 @@ html[data-theme=light] .panel-main[data-page=dashboard] { background:var(--bg-ca
 .dashboard-console .responsive-sessions { min-width:0; }
 .dash-profile-link { display:inline-flex; gap:.4rem; align-items:center; color:var(--txt); text-decoration:none; }
 .dash-profile-link:hover { color:var(--blue-2); }
-.dash-limit { display:inline-flex; vertical-align:middle; align-items:center; justify-content:center; width:1.2rem; height:1.2rem; padding:0; border:0; background:transparent; color:var(--amber); cursor:pointer; }
-.dash-limit svg { width:.85rem; height:.85rem; }
-html[data-theme=light] .dash-limit { color:#ab6200; }
+.dash-limit { display:inline-flex; vertical-align:middle; align-items:center; justify-content:center; width:1.5rem; height:1.25rem; margin-inline-start:.25rem; padding:0; border:0; border-radius:.35rem; background:color-mix(in srgb,var(--qeli-warning) 18%,var(--bg-card)); color:var(--qeli-warning); cursor:pointer; }
+.dash-limit svg { width:1rem; height:1rem; flex:none; }
+.dash-limit:not(:disabled):hover { background:color-mix(in srgb,var(--qeli-warning) 28%,var(--bg-card)); }
+.dash-limit:disabled { cursor:default; }
 .dash-limit:focus-visible { outline:2px solid var(--blue-2); outline-offset:1px; border-radius:3px; }
 .dash-connection-tabs { flex:none; max-width:100%; }
 .dash-connection-tabs .qeli-tab { white-space:nowrap; }
@@ -100,6 +101,7 @@ html[data-theme=light] .dash-alert-warning { color:#a85c00; } html[data-theme=li
 @media(max-width:899px) {
   .dash-workspace .dash-table .tbl-td { padding:.4rem .35rem; }
   .dash-table .record-title { font-size:.9rem; }
+  .dash-limit { height:1.5rem; }
   html[data-theme=light] .dashboard-console .responsive-table tbody tr { background:var(--bg-card); }
 }
 @media(max-width:767px) {
@@ -113,6 +115,4 @@ html[data-theme=light] .dash-alert-warning { color:#a85c00; } html[data-theme=li
   .dash-connection-tabs { flex-basis:100%; gap:.2rem .7rem; }
   .dash-connection-tabs .qeli-tab { white-space:normal; }
   .dash-filters .panel-search { flex-basis:8rem; max-width:none; }
-  :root .dash-filters .dash-refresh { min-width:2.75rem; min-height:2.75rem; padding:.35rem; justify-content:center; }
-  .dash-refresh-text { display:none; }
 }
