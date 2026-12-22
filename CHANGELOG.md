@@ -8,6 +8,9 @@
 
 ### Русский
 
+- **Дашборд:** выбор графиков ресурсов перенесён в компактное выпадающее
+  меню над графиком. Переключение VPN/WAN/ресурсов не сдвигает график;
+  переключатели CPU, RAM, диска и RSS в хедере сохранены.
 - **Дашборд:** при открытии прямых пар автоматически выбирается профиль
   с активными парами; ручной выбор сохраняется при обновлении. В списке
   профилей показаны счётчики пар, пустой профиль отличён от фильтра без
@@ -92,6 +95,9 @@
   измерен коммит `355321ba`, а не итоговый бинарник 0.8.8.
 
 ### English
+
+- **Dashboard:** resource charts now use a compact overlay selector; switching
+  VPN/WAN/resources keeps the graph in place, including the header shortcuts.
 
 - **Dashboard:** direct pairs open a profile with active pairs by default;
   manual selection survives refreshes. The profile selector shows pair counts,

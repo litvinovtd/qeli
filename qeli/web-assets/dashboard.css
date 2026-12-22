@@ -24,26 +24,49 @@ html[data-theme=light] .panel-main[data-page=dashboard] { background:var(--bg-ca
 .dash-section:last-child { border-bottom:0; }
 .dash-section h2 { font-size:var(--qeli-heading); line-height:1.3; font-weight:600; letter-spacing:-.012em; margin:0; }
 .dash-section-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.4rem .8rem; margin-bottom:.65rem; min-width:0; }
+.dash-chart { container-type:inline-size; }
+.dash-chart-heading {
+  display:grid; grid-template-columns:max-content minmax(0,1fr) max-content;
+  grid-template-areas:"heading legend picker"; min-height:2.1rem;
+}
+.dash-chart-heading .dash-heading-group { grid-area:heading; }
 .dash-heading-group { display:flex; flex-wrap:wrap; align-items:baseline; gap:.25rem .65rem; min-width:0; }
 .dash-chart-meta { color:var(--txt-mut); font-size:.72rem; white-space:nowrap; }
 .dash-section .qeli-muted { font-size:.77rem; margin:.4rem 0 0; line-height:1.4; }
 .dashboard-console .qeli-link { font-size:.8rem; }
-.dash-chart-legend { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:.4rem .8rem; margin-left:auto; }
-.dash-legend-item { display:inline-flex; align-items:center; gap:.3rem; font-size:.74rem; }
+.dash-chart-legend { grid-area:legend; display:flex; flex-wrap:nowrap; justify-content:flex-end; align-items:center; gap:.4rem .8rem; min-width:0; min-height:1.15rem; }
+.dash-legend-item { display:inline-flex; align-items:center; gap:.3rem; font-size:.74rem; white-space:nowrap; }
 .dash-legend-item strong { color:var(--txt); font-weight:600; }
 .dash-legend-item span,.dash-legend-item small { color:var(--txt-mut); }
 .dash-legend-item small { font-size:.72rem; }
 .dash-legend-dot { background:currentColor; width:.45rem; height:.45rem; flex:none; border-radius:.15rem; }
-.dash-chart-choices { display:flex; gap:.25rem; justify-content:flex-end; margin-bottom:.4rem; flex-wrap:wrap; }
-.dash-active-choice { color:var(--blue-2)!important; background:var(--bg-2)!important; }
-.dash-chart-body { display:grid; grid-template-columns:max-content minmax(0,1fr); column-gap:.65rem; }
-.dash-chart-axis { display:flex; flex-direction:column; justify-content:space-between; align-items:flex-end; color:var(--txt-mut); font-size:.72rem; height:8.5rem; }
+.dash-graph-picker { grid-area:picker; position:relative; justify-self:end; max-width:100%; }
+.dash-graph-picker .segmented { display:flex; }
+.dash-graph-picker .dash-resource-trigger { width:7rem; flex:none; gap:.3rem; }
+.dash-resource-trigger svg { width:.85rem; height:.85rem; flex:none; }
+.dash-graph-picker .dash-resource-menu { top:calc(100% + .25rem); min-width:7rem; width:max-content; max-width:100%; }
+:root .dui-menu.dash-resource-menu .dui-btn[aria-pressed=true] { color:var(--blue-2); background:var(--bg-2); }
+.dash-resource-menu .btn:focus-visible { outline:2px solid var(--blue-2); outline-offset:-2px; }
+.dash-chart-body { display:grid; grid-template-columns:6rem minmax(0,1fr); column-gap:.65rem; }
+.dash-chart-axis { display:flex; flex-direction:column; justify-content:space-between; align-items:flex-end; color:var(--txt-mut); font-size:.72rem; height:8.5rem; text-align:right; overflow-wrap:anywhere; }
 .dash-chart-content { min-width:0; }
 .dash-plot { display:block; width:100%; height:8.5rem; overflow:hidden; }
 .dash-plot-grid { fill:none; stroke:var(--line); stroke-width:1; vector-effect:non-scaling-stroke; }
 .dash-plot-line { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linejoin:round; stroke-linecap:round; }
 .dash-series-blue { color:var(--blue-2); }.dash-series-green { color:var(--green-2); }.dash-series-amber { color:var(--amber); }.dash-series-violet { color:var(--violet); }
 .dash-chart-times { display:flex; justify-content:space-between; gap:.25rem; padding-top:.35rem; color:var(--txt-mut); font-size:.72rem; }
+/* Use one responsive layout per chart width, not per selected series.
+   At narrower widths reserve the two legend slots even for a single metric. */
+@container (max-width:64rem) {
+  .dash-chart-heading { grid-template-columns:minmax(0,1fr) max-content; grid-template-areas:"heading picker" "legend legend"; }
+  .dash-chart-legend { justify-content:flex-start; }
+}
+@container (max-width:38rem) {
+  .dash-chart-heading { grid-template-columns:minmax(0,1fr); grid-template-areas:"heading" "picker" "legend"; }
+  .dash-graph-picker { justify-self:start; }
+  .dash-chart-legend { display:grid; grid-template-rows:repeat(2,1.15rem); grid-template-columns:minmax(0,1fr); justify-items:start; gap:.25rem; }
+  .dash-chart-body { grid-template-columns:5.25rem minmax(0,1fr); }
+}
 .dashboard-console .responsive-sessions { min-width:0; }
 .dash-profile-link { display:inline-flex; gap:.4rem; align-items:center; color:var(--txt); text-decoration:none; }
 .dash-profile-link:hover { color:var(--blue-2); }
@@ -107,7 +130,6 @@ html[data-theme=light] .dash-alert-warning { color:#a85c00; } html[data-theme=li
 @media(max-width:767px) {
   .dash-resource-mobile > a,.dash-resource-mobile > button:not(.dash-resource) { display:inline-flex; }
   .dash-rail { grid-template-columns:minmax(0,1fr); }
-  .dash-chart-legend { justify-content:flex-start; margin-left:0; }
   .dash-chart-times span:nth-child(2),.dash-chart-times span:nth-child(4) { display:none; }
   .dash-section-heading { align-items:flex-start; }
   .dash-connection-toolbar { align-items:flex-start; }

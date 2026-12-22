@@ -4,6 +4,47 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('resource graph selector is an overlay and preserves header shortcuts, selection and keyboard focus', () => {
+    const fs=require('node:fs'),path=require('node:path');
+    const {model,html,events}=component('dashboard.html','dashboard');
+    let focused=0;
+    model.$refs={resourceMenuTrigger:{focus(){focused++;}}};
+    assert.equal(model.chartView,'vpn');
+    assert.equal(model.resourceMenuLabel,'Resources');
+    model.toggleResourceMenu();
+    assert(model.resourceMenuOpen);
+    assert.equal(model.chartView,'vpn','opening the menu must not select a different graph');
+    model.chooseResource('invalid');assert(model.resourceMenuOpen);
+    for (const [view,label] of [['cpu','CPU'],['ram','RAM'],['disk','Disk'],['rss','RSS'],['sessions','Sessions']]) {
+      if(!model.resourceMenuOpen) model.toggleResourceMenu();
+      model.chooseResource(view);
+      assert.equal(model.chartView,view);assert.equal(model.resourceMenuLabel,label);
+      assert(!model.resourceMenuOpen);
+      assert.equal(events.at(-1)[0],'qeli-dashboard-selected');
+      assert.equal(events.at(-1)[1],view);
+    }
+    assert.equal(focused,5);
+    model.toggleResourceMenu();
+    model.selectChart('disk');assert(!model.resourceMenuOpen);
+    model.selectChart('wan');assert.equal(model.resourceMenuLabel,'Resources');
+    model.toggleResourceMenu();
+    model.resourceMenuFocusOut({relatedTarget:{},currentTarget:{contains:()=>true}});
+    assert(model.resourceMenuOpen);
+    model.resourceMenuFocusOut({relatedTarget:{},currentTarget:{contains:()=>false}});
+    assert(!model.resourceMenuOpen);
+    model.toggleResourceMenu();model.closeResourceMenu(true);assert.equal(focused,6);
+    assert(html.includes('@qeli-dashboard-chart.window="selectChart($event.detail)"'));
+    assert(html.includes('aria-controls="dash-resource-menu"'));
+    assert(html.includes(':aria-expanded="resourceMenuOpen"'));
+    assert(html.includes('@click.outside="closeResourceMenu()"'));
+    assert(html.includes('@click="chooseResource(resource.key)"'));
+    assert(!html.includes('dash-chart-choices'));
+    const css=fs.readFileSync(path.join(__dirname,'../qeli/web-assets/dashboard.css'),'utf8');
+    assert.match(css,/\.dash-graph-picker\s*\{[^}]*position:relative/);
+    assert.match(css,/\.dash-graph-picker \.dash-resource-trigger\s*\{\s*width:7rem/);
+    assert.match(css,/\.dash-chart-body\s*\{[^}]*grid-template-columns:6rem minmax\(0,1fr\)/);
+    assert.match(css,/@container \(max-width:38rem\)\s*\{[\s\S]*?grid-template-rows:repeat\(2,1\.15rem\)/);
+  });
   await check('dashboard direct-pair view opens a profile with pairs and respects manual selection', async () => {
     const makeProfile=(name,direct_pairs,runtime_available=true)=>({
       name,status:'active',runtime_available,routing:{peer_direct:true},direct_pairs,alerts:[]

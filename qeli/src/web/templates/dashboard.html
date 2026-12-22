@@ -36,7 +36,7 @@
   <div class="dash-workspace">
     <div class="dash-primary">
       <section class="dash-section dash-chart" aria-labelledby="dash-chart-title">
-        <div class="dash-section-heading">
+        <div class="dash-section-heading dash-chart-heading">
           <div class="dash-heading-group">
             <h2 id="dash-chart-title">Traffic and load</h2>
             <span class="dash-chart-meta" x-show="!metricsErr" x-text="chart.caption"></span>
@@ -51,16 +51,24 @@
               </span>
             </template>
           </div>
-          <div class="segmented dui-join" role="group" aria-label="Graph view">
-            <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="chartView === 'vpn'" @click="selectChart('vpn')">VPN</button>
-            <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="chartView === 'wan'" @click="selectChart('wan')">WAN</button>
-            <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="resourceChart" @click="selectChart('cpu')">Resources</button>
+          <div class="dash-graph-picker" @click.outside="closeResourceMenu()" @focusout="resourceMenuFocusOut($event)" @keydown.escape.stop="closeResourceMenu(true)">
+            <div class="segmented dui-join" role="group" aria-label="Graph view">
+              <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="chartView === 'vpn'" @click="selectChart('vpn')">VPN</button>
+              <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="chartView === 'wan'" @click="selectChart('wan')">WAN</button>
+              <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment dash-resource-trigger"
+                      x-ref="resourceMenuTrigger" :aria-pressed="resourceChart" :aria-expanded="resourceMenuOpen"
+                      aria-controls="dash-resource-menu" @click="toggleResourceMenu()" title="Resource graph">
+                <span x-text="resourceMenuLabel">Resources</span>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="m4 6 4 4 4-4"/></svg>
+              </button>
+            </div>
+            <div id="dash-resource-menu" class="dui-menu dash-actions-popover dash-resource-menu" x-show="resourceMenuOpen" x-cloak role="group" aria-label="Resource graph">
+              <template x-for="resource in resourceCharts" :key="resource.key">
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost"
+                        :aria-pressed="chartView === resource.key" @click="chooseResource(resource.key)" x-text="resource.label"></button>
+              </template>
+            </div>
           </div>
-        </div>
-        <div class="dash-chart-choices" x-show="resourceChart" role="group" aria-label="Resource graph">
-          <template x-for="resource in resourceCharts" :key="resource.key">
-            <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :class="chartView === resource.key ? 'dash-active-choice' : ''" :aria-pressed="chartView === resource.key" @click="selectChart(resource.key)" x-text="resource.label" data-i18n-skip></button>
-          </template>
         </div>
         <p x-show="metricsErr" class="qeli-notice-inline" role="status">Metrics unavailable</p>
         <div class="dash-chart-body">
@@ -386,7 +394,7 @@
 function dashboard() {
   return {
     clients: [],
-    connectionView: 'inbound', chartView: 'vpn',
+    connectionView: 'inbound', chartView: 'vpn', resourceMenuOpen: false,
     statusFresh: false, statusReadError: '', inboundFresh: false, profilesKnown: false, pollingPaused: false, workerOk: null, firewall: null,
     statusAt: null, inboundAt: null, healthAt: null, dataExpiryTimer: null, statusCadence: qeliStatusRefreshMs(),
     healthProfiles: [], healthSummary: null, healthLoaded: false, healthError: '', healthLoading: false, healthSequence: 0,
@@ -558,11 +566,27 @@ function dashboard() {
       return [...this.headerResources.map(({key,label}) => ({key,label})), {key:'sessions',label:this.qeliT('Sessions')}];
     },
     get resourceChart() { return !['vpn','wan'].includes(this.chartView); },
+    get resourceMenuLabel() { return this.resourceCharts.find(r => r.key === this.chartView)?.label || this.qeliT('Resources'); },
+    toggleResourceMenu() { this.resourceMenuOpen = !this.resourceMenuOpen; },
+    closeResourceMenu(restoreFocus = false) {
+      if (!this.resourceMenuOpen) return;
+      this.resourceMenuOpen = false;
+      if (restoreFocus) this.$refs?.resourceMenuTrigger?.focus();
+    },
+    resourceMenuFocusOut(event) {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) this.closeResourceMenu();
+    },
+    chooseResource(view) {
+      if (!this.resourceCharts.some(resource => resource.key === view)) return;
+      this.selectChart(view);
+      this.$refs?.resourceMenuTrigger?.focus();
+    },
     get connectionTitle() {
       return this.qeliT(({inbound:'Connected clients',outbound:'Outgoing connections',peers:'Direct pairs'})[this.connectionView] || 'Connected clients');
     },
     selectChart(view) {
       if (!['vpn','wan','cpu','ram','disk','rss','sessions'].includes(view)) return;
+      this.closeResourceMenu();
       this.chartView = view;
       this.$dispatch?.('qeli-dashboard-selected', view);
     },

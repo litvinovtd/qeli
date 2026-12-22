@@ -61,13 +61,13 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 :root .dui-btn.qeli-segment[aria-pressed=true] { --dui-btn-fg:#fff; color:#fff; background:#2268c2; }
 :root .dui-btn.qeli-inline-action { height:auto; min-height:0; border:0; padding:0; border-radius:0; background:transparent; color:inherit; font:inherit; justify-content:inherit; }
 :root .dui-btn.modal-close,:root .dui-btn.btn-remove-field,:root .dui-btn.btn-copy { width:2rem; min-width:2rem; padding:0; }
-:root .dui-menu.row-action-menu { gap:0; }
+:root .dui-menu:is(.row-action-menu,.dash-resource-menu) { gap:0; }
 /* Menu entries share one popover surface, with no individual button frames. */
-:root .dui-menu.row-action-menu .dui-btn {
+:root .dui-menu:is(.row-action-menu,.dash-resource-menu) .dui-btn {
   --dui-btn-bg:transparent; --dui-btn-border:transparent;
   border:0; background:transparent; box-shadow:none; padding:0 .65rem;
 }
-:root .dui-menu.row-action-menu .dui-btn:is(:hover,:focus-visible):not(:disabled) { background:var(--bg-card-2); }
+:root .dui-menu:is(.row-action-menu,.dash-resource-menu) .dui-btn:is(:hover,:focus-visible):not(:disabled) { background:var(--bg-card-2); }
 
 /* Method rows are full-width compact choices, rather than inline text actions. */
 :root .dui-btn.api-method-button {
