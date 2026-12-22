@@ -70,16 +70,20 @@ def verify_routes(spec):
                                                    if p["in"] == "path" and p["required"]}:
             raise ValueError(f"Missing path parameter for {name}")
         alias = op.get("x-qeli-alias-for")
+        variant = op.get("x-qeli-panel-variant-of")
         canonical = path.replace("/api/", "/api/v1/", 1)
         if (verb, path) in panel_routes and (verb, canonical) in main_routes:
             # A path to the parent of web::api is absolute in the integration registry.
             panel_handler = panel_routes[verb, path]
             if panel_handler.startswith("super::"):
                 panel_handler = "crate::web::" + panel_handler.removeprefix("super::")
-            if alias != canonical or main_routes[verb, canonical] != panel_handler:
-                raise ValueError(f"Wrong panel alias for {name}")
-        elif alias:
-            raise ValueError(f"Unexpected alias for {name}")
+            if main_routes[verb, canonical] == panel_handler:
+                if alias != canonical or variant:
+                    raise ValueError(f"Wrong panel alias for {name}")
+            elif alias or variant != canonical:
+                raise ValueError(f"Different panel handler requires an explicit documented variant for {name}")
+        elif alias or variant:
+            raise ValueError(f"Unexpected alias or panel variant for {name}")
         if not alias:
             examples = op["x-qeli-examples"]
             for field in ("requestEn", "requestRu", "response"):
@@ -103,7 +107,9 @@ def validate_refs(node, spec):
                 raise ValueError(f"Use a local OpenAPI reference: {pointer}")
             value = spec
             for key in pointer[2:].split("/"):
-                value = value[key.replace("~1", "/").replace("~0", "~")]
+                token = key.replace("~1", "/").replace("~0", "~")
+                # JSON Pointer may address an array element, e.g. oneOf/0.
+                value = value[int(token)] if isinstance(value, list) and re.fullmatch(r"0|[1-9][0-9]*", token) else value[token]
         for value in node.values():
             validate_refs(value, spec)
     elif isinstance(node, list):

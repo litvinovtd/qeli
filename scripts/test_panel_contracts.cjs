@@ -38,7 +38,9 @@ async function main() {
     assert.deepEqual(events.at(-1),['qeli-status-refresh-change',5000]);
     context.qeliPausePolling();model.setStatusRefresh(30);assert.equal(timers.size,0);
     model.setStatusRefresh(1);assert.equal(model.statusRefreshSeconds,30);
-    context.qeliResumePolling();assert.equal([...timers.values()][0].delay,30000);
+    context.qeliResumePolling();assert.equal([...timers.values()][0].delay,0);
+    const [key,immediate]=[...timers.entries()][0];timers.delete(key);await immediate.fn();
+    assert.equal([...timers.values()][0].delay,30000);
     model.statusTimer.stop();
   });
   await check('status errors invalidate the header and stale inbound rows cannot be acted on', async () => {

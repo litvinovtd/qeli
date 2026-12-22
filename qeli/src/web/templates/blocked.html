@@ -304,7 +304,7 @@ function blockedPage() {
           body: JSON.stringify({ vpn: this.policy.vpn, panel: this.policy.panel, expected_revision: this.policyRevision }),
         });
         if (this.destroyed) return;
-        if (r.kind === 'config_conflict' || (r.ok && !r.revision)) {
+        if (r.confirmation_unknown || r.kind === 'config_conflict' || (r.ok && !r.revision)) {
           this.policyConflict = true;
           this.policyLoaded = false;
           this.policyRevision = '';
@@ -321,7 +321,10 @@ function blockedPage() {
           : r.vpn_reload_requested === false ? this.t('Saved — VPN policy awaits worker restart')
           : r.vpn_reload_requested === true ? this.t('Saved — VPN reload requested')
           : this.t('Saved — applied live');
-      } catch (e) { this.policyOk = false; this.policyMsg = this.t('Request failed'); }
+      } catch (e) {
+        this.policyConflict = true; this.policyLoaded = false; this.policyRevision = '';
+        this.policyOk = false; this.policyMsg = this.t('Operation result unconfirmed. Reload and verify before retrying.');
+      }
       finally { this.savingPolicy = false; }
     },
 

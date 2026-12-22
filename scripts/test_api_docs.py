@@ -291,6 +291,31 @@ qapi() {
         self.assertFalse(validator.is_valid({**pending, "saved": "true"}))
         self.assertFalse(validator.is_valid({**pending, "revision": "invalid"}))
 
+    def test_panel_partial_lists_and_summary_have_independent_contracts(self):
+        def schema(path):
+            op = self.methods["get", path]
+            return self.dereference(op["responses"]["200"])["content"]["application/json"]["schema"]
+        row = {"username":"alice","used_bytes":12,"online":None,"online_sessions":None,"active_addresses":[]}
+        partial = {"ok":True,"usage":[row],"active_accounts_available":False,"active_accounts_error":"fixture"}
+        self.validator(schema("/api/usage")).validate(partial)
+        self.assertFalse(self.validator(schema("/api/v1/usage")).is_valid(partial))
+        outbound = {"ok":True,"profiles":[{"name":"branch","connected":True,"config_available":False}],"listing_error":"fixture"}
+        self.validator(schema("/api/client/profiles")).validate(outbound)
+        self.assertFalse(self.validator(schema("/api/client/profiles")).is_valid({"ok":True,"profiles":[]}))
+        self.validator(schema("/api/usage/summary")).validate({"ok":True,"bytes_sent":15,"bytes_recv":0})
+        self.assertFalse(self.validator(schema("/api/usage/summary")).is_valid({"ok":True,"bytes_sent":-1,"bytes_recv":0}))
+
+    def test_bandwidth_routes_require_explicit_integer_and_document_optional_revision(self):
+        for path in ("/api/clients/{username}/bandwidth", "/api/v1/clients/{username}/bandwidth"):
+            operation = self.methods["post", path]
+            validator = self.validator(operation["requestBody"]["content"]["application/json"]["schema"])
+            validator.validate({"mbps":0})
+            validator.validate({"mbps":4294967295})
+            for value in ({}, {"mbps":None}, {"mbps":""}, {"mbps":-1}, {"mbps":1.5}):
+                self.assertFalse(validator.is_valid(value), value)
+            self.assertTrue(any(param["name"] == "X-Qeli-Revision" and not param["required"]
+                                for param in operation["parameters"]))
+
     def test_user_delete_and_office_apply_require_a_valid_revision(self):
         delete_fixture = """
 qapi() {

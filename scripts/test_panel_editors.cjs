@@ -970,7 +970,7 @@ async function main() {
     const added=context.qeliPoll(async()=>true,9000); assert.equal(timers.size,0);
     slow.stop();
     model.resumePolling(); assert(!context.qeliPolling.paused);
-    assert.deepEqual([...timers.values()].map(t=>t.delay).sort((a,b)=>a-b),[1000,9000]);
+    assert.deepEqual([...timers.values()].map(t=>t.delay).sort((a,b)=>a-b),[0,0]);
     model.resumePolling(); assert.equal(timers.size,2);
     failing.stop();added.stop();assert.equal(timers.size,0);assert.equal(context.qeliPolling.polls.size,0);
     assert(html.includes('@qeli-polling-change.window'));assert(html.includes('@click="resumePolling()"'));
@@ -1950,7 +1950,7 @@ async function main() {
       {name:'tcp-name',status:'ready',runtime_available:true,listeners_ready:false,routing:{peer_direct:false},alerts:[{severity:'critical',message:'listener failed'}]},
       {name:'off',status:'disabled',runtime_available:true,listeners_ready:null,alerts:[]},
     ]})});
-    model.statusFresh=true;model.workerOk=true;model.sessionTotalsAvailable=true;
+    model.statusFresh=true;model.statusAt=Date.now();model.workerOk=true;model.sessionTotalsAvailable=true;
     model.profiles=[
       {name:'arbitrary',enabled:true,client_count:4,bind:{transport:'udp'},roaming:{enabled:true,runtime_available:true,transport:'udp',udp:{commits_total:3,attempts_total:3}}},
       {name:'tcp-name',enabled:true,client_count:0,bind:{transport:'tcp'}},
@@ -1999,7 +1999,7 @@ async function main() {
   await check('dashboard direct pairs use profile, filter and pagination and discard obsolete responses',async()=>{
     const requests=[];
     const {model}=component('dashboard.html','dashboard',{apiFetch:url=>new Promise(resolve=>requests.push({url,resolve}))});
-    model.statusFresh=true;model.workerOk=true;model.healthWorkerOk=true;model.healthLoaded=true;model.healthRecent=true;
+    model.statusFresh=true;model.statusAt=Date.now();model.healthAt=Date.now();model.workerOk=true;model.healthWorkerOk=true;model.healthLoaded=true;model.healthRecent=true;
     model.healthProfiles=['one','two'].map(name=>({name,status:'active',runtime_available:true,routing:{peer_direct:true}}));
     const response=(offset=0)=>({ok:true,status:{offset,total:3,page_size:2,pairs:[{id:'p',endpoints:[{user:'a',report:{path:'udp'}},{user:'b',report:{path:'tcp',stale:true}}],status:'authorized'}]}});
     const start=model.selectConnections('peers');
@@ -2035,10 +2035,14 @@ async function main() {
     let operations=false;logs.model.showOperations=()=>{operations=true;};logs.model.init();assert(operations);
   });
   for(const ok of [true,false]) await check('dashboard bandwidth '+(ok?'success':'failure')+' owns its original modal',async()=>{
-    let finish,writes=0;const {model}=component('dashboard.html','dashboard',{apiFetch:()=>{writes++;return new Promise(r=>finish=r);}});
-    model.load=async()=>{}; model.statusFresh=true;model.inboundFresh=true;model.openBw({username:'A',profile:'p',bandwidth_limit_mbps:1});
+    let finish,writes=0;const {model}=component('dashboard.html','dashboard',{apiFetch:(url,opts)=>{
+      if(!opts?.method)return {ok:true,user:{username:url.split('/').at(-1),bandwidth:{limit_mbps:0}},revision:userRevision};
+      writes++;return new Promise(r=>finish=r);
+    }});
+    model.load=async()=>{}; model.statusFresh=true;model.inboundFresh=true;model.statusAt=model.inboundAt=Date.now();
+    await model.openBw({username:'A',profile:'p',bandwidth_limit_mbps:1});model.bwModal.mbps=1;
     const save=model.saveBw();await model.saveBw();assert.equal(writes,1,'Enter/button cannot duplicate a pending write');
-    model.openBw({username:'B',profile:'p',bandwidth_limit_mbps:2});const next=model.bwModal;
+    await model.openBw({username:'B',profile:'p',bandwidth_limit_mbps:2});const next=model.bwModal;
     finish({ok,error:'old failure',message:'saved A'});await save;assert.equal(model.bwModal,next);assert(model.bwModal.show);assert.equal(model.bwModal.username,'B');
   });
   await check('client save and edit responses cannot close or replace a newer form',async()=>{
@@ -2206,9 +2210,12 @@ async function main() {
 
   await check('pending dashboard/client saves preserve later edits and omit UI flags from API',async()=>{
     for(const kind of ['dashboard','client']){
-      let finish,sent;const {model}=component(kind+'.html',kind==='client'?'clientPage':'dashboard',{apiFetch:(url,opts)=>{sent=JSON.parse(opts.body);return new Promise(r=>finish=r);}});
+      let finish,sent;const {model}=component(kind+'.html',kind==='client'?'clientPage':'dashboard',{apiFetch:(url,opts)=>{
+        if(kind==='dashboard'&&!opts?.method)return {ok:true,user:{username:'A',bandwidth:{limit_mbps:0}},revision:userRevision};
+        sent=JSON.parse(opts.body);return new Promise(r=>finish=r);
+      }});
       model.load=async()=>{};model.refresh=async()=>{};
-      if(kind==='client'){model.openCreate();model.form.name='A';}else {model.statusFresh=true;model.inboundFresh=true;model.openBw({username:'A',profile:'p',bandwidth_limit_mbps:1});}
+      if(kind==='client'){model.openCreate();model.form.name='A';}else {model.statusFresh=true;model.inboundFresh=true;model.statusAt=model.inboundAt=Date.now();await model.openBw({username:'A',profile:'p',bandwidth_limit_mbps:1});model.bwModal.mbps=1;}
       const pending=kind==='client'?model.save():model.saveBw();
       if(kind==='client')model.form.server='later';else model.bwModal.mbps=2;
       finish({ok:true,name:'A'});await pending;
@@ -2716,6 +2723,84 @@ async function main() {
     const second=component('dashboard.html','dashboard',options).model;
     second.recallRestore();assert.equal(second.restoreIssue.kind,'unknown');
     second.acknowledgeRestore();assert.equal(storage.size,0);
+  });
+  await check('restore recovery state follows the panel base path and blocks restart until acknowledged',async()=>{
+    const storage=new Map(),sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+    const document={baseURI:'https://fixture.invalid/qeli/',readyState:'loading',hidden:false,addEventListener(){},removeEventListener(){},getElementById(){return null;}};
+    let writes=0;
+    const options={URL,document,sessionStorage,apiFetch:async()=>{writes++;return {ok:false,error:'fixture'};}};
+    const dashboard=component('dashboard.html','dashboard',{...options,window:{location:{pathname:'/qeli/'}}}).model;
+    dashboard.rememberRestore({kind:'partial',message:'fixture',snapshot:'fixture.tgz'});
+    const config=component('layout.html','app',{...options,window:{location:{pathname:'/qeli/config'}}});
+    assert.equal(config.model.restoreIssue.kind,'partial');
+    assert.match(config.html,/qeli-restore-state-change\.window/);
+    await assert.rejects(config.context.restartServer(),/Check and acknowledge/);
+    assert.equal((await config.context.fullRestartServer()).ok,false);
+    assert.equal(writes,0);
+    dashboard.acknowledgeRestore();assert.equal(storage.size,0);
+    assert.equal(component('layout.html','app',options).model.restoreIssue,null);
+    dashboard.rememberRestore({kind:'saved',message:'fixture',snapshot:'fixture.tgz'});
+    assert.equal(component('layout.html','app',options).context.qeliRestoreRecoveryPending(),false);
+  });
+  await check('dashboard invalidates aged session state and keeps health fresh at the 60-second cadence',async()=>{
+    let now=1000;
+    const {model,events}=component('dashboard.html','dashboard',{
+      Date:class extends Date{static now(){return now;}},
+      apiFetch:async url=>url==='api/status'?{ok:true,worker_ok:true,profiles:[],client_count:0,session_totals_available:true}:
+        url==='api/transport/health'?{ok:true,worker_ok:true,profiles:[],summary:{}}:clientPageReply(url,[]),
+    });
+    model.statusCadenceChanged(60000);await model.load();await model.loadOverview();
+    assert(model.canUseInbound);assert(model.healthFresh);
+    now+=60000;assert(model.healthFresh);assert(model.canUseInbound);
+    now+=15001;assert(!model.canUseInbound);assert(!model.healthFresh);
+    model.armDataExpiry();model.armHealthExpiry();assert(!model.statusFresh);assert(!model.healthRecent);
+    assert(events.some(([name])=>name==='qeli-dashboard-stale'));
+    await model.load();await model.loadOverview();assert(model.canUseInbound);
+    model.invalidateDashboard();assert(!model.canUseInbound);assert.equal(model.statusAt,null);
+  });
+  await check('dashboard missing counters remain unknown and match the header',async()=>{
+    const {model}=component('dashboard.html','dashboard',{apiFetch:async url=>url==='api/status'?{ok:true,worker_ok:true,profiles:[]}:clientPageReply(url,[])});
+    await model.load();assert.equal(model.sessionCountLabel,'—');assert.equal(model.totalSent,'—');assert.equal(model.totalRecv,'—');
+  });
+  await check('dashboard prevents duplicate kicks for the same account and profile while pending',async()=>{
+    let writes=0,resolve;
+    const {model,context}=component('dashboard.html','dashboard',{apiFetch:(_,opts)=>{
+      assert.equal(opts.method,'POST');writes++;return new Promise(r=>resolve=r);
+    }});
+    model.statusFresh=model.inboundFresh=true;model.statusAt=model.inboundAt=Date.now();
+    context.qeliConfirm=async()=>true;
+    const row={username:'fixture',profile:'p'};
+    const first=model.kick(row);for(let n=0;n<100&&!resolve;n++)await Promise.resolve();
+    assert.equal(writes,1);assert(!model.canKick(row));
+    await model.kick(row);assert.equal(writes,1);
+    resolve({ok:false,error:'fixture'});await first;assert(model.canKick(row));
+  });
+  await check('dashboard personal bandwidth does not turn inherited limits or blanks into writes',async()=>{
+    let own=0,reply={ok:false,kind:'user_revision_conflict',error:'fixture'},writes=[];
+    const {model}=component('dashboard.html','dashboard',{apiFetch:async(url,opts)=>{
+      if(!opts?.method)return {ok:true,user:{username:'fixture',bandwidth:{limit_mbps:own}},revision:userRevision};
+      writes.push({body:JSON.parse(opts.body),headers:opts.headers});return reply;
+    }});
+    model.load=async()=>{};model.statusFresh=model.inboundFresh=true;model.statusAt=model.inboundAt=Date.now();
+    const row={username:'fixture',profile:'p',bandwidth_limit_mbps:25};
+    await model.openBw(row);assert.equal(model.bwModal.mbps,0);assert.equal(model.bwModal.effective,25);
+    await model.saveBw();assert.equal(writes.length,0);
+    for (const invalid of [null,'',-1,1.5,4294967296]) {model.bwModal.mbps=invalid;await model.saveBw();}
+    assert.equal(writes.length,0);
+    model.bwModal.mbps=10;await model.saveBw();assert.equal(writes.length,1);assert.equal(writes[0].headers['X-Qeli-Revision'],userRevision);
+    assert(!model.bwModal.loaded);await model.saveBw();assert.equal(writes.length,1);
+    own=10;reply={ok:true,message:'fixture'};await model.reloadBw();model.bwModal.mbps=0;
+    await model.saveBw();assert.equal(writes[1].body.mbps,0);assert(!model.bwModal.show);
+  });
+  await check('unconfirmed lockout policy save disables retry until reloaded',async()=>{
+    let writes=0;
+    const {model,context}=component('blocked.html','blockedPage',{apiFetch:async(_,opts)=>{
+      if(opts?.method){writes++;return {ok:false,confirmation_unknown:true,error:'fixture'};}
+      return {ok:true,settings:{vpn:{},panel:{}},revision:'new-fixture'};
+    }});
+    context.qeliConfirm=async()=>true;model.policyLoaded=true;model.policyRevision='old-fixture';
+    await model.savePolicy();assert.equal(writes,1);assert(!model.policyLoaded);assert.equal(model.policyRevision,'');
+    await model.savePolicy();assert.equal(writes,1);await model.loadPolicy();assert(model.policyLoaded);assert.equal(model.policyRevision,'new-fixture');
   });
   await check('dashboard backup handles failures, validates download metadata and suppresses duplicate requests', async () => {
     let resolve,reads=0,clicked=0,revoked=0;

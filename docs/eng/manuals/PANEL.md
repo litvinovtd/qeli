@@ -232,7 +232,7 @@ sits at the bottom of the sidebar (and in the corner of the login page).
   PMTU probing) — see [CONFIG.md](CONFIG.md) → "sysctl + iptables". The
   `install-qeli-server.sh` installer does this automatically.
 - **Live clients** — who's connected (profile, IP, peer, client build, uptime, traffic,
-  limit), with **Kick** and **Set bandwidth**. Per-profile filter, 10s auto-refresh.
+  limit), with **Kick** and **Set bandwidth**. Per-profile filter, configurable auto-refresh (10s by default).
   The **Client** column shows the version and platform each session reports over the
   tunnel (e.g. `0.7.14 android`) — the quick answer to "who still has to update". A dash
   means the client does not report one: every build that predates the feature, and the
@@ -258,7 +258,11 @@ nothing parses `/proc` per request.
   over the past 60 seconds and roaming. Connection tabs separate incoming,
   outgoing and direct connections. Accounted traffic includes persisted counters
   from disconnected users. Select the status refresh interval in the header
-  (5/10/15/30/60 s). Unavailable data is not displayed as zero.
+  (5/10/15/30/60 s). Unavailable data is not displayed as zero. Returning to the
+  tab, waking the browser or resuming polling requests a fresh snapshot; inbound
+  session actions remain disabled until it is available. Freshness accounts for
+  the chosen interval and the response budget. A pending kick blocks another
+  kick for the same account and profile.
 
 ### Status
 
@@ -334,16 +338,20 @@ the control socket and take effect immediately.
 - **Kick** (`POST /api/clients/{username}/kick`) — after a confirmation, drops every
   session that user has on that profile. If they aren't connected the panel answers
   "user … not connected".
-- **Set bandwidth** (`POST /api/clients/{username}/bandwidth`) — a limit in Mbps, whole
-  number, `0` = unlimited. The same cap is applied **independently and concurrently** to
+- **Set bandwidth** (`POST /api/clients/{username}/bandwidth`) — an individual
+  account limit in Mbps. The dialog displays the effective session limit separately
+  and reads the saved individual override; an inherited group limit is not
+  silently converted into an individual override. Only an explicit `0` clears
+  the override and inherits the group limit (or unlimited when none is set).
+  The same cap is applied **independently and concurrently** to
   upload and download: for example, `50` means up to 50 Mbps in each direction (up to
   100 Mbps aggregate at full duplex). All multipath streams of a session share their
-  direction's allowance; TCP and UDP behave the same. The value is applied to the live
-  sessions **and written to the
-  users file**, so it survives a restart; if that write fails the panel says plainly that
-  the limit only applies to the live session and will be lost on restart. A fractional,
-  negative or oversized value is rejected with an error instead of silently becoming
-  "unlimited".
+  direction's allowance; TCP and UDP behave the same. The value is saved to the
+  users file and applied to all live sessions of that account across profiles.
+  The optional profile identifies the originating profile, not the scope of the
+  change. Blank, fractional, negative and oversized values are rejected. The panel
+  checks the user revision before writing. If the result is unconfirmed, reload
+  current settings before retrying.
 
 ### Backup / Restore
 The **Backup** and **Restore** buttons are in the dashboard header's **Actions**
@@ -420,8 +428,10 @@ request is not dispatched while the first is running.
   Review the snapshot and current files before restarting. The panel rejects
   archives larger than 16 MiB before reading them into memory. After publication,
   it shows the snapshot path and required restart. Unconfirmed or partial results
-  remain visible in the current browser tab until explicitly acknowledged after
-  verification; never automatically repeat a restore.
+  remain visible on every panel page in the current browser tab. Panel restart
+  actions are blocked until the operator explicitly acknowledges the result on
+  the dashboard after verification; never automatically repeat a restore.
+  A successful saved restore can still be applied with a restart.
 - Extraction goes into a staging directory, never straight into `/etc/qeli`: the content
   is vetted again (no executable files; `post_up`/`post_down` and `password_command`
   **cannot be introduced or changed** by a restore — the same rule the config editor

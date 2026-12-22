@@ -1767,6 +1767,28 @@ async fn enable_user(req: Request, state: &Arc<ServerState>) -> Response {
     }
 }
 
+fn bandwidth_targets<T: Clone>(
+    profiles: &std::collections::HashMap<String, T>,
+    requested: &str,
+) -> Result<Vec<T>, String> {
+    if !requested.is_empty() && !profiles.contains_key(requested) {
+        return Err(format!("profile '{}' not found", requested));
+    }
+    // The override is persisted on the account, not on a profile. Apply it
+    // to all of the account's live sessions regardless of the originating row.
+    Ok(profiles.values().cloned().collect())
+}
+
+#[cfg(test)]
+#[test]
+fn bandwidth_target_is_account_wide_even_from_one_profile() {
+    let profiles = std::collections::HashMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)]);
+    let mut targets = bandwidth_targets(&profiles, "a").unwrap();
+    targets.sort();
+    assert_eq!(targets, vec![1, 2]);
+    assert!(bandwidth_targets(&profiles, "missing").is_err());
+}
+
 async fn set_user_bandwidth(req: Request, state: &Arc<ServerState>) -> Response {
     if req.username.is_empty() {
         return Response {
@@ -1777,18 +1799,14 @@ async fn set_user_bandwidth(req: Request, state: &Arc<ServerState>) -> Response 
         };
     }
     let profiles = state.profiles.read().await;
-    let target_profiles: Vec<Arc<ProfileRuntime>> = if req.profile.is_empty() {
-        profiles.values().cloned().collect()
-    } else {
-        match profiles.get(&req.profile) {
-            Some(p) => vec![p.clone()],
-            None => {
-                return Response {
-                    ok: false,
-                    error: Some(format!("profile '{}' not found", req.profile)),
-                    clients: None,
-                    message: None,
-                };
+    let target_profiles = match bandwidth_targets(&profiles, &req.profile) {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            return Response {
+                ok: false,
+                error: Some(error),
+                clients: None,
+                message: None,
             }
         }
     };
@@ -1813,7 +1831,12 @@ async fn set_user_bandwidth(req: Request, state: &Arc<ServerState>) -> Response 
         let users_file = config.auth.users_file.clone();
         let mut users = state.users_db.write().await;
         match crate::web::api::audited_users_update(&users_file, &config, |db| {
-            let found = match external_or_inline_user(db, &config, &req.username) {
+            let user = external_or_inline_user(db, &config, &req.username);
+            crate::web::api::check_user_revision(
+                req.expected_user_revision.as_deref(),
+                user.as_deref(),
+            )?;
+            let found = match user {
                 Some(user) => {
                     user.bandwidth.limit_mbps = req.mbps;
                     user.bandwidth.burst_mbps = req.mbps.saturating_add(req.mbps / 4);
@@ -1827,6 +1850,14 @@ async fn set_user_bandwidth(req: Request, state: &Arc<ServerState>) -> Response 
             Ok((_fresh, (found, effective))) => {
                 *users = effective;
                 (found, None, found)
+            }
+            Err(error) if error.is::<crate::web::api::UserRevisionConflict>() => {
+                return Response {
+                    ok: false,
+                    error: Some(error.to_string()),
+                    clients: None,
+                    message: None,
+                };
             }
             Err(e) => {
                 log::error!("Failed to save users file after set-bandwidth: {}", e);

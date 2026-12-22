@@ -42,6 +42,46 @@ try {
   if (qeliRefreshChoices.includes(saved)) qeliRefreshSeconds = saved;
 } catch {}
 function qeliStatusRefreshMs() { return qeliRefreshSeconds * 1000; }
+// A restore affects the entire server, not just the dashboard route. Use the
+// panel base path so the same tab retains the warning across navigation.
+var qeliRestoreState = null;
+function qeliRestoreStorageKey() {
+  let base = '/';
+  try { base = new URL('.', document.baseURI).pathname; } catch {}
+  return 'qeli-restore-state:' + base;
+}
+function qeliReadRestoreState() {
+  try {
+    const key = qeliRestoreStorageKey();
+    const legacy = key.endsWith('/') && !key.endsWith(':/') ? key.slice(0,-1) : key;
+    const stored = sessionStorage.getItem(key) || (legacy !== key ? sessionStorage.getItem(legacy) : null);
+    const saved = JSON.parse(stored || 'null');
+    if (saved && ['saved','partial','unknown'].includes(saved.kind) && typeof saved.message === 'string') {
+      qeliRestoreState = saved;
+      if (legacy !== key) { sessionStorage.setItem(key,stored); sessionStorage.removeItem(legacy); }
+    }
+  } catch {}
+  return qeliRestoreState;
+}
+function qeliSetRestoreState(issue) {
+  qeliRestoreState = issue;
+  try {
+    const key = qeliRestoreStorageKey();
+    if (issue) sessionStorage.setItem(key, JSON.stringify(issue));
+    else sessionStorage.removeItem(key);
+    if (key.endsWith('/') && !key.endsWith(':/')) sessionStorage.removeItem(key.slice(0,-1));
+  } catch {}
+  if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') window.dispatchEvent(new CustomEvent('qeli-restore-state-change', {detail:issue}));
+}
+function qeliRestoreTitle(issue) {
+  if (issue?.kind === 'saved') return 'Backup restored on disk. Restart required to apply.';
+  if (issue?.kind === 'unknown') return 'Restore result unconfirmed. Check the current files before retrying or restarting.';
+  return 'Restore may be partially applied. Check the current files before retrying or restarting.';
+}
+function qeliRestoreRecoveryPending() {
+  const issue = qeliReadRestoreState();
+  return issue?.kind === 'unknown' || issue?.kind === 'partial';
+}
 // One presentation contract for the dashboard, transport status and outbound
 // client list. These helpers never change saved configuration or transport state.
 window.qeliUi = {
@@ -115,8 +155,8 @@ function qeliResumePolling() {
 function qeliPoll(read, interval, canPausePage = false) {
   let stopped = false, busy = false, timer = null, delay = interval, failures = 0;
   const clear = () => { clearTimeout(timer); timer = null; };
-  const schedule = () => {
-    if (!stopped && !busy && !qeliPolling.paused && timer === null) timer = setTimeout(tick, delay);
+  const schedule = (wait = delay) => {
+    if (!stopped && !busy && !qeliPolling.paused && timer === null) timer = setTimeout(tick, wait);
   };
   const tick = async () => {
     timer = null;
@@ -136,7 +176,7 @@ function qeliPoll(read, interval, canPausePage = false) {
   };
   const poll = {
     pause() { clear(); },
-    resume() { failures = 0; delay = interval; clear(); schedule(); },
+    resume() { failures = 0; delay = interval; clear(); schedule(0); },
     setCadence(next) {
       if (!Number.isFinite(next) || next <= 0 || stopped) return;
       interval = next; delay = Math.min(60000, interval * (2 ** Math.min(failures, 10)));
@@ -299,6 +339,8 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
       @qeli-polling-change.window="pollingChanged($event.detail.paused)"
       @qeli-language-change.window="refreshTitle()"
       @qeli-dashboard-status.window="acceptDashboardStatus($event.detail)"
+      @qeli-dashboard-stale.window="activeInboundSessions = '—'"
+      @qeli-restore-state-change.window="restoreIssue = $event.detail"
       @qeli-dashboard-metrics.window="setDashboardResources($event.detail)"
       @qeli-dashboard-selected.window="dashboardChart = $event.detail">
 
@@ -524,6 +566,11 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
         <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="resumePolling()">Resume auto refresh</button>
       </div>
       <div x-show="statusError && page !== 'dashboard'" role="alert" class="card p-3 mb-4 text-xs text-red-400 dui-card" x-text="statusError"></div>
+      <div x-cloak x-show="restoreIssue && page !== 'dashboard'" role="alert" class="qeli-notice" :data-kind="restoreIssueTone">
+        <strong x-text="restoreIssueTitle"></strong>
+        <p x-text="restoreIssueMessage"></p>
+        <a class="qeli-link" href="{{baseroot}}">Review restore on dashboard</a>
+      </div>
       {{content}}
     </div>
   </main>
@@ -616,6 +663,10 @@ function app() {
     statusRefreshSeconds: qeliRefreshSeconds,
     destroyed: false, statusSequence: 0, statusPending: 0, statusTimer: null,
     activeInboundSessions: '—',
+    restoreIssue: qeliReadRestoreState(),
+    get restoreIssueTitle() { return this.qeliT(qeliRestoreTitle(this.restoreIssue)); },
+    get restoreIssueTone() { return this.restoreIssue?.kind === 'saved' ? 'info' : 'error'; },
+    get restoreIssueMessage() { return this.restoreIssue?.message || ''; },
     dashboardResources: [], dashboardChart: 'vpn',
     toast: { show: false, msg: '', type: 'success', _t: null },
     toastQueue: [], toastSequence: 0, toastOmitted: 0,
@@ -984,6 +1035,7 @@ function vpnRestartReady(ready) {
 
 // Acknowledgment queues the restart. Confirm listeners and the loaded revision on the replacement worker.
 async function restartServer(maxWaitMs = 75000, expectedRevision = null) {
+  if (qeliRestoreRecoveryPending()) throw new Error(qeliT('Check and acknowledge the previous restore first.'));
   const start = Date.now(), remaining = () => Math.max(0, maxWaitMs - (Date.now() - start));
   if (!remaining()) return false;
   const request = await apiFetch('api/server/restart', {...restartPost(expectedRevision), signal:restartSignal(remaining()), confirmWrite:true});
@@ -1013,6 +1065,7 @@ async function restartServer(maxWaitMs = 75000, expectedRevision = null) {
 // A full restart replaces the panel process. The initial identity also lets
 // us confirm replacement if the HTTP response is interrupted by systemd.
 async function fullRestartServer(maxWaitMs = 75000, expectedRevision = null) {
+  if (qeliRestoreRecoveryPending()) return {ok:false,error:qeliT('Check and acknowledge the previous restore first.')};
   const start = Date.now(), remaining = () => Math.max(0, maxWaitMs - (Date.now() - start));
   if (!remaining()) return {ok:false, error:qeliT('Restart request timed out before it could be sent.')};
   const before = await apiFetch('api/status', {cache:'no-store', signal:restartSignal(remaining())});

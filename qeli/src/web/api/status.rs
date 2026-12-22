@@ -730,12 +730,38 @@ pub async fn kick_client(
     Ok(Json(reply))
 }
 
+fn bandwidth_mbps(body: &Value) -> Result<u32, String> {
+    match body.get("mbps") {
+        None | Some(Value::Null) => Err("mbps is required; use 0 to remove the override".into()),
+        Some(value) => value.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!(
+            "mbps must be a whole number between 0 and {} (got {value}). Use 0 to inherit the group limit.",
+            u32::MAX
+        )),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn bandwidth_requires_explicit_integral_value() {
+    assert_eq!(bandwidth_mbps(&json!({"mbps":0})), Ok(0));
+    assert_eq!(bandwidth_mbps(&json!({"mbps":u32::MAX})), Ok(u32::MAX));
+    for body in [
+        json!({}),
+        json!({"mbps":null}),
+        json!({"mbps":""}),
+        json!({"mbps":-1}),
+        json!({"mbps":1.5}),
+        json!({"mbps":4294967296u64}),
+    ] {
+        assert!(bandwidth_mbps(&body).is_err(), "{body}");
+    }
+}
+
 pub(in crate::web) async fn set_bandwidth(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
-    bearer: Option<axum::Extension<crate::web::api_access::BearerAdmin>>,
-    operator: Option<axum::Extension<crate::web::api_access::BearerOperator>>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
     let profile = match command_profile(&body) {
@@ -743,22 +769,13 @@ pub(in crate::web) async fn set_bandwidth(
         Err(error) => return Ok(Json(super::err_json(error))),
     };
     // The worker accepts a u32. Only a valid zero clears the personal limit.
-    let mbps = match body.get("mbps") {
-        None | Some(Value::Null) if bearer.is_none() && operator.is_none() => 0,
-        None | Some(Value::Null) => {
-            return Ok(Json(super::err_json(
-                "mbps is required; use 0 to remove the override",
-            )));
-        }
-        Some(v) => match v.as_u64() {
-            Some(n) if n <= u32::MAX as u64 => n,
-            _ => {
-                return Ok(Json(super::err_json(format!(
-                    "mbps must be a whole number between 0 and {} (got {v}). Use 0 to inherit the group limit.",
-                    u32::MAX
-                ))));
-            }
-        },
+    let mbps = match bandwidth_mbps(&body) {
+        Ok(mbps) => mbps,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
+    let expected_revision = match super::users::user_revision_header(&headers) {
+        Ok(revision) => revision.map(str::to_owned),
+        Err(reply) => return Ok(reply),
     };
     let reply = super::user_transaction(async move {
         let _guard = state.config_write_lock.lock().await;
@@ -769,7 +786,7 @@ pub(in crate::web) async fn set_bandwidth(
             &state,
             json!({
                 "cmd": "set-bandwidth", "username": username, "mbps": mbps, "profile": profile,
-                "expected_users_file": config.auth.users_file,
+                "expected_users_file": config.auth.users_file, "expected_user_revision": expected_revision,
             }),
         )
         .await
@@ -778,7 +795,12 @@ pub(in crate::web) async fn set_bandwidth(
     .map_err(anyhow::Error::msg)
     .and_then(|result| result);
     Ok(Json(reply.unwrap_or_else(|error| {
-        super::err_json(error.to_string())
+        let message = error.to_string();
+        if message == super::users::USER_REVISION_CONFLICT {
+            json!({"ok":false,"kind":"user_revision_conflict","error":message})
+        } else {
+            super::err_json(message)
+        }
     })))
 }
 

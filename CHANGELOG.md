@@ -8,6 +8,16 @@
 
 ### Русский
 
+- **Веб-панель:** финальный аудит — индивидуальный лимит скорости отделён
+  от действующего группового, требуется явное целое значение, изменение
+  применяется ко всем сессиям аккаунта с проверкой ревизии. Добавлены
+  контроль возраста снимка сессий, немедленный опрос после возобновления,
+  корректный срок актуальности при интервале 60 с, защита от повторного Kick
+  и глобальное предупреждение о неподтверждённом восстановлении. При
+  неподтверждённом сохранении политики блокировок требуется перечитать
+  настройки. Неизвестные счётчики не отображаются как ноль. Синхронизирован
+  OpenAPI, включая отдельные контракты частичных данных панели.
+
 - **Веб-панель:** управляемое скачивание резервных копий с диагностикой ошибок
   и предупреждений, проверка размера архива до загрузки, сохранение статуса
   восстановления и пути к снимку до подтверждения. Сохранённые и действующие
@@ -61,6 +71,15 @@
   измерен коммит `355321ba`, а не итоговый бинарник 0.8.8.
 
 ### English
+
+- **Web panel:** final audit — individual bandwidth overrides are distinguished
+  from effective inherited limits; explicit integer values and account revision
+  checks are required by the panel, and live changes apply across profiles.
+  Added snapshot-age guards, immediate polling resume, correct freshness at
+  60-second cadence, duplicate kick protection and a panel-wide unresolved
+  restore warning. Unconfirmed lockout-policy saves require reload; unknown
+  counters are no longer displayed as zero. Synchronized OpenAPI, including
+  separate panel partial-data contracts.
 
 - **Web panel:** controlled backup downloads with error and warning diagnostics,
   archive-size preflight and persistent restore result/snapshot information.
