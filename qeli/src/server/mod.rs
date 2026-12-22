@@ -6048,7 +6048,9 @@ async fn reload_on_sighup(state: &Arc<ServerState>) -> bool {
         log::warn!("SIGHUP: another reload is still running");
         return false;
     };
-    let applied = reload_on_sighup_inner(state, deadline).await;
+    // The reload carries a full configuration and several nested futures.
+    // Do not embed its entire state in each caller (control or signal task).
+    let applied = Box::pin(reload_on_sighup_inner(state, deadline)).await;
     state
         .last_users_reload_failed
         .store(!applied, std::sync::atomic::Ordering::Release);

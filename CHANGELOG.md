@@ -8,6 +8,13 @@
 
 ### Русский
 
+- **Тесты веб-панели:** Rust-проверки встроенных CSS и HTML синхронизированы
+  с общей системой бейджей и адаптивной сеткой нового дашборда; системный
+  тест диагностики NAT учитывает подтверждённое состояние воркера.
+- **Сервер:** уменьшено потребление стека при обработке команд панели и
+  перечитывании пользователей и групп. Добавлена проверка обновления группы
+  через настоящий управляющий сокет на обычном стеке Tokio.
+
 - **Веб-панель:** финальный аудит — индивидуальный лимит скорости отделён
   от действующего группового, требуется явное целое значение, изменение
   применяется ко всем сессиям аккаунта с проверкой ревизии. Добавлены
@@ -71,6 +78,14 @@
   измерен коммит `355321ba`, а не итоговый бинарник 0.8.8.
 
 ### English
+
+- **Server:** reduced stack usage when processing panel commands and reloading
+  users and groups. Added a group reload test through the actual control socket
+  with the default Tokio stack.
+
+- **Web panel tests:** synchronized Rust checks of embedded CSS and HTML with
+  the shared transport badges and responsive dashboard grid; the native NAT
+  diagnostic test now checks the confirmed worker state.
 
 - **Web panel:** final audit — individual bandwidth overrides are distinguished
   from effective inherited limits; explicit integer values and account revision

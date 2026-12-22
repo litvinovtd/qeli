@@ -35,7 +35,7 @@ pub async fn config_page(State(state): State<Arc<ServerState>>, headers: HeaderM
 
 #[cfg(test)]
 mod tests {
-    use super::CONFIG_PAGE;
+    use super::{CONFIG_PAGE, LAYOUT};
 
     #[test]
     fn recordizer_batch_mode_is_editable_without_discarding_timed_delays() {
@@ -55,9 +55,11 @@ mod tests {
     #[test]
     fn profile_navigation_wraps_and_uses_text_transport_badges() {
         assert!(CONFIG_PAGE.contains("config-profile-nav"));
-        assert!(CONFIG_PAGE.contains("transport-kind-tcp"));
-        assert!(CONFIG_PAGE.contains("transport-kind-udp"));
-        assert!(CONFIG_PAGE.contains("? 'UDP' : 'TCP'"));
+        assert!(CONFIG_PAGE.contains(":class=\"protocolBadge(p.bind.transport)\""));
+        assert!(CONFIG_PAGE.contains("x-text=\"protocolLabel(p.bind.transport)\""));
+        assert!(LAYOUT.contains("tcp:'badge-tcp',udp:'badge-udp'"));
+        assert!(LAYOUT.contains("protocol.toUpperCase()"));
+        assert!(!CONFIG_PAGE.contains("transport-kind-"));
         assert!(!CONFIG_PAGE.contains("data-transport-icon"));
         assert!(!CONFIG_PAGE.contains("overflow-x-auto"));
         assert!(!CONFIG_PAGE.contains("profileIcon("));

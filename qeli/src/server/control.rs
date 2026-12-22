@@ -431,16 +431,22 @@ async fn handle_control(
         match request {
             Ok(req) if is_durable_mutation(&req.cmd) => {
                 static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
-                run_user_transaction(&WRITES, async move { dispatch(req, &state).await })
-                    .await
-                    .unwrap_or_else(|error| Response {
-                        ok: false,
-                        error: Some(error),
-                        clients: None,
-                        message: None,
-                    })
+                // Dispatch contains the futures of all command branches. Keep
+                // that large state off the transaction's stack as it moves
+                // through the audit scope and the blocking executor.
+                run_user_transaction(
+                    &WRITES,
+                    async move { Box::pin(dispatch(req, &state)).await },
+                )
+                .await
+                .unwrap_or_else(|error| Response {
+                    ok: false,
+                    error: Some(error),
+                    clients: None,
+                    message: None,
+                })
             }
-            Ok(req) => dispatch(req, &state).await,
+            Ok(req) => Box::pin(dispatch(req, &state)).await,
             Err(e) => Response {
                 ok: false,
                 error: Some(format!("invalid JSON: {}", e)),
@@ -2745,6 +2751,54 @@ mod tests {
         let reply = dispatch(request(&users_file, absent), &state).await;
         assert!(reply.ok, "{:?}", reply.error);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_reloads_group_through_control_socket_on_default_runtime() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let users_file = directory.path().join("users.conf");
+        let config_path = directory.path().join("server.conf");
+        let raw = format!(
+            "[auth]\nusers_file={}\n[profile:p]\nbind.port=443\n",
+            users_file.display()
+        );
+        std::fs::write(&config_path, &raw).unwrap();
+        std::fs::write(
+            &users_file,
+            "[group:staff]\nbandwidth_limit_mbps=25\nmax_sessions=2\nallowed_networks=\n",
+        )
+        .unwrap();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let state = super::super::test_api_state(config, &config_path);
+        let (server, mut client) = tokio::net::UnixStream::pair().unwrap();
+        let worker_state = state.clone();
+        let task = tokio::spawn(async move { handle_control(server, worker_state).await });
+        let request = serde_json::json!({
+            "cmd": "reload-user-state",
+            "user_state": {
+                "users_file": users_file,
+                "group_name": "staff",
+                "expected_group": {
+                    "bandwidth_limit_mbps": 25,
+                    "max_sessions": 2,
+                    "allowed_networks": [],
+                },
+            },
+        });
+        control_io::write_line(&mut client, &request.to_string(), MAX_REQUEST, IO_TIMEOUT)
+            .await
+            .unwrap();
+        let response = control_io::read_line(&mut client, MAX_RESPONSE, RESPONSE_TIMEOUT)
+            .await
+            .unwrap()
+            .unwrap();
+        task.await.unwrap().unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(
+            state.users_db.read().await.groups["staff"].bandwidth_limit_mbps,
+            Some(25)
+        );
     }
 
     #[tokio::test]

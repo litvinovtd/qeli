@@ -131,10 +131,22 @@ mod tests {
     fn panel_grid_controls_and_localized_options_are_embedded() {
         assert!(has_declarations(
             APP_CSS,
-            ".profile-grid",
+            ".transport-profile-grid",
             &[("display", "grid")]
         ));
-        assert!(APP_CSS.contains("repeat(6,minmax(0,1fr))"));
+        // The dashboard now has a responsive workspace instead of the old
+        // six-column tile grid. Test the shipped layout, including its
+        // narrow-screen single-column rule.
+        assert!(has_declarations(
+            APP_CSS,
+            ".dash-workspace",
+            &[("display", "grid")]
+        ));
+        assert!(has_declarations(
+            APP_CSS,
+            ".dash-workspace",
+            &[("grid-template-columns", "minmax(0,1fr)")]
+        ));
         assert!(has_declarations(
             APP_CSS,
             ".config-profile-nav-body",
@@ -149,7 +161,16 @@ mod tests {
                 ("overflow-wrap", "anywhere")
             ]
         ));
-        assert!(APP_CSS.contains(".transport-kind-udp{"));
+        assert!(has_declarations(
+            APP_CSS,
+            ".badge-tcp,.badge-info,.badge-blue",
+            &[("color", "var(--blue-2)")]
+        ));
+        assert!(has_declarations(
+            APP_CSS,
+            ".badge-udp",
+            &[("color", "#ddd6fe")]
+        ));
         assert!(APP_CSS.contains("select.inp{"));
         assert!(APP_CSS.contains(".inp[type=search]{"));
         assert!(APP_CSS.contains("html[data-theme=light] .badge-udp{"));
