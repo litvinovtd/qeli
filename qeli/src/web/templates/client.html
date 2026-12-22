@@ -71,16 +71,16 @@
               <div class="mt-1" x-text="networkLabel(p)"></div>
               <div class="text-slate-400 mt-1" x-show="p.diagnostics" x-text="reconnectLabel(p)"></div>
             </td>
-            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
+            <td class="tbl-td record-actions record-icon-actions text-right" role="cell" data-label="Actions">
               <div class="row-action-buttons flex items-center justify-end gap-1.5">
-                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openDiagnostics(p)"
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost qeli-row-icon" @click="openDiagnostics(p)"
                         aria-haspopup="dialog" title="Diagnostics and log" aria-label="Details">
                   <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="record-action-text" aria-hidden="true">Details</span>
                 </button>
-                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openEdit(p.name)" :disabled="p.config_available === false || listingError" title="Edit" aria-label="Edit">
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost qeli-row-icon" @click="openEdit(p.name)" :disabled="p.config_available === false || listingError" title="Edit" aria-label="Edit">
                   <span class="qeli-icon qeli-icon-edit w-3.5 h-3.5" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
-                <button type="button" class="btn btn-ghost btn-sm row-menu-trigger dui-btn dui-btn-sm dui-btn-ghost"
+                <button type="button" class="btn btn-ghost btn-sm row-menu-trigger dui-btn dui-btn-sm dui-btn-ghost qeli-row-icon"
                         :id="'toggle-' + clientActionId(p.name)" :popovertarget="clientActionId(p.name)"
                         title="Actions" aria-label="Actions" aria-haspopup="menu" aria-expanded="false"
                         @click.prevent="toggleRowMenu($event)" @keydown.down.prevent="openRowMenu($event)">

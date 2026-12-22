@@ -559,7 +559,7 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
   <!-- Page content. Top padding lives on the inner wrapper (not on <main>) so a
        sticky in-page bar can pin flush under the topbar with no gap above it,
        while pages still get their top spacing. -->
-  <main class="panel-main flex-1 overflow-auto px-4 md:px-6 pb-6">
+  <main class="panel-main flex-1 overflow-auto px-4 md:px-6 pb-6" data-page="{{page}}">
     <div id="page-content" class="pt-6">
       <div x-cloak x-show="pollPaused" role="status" class="card p-3 mb-4 flex flex-wrap items-center justify-between gap-3 dui-card flex-row">
         <span class="text-sm">Automatic refresh paused after repeated read errors. Your displayed data is retained.</span>

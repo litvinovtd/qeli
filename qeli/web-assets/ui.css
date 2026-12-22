@@ -3,6 +3,8 @@
 :root {
   --qeli-text:.875rem; --qeli-small:.8rem; --qeli-caption:.73rem;
   --qeli-heading:1rem; --qeli-control:2rem;
+  --qeli-row-height:2.25rem; --qeli-row-icon-size:1.5rem; --qeli-row-glyph-size:.75rem;
+  --qeli-tab-size:.95rem;
   --qeli-success:var(--green-2); --qeli-warning:var(--amber); --qeli-critical:var(--red);
   --qeli-info:var(--blue-2); --qeli-neutral:var(--txt); --qeli-unknown:var(--txt-mut);
 }
@@ -28,6 +30,18 @@ body { font-size:var(--qeli-text); line-height:1.45; font-weight:400; }
 .qeli-table .tbl-th { background:transparent; padding:.45rem .55rem; font-size:var(--qeli-caption); line-height:1.35; letter-spacing:.025em; white-space:normal; }
 .qeli-table .tbl-td { padding:.45rem .55rem; font-size:var(--qeli-small); line-height:1.4; border-color:var(--line-soft); overflow-wrap:anywhere; }
 .qeli-table .record-actions { white-space:normal; }
+.qeli-cell-link { padding:0; border:0; background:transparent; font:inherit; text-align:left; cursor:pointer; }
+.qeli-table .qeli-row-icon :is(svg,.qeli-icon) { width:var(--qeli-row-glyph-size); height:var(--qeli-row-glyph-size); flex:none; }
+@media(min-width:900px) {
+  .qeli-table.responsive-table tbody tr { height:var(--qeli-row-height); }
+  .qeli-table .record-icon-actions { padding-block:.3rem; }
+  :root .qeli-table .qeli-row-icon { width:var(--qeli-row-icon-size); min-width:var(--qeli-row-icon-size); height:var(--qeli-row-icon-size); min-height:var(--qeli-row-icon-size); padding:0; justify-content:center; }
+  .qeli-table .row-action-buttons { gap:.25rem; }
+}
+@media(max-width:899px) {
+  :root .qeli-table .qeli-row-icon { min-width:2.75rem; min-height:2.75rem; height:auto; }
+  .qeli-table .qeli-row-icon :is(svg,.qeli-icon) { width:1rem; height:1rem; }
+}
 .qeli-name { white-space:normal; overflow-wrap:anywhere; }
 .qeli-list-surface { border:0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); border-radius:0!important; background:transparent; }
 .qeli-link { color:var(--blue-2); font-weight:500; text-decoration:none; }
@@ -49,7 +63,7 @@ html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21
 .badge-red { background:color-mix(in srgb,var(--red) 13%,transparent); color:var(--qeli-critical); }
 .badge-warning { background:color-mix(in srgb,var(--amber) 14%,transparent); color:var(--qeli-warning); }
 .qeli-tabs { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .9rem; }
-.qeli-tab { border:0; background:none; border-bottom:2px solid transparent; color:var(--txt-mut); font-size:.84rem; padding:.4rem .2rem .55rem; cursor:pointer; white-space:normal; }
+.qeli-tab { border:0; background:none; border-bottom:2px solid transparent; color:var(--txt-mut); font-size:var(--qeli-tab-size); line-height:1.3; padding:.4rem .2rem .2rem; cursor:pointer; white-space:normal; }
 .qeli-tab[aria-pressed=true] { border-bottom-color:var(--blue-2); color:var(--blue-2); font-weight:600; }
 .qeli-tab:disabled { opacity:.55; cursor:not-allowed; }
 .qeli-tab:focus-visible,.qeli-link:focus-visible { outline:2px solid var(--blue-2); outline-offset:2px; border-radius:3px; }

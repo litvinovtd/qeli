@@ -57,7 +57,7 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 :root .dui-table :is(th,td) { border-color:var(--line-soft); }
 :root .dui-table th { color:var(--txt-dim); }
 :root .dui-table :is(td,th) { white-space:normal; }
-:root .dui-btn.qeli-segment { border:0; border-radius:0; box-shadow:none; }
+:root .dui-btn.qeli-segment { border:0; border-radius:0; box-shadow:none; font-size:.875rem; }
 :root .dui-btn.qeli-segment[aria-pressed=true] { --dui-btn-fg:#fff; color:#fff; background:#2268c2; }
 :root .dui-btn.qeli-inline-action { height:auto; min-height:0; border:0; padding:0; border-radius:0; background:transparent; color:inherit; font:inherit; justify-content:inherit; }
 :root .dui-btn.modal-close,:root .dui-btn.btn-remove-field,:root .dui-btn.btn-copy { width:2rem; min-width:2rem; padding:0; }

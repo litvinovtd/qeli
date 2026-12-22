@@ -8,6 +8,14 @@
 
 ### Русский
 
+- **Дашборд:** светлая рабочая область без серого фона, самостоятельный заголовок
+  подключений, общая строка вкладок и фильтров, длительность истории
+  в заголовке графика. Убраны дублирующие пояснения и индикатор загрузки,
+  уточнены подписи роуминга, локализован режим фаервола; у старых действий
+  показывается дата.
+- **Веб-панель:** унифицированы высота однострочных записей и размеры
+  кнопок-иконок в таблицах; увеличен шрифт вкладок и уменьшен зазор
+  между текстом и нижней полосой активной вкладки.
 - **Тесты веб-панели:** Rust-проверки встроенных CSS и HTML синхронизированы
   с общей системой бейджей и адаптивной сеткой нового дашборда; системный
   тест диагностики NAT учитывает подтверждённое состояние воркера.
@@ -78,6 +86,13 @@
   измерен коммит `355321ba`, а не итоговый бинарник 0.8.8.
 
 ### English
+
+- **Dashboard:** white workspace in the light theme, separate connection view
+  titles, a shared tab and filter row, history duration in the chart heading,
+  reduced auxiliary text and duplicate loading indicator, clearer roaming
+  labels, localized firewall mode and dates on older events.
+- **Web panel:** consistent single-line table rows and icon action sizes,
+  larger tab labels and a closer active underline.
 
 - **Server:** reduced stack usage when processing panel commands and reloading
   users and groups. Added a group reload test through the actual control socket

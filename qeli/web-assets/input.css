@@ -264,7 +264,7 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
   .panel-filters .panel-search{ width:100%; flex-basis:100%; }
 }
 .segmented{ display:inline-flex; overflow:hidden; border:1px solid var(--line); border-radius:10px; background:var(--bg-2); }
-.segmented button{ padding:.375rem .75rem; color:var(--txt-mut); font-size:.75rem; font-weight:600; transition:color .15s,background .15s; }
+.segmented button{ padding:.375rem .75rem; color:var(--txt-mut); font-size:.875rem; font-weight:600; transition:color .15s,background .15s; }
 .segmented button:hover{ color:var(--txt); }
 .segmented button:focus-visible{ outline:2px solid var(--blue-2); outline-offset:-2px; }
 .segmented button[aria-pressed=true]{ background:#2268c2; color:#fff; }
@@ -788,7 +788,6 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
     width:1%;
   }
   .responsive-users tr:hover td.users-actions{ background:var(--bg-card-2); }
-  .row-action-buttons .btn{ min-width:2rem; min-height:1.85rem; padding:.3rem .4rem; justify-content:center; }
 }
 .record-page-selection,.record-action-text{ display:none; }
 @media(max-width:899px){

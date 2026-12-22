@@ -4,6 +4,62 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('dashboard headings, chart history, and connection controls use one compact layout', () => {
+    const fs = require('node:fs'), path = require('node:path');
+    const {model,html} = component('dashboard.html','dashboard',{window:{qeliLang:()=> 'en-GB',qeliT:s=>s}});
+    for (const [view,title] of [['inbound','Connected clients'],['outbound','Outgoing connections'],['peers','Direct pairs']]) {
+      model.connectionView=view;
+      assert.equal(model.connectionTitle,title);
+      assert(html.includes("selectConnections('" + view + "')"));
+    }
+    assert.match(html,/<h2 id="dash-connections-title" x-text="connectionTitle">/);
+    assert.match(html,/<section class="dash-section dash-connections" aria-labelledby="dash-connections-title">/);
+    assert.match(html,/<div class="dash-section-heading dash-connection-heading">\s*<h2 id="dash-connections-title"[^>]*>[^<]*<\/h2>\s*<\/div>\s*<div class="dash-connection-toolbar">/);
+    assert.match(html,/<div class="dash-heading-group">\s*<h2[^>]*>Traffic and load<\/h2>\s*<span[^>]*x-show="!metricsErr"[^>]*x-text="chart.caption"/);
+    assert(!html.includes('dash-chart-footer'));
+    assert(!html.includes('Accounted through the server'));
+    assert(!html.includes('>Counters reset when the data-plane worker restarts.</p>'));
+    assert(!html.includes('class="sr-only">Connected Clients'));
+    for (const binding of ['search','outboundSearch','peerSearch','filterProfile','peerProfile','peerPath']) {
+      assert.equal((html.match(new RegExp('x-model="' + binding + '"','g')) || []).length,1,binding);
+      assert(html.slice(html.indexOf('dash-connection-toolbar'),html.indexOf('<div x-show="connectionView === \'inbound\'">')).includes('x-model="' + binding + '"'));
+    }
+    model.statusFresh=true;
+    for (const [mode,label] of [['managed','Managed'],['external','External']]) {
+      model.firewall=mode; assert.equal(model.firewallLabel,label);
+    }
+    model.statusFresh=false; assert.equal(model.firewallLabel,'—');
+    const today=new Date(), yesterday=new Date(today);
+    yesterday.setDate(yesterday.getDate()-1);
+    assert.equal(model.eventTime({at:today.getTime()/1000}),today.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit'}));
+    assert.equal(model.eventTime({at:yesterday.getTime()/1000}),yesterday.toLocaleString('en-GB',{day:'2-digit',month:'2-digit',...(yesterday.getFullYear()===today.getFullYear()?{}:{year:'numeric'}),hour:'2-digit',minute:'2-digit'}));
+    assert.equal(model.eventTime({at:NaN}),'—');
+    const css=fs.readFileSync(path.join(__dirname,'../qeli/web-assets/dashboard.css'),'utf8');
+    const layout=fs.readFileSync(path.join(__dirname,'../qeli/src/web/templates/layout.html'),'utf8');
+    assert(layout.includes('data-page="{{page}}"'));
+    assert.match(css,/html\[data-theme=light\] \.panel-main\[data-page=dashboard\]\s*\{\s*background:var\(--bg-card\)/);
+    assert(!css.includes('dash-chart-footer'));
+  });
+  await check('tables share compact single-line rows and icon controls without shrinking mobile hit targets; tabs share typography', () => {
+    const fs = require('node:fs'), path = require('node:path');
+    const root=path.join(__dirname,'../qeli');
+    const css=fs.readFileSync(path.join(root,'web-assets/ui.css'),'utf8');
+    assert.match(css,/--qeli-row-height:2\.25rem;\s*--qeli-row-icon-size:1\.5rem/);
+    assert.match(css,/\.qeli-table\.responsive-table tbody tr\s*\{\s*height:var\(--qeli-row-height\)/);
+    assert.match(css,/\.qeli-table \.qeli-row-icon\s*\{\s*width:var\(--qeli-row-icon-size\)/);
+    assert.match(css,/\.qeli-table \.qeli-row-icon\s*\{\s*min-width:2\.75rem; min-height:2\.75rem/);
+    assert.match(css,/--qeli-tab-size:\.95rem/);
+    assert.match(css,/\.qeli-tab\s*\{[^}]*font-size:var\(--qeli-tab-size\)[^}]*padding:\.4rem \.2rem \.2rem/);
+    for (const [file,actions] of [['dashboard',['openBw(c)','kick(c)']],['users',['openShare(u)','openEdit(u)','openGroup(g)','delGroup(g)']],['client',['openDiagnostics(p)','openEdit(p.name)']]]) {
+      const html=fs.readFileSync(path.join(root,'src/web/templates',file+'.html'),'utf8');
+      assert(html.includes('record-icon-actions'));
+      for (const action of actions) {
+        const tag=[...html.matchAll(/<button\b[^>]*>/g)].map(m=>m[0]).find(tag=>tag.includes('@click="'+action+'"')&&tag.includes('qeli-row-icon'));
+        assert(tag,action+' should use the shared icon control');
+        assert(tag.includes('aria-label='));
+      }
+    }
+  });
   await check('language preferences survive blocked storage and reject invalid locale strings', () => {
     const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
     const source=fs.readFileSync(path.join(__dirname,'../qeli/src/web/assets/i18n.js'),'utf8');
