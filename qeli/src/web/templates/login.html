@@ -86,6 +86,7 @@ form.addEventListener('submit', async (e) => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
+      signal: AbortSignal.timeout(30000),
     });
     const d = await r.json().catch(() => null);
     if (r.ok && d && d.ok === true) {

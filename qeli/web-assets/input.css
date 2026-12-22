@@ -138,9 +138,12 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 .panel-poll-dot{ background:var(--teal); }
 .panel-poll-dot[data-paused=true]{ background:var(--amber); }
 .panel-toast[data-kind=success]{ background:#0f766e; }
+.panel-toast[data-kind=info]{ background:#245ca5; }
 .panel-toast[data-kind=warn]{ background:#8a4c10; }
 .panel-toast[data-kind=error]{ background:#b32240; }
-.panel-toast{ color:#fff; }
+.panel-toast{ color:#fff; position:fixed; inset:auto 1rem 1rem auto; margin:0; max-width:min(32rem,calc(100vw - 2rem)); max-height:50dvh; overflow:auto; border:0; }
+.panel-toast:not(:popover-open){ display:none; }
+.panel-toast .dui-btn{ color:inherit; }
 
 /* ── sidebar nav ── */
 .nav-link{ display:flex; align-items:center; gap:11px; padding:9px 13px; border-radius:11px; color:var(--txt-mut); font-size:.875rem; font-weight:500; text-decoration:none; transition:color .18s,background .18s; position:relative; }

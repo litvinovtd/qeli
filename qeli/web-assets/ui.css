@@ -94,6 +94,7 @@ html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21
 .qeli-dialog-footer { display:flex; flex:none; justify-content:flex-end; flex-wrap:wrap; gap:.45rem; padding:.75rem 1.15rem; border-top:1px solid var(--line); }
 .qeli-dialog .modal-close { flex:none; width:var(--qeli-control); height:var(--qeli-control); padding:0; justify-content:center; }
 .qeli-switch-row { display:flex; align-items:flex-start; gap:.65rem; }
+.qeli-status-refresh .inp { min-height:1.55rem; height:1.55rem; padding-block:0; font-size:var(--qeli-caption); }
 .row-action-menu,.dash-actions-popover { padding:.3rem; border:1px solid var(--line); border-radius:var(--qeli-radius-sm); background:var(--bg-card); color:var(--txt); box-shadow:0 12px 28px rgba(0,0,0,.2); }
 /* Reusable glyphs use local CSS masks, including under a reverse-proxy base path. */
 .qeli-icon { display:inline-block; flex:none; background-color:currentColor; mask:var(--qeli-icon) center/contain no-repeat; }
@@ -120,4 +121,7 @@ html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21
   .qeli-dialog { width:calc(100% - 1rem); max-height:calc(100dvh - 1rem); }
   .qeli-dialog-header,.qeli-dialog-body,.qeli-dialog-footer { padding-inline:.8rem; }
   .qeli-pagination { align-items:flex-start; }
+}
+@media(max-width:767px) {
+  .qeli-status-refresh .qeli-refresh-label { display:none; }
 }

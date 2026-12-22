@@ -4,6 +4,109 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('language preferences survive blocked storage and reject invalid locale strings', () => {
+    const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+    const source=fs.readFileSync(path.join(__dirname,'../qeli/src/web/assets/i18n.js'),'utf8');
+    for (const getItem of [()=>{throw Error('storage blocked');},()=> 'bad_locale']){
+      const context={window:{},document:{readyState:'loading',addEventListener(){}},localStorage:{getItem}};
+      vm.runInNewContext(source,context);assert.equal(context.window.qeliLang(),'en');assert.equal(context.window.qeliT('Unknown'),'Unknown');
+    }
+  });
+  await check('log following leaves earlier records in place and preserves manual scroll control', () => {
+    const {model,context}=component('logs.html','logsPage');
+    const container={scrollTop:100,scrollHeight:1000,clientHeight:250};
+    context.document.getElementById=()=>container;
+    assert(!model.isFollowingLog());container.scrollTop=740;assert(model.isFollowingLog());
+  });
+  await check('notification delivery failure keeps the last snapshot explicitly outdated', async () => {
+    const {model,context,html}=component('notifications.html','notificationsPage',{apiFetch:async()=>({ok:true,supervisor:{telegram:{recent:[]}},worker:null})});
+    await model.loadDeliveryHistory();const stamp=model.deliveryUpdatedAt;assert(stamp>0);assert(model.workerHistoryUnavailable);
+    context.apiFetch=async()=>({ok:false,error:'fixture offline'});await model.loadDeliveryHistory();
+    assert.equal(model.deliveryUpdatedAt,stamp);assert(model.deliverySnapshotLabel().startsWith('Last successful snapshot'));
+    assert(html.includes('!deliveryError && !workerHistoryUnavailable && !deliveryRows.length'));
+  });
+  await check('status refresh cadence is validated, saved and never bypasses a paused poll', async () => {
+    const timers=new Map();let id=0;const prefs={qeli_status_refresh_seconds:'15'};
+    const {model,context,events}=component('layout.html','app',{
+      localStorage:{getItem:k=>prefs[k]||null,setItem:(k,v)=>prefs[k]=v},
+      setTimeout(fn,delay){timers.set(++id,{fn,delay});return id;},clearTimeout(key){timers.delete(key);}
+    });
+    assert.equal(model.statusRefreshSeconds,15);
+    model.statusTimer=context.qeliPoll(async()=>true,context.qeliStatusRefreshMs(),true);
+    assert.equal([...timers.values()][0].delay,15000);
+    model.setStatusRefresh('5');assert.equal(prefs.qeli_status_refresh_seconds,'5');assert.equal([...timers.values()][0].delay,5000);
+    assert.deepEqual(events.at(-1),['qeli-status-refresh-change',5000]);
+    context.qeliPausePolling();model.setStatusRefresh(30);assert.equal(timers.size,0);
+    model.setStatusRefresh(1);assert.equal(model.statusRefreshSeconds,30);
+    context.qeliResumePolling();assert.equal([...timers.values()][0].delay,30000);
+    model.statusTimer.stop();
+  });
+  await check('status errors invalidate the header and stale inbound rows cannot be acted on', async () => {
+    const {model: shell,context}=component('layout.html','app',{apiFetch:async()=>({ok:true,worker_ok:true,client_count:7})});
+    await shell.fetchStatus();assert.equal(shell.activeInboundSessions,7);
+    context.apiFetch=async()=>({ok:false,error:'fixture offline'});await shell.fetchStatus();assert.equal(shell.activeInboundSessions,'—');
+    let failed=false;
+    const {model,events:published}=component('dashboard.html','dashboard',{apiFetch:async url=>url==='api/status'
+      ? {ok:true,worker_ok:true,client_count:1,profiles:[]}
+      : (failed?{ok:false,error:'fixture list failed'}:{ok:true,clients:[{username:'fixture',profile:'p'}],pagination:{page:1,per_page:50,total:1,pages:1}})});
+    await model.load();assert(model.canUseInbound);
+    assert(published.some(event=>event[0]==='qeli-dashboard-status'));
+    failed=true;await model.load();assert.equal(model.clients.length,1);assert(model.statusFresh);assert(!model.canUseInbound);
+    model.openBw(model.clients[0]);assert(!model.bwModal.show);
+  });
+  await check('toast priority keeps an error until acknowledged and queues independent notices', () => {
+    const timers=new Map();let next=0;
+    const {model}=component('layout.html','app',{setTimeout(fn,delay){timers.set(++next,{fn,delay});return next;},clearTimeout(id){timers.delete(id);}});
+    model.notify('first success');const old=[...timers.values()][0];model.notify('fixture error','error');model.notify('second success');
+    assert.equal(model.toast.msg,'fixture error');assert.equal(timers.size,0);assert.equal(model.toastQueue.length,2);
+    old.fn();assert.equal(model.toast.msg,'fixture error');
+    model.dismissToast();assert.equal(model.toast.msg,'first success');model.dismissToast();assert.equal(model.toast.msg,'second success');
+  });
+  await check('partial accounting keeps durable traffic and marks live presence unknown', async () => {
+    const {model,context}=component('users.html','usersPage',{apiFetch:async()=>({ok:true,active_accounts_available:false,active_accounts_error:'fixture worker offline',usage:[{username:'A',online:null,used_down:123,active_addresses:[]}]})});
+    model.users=[{username:'A',enabled:true}];
+    await model.loadUsage();assert(model.usageFresh);assert.equal(model.presence('A'),'unknown');assert.equal(model.onlineCount,'—');assert.notEqual(model.usageAmount('A','used_down'),'—');
+    model.statusFilter='offline';model.refreshUserView();assert.equal(model.filteredUsers.length,0);
+    context.apiFetch=async()=>({ok:true,usage:[{username:'A',online:true,used_down:456,active_addresses:['192.0.2.1']}]});await model.loadUsage();assert.equal(model.presence('A'),'online');
+    context.apiFetch=async()=>({ok:false,error:'fixture read failed'});await model.loadUsage();assert.equal(model.presence('A'),'unknown');assert.equal(model.usageAmount('A','used_down'),'—');
+  });
+  await check('mass changes cannot overlap and the group editor cannot disappear while saving', async () => {
+    let calls=0,finish;
+    const {model}=component('users.html','usersPage',{apiFetch:async()=>{calls++;return new Promise(resolve=>finish=resolve)}});
+    model.selected=['A'];model.users=[{username:'A',revision:'r1'}];model.confirmDialog=async()=>true;model.load=async()=>{};
+    const first=model.bulkAction('enable');await Promise.resolve();await model.bulkAction('enable');assert.equal(calls,1);
+    finish({ok:true});await first;assert(!model.bulkBusy);
+    model.modal='group';model.groupForm={isNew:false,name:'A',revision:'r1',bandwidth_limit_mbps:25,max_sessions:'',allowed_networks:[]};
+    model.loadGroups=async()=>{};
+    const save=model.saveGroup();model.requestCloseModal();assert.equal(model.modal,'group');
+    model.groupForm.bandwidth_limit_mbps=35;finish({ok:true,revision:'r2'});await save;
+    assert.equal(model.groupForm.revision,'r2');assert.equal(model.groupForm.bandwidth_limit_mbps,35);
+  });
+  await check('expired packet-loss windows no longer present recent totals as current', () => {
+    const {model}=component('transport.html','transportHealthPage');model.workerOk=true;model.selectedName='A';
+    const zero=Object.fromEntries(model.packetLosses.map(p=>[p.key,0])),high={...zero,pool:9};
+    model.profiles=[{name:'A',packet_path:{drops:high}}];model.dropHistory={A:[{at:1000,pid:1,drops:zero},{at:6000,pid:1,drops:high}]};
+    model.recentDeadline=Date.now()+60000;assert(model.currentDropWindow);
+    model.clearRecentSnapshot();assert.equal(model.currentDropWindow,null);assert.equal(model.dropWindowLabel(),'Last snapshot');
+  });
+  await check('saved notification revision conflict retains only the local changes for review', async () => {
+    let allow=false;
+    const {model,context}=component('notifications.html','notificationsPage',{
+      apiFetch:async()=>({ok:true,revision:'r1',config:{server_name:'old',telegram_chat_id:'10',webhook_url:'https://example.invalid/original'}}),
+      qeliConfirm:async()=>allow,
+    });
+    await model.init();model.cfg.server_name='local edit';
+    context.apiFetch=async()=>({ok:false,kind:'config_conflict',error:'fixture conflict'});await model.save();assert(model.loadFailed);
+    context.apiFetch=async()=>({ok:true,revision:'r2',config:{server_name:'remote edit',telegram_chat_id:'20'}});
+    await model.init();assert.equal(model.revision,'r1');assert.equal(model.cfg.server_name,'local edit');
+    allow=true;await model.init();assert.equal(model.revision,'r2');assert.equal(model.cfg.server_name,'local edit');assert.equal(model.cfg.telegram_chat_id,'20');assert(model.dirty);
+  });
+  await check('partial outbound list allows stopping a current managed tunnel but not connecting an unreadable profile', async () => {
+    const profile={name:'A',connected:true,config_available:false,invalid:true,state:'up',diagnostics:{}};
+    const {model}=component('client.html','clientPage',{apiFetch:async()=>({ok:true,profiles:[profile],listing_error:'fixture read failure'})});
+    await model.refresh();assert(model.listingError);assert.equal(model.connectionDisabled(profile),false);assert(model.deleteDisabled(profile));
+    assert(model.connectionDisabled({...profile,connected:false}));
+  });
   await check('shared status semantics distinguish unavailable, unknown and ready across panel pages', () => {
     const {model: transport}=component('transport.html','transportHealthPage');
     const {model: dashboard}=component('dashboard.html','dashboard');

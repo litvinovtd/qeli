@@ -1,4 +1,4 @@
-<div x-data="usersPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)">
+<div x-data="usersPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)" @qeli-polling-change.window="usersPollingChanged($event.detail.paused)">
   <template x-for="entry in dataErrors" :key="entry.source">
     <div role="alert" class="qeli-notice" data-kind="error" x-text="entry.text"></div>
   </template>
@@ -34,6 +34,7 @@
       <option value="">All statuses</option>
       <option value="online">Online</option>
       <option value="offline">Offline</option>
+      <option value="unknown">Unknown</option>
       <option value="enabled">Enabled</option>
       <option value="disabled">Disabled</option>
     </select>
@@ -94,9 +95,9 @@
   <div x-show="selected.length" x-cloak class="flex items-center gap-2 mb-3 p-2 rounded-lg" style="background:var(--bg-2);border:1px solid var(--line)">
     <span class="text-xs text-slate-400" x-text="selected.length + ' selected'"></span>
     <div class="flex-1"></div>
-    <button class="btn btn-success btn-sm dui-btn dui-btn-sm dui-btn-success" @click="bulkAction('enable')">Enable</button>
-    <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="bulkAction('disable')">Disable</button>
-    <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="bulkAction('delete')">Delete</button>
+    <button class="btn btn-success btn-sm dui-btn dui-btn-sm dui-btn-success" @click="bulkAction('enable')" :disabled="bulkBusy || loadError">Enable</button>
+    <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="bulkAction('disable')" :disabled="bulkBusy || loadError">Disable</button>
+    <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="bulkAction('delete')" :disabled="bulkBusy || loadError">Delete</button>
     <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="selected = []">Clear</button>
   </div>
 
@@ -135,9 +136,9 @@
             </td>
             <td class="tbl-td" role="cell" data-label="Status">
               <span class="badge users-status-badge dui-badge dui-badge-sm"
-                    :class="!u.enabled ? 'badge-red' : usageFor(u.username).online ? 'badge-on' : 'badge-off'"
-                    :title="usageFor(u.username).online_sessions > 1 ? qeliTf('Active sessions: {}', usageFor(u.username).online_sessions) : null"
-                    x-text="!u.enabled ? 'Account disabled' : usageFor(u.username).online ? 'Online' : 'Offline'"></span>
+                    :class="!u.enabled ? 'badge-red' : presence(u.username) === 'online' ? 'badge-on' : 'badge-off'"
+                    :title="presence(u.username) === 'online' && usageFor(u.username).online_sessions > 1 ? qeliTf('Active sessions: {}', usageFor(u.username).online_sessions) : null"
+                    x-text="!u.enabled ? 'Account disabled' : presenceLabel(u.username)"></span>
             </td>
             <td class="tbl-td text-slate-300" role="cell" data-label="Tunnel addresses">
               <template x-for="entry in addressRows(u)" :key="entry.address">
@@ -161,29 +162,29 @@
                 <dl class="users-usage-metrics">
                   <div title="Download">
                     <dt><span class="sr-only">Download</span><span aria-hidden="true">↓</span></dt>
-                    <dd x-text="trafficAmount(usageFor(u.username).used_down || 0)" data-i18n-skip></dd>
+                    <dd x-text="usageAmount(u.username, 'used_down')" data-i18n-skip></dd>
                   </div>
                   <div title="Upload">
                     <dt><span class="sr-only">Upload</span><span aria-hidden="true">↑</span></dt>
-                    <dd x-text="trafficAmount(usageFor(u.username).used_up || 0)" data-i18n-skip></dd>
+                    <dd x-text="usageAmount(u.username, 'used_up')" data-i18n-skip></dd>
                   </div>
                 </dl>
-                <div class="users-quota" x-show="usageFor(u.username).data_limit_gb">
+                <div class="users-quota" x-show="u.data_limit_gb">
                   <div class="users-quota-summary">
                     <span title="Download quota">Quota</span>
                     <span class="users-quota-value">
-                      <span x-text="usageNumber((usageFor(u.username).used_down || 0) / 1000000000) + ' GB'" data-i18n-skip></span>
+                      <span x-text="usageFresh ? usageNumber((usageFor(u.username).used_down || 0) / 1000000000) + ' GB' : '—'" data-i18n-skip></span>
                       /
-                      <span x-text="usageNumber(usageFor(u.username).data_limit_gb) + ' GB'" data-i18n-skip></span>
+                      <span x-text="usageNumber(u.data_limit_gb) + ' GB'" data-i18n-skip></span>
                     </span>
                   </div>
-                  <div class="users-quota-track" aria-hidden="true"><div :style="'width:' + usagePct(usageFor(u.username)) + '%;background:' + usageColor(usageFor(u.username))"></div></div>
+                  <div class="users-quota-track" x-show="usageFresh" aria-hidden="true"><div :style="'width:' + usagePct(usageFor(u.username)) + '%;background:' + usageColor(usageFor(u.username))"></div></div>
                 </div>
-                <div class="users-usage-meta" x-show="usageFor(u.username).sessions != null || expStr(usageFor(u.username))">
-                  <span x-show="usageFor(u.username).sessions != null">
+                <div class="users-usage-meta" x-show="usageFresh && usageFor(u.username).sessions != null || expStr(u)">
+                  <span x-show="usageFresh && usageFor(u.username).sessions != null">
                     <span>Connection count</span> <strong x-text="usageFor(u.username).sessions"></strong>
                   </span>
-                  <span x-show="expStr(usageFor(u.username))" x-text="expStr(usageFor(u.username))"></span>
+                  <span x-show="expStr(u)" x-text="expStr(u)"></span>
                 </div>
               </div>
             </td>
@@ -224,10 +225,10 @@
                 <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'limit', $event)">Set data cap / expiry</button>
                 <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'reset', $event)">Reset usage counter</button>
                 <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" :class="u.enabled ? 'row-menu-warn' : 'row-menu-enable'"
-                        :disabled="saving === u.username" @click="runUserMenuAction(u, 'toggle', $event)"
+                        :disabled="saving || bulkBusy || loadError" @click="runUserMenuAction(u, 'toggle', $event)"
                         x-text="u.enabled ? 'Disable' : 'Enable'"></button>
                 <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger dui-btn dui-btn-sm dui-btn-ghost"
-                        @click="runUserMenuAction(u, 'delete', $event)">Delete</button>
+                        :disabled="saving || bulkBusy || loadError" @click="runUserMenuAction(u, 'delete', $event)">Delete</button>
               </div>
             </td>
           </tr>
@@ -501,15 +502,15 @@
   </dialog>
 
   <!-- ── Group Modal ── -->
-  <dialog x-cloak class="qeli-dialog qeli-dialog-sm dui-card" aria-labelledby="qeli-group-editor-title" x-effect="syncDialog($el, modal === 'group')" @cancel.prevent="closeModal()" @click.self="closeModal()">
+  <dialog x-cloak class="qeli-dialog qeli-dialog-sm dui-card" aria-labelledby="qeli-group-editor-title" x-effect="syncDialog($el, modal === 'group')" @cancel.prevent="requestCloseModal()" @click.self="requestCloseModal()">
     <div class="qeli-dialog-panel" @click.stop>
       <div class="qeli-dialog-header">
         <h3 id="qeli-group-editor-title" class="text-base font-semibold text-white" x-text="groupForm.isNew ? 'New Group' : qeliTf('Edit Group · {}', groupForm.name)"></h3>
-        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()" :aria-label="qeliT('Close')">
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="requestCloseModal()" :disabled="modalSaving" :aria-label="qeliT('Close')">
           <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
         </button>
       </div>
-      <div class="qeli-dialog-body space-y-4">
+      <fieldset class="qeli-dialog-body space-y-4" :disabled="modalSaving">
         <div x-show="groupForm.isNew">
           <label class="field-label">Group name <span class="text-red-400">*</span></label>
           <input class="inp dui-input dui-input-sm" type="text" x-model="groupForm.name" placeholder="premium" autocomplete="off">
@@ -538,10 +539,10 @@
           </div>
         </div>
         <div x-show="modalError" class="qeli-notice" data-kind="error" x-text="modalError"></div>
-      </div>
+      </fieldset>
       <div class="qeli-dialog-footer">
-        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()">Cancel</button>
-        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="saveGroup()" :disabled="modalSaving">
+        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="requestCloseModal()" :disabled="modalSaving">Cancel</button>
+        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="saveGroup()" :disabled="modalSaving || groupUnconfirmed">
           <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           Save Group
         </button>
@@ -551,11 +552,11 @@
 
   <!-- ── Share / QR Modal ── -->
   <!-- Data-usage modal: set cap / expiry, or reset the counter -->
-  <dialog x-cloak class="qeli-dialog qeli-dialog-sm dui-card" aria-labelledby="qeli-usage-editor-title" x-effect="syncDialog($el, modal === 'usage')" @cancel.prevent="closeModal()" @click.self="closeModal()">
+  <dialog x-cloak class="qeli-dialog qeli-dialog-sm dui-card" aria-labelledby="qeli-usage-editor-title" x-effect="syncDialog($el, modal === 'usage')" @cancel.prevent="requestCloseModal()" @click.self="requestCloseModal()">
     <div class="qeli-dialog-panel" @click.stop>
       <div class="qeli-dialog-header">
         <h3 id="qeli-usage-editor-title" class="min-w-0 break-words text-base font-semibold text-white" x-text="qeliT(usageForm.mode === 'reset' ? 'Reset usage' : 'Data cap & expiry') + ' — @' + usageForm.username"></h3>
-        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()" :aria-label="qeliT('Close')">
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="requestCloseModal()" :disabled="modalSaving" :aria-label="qeliT('Close')">
           <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
         </button>
       </div>
@@ -582,7 +583,7 @@
         <div x-show="modalError" class="qeli-notice" data-kind="error" x-text="modalError"></div>
       </div>
       <div class="qeli-dialog-footer">
-        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()">Cancel</button>
+        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="requestCloseModal()" :disabled="modalSaving">Cancel</button>
         <button class="btn dui-btn dui-btn-sm" :class="usageForm.mode === 'reset' ? 'btn-danger dui-btn-error' : 'btn-primary dui-btn-primary'" @click="usageForm.mode === 'reset' ? doReset() : saveLimit()" :disabled="modalSaving">
           <div x-show="modalSaving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           <span x-text="usageForm.mode === 'reset' ? 'Reset' : 'Save'"></span>
@@ -691,6 +692,7 @@ function usersPage() {
     readPending: { users: 0, groups: 0, profiles: 0, usage: 0 },
     readErrors: { users: '', groups: '', profiles: '', usage: '' },
     saving: null,  // username of user being enabled/disabled
+    bulkBusy: false, usageFresh: false, presenceAvailable: false, presenceError: '', groupUnconfirmed: false,
     modal: null,   // 'create' | 'edit' | 'group' | 'share' | null
     userEditorView: 'general',
     modalSaving: false,
@@ -718,8 +720,23 @@ function usersPage() {
     // the same as before. New code can call qeliConfirm() directly.
     confirmDialog(title, message, opts = {}) { return qeliConfirm(title, message, opts); },
 
-    get onlineCount() { return this.usage.filter(u => u.online).length; },
+    get onlineCount() { return this.presenceAvailable ? this.usage.filter(u => u.online === true).length : '—'; },
     get userSummary() { return this.filteredUsers.length + ' shown · ' + this.users.length + ' total · ' + this.onlineCount + ' online'; },
+    presence(name) {
+      if (!this.presenceAvailable) return 'unknown';
+      const online = this.usageFor(name).online;
+      return online === true ? 'online' : online === false ? 'offline' : 'unknown';
+    },
+    presenceLabel(name) { return this.qeliT({online:'Online',offline:'Offline',unknown:'Unknown'}[this.presence(name)]); },
+    usageAmount(name, key) {
+      const value = this.usageFor(name)[key];
+      return this.usageFresh && Number.isFinite(value) ? this.trafficAmount(value) : '—';
+    },
+    usersPollingChanged(paused) {
+      if (!paused) return;
+      this.usageFresh = false; this.presenceAvailable = false; this.activeAddressesByUser = {};
+      this.refreshUserView();
+    },
     effectiveBandwidth(user) {
       const own = Number(user.bandwidth?.limit_mbps || 0);
       if (own > 0) return own;
@@ -783,15 +800,14 @@ function usersPage() {
       const now = Date.now() / 1000;
       const rows = this.users.filter(u => {
         const usage = this.usageFor(u.username);
-        if (this.statusFilter === 'online' && !usage.online) return false;
-        if (this.statusFilter === 'offline' && usage.online) return false;
+        if (['online','offline','unknown'].includes(this.statusFilter) && this.presence(u.username) !== this.statusFilter) return false;
         if (this.statusFilter === 'enabled' && !u.enabled) return false;
         if (this.statusFilter === 'disabled' && u.enabled) return false;
         if (this.groupFilter && u.group !== this.groupFilter) return false;
         if (this.profileFilter && u.profiles?.length && !u.profiles.includes(this.profileFilter)) return false;
-        if (this.attentionFilter === 'quota' && this.usagePct(usage) < 80) return false;
-        if (this.attentionFilter === 'expiring' && !(usage.expire_at > now && usage.expire_at <= now + 14 * 86400)) return false;
-        if (this.attentionFilter === 'expired' && !(usage.expire_at > 0 && usage.expire_at <= now)) return false;
+        if (this.attentionFilter === 'quota' && (!this.usageFresh || this.usagePct(usage) < 80)) return false;
+        if (this.attentionFilter === 'expiring' && !(u.expire_at > now && u.expire_at <= now + 14 * 86400)) return false;
+        if (this.attentionFilter === 'expired' && !(u.expire_at > 0 && u.expire_at <= now)) return false;
         if (!q) return true;
         return [u.username, u.static_ip, u.static_ipv6, u.group, ...(u.profiles || []),
                 ...this.addressRows(u).map(row => row.address)]
@@ -801,8 +817,8 @@ function usersPage() {
       const value = u => {
         const usage = this.usageFor(u.username);
         if (key === 'username' || key === 'group') return String(u[key] || '').toLowerCase();
-        if (key === 'online') return Number(usage.online_sessions || (usage.online ? 1 : 0));
-        if (key === 'usage') return Number(usage.used_down || 0) + Number(usage.used_up || 0);
+        if (key === 'online') return this.presence(u.username) === 'unknown' ? null : Number(usage.online_sessions || (usage.online ? 1 : 0));
+        if (key === 'usage') return this.usageFresh ? Number(usage.used_down || 0) + Number(usage.used_up || 0) : null;
         if (key === 'lastseen') return Number(usage.last_seen || 0);
         if (key === 'created') return this.creationTime(u);
         if (key === 'bandwidth') return this.effectiveBandwidth(u) || Infinity;
@@ -847,15 +863,18 @@ function usersPage() {
     toggleSel(name) { const i = this.selected.indexOf(name); if (i >= 0) this.selected.splice(i, 1); else this.selected.push(name); },
     async bulkAction(kind) {
       const names = [...this.selected];
-      if (!names.length) return;
+      if (!['enable','disable','delete'].includes(kind) || !names.length || this.destroyed || this.bulkBusy || this.saving || this.readErrors.users) return;
       const revisions = new Map(this.users.map(user => [user.username, user.revision]));
       const verb = kind === 'delete' ? 'Delete' : (kind === 'enable' ? 'Enable' : 'Disable');
+      this.bulkBusy = true;
+      try {
       if (!await this.confirmDialog(`${verb} users`,
             () => qeliTf('{} {} selected user(s)?', qeliT(verb), names.length)
               + (kind === 'delete' ? '\n' + qeliT('This cannot be undone.') : ''),
-            { danger: kind === 'delete', label: verb })) return;
-      let ok = 0, pending = 0, fail = 0;
+            { danger: kind === 'delete', label: verb }) || this.destroyed || this.readErrors.users) return;
+      let ok = 0, pending = 0, fail = 0, unknown = 0;
       for (const u of names) {
+        if (this.destroyed) return;
         const revision = revisions.get(u);
         if (!revision) { fail++; continue; }
         try {
@@ -866,23 +885,27 @@ function usersPage() {
           });
           if (r.ok) ok++;
           else if (r.saved || r.published) pending++;
+          else if (r.confirmation_unknown) unknown++;
           else fail++;
         } catch { fail++; }
       }
-      this.selected = [];
+      if (this.destroyed) return;
+      this.selected = this.selected.filter(name => !names.includes(name));
       this.$dispatch('notify', {
-        msg: pending
+        msg: unknown ? qeliTf('{}: {} completed, {} awaiting worker confirmation, {} unconfirmed, {} failed', qeliT(verb), ok, pending, unknown, fail) : pending
           ? qeliTf('{}: {} completed, {} awaiting worker confirmation, {} failed', qeliT(verb), ok, pending, fail)
           : qeliTf('{}: {} completed, {} failed', qeliT(verb), ok, fail),
-        type: fail || pending ? 'warn' : 'success',
+        type: unknown ? 'error' : fail || pending ? 'warn' : 'success',
       });
       await this.load();
+      } finally { this.bulkBusy = false; }
     },
 
     get loadError() { return this.readErrors.users; },
     get dataErrors() {
-      const labels = { users: 'Users', groups: 'Groups', profiles: 'Profiles', usage: 'Data usage' };
-      return Object.entries(this.readErrors).filter(([, error]) => error)
+      const labels = { users: 'Users', groups: 'Groups', profiles: 'Profiles', usage: 'Data usage', presence: 'Status' };
+      const errors = {...this.readErrors, ...(!this.readErrors.usage && this.presenceError ? {presence:this.presenceError} : {})};
+      return Object.entries(errors).filter(([, error]) => error)
         .map(([source, error]) => ({ source, text: this.qeliT(labels[source]) + ': ' + this.qeliT(error) }));
     },
     // Each independent dataset owns its freshness; all errors remain visible.
@@ -898,7 +921,7 @@ function usersPage() {
       } catch (e) {
         if (!this.destroyed && sequence === this.readSequences[key]) {
           this.readErrors[key] = e.message;
-          if (key === 'usage') { this.activeAddressesByUser = {}; this.refreshUserView(); }
+          if (key === 'usage') { this.usageFresh = false; this.presenceAvailable = false; this.activeAddressesByUser = {}; this.refreshUserView(); }
         }
       } finally { this.readPending[key]--; }
     },
@@ -911,9 +934,12 @@ function usersPage() {
         return usage;
       }, d => {
         this.usage = d.usage;
+        this.usageFresh = !(background && qeliPolling.paused);
+        this.presenceAvailable = this.usageFresh && d.active_accounts_available !== false;
+        this.presenceError = d.active_accounts_available !== false ? '' : (d.active_accounts_error || 'VPN worker unavailable; live data is unknown');
         this.usageByUser = Object.fromEntries(this.usage.map(row => [row.username, row]));
         this.activeAddressesByUser = Object.fromEntries(this.usage.map(row => [
-          row.username, Array.isArray(row.active_addresses) ? row.active_addresses : [],
+          row.username, this.presenceAvailable && Array.isArray(row.active_addresses) ? row.active_addresses : [],
         ]));
         this.refreshUserView();
       });
@@ -942,7 +968,7 @@ function usersPage() {
     // Users expiring within 14 days (or already expired), soonest first — for the banner.
     get expiringSoon() {
       const now = Date.now();
-      return this.usage
+      return this.users
         .filter(u => u.expire_at && (u.expire_at * 1000 - now) < 14 * 86400000)
         .map(u => ({ username: u.username, days: Math.ceil((u.expire_at * 1000 - now) / 86400000) }))
         .sort((a, b) => a.days - b.days);
@@ -1136,6 +1162,10 @@ function usersPage() {
       this.groupForm = {};
       this.share = {};
     },
+    requestCloseModal() {
+      if (this.modalSaving) return;
+      this.closeModal();
+    },
 
     async closeUserModal() {
       if (this.modalSaving) return;
@@ -1259,7 +1289,7 @@ function usersPage() {
       const uri = owner.uri;
       if (!uri) return;
       try {
-        await navigator.clipboard.writeText(uri);
+        if (!await qeliCopyText(uri)) throw new Error('Clipboard unavailable');
         if (owner === this.share && owner.uri === uri) {
           this.$dispatch('notify', { msg: 'Link copied', type: 'success' });
         }
@@ -1573,6 +1603,7 @@ function usersPage() {
     },
 
     async setEnabled(u, enabled) {
+      if (this.destroyed || this.bulkBusy || this.saving || this.readErrors.users) return;
       const revision = u.revision;
       if (!revision) {
         this.$dispatch('notify', { msg: 'The user changed or was removed. Reload and review before retrying.', type: 'error' });
@@ -1580,11 +1611,12 @@ function usersPage() {
         return;
       }
       const action = enabled ? 'enable' : 'disable';
+      this.saving = u.username;
+      try {
       if (!enabled && !await this.confirmDialog('Disable user',
             () => qeliTf('Disable "{}"?', u.username) + '\n' + qeliT('Active sessions will be kicked.'),
             { danger: true, label: 'Disable' })) return;
-      this.saving = u.username;
-      try {
+        if (this.destroyed || this.readErrors.users) return;
         const r = await apiFetch('api/users/' + encodeURIComponent(u.username) + '/' + action, {
           method: 'POST', headers: { 'X-Qeli-Revision': revision },
         });
@@ -1596,7 +1628,7 @@ function usersPage() {
           await this.load();
         } else {
           this.$dispatch('notify', { msg: r.error || 'Action failed', type: 'error' });
-          if (r.kind === 'user_revision_conflict') await this.load();
+          if (r.kind === 'user_revision_conflict' || r.confirmation_unknown) await this.load();
         }
       } catch (e) {
         this.$dispatch('notify', { msg: qeliT('Network error: ') + e.message, type: 'error' });
@@ -1606,16 +1638,19 @@ function usersPage() {
     },
 
     async del(u) {
+      if (this.destroyed || this.bulkBusy || this.saving || this.readErrors.users) return;
       const revision = u.revision;
       if (!revision) {
         this.$dispatch('notify', { msg: 'The user changed or was removed. Reload and review before retrying.', type: 'error' });
         await this.load();
         return;
       }
+      this.saving = u.username;
+      try {
       if (!await this.confirmDialog('Delete user',
             () => qeliTf('Delete user "{}"?', u.username) + '\n' + qeliT('This cannot be undone.'),
             { danger: true, label: 'Delete' })) return;
-      try {
+        if (this.destroyed || this.readErrors.users) return;
         const r = await apiFetch('api/users/' + encodeURIComponent(u.username), {
           method: 'DELETE', headers: { 'X-Qeli-Revision': revision },
         });
@@ -1627,15 +1662,16 @@ function usersPage() {
           await this.load();
         } else {
           this.$dispatch('notify', { msg: r.error || 'Delete failed', type: 'error' });
-          if (r.kind === 'user_revision_conflict') await this.load();
+          if (r.kind === 'user_revision_conflict' || r.confirmation_unknown) await this.load();
         }
       } catch (e) {
         this.$dispatch('notify', { msg: qeliT('Network error: ') + e.message, type: 'error' });
-      }
+      } finally { this.saving = null; }
     },
 
     // ── Groups ──
     openGroup(g) {
+      this.groupUnconfirmed = false;
       if (g) {
         this.groupForm = {
           isNew: false, name: g.name, revision: g.revision,
@@ -1654,7 +1690,7 @@ function usersPage() {
     async saveGroup() {
       const owner = this.groupForm;
       const draft = JSON.stringify(owner);
-      if (this.destroyed || this.modal !== 'group' || this.modalSaving) return;
+      if (this.destroyed || this.modal !== 'group' || this.modalSaving || this.groupUnconfirmed) return;
       this.modalError = '';
       const name = (this.groupForm.name || '').trim();
       if (!name) { this.modalError = 'Group name is required'; return; }
@@ -1679,14 +1715,22 @@ function usersPage() {
         });
         if (this.destroyed || this.groupForm !== owner || this.modal !== 'group') return;
         if (r.ok || r.saved) {
-          if (JSON.stringify(owner) === draft) this.closeModal();
+          const unchanged = JSON.stringify(owner) === draft;
+          if (unchanged) this.closeModal();
+          else if (typeof r.revision === 'string') {
+            owner.revision = r.revision; owner.isNew = false; owner.name = name;
+          } else {
+            owner.revision = null; owner.isNew = false;
+            this.modalError = this.qeliT('Settings revision unavailable. Reload before saving.');
+          }
           this.$dispatch('notify', r.ok
             ? { msg: r.message || 'Group saved', type: 'success' }
             : { msg: r.error, type: 'warn' });
           await this.loadGroups();
         } else {
           this.modalError = r.error || 'Failed to save group';
-          if (r.published || r.kind === 'group_revision_conflict') await this.loadGroups();
+          if (r.confirmation_unknown) this.groupUnconfirmed=true;
+          if (r.published || r.kind === 'group_revision_conflict' || r.confirmation_unknown) await this.loadGroups();
         }
       } catch (e) {
         if (!this.destroyed && this.groupForm === owner && this.modal === 'group') this.modalError = 'Network error: ' + e.message;

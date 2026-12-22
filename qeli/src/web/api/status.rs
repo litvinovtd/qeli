@@ -270,14 +270,29 @@ pub(crate) struct StatusQuery {
     restart_id: Option<String>,
 }
 
+fn status_profile_rows(
+    saved: Option<&crate::config::server::ServerConfig>,
+    running: Option<&crate::server::profile_status::Snapshot>,
+) -> Vec<crate::server::profile_status::Row> {
+    let empty = crate::config::server::ServerConfig::default();
+    let mut rows = crate::server::profile_status::rows(saved.unwrap_or(&empty), running);
+    // Missing saved settings are not evidence that a running profile was deleted.
+    if saved.is_none() {
+        for row in &mut rows {
+            row.pending_restart = None;
+        }
+    }
+    rows
+}
+
 pub async fn status(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     axum::extract::Query(query): axum::extract::Query<StatusQuery>,
 ) -> Result<Json<Value>, AuthError> {
-    let saved = super::current_server_config_with_revision(&state)
-        .await
-        .ok();
+    let saved = super::current_server_config_with_revision(&state).await;
+    let config_available = saved.is_ok();
+    let saved = saved.ok();
     let saved_revision = saved
         .as_ref()
         .map(|(_, revision)| revision.as_str())
@@ -297,12 +312,10 @@ pub async fn status(
     let roaming_by_profile = roaming_profiles(&roaming_live);
 
     let cfg = saved.map(|(config, _)| config);
-    let empty = crate::config::server::ServerConfig::default();
-    let rows = crate::server::profile_status::rows(
-        cfg.as_ref().unwrap_or(&empty),
-        running.as_ref().filter(|_| worker_ok),
-    );
-    let settings_current = rows.iter().all(|row| row.pending_restart == Some(false));
+    let rows = status_profile_rows(cfg.as_ref(), running.as_ref().filter(|_| worker_ok));
+    let profiles_available = config_available || (worker_ok && running.is_some());
+    let settings_current =
+        config_available && rows.iter().all(|row| row.pending_restart == Some(false));
     let profile_list: Vec<Value> = rows.into_iter().map(|row| {
         let p = &row.view;
         let endpoint = &p.fields["endpoint"];
@@ -318,6 +331,11 @@ pub async fn status(
     // for NAT masquerade does nothing without `iptables` installed, so flag it loudly
     // here (the data-plane worker also logs an ERROR).
     let mut warnings: Vec<String> = Vec::new();
+    if !config_available {
+        warnings.push(
+            "Saved configuration is unavailable; profile changes could not be verified.".to_owned(),
+        );
+    }
     if state.config.firewall.is_managed() && settings_current {
         if let Some(cfg) = &cfg {
             if let Some(warning) = super::firewall::nat_warning(cfg).await {
@@ -382,6 +400,8 @@ pub async fn status(
         "worker_ok": worker_ok,
         "firewall": state.config.firewall,
         "session_totals_available": session_totals_available,
+        "config_available": config_available,
+        "profiles_available": profiles_available,
         "supervisor_instance": super::control::supervisor_instance(),
         "config_revision": state.startup_config_revision,
         "restart_id": restart_id,
@@ -404,6 +424,26 @@ pub async fn status(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn status_keeps_running_profiles_without_claiming_unreadable_saved_config_changed() {
+        use crate::config::server::{ProfileConfig, ServerConfig};
+        use crate::server::profile_status::{Snapshot, View};
+        let mut profile = ProfileConfig::baseline();
+        profile.name = "fixture".into();
+        let snapshot = Snapshot {
+            profiles: [(profile.name.clone(), View::from_config(&profile))].into(),
+            readiness: [(profile.name.clone(), true)].into(),
+            pending: None,
+        };
+        let rows = super::status_profile_rows(None, Some(&snapshot));
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].runtime_available);
+        assert_eq!(rows[0].pending_restart, None);
+        let empty = ServerConfig::default();
+        let rows = super::status_profile_rows(Some(&empty), Some(&snapshot));
+        let row = rows.iter().find(|row| row.view.name == "fixture").unwrap();
+        assert_eq!(row.pending_restart, Some(true));
+    }
     #[test]
     fn lockout_journal_query_rejects_unknown_surfaces() {
         use super::{is_panel_surface, SurfaceQuery};

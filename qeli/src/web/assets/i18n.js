@@ -150,7 +150,7 @@
       [/^(\d+) lines$/, '$1 строк'],
       [/^(\d+) entries$/, '$1 записей'],
       [/^(\d+) outbound profile\(s\)$/, '$1 исходящих профилей'],
-      [/^(\d+) shown · (\d+) total · (\d+) online$/, '$1 показано · $2 всего · $3 в сети'],
+      [/^(\d+) shown · (\d+) total · (\d+|—) online$/, '$1 показано · $2 всего · $3 в сети'],
       [/^Showing (\d+)–(\d+) of (\d+) sessions$/, 'Показано $1–$2 из $3 сессий'],
       [/^Showing (\d+)–(\d+) of (\d+) users$/, 'Показано $1–$2 из $3 пользователей'],
       [/^Page (\d+) of (\d+)$/, 'Страница $1 из $2'],
@@ -305,6 +305,7 @@
       "Group deleted": "Группа удалена",
       "{}: {} completed, {} failed": "{}: выполнено — {}, с ошибками — {}",
       "{}: {} completed, {} awaiting worker confirmation, {} failed": "{}: выполнено — {}, ждут подтверждения воркера — {}, с ошибками — {}",
+      "{}: {} completed, {} awaiting worker confirmation, {} unconfirmed, {} failed": "{}: выполнено — {}, ждут подтверждения воркера — {}, результат неизвестен — {}, с ошибками — {}",
       "Imported \"{}\"": "Импортирован профиль «{}»",
       "set the bot token and chat id first": "Сначала укажите токен бота и ID чата",
       "Telegram token/chat id exceeds 512/128 bytes": "Токен Telegram или ID чата превышает лимит в 512 или 128 байт соответственно",
@@ -438,6 +439,16 @@
       "Last successful delivery": "Последняя успешная отправка",
       "Discarded deliveries": "Отброшено отправок",
       "No deliveries recorded for this selection.": "В этом списке пока нет отправок.",
+      "Configuration unavailable": "Конфигурация недоступна",
+      "Last successful snapshot": "Последний успешный снимок",
+      "Last snapshot": "Последний снимок",
+      "Invalid API response": "Некорректный ответ API",
+      "Operation result unconfirmed. Reload and verify before retrying.": "Результат операции не подтверждён. Обновите данные и проверьте состояние перед повторной попыткой.",
+      "Saved configuration is unavailable; profile changes could not be verified.": "Сохранённая конфигурация недоступна; изменения профилей не удалось проверить.",
+      "Client profiles unavailable": "Список клиентских профилей недоступен",
+      "Reload current notification settings and keep your unsaved edits for review?": "Загрузить текущие настройки уведомлений и сохранить введённые изменения для проверки?",
+      "Settings reloaded. Review your retained edits before saving.": "Настройки обновлены. Проверьте сохранённые в форме правки перед записью.",
+      "{} additional notifications were omitted. Check the log.": "Пропущено дополнительных уведомлений: {}. Проверьте журнал.",
       "Worker delivery history is unavailable.": "История отправок обработчика недоступна.",
       "Notification": "Уведомление",
       "Delivered": "Доставлено",
@@ -2465,7 +2476,11 @@
   const STORAGE_KEY = 'qeli_lang';
   const ATTRS = ['placeholder', 'title', 'aria-label', 'data-label', 'alt'];
   const origText = new WeakMap(); // text node -> original EN string
-  let lang = localStorage.getItem(STORAGE_KEY) || 'en';
+  let lang = 'en';
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (LANGS.some(language => language.code === stored)) lang = stored;
+  } catch {}
   let locale = null;
   document.addEventListener('alpine:init', () => {
     locale = window.Alpine.reactive({ lang });
@@ -2474,6 +2489,8 @@
   let observer = null;
   let scheduled = false;
   let origTitle = null; // untranslated document.title, stashed on first apply()
+  let renderedTitle = null;
+  const pendingNodes = new Set(), pendingAttrs = new Set();
 
   function tr(en, includeDetails = true) {
     const code = activeLocale();
@@ -2546,7 +2563,8 @@
 
   function fitSelects(root) {
     if (!root.querySelectorAll || typeof window.getComputedStyle !== 'function') return;
-    const selects = root.querySelectorAll('select.inp-fit, select[data-select-fit]');
+    const selects = Array.from(root.querySelectorAll('select.inp-fit, select[data-select-fit]'));
+    if (root.matches?.('select.inp-fit, select[data-select-fit]')) selects.unshift(root);
     if (!selects.length) return;
     if (!selectMeasureContext) {
       const canvas = document.createElement('canvas');
@@ -2582,16 +2600,18 @@
     // <title> lives in <head>, which the body walker never reaches — translate the
     // browser-tab title here against the same dictionary (keys are the rendered
     // strings, e.g. 'Qeli — Dashboard').
-    if (origTitle === null) origTitle = document.title || '';
+    if (origTitle === null || document.title !== renderedTitle) origTitle = document.title || '';
     if (origTitle) {
       const wantTitle = lang === 'en' ? origTitle : tr(origTitle);
       if (document.title !== wantTitle) document.title = wantTitle;
+      renderedTitle = wantTitle;
     }
     observer.disconnect();
     try {
       syncLanguageButtons();
       walk(document.body);
       fitSelects(document);
+      pendingNodes.clear(); pendingAttrs.clear();
     } finally {
       observer.observe(document.body, {
         childList: true, subtree: true, characterData: true,
@@ -2600,10 +2620,63 @@
     }
   }
 
-  function schedule() {
+  function flush() {
+    if (!observer) return;
+    const roots = new Set([...pendingNodes].filter(node => node.isConnected));
+    const attrs = [...pendingAttrs].filter(node => node.isConnected);
+    pendingNodes.clear(); pendingAttrs.clear();
+    observer.disconnect();
+    try {
+      const fitted = new Set();
+      const fitAffected = node => {
+        const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+        const select = element?.closest?.('select.inp-fit, select[data-select-fit]');
+        if (select) fitted.add(select);
+        element?.querySelectorAll?.('select.inp-fit, select[data-select-fit]').forEach(s => fitted.add(s));
+      };
+      for (const root of roots) {
+        let parent = root.parentNode, covered = false;
+        while (parent) {
+          if (roots.has(parent)) { covered = true; break; }
+          parent = parent.parentNode;
+        }
+        if (covered) continue;
+        walk(root);
+        fitAffected(root);
+      }
+      for (const element of attrs) { processAttrs(element); fitAffected(element); }
+      for (const select of fitted) fitSelects(select);
+    } finally {
+      observer.observe(document.body, {
+        childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:ATTRS,
+      });
+    }
+  }
+  function schedule(records = []) {
+    for (const record of records) {
+      if (record.type === 'characterData') {
+        origText.delete(record.target);
+        if (!record.target.parentElement?.closest?.('[data-i18n-skip]')) pendingNodes.add(record.target);
+      } else if (record.type === 'attributes') {
+        // Explicit dynamic attributes are translated by their component owner.
+        if (!record.target.hasAttribute(':' + record.attributeName) && !record.target.hasAttribute('x-bind:' + record.attributeName)) {
+          record.target.removeAttribute('data-i18n-' + record.attributeName);
+          pendingAttrs.add(record.target);
+        }
+      } else {
+        // Translate only new DOM, never the entire dashboard or a 1000-line journal.
+        for (const node of record.addedNodes) {
+          const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+          if (!element?.closest?.('[data-i18n-skip]')) pendingNodes.add(node);
+        }
+        const select = record.target.closest?.('select.inp-fit, select[data-select-fit]');
+        if (select) pendingNodes.add(select);
+      }
+    }
+    if (!pendingNodes.size && !pendingAttrs.size) return;
     if (scheduled) return;
     scheduled = true;
-    requestAnimationFrame(() => { scheduled = false; apply(); });
+    requestAnimationFrame(() => { scheduled = false; flush(); });
   }
 
   function syncLanguageButtons() {
@@ -2651,6 +2724,7 @@
     if (locale) locale.lang = code;
     try { localStorage.setItem(STORAGE_KEY, code); } catch (e) {}
     apply();
+    if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') window.dispatchEvent(new CustomEvent('qeli-language-change', {detail:{code}}));
   };
 
   // Drop the anti-FOUC guard set by the inline <head> script (no-op on English,
@@ -2663,7 +2737,7 @@
 
   function start() {
     populateLanguageButtons();
-    observer = new MutationObserver(() => schedule());
+    observer = new MutationObserver(records => schedule(records));
     apply();
     // Re-translate once more after Alpine's initial x-text/x-for render lands,
     // then reveal — so the page is shown already localized, never in English.

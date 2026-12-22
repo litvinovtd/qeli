@@ -1,4 +1,4 @@
-<div class="notify-page" x-data="notificationsPage" @change.window="languageChanged()" x-cloak>
+<div class="notify-page" x-data="notificationsPage" @qeli-language-change.window="languageChanged()" x-cloak>
   <p class="card notify-notice dui-card" x-show="loading && !loaded" role="status">Loading notification settings…</p>
   <div class="qeli-notice notify-notice" data-kind="error" x-show="loadFailed" role="alert">
     <div>
@@ -180,6 +180,7 @@
     <div class="notify-history-info">
       <p x-show="deliveryLoading" role="status">Loading…</p>
       <p class="text-red-400" x-show="deliveryError" role="alert" x-text="translate(deliveryError)" data-i18n-skip></p>
+      <p x-show="deliveryUpdatedAt" class="qeli-caption qeli-muted" x-text="deliverySnapshotLabel()" data-i18n-skip></p>
       <p x-show="workerHistoryUnavailable">Worker delivery history is unavailable.</p>
       <dl class="notify-history-totals" x-show="deliveryHistory">
         <div><dt>Last successful delivery</dt><dd x-text="latestDelivery()" data-i18n-skip></dd></div>
@@ -188,7 +189,7 @@
       <p x-show="discardedLogMessages()">
         <span>Dropped log messages</span> <strong x-text="discardedLogMessages()" data-i18n-skip></strong>
       </p>
-      <p x-show="deliveryHistory && !deliveryLoading && !deliveryRows.length">No deliveries recorded for this selection.</p>
+      <p x-show="deliveryHistory && !deliveryLoading && !deliveryError && !workerHistoryUnavailable && !deliveryRows.length">No deliveries recorded for this selection.</p>
     </div>
     <table class="qeli-table notify-history-table responsive-table dui-table dui-table-sm" role="table" aria-labelledby="delivery-status-title" x-show="deliveryRows.length">
       <thead>
@@ -240,6 +241,7 @@ function notificationsPage() {
     destroyed: false,
     busy: false,
     deliveryHistory: null, deliveryLoading: false, deliveryRefreshPending: false, deliveryError: '', deliveryChannel: 'all',
+    deliveryUpdatedAt: 0, unloadGuard: null,
     testingTg: false,
     testingWh: false,
     resultTg: null,
@@ -257,7 +259,11 @@ function notificationsPage() {
       { key: 'on_worker_recovered', label: 'VPN worker recovered', desc: 'The VPN worker responds again after an outage.' },
     ],
 
-    destroy() { this.destroyed = true; },
+    destroy() {
+      this.destroyed = true;
+      if (this.unloadGuard) window.removeEventListener?.('beforeunload', this.unloadGuard);
+      this.unloadGuard = null;
+    },
     canEdit() { return this.loaded && !this.loading && !this.loadFailed && !this.destroyed; },
     languageChanged() {
       if (typeof qeliLang === 'function') this.language = qeliLang();
@@ -280,6 +286,10 @@ function notificationsPage() {
     },
     deliveryDateTime(at) {
       return Number.isSafeInteger(at) && at > 0 && at <= 8640000000000 ? new Date(at * 1000).toISOString() : null;
+    },
+    deliverySnapshotLabel() {
+      const label = this.deliveryError ? 'Last successful snapshot' : 'Last update';
+      return this.translate(label) + ': ' + this.deliveryTime(this.deliveryUpdatedAt);
     },
     latestDelivery() {
       return this.deliveryTime(Math.max(0, ...this.channelHistories.map(({ history }) => history.last_success || 0)));
@@ -318,6 +328,7 @@ function notificationsPage() {
             if (this.destroyed) return;
             if (!reply?.ok || !reply.supervisor) throw new Error(reply?.error || 'Delivery history unavailable');
             this.deliveryHistory = reply;
+            this.deliveryUpdatedAt = Math.floor(Date.now()/1000);
             this.deliveryError = '';
           } catch (error) {
             if (!this.destroyed) this.deliveryError = error.message;
@@ -421,7 +432,18 @@ function notificationsPage() {
       if (this.destroyed || this.loading || this.busy || this.testingTg || this.testingWh) return;
       this.loading = true;
       const draft = JSON.stringify(this.cfg);
+      const preserveDraft = this.loaded && this.dirty;
+      const prior = this.savedSettings;
+      if (!this.unloadGuard) {
+        this.unloadGuard = event => {
+          if (this.dirty) { event.preventDefault(); event.returnValue = ''; }
+        };
+        window.addEventListener?.('beforeunload', this.unloadGuard);
+      }
       try {
+        if (preserveDraft && !await qeliConfirm('Reload',
+          'Reload current notification settings and keep your unsaved edits for review?')) return;
+        if (this.destroyed || JSON.stringify(this.cfg) !== draft) return;
         const d = await apiFetch('api/notify', { cache: 'no-store' });
         if (this.destroyed) return;
         if (!d || d.ok !== true) throw new Error(d?.error || 'Load failed');
@@ -439,10 +461,23 @@ function notificationsPage() {
           webhook_events: Object.assign({}, this.cfg.webhook_events, c.webhook_events || {}),
         });
         if (!this.loaded && !next.telegram_enabled && next.webhook_enabled) this.activeChannel = 'webhook';
-        this.cfg = next; // Keep a newer, unsaved write-only token across retry.
-        this.savedSettings = this.snapshot(next);
+        const saved = this.snapshot(next);
+        this.savedSettings = saved;
+        if (preserveDraft && prior) {
+          const local = this.snapshot(this.cfg);
+          for (const key of Object.keys(saved)) {
+            if (key.endsWith('_events')) {
+              for (const event of Object.keys(local[key])) {
+                if (local[key][event] !== prior[key]?.[event]) next[key][event] = local[key][event];
+              }
+            } else if (JSON.stringify(local[key]) !== JSON.stringify(prior[key])) {
+              next[key] = local[key];
+            }
+          }
+        }
+        this.cfg = next; // Keep the write-only token and reviewed edits across a retry.
         this.revision = d.revision;
-        this.saveError = '';
+        this.saveError = preserveDraft ? 'Settings reloaded. Review your retained edits before saving.' : '';
         this.tokenSet = c.telegram_token_set === true;
         this.tokenHint = c.telegram_token_hint || '';
         this.resultTg = null; this.resultWh = null;
@@ -482,7 +517,7 @@ function notificationsPage() {
           this.tokenHint = saved.telegram_token_hint || '';
           if (this.cfg.telegram_token === submittedToken) this.cfg.telegram_token = '';
         } else {
-          if (d?.kind === 'config_conflict') { this.loadFailed = true; this.loadError = d.error || 'Save failed'; }
+          if (d?.kind === 'config_conflict' || d?.confirmation_unknown) { this.loadFailed = true; this.loadError = d.error || 'Save failed'; }
           this.saveError = d?.error || 'Save failed';
           this.$dispatch('notify', { msg: this.saveError, type: 'error' });
         }

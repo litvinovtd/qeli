@@ -432,7 +432,7 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
         body: JSON.stringify(method === 'POST' ? {name, scope:this.scope, expires_at:this.expiresAt} : {name, expected_revision:revision}),
       });
       if (!result.ok || (method !== 'DELETE' && typeof result.token !== 'string')) {
-        if (result.kind === 'token_revision_conflict') await this.refreshTokens();
+        if (result.kind === 'token_revision_conflict' || result.confirmation_unknown) await this.refreshTokens();
         this.tokenError = result.error || 'Invalid API token response';
         return;
       }
@@ -442,10 +442,8 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
     } finally { this.busy = false; }
   },
   async copyToken() {
-    try {
-      await navigator.clipboard.writeText(this.secret);
-      this.notify(qeliT('Token copied'), 'success');
-    } catch { this.notify(qeliT('Select the token and copy it manually.'), 'error'); }
+    const copied = await qeliCopyText(this.secret);
+    this.notify(qeliT(copied ? 'Token copied' : 'Select the token and copy it manually.'), copied ? 'success' : 'error');
   },
 })));
 </script>

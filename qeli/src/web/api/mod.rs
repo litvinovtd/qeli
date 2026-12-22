@@ -106,7 +106,7 @@ pub fn routes() -> Router<Arc<ServerState>> {
             get(transport::peers).post(transport::pause_peer_pair),
         )
         // Per-user lifetime usage + data caps / expiry (Tier-2)
-        .route("/usage", get(usage::get_usage))
+        .route("/usage", get(usage::get_panel_usage))
         .route("/usage/summary", get(usage::summary))
         .route("/usage/{username}/limit", post(usage::set_limit))
         .route("/usage/{username}/reset", post(usage::reset_usage))
@@ -200,7 +200,7 @@ pub fn routes() -> Router<Arc<ServerState>> {
         // (which would leak into access logs and browser history).
         .route("/share", post(share::share_link))
         // Client manager — outbound tunnels this box dials to other qeli servers
-        .route("/client/profiles", get(client::list_profiles))
+        .route("/client/profiles", get(client::list_panel_profiles))
         .route("/client/profiles", post(client::save_profile))
         .route("/client/import", post(client::import_link))
         .route("/client/preview", post(client::preview_profile))

@@ -137,7 +137,7 @@
         <div class="flex hover:bg-white/5 group px-3 py-0.5" style="min-height:22px">
           <div class="w-7 text-slate-700 text-right mr-3 flex-shrink-0 qeli-caption leading-[22px]" x-text="line.index + 1"></div>
           <div class="flex-1 text-[11.5px] leading-[22px] whitespace-pre-wrap break-all"
-            :class="lineColor(line.text)" x-text="line.text"></div>
+            :class="lineColor(line.text)" x-text="line.text" data-i18n-skip></div>
         </div>
       </template>
     </div>
@@ -342,11 +342,16 @@ function logsPage() {
       this.autoRefreshTimer = null;
       if (this.autoRefresh && this.logView === 'logs' && !this.destroyed) {
         this.autoRefreshTimer = qeliPoll(async () => {
+          const following = this.isFollowingLog();
           await this.load(true);
-          if (this.autoRefresh && this.logView === 'logs' && !this.destroyed) this.scrollBottom();
+          if (following && this.autoRefresh && this.logView === 'logs' && !this.destroyed) this.scrollBottom();
           return !this.error;
         }, 5000);
       }
+    },
+    isFollowingLog() {
+      const el = document.getElementById('log-container');
+      return !el || el.scrollHeight - el.scrollTop - el.clientHeight <= 32;
     },
 
     scrollBottom() {

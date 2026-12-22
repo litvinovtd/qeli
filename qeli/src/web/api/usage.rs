@@ -53,12 +53,34 @@ async fn active_accounts() -> Result<BTreeMap<String, AccountSessions>, String> 
     serde_json::from_str(message).map_err(|error| error.to_string())
 }
 
+fn account_presence(
+    accounts: Option<&BTreeMap<String, AccountSessions>>,
+    username: &str,
+) -> (Option<bool>, Option<usize>) {
+    let count = accounts.map(|accounts| accounts.get(username).map_or(0, |account| account.count));
+    (count.map(|count| count > 0), count)
+}
+
 /// Per-user lifetime usage + caps for the panel. Reloads the worker-flushed
 /// `usage.json` sidecar, marks who is currently online (including the active
 /// session count), and joins each user's configured data cap / expiry from the users DB.
 pub async fn get_usage(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
+) -> Result<Json<Value>, AuthError> {
+    get_usage_inner(state, false).await
+}
+
+pub async fn get_panel_usage(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::AuthGuard,
+) -> Result<Json<Value>, AuthError> {
+    get_usage_inner(state, true).await
+}
+
+async fn get_usage_inner(
+    state: Arc<ServerState>,
+    allow_partial: bool,
 ) -> Result<Json<Value>, AuthError> {
     let snap = match state.usage.reload_snapshot_async().await {
         Ok(snapshot) => snapshot,
@@ -70,8 +92,12 @@ pub async fn get_usage(
         }
     };
 
-    let accounts = match active_accounts().await {
-        Ok(accounts) => accounts,
+    // Durable accounting is independent of the worker's live session table.
+    // A worker outage must not turn valid accounting into zeroes or all users
+    // into offline users.
+    let (accounts, active_accounts_error) = match active_accounts().await {
+        Ok(accounts) => (Some(accounts), None),
+        Err(error) if allow_partial => (None, Some(error)),
         Err(error) => return Ok(Json(super::err_json(error))),
     };
 
@@ -84,7 +110,10 @@ pub async fn get_usage(
     let mut out: Vec<Value> = Vec::new();
     for u in &db.users {
         let us = snap.get(u.usage_account_key().as_ref());
-        let active = accounts.get(&u.username);
+        let active = accounts
+            .as_ref()
+            .and_then(|accounts| accounts.get(&u.username));
+        let (online, online_sessions) = account_presence(accounts.as_ref(), &u.username);
         out.push(json!({
             "username": u.username,
             "used_bytes": us.map(|x| x.used_bytes).unwrap_or(0),
@@ -94,12 +123,38 @@ pub async fn get_usage(
             "sessions": us.map(|x| x.sessions).unwrap_or(0),
             "data_limit_gb": u.data_limit_gb,
             "expire_at": u.expire_at,
-            "online": active.is_some_and(|account| account.count > 0),
-            "online_sessions": active.map_or(0, |account| account.count),
+            "online": online,
+            "online_sessions": online_sessions,
             "active_addresses": active.into_iter().flat_map(|account| &account.addresses).collect::<Vec<_>>(),
         }));
     }
-    Ok(Json(json!({ "ok": true, "usage": out })))
+    Ok(Json(if allow_partial {
+        json!({ "ok": true, "usage": out,
+            "active_accounts_available": accounts.is_some(), "active_accounts_error": active_accounts_error })
+    } else {
+        json!({ "ok": true, "usage": out })
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn presence_distinguishes_unavailable_worker_from_confirmed_offline() {
+    let accounts = BTreeMap::from([(
+        "fixture".to_string(),
+        AccountSessions {
+            count: 2,
+            ..Default::default()
+        },
+    )]);
+    assert_eq!(account_presence(None, "fixture"), (None, None));
+    assert_eq!(
+        account_presence(Some(&accounts), "fixture"),
+        (Some(true), Some(2))
+    );
+    assert_eq!(
+        account_presence(Some(&accounts), "other"),
+        (Some(false), Some(0))
+    );
 }
 
 /// A bounded dashboard projection of the durable accounting snapshot. Unlike

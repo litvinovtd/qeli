@@ -118,12 +118,15 @@ pub async fn get_profile_log(_g: auth::AuthGuard, Path(name): Path<String>) -> J
     if !ClientManager::valid_name(&name) {
         return Json(super::err_json("invalid name"));
     }
-    match read_log_tail(&ClientManager::log_path(&name), 120) {
-        Ok(raw) => Json(json!({"ok":true,"available":true,"raw":raw})),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    let path = ClientManager::log_path(&name);
+    let result = tokio::task::spawn_blocking(move || read_log_tail(&path, 120)).await;
+    match result {
+        Ok(Ok(raw)) => Json(json!({"ok":true,"available":true,"raw":raw})),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             Json(json!({"ok":true,"available":false,"raw":""}))
         }
-        Err(error) => Json(super::err_json(format!("Client log unavailable: {error}"))),
+        Ok(Err(error)) => Json(super::err_json(format!("Client log unavailable: {error}"))),
+        Err(_) => Json(super::err_json("Client log unavailable")),
     }
 }
 
@@ -267,6 +270,7 @@ fn profile_summary(name: &str) -> Value {
         }),
         None => json!({ "name": name, "server": "?", "invalid": true }),
     };
+    summary["config_available"] = json!(raw.is_some());
     if let Some(revision) = revision {
         summary["revision"] = json!(revision);
     }
@@ -277,52 +281,111 @@ pub async fn list_profiles(
     State(state): State<Arc<ServerState>>,
     _g: auth::AuthGuard,
 ) -> Result<Json<Value>, AuthError> {
-    let mut out = Vec::new();
-    for name in ClientManager::list_profiles() {
-        let mut s = profile_summary(&name);
-        let observed = state.client_manager.observation(&name).await;
-        s["connected"] = json!(observed.running);
-        if let Some(wire) = observed.wire {
-            s["running_wire"] = json!({"proto": wire.protocol, "mode": wire.mode});
+    list_profiles_inner(state, false).await
+}
+
+pub async fn list_panel_profiles(
+    State(state): State<Arc<ServerState>>,
+    _g: auth::AuthGuard,
+) -> Result<Json<Value>, AuthError> {
+    list_profiles_inner(state, true).await
+}
+
+async fn list_profiles_inner(
+    state: Arc<ServerState>,
+    panel: bool,
+) -> Result<Json<Value>, AuthError> {
+    let listing = tokio::task::spawn_blocking(ClientManager::list_profiles_checked).await;
+    let (stored, listing_error) = match listing {
+        Ok(Ok(names)) => (names, None),
+        Ok(Err(error)) => (
+            Vec::new(),
+            Some(format!("Client profiles unavailable: {error}")),
+        ),
+        Err(_) => (Vec::new(), Some("Client profiles unavailable".to_string())),
+    };
+    if !panel {
+        if let Some(error) = &listing_error {
+            return Ok(Json(super::err_json(error)));
         }
-        let snapshot = crate::outbound_status::read(&ClientManager::status_path(&name), &name);
-        s["state"] = json!(if observed.running {
-            "connecting"
-        } else {
-            "down"
-        });
-        if observed.running {
-            if let Some(diagnostics) = active_diagnostics(snapshot, observed.attempt.as_deref()) {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
-                    .unwrap_or_default();
-                let stale = diagnostics_stale(&diagnostics, now_ms);
-                s["diagnostics_stale"] = json!(stale);
-                if !stale {
-                    s["state"] = json!(panel_state_from_diagnostics(&diagnostics));
-                    if s["state"] == "up" {
-                        if let Some(ip) = diagnostics
-                            .pointer("/plan/tunnel_address")
-                            .and_then(Value::as_str)
-                        {
-                            s["tun_ip"] = json!(ip);
+    }
+    let mut names: std::collections::BTreeSet<_> = stored.into_iter().collect();
+    if panel {
+        names.extend(state.client_manager.managed_names().await);
+    }
+    let mut observed_profiles = Vec::with_capacity(names.len());
+    for name in names {
+        let observed = state.client_manager.observation(&name).await;
+        observed_profiles.push((name, observed));
+    }
+    // Files and JSON decoding can block on storage. Read them off the async
+    // executor, and only consult the log when structured diagnostics lack an error.
+    let result = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::with_capacity(observed_profiles.len());
+        for (name, observed) in observed_profiles {
+            let mut s = profile_summary(&name);
+            if !panel {
+                if let Some(fields) = s.as_object_mut() {
+                    fields.remove("config_available");
+                }
+            }
+            s["connected"] = json!(observed.running);
+            if let Some(wire) = observed.wire {
+                s["running_wire"] = json!({"proto": wire.protocol, "mode": wire.mode});
+            }
+            let snapshot = crate::outbound_status::read(&ClientManager::status_path(&name), &name);
+            s["state"] = json!(if observed.running {
+                "connecting"
+            } else {
+                "down"
+            });
+            if observed.running {
+                if let Some(diagnostics) = active_diagnostics(snapshot, observed.attempt.as_deref())
+                {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+                        .unwrap_or_default();
+                    let stale = diagnostics_stale(&diagnostics, now_ms);
+                    s["diagnostics_stale"] = json!(stale);
+                    if !stale {
+                        s["state"] = json!(panel_state_from_diagnostics(&diagnostics));
+                        if s["state"] == "up" {
+                            if let Some(ip) = diagnostics
+                                .pointer("/plan/tunnel_address")
+                                .and_then(Value::as_str)
+                            {
+                                s["tun_ip"] = json!(ip);
+                            }
                         }
                     }
+                    s["diagnostics"] = diagnostics;
                 }
+            } else if let Some(diagnostics) = snapshot {
+                // Last snapshot is for post-mortem inspection; the child has exited.
                 s["diagnostics"] = diagnostics;
             }
-        } else if let Some(diagnostics) = snapshot {
-            // Last snapshot is for post-mortem inspection; the child has exited.
-            s["diagnostics"] = diagnostics;
+            if let Some(error) = observed.cleanup_error {
+                s["cleanup_error"] = json!(error);
+            }
+            if !panel
+                || (s["state"] == "error"
+                    && s["diagnostics"]["last_error"]
+                        .as_str()
+                        .is_none_or(str::is_empty))
+            {
+                s["log_tail"] = json!(tail_lines(&ClientManager::log_path(&name), 8));
+            }
+            out.push(s);
         }
-        if let Some(error) = observed.cleanup_error {
-            s["cleanup_error"] = json!(error);
-        }
-        s["log_tail"] = json!(tail_lines(&ClientManager::log_path(&name), 8));
-        out.push(s);
-    }
-    Ok(Json(json!({ "ok": true, "profiles": out })))
+        out
+    })
+    .await;
+    Ok(Json(match result {
+        Ok(out) if panel => json!({ "ok": true, "profiles": out, "listing_error": listing_error }),
+        Ok(out) => json!({ "ok": true, "profiles": out }),
+        Err(_) => super::err_json("Client profiles unavailable"),
+    }))
 }
 
 /// Build the INI text for a profile from form fields (only non-empty ones).

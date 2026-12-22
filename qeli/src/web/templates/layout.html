@@ -35,6 +35,13 @@
 // endpoint failures back off locally. No focus/visibility event silently resumes them.
 // Manual reads remain possible. Only the explicit resume control resets the breaker.
 var qeliPolling = { paused: false, epoch: 0, polls: new Set() };
+var qeliRefreshChoices = [5,10,15,30,60];
+var qeliRefreshSeconds = 10;
+try {
+  const saved = Number(localStorage.getItem('qeli_status_refresh_seconds'));
+  if (qeliRefreshChoices.includes(saved)) qeliRefreshSeconds = saved;
+} catch {}
+function qeliStatusRefreshMs() { return qeliRefreshSeconds * 1000; }
 // One presentation contract for the dashboard, transport status and outbound
 // client list. These helpers never change saved configuration or transport state.
 window.qeliUi = {
@@ -82,6 +89,11 @@ window.qeliUi = {
     if (visible && !element.open) element.showModal();
     else if (!visible && element.open) element.close();
   },
+  activeDialog() {
+    const focused = document.activeElement?.closest?.('dialog[open]');
+    if (focused?.matches(':modal')) return focused;
+    return Array.from(document.querySelectorAll?.('dialog:modal') || []).at(-1) || null;
+  },
 };
 function qeliPollingChanged() {
   if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
@@ -125,6 +137,11 @@ function qeliPoll(read, interval, canPausePage = false) {
   const poll = {
     pause() { clear(); },
     resume() { failures = 0; delay = interval; clear(); schedule(); },
+    setCadence(next) {
+      if (!Number.isFinite(next) || next <= 0 || stopped) return;
+      interval = next; delay = Math.min(60000, interval * (2 ** Math.min(failures, 10)));
+      clear(); schedule();
+    },
     stop() { stopped = true; clear(); qeliPolling.polls.delete(poll); },
   };
   qeliPolling.polls.add(poll);
@@ -149,7 +166,7 @@ async function qeliCopyText(text) {
     field.readOnly = true;
     field.style.position = 'fixed';
     field.style.opacity = '0';
-    document.body.appendChild(field);
+    (window.qeliUi.activeDialog() || document.body).appendChild(field);
     field.focus({preventScroll:true});
     field.select();
     return document.execCommand('copy') === true;
@@ -231,30 +248,44 @@ function qeliRowMenu() {
   };
 }
 
-async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
+async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
   let resp;
-  const boundedRead = (!opts.method || opts.method.toUpperCase() === 'GET') && !opts.signal;
-  const controller = boundedRead ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
+  const write = !['GET','HEAD'].includes((opts.method || 'GET').toUpperCase());
+  const uncertain = confirmWrite || write;
+  const controller = !opts.signal ? new AbortController() : null;
+  // A restore includes upload and a bounded server archive operation. Other
+  // writes still get a deadline, but never retry automatically after ambiguity.
+  const budget = timeoutMs ?? (write ? (String(url).startsWith('api/restore') ? 180000 : 60000) : 15000);
+  const timer = controller ? setTimeout(() => controller.abort(), budget) : null;
+  const unknown = () => ({ok:false, confirmation_unknown:true, error:'Operation result unconfirmed. Reload and verify before retrying.'});
   try {
     resp = await fetch(url, controller ? { ...opts, signal: controller.signal } : opts);
     const text = await resp.text();
     try {
       const result = JSON.parse(text);
-      if (confirmWrite && resp.status >= 500) {
-        return {ok:false, error:result?.error || 'Request failed', confirmation_unknown:true};
+      if (uncertain && resp.status >= 500) {
+        return {...(result && typeof result === 'object' && !Array.isArray(result) ? result : {}), ...unknown(), error:result?.error || unknown().error};
+      }
+      if (!result || typeof result !== 'object' || Array.isArray(result) || typeof result.ok !== 'boolean') {
+        if (uncertain && resp.ok) return unknown();
+        return {ok:false,error:'Invalid API response'};
+      }
+      if (resp.status >= 400 && result.ok) {
+        return {ok:false,error:`Server error (${resp.status})`};
       }
       return result;
     } catch {}
+    if (uncertain && (resp.ok || resp.status >= 500)) return unknown();
     return {
       ok: false,
-      ...(confirmWrite && (resp.ok || resp.status >= 500) ? {confirmation_unknown:true} : {}),
+      ...(uncertain && (resp.ok || resp.status >= 500) ? {confirmation_unknown:true} : {}),
       error: resp.status === 401
         ? 'Session expired — please reload the page'
         : `Server error (${resp.status})`,
     };
   } catch {
-    return { ok: false, error: 'Network error — the server may be restarting', ...(confirmWrite ? {confirmation_unknown:true} : {}) };
+    if (uncertain) return unknown();
+    return { ok: false, error: 'Network error — the server may be restarting' };
   } finally {
     clearTimeout(timer);
   }
@@ -263,9 +294,11 @@ async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
 </head>
 <body class="flex h-screen overflow-hidden" x-data="app" @notify.window="notify($event.detail.msg, $event.detail.type, $event.detail.timeout)"
   @qeli-confirm.window="onConfirmRequest($event.detail)"
-  @focusin.window="confirmFocusIn($event)"
+  @focusin.window="[confirmFocusIn($event), rehomeToast()]"
       @keydown.escape.window="sidebarOpen = false"
-      @qeli-polling-change.window="pollPaused = $event.detail.paused"
+      @qeli-polling-change.window="pollingChanged($event.detail.paused)"
+      @qeli-language-change.window="refreshTitle()"
+      @qeli-dashboard-status.window="acceptDashboardStatus($event.detail)"
       @qeli-dashboard-metrics.window="setDashboardResources($event.detail)"
       @qeli-dashboard-selected.window="dashboardChart = $event.detail">
 
@@ -422,10 +455,9 @@ async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
         <span x-text="hostname"></span>
       </span>
     </div>
-    <!-- The counters are supporting detail, not controls — dropped below md so the
-         page title and the drawer toggle keep the full topbar width. -->
-    <div class="panel-topbar-summary hidden md:flex items-center gap-4 text-xs flex-shrink-0" style="color:var(--txt-dim)">
-      <span x-show="page !== 'dashboard'">Inbound sessions: <strong class="text-white" x-text="activeInboundSessions">—</strong></span>
+    <!-- Counters are optional on small screens; the refresh selector remains accessible. -->
+    <div class="panel-topbar-summary flex items-center gap-4 text-xs flex-shrink-0" style="color:var(--txt-dim)">
+      <span x-show="page !== 'dashboard'" class="hidden md:inline">Inbound sessions: <strong class="text-white" x-text="activeInboundSessions">—</strong></span>
       <div class="dash-resource-header" x-show="page === 'dashboard'" aria-label="Host load">
         <template x-for="resource in dashboardResources" :key="resource.key">
           <button type="button" class="dash-resource" :class="resource.tone" :title="resource.title"
@@ -434,11 +466,19 @@ async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
           </button>
         </template>
       </div>
-      <span class="flex items-center gap-1.5">
+      <label class="flex items-center gap-1.5 qeli-status-refresh">
         <span class="panel-poll-dot w-1.5 h-1.5 rounded-full" :data-paused="pollPaused" aria-hidden="true"></span>
-        Status refresh <strong class="text-white" x-text="pollPaused ? qeliT('Paused') : qeliTf('{}s', 10)">10s</strong>
-      </span>
-      <details class="dash-actions-menu" x-show="page === 'dashboard'" x-ref="dashActions" @click.outside="closeDashboardActions()" @keydown.escape.stop="closeDashboardActions()">
+        <span class="qeli-refresh-label">Status refresh</span>
+        <select class="inp inp-fit dui-select dui-select-sm" aria-label="Status refresh" x-model.number="statusRefreshSeconds" @change="setStatusRefresh($event.target.value)">
+          <option value="5" x-text="qeliTf('{}s', 5)" data-i18n-skip>5s</option>
+          <option value="10" x-text="qeliTf('{}s', 10)" data-i18n-skip>10s</option>
+          <option value="15" x-text="qeliTf('{}s', 15)" data-i18n-skip>15s</option>
+          <option value="30" x-text="qeliTf('{}s', 30)" data-i18n-skip>30s</option>
+          <option value="60" x-text="qeliTf('{}s', 60)" data-i18n-skip>60s</option>
+        </select>
+        <strong x-show="pollPaused">Paused</strong>
+      </label>
+      <details class="dash-actions-menu hidden md:block" x-show="page === 'dashboard'" x-ref="dashActions" @click.outside="closeDashboardActions()" @keydown.escape.stop="closeDashboardActions()">
         <summary class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost">Actions ⋯</summary>
         <div class="dash-actions-popover">
           <a href="api/backup" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="closeDashboardActions()">Backup</a>
@@ -483,24 +523,28 @@ async function apiFetch(url, {confirmWrite = false, ...opts} = {}) {
         <span class="text-sm">Automatic refresh paused after repeated read errors. Your displayed data is retained.</span>
         <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="resumePolling()">Resume auto refresh</button>
       </div>
-      <div x-show="statusError" role="alert" class="card p-3 mb-4 text-xs text-red-400 dui-card" x-text="statusError"></div>
+      <div x-show="statusError && page !== 'dashboard'" role="alert" class="card p-3 mb-4 text-xs text-red-400 dui-card" x-text="statusError"></div>
       {{content}}
     </div>
   </main>
 </div>
 
 <!-- Toast -->
-<div x-cloak x-show="toast.show" x-transition:enter="transition ease-out duration-200" x-transition:enter-start="opacity-0 translate-y-2" x-transition:enter-end="opacity-100 translate-y-0" x-transition:leave="transition ease-in duration-150" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"
-  class="panel-toast fixed bottom-5 right-5 z-[60] flex items-center gap-3 px-4 py-3 rounded-xl shadow-2xl text-sm font-medium text-white"
-  :data-kind="toast.type">
-  <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+<div x-cloak id="qeli-toast" popover="manual" x-effect="presentToast($el, toast.show)"
+  class="panel-toast flex items-center gap-3 px-4 py-3 rounded-xl shadow-2xl text-sm font-medium text-white"
+  :data-kind="toast.type" role="status" :aria-live="toast.type === 'error' ? 'assertive' : 'polite'">
+  <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
     <!-- A <template x-if> here would be parsed in the SVG namespace, where it is NOT
          an HTMLTemplateElement and has no `.content` — Alpine's x-if then throws
          "e.content is undefined" at init. Switch the icon via a :d binding instead. -->
     <path stroke-width="2" stroke-linecap="round"
-      :d="toast.type === 'error' ? 'M6 18L18 6M6 6l12 12' : 'M5 13l4 4L19 7'"/>
+      :d="toastIcon()"/>
   </svg>
-  <span x-text="qeliT(toast.msg)" data-i18n-skip></span>
+  <span class="min-w-0 break-words" x-text="qeliT(toast.msg)" data-i18n-skip></span>
+  <span x-show="toastQueue.length" class="qeli-caption" x-text="'+' + toastQueue.length" data-i18n-skip></span>
+  <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="dismissToast()" :aria-label="qeliT('Close')">
+    <span class="qeli-icon qeli-icon-close w-4 h-4" aria-hidden="true"></span>
+  </button>
 </div>
 
 <!-- Shared confirm modal. Lives here, at body level, so every page gets the same dialog
@@ -569,10 +613,12 @@ function app() {
     page: '{{page}}',
     serverOk: false, workerOk: null, statusLoaded: false, statusError: '',
     pollPaused: qeliPolling.paused,
+    statusRefreshSeconds: qeliRefreshSeconds,
     destroyed: false, statusSequence: 0, statusPending: 0, statusTimer: null,
     activeInboundSessions: '—',
     dashboardResources: [], dashboardChart: 'vpn',
     toast: { show: false, msg: '', type: 'success', _t: null },
+    toastQueue: [], toastSequence: 0, toastOmitted: 0,
     confirmModal: { show: false, title: '', message: '', danger: false, label: 'Confirm', cancelLabel: 'Cancel', alternateLabel: '', _resolve: null },
     sidebarOpen: false,   // drawer state; only meaningful below the md breakpoint
     update: { show: false, tag: '', url: '', cmd: '' },
@@ -583,7 +629,7 @@ function app() {
     // CSP Alpine resolves helpers through the component scope, not window globals.
     qeliT(text) { return window.qeliT(text); },
     qeliTf(text, ...values) { return window.qeliTf(text, ...values); },
-    syncDialog(element, visible) { window.qeliUi.syncDialog(element, Boolean(visible)); },
+    syncDialog(element, visible) { window.qeliUi.syncDialog(element, Boolean(visible)); this.rehomeToast(); },
     protocolBadge(value) { return window.qeliUi.protocolBadge(value); },
     protocolLabel(value) { return window.qeliUi.protocolLabel(value); },
     setDashboardResources(values) { if (this.page === 'dashboard' && Array.isArray(values)) this.dashboardResources = values; },
@@ -615,8 +661,23 @@ function app() {
     },
 
     init() {
-      this.fetchStatus();
-      this.statusTimer = qeliPoll(async () => { await this.fetchStatus(true); return !this.statusError; }, 10000, true);
+      // The dashboard owns the same status read and forwards its result here.
+      if (this.page !== 'dashboard') {
+        this.fetchStatus();
+        this.statusTimer = qeliPoll(async () => { await this.fetchStatus(true); return !this.statusError; }, qeliStatusRefreshMs(), true);
+      }
+    },
+    setStatusRefresh(value) {
+      const seconds = Number(value);
+      if (!qeliRefreshChoices.includes(seconds)) { this.statusRefreshSeconds = qeliRefreshSeconds; return; }
+      qeliRefreshSeconds = seconds; this.statusRefreshSeconds = seconds;
+      try { localStorage.setItem('qeli_status_refresh_seconds', String(seconds)); } catch {}
+      this.statusTimer?.setCadence(qeliStatusRefreshMs());
+      this.$dispatch?.('qeli-status-refresh-change', qeliStatusRefreshMs());
+    },
+    pollingChanged(paused) {
+      this.pollPaused = paused;
+      if (paused) this.activeInboundSessions = '—';
     },
     resumePolling() {
       if (!this.destroyed) qeliResumePolling();
@@ -624,7 +685,7 @@ function app() {
 
     destroy() {
       this.destroyed = true; this.statusSequence++; this.confirmSequence++;
-      qeliStopPoll(this.statusTimer); clearTimeout(this.toast._t);
+      qeliStopPoll(this.statusTimer); clearTimeout(this.toast._t); this.toastQueue = [];
       this.statusTimer = null;
       this.confirmResolve(false);
     },
@@ -636,22 +697,37 @@ function app() {
         const d = await apiFetch('api/status');
         if (this.destroyed || sequence !== this.statusSequence) return;
         if (!d.ok) throw new Error(d.error || qeliT('Request failed'));
-        this.serverOk = true; this.statusError = ''; this.statusLoaded = true;
-        this.workerOk = typeof d.worker_ok === 'boolean' ? d.worker_ok : null;
-        const sessionTotalsAvailable = d.session_totals_available ?? (d.worker_ok !== false);
-        this.activeInboundSessions = sessionTotalsAvailable && Number.isSafeInteger(d.client_count) ? d.client_count : '—';
-        this.version = d.version || '—';
-        if (typeof d.hostname === 'string' && d.hostname) {
-          this.hostname = d.hostname;
-          document.title = `Qeli · ${d.hostname} — ${this.qeliT(this.pageTitle)}`;
-        }
-        this.installKind = d.install_kind || 'other';
-        if (d.update_check) this.checkUpdate(); // opt-in; browser-side; runs once
+        this.applyStatus(d);
       } catch (e) {
         if (!this.destroyed && sequence === this.statusSequence) {
-          this.serverOk = false; this.statusLoaded = true; this.statusError = e.message;
+          this.applyStatusError(e.message);
         }
       } finally { this.statusPending--; }
+    },
+    acceptDashboardStatus(detail) {
+      if (this.destroyed || this.page !== 'dashboard') return;
+      if (detail?.ok) this.applyStatus(detail);
+      else this.applyStatusError(detail?.error || 'Request failed');
+    },
+    applyStatus(d) {
+      this.serverOk = true; this.statusError = ''; this.statusLoaded = true;
+      this.workerOk = typeof d.worker_ok === 'boolean' ? d.worker_ok : null;
+      const sessionTotalsAvailable = d.session_totals_available ?? (d.worker_ok !== false);
+        this.activeInboundSessions = !this.pollPaused && sessionTotalsAvailable && Number.isSafeInteger(d.client_count) ? d.client_count : '—';
+      this.version = d.version || '—';
+      if (typeof d.hostname === 'string' && d.hostname) {
+        this.hostname = d.hostname;
+        this.refreshTitle();
+      }
+      this.installKind = d.install_kind || 'other';
+      if (d.update_check) this.checkUpdate();
+    },
+    applyStatusError(error) {
+      this.serverOk = false; this.statusLoaded = true; this.statusError = error;
+      this.workerOk = null; this.activeInboundSessions = '—';
+    },
+    refreshTitle() {
+      if (this.hostname) document.title = `Qeli · ${this.hostname} — ${this.qeliT(this.pageTitle)}`;
     },
 
     // Opt-in, browser-side "check for updates" (default OFF; gated by web.update_check).
@@ -702,11 +778,62 @@ function app() {
 
     notify(msg, type = 'success', timeout) {
       if (this.destroyed) return;
+      type = type === 'warning' ? 'warn' : ['success','info','warn','error'].includes(type) ? type : 'info';
+      const item = {msg:String(msg || 'Request failed'),type,timeout};
+      const priority = value => ({success:0,info:1,warn:2,error:3}[value] ?? 0);
+      if (this.toast.show && this.toast.msg === item.msg && this.toast.type === item.type) return;
+      if (this.toastQueue.some(t => t.msg === item.msg && t.type === item.type)) return;
+      if (!this.toast.show) { this.showToast(item); return; }
+      if (priority(type) > priority(this.toast.type)) {
+        this.toastQueue.unshift({msg:this.toast.msg,type:this.toast.type,timeout:this.toast.timeout});
+        this.showToast(item);
+      } else {
+        const index = this.toastQueue.findIndex(t => priority(t.type) < priority(type));
+        if (index < 0) this.toastQueue.push(item); else this.toastQueue.splice(index,0,item);
+      }
+      // Bound the queue, discarding routine messages before critical errors.
+      if (this.toastQueue.length > 32) {
+        this.toastQueue.pop(); this.toastOmitted++;
+      }
+    },
+    showToast(item) {
       clearTimeout(this.toast._t);
-      // Errors linger longer (5s); an explicit timeout (e.g. a message carrying a command
-      // to copy) wins. Success/info stay at 3.5s.
-      const ms = timeout || (type === 'error' ? 5000 : 3500);
-      this.toast = { show: true, msg, type, _t: setTimeout(() => this.toast.show = false, ms) };
+      const sequence = ++this.toastSequence;
+      const ms = item.timeout || (item.type === 'warn' ? 8000 : 3500);
+      this.toast = {...item,show:true,_t:item.type === 'error' ? null : setTimeout(() => {
+        if (sequence === this.toastSequence) this.dismissToast();
+      },ms)};
+    },
+    dismissToast() {
+      clearTimeout(this.toast._t); this.toastSequence++;
+      const next = this.toastQueue.shift();
+      if (next) this.showToast(next);
+      else if (this.toastOmitted) {
+        const count = this.toastOmitted; this.toastOmitted = 0;
+        this.showToast({msg:this.qeliTf('{} additional notifications were omitted. Check the log.', count),type:'error'});
+      }
+      else this.toast = {show:false,msg:'',type:'success',_t:null};
+    },
+    toastIcon() {
+      return {error:'M6 18L18 6M6 6l12 12',warn:'M12 8v5m0 4h.01M12 3 2 21h20L12 3z',info:'M12 11v6m0-10h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',success:'M5 13l4 4L19 7'}[this.toast.type];
+    },
+    rehomeToast() {
+      if (!this.toast.show) return;
+      this.presentToast(document.getElementById('qeli-toast'), true);
+    },
+    presentToast(element, visible) {
+      if (!element || !element.isConnected) return;
+      if (!visible) {
+        if (element.matches(':popover-open')) element.hidePopover();
+        return;
+      }
+      const host = window.qeliUi.activeDialog() || document.body;
+      if (element.parentNode !== host) {
+        if (element.matches(':popover-open')) element.hidePopover();
+        const move = () => host.appendChild(element);
+        if (window.Alpine?.mutateDom) window.Alpine.mutateDom(move); else move();
+      }
+      if (!element.matches(':popover-open')) element.showPopover();
     },
 
     get confirmParagraphs() {
@@ -761,7 +888,7 @@ function app() {
 
     async logout() {
       try {
-        const response = await fetch('api/logout', { method: 'POST' });
+      const response = await fetch('api/logout', { method: 'POST', signal:AbortSignal.timeout(30000) });
         if (!response.ok) {
           const body = await response.json().catch(() => ({}));
           this.notify(body.error || 'Session revocation failed', 'error', 10000);

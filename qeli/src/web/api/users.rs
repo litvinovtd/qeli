@@ -1742,7 +1742,8 @@ async fn upsert_group_transaction(
     }
     drop(users);
     let message = format!("group '{name}' saved");
-    Ok(confirm_saved_change(
+    let revision = group_revision(&group);
+    let mut reply = confirm_saved_change(
         &state,
         "",
         users_file,
@@ -1752,7 +1753,9 @@ async fn upsert_group_transaction(
         },
         message,
     )
-    .await)
+    .await;
+    reply.0["revision"] = json!(revision);
+    Ok(reply)
 }
 
 pub async fn delete_group(

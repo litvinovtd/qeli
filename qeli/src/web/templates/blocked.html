@@ -1,4 +1,4 @@
-<div x-data="blockedPage">
+<div x-data="blockedPage" @qeli-polling-change.window="blockedPollingChanged($event.detail.paused)">
 
   <div class="flex flex-wrap items-center gap-2 mb-4">
     <div class="qeli-tabs" role="group" aria-label="Blocked IPs">
@@ -24,7 +24,7 @@
     <div class="mb-6">
       <div class="flex items-center justify-between mb-2">
         <h3 class="text-sm font-semibold text-white">VPN authentication <span class="text-xs font-normal text-slate-500" x-text="'(' + blocked.vpn.length + ')'"></span></h3>
-        <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="clearAll('vpn')" x-show="blocked.vpn.length > 0" :disabled="!vpnAvailable">Clear all</button>
+        <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="clearAll('vpn')" x-show="blocked.vpn.length > 0" :disabled="!vpnAvailable || saving">Clear all</button>
       </div>
       <div x-show="loaded && !loading && vpnAvailable && blocked.vpn.length === 0" class="qeli-empty">
         No blocked IPs.
@@ -46,7 +46,7 @@
                 <td class="tbl-td text-right" x-text="b.failures" role="cell" data-label="Failures"></td>
                 <td class="tbl-td text-right text-amber-400" x-text="fmt(b.unblock_in_secs)" role="cell" data-label="Unblock in"></td>
                 <td class="tbl-td record-actions text-right" role="cell" data-label="Action">
-                  <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="unblock('vpn', b.ip)" :disabled="!vpnAvailable || saving === 'vpn:'+b.ip">
+                  <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="unblock('vpn', b.ip)" :disabled="!vpnAvailable || saving">
                     <div x-show="saving === 'vpn:'+b.ip" class="w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
                     <span x-show="saving !== 'vpn:'+b.ip">Unblock</span>
                   </button>
@@ -62,7 +62,7 @@
     <div>
       <div class="flex items-center justify-between mb-2">
         <h3 class="text-sm font-semibold text-white">Panel login <span class="text-xs font-normal text-slate-500" x-text="'(' + blocked.panel.length + ')'"></span></h3>
-        <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="clearAll('panel')" x-show="blocked.panel.length > 0" :disabled="!panelAvailable">Clear all</button>
+        <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="clearAll('panel')" x-show="blocked.panel.length > 0" :disabled="!panelAvailable || saving">Clear all</button>
       </div>
       <div x-show="loaded && !loading && panelAvailable && blocked.panel.length === 0" class="qeli-empty">
         No blocked IPs.
@@ -84,7 +84,7 @@
                 <td class="tbl-td text-right" x-text="b.failures" role="cell" data-label="Failures"></td>
                 <td class="tbl-td text-right text-amber-400" x-text="fmt(b.unblock_in_secs)" role="cell" data-label="Unblock in"></td>
                 <td class="tbl-td record-actions text-right" role="cell" data-label="Action">
-                  <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="unblock('panel', b.ip)" :disabled="!panelAvailable || saving === 'panel:'+b.ip">
+                  <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="unblock('panel', b.ip)" :disabled="!panelAvailable || saving">
                     <div x-show="saving === 'panel:'+b.ip" class="w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
                     <span x-show="saving !== 'panel:'+b.ip">Unblock</span>
                   </button>
@@ -202,6 +202,9 @@ function blockedPage() {
 
     // Translate a JS string (confirm/alert text the i18n DOM walker can't reach).
     t(s) { return window.qeliT ? window.qeliT(s) : s; },
+    blockedPollingChanged(paused) {
+      if (paused) { this.vpnAvailable = false; this.panelAvailable = false; }
+    },
 
     // Background polls pass silent=true so the refresh spinner / empty-state
     // don't flicker every 5s; the manual Refresh button still shows progress.
@@ -217,8 +220,8 @@ function blockedPage() {
         if (!Array.isArray(d.blocked.panel) || (d.vpn_available !== false && !Array.isArray(d.blocked.vpn))) throw new Error(this.t('Request failed'));
         this.blocked = { vpn: d.vpn_available === false ? this.blocked.vpn : d.blocked.vpn, panel: d.blocked.panel };
         this.loaded = true;
-        this.vpnAvailable = d.vpn_available !== false;
-        this.panelAvailable = true;
+        this.vpnAvailable = d.vpn_available !== false && !(silent && qeliPolling.paused);
+        this.panelAvailable = !(silent && qeliPolling.paused);
         this.error = d.vpn_available === false ? (d.vpn_error || this.t('VPN block list unavailable; showing the last snapshot')) : '';
       } catch (e) {
         if (!this.destroyed && sequence === this.loadSequence) {
@@ -323,33 +326,38 @@ function blockedPage() {
     },
 
     notify(msg, type) { this.$dispatch('notify', { msg, type: type || 'success' }); },
+    surfaceAvailable(surface) { return surface === 'vpn' ? this.vpnAvailable : surface === 'panel' && this.panelAvailable; },
 
     async unblock(surface, ip) {
-      if (!await qeliConfirm('Unblock', () => qeliTf('Unblock {}?', ip),
-                             { label: 'Unblock' })) return;
+      if (this.destroyed || this.saving || !this.surfaceAvailable(surface)) return;
       this.saving = surface + ':' + ip;
       try {
+        if (!await qeliConfirm('Unblock', () => qeliTf('Unblock {}?', ip),
+                               { label: 'Unblock' }) || this.destroyed || !this.surfaceAvailable(surface)) return;
         const r = await apiFetch('api/blocked/' + encodeURIComponent(ip) + '/unblock?surface=' + surface, { method: 'POST' });
+        if (this.destroyed) return;
         if (!r.ok) this.notify(r.error || this.t('Failed to unblock'), 'error');
+        await this.load();
       } catch (e) {
-        this.notify(this.t('Request failed'), 'error');
-      }
-      this.saving = null;
-      await this.load();
+        if (!this.destroyed) this.notify(this.t('Request failed'), 'error');
+      } finally { this.saving = null; }
     },
 
     async clearAll(surface) {
       // Destructive and not undoable — red button, and the title says what is being cleared.
-      if (!await qeliConfirm('Unblock all',
-                             'Unblock ALL currently-blocked addresses?',
-                             { danger: true, label: 'Unblock all' })) return;
+      if (this.destroyed || this.saving || !this.surfaceAvailable(surface)) return;
+      this.saving = surface + ':clear';
       try {
+        if (!await qeliConfirm('Unblock all',
+                               'Unblock ALL currently-blocked addresses?',
+                               { danger: true, label: 'Unblock all' }) || this.destroyed || !this.surfaceAvailable(surface)) return;
         const r = await apiFetch('api/blocked/clear?surface=' + surface, { method: 'POST' });
+        if (this.destroyed) return;
         if (!r.ok) this.notify(r.error || this.t('Failed to clear'), 'error');
+        await this.load();
       } catch (e) {
-        this.notify(this.t('Request failed'), 'error');
-      }
-      await this.load();
+        if (!this.destroyed) this.notify(this.t('Request failed'), 'error');
+      } finally { this.saving = null; }
     },
   };
 }

@@ -8,6 +8,15 @@
 
 ### Русский
 
+- **Веб-панель:** настраиваемый интервал обновления статуса (5/10/15/30/60 с)
+  с сохранением выбора. Общий опрос дашборда и хедера больше не дублируется.
+  Запросы записи ограничены по времени без автоматического повтора, ошибки
+  сохраняются в очереди уведомлений поверх диалогов. Устаревшие данные не
+  выдаются за актуальные; при недоступности воркера сохранённый трафик остаётся
+  доступным, активные исходящие подключения видны даже при проблеме с файлом
+  профиля. Исправлены гонки сохранения групп, массовых операций, редактора
+  уведомлений и журналов. Оптимизированы чтение журналов и перевод изменённых
+  элементов интерфейса; API v1 сохраняет прежние форматы ответов.
 - **Веб-панель:** единые компактные таблицы, вкладки, индикаторы состояния,
   бейджи транспорта, формы и диалоги во всех разделах. Удалены устаревшие
   и дублирующиеся стили. При недоступности журнала блокировок последний снимок
@@ -44,6 +53,14 @@
 
 ### English
 
+- **Web panel:** configurable status refresh (5/10/15/30/60 s), remembered
+  locally. The dashboard and header share status polling. Bounded write
+  requests never retry automatically; prioritized notices remain visible above
+  dialogs. Stale data is distinguished from unavailable data; durable accounting
+  remains available during a worker outage, and managed outbound tunnels remain
+  visible if their saved profile is missing. Fixed group, bulk-action and
+  notification-editor races, improved log following, and reduced unnecessary log
+  reads and DOM translation work. API v1 keeps its existing response formats.
 - **Web panel:** consistent compact tables, tabs, status indicators, transport
   badges, forms and dialogs throughout the panel. Removed obsolete and duplicate
   styles. An unavailable block journal no longer resembles a current empty list;

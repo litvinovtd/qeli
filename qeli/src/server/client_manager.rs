@@ -160,18 +160,46 @@ impl ClientManager {
 
     /// Names of all stored client profiles (files in CLIENTS_DIR ending in `.conf`).
     pub fn list_profiles() -> Vec<String> {
+        Self::list_profiles_checked().unwrap_or_else(|error| {
+            log::warn!("cannot list outbound client profiles: {error}");
+            Vec::new()
+        })
+    }
+
+    pub(crate) fn list_profiles_checked() -> io::Result<Vec<String>> {
+        Self::list_profiles_at(Path::new(CLIENTS_DIR))
+    }
+
+    fn list_profiles_at(path: &Path) -> io::Result<Vec<String>> {
         let mut out = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(CLIENTS_DIR) {
-            for e in rd.flatten() {
-                if let Some(n) = e.file_name().to_str().and_then(|f| f.strip_suffix(".conf")) {
-                    if Self::valid_name(n) {
-                        out.push(n.to_string());
-                    }
+        let rd = match std::fs::read_dir(path) {
+            Ok(rd) => rd,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(out),
+            Err(error) => return Err(error),
+        };
+        for entry in rd {
+            let e = entry?;
+            if let Some(n) = e.file_name().to_str().and_then(|f| f.strip_suffix(".conf")) {
+                if Self::valid_name(n) {
+                    out.push(n.to_string());
                 }
             }
         }
         out.sort();
-        out
+        Ok(out)
+    }
+
+    /// Runtime ownership is independent of files that an operator may remove.
+    pub(crate) async fn managed_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self.running.lock().await.keys().cloned().collect();
+        names.extend(
+            crate::util::lock_or_recover(&self.cleanup, "outbound client cleanup")
+                .keys()
+                .cloned(),
+        );
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Does this profile carry `autostart = true` in its `[qeli]` section? Reads the
@@ -599,6 +627,20 @@ mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::process::{Child, Command};
+
+    #[test]
+    fn profile_listing_distinguishes_missing_directory_and_read_failure() {
+        let path = std::env::temp_dir().join(format!(
+            "qeli-client-list-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        assert!(ClientManager::list_profiles_at(&path).unwrap().is_empty());
+        std::fs::write(&path, "fixture").unwrap();
+        let result = ClientManager::list_profiles_at(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(result.is_err());
+    }
 
     #[tokio::test]
     async fn external_server_does_not_spawn_outbound_clients() {

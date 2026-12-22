@@ -568,8 +568,8 @@ async function main() {
     });
     const names = () => Array.from(model.visibleProfiles,p=>p.name);
     const value = () => model.summaryCards.at(-1).value;
-    assert.match(html, /@qeli-polling-change.window="\$event.detail.paused && clearRecentSnapshot\(\)"/);
-    listeners.set('qeli-polling-change',event=>event.detail.paused && model.clearRecentSnapshot());
+    assert.match(html, /@qeli-polling-change.window="transportPollingChanged\(\$event.detail.paused\)"/);
+    listeners.set('qeli-polling-change',event=>model.transportPollingChanged(event.detail.paused));
     model.statusFilter = 'attention';
     await model.refresh();
     assert.deepEqual(names(),['down','up']);
@@ -985,7 +985,7 @@ async function main() {
     assert.equal(events.length,1);assert.equal(events[0].type,'qeli-polling-change');assert.equal(events[0].detail.paused,true);
     context.qeliResumePolling();context.qeliResumePolling();
     assert.equal(events.length,2);assert.equal(events[1].type,'qeli-polling-change');assert.equal(events[1].detail.paused,false);
-    assert(html.includes('@qeli-polling-change.window="pollPaused = $event.detail.paused"'));
+    assert(html.includes('@qeli-polling-change.window="pollingChanged($event.detail.paused)"'));
   });
   await check('a successful periodic read resets the consecutive failure threshold', async () => {
     const timers=new Map();let next=0,ok=false;
@@ -1033,6 +1033,7 @@ async function main() {
     model.users=[{username:'zeta',enabled:true,static_ip:'10.9.0.9',group:'z',profiles:['z'],max_sessions:9,bandwidth:{limit_mbps:9},created_at:200},
       {username:'alpha',enabled:true,static_ip:'10.9.0.1',group:'a',profiles:['a'],max_sessions:1,bandwidth:{limit_mbps:1},created_at:100}];
     model.usageByUser={zeta:{online:true,online_sessions:2,used_up:9},alpha:{online:false,online_sessions:0,used_up:1}};
+    model.presenceAvailable=true;model.usageFresh=true;
     model.selected=['zeta'];
     for(const key of ['username','online','address','bandwidth','usage','group','profiles','sessions','created']){
       model.sortMode=key+'_desc';model.page=4;model.sortBy(key);assert.equal(model.sortMode,key+'_asc');assert.equal(model.page,1);
@@ -1055,7 +1056,7 @@ async function main() {
     assert.notEqual(model.fmtCreated({created_at:100}),'Unknown time');
     model.search='beta';model.refreshUserView();assert.equal(model.filteredUsers.length,1);
   });
-  await check('GET timeout covers the response body and leaves writes and caller cancellation untouched', async () => {
+  await check('read and write deadlines cover the body without overriding caller cancellation', async () => {
     const timers = new Map(); let id = 0, request, bodyStarted = false;
     const {context} = component('layout.html', 'app', {
       AbortController,
@@ -1077,9 +1078,19 @@ async function main() {
     assert(bodyStarted);
     assert.equal([...timers.values()][0].delay, 15000); [...timers.values()][0].fn();
     assert.equal((await read).ok, false); assert.equal(timers.size, 0); assert(request.signal.aborted);
+    bodyStarted=false;
+    const write=context.apiFetch('api/users', {method:'POST'});
+    for(let n=0;n<10&&!bodyStarted;n++) await Promise.resolve();
+    assert(bodyStarted);assert.equal([...timers.values()][0].delay,60000);
+    [...timers.values()][0].fn();const unknown=await write;assert.equal(unknown.ok,false);assert.equal(unknown.confirmation_unknown,true);assert.equal(timers.size,0);
     context.fetch = async (_url, options) => { request = options; return {ok:true, text:async () => '{"ok":true}'}; };
-    await context.apiFetch('api/users', {method:'POST'}); assert.equal(request.signal, undefined); assert.equal(timers.size, 0);
+    await context.apiFetch('api/users', {method:'POST'}); assert(request.signal); assert.equal(timers.size, 0);
     const signal = new AbortController().signal; await context.apiFetch('api/status', {signal}); assert.equal(request.signal, signal); assert.equal(timers.size, 0);
+    for(const text of ['null','[]','{}','{"ok":"true"}']){
+      context.fetch=async()=>({ok:true,status:200,text:async()=>text});
+      assert.equal((await context.apiFetch('api/status')).ok,false);
+      assert.equal((await context.apiFetch('api/users',{method:'POST'})).confirmation_unknown,true);
+    }
   });
   await check('disabled profiles are labelled, remain exportable and are not preferred for new shares', async () => {
     const {model, html} = component('users.html', 'usersPage', {apiFetch:async () => ({ok:true, config:{profiles:[
@@ -1494,7 +1505,7 @@ async function main() {
     model.refresh=async()=>{};
     await model.del({name:'fixture',revision:'checked'});
     assert.equal(events.at(-1)[1].msg, 'profile deleted, but auxiliary cleanup failed: fixture');
-    assert.equal(events.at(-1)[1].type, 'info');
+    assert.equal(events.at(-1)[1].type, 'warn');
   });
   await check('outbound save advances its revision without losing edits made during the request', async () => {
     const writes=[]; let first;
@@ -1822,7 +1833,7 @@ async function main() {
       assert(html.includes('role="alert"')); context.apiFetch=async url=>success(url);
       await model[method](); assert.equal(model[errorKey],'');
       const snapshot=JSON.stringify(model[dataKey]); context.apiFetch=async()=>({ok:false,error:'fixture later refused'});
-      await model[method](true); assert.equal(JSON.stringify(model[dataKey]),snapshot); assert.match(model[errorKey],/fixture later refused/);
+      await model[method](true); assert.equal(JSON.stringify(model[dataKey]),factory === 'app' ? JSON.stringify('—') : snapshot); assert.match(model[errorKey],/fixture later refused/);
     });
     await check(factory + ' ignores obsolete reads, bounds polls and ignores completion after destroy',async()=>{
       const pending=[]; const {model,context}=component(file,factory,{apiFetch:url=>new Promise(resolve=>pending.push({url,resolve}))});
@@ -2024,7 +2035,7 @@ async function main() {
   });
   for(const ok of [true,false]) await check('dashboard bandwidth '+(ok?'success':'failure')+' owns its original modal',async()=>{
     let finish,writes=0;const {model}=component('dashboard.html','dashboard',{apiFetch:()=>{writes++;return new Promise(r=>finish=r);}});
-    model.load=async()=>{}; model.openBw({username:'A',profile:'p',bandwidth_limit_mbps:1});
+    model.load=async()=>{}; model.statusFresh=true;model.inboundFresh=true;model.openBw({username:'A',profile:'p',bandwidth_limit_mbps:1});
     const save=model.saveBw();await model.saveBw();assert.equal(writes,1,'Enter/button cannot duplicate a pending write');
     model.openBw({username:'B',profile:'p',bandwidth_limit_mbps:2});const next=model.bwModal;
     finish({ok,error:'old failure',message:'saved A'});await save;assert.equal(model.bwModal,next);assert(model.bwModal.show);assert.equal(model.bwModal.username,'B');
@@ -2196,7 +2207,7 @@ async function main() {
     for(const kind of ['dashboard','client']){
       let finish,sent;const {model}=component(kind+'.html',kind==='client'?'clientPage':'dashboard',{apiFetch:(url,opts)=>{sent=JSON.parse(opts.body);return new Promise(r=>finish=r);}});
       model.load=async()=>{};model.refresh=async()=>{};
-      if(kind==='client'){model.openCreate();model.form.name='A';}else model.openBw({username:'A',profile:'p',bandwidth_limit_mbps:1});
+      if(kind==='client'){model.openCreate();model.form.name='A';}else {model.statusFresh=true;model.inboundFresh=true;model.openBw({username:'A',profile:'p',bandwidth_limit_mbps:1});}
       const pending=kind==='client'?model.save():model.saveBw();
       if(kind==='client')model.form.server='later';else model.bwModal.mbps=2;
       finish({ok:true,name:'A'});await pending;
@@ -2359,7 +2370,7 @@ async function main() {
   });
   function loginFixture(fetch) {
     const els={};let handler;for(const id of ['loginForm','err','btn','btnText','btnSpin','username','password'])els[id]={value:'',style:{},disabled:false,classList:{add(){},remove(){}}};
-    els.loginForm.addEventListener=(event,fn)=>handler=fn;const context={document:{getElementById:id=>els[id]},window:{location:{href:'login'}},fetch};vm.createContext(context);
+    els.loginForm.addEventListener=(event,fn)=>handler=fn;const context={document:{getElementById:id=>els[id]},window:{location:{href:'login'}},fetch,AbortSignal};vm.createContext(context);
     const html=fs.readFileSync(path.join(templates,'login.html'),'utf8');for(const m of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g))vm.runInContext(m[1],context);
     return {els,context,submit:()=>handler({preventDefault(){}})};
   }

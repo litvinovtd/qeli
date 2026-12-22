@@ -1,5 +1,5 @@
-<div class="transport-page" x-data="transportHealthPage" @change.window="languageChanged()"
-     @qeli-polling-change.window="$event.detail.paused && clearRecentSnapshot()"
+<div class="transport-page" x-data="transportHealthPage" @qeli-language-change.window="languageChanged()"
+     @qeli-polling-change.window="transportPollingChanged($event.detail.paused)"
      @visibilitychange.document="expireRecentSnapshot()" x-cloak>
   <div class="transport-overview">
     <div class="transport-update" x-show="generatedAt">
@@ -486,7 +486,7 @@ function transportHealthPage() {
     language: typeof qeliLang === 'function' ? qeliLang() : 'en',
     loadSequence: 0, pendingLoads: 0, destroyed: false,
     query: '', statusFilter: 'all', selectedName: null, generatedAt: 0, timer: null,
-    recentDeadline: 0, recentExpiryTimer: null,
+    recentDeadline: 0, recentExpiryTimer: null, pollingPaused: false,
     detailView: 'overview', detailSequence: 0,
     peerSupported: '{{transportPeerSupported}}' !== 'false',
     officeAccounts: [], officeSelected: [], officePlan: null, officeError: '', officeMessage: '',
@@ -543,7 +543,8 @@ function transportHealthPage() {
           response.generated_at_ms <= 8.64e15 ? response.generated_at_ms : 0;
         this.loaded = true;
         this.error = '';
-        this.keepRecentSnapshot();
+        if (background && this.pollingPaused) this.clearRecentSnapshot();
+        else this.keepRecentSnapshot();
       } catch (error) {
         if (!this.destroyed && sequence === this.loadSequence) {
           this.error = error.message || 'Transport health is unavailable';
@@ -582,13 +583,17 @@ function transportHealthPage() {
       if (this.recentDeadline && !this.recentSnapshotFresh()) this.clearRecentSnapshot();
     },
     recentSnapshotFresh() { return !this.error && this.recentDeadline > Date.now(); },
+    transportPollingChanged(paused) {
+      this.pollingPaused = paused;
+      if (paused) this.clearRecentSnapshot();
+    },
     profileState(profile) {
       const state = this.availability(profile);
       if (state !== 'ready') return state;
       if (!this.sessionTotalsAvailable) return 'session_totals_unavailable';
       return profile.status === 'active' ? 'active' : 'ready';
     },
-    availability(profile) { return window.qeliUi.profileAvailability(profile, this.workerOk, !this.error); },
+    availability(profile) { return window.qeliUi.profileAvailability(profile, this.workerOk, !this.error && !this.pollingPaused); },
     availabilityLabel(profile) { return this.translate(window.qeliUi.profileLabel(this.availability(profile))); },
     availabilityTone(profile) { return window.qeliUi.profileTone(this.availability(profile)); },
     displayAlerts(profile) {
@@ -761,11 +766,13 @@ function transportHealthPage() {
       this.dropHistory = recent;
     },
     get currentDropWindow() {
+      if (!this.recentSnapshotFresh()) return null;
       const entries = this.dropHistory[this.selectedName] || [];
       const first = entries[0], last = entries.at(-1);
       return first && last && first !== last ? {first, last} : null;
     },
     dropWindowLabel() {
+      if (!this.recentSnapshotFresh()) return this.translate('Last snapshot');
       const window = this.currentDropWindow;
       return window ? qeliTf('Packets in the last {} s', Math.round((window.last.at - window.first.at)/1000))
         : this.translate('Total since worker start');
@@ -864,7 +871,7 @@ function transportHealthPage() {
       }
       return this.updatePair(first, second, minutes * 60);
     },
-    get canChangePairs() { return this.workerOk && this.peers && !this.error && !this.peerError && !this.pairSaving; },
+    get canChangePairs() { return this.workerOk && this.peers && !this.error && !this.peerError && !this.pairSaving && !this.pollingPaused; },
     async updatePair(first, second, seconds) {
       const profile = this.selectedName;
       if (!profile || !this.canChangePairs || !first || !second) return;
