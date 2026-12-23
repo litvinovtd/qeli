@@ -152,6 +152,38 @@ async function checkCadence(page,factory,timer){
   assert.equal(await page.evaluate(()=>qeliStatusRefreshMs()),15000);
   assert.equal(await page.evaluate(()=>window.fixtureCadence),15000,factory+' must follow the header');
 }
+async function checkTrafficHeaderAlignment(page){
+  const table=page.locator('.responsive-sessions');
+  await table.locator('tbody tr').first().waitFor({state:'visible'});
+  await page.evaluate(()=>document.fonts.ready);
+  for(const width of [1366,1600,1920,2560]){
+    await page.setViewportSize({width,height:1000});
+    for(const language of ['en','ru']){
+      await page.evaluate(lang=>setQeliLang(lang),language);
+      const labels=table.locator('.dash-traffic-label');
+      await page.waitForFunction(lang=>document.querySelector('.dash-traffic-label')?.textContent.includes(lang==='ru'?'ОТПР.':'Sent')||document.querySelector('.dash-traffic-label')?.textContent.includes(lang==='ru'?'Отпр.':'Sent'),language);
+      const geometry=await table.evaluate(el=>{
+        const button=el.querySelector('.dash-traffic-sort');
+        const labels=[...button.querySelectorAll('.dash-traffic-label')];
+        const cells=[...el.querySelector('tbody tr').cells].slice(6,8);
+        const textRight=node=>{const range=document.createRange();range.selectNodeContents(node);return range.getBoundingClientRect().right;};
+        return {display:getComputedStyle(button).display,buttonWidth:button.getBoundingClientRect().width,headerWidth:button.closest('th').getBoundingClientRect().width,
+          offsets:labels.map((label,i)=>textRight(label)-textRight(cells[i]))};
+      });
+      assert.equal(geometry.display,'grid');
+      assert.ok(Math.abs(geometry.buttonWidth-geometry.headerWidth)<=2,`${width}/${language}: full-width traffic sort button`);
+      assert.ok(geometry.offsets.every(offset=>Math.abs(offset)<=2),`${width}/${language}: labels align with traffic values, offsets ${geometry.offsets.join(', ')}`);
+      assert.equal(await labels.count(),2);
+    }
+  }
+  await page.evaluate(()=>setQeliLang('en'));
+  await page.setViewportSize({width:1600,height:1000});
+  const sort=table.locator('.dash-traffic-sort');
+  await sort.click();
+  await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="dashboard"]')).sortMode==='traffic_desc');
+  await table.locator('.dash-sort').filter({hasText:'Time online'}).click();
+  await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="dashboard"]')).sortMode==='uptime_desc');
+}
 async function interact(page,name) {
   if(name==='dashboard'){
     await page.locator('select[aria-label="History period"]').selectOption('86400');
@@ -199,6 +231,7 @@ async function interact(page,name) {
     await click(page,"selectConnections('outbound')");
     assert(await action(page,'changeOutbound(p)').isEnabled());
     await click(page,"selectConnections('inbound')");
+    await checkTrafficHeaderAlignment(page);
     const search=page.locator('input[type="search"][x-model="search"]');
     await search.waitFor({state:'visible'});
     await search.fill('fixture');

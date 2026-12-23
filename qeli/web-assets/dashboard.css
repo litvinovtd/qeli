@@ -1,6 +1,6 @@
 /* The console deliberately uses separators, not an individual card per KPI. */
 .panel-main[data-page=dashboard] #page-content { padding-top:.9rem; min-height:100%; display:flex; flex-direction:column; }
-.dashboard-console { display:flex; flex-direction:column; flex:1 0 auto; min-width:0; color:var(--txt); font-variant-numeric:tabular-nums; container-type:inline-size; }
+.dashboard-console { --dash-cell-inset:.45rem; display:flex; flex-direction:column; flex:1 0 auto; min-width:0; color:var(--txt); font-variant-numeric:tabular-nums; container-type:inline-size; }
 .dashboard-console [x-cloak] { display:none !important; }
 .dashboard-console .dash-summary { margin:0; min-height:2.25rem; padding:.1rem 0 .55rem; gap:.35rem 0; }
 .dash-summary > :not(:first-child) { color:var(--txt-mut); padding-inline:.8rem; }
@@ -8,7 +8,7 @@
 .dash-summary > .dash-service-state { margin-inline-end:.65rem; border:0; border-radius:.4rem; padding:.27rem .5rem; background:color-mix(in srgb,currentColor 8%,transparent); }
 /* Match the page tables' header divider; the section owns the bottom divider. */
 .dash-table { border-top:1px solid var(--line); }
-.dash-table :is(.tbl-th,.tbl-td) { padding-inline:.45rem; }
+.dash-table :is(.tbl-th,.tbl-td) { padding-inline:var(--dash-cell-inset); }
 .dash-table .tbl-td { font-family:inherit; }
 .dash-resource-header { display:flex; align-items:center; gap:.3rem; }
 .dash-resource-mobile { display:none; }
@@ -179,11 +179,17 @@ html[data-theme=light] .dash-alert-warning { color:#a85c00; } html[data-theme=li
   .dashboard-console .responsive-sessions th:nth-child(7) { width:14%; }
   .dashboard-console .responsive-sessions th:nth-child(8) { width:5%; }
   .dashboard-console .responsive-sessions th:nth-child(9) { width:10%; }
-  :root .responsive-sessions .dash-sort { max-width:100%; min-width:0; width:auto; gap:.2rem; white-space:nowrap; justify-content:flex-start; }
+  :root .responsive-sessions .dash-sort:not(.dash-traffic-sort) { max-width:100%; min-width:0; width:auto; gap:.2rem; white-space:nowrap; justify-content:flex-start; }
   :root .responsive-sessions .dash-sort:not(.dash-traffic-sort) > span { flex:none; }
-  .responsive-sessions .dash-traffic-sort { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:.1rem; width:100%; text-align:right; }
-  .dash-traffic-sort .dash-traffic-label { color:var(--txt-mut); }
-  .dash-traffic-sort-mark { text-align:center; }
+  /* The colspan covers two equally sized traffic cells. Keep the paired sort
+     button full-width and align each label with its own cell's numeric inset.
+     The shared sort indicator must not consume space in either column. */
+  .dash-table .dash-traffic-sort-th { padding-inline:0; }
+  :root .responsive-sessions .dash-traffic-sort { position:relative; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:center; justify-items:stretch; justify-content:stretch; gap:0; width:100%; min-width:0; max-width:100%; text-align:right; }
+  .dash-traffic-sort .dash-traffic-label { color:var(--txt-mut); padding-inline-end:var(--dash-cell-inset); min-width:0; text-align:right; }
+  .dash-traffic-sort .dash-traffic-label:first-child { grid-column:1; grid-row:1; }
+  .dash-traffic-sort .dash-traffic-label:last-child { grid-column:2; grid-row:1; }
+  .dash-traffic-sort-mark { position:absolute; inset-inline-start:50%; top:50%; transform:translate(-50%,-50%); pointer-events:none; text-align:center; }
 }
 @container (max-width:76rem) {
   .dash-workspace { flex:none; grid-template-columns:minmax(0,1fr); }

@@ -83,6 +83,7 @@
 
 #### Веб-панель, API и история статистики
 
+- **Дашборд:** заголовки отправленного и принятого трафика выровнены по значениям своих колонок с сохранением общей сортировки.
 - **Панель, итоги аудита:** сохранение точности VPN/WAN до агрегации,
   независимая загрузка текущих метрик и истории, защита настроек статистики
   от перезаписи устаревшим диалогом. История пользователей до 730 дней по
@@ -319,6 +320,7 @@
 
 #### Web panel, API and statistics history
 
+- **Dashboard:** align sent and received traffic headings with their respective values while preserving combined sorting.
 - **Panel audit:** preserve VPN/WAN rate precision before aggregation;
   decouple live metrics from history; protect statistics settings against stale
   writes. User history supports 730-day, server-clock-based windows and reports
