@@ -5720,8 +5720,7 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
 
     // Optional on-disk history is independent of panel availability. A failure
     // here is telemetry-only and must never prevent a VPN worker from starting.
-    let statistics = state.metrics.statistics.clone();
-    let init = statistics.clone();
+    let init = state.metrics.statistics.clone();
     match tokio::time::timeout(
         Duration::from_secs(3),
         tokio::task::spawn_blocking(move || init.configure()),
@@ -5759,8 +5758,9 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         "off"
     };
 
-    // Live dashboard or explicitly enabled recorded statistics.
-    if state.config.web.enabled || statistics.enabled() {
+    // Start the owners even if opening SQLite is still in progress. Both
+    // tasks remain dormant in a headless, opted-out deployment.
+    {
         let m = state.metrics.clone();
         // Exclude THIS server's tunnel interfaces from the WAN counters by name — a
         // profile whose tun.name is not vpn*/tun* used to be counted as WAN. (S4)
@@ -5771,8 +5771,16 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
             .map(|p| p.tun.name.clone())
             .collect();
         let shutdown = services.subscribe();
+        let panel_enabled = state.config.web.enabled;
         services.spawn("metrics sampler", async move {
-            metrics::run_sampler(m, tun_names, shutdown).await;
+            metrics::run_sampler(
+                m,
+                tun_names,
+                panel_enabled,
+                control::control_socket_path(),
+                shutdown,
+            )
+            .await;
             Ok(())
         });
         let m = state.metrics.clone();

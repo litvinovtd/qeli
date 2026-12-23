@@ -1119,19 +1119,66 @@ pub(crate) struct AccountSessions {
     pub(crate) addresses: std::collections::BTreeSet<std::net::IpAddr>,
 }
 
+pub(crate) const ACCOUNT_SESSIONS_PAGED: &str = "account session snapshot requires paged clients";
+
+#[derive(Default)]
+struct AccountSnapshot {
+    accounts: std::collections::BTreeMap<String, AccountSessions>,
+    estimated_bytes: usize,
+}
+
+impl AccountSnapshot {
+    fn add(&mut self, username: &str, addresses: impl Iterator<Item = std::net::IpAddr>) -> bool {
+        let account = self.accounts.entry(username.to_owned()).or_insert_with(|| {
+            // The account JSON is itself encoded as a string in the control
+            // envelope. Four times the name length bounds double escaping.
+            self.estimated_bytes += username.len() * 4 + 64;
+            AccountSessions::default()
+        });
+        account.count += 1;
+        for address in addresses {
+            if account.addresses.insert(address) {
+                self.estimated_bytes += 64;
+            }
+        }
+        self.estimated_bytes <= MAX_RESPONSE / 2
+    }
+}
+
 async fn account_sessions(
     state: &ServerState,
-) -> std::collections::BTreeMap<String, AccountSessions> {
+) -> Result<std::collections::BTreeMap<String, AccountSessions>, &'static str> {
     let profiles = state.profiles.read().await;
-    let mut accounts = std::collections::BTreeMap::<String, AccountSessions>::new();
+    let mut snapshot = AccountSnapshot::default();
     for profile in profiles.values() {
         for session in profile.sessions.read().await.by_ip.values() {
-            let account = accounts.entry(session.username.clone()).or_default();
-            account.count += 1;
-            account.addresses.extend(session.assigned_addresses());
+            if !snapshot.add(&session.username, session.assigned_addresses()) {
+                return Err(ACCOUNT_SESSIONS_PAGED);
+            }
         }
     }
-    accounts
+    Ok(snapshot.accounts)
+}
+
+#[cfg(test)]
+#[test]
+fn account_snapshot_requests_paged_fallback_before_ipc_limit() {
+    let mut snapshot = AccountSnapshot::default();
+    let ip = "2001:db8::1".parse().unwrap();
+    assert!(snapshot.add("alice", std::iter::once(ip)));
+    assert!(snapshot.add("alice", std::iter::once(ip)));
+    assert_eq!(snapshot.accounts["alice"].count, 2);
+    let mut accepted = 0;
+    for id in 0..100_000 {
+        if !snapshot.add(&format!("user-{id:059}"), std::iter::once(ip)) {
+            break;
+        }
+        accepted += 1;
+    }
+    assert!(accepted > 0 && accepted < 100_000);
+    let inner = serde_json::to_string(&snapshot.accounts).unwrap();
+    let wire = serde_json::json!({"ok":true,"message":inner}).to_string();
+    assert!(wire.len() < MAX_RESPONSE);
 }
 
 pub(crate) fn validate_client_controls(
@@ -1995,11 +2042,19 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             }
         }
         "list-clients" | "query-clients" => client_list(state, &req).await,
-        "account-sessions" => Response {
-            ok: true,
-            error: None,
-            clients: None,
-            message: serde_json::to_string(&account_sessions(state).await).ok(),
+        "account-sessions" => match account_sessions(state).await {
+            Ok(accounts) => Response {
+                ok: true,
+                error: None,
+                clients: None,
+                message: serde_json::to_string(&accounts).ok(),
+            },
+            Err(error) => Response {
+                ok: false,
+                error: Some(error.into()),
+                clients: None,
+                message: None,
+            },
         },
         "session-totals" => Response {
             ok: true,

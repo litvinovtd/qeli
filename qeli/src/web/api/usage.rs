@@ -1,5 +1,7 @@
 use super::status::control;
-use crate::server::control::{control_socket_path, legacy_client_rows, AccountSessions};
+use crate::server::control::{
+    control_socket_path, legacy_client_rows, AccountSessions, ACCOUNT_SESSIONS_PAGED,
+};
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
 use axum::extract::{Path, State};
@@ -36,7 +38,10 @@ async fn active_accounts() -> Result<BTreeMap<String, AccountSessions>, String> 
     let reply = control(json!({"cmd":"account-sessions"}))
         .await
         .ok_or("VPN worker unavailable; live data is unknown")?;
-    if reply["error"].as_str() == Some("unknown command: account-sessions") {
+    if matches!(
+        reply["error"].as_str(),
+        Some("unknown command: account-sessions" | ACCOUNT_SESSIONS_PAGED)
+    ) {
         return Ok(legacy_account_sessions(
             legacy_client_rows(&control_socket_path(), None).await?,
         ));

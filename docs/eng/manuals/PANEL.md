@@ -292,6 +292,14 @@ Settings saves are conditional on the revision read when the dialog was opened.
 If another administrator changes the settings, reload and review the new values
 before saving again. In particular, a stale dialog cannot silently re-enable recording.
 
+`QELI_STATISTICS_MAX_MIB` limits the database to 256 MiB by default (16–4096 MiB).
+History writes pause when the filesystem has less than 64 MiB free or a 32 MiB
+WAL cannot be checkpointed. These limits apply to both processes; existing rows
+are retained and authoritative traffic accounting continues independently.
+New databases reclaim expired pages incrementally. An existing oversized file
+may require an offline SQLite vacuum to reclaim disk space. WAL and reserve checks
+are performed before transactions, so leave additional room for in-progress writes.
+
 Completed session history stores the profile, observed start/end time and
 final byte totals after all session writers have stopped. A crash, full
 telemetry queue or inaccessible database may leave gaps. Existing traffic

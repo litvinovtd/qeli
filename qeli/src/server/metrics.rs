@@ -144,17 +144,19 @@ impl Default for MetricsState {
 pub async fn run_sampler(
     metrics: Arc<MetricsState>,
     tun_names: Vec<String>,
+    panel_enabled: bool,
+    socket_path: String,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut tick = tokio::time::interval(SAMPLE_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
-        sample_once(&metrics, &tun_names).await;
+        // A slow statistics initialization may finish after supervisor startup.
+        // Headless, opted-out deployments pay only the dormant timer tick.
+        if panel_enabled || metrics.statistics.enabled() {
+            sample_with_socket(&metrics, &tun_names, &socket_path).await;
+        }
     }
-}
-
-async fn sample_once(m: &MetricsState, tun_names: &[String]) -> bool {
-    sample_with_socket(m, tun_names, &crate::server::control::control_socket_path()).await
 }
 
 async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path: &str) -> bool {
@@ -669,7 +671,10 @@ mod tests {
         assert_eq!(process_start_timestamp(1000, 2500, 0), None);
         assert_eq!(process_start_timestamp(u64::MAX, 100, 100), None);
         let started = process_started_at_unix().expect("Linux process start timestamp");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         assert!(started > 0 && started <= now);
     }
 
@@ -766,8 +771,8 @@ mod tests {
             assert_eq!(snapshot["session_totals_available"], available);
             // Real elapsed time includes the fixture RPC; compare raw rates
             // with a tolerance rather than relying on one-decimal rounding.
-            assert!((snapshot["up_mbps"].as_f64().unwrap()-up).abs()<0.002);
-            assert!((snapshot["down_mbps"].as_f64().unwrap()-down).abs()<0.001);
+            assert!((snapshot["up_mbps"].as_f64().unwrap() - up).abs() < 0.002);
+            assert!((snapshot["down_mbps"].as_f64().unwrap() - down).abs() < 0.001);
         }
         responder.await.unwrap();
         assert_eq!(
@@ -781,9 +786,9 @@ mod tests {
         assert_eq!(points[2]["tunnel_available"], false);
         assert_eq!(points[3]["tunnel_available"], false);
         assert_eq!(points[4]["tunnel_available"], true);
-        assert!(points[4]["up_mbps"].as_f64().unwrap()>0.0);
-        assert!(points[4]["down_mbps"].as_f64().unwrap()>0.0);
-        assert_eq!(history["until"],points[4]["t"]);
+        assert!(points[4]["up_mbps"].as_f64().unwrap() > 0.0);
+        assert!(points[4]["down_mbps"].as_f64().unwrap() > 0.0);
+        assert_eq!(history["until"], points[4]["t"]);
         for key in ["wan_rx_mbps", "wan_tx_mbps", "disk_pct", "rss_bytes"] {
             assert!(points[4].get(key).is_some());
         }

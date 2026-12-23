@@ -15,6 +15,67 @@ use std::time::Duration;
 
 const DB_PATH: &str = "/var/lib/qeli/statistics.sqlite3";
 const DAY: u64 = 86400;
+const MIB: u64 = 1024 * 1024;
+const DEFAULT_MAX_MIB: u64 = 256;
+const RESERVE_BYTES: u64 = 64 * MIB;
+const MAX_WAL_BYTES: u64 = 32 * MIB;
+
+fn database_limit() -> Result<u64> {
+    let mib = match std::env::var("QELI_STATISTICS_MAX_MIB") {
+        Ok(value) => value
+            .parse::<u64>()
+            .context("Invalid QELI_STATISTICS_MAX_MIB")?,
+        Err(std::env::VarError::NotPresent) => DEFAULT_MAX_MIB,
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(
+        (16..=4096).contains(&mib),
+        "Statistics size limit must be 16–4096 MiB"
+    );
+    Ok(mib * MIB)
+}
+
+fn apply_storage_limit(c: &Connection, bytes: u64) -> Result<()> {
+    let page_size: u64 = c.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+    anyhow::ensure!(page_size > 0, "Invalid SQLite page size");
+    // SQLite cannot reduce max_page_count below the current number of pages.
+    // An existing large file can be pruned but cannot grow further.
+    let page_limit = bytes / page_size;
+    c.query_row(&format!("PRAGMA max_page_count={page_limit}"), [], |row| {
+        row.get::<_, u64>(0)
+    })?;
+    c.pragma_update(None, "wal_autocheckpoint", 256)?;
+    c.pragma_update(None, "journal_size_limit", MAX_WAL_BYTES)?;
+    Ok(())
+}
+
+fn check_write_space(path: &Path, c: &Connection) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut fs = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: name is a NUL-terminated pathname and fs points to output storage.
+    if unsafe { libc::statvfs(name.as_ptr(), fs.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: successful statvfs initialized the structure.
+    let fs = unsafe { fs.assume_init() };
+    let available = (fs.f_bavail as u128) * (fs.f_frsize as u128);
+    anyhow::ensure!(
+        available >= u128::from(RESERVE_BYTES),
+        "Statistics storage has less than 64 MiB free"
+    );
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let wal = PathBuf::from(wal);
+    if wal.metadata().is_ok_and(|m| m.len() >= MAX_WAL_BYTES) {
+        let busy: u32 = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        anyhow::ensure!(
+            busy == 0 && !wal.metadata().is_ok_and(|m| m.len() >= MAX_WAL_BYTES),
+            "Statistics WAL cannot be checkpointed; recording paused"
+        );
+    }
+    Ok(())
+}
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings_meta (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, recording_since INTEGER);
@@ -120,16 +181,16 @@ fn open(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    match std::fs::OpenOptions::new()
+    let created = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
     {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
         Err(e) => return Err(e.into()),
-    }
+    };
     anyhow::ensure!(
         std::fs::symlink_metadata(path)?.file_type().is_file(),
         "Statistics path must be a regular file"
@@ -139,6 +200,12 @@ fn open(path: &Path) -> Result<Connection> {
     // Schema evolution is deliberately independent of VPN configuration.
     let version: u32 = c.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     anyhow::ensure!(version <= 1, "Unsupported statistics database version");
+    // New databases reclaim expired pages incrementally. Existing databases
+    // retain their format until an explicit, offline SQLite maintenance pass.
+    if created || version == 0 {
+        c.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
+    apply_storage_limit(&c, database_limit()?)?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
     c.execute_batch(SCHEMA)?;
     c.pragma_update(None, "user_version", 1)?;
@@ -222,10 +289,17 @@ impl Statistics {
             };
             inner.connection = Some(c);
             inner.settings = settings;
-            let (revision, recording_since) = inner.connection.as_ref().unwrap().query_row(
-                "SELECT revision,recording_since FROM settings_meta WHERE id=1", [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional()?.unwrap_or((0, None));
+            let (revision, recording_since) = inner
+                .connection
+                .as_ref()
+                .unwrap()
+                .query_row(
+                    "SELECT revision,recording_since FROM settings_meta WHERE id=1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .unwrap_or((0, None));
             inner.revision = revision;
             inner.recording_since = recording_since;
             inner.enabled_at = now();
@@ -257,12 +331,14 @@ impl Statistics {
             .lock()
             .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
         if expected_revision != inner.revision {
-            return Ok(json!({"ok":false,"kind":"statistics_revision_conflict","error":"Statistics settings changed. Reload before saving.",
-                "settings":inner.settings,"revision":inner.revision}));
+            return Ok(
+                json!({"ok":false,"kind":"statistics_revision_conflict","error":"Statistics settings changed. Reload before saving.",
+                "settings":inner.settings,"revision":inner.revision}),
+            );
         }
         let path = inner
             .path
-            .as_ref()
+            .clone()
             .context("Statistics are not initialised")?;
         if inner.connection.is_none() {
             // Refuse to overwrite a previously unreadable database.
@@ -271,17 +347,29 @@ impl Statistics {
                 "Existing statistics database cannot be opened"
             );
             if !settings.enabled && settings == Settings::default() {
-                return Ok(json!({"ok":true,"settings":settings,"revision":inner.revision,"database_exists":false}));
+                return Ok(
+                    json!({"ok":true,"settings":settings,"revision":inner.revision,"database_exists":false}),
+                );
             }
-            inner.connection = Some(open(path)?);
+            inner.connection = Some(open(&path)?);
         }
         let toggled = inner.settings.enabled != settings.enabled;
-        let revision = inner.revision.checked_add(1).context("Statistics revision exhausted")?;
-        let recording_since = if toggled { settings.enabled.then(now) } else { inner.recording_since };
+        let revision = inner
+            .revision
+            .checked_add(1)
+            .context("Statistics revision exhausted")?;
+        let recording_since = if toggled {
+            settings.enabled.then(now)
+        } else {
+            inner.recording_since
+        };
         let c = inner
             .connection
             .as_mut()
             .context("Statistics database unavailable")?;
+        if settings.enabled {
+            check_write_space(&path, c)?;
+        }
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("INSERT INTO settings (id,value,generation) VALUES (1,?1,1) ON CONFLICT(id) DO UPDATE SET
             value=excluded.value,generation=generation+?2",
@@ -325,11 +413,23 @@ impl Statistics {
         let user_deltas = users
             .as_ref()
             .map(|snapshot| usage_deltas(&inner.baseline, snapshot));
+        let path = inner.path.clone().context("Statistics path unavailable")?;
         let c = inner
             .connection
             .as_mut()
             .context("Statistics database unavailable")?;
+        let mut pruned = false;
         let result = (|| -> Result<()> {
+            check_write_space(&path, c)?;
+            // Commit retention independently. A full history file must not
+            // roll back deletions merely because a later insert fails.
+            if prune {
+                let tx = c.transaction()?;
+                prune_history(&tx, settings, t)?;
+                tx.commit()?;
+                c.execute_batch("PRAGMA incremental_vacuum(128);")?;
+                pruned = true;
+            }
             let tx = c.transaction()?;
             for p in points
                 .iter()
@@ -353,18 +453,15 @@ impl Statistics {
                     }
                 }
             }
-            if prune {
-                prune_history(&tx, settings, t)?;
-            }
             tx.commit()?;
             Ok(())
         })();
+        if pruned {
+            inner.last_pruned = t;
+        }
         match result {
             Ok(()) => {
                 inner.last_written = latest;
-                if prune {
-                    inner.last_pruned = t;
-                }
                 if let Some(users) = users {
                     inner.baseline = users;
                 }
@@ -471,9 +568,19 @@ impl Statistics {
     /// Optional traffic observations, independent of completed-session totals
     /// and of authoritative accounting. Bucket boundaries are returned explicitly.
     pub fn user_traffic_history(&self, account_key: &str, since: u64, until: u64) -> Result<Value> {
-        anyhow::ensure!(since <= until && until - since <= 730 * DAY, "Invalid traffic history range");
-        let (resolution, step) = if until - since <= DAY { (300, 3600) } else { (DAY, DAY) };
-        let inner = self.inner.lock().map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
+        anyhow::ensure!(
+            since <= until && until - since <= 730 * DAY,
+            "Invalid traffic history range"
+        );
+        let (resolution, step) = if until - since <= DAY {
+            (300, 3600)
+        } else {
+            (DAY, DAY)
+        };
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
         let mut points = BTreeMap::<u64, (u64, u64, u64, u64)>::new();
         if let Some(c) = &inner.connection {
             let mut query = c.prepare(
@@ -481,15 +588,21 @@ impl Statistics {
                  WHERE resolution=?1 AND account_key=?2 AND t>=?3 AND t<=?4 ORDER BY t",
             )?;
             let rows = query.query_map(params![resolution, account_key, since, until], |r| {
-                Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,u64>(2)?,r.get::<_,u64>(3)?,r.get::<_,u64>(4)?))
+                Ok((
+                    r.get::<_, u64>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, u64>(3)?,
+                    r.get::<_, u64>(4)?,
+                ))
             })?;
             for row in rows {
-                let (t,down,up,sessions,gaps)=row?;
-                let p=points.entry(bucket(t,step)).or_default();
-                p.0=p.0.saturating_add(down);
-                p.1=p.1.saturating_add(up);
-                p.2=p.2.saturating_add(sessions);
-                p.3=p.3.saturating_add(gaps);
+                let (t, down, up, sessions, gaps) = row?;
+                let p = points.entry(bucket(t, step)).or_default();
+                p.0 = p.0.saturating_add(down);
+                p.1 = p.1.saturating_add(up);
+                p.2 = p.2.saturating_add(sessions);
+                p.3 = p.3.saturating_add(gaps);
             }
         }
         let points:Vec<_>=points.into_iter().map(|(t,(down,up,sessions,gaps))|
@@ -497,6 +610,9 @@ impl Statistics {
         Ok(json!({"points":points,"step_secs":step,"recording":inner.settings.enabled}))
     }
 }
+
+type SessionHealthSummaryRow = (u64, u64, u64, u64, Option<u64>, Option<u64>);
+type SessionHealthTimingRow = (u64, u64, u64, Option<u64>, Option<u64>);
 
 /// A durable, non-authoritative health summary: never imply that missing
 /// session rows mean no sessions occurred. The worker's heartbeat is separate
@@ -506,12 +622,14 @@ fn session_quality(inner: &Inner, t: u64) -> Result<Value> {
         "observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null});
     if let Some(c) = &inner.connection {
         let (_, generation) = worker_settings(c)?;
-        let row: Option<(u64,u64,u64,u64,Option<u64>,Option<u64>)> = c.query_row(
+        let row: Option<SessionHealthSummaryRow> = c.query_row(
             "SELECT generation,observing_since,last_seen,dropped,gap_from,gap_to FROM session_health WHERE id=1",
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
         ).optional()?;
         if let Some((observed, since, seen, dropped, from, to)) = row {
-            quality["worker_current"] = json!(inner.settings.enabled && generation == observed && seen <= t && t-seen <= 20);
+            quality["worker_current"] = json!(
+                inner.settings.enabled && generation == observed && seen <= t && t - seen <= 20
+            );
             quality["observing_since"] = json!(since);
             quality["last_seen"] = json!(seen);
             quality["dropped_sessions"] = json!(dropped);
@@ -619,6 +737,7 @@ pub(crate) fn flush_worker_sessions() -> Result<()> {
     );
     let mut c = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     c.busy_timeout(Duration::from_secs(1))?;
+    apply_storage_limit(&c, database_limit()?)?;
     let (settings, generation) = worker_settings(&c)?;
     let generation = settings.enabled.then_some(generation);
     update_generation(generation);
@@ -629,9 +748,14 @@ pub(crate) fn flush_worker_sessions() -> Result<()> {
         let mut q = session_queue()
             .lock()
             .map_err(|_| anyhow::anyhow!("Session telemetry unavailable"))?;
-        (std::mem::take(&mut q.pending), std::mem::take(&mut q.dropped), q.observing_since)
+        (
+            std::mem::take(&mut q.pending),
+            std::mem::take(&mut q.dropped),
+            q.observing_since,
+        )
     };
     let result = (|| -> Result<bool> {
+        check_write_space(&path, &c)?;
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (settings, current) = worker_settings(&tx)?;
         if !settings.enabled || current != generation {
@@ -644,46 +768,82 @@ pub(crate) fn flush_worker_sessions() -> Result<()> {
     })();
     match result {
         Ok(true) => {
-            if dropped>0 { log::warn!("Statistics history missed {dropped} sessions: telemetry queue full"); }
+            if dropped > 0 {
+                log::warn!("Statistics history missed {dropped} sessions: telemetry queue full");
+            }
             Ok(())
         }
         Ok(false) => {
             // Opt-out/generation change invalidated these session records;
             // known queue losses can still be reported if recording resumes.
-            if let Ok(mut q)=session_queue().lock() {q.dropped=q.dropped.saturating_add(dropped);}
+            if let Ok(mut q) = session_queue().lock() {
+                q.dropped = q.dropped.saturating_add(dropped);
+            }
             Ok(())
         }
         Err(error) => {
             if let Ok(mut q) = session_queue().lock() {
                 if q.generation == Some(generation) {
                     restore_session_batch(&mut q, pending, dropped, SESSION_QUEUE_LIMIT);
-                } else { q.dropped=q.dropped.saturating_add(dropped); }
+                } else {
+                    q.dropped = q.dropped.saturating_add(dropped);
+                }
             }
             Err(error)
         }
     }
 }
 
-fn restore_session_batch(q: &mut SessionQueue, pending: Vec<SessionRow>, dropped: u64, limit: usize) {
+fn restore_session_batch(
+    q: &mut SessionQueue,
+    pending: Vec<SessionRow>,
+    dropped: u64,
+    limit: usize,
+) {
     // Keep older failed rows first. Count every displaced row rather than
     // silently losing it when the live queue filled during the failed write.
     let mut all = pending;
     all.append(&mut q.pending);
-    q.dropped = q.dropped.saturating_add(dropped).saturating_add(all.len().saturating_sub(limit) as u64);
+    q.dropped = q
+        .dropped
+        .saturating_add(dropped)
+        .saturating_add(all.len().saturating_sub(limit) as u64);
     all.truncate(limit);
     q.pending = all;
 }
 
-fn write_session_health(tx: &Transaction<'_>, generation: u64, since: u64, t: u64, dropped: u64) -> Result<()> {
-    let previous: Option<(u64,u64,u64,Option<u64>,Option<u64>)> = tx.query_row(
+fn write_session_health(
+    tx: &Transaction<'_>,
+    generation: u64,
+    since: u64,
+    t: u64,
+    dropped: u64,
+) -> Result<()> {
+    let previous: Option<SessionHealthTimingRow> = tx.query_row(
         "SELECT generation,observing_since,last_seen,gap_from,gap_to FROM session_health WHERE id=1", [],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
     ).optional()?;
-    let recording_since: Option<u64> = tx.query_row("SELECT recording_since FROM settings_meta WHERE id=1", [], |r| r.get(0)).optional()?.flatten();
-    let (from,to) = match previous {
-        Some((g,s,last,_,_)) if g != generation || s != since || t.saturating_sub(last)>20 => (Some(last.min(t)),Some(t)),
-        Some((_,_,_,from,to)) => (from,to),
-        None => (recording_since.filter(|start| *start<since),recording_since.filter(|start| *start<since).map(|_| since)),
+    let recording_since: Option<u64> = tx
+        .query_row(
+            "SELECT recording_since FROM settings_meta WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let (from, to) = match previous {
+        Some((g, s, last, _, _))
+            if g != generation || s != since || t.saturating_sub(last) > 20 =>
+        {
+            (Some(last.min(t)), Some(t))
+        }
+        Some((_, _, _, from, to)) => (from, to),
+        None => (
+            recording_since.filter(|start| *start < since),
+            recording_since
+                .filter(|start| *start < since)
+                .map(|_| since),
+        ),
     };
     tx.execute("INSERT INTO session_health VALUES (1,?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET
         generation=excluded.generation,observing_since=excluded.observing_since,last_seen=excluded.last_seen,
@@ -868,10 +1028,13 @@ mod tests {
         assert!(!stats.enabled());
         assert!(!path.exists());
         stats
-            .save(Settings {
-                enabled: true,
-                ..Settings::default()
-            }, 0)
+            .save(
+                Settings {
+                    enabled: true,
+                    ..Settings::default()
+                },
+                0,
+            )
             .unwrap();
         let t = bucket(now(), 300) + 300;
         stats
@@ -884,7 +1047,15 @@ mod tests {
         assert_eq!(history["points"][0]["cpu_pct"], 50.);
         assert_eq!(history["points"][0]["peak_cpu_pct"], 80.);
         stats.save(Settings::default(), 1).unwrap();
-        let stale = stats.save(Settings { enabled:true, ..Settings::default() }, 1).unwrap();
+        let stale = stats
+            .save(
+                Settings {
+                    enabled: true,
+                    ..Settings::default()
+                },
+                1,
+            )
+            .unwrap();
         assert_eq!(stale["kind"], "statistics_revision_conflict");
         assert!(!stats.enabled());
         stats.record(&[point(t + 2, 100.)], None, t + 2).unwrap();
@@ -908,39 +1079,181 @@ mod tests {
         let t = 100 * DAY;
         let tx = c.transaction().unwrap();
         for (i, rate) in [0.01, 0.03].into_iter().enumerate() {
-            let mut p = point(t+i as u64, 10.);
-            p.up_mbps=rate; p.down_mbps=rate; p.wan_rx_mbps=Some(rate);p.wan_tx_mbps=Some(rate);
+            let mut p = point(t + i as u64, 10.);
+            p.up_mbps = rate;
+            p.down_mbps = rate;
+            p.wan_rx_mbps = Some(rate);
+            p.wan_tx_mbps = Some(rate);
             write_point(&tx, &p).unwrap();
         }
         tx.commit().unwrap();
-        let history=Statistics::default();
-        history.inner.lock().unwrap().connection=Some(c);
-        let result=history.history(900,t+2).unwrap();
-        for metric in ["up_mbps","down_mbps","wan_rx_mbps","wan_tx_mbps"] {
-            assert!((result["points"][0][metric].as_f64().unwrap()-0.02).abs()<1e-10);
-            assert_eq!(result["points"][0][format!("peak_{metric}")],0.03);
+        let history = Statistics::default();
+        history.inner.lock().unwrap().connection = Some(c);
+        let result = history.history(900, t + 2).unwrap();
+        for metric in ["up_mbps", "down_mbps", "wan_rx_mbps", "wan_tx_mbps"] {
+            assert!((result["points"][0][metric].as_f64().unwrap() - 0.02).abs() < 1e-10);
+            assert_eq!(result["points"][0][format!("peak_{metric}")], 0.03);
         }
     }
 
     #[test]
     fn failed_session_write_counts_displaced_records_and_persists_health() {
-        let mut c=Connection::open_in_memory().unwrap();c.execute_batch(SCHEMA).unwrap();
-        let row=|id| SessionRow{id,started:100,ended:101,username:"u".into(),account_key:"u".into(),profile:"udp".into(),down:1,up:2};
-        let mut q=SessionQueue{generation:Some(1),observing_since:100,pending:vec![row(3),row(4)],dropped:2,..Default::default()};
-        restore_session_batch(&mut q,vec![row(1),row(2)],1,3);
-        assert_eq!(q.pending.iter().map(|r|r.id).collect::<Vec<_>>(),vec![1,2,3]);
-        assert_eq!(q.dropped,4);
-        let enabled=Settings{enabled:true,..Default::default()};
-        c.execute("INSERT INTO settings VALUES (1,?1,1)",params![serde_json::to_string(&enabled).unwrap()]).unwrap();
-        c.execute("INSERT INTO settings_meta VALUES (1,1,95)",[]).unwrap();
-        let tx=c.transaction().unwrap();write_session_health(&tx,1,100,105,q.dropped).unwrap();tx.commit().unwrap();
-        let tx=c.transaction().unwrap();write_session_health(&tx,1,100,140,1).unwrap();tx.commit().unwrap();
-        let stats=Statistics::default();let mut inner=stats.inner.lock().unwrap();inner.settings=enabled;inner.connection=Some(c);
-        let health=session_quality(&inner,141).unwrap();
-        assert_eq!(health["dropped_sessions"],5);assert_eq!(health["gap_from"],105);assert_eq!(health["gap_to"],140);
-        assert_eq!(health["worker_current"],true);assert_eq!(session_quality(&inner,161).unwrap()["worker_current"],false);
-        inner.connection.as_ref().unwrap().execute("UPDATE settings SET generation=2",[]).unwrap();
-        assert_eq!(session_quality(&inner,141).unwrap()["worker_current"],false);
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let row = |id| SessionRow {
+            id,
+            started: 100,
+            ended: 101,
+            username: "u".into(),
+            account_key: "u".into(),
+            profile: "udp".into(),
+            down: 1,
+            up: 2,
+        };
+        let mut q = SessionQueue {
+            generation: Some(1),
+            observing_since: 100,
+            pending: vec![row(3), row(4)],
+            dropped: 2,
+            ..Default::default()
+        };
+        restore_session_batch(&mut q, vec![row(1), row(2)], 1, 3);
+        assert_eq!(
+            q.pending.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(q.dropped, 4);
+        let enabled = Settings {
+            enabled: true,
+            ..Default::default()
+        };
+        c.execute(
+            "INSERT INTO settings VALUES (1,?1,1)",
+            params![serde_json::to_string(&enabled).unwrap()],
+        )
+        .unwrap();
+        c.execute("INSERT INTO settings_meta VALUES (1,1,95)", [])
+            .unwrap();
+        let tx = c.transaction().unwrap();
+        write_session_health(&tx, 1, 100, 105, q.dropped).unwrap();
+        tx.commit().unwrap();
+        let tx = c.transaction().unwrap();
+        write_session_health(&tx, 1, 100, 140, 1).unwrap();
+        tx.commit().unwrap();
+        let stats = Statistics::default();
+        let mut inner = stats.inner.lock().unwrap();
+        inner.settings = enabled;
+        inner.connection = Some(c);
+        let health = session_quality(&inner, 141).unwrap();
+        assert_eq!(health["dropped_sessions"], 5);
+        assert_eq!(health["gap_from"], 105);
+        assert_eq!(health["gap_to"], 140);
+        assert_eq!(health["worker_current"], true);
+        assert_eq!(
+            session_quality(&inner, 161).unwrap()["worker_current"],
+            false
+        );
+        inner
+            .connection
+            .as_ref()
+            .unwrap()
+            .execute("UPDATE settings SET generation=2", [])
+            .unwrap();
+        assert_eq!(
+            session_quality(&inner, 141).unwrap()["worker_current"],
+            false
+        );
+    }
+
+    #[test]
+    fn failed_session_batch_counts_every_entry_that_cannot_be_restored() {
+        let row = SessionRow {
+            id: 1,
+            started: 1,
+            ended: 2,
+            username: "alice".into(),
+            account_key: "alice".into(),
+            profile: "main".into(),
+            down: 0,
+            up: 0,
+        };
+        let mut queue = SessionQueue::default();
+        queue.pending.resize(SESSION_QUEUE_LIMIT - 1, row.clone());
+        restore_session_batch(&mut queue, vec![row.clone(), row], 0, SESSION_QUEUE_LIMIT);
+        assert_eq!(queue.dropped, 1);
+        assert_eq!(queue.pending.len(), SESSION_QUEUE_LIMIT);
+    }
+
+    #[tokio::test]
+    async fn headless_sampler_starts_after_delayed_statistics_enablement() {
+        let dir = std::env::temp_dir().join(format!(
+            "qeli-statistics-delayed-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let metrics = std::sync::Arc::new(super::super::metrics::MetricsState::new());
+        metrics
+            .statistics
+            .configure_path(dir.join("stats.sqlite3"))
+            .unwrap();
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(super::super::metrics::run_sampler(
+            metrics.clone(),
+            Vec::new(),
+            false,
+            dir.join("control.sock").to_string_lossy().into_owned(),
+            shutdown,
+        ));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(metrics.history_json().await["points"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        metrics
+            .statistics
+            .save(
+                Settings {
+                    enabled: true,
+                    ..Settings::default()
+                },
+                0,
+            )
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while metrics.history_json().await["points"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        drop(metrics);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn database_page_limit_rejects_growth_and_allows_expired_rows_to_be_removed() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let page_size: u64 = c.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+        let pages: u64 = c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        apply_storage_limit(&c, (pages + 2) * page_size).unwrap();
+        let error = c
+            .execute(
+                "INSERT INTO sessions VALUES ('id',1,2,?1,'key','p',1,1)",
+                ["x".repeat((page_size * 8) as usize)],
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DiskFull)
+        );
+        assert_eq!(c.execute("DELETE FROM sessions", []).unwrap(), 0);
     }
 
     #[test]
@@ -975,31 +1288,39 @@ mod tests {
 
     #[test]
     fn user_traffic_rollups_are_scoped_to_account_and_keep_gaps() {
-        let c=Connection::open_in_memory().unwrap();
+        let c = Connection::open_in_memory().unwrap();
         c.execute_batch(SCHEMA).unwrap();
-        let t=100*DAY;
-        for (resolution,time,account,down,up,sessions,gaps) in [
-            (300,t,"a",100,5,1,0),
-            (300,t+300,"a",200,7,0,1),
-            (300,t+300,"b",999,999,1,0),
-            (DAY,t,"a",300,12,1,1),
+        let t = 100 * DAY;
+        for (resolution, time, account, down, up, sessions, gaps) in [
+            (300, t, "a", 100, 5, 1, 0),
+            (300, t + 300, "a", 200, 7, 0, 1),
+            (300, t + 300, "b", 999, 999, 1, 0),
+            (DAY, t, "a", 300, 12, 1, 1),
         ] {
-            c.execute("INSERT INTO users VALUES (?1,?2,?3,'alice',?4,?5,?6,?7)",
-                params![resolution,time,account,down,up,sessions,gaps]).unwrap();
+            c.execute(
+                "INSERT INTO users VALUES (?1,?2,?3,'alice',?4,?5,?6,?7)",
+                params![resolution, time, account, down, up, sessions, gaps],
+            )
+            .unwrap();
         }
-        let history=Statistics::default();
-        history.inner.lock().unwrap().connection=Some(c);
-        let short=history.user_traffic_history("a",t,t+3600).unwrap();
-        assert_eq!(short["step_secs"],3600);
-        assert_eq!(short["points"][0]["down_bytes"],300);
-        assert_eq!(short["points"][0]["up_bytes"],12);
-        assert_eq!(short["points"][0]["discontinuities"],1);
-        assert_eq!(short["points"].as_array().unwrap().len(),1);
-        let long=history.user_traffic_history("a",t-DAY,t+DAY).unwrap();
-        assert_eq!(long["step_secs"],DAY);
-        assert_eq!(long["points"][0]["down_bytes"],300);
-        assert!(history.user_traffic_history("new-account",t,t+3600).unwrap()["points"].as_array().unwrap().is_empty());
-        assert!(history.user_traffic_history("a",t,t+731*DAY).is_err());
+        let history = Statistics::default();
+        history.inner.lock().unwrap().connection = Some(c);
+        let short = history.user_traffic_history("a", t, t + 3600).unwrap();
+        assert_eq!(short["step_secs"], 3600);
+        assert_eq!(short["points"][0]["down_bytes"], 300);
+        assert_eq!(short["points"][0]["up_bytes"], 12);
+        assert_eq!(short["points"][0]["discontinuities"], 1);
+        assert_eq!(short["points"].as_array().unwrap().len(), 1);
+        let long = history.user_traffic_history("a", t - DAY, t + DAY).unwrap();
+        assert_eq!(long["step_secs"], DAY);
+        assert_eq!(long["points"][0]["down_bytes"], 300);
+        assert!(history
+            .user_traffic_history("new-account", t, t + 3600)
+            .unwrap()["points"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(history.user_traffic_history("a", t, t + 731 * DAY).is_err());
     }
 
     #[test]
