@@ -8,6 +8,47 @@
 
 ### Русский
 
+#### Ядро, сетевой тракт и восстановление
+
+- **Пакетный UDP I/O в Linux:** сервер принимает датаграммы через `recvmmsg`,
+  отправляет готовые пачки через `sendmmsg` и повторно использует состояние обработки
+  пакетов. Размер работы за одну итерацию ограничен; при обратном давлении отправка
+  ждёт готовности сокета, не превращая очередь в неограниченный синхронный drain.
+- **UDP GSO на сервере и клиенте:** добавлена сегментация готовых QUIC-датаграмм
+  и отправка на подключённых клиентских сокетах. Пачки группируются по совместимым
+  размерам, допускают короткий последний сегмент и ограничивают всплеск отправки;
+  границы исходных датаграмм сохраняются. При отсутствии поддержки используется
+  обычный путь. Для смешанных размеров улучшено заполнение пачек при backpressure.
+- **Тракт UDP → TUN:** входящие пакеты распределяются между писателями серверного
+  TUN, а не проходят через одного общего писателя. Снижены накладные расходы
+  отдельной отправки и передачи пакета в TUN без изменения маршрутов профиля.
+- **Буферы и аллокации:** серверные TUN-read и UDP receive/write буферы возвращаются
+  в пулы пачками. Компактные TUN-слоты согласованы с пределом туннельной записи,
+  уменьшено давление на пул. Клиентский UDP Recordizer повторно использует выходные
+  буферы вместо выделения нового `Vec` для каждой записи.
+- **UDP Recordizer:** готовая ограниченная пачка завершается без ожидания будущего
+  пакета в opportunistic-режиме. При снижении PMTU пересчитываются envelope и
+  фрагментация уже поставленных пакетов с сохранением их идентификаторов;
+  изменение размера не должно терять накопленные данные.
+- **Обработка записей:** полная Linux-сборка переиспользует уже подключённый backend
+  `ring` для серверного SHA-256 в генерации nonce и ChaCha20-Poly1305 seal/open
+  в тракте записей, включая Linux UDP-приём и отправку. Это смена реализации
+  существующих операций, не новый алгоритм или формат пакета. Минимальные
+  клиентские сборки и другие платформы сохраняют свои поддерживаемые backend.
+- **Roaming и кандидаты пути:** UDP-handover вынесен из основного цикла клиента;
+  TCP/UDP используют общую логику подключения к альтернативным адресам в пределах
+  одного срока. Привязка сокета и подтверждение платформы входят в этот бюджет.
+  Упорядочены отмена socket-protect и владение дубликатом дескриптора, включая
+  позднее подтверждение; чужой переиспользованный дескриптор не подменяет запрос.
+- **Управление и остановка:** уменьшено потребление стека команд IPC и перечитывания
+  пользователей/групп; добавлен прогон через настоящий управляющий сокет на обычном
+  стеке Tokio. Остановка воркера не ждёт бесконечно блокировку запуска hooks;
+  перед сигналом сохраняется проверка владения группой процессов.
+- **Покрытие ядра:** расширены netns-проверки асимметричного PMTU, потери проб,
+  изменения физического пути и восстановления UDP. Linux release-проверки учитывают
+  GSO при захвате пакетов и ждут готовности туннеля. Отдельно проверяются минимальные
+  `server`, `client-bin` и `transport-core-ffi`, без подмены физических испытаний.
+
 - **PMTU:** различаются подтверждённый ядром потолок физического пути и временное
   снижение после EMSGSIZE без достоверного MTU. Подтверждённое ограничение сохраняется
   на том же пути; временное снижение снимается только успешными пробами. Учитываются
@@ -31,10 +72,14 @@
   проблемы диагностической истории не подменяют авторитетный учёт трафика и квот.
 - **Зависимости и сборка:** SQLite обновлена через `rusqlite 0.41` / `libsqlite3-sys 0.39`
   с исправлением RUSTSEC-2026-0459; синхронизированы lock-файл и оригинальные лицензии.
+  Также обновлены `jni` до 0.22.5, `rustls` до 0.23.49, `rcgen` до 0.14.12,
+  `tokio` до 1.54.2 и `ml-kem` до 0.3.8.
   Тест APK использует закреплённый SDK VM302. Android-тест подтверждения импорта
   проверяет настоящий диалог и его кнопки в языке Activity, независимо от окна SystemUI.
   Серверный callback истории сессий исключён из client-only host-тестов без
   отключения проверок учёта; серверная запись истории сохранена.
+
+#### Веб-панель, API и история статистики
 
 - **Панель, итоги аудита:** сохранение точности VPN/WAN до агрегации,
   независимая загрузка текущих метрик и истории, защита настроек статистики
@@ -133,9 +178,6 @@
 - **Тесты веб-панели:** Rust-проверки встроенных CSS и HTML синхронизированы
   с общей системой бейджей и адаптивной сеткой нового дашборда; системный
   тест диагностики NAT учитывает подтверждённое состояние воркера.
-- **Сервер:** уменьшено потребление стека при обработке команд панели и
-  перечитывании пользователей и групп. Добавлена проверка обновления группы
-  через настоящий управляющий сокет на обычном стеке Tokio.
 
 - **Веб-панель:** финальный аудит — индивидуальный лимит скорости отделён
   от действующего группового, требуется явное целое значение, изменение
@@ -175,16 +217,13 @@
   сохранённые счётчики отключённых пользователей, а лимит скорости отображается
   компактной иконкой. Обновлена общая типографика Inter, сохранены диагностика,
   управление сессиями, резервное копирование и восстановление.
+
+#### Платформенные клиенты, совместимость и измерения
+
 - **Android:** после 30 секунд с выключенным экраном клиент проверяет VPN-шлюз
   через текущий туннель, даже если сеть не изменилась. Два таймаута от ранее
   отвечавшего шлюза запускают штатное восстановление. Живой туннель и kill switch
   не меняются; отсутствие поддержки ICMP не вызывает реконнект.
-- **Ядро и roaming:** упрощены смена сетевого пути и восстановление соединений,
-  доработан UDP-рекордайзер. Поиск PMTU ведётся отдельно для каждого направления.
-- **Linux UDP:** сервер обрабатывает входящие пакеты ограниченными пачками,
-  распределяет их между писателями TUN и переиспользует буферы. Серверный
-  и клиентский UDP GSO уменьшают число отправок; обычный путь остаётся
-  резервом при недоступности пакетной передачи.
 - **Совместимость:** обновлены зависимости и лицензии. Android JNI
   переведён на новый интерфейс библиотеки, сохранены совместимость REALTLS
   и прежняя схема подписей Direct Peer. Исправлена сборка UDP-пакетов на musl.
@@ -200,6 +239,48 @@
   измерен коммит `355321ba`, а не итоговый бинарник 0.8.8.
 
 ### English
+
+#### Core, network data path and recovery
+
+- **Linux batched UDP I/O:** the server receives datagrams through `recvmmsg`,
+  sends ready batches through `sendmmsg` and reuses packet-processing state.
+  Work per iteration is bounded; backpressured sends wait for socket readiness
+  rather than draining an unbounded queue synchronously.
+- **Server and client UDP GSO:** added segmentation of complete QUIC datagrams
+  and sends on connected client sockets. Batches group compatible sizes, allow
+  a shorter final segment and bound send bursts while preserving original
+  datagram boundaries. Unsupported systems retain ordinary sends. Mixed-size
+  batch filling under backpressure is improved.
+- **UDP → TUN path:** ingress is distributed across server TUN writers instead
+  of one shared writer. Reduced per-send and per-packet TUN handoff overhead
+  without changing profile routes.
+- **Buffers and allocations:** server TUN-read and UDP receive/write buffers
+  are returned to pools in batches. Compact TUN slots match the tunnel-record
+  limit and reduce pool pressure. Client UDP Recordizer reuses output buffers
+  instead of allocating a new `Vec` for every record.
+- **UDP Recordizer:** opportunistic mode finishes a bounded ready batch without
+  waiting for a future packet. Lowering PMTU recalculates envelopes and
+  fragmentation of queued packets while preserving their identifiers;
+  resizing must not discard buffered data.
+- **Record processing:** full Linux builds reuse the already linked `ring`
+  backend for server SHA-256 during nonce generation and ChaCha20-Poly1305
+  record seal/open, including Linux UDP send/receive. This changes the
+  implementation of existing operations, not the algorithm or packet format.
+  Minimal clients and other platforms retain their supported backends.
+- **Roaming and path candidates:** UDP handover is separated from the main
+  client loop. TCP/UDP share alternative-address dialing within one deadline,
+  including socket binding and platform acknowledgement. Cancellation and
+  ownership of socket-protect descriptor duplicates now handle late replies
+  without substituting an unrelated reused descriptor for the original request.
+- **Control and shutdown:** reduced stack use for IPC commands and users/group
+  reload, with a real control-socket regression on the normal Tokio stack.
+  Worker shutdown does not wait indefinitely for the hook-spawn lock;
+  process-group ownership is still checked before signaling.
+- **Core coverage:** extended netns scenarios for asymmetric PMTU, probe loss,
+  physical-path changes and UDP recovery. Linux release checks account for GSO
+  in packet captures and await tunnel readiness. Minimal `server`, `client-bin`
+  and `transport-core-ffi` configurations are checked separately; these tests
+  do not replace physical-device qualification.
 
 - **PMTU:** distinguish a kernel-confirmed physical-path ceiling from a temporary
   reduction after EMSGSIZE without credible MTU evidence. A confirmed ceiling remains
@@ -229,6 +310,10 @@
   independently of the active SystemUI accessibility window.
   The server session-history callback is excluded from client-only host tests
   without disabling accounting tests; server history recording is preserved.
+  Also updated `jni` to 0.22.5, `rustls` to 0.23.49, `rcgen` to 0.14.12,
+  `tokio` to 1.54.2 and `ml-kem` to 0.3.8.
+
+#### Web panel, API and statistics history
 
 - **Panel audit:** preserve VPN/WAN rate precision before aggregation;
   decouple live metrics from history; protect statistics settings against stale
@@ -314,9 +399,6 @@
 - **Web panel:** consistent single-line table rows and icon action sizes,
   larger tab labels and a closer active underline.
 
-- **Server:** reduced stack usage when processing panel commands and reloading
-  users and groups. Added a group reload test through the actual control socket
-  with the default Tokio stack.
 
 - **Web panel tests:** synchronized Rust checks of embedded CSS and HTML with
   the shared transport badges and responsive dashboard grid; the native NAT
@@ -356,15 +438,13 @@
   tables. Accounted traffic includes persisted counters of disconnected users;
   a compact icon marks effective speed limits. Unified Inter typography and
   retained diagnostics, session actions, backup and restore.
+
+#### Platform clients, compatibility and measurements
+
 - **Android:** after at least 30 seconds with the screen off, the client checks
   the VPN gateway through the current tunnel even if the network is unchanged.
   Two timeouts from a previously responsive gateway trigger normal recovery.
   A healthy tunnel and the kill switch remain unchanged; unavailable ICMP does not trigger a reconnect.
-- **Core and roaming:** simplified network handovers and recovery and improved
-  UDP recordization. PMTU probing handles each direction separately.
-- **Linux UDP:** the server processes ingress in bounded batches, distributes
-  it across TUN writers and reuses buffers. Server and client UDP GSO reduce
-  send calls, with the regular path as a fallback when batching is unavailable.
 - **Compatibility:** updated dependencies and licenses. Migrated Android JNI
   to the library's new API, preserved REALTLS interoperability and the
   existing Direct Peer signature scheme, and fixed the UDP batch build on musl.

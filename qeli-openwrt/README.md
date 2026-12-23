@@ -883,9 +883,27 @@ SDK и глобальные настройки не изменялись.
 feed. CI точного среза, проверки архитектур и строгая проверка архива обязательны.
 
 
-### 0.8.8 candidate source pin after the core audit
+### 0.8.8 candidate source pin after dependency and CI fixes
 
-The feed pins `8740796bc3868b0058036593ecf8bdbdec1f91e1`, including the PMTU,
+The feed pins `6bdbd062a590567fb57cd10c30d91a2696070192`, preserving the core
+audit fixes and adding the SQLite update and CI feature-matrix fixes. Two actual
+SDK 24.10.4 Git exports through distinct private mirror URLs produced the same
+`qeli-0.8.8.tar.zst` (37,611,235 bytes), SHA-256
+`af180617bfe63386213a7a4f5b65b137e84a6f893b0868a6e93c070456a72731`.
+SDK `prepare` matched all 4,014 tracked files with the pinned full commit.
+This verifies source export and preparation, not SDK compilation, an IPK or a
+physical router. The public source URL is unchanged; the pinned `qeli/` tree
+must match the release candidate.
+
+Рецепт закреплён на срезе с обновлением SQLite и исправлениями CI, сохранившем
+доработки ядра. Два реальных экспорта SDK дали одинаковый архив; `prepare`
+сверил 4014 файлов с полным закреплённым коммитом. Это проверка исходного архива,
+а не SDK/IPK-сборки или физического роутера. Публичный URL прежний, дерево `qeli/`
+должно совпадать с кандидатом выпуска.
+
+### Previous 0.8.8 candidate source pin after the core audit
+
+The feed previously pinned `8740796bc3868b0058036593ecf8bdbdec1f91e1`, including the PMTU,
 GSO and statistics fixes. Two SDK 24.10.4 Git exports through distinct private
 mirror URLs produced the same `qeli-0.8.8.tar.zst` (37,585,417 bytes), SHA-256
 `1c93171ea213e29d08ac5586801f12986f7de9713af7d548ea5b4f5ac304ba7a`.
@@ -894,7 +912,7 @@ committed recipe passed the source gate against the actual archive. This evidenc
 covers source export and preparation; SDK compilation and router runtime require
 separate verification. The public source URL is unchanged.
 
-Рецепт закреплён на срезе после аудита ядра. Два экспорта SDK дали одинаковый
+Прежний рецепт закреплял срез после аудита ядра. Два экспорта SDK дали одинаковый
 архив, а `prepare` подтвердил соответствие 4036 файлов закреплённому коммиту.
 Проверка source gate прошла. Отдельно проверяются компиляция SDK и работа на роутере.
 

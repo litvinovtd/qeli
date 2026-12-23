@@ -10,19 +10,40 @@
 
 ### Транспорт и восстановление
 
-- Linux-сервер принимает UDP ограниченными пачками, распределяет их между
-  писателями TUN и переиспользует буферы. Серверный и клиентский UDP GSO
-  уменьшают число отправок; обычный путь остаётся резервом. Ошибки размера
-  включают ограниченный backoff, ошибки приёма — ограниченные повторы.
+- Linux-сервер использует пакетный приём `recvmmsg` и отправку готовых пачек
+  через `sendmmsg`, переиспользует состояние обработки и распределяет пакеты
+  между писателями TUN. Ограничены размер работы за итерацию и всплески
+  отправки; при backpressure ожидается готовность сокета.
+- Серверный и клиентский UDP GSO объединяют отправку уже готовых QUIC-датаграмм
+  совместимых размеров, в том числе с коротким последним сегментом; подключённые
+  клиентские сокеты также используют GSO. Границы датаграмм сохраняются,
+  обычная отправка остаётся резервом. Ошибки размера включают ограниченный
+  backoff и повторную проверку GSO; ошибки приёма — ограниченные повторы.
+- TUN-read и UDP receive/write возвращают буферы в пулы пачками; компактные
+  TUN-слоты согласованы с пределом записи. Клиентский UDP Recordizer повторно
+  использует выходные буферы и завершает готовую opportunistic-пачку без ожидания
+  новых пакетов. Снижение PMTU пересчитывает envelope и фрагментацию очереди
+  с сохранением идентификаторов пакетов.
+- Полная Linux-сборка переиспользует уже подключённый `ring` для серверного
+  SHA-256 в генерации nonce и ChaCha20-Poly1305 seal/open, включая Linux UDP.
+  Это смена реализации существующих операций, не алгоритма или формата пакета.
+  Минимальные клиенты и другие платформы сохраняют свои поддерживаемые backend.
 - PMTU определяется отдельно для каждого направления. Сохраняются сведения
   ядра из первой отправки, периодических проб и асинхронных ошибок приёма.
   Подтверждённый ядром потолок действует на том же физическом пути до его
   смены. Временное снижение без достоверного MTU снимается только успешными
   пробами. Ручной размер — верхняя граница, не обход PMTU.
-- Упрощены смена пути и восстановление UDP. На Android после не менее
+- UDP-handover вынесен из основного цикла; TCP/UDP используют общую логику
+  подключения к альтернативным адресам с единым сроком, включающим платформенную
+  привязку сокета и её подтверждение. Исправлены владение дескриптором и отмена
+  socket-protect, включая поздние ответы. На Android после не менее
   30 секунд с выключенным экраном проверяется VPN-шлюз через текущий туннель.
   Два таймаута от ранее отвечавшего шлюза запускают обычное восстановление;
   недоступный ICMP сам по себе не вызывает реконнект.
+- Уменьшено потребление стека IPC и перечитывания пользователей/групп;
+  добавлена проверка настоящего управляющего сокета на обычном стеке Tokio.
+  Остановка воркера не ждёт бесконечно блокировку запуска hooks, сохраняя
+  проверку владения группой процессов перед сигналом.
 
 ### Панель и API
 
@@ -112,19 +133,39 @@ history is new; live traffic accounting and quotas remain independent of it.
 
 ### Transport and recovery
 
-- The Linux server receives bounded UDP batches, distributes them across TUN
-  writers and reuses buffers. Server/client UDP GSO reduces send calls, with
-  regular sends as fallback. Size errors activate bounded backoff; receive
-  errors have bounded retries.
+- The Linux server uses `recvmmsg` batch reception and sends ready batches
+  through `sendmmsg`, reuses processing state and distributes packets across
+  TUN writers. Per-iteration work and send bursts are bounded; backpressure
+  waits for socket readiness.
+- Server/client UDP GSO batches already complete QUIC datagrams of compatible
+  sizes, including a short final segment; connected client sockets also use
+  GSO. Datagram boundaries are preserved and regular sends remain a fallback.
+  Size errors activate bounded backoff and GSO rechecks; receive errors have
+  bounded retries.
+- TUN-read and UDP receive/write paths return buffers to pools in batches;
+  compact TUN slots match the record limit. The client UDP Recordizer reuses
+  output buffers and finishes ready opportunistic batches without waiting
+  for more packets. Lowering PMTU recalculates queued envelopes and
+  fragmentation while preserving packet identifiers.
+- Full Linux builds reuse the already linked `ring` backend for server SHA-256
+  during nonce generation and ChaCha20-Poly1305 seal/open, including Linux UDP.
+  This changes the implementation of existing operations, not the algorithm or
+  packet format. Minimal clients and other platforms keep supported backends.
 - PMTU is determined separately in each direction. Kernel evidence from initial
   sends, periodic probes and asynchronous receive errors is retained. A confirmed
   ceiling remains on the same physical path until it changes. Only successful
   probes lift temporary reductions without credible MTU evidence. A manual size
   is an upper bound, not a way to bypass PMTU.
-- Simplified path handovers and UDP recovery. After at least 30 seconds with
+- UDP handover is separated from the main loop; TCP/UDP share alternative-address
+  dialing under one deadline, including platform socket binding and its
+  acknowledgement. Corrected descriptor ownership and socket-protect cancellation,
+  including late replies. After at least 30 seconds with
   the screen off, Android checks the VPN gateway through the current tunnel.
   Two timeouts from a previously responsive gateway trigger normal recovery;
   unavailable ICMP alone does not cause a reconnect.
+- Reduced stack use for IPC and users/group reload; added an actual control-socket
+  check on a normal Tokio stack. Worker shutdown does not wait indefinitely for
+  the hook-spawn lock and retains process-group ownership checks before signalling.
 
 ### Panel and API
 

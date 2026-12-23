@@ -377,6 +377,11 @@ Qeli refuses an incomplete archive without quotas. A custom external location
 requires a separate consistent backup/restore plan. Remove the old file only
 after verifying the migration and backup.
 
+Back up the service drop-in under `/etc/systemd/system/qeli.service.d/` separately:
+the panel archive does not include `/etc/systemd/system`. On another host, restore
+the same variable and path **before starting Qeli for the first time**, then check
+counters and quotas. An archived `accounting/usage.json` does not set the service environment.
+
 ## 5. Firewall: what to open
 
 The minimum is **the port of each enabled profile** (`bind.port`, with the right protocol)
