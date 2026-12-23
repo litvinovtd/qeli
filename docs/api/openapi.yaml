@@ -5226,15 +5226,15 @@ paths:
       operationId: get-api-statistics-users
       tags: ['Catalog, status and metrics']
       summary: Aggregate recorded user statistics
-      description: Panel-only overview of current account incarnations. Last 24 hours are hourly; longer relative periods use the last N UTC calendar days, including today. A calendar month is exact UTC, clipped to server time. Chart uses hourly, daily, weekly or monthly buckets; only the table is searched, sorted and paginated. Missing traffic is null. Session totals include only recorded sessions ending in the interval.
+      description: Panel-only overview of current account incarnations. Use relative days, an exact UTC month, or inclusive UTC from/to dates. A JSON-encoded list of up to 50 selected usernames scopes the summary, chart and report; searching and sorting affect only the table. The chart adapts to at most 100 buckets, independently of explicit detailed report grouping. Mode users summarizes each user, periods groups selected users by time, and user_periods returns individual user/period rows. Calendar reports use daily aggregates; rolling 24-hour reports use five-minute observations. Missing traffic is null. Session totals include only recorded sessions ending in the interval.
       x-qeli-ru:
         summary: Сводка записанной статистики пользователей
-        description: Только существующие учётные записи. 24 часа — почасовые данные; длинные периоды — последние N календарных дней UTC, включая сегодня. Календарный месяц ограничен текущим временем сервера. График агрегируется по часам, дням, неделям или месяцам. Поиск, сортировка и пагинация касаются только таблицы. Отсутствие наблюдений обозначается null.
+        description: Только существующие учётные записи. Относительные дни, календарный месяц или диапазон дат UTC включительно. Список selected из 50 имён ограничивает сводку, график и отчёт. Режимы — по пользователям, по периодам и по сочетанию пользователя с периодом. График независимо ограничен 100 точками. Календарные отчёты используют суточные агрегаты, скользящие 24 часа — пятиминутные. Отсутствие наблюдения обозначается null.
       x-qeli-examples:
         requestEn: qpanel GET '/statistics/users?month=2026-11&limit=50'
         requestRu: qpanel GET '/statistics/users?month=2026-11&limit=50'
         response: |-
-          {"ok":true,"since":1793491200,"until":1796083199,"server_time":1796724100,"recording":false,"database_exists":false,"storage_error":null,"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null},"summary":{"accounts":0,"recorded_users":0,"down_bytes":null,"up_bytes":null,"connections":null,"discontinuities":0,"completed_sessions":0,"duration_secs":0,"traffic_first":null,"traffic_last":null},"chart":{"bucket":"day","step_secs":86400,"points":[]},"rows":[],"page":1,"page_size":50,"pages":1,"matching_count":0}
+          {"ok":true,"since":1793491200,"until":1796083199,"server_time":1796724100,"recording":false,"database_exists":false,"storage_error":null,"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null},"summary":{"accounts":0,"recorded_users":0,"down_bytes":null,"up_bytes":null,"connections":null,"discontinuities":0,"completed_sessions":0,"duration_secs":0,"traffic_first":null,"traffic_last":null},"chart":{"bucket":"day","step_secs":86400,"points":[]},"report":{"mode":"users","bucket":"day"},"rows":[],"page":1,"page_size":50,"pages":1,"matching_count":0}
         responseLanguage: json
       security:
       - panelSession: []
@@ -5243,11 +5243,34 @@ paths:
       - name: days
         in: query
         schema: {type: integer, minimum: 1, maximum: 730, default: 30}
-        description: Mutually exclusive with month.
+        description: Mutually exclusive with month and from/to.
       - name: month
         in: query
         schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
         description: UTC calendar month intersecting the last 730 days.
+      - name: from
+        in: query
+        schema: {type: string, format: date}
+        description: Inclusive UTC start date, paired with to.
+      - name: to
+        in: query
+        schema: {type: string, format: date}
+        description: Inclusive UTC end date; maximum 730 calendar days.
+      - name: selected
+        in: query
+        schema: {type: string, maxLength: 8192}
+        description: JSON-encoded array of up to 50 exact current usernames; empty means all.
+      - name: mode
+        in: query
+        schema: {type: string, enum: [users, periods, user_periods], default: users}
+      - name: group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Report grouping independently of chart; hour is supported for rolling 24-hour mode.
+      - name: chart_group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Requested chart grouping; coarsened when necessary to stay within 100 chart points.
       - name: until
         in: query
         schema: {type: integer, minimum: 0}
@@ -5263,7 +5286,7 @@ paths:
         schema: {type: string, maxLength: 256}
       - name: sort
         in: query
-        schema: {type: string, enum: [username_asc, username_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc], default: traffic_desc}
+        schema: {type: string, enum: [username_asc, username_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc, period_asc, period_desc], default: traffic_desc}
       - name: recorded_only
         in: query
         schema: {type: boolean, default: false}
@@ -5306,6 +5329,11 @@ paths:
                         type: array
                         maxItems: 100
                         items: {$ref: '#/components/schemas/UserStatisticsPoint'}
+                  report:
+                    type: object
+                    properties:
+                      mode: {type: string, enum: [users, periods, user_periods]}
+                      bucket: {type: string, enum: [hour, day, week, month]}
                   rows:
                     type: array
                     maxItems: 100
@@ -5313,6 +5341,9 @@ paths:
                       type: object
                       properties:
                         username: {type: string}
+                        t: {type: integer, minimum: 0, description: UTC bucket timestamp for period reports.}
+                        since: {type: integer, minimum: 0}
+                        until: {type: integer, minimum: 0}
                         recorded: {type: boolean}
                         down_bytes: {type: [integer, 'null'], minimum: 0}
                         up_bytes: {type: [integer, 'null'], minimum: 0}
@@ -5324,6 +5355,75 @@ paths:
                   page_size: {type: integer, minimum: 1, maximum: 100}
                   pages: {type: integer, minimum: 1}
                   matching_count: {type: integer, minimum: 0}
+                  error: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/statistics/users/export:
+    get:
+      operationId: get-api-statistics-users-export
+      tags: ['Catalog, status and metrics']
+      summary: Export filtered traffic report as CSV
+      description: Exports all matching report rows, not just the visible page, using the same date, user, grouping and sorting filters. UTF-8 CSV contains exact byte/second counts and UTC timestamps; missing traffic cells are blank. Bounded to 100000 rows and 16 MiB; larger requests fail without a partial result. Statistics only, not billing.
+      x-qeli-ru:
+        summary: Выгрузить отфильтрованный отчёт CSV
+        description: Все строки отчёта, а не только текущая страница. Точные байты и секунды, UTC, пустые поля без наблюдений. Ограничение 100000 строк и 16 МиБ; слишком большие отчёты возвращают ошибку без неполной выгрузки.
+      x-qeli-examples:
+        requestEn: qpanel GET '/statistics/users/export?from=2026-11-01&to=2026-11-30&mode=user_periods&group=day'
+        requestRu: qpanel GET '/statistics/users/export?from=2026-11-01&to=2026-11-30&mode=user_periods&group=day'
+        response: |-
+          {"ok":true,"rows":0,"since":1793491200,"until":1796083199,"csv":"\ufefffrom_utc,to_utc,username,total_bytes,to_clients_bytes,from_clients_bytes,connections,completed_sessions,duration_seconds,counter_discontinuities\r\n"}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730, default: 30}
+      - name: month
+        in: query
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+      - name: from
+        in: query
+        schema: {type: string, format: date}
+      - name: to
+        in: query
+        schema: {type: string, format: date}
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Pin the end returned by the overview.
+      - name: selected
+        in: query
+        schema: {type: string, maxLength: 8192}
+      - name: mode
+        in: query
+        schema: {type: string, enum: [users, periods, user_periods], default: users}
+      - name: group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+      - name: search
+        in: query
+        schema: {type: string, maxLength: 256}
+      - name: sort
+        in: query
+        schema: {type: string, enum: [username_asc, username_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc, period_asc, period_desc], default: traffic_desc}
+      - name: recorded_only
+        in: query
+        schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: Complete CSV report or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  csv: {type: string, maxLength: 16777216}
+                  rows: {type: integer, minimum: 0, maximum: 100000}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
                   error: {type: string}
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -5378,6 +5478,11 @@ paths:
         schema: {type: boolean, default: false}
         description: With traffic=true, use bounded hourly, daily, weekly or monthly chart buckets instead of legacy hourly/daily buckets.
         x-qeli-ru: При traffic=true агрегировать историю по часам, дням, неделям или месяцам.
+      - name: calendar
+        in: query
+        schema: {type: boolean, default: false}
+        description: With rollup=true use daily observations for a calendar-based report, including a single calendar day.
+        x-qeli-ru: При rollup=true использовать суточные агрегаты для календарного отчёта, включая один день.
       responses:
         '200':
           description: Completed session records or an API error.

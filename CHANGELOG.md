@@ -83,6 +83,15 @@
 
 #### Веб-панель, API и история статистики
 
+- **Отчёты статистики:** общая и персональная сводка, выбор нескольких
+  пользователей, точных календарных дат, независимой группировки графика
+  и таблицы по дням, неделям и месяцам. Доступны отчёты по пользователям,
+  периодам и пользователям по периодам, постраничная детализация и CSV
+  всего отфильтрованного отчёта. Учёт трафика и квоты не изменены.
+
+- **Дашборд:** компактная колонка времени подключения; дополнительная ширина
+  направлена на IP-адреса и пиры, включая длинные IPv6-адреса.
+
 - **Статистика пользователей:** отдельная вкладка с выбором календарного месяца
   и периода до 730 дней, адаптивным графиком, сводкой, поиском, сортировкой,
   пагинацией и детализацией завершённых сессий. Удалён пункт статистики из меню
@@ -327,6 +336,15 @@
   text is retained in the catalogue and the global allow list is unchanged.
 
 #### Web panel, API and statistics history
+
+- **Statistics reports:** overall and personal summaries, multiple user
+  selection, exact calendar dates, independently grouped charts and
+  daily/weekly/monthly reports. User, period and user-by-period views,
+  paginated details and bounded CSV extraction of all filtered rows.
+  Authoritative accounting and quotas are unchanged.
+
+- **Dashboard:** compact connection-duration column transfers its spare width to
+  tunnel and peer addresses, including long IPv6 addresses.
 
 - **User statistics:** dedicated tab with exact calendar month and up to 730-day
   periods, adaptive chart, summary, search, sorting, paging and completed-session

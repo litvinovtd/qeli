@@ -65,6 +65,7 @@ class ApiDocsTests(unittest.TestCase):
                 self.assertIn("restart_id", html)
                 self.assertIn('id="post-api-statistics-settings"', html)
                 self.assertIn('id="get-api-statistics-users"', html)
+                self.assertIn('id="get-api-statistics-users-export"', html)
                 self.assertIn('id="get-api-server-restart-advisory"', html)
 
     def test_statistics_settings_and_history_contract(self):
@@ -90,6 +91,13 @@ class ApiDocsTests(unittest.TestCase):
         self.assertEqual(props["rows"]["maxItems"], 100)
         self.assertEqual(props["chart"]["properties"]["points"]["maxItems"], 100)
         self.assertIn("capacity_eviction", props)
+        self.assertTrue({"from","to","selected","mode","group","chart_group"} <= params.keys())
+        self.assertEqual(params["mode"]["enum"],["users","periods","user_periods"])
+        self.assertEqual(props["report"]["properties"]["bucket"]["enum"],["hour","day","week","month"])
+        export = self.methods["get", "/api/statistics/users/export"]
+        export_props = export["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+        self.assertEqual(export_props["rows"]["maximum"],100000)
+        self.assertEqual(export_props["csv"]["maxLength"],16777216)
         advisory = self.methods["get", "/api/server/restart-advisory"]["responses"]["200"]["content"]["application/json"]["schema"]
         self.assertTrue({"checked_at", "cached", "retry_after_secs"} <= advisory["properties"].keys())
 

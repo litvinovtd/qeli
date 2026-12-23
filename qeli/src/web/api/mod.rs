@@ -106,6 +106,7 @@ pub fn routes() -> Router<Arc<ServerState>> {
             get(system::statistics_sessions),
         )
         .route("/statistics/users", get(system::statistics_users))
+        .route("/statistics/users/export", get(system::statistics_users_export))
         .route("/transport/health", get(transport::health))
         .route("/transport/tcp", get(transport::tcp_diagnostics))
         .route("/transport/office-routes/preview", post(offices::preview))

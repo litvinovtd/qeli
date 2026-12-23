@@ -169,18 +169,23 @@ html[data-theme=light] .dash-alert-warning { color:#a85c00; } html[data-theme=li
 .dash-event-body .qeli-change-line strong { font-weight:600; }
 .dash-rail .qeli-link { display:inline-block; margin-top:.5rem; }
 @media(min-width:900px) {
-  .dashboard-console .responsive-sessions { table-layout:fixed; }
+  /* Resolve mixed widths against the table's wrapper, not the viewport.
+     Fixed table layout treats calc() with inline percentages as auto. */
+  .dash-inbound-table { container-type:inline-size; }
+  .dashboard-console .responsive-sessions { table-layout:fixed; --dash-session-time-width:min(8cqw,6.5rem); }
   .dashboard-console .responsive-sessions th:nth-child(1) { width:14%; }
   .dashboard-console .responsive-sessions th:nth-child(2) { width:11%; }
-  .dashboard-console .responsive-sessions th:nth-child(3) { width:10%; }
-  .dashboard-console .responsive-sessions th:nth-child(4) { width:15%; }
+  .dashboard-console .responsive-sessions .dash-session-ip { width:calc(15cqw - var(--dash-session-time-width) / 2); }
+  .dashboard-console .responsive-sessions .dash-session-peer { width:calc(20cqw - var(--dash-session-time-width) / 2); }
   .dashboard-console .responsive-sessions th:nth-child(5) { width:11%; }
-  .dashboard-console .responsive-sessions th:nth-child(6) { width:10%; }
+  .dashboard-console .responsive-sessions .dash-session-uptime { width:var(--dash-session-time-width); }
   .dashboard-console .responsive-sessions th:nth-child(7) { width:14%; }
   .dashboard-console .responsive-sessions th:nth-child(8) { width:5%; }
   .dashboard-console .responsive-sessions th:nth-child(9) { width:10%; }
   :root .responsive-sessions .dash-sort:not(.dash-traffic-sort) { max-width:100%; min-width:0; width:auto; gap:.2rem; white-space:nowrap; justify-content:flex-start; }
   :root .responsive-sessions .dash-sort:not(.dash-traffic-sort) > span { flex:none; }
+  :root .responsive-sessions .dash-session-uptime .dash-sort:not(.dash-traffic-sort) { white-space:normal; }
+  :root .responsive-sessions .dash-session-uptime .dash-sort:not(.dash-traffic-sort) > span:first-child { flex:0 1 auto; min-width:0; }
   /* The colspan covers two equally sized traffic cells. Keep the paired sort
      button full-width and align each label with its own cell's numeric inset.
      The shared sort indicator must not consume space in either column. */

@@ -2,11 +2,15 @@
 //! observations to calculate authoritative accounting or enforce quotas.
 use super::{capacity_status, session_quality, Statistics, DAY};
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::time::Duration;
+
+mod report;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HistoryWindow {
@@ -112,6 +116,20 @@ fn month_bounds(value: &str) -> Option<(u64, u64)> {
     Some((start, start + days[month - 1] * DAY - 1))
 }
 
+fn day_bounds(value: &str) -> Option<(u64, u64)> {
+    let b = value.as_bytes();
+    if b.len() != 10 || b[7] != b'-' || !b[8..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let (month_start, month_end) = month_bounds(value.get(..7)?)?;
+    let day: u64 = value.get(8..)?.parse().ok()?;
+    if day == 0 || day > (month_end - month_start + 1) / DAY {
+        return None;
+    }
+    let start = month_start + (day - 1) * DAY;
+    Some((start, start + DAY - 1))
+}
+
 #[derive(Deserialize, Default)]
 pub(crate) struct OverviewQuery {
     pub days: Option<u64>,
@@ -122,6 +140,12 @@ pub(crate) struct OverviewQuery {
     pub search: Option<String>,
     pub sort: Option<String>,
     pub recorded_only: Option<bool>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub selected: Option<String>,
+    pub mode: Option<String>,
+    pub group: Option<String>,
+    pub chart_group: Option<String>,
 }
 
 impl OverviewQuery {
@@ -130,6 +154,26 @@ impl OverviewQuery {
     pub fn window(&self, now: u64) -> Result<HistoryWindow> {
         let end = self.until.unwrap_or(now);
         anyhow::ensure!(end <= now, "Future history window");
+        if self.from.is_some() || self.to.is_some() {
+            anyhow::ensure!(
+                self.days.is_none() && self.month.is_none(),
+                "Conflicting history windows"
+            );
+            let (start, _) = day_bounds(self.from.as_deref().context("Start date required")?)
+                .context("Invalid start date")?;
+            let (last_start, last_end) =
+                day_bounds(self.to.as_deref().context("End date required")?)
+                    .context("Invalid end date")?;
+            anyhow::ensure!(
+                start <= last_start
+                    && last_start - start <= 729 * DAY
+                    && last_start <= now
+                    && start >= (now / DAY * DAY).saturating_sub(730 * DAY)
+                    && self.until.is_none_or(|t| t <= last_end),
+                "Date range outside available history"
+            );
+            return HistoryWindow::new(start, end.min(last_end));
+        }
         if let Some(month) = &self.month {
             anyhow::ensure!(self.days.is_none(), "Conflicting history windows");
             let (start, month_end) = month_bounds(month).context("Invalid calendar month")?;
@@ -163,7 +207,8 @@ impl OverviewQuery {
             (1..=100_000).contains(&page)
                 && (1..=100).contains(&limit)
                 && search.len() <= 256
-                && ["username", "traffic", "down", "up", "sessions", "duration"].contains(&field)
+                && (["username", "traffic", "down", "up", "sessions", "duration"].contains(&field)
+                    || field == "period" && self.mode()? != "users")
                 && ["asc", "desc"].contains(&direction),
             "Invalid history table options"
         );
@@ -174,6 +219,79 @@ impl OverviewQuery {
             direction == "desc",
             search.to_ascii_lowercase(),
         ))
+    }
+
+    fn mode(&self) -> Result<&str> {
+        let mode = self.mode.as_deref().unwrap_or("users");
+        anyhow::ensure!(
+            ["users", "periods", "user_periods"].contains(&mode),
+            "Invalid report mode"
+        );
+        Ok(mode)
+    }
+
+    fn source_resolution(&self) -> u64 {
+        if self.days == Some(1) {
+            300
+        } else {
+            DAY
+        }
+    }
+
+    fn group_bucket(&self, window: HistoryWindow, chart: bool) -> Result<Bucket> {
+        let adaptive = if self.source_resolution() == 300 {
+            Bucket::Hour
+        } else if window.until - window.since <= 31 * DAY {
+            Bucket::Day
+        } else if window.until - window.since <= 90 * DAY {
+            Bucket::Week
+        } else {
+            Bucket::Month
+        };
+        let name = if chart {
+            self.chart_group.as_deref()
+        } else {
+            self.group.as_deref()
+        };
+        let bucket = match name.unwrap_or("auto") {
+            "auto" => adaptive,
+            "hour" if self.source_resolution() == 300 => Bucket::Hour,
+            "day" => Bucket::Day,
+            "week" => Bucket::Week,
+            "month" => Bucket::Month,
+            _ => anyhow::bail!("Invalid statistics grouping"),
+        };
+        // The chart is always bounded; the report itself keeps the requested
+        // day/week/month grouping and paginates all recorded rows.
+        if chart
+            && bucket
+                .step()
+                .is_some_and(|step| (window.until - window.since) / step + 2 > 100)
+        {
+            Ok(adaptive)
+        } else {
+            Ok(bucket)
+        }
+    }
+
+    fn scoped_accounts(
+        &self,
+        mut accounts: HashMap<String, String>,
+    ) -> Result<HashMap<String, String>> {
+        if let Some(selected) = &self.selected {
+            anyhow::ensure!(selected.len() <= 8192, "Too many selected users");
+            let names: Vec<String> =
+                serde_json::from_str(selected).context("Invalid selected users")?;
+            anyhow::ensure!(
+                names.len() <= 50 && names.iter().all(|n| crate::util::is_valid_ident(n)),
+                "Invalid selected users"
+            );
+            if !names.is_empty() {
+                let names: std::collections::HashSet<_> = names.into_iter().collect();
+                accounts.retain(|_, username| names.contains(username));
+            }
+        }
+        Ok(accounts)
     }
 }
 
@@ -206,6 +324,7 @@ fn traffic_rows(
     c: &Connection,
     window: HistoryWindow,
     bucket: Bucket,
+    resolution: u64,
     account: Option<&str>,
     mut take: impl FnMut(String, u64, Traffic, u64, u64),
 ) -> Result<()> {
@@ -218,14 +337,9 @@ fn traffic_rows(
         FROM users WHERE resolution=?1 AND t>=?2 AND t<=?3{} GROUP BY account_key,period",bucket.sql(),filter);
     let mut statement = c.prepare(&sql)?;
     let mut rows = if let Some(key) = account {
-        statement.query(params![
-            bucket.resolution(),
-            window.since,
-            window.until,
-            key
-        ])?
+        statement.query(params![resolution, window.since, window.until, key])?
     } else {
-        statement.query(params![bucket.resolution(), window.since, window.until])?
+        statement.query(params![resolution, window.since, window.until])?
     };
     while let Some(row) = rows.next()? {
         let traffic = Traffic {
@@ -290,6 +404,18 @@ fn compare(a: &UserRow, b: &UserRow, field: &str, descending: bool) -> Ordering 
     order.then_with(|| a.username.cmp(&b.username))
 }
 
+/// Persistent reports use an independent read-only WAL connection. The
+/// potentially expensive grouping/export does not hold the sampler mutex.
+fn open_report_reader(path: &Path) -> Result<Connection> {
+    anyhow::ensure!(
+        std::fs::symlink_metadata(path)?.file_type().is_file(),
+        "Invalid statistics path"
+    );
+    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    c.busy_timeout(Duration::from_secs(2))?;
+    Ok(c)
+}
+
 impl Statistics {
     pub(crate) fn users_overview(
         &self,
@@ -299,20 +425,45 @@ impl Statistics {
     ) -> Result<Value> {
         let window = query.window(now)?;
         let (page, limit, field, descending, search) = query.options()?;
-        let bucket = window.bucket();
+        let mode = query.mode()?;
+        let bucket = query.group_bucket(window, true)?;
+        let report_bucket = query.group_bucket(window, false)?;
+        let resolution = query.source_resolution();
+        let accounts = query.scoped_accounts(accounts)?;
         let inner = self
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
+        let recording = inner.settings.enabled;
+        let database_exists = inner.connection.is_some();
+        let storage_error = inner.error.clone();
+        let capacity_eviction = capacity_status(inner.connection.as_ref())?;
+        let session_quality = session_quality(&inner, now)?;
+        let reader = if database_exists {
+            inner.path.as_deref().map(open_report_reader).transpose()?
+        } else {
+            None
+        };
+        // In-memory fixtures can keep using the existing connection; normal
+        // filesystem reports drop the supervisor mutex before reading history.
+        let held = if reader.is_some() {
+            drop(inner);
+            None
+        } else {
+            Some(inner)
+        };
+        let connection = reader
+            .as_ref()
+            .or_else(|| held.as_ref().and_then(|i| i.connection.as_ref()));
         // Account keys include an incarnation identifier. A deleted account
         // or a recreated username never gets attributed to a different user.
         let mut users: HashMap<String, UserRow> = accounts
-            .into_iter()
+            .iter()
             .map(|(key, username)| {
                 (
-                    key,
+                    key.clone(),
                     UserRow {
-                        username,
+                        username: username.clone(),
                         traffic: None,
                         completed: 0,
                         duration: 0,
@@ -323,17 +474,24 @@ impl Statistics {
         let mut series = BTreeMap::<u64, Traffic>::new();
         let mut first: Option<u64> = None;
         let mut last: Option<u64> = None;
-        if let Some(c) = &inner.connection {
-            traffic_rows(c, window, bucket, None, |key, t, traffic, from, to| {
-                if let Some(user) = users.get_mut(&key) {
-                    user.traffic
-                        .get_or_insert_with(Traffic::default)
-                        .add(traffic);
-                    series.entry(t).or_default().add(traffic);
-                    first = Some(first.map_or(from, |v| v.min(from)));
-                    last = Some(last.map_or(to, |v| v.max(to)));
-                }
-            })?;
+        if let Some(c) = connection {
+            traffic_rows(
+                c,
+                window,
+                bucket,
+                resolution,
+                None,
+                |key, t, traffic, from, to| {
+                    if let Some(user) = users.get_mut(&key) {
+                        user.traffic
+                            .get_or_insert_with(Traffic::default)
+                            .add(traffic);
+                        series.entry(t).or_default().add(traffic);
+                        first = Some(first.map_or(from, |v| v.min(from)));
+                        last = Some(last.map_or(to, |v| v.max(to)));
+                    }
+                },
+            )?;
             let mut statement=c.prepare("SELECT account_key,COUNT(*),TOTAL(MAX(0,ended-started)) FROM sessions WHERE ended>=?1 AND ended<=?2 GROUP BY account_key")?;
             let mut rows = statement.query(params![window.since, window.until])?;
             while let Some(row) = rows.next()? {
@@ -361,33 +519,41 @@ impl Statistics {
             completed = completed.saturating_add(user.completed);
             duration = duration.saturating_add(user.duration);
         }
-        let mut rows: Vec<_> = users
-            .into_values()
-            .filter(|row| {
-                row.username.to_ascii_lowercase().contains(&search)
-                    && (!query.recorded_only.unwrap_or(false) || row.recorded())
-            })
-            .collect();
-        rows.sort_by(|a, b| compare(a, b, field, descending));
-        let matching = rows.len();
-        let pages = matching.div_ceil(limit as usize).max(1);
-        let page = (page as usize).min(pages);
-        let start = (page - 1) * limit as usize;
-        let rows: Vec<_> = rows
-            .into_iter()
-            .skip(start)
-            .take(limit as usize)
-            .map(UserRow::into_json)
-            .collect();
+        let (rows, matching, page, pages) = if mode == "users" {
+            let mut rows: Vec<_> = users
+                .into_values()
+                .filter(|row| {
+                    row.username.to_ascii_lowercase().contains(&search)
+                        && (!query.recorded_only.unwrap_or(false) || row.recorded())
+                })
+                .collect();
+            rows.sort_by(|a, b| compare(a, b, field, descending));
+            let matching = rows.len();
+            let pages = matching.div_ceil(limit as usize).max(1);
+            let page = (page as usize).min(pages);
+            let start = (page - 1) * limit as usize;
+            let rows: Vec<_> = rows
+                .into_iter()
+                .skip(start)
+                .take(limit as usize)
+                .map(UserRow::into_json)
+                .collect();
+            (rows, matching, page, pages)
+        } else if let Some(c) = connection {
+            report::page(c, &accounts, &query, window, report_bucket, page, limit)?
+        } else {
+            (Vec::new(), 0, 1, 1)
+        };
         let points: Vec<_> = series.into_iter().map(|(t, p)| p.point(t)).collect();
         Ok(
             json!({"ok":true,"since":window.since,"until":window.until,"server_time":now,
-            "recording":inner.settings.enabled,"database_exists":inner.connection.is_some(),"storage_error":inner.error,
-            "capacity_eviction":capacity_status(inner.connection.as_ref())?,
-            "session_quality":session_quality(&inner,now)?,"summary":{"accounts":accounts_total,"recorded_users":recorded_users,
+            "recording":recording,"database_exists":database_exists,"storage_error":storage_error,
+            "capacity_eviction":capacity_eviction,
+            "session_quality":session_quality,"summary":{"accounts":accounts_total,"recorded_users":recorded_users,
                 "down_bytes":traffic_observed.then_some(summary.down),"up_bytes":traffic_observed.then_some(summary.up),"connections":traffic_observed.then_some(summary.starts),
                 "discontinuities":summary.gaps,"completed_sessions":completed,"duration_secs":duration,"traffic_first":first,"traffic_last":last},
             "chart":{"bucket":bucket.name(),"step_secs":bucket.step(),"points":points},
+            "report":{"mode":mode,"bucket":report_bucket.name()},
             "rows":rows,"matching_count":matching,"page":page,"page_size":limit,"pages":pages}),
         )
     }
@@ -399,21 +565,71 @@ impl Statistics {
         account: &str,
         window: HistoryWindow,
     ) -> Result<Value> {
-        let bucket = window.bucket();
+        self.user_traffic_rollup_source(account, window, false)
+    }
+
+    pub(crate) fn user_traffic_rollup_source(
+        &self,
+        account: &str,
+        window: HistoryWindow,
+        calendar: bool,
+    ) -> Result<Value> {
+        let bucket = if calendar && window.until - window.since <= DAY {
+            Bucket::Day
+        } else {
+            window.bucket()
+        };
+        let resolution = if calendar { DAY } else { bucket.resolution() };
         let inner = self
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
         let mut series = BTreeMap::<u64, Traffic>::new();
         if let Some(c) = &inner.connection {
-            traffic_rows(c, window, bucket, Some(account), |_, t, p, _, _| {
-                series.entry(t).or_default().add(p);
-            })?;
+            traffic_rows(
+                c,
+                window,
+                bucket,
+                resolution,
+                Some(account),
+                |_, t, p, _, _| {
+                    series.entry(t).or_default().add(p);
+                },
+            )?;
         }
         let points: Vec<_> = series.into_iter().map(|(t, p)| p.point(t)).collect();
         Ok(
             json!({"points":points,"bucket":bucket.name(),"step_secs":bucket.step(),"recording":inner.settings.enabled}),
         )
+    }
+
+    pub(crate) fn users_report_csv(
+        &self,
+        accounts: HashMap<String, String>,
+        query: OverviewQuery,
+        now: u64,
+    ) -> Result<Value> {
+        let window = query.window(now)?;
+        let bucket = query.group_bucket(window, false)?;
+        let accounts = query.scoped_accounts(accounts)?;
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
+        if inner.connection.is_some() {
+            if let Some(path) = inner.path.clone() {
+                let reader = open_report_reader(&path)?;
+                drop(inner);
+                return report::csv(&reader, &accounts, &query, window, bucket);
+            }
+        }
+        if let Some(c) = &inner.connection {
+            report::csv(c, &accounts, &query, window, bucket)
+        } else {
+            let c = Connection::open_in_memory()?;
+            c.execute_batch(super::SCHEMA)?;
+            report::csv(&c, &accounts, &query, window, bucket)
+        }
     }
 }
 

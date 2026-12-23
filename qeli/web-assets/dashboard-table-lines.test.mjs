@@ -18,3 +18,18 @@ test('all four dashboard tables share a single theme-aware top divider',()=>{
     assert.match(css,/\.dash-section:last-child\s*\{[^}]*border-bottom:\s*0/);
   }
 });
+
+test('session duration is capped and its spare width goes to the two address columns',()=>{
+  const html=read('../src/web/templates/dashboard.html');
+  for(const name of ['ip','peer','uptime'])assert.match(html,new RegExp('class="tbl-th dash-session-'+name+'"'));
+  assert.match(html,/x-text="clientAddresses\(c\)" :title="clientAddresses\(c\)"/);
+  assert.match(html,/x-text="c\.peer \|\| '—'" :title="c\.peer \|\| '—'"/);
+  for(const file of ['./dashboard.css','../src/web/assets/app.css']){
+    const css=read(file);
+    assert.match(css,/\.dash-inbound-table\s*\{[^}]*container-type:\s*inline-size/);
+    assert.match(css,/--dash-session-time-width:\s*min\(8cqw,\s*6\.5rem\)/);
+    assert.match(css,/\.dash-session-ip\s*\{[^}]*width:\s*calc\(15cqw\s*-\s*var\(--dash-session-time-width\)\s*\/\s*2\)/);
+    assert.match(css,/\.dash-session-peer\s*\{[^}]*width:\s*calc\(20cqw\s*-\s*var\(--dash-session-time-width\)\s*\/\s*2\)/);
+    assert.match(css,/\.dash-session-uptime\s*\{[^}]*width:\s*var\(--dash-session-time-width\)/);
+  }
+});

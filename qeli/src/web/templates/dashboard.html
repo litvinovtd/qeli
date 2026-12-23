@@ -169,16 +169,16 @@
 
     <p x-show="loaded && !loading && inboundFresh && clients.length === 0" class="qeli-empty" role="status" x-text="(totalClients || search.trim() || filterProfile) ? 'No matching clients' : 'No clients connected'"></p>
 
-    <div class="overflow-x-auto" x-show="clients.length > 0">
+    <div class="overflow-x-auto dash-inbound-table" x-show="clients.length > 0">
     <table role="table" aria-label="Connected Clients" class="qeli-table dash-table w-full responsive-table responsive-sessions dui-table dui-table-sm">
       <thead role="rowgroup">
         <tr role="row">
           <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sessionSortState('username_asc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('username_asc')" title="Username A–Z"><span>User</span><span aria-hidden="true" x-text="sessionSortMark('username_asc')"></span></button></th>
           <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sessionSortState('profile_asc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('profile_asc')" title="Profile A–Z"><span>Profile</span><span aria-hidden="true" x-text="sessionSortMark('profile_asc')"></span></button></th>
-          <th scope="col" role="columnheader" class="tbl-th">IP Address</th>
-          <th scope="col" role="columnheader" class="tbl-th">Peer</th>
+          <th scope="col" role="columnheader" class="tbl-th dash-session-ip">IP Address</th>
+          <th scope="col" role="columnheader" class="tbl-th dash-session-peer">Peer</th>
           <th scope="col" role="columnheader" class="tbl-th" title="Self-reported by the client, not verified by the server">Client</th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sessionSortState('uptime_desc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('uptime_desc')" title="Longest online"><span>Time online</span><span aria-hidden="true" x-text="sessionSortMark('uptime_desc')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th dash-session-uptime" :aria-sort="sessionSortState('uptime_desc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('uptime_desc')" title="Longest online"><span>Time online</span><span aria-hidden="true" x-text="sessionSortMark('uptime_desc')"></span></button></th>
           <th scope="colgroup" colspan="2" role="columnheader" class="tbl-th dash-traffic-sort-th" :aria-sort="sessionSortState('traffic_desc')"><button type="button" class="dash-sort dash-traffic-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('traffic_desc')" title="Sort by combined sent and received traffic" aria-label="Sort by combined sent and received traffic"><span class="dash-traffic-label">↑ Sent</span><span class="dash-traffic-sort-mark" aria-hidden="true" x-text="sessionSortMark('traffic_desc')"></span><span class="dash-traffic-label">↓ Recv</span></button></th>
           <th scope="col" role="columnheader" class="tbl-th text-right" :aria-sort="sessionSortState('drops_desc')" title="Packets dropped by writer backpressure / rate-limit"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('drops_desc')" title="Most drops"><span>Drop</span><span aria-hidden="true" x-text="sessionSortMark('drops_desc')"></span></button></th>
           <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
@@ -201,8 +201,8 @@
               </span>
               <span x-show="(c.streams || 1) > 1" class="text-xs text-slate-500 ml-1" :title="qeliTf('{} bonded streams', c.streams)" x-text="'×' + c.streams"></span>
             </td>
-            <td class="tbl-td qeli-address" x-text="clientAddresses(c)" role="cell" data-label="IP Address"></td>
-            <td class="tbl-td qeli-address" x-text="c.peer || '—'" role="cell" data-label="Peer"></td>
+            <td class="tbl-td qeli-address" x-text="clientAddresses(c)" :title="clientAddresses(c)" role="cell" data-label="IP Address"></td>
+            <td class="tbl-td qeli-address" x-text="c.peer || '—'" :title="c.peer || '—'" role="cell" data-label="Peer"></td>
             <td class="tbl-td text-xs" :title="qeliT(c.client_version ? 'Self-reported by the client, not verified' : 'This client does not report its version')" role="cell" data-label="Client">
               <span x-show="c.client_version" class="text-slate-300" x-text="c.client_version"></span>
               <span x-show="c.client_version && c.client_platform" class="text-slate-500 ml-1" x-text="c.client_platform"></span>

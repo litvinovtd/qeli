@@ -131,6 +131,7 @@ pub struct SessionHistoryQuery {
     offset: Option<u32>,
     traffic: Option<bool>,
     rollup: Option<bool>,
+    calendar: Option<bool>,
 }
 
 /// One bounded aggregation for all current account incarnations, not a series
@@ -172,6 +173,52 @@ pub async fn statistics_users(
     Ok(Json(match result {
         Ok(Ok(value)) => value,
         _ => json!({"ok":false,"error":"User statistics unavailable or invalid filters"}),
+    }))
+}
+
+pub async fn statistics_users_export(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::AuthGuard,
+    Query(query): Query<OverviewQuery>,
+) -> Result<Json<Value>, AuthError> {
+    let now = crate::server::usage::now_unix().max(0) as u64;
+    if query.window(now).is_err() {
+        return Ok(Json(
+            json!({"ok":false,"error":"Invalid statistics period"}),
+        ));
+    }
+    let Ok(permit) = HISTORY_IO.try_acquire() else {
+        return Ok(Json(
+            json!({"ok":false,"error":"Statistics history is busy"}),
+        ));
+    };
+    let accounts = match super::current_config_and_users(&state).await {
+        Ok((_, db)) => db
+            .users
+            .iter()
+            .map(|u| (u.usage_account_key().into_owned(), u.username.clone()))
+            .collect(),
+        Err(_) => {
+            return Ok(Json(
+                json!({"ok":false,"error":"Current users unavailable"}),
+            ))
+        }
+    };
+    let stats = state.metrics.statistics.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        stats.users_report_csv(accounts, query, now)
+    })
+    .await;
+    Ok(Json(match result {
+        Ok(Ok(value)) => value,
+        Ok(Err(err))
+            if err.to_string()
+                == "Report is too large. Narrow the date range or select fewer users." =>
+        {
+            json!({"ok":false,"error":"Report is too large. Narrow the date range or select fewer users."})
+        }
+        _ => json!({"ok":false,"error":"User statistics export unavailable"}),
     }))
 }
 
@@ -256,7 +303,15 @@ pub async fn statistics_sessions(
         )?;
         if q.traffic == Some(true) {
             value["traffic"] = if q.rollup == Some(true) {
-                stats.user_traffic_rollup(&account, HistoryWindow::new(since, until)?)?
+                if q.calendar == Some(true) {
+                    stats.user_traffic_rollup_source(
+                        &account,
+                        HistoryWindow::new(since, until)?,
+                        true,
+                    )?
+                } else {
+                    stats.user_traffic_rollup(&account, HistoryWindow::new(since, until)?)?
+                }
             } else {
                 stats.user_traffic_history(&account, since, until)?
             };

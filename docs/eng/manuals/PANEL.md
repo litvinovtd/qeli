@@ -317,15 +317,30 @@ not billing records. Counter resets are marked as discontinuities. The
 configuration archive excludes the history database; back it up separately
 with a consistent SQLite snapshot.
 
-In **Users → Statistics**, select up to 730 days or a specific calendar month
-(UTC). The 24-hour chart uses hourly observations, shorter calendar ranges
-use days, medium ranges weeks and longer ranges months. The server clock
-determines the period and its end remains fixed during pagination. Search,
-sort or filter recorded users in the bounded table; select a user to open
-traffic and paginated completed sessions for that exact selected period.
-The summary and chart cover current account incarnations independently of
-table filters. Session duration is the sum of recorded completed sessions'
-durations, not unique online time. Missing traffic is not zero. Completed
+In **Users → Statistics**, select a relative period, specific calendar month,
+or inclusive custom UTC dates (up to 730 calendar days). Leave the user filter
+empty for overall statistics, or select one or several current users for a
+personal or comparative report. The chosen users scope the summary, chart
+and report. The chart can show either direction or total traffic, the entire
+range or just recorded intervals, and can group observations independently
+of the report. Chart granularity is reduced automatically for long ranges.
+
+Choose **By user**, **By period** or **Users by period**. Explicit daily,
+weekly or monthly report grouping is not reduced on long ranges; the server
+paginates the rows instead. For rolling 24-hour history, hourly grouping is
+also available. Calendar reports read daily observations; rolling 24-hour
+reports read five-minute observations. Search and table sorting only affect
+the rows. Select a username to open its traffic and completed sessions; a
+user/period row opens precisely that interval.
+
+**Download report (CSV)** exports all matching rows rather than only the
+visible page, with UTC timestamps, exact byte and second counts, and blank
+cells for missing traffic. A report above 100,000 rows or 16 MiB is refused
+without partial output; narrow the date range or select fewer users.
+The server-clock end is pinned while paging and exporting. Only current
+account incarnations are included. Session duration is the sum of recorded
+completed sessions' durations, not unique online time. Missing traffic is
+not zero. Completed
 session history shows the worker's observation start, whether recording is
 currently confirmed, known dropped records (across all users), and the latest
 known interruption. These diagnostics are best effort: active sessions at

@@ -134,6 +134,30 @@ test('calendar statistics pins the month and pages, bounds chart data, and ignor
   const old=m.changeStatsTable();m.cancelUserStatistics();pending[4].resolve(result(4));await old;assert.equal(m.statsPage,1);
 });
 
+test('personal report keeps calendar dates, table grouping, chart grouping and exact user filter independent',async()=>{
+  const calls=[],start=Date.UTC(2024,1,1)/1000,end=Date.UTC(2024,2,1)/1000-1;
+  const {c}=fixture({apiFetch:async url=>{
+    const q=new URL(url,'https://fixture.test').searchParams;calls.push(q);
+    if(url.includes('/sessions/'))return {ok:true,since:Number(q.get('since')),until:Number(q.get('until')),sessions:[],has_more:false,traffic:{bucket:'day',points:[]}};
+    return {ok:true,since:start,until:end,server_time:end+86400,recording:true,database_exists:true,summary:{accounts:1,recorded_users:1,down_bytes:100,up_bytes:50,completed_sessions:1,duration_secs:60},
+      chart:{bucket:'day',points:[{t:start,down_bytes:100,up_bytes:50}]},report:{mode:q.get('mode'),bucket:q.get('group')==='month'?'month':'day'},
+      rows:[{username:'alice',t:start,since:start,until:start+86399,down_bytes:100,up_bytes:50,completed_sessions:1,duration_secs:60}],page:1,page_size:50,pages:1,matching_count:1};
+  }});
+  const m=reactive(model('users','usersPage',c));m.usersView='statistics';m.users=[{username:'alice'},{username:'bob'}];m.statsServerTime=end+86400;
+  m.statsPeriod='custom';m.statsDraftFrom='2024-02-30';m.statsDraftTo='2024-03-01';
+  assert.equal(m.statsCustomValid,false);await m.applyStatsDates();assert.equal(calls.length,0);
+  m.statsDraftFrom='2024-02-01';m.statsDraftTo='2024-02-29';await m.applyStatsDates();
+  assert.equal(calls[0].get('from'),'2024-02-01');assert.equal(calls[0].get('to'),'2024-02-29');
+  m.statsUserPick='alice';await m.addStatsUser();assert.equal(calls[1].get('selected'),'["alice"]');
+  assert.equal(m.statsScopeLabel,'Statistics for alice');
+  await m.setStatsMode('user_periods');m.statsGroup='month';m.statsChartGroup='day';await m.changeStatsTable();
+  assert.equal(calls.at(-1).get('group'),'month');assert.equal(calls.at(-1).get('chart_group'),'day');
+  assert.equal(m.statsLoadedMode,'user_periods');assert.equal(m.statsReportBucket,'month');
+  assert.equal(m.statsChart.bars.length,1);assert.match(m.statsChart.bars[0].style,/left:50%/);
+  await m.openStatsUser(m.statsRows[0]);assert.equal(calls.at(-1).get('since'),String(start));assert.equal(calls.at(-1).get('until'),String(start+86399));assert.equal(calls.at(-1).get('calendar'),'true');
+  m.closeUserHistory();await m.clearStatsUsers();assert.equal(calls.at(-1).has('selected'),false);
+});
+
 test('diagnostic tab reads readiness, restart capability and storage without performing any writes',async()=>{
   const calls=[];
   const {c}=fixture({apiFetch:async(url,opts)=>{calls.push([url,opts?.method]);if(url.includes('restart-advisory'))return {ok:true,capability:'denied',install_cmd:'fixture manual advice'};

@@ -56,7 +56,7 @@ function response(url,method) {
       wan_rx_mbps:mean,wan_tx_mbps:mean/2,peak_wan_rx_mbps:peak,peak_wan_tx_mbps:peak/2,cpu_pct:20,peak_cpu_pct:70,mem_pct:25,peak_mem_pct:35});
     return {ok:true,period_secs:period,step_secs:step,points:[sample(first,1.5,64),sample(first+step,2,50),sample(last-step,3.2,32)]};
   }
-  if(p==='/api/clients')return {ok:true,clients:[{username:account.username,profile:profile.name,ip:'10.0.0.2',peer:'192.0.2.2:1234',connected_secs:120,bytes_sent:10,bytes_recv:20,bandwidth_limit_mbps:12}],pagination:{page:Number(url.searchParams.get('page')||1),per_page:Number(url.searchParams.get('per_page')||50),total:1,pages:1}};
+  if(p==='/api/clients')return {ok:true,clients:[{username:account.username,profile:profile.name,ip:'10.0.0.2',addresses:['10.0.0.2','2001:0db8:1234:5678:9abc:def0:1234:5678'],peer:'[2001:0db8:abcd:ef01:2345:6789:abcd:ef01]:65535',connected_secs:120,bytes_sent:10,bytes_recv:20,bandwidth_limit_mbps:12}],pagination:{page:Number(url.searchParams.get('page')||1),per_page:Number(url.searchParams.get('per_page')||50),total:1,pages:1}};
   if(p==='/api/transport/health')return {ok:true,worker_ok:true,generated_at_ms:Date.now(),profiles:[transportProfile,{...profile,name:'fixture-partial',transport:'udp',listeners_ready:true,runtime_available:true,status:'active',sessions:0,alerts:[],direct_pairs:0}],summary:{sessions:1,dropped_last_60s:0}};
   if(p==='/api/transport/peers')return {ok:true,status:{offset:0,total:0,page_size:50,pairs:[]}};
   if(p==='/api/client/profiles'&&method==='GET')return {ok:true,profiles:[outbound],listing_error:null};
@@ -78,18 +78,29 @@ function response(url,method) {
   if(p==='/api/blocked')return {ok:true,vpn_available:true,blocked:{vpn:[block],panel:[]}};
   if(p==='/api/blocked/settings')return {ok:true,revision,settings:{vpn:lockout,panel:lockout}};
   if(p==='/api/statistics/settings')return {ok:true,settings,revision:0,storage:{default_max_mib:256,max_mib:256,database_bytes:0,wal_bytes:0},capacity_eviction:{last_eviction:null,deleted_rows:0}};
-  if(p==='/api/statistics/users'){
+  if(p==='/api/statistics/users'||p==='/api/statistics/users/export'){
     const month=url.searchParams.get('month'),days=Number(url.searchParams.get('days')||30),pin=url.searchParams.get('until');
+    const from=url.searchParams.get('from'),to=url.searchParams.get('to');
+    const mode=url.searchParams.get('mode')||'users',group=url.searchParams.get('group')||'auto',selected=JSON.parse(url.searchParams.get('selected')||'[]');
     const day=86400,startMonth=month?Date.parse(month+'-01T00:00:00Z')/1000:0;
     const m=month?new Date(startMonth*1000):null;
-    const until=pin?Number(pin):month?Math.min(now,Date.UTC(m.getUTCFullYear(),m.getUTCMonth()+1,1)/1000-1):now;
-    const since=month?startMonth:days===1?until-day:Math.floor(until/day)*day-(days-1)*day;
+    const until=pin?Number(pin):from?Math.min(now,Date.parse(to+'T00:00:00Z')/1000+day-1):month?Math.min(now,Date.UTC(m.getUTCFullYear(),m.getUTCMonth()+1,1)/1000-1):now;
+    const since=from?Date.parse(from+'T00:00:00Z')/1000:month?startMonth:days===1?until-day:Math.floor(until/day)*day-(days-1)*day;
     const limit=Number(url.searchParams.get('limit')||50),page=Number(url.searchParams.get('page')||1);
-    const bucket=days>90&&!month?'month':days===1&&!month?'hour':'day';
-    const t=bucket==='month'?Date.UTC(new Date(until*1000).getUTCFullYear(),new Date(until*1000).getUTCMonth(),1)/1000:Math.floor(until/day)*day;
+    const desired=url.searchParams.get('chart_group'),automatic=(until-since)>90*day?'month':days===1&&!month&&!from?'hour':'day';
+    const bucket=desired&&desired!=='auto'&&!(desired==='day'&&(until-since)>100*day)?desired:automatic;
+    const reportBucket=group==='auto'?automatic:group;
+    const timeFor=b=>b==='month'?Date.UTC(new Date(until*1000).getUTCFullYear(),new Date(until*1000).getUTCMonth(),1)/1000:b==='week'?Math.floor((until+259200)/604800)*604800-259200:b==='hour'?Math.floor(until/3600)*3600:Math.floor(until/day)*day;
+    const t=timeFor(bucket),rt=timeFor(reportBucket);
+    const samples=from&&selected.length?[{t:since,down_bytes:1073741824,up_bytes:268435456},{t:since+2*day,down_bytes:2147483648,up_bytes:536870912},{t:since+4*day,down_bytes:1610612736,up_bytes:134217728}].filter(p=>p.t<=until):null;
+    const totals=samples?samples.reduce((a,p)=>({down_bytes:a.down_bytes+p.down_bytes,up_bytes:a.up_bytes+p.up_bytes}),{down_bytes:0,up_bytes:0}):{down_bytes:100,up_bytes:50};
+    if(p.endsWith('/export'))return {ok:true,since,until,rows:1,csv:'\ufefffrom_utc,to_utc,username,total_bytes,to_clients_bytes,from_clients_bytes\r\n'+new Date(since*1000).toISOString()+','+new Date(until*1000).toISOString()+',fixture-user,'+(totals.down_bytes+totals.up_bytes)+','+totals.down_bytes+','+totals.up_bytes+'\r\n'};
+    const reportRows=samples&&mode!=='users'&&reportBucket==='day'?samples.map(p=>({username:mode==='periods'?'':account.username,t:p.t,since:p.t,until:Math.min(p.t+day-1,until),down_bytes:p.down_bytes,up_bytes:p.up_bytes,completed_sessions:1,duration_secs:60})):
+      [{username:mode==='periods'?'':account.username,t:rt,since:Math.max(since,rt),until,...totals,completed_sessions:samples?.length||1,duration_secs:60*(samples?.length||1)}];
+    const matching=selected.length||mode!=='users'?reportRows.length:80;
     return {ok:true,since,until,server_time:now,recording:false,database_exists:true,storage_error:null,
-      capacity_eviction:{last_eviction:now-60,deleted_rows:5},summary:{accounts:80,recorded_users:1,down_bytes:100,up_bytes:50,completed_sessions:1,duration_secs:60,traffic_first:t,traffic_last:t},
-      chart:{bucket,points:[{t,down_bytes:100,up_bytes:50}]},rows:[{username:account.username,down_bytes:100,up_bytes:50,completed_sessions:1,duration_secs:60}],page,page_size:limit,pages:Math.ceil(80/limit),matching_count:80};
+      capacity_eviction:{last_eviction:now-60,deleted_rows:5},summary:{accounts:selected.length||80,recorded_users:1,...totals,completed_sessions:samples?.length||1,duration_secs:60*(samples?.length||1),traffic_first:samples?.[0]?.t??t,traffic_last:samples?.at(-1)?.t??t},
+      chart:{bucket,points:samples&&bucket==='day'?samples:[{t,...totals}]},report:{mode,bucket:reportBucket},rows:reportRows,page:Math.min(page,Math.ceil(matching/limit)),page_size:limit,pages:Math.ceil(matching/limit),matching_count:matching};
   }
   if(p.startsWith('/api/statistics/sessions/'))return {ok:true,since:Number(url.searchParams.get('since')||now-7*86400),until:Number(url.searchParams.get('until')||now),recording:false,has_more:false,sessions:[{session_id:'fixture',profile:profile.name,started:now-60,ended:now,down_bytes:10,up_bytes:20}],traffic:{points:[]}};
   if(p==='/api/ready')return {ok:true,worker_ok:true,worker_pid:123,enabled_profiles:true};
@@ -178,14 +189,31 @@ async function checkTrafficHeaderAlignment(page){
       const geometry=await table.evaluate(el=>{
         const button=el.querySelector('.dash-traffic-sort');
         const labels=[...button.querySelectorAll('.dash-traffic-label')];
-        const cells=[...el.querySelector('tbody tr').cells].slice(6,8);
+        const row=[...el.querySelector('tbody tr').cells];
+        const cells=row.slice(6,8);
+        const [ip,peer,uptime]=[row[2],row[3],row[5]];
+        const addressFits=node=>{
+          const range=document.createRange();range.selectNodeContents(node);
+          const bounds=node.getBoundingClientRect();
+          return [...range.getClientRects()].every(rect=>rect.left>=bounds.left-1&&rect.right<=bounds.right+1);
+        };
         const textRight=node=>{const range=document.createRange();range.selectNodeContents(node);return range.getBoundingClientRect().right;};
         return {display:getComputedStyle(button).display,buttonWidth:button.getBoundingClientRect().width,headerWidth:button.closest('th').getBoundingClientRect().width,
-          offsets:labels.map((label,i)=>textRight(label)-textRight(cells[i]))};
+          offsets:labels.map((label,i)=>textRight(label)-textRight(cells[i])),
+          tableWidth:el.getBoundingClientRect().width,ipWidth:ip.getBoundingClientRect().width,peerWidth:peer.getBoundingClientRect().width,uptimeWidth:uptime.getBoundingClientRect().width,
+          ipFits:addressFits(ip),peerFits:addressFits(peer),ipText:ip.textContent,peerText:peer.textContent,ipTitle:ip.title,peerTitle:peer.title};
       });
       assert.equal(geometry.display,'grid');
       assert.ok(Math.abs(geometry.buttonWidth-geometry.headerWidth)<=2,`${width}/${language}: full-width traffic sort button`);
       assert.ok(geometry.offsets.every(offset=>Math.abs(offset)<=2),`${width}/${language}: labels align with traffic values, offsets ${geometry.offsets.join(', ')}`);
+      const reclaimed=geometry.tableWidth*.10-geometry.uptimeWidth;
+      assert.ok(reclaimed>0&&geometry.uptimeWidth<=106,`${width}/${language}: uptime width ${geometry.uptimeWidth}px`);
+      assert.ok(Math.abs(geometry.ipWidth-(geometry.tableWidth*.10+reclaimed/2))<4,`${width}/${language}: IP column gets half the reclaimed width`);
+      assert.ok(Math.abs(geometry.peerWidth-(geometry.tableWidth*.15+reclaimed/2))<4,`${width}/${language}: peer column gets half the reclaimed width`);
+      assert.ok(geometry.ipFits&&geometry.peerFits,`${width}/${language}: long IPv6 values must wrap inside their cells`);
+      assert.match(geometry.ipText,/2001:0db8:1234:5678:9abc:def0:1234:5678/);
+      assert.match(geometry.peerText,/\[2001:0db8:abcd:ef01:2345:6789:abcd:ef01\]:65535/);
+      assert.equal(geometry.ipTitle,geometry.ipText);assert.equal(geometry.peerTitle,geometry.peerText);
       assert.equal(await labels.count(),2);
     }
   }
@@ -408,6 +436,38 @@ async function interact(page,name) {
     assert.equal(await history.locator('select').first().isVisible(),false);
     assert.deepEqual(await page.evaluate(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return [m.historyData.since,m.historyData.until];}),range);
     await closeDialog(page,history);
+    await overview.locator('[aria-label="History period"]').selectOption('custom');
+    await overview.locator('#stats-from').fill(previousMonth+'-01');
+    await overview.locator('#stats-to').fill(previousMonth+'-07');
+    await click(page,'applyStatsDates()');
+    await page.waitForFunction(from=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData&&new Date(m.statsData.since*1000).toISOString().slice(0,10)===from;},previousMonth+'-01');
+    await overview.locator('[aria-label="Users in report"]').selectOption(account.username);
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsSummary.accounts===1;});
+    await overview.getByText('Statistics for fixture-user',{exact:true}).waitFor({state:'visible'});
+    await click(page,"setStatsMode('user_periods')");
+    await overview.locator('[aria-label="Report grouping"]').selectOption('day');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.report.mode==='user_periods'&&m.statsData.report.bucket==='day';});
+    assert.equal(await overview.locator('.user-stats-table tbody tr').count(),3);
+    if(process.env.QELI_STATS_SCREENSHOT){
+      await page.evaluate(()=>{const app=Alpine.$data(document.body);app.toastQueue=[];app.dismissToast();qeliTheme.setPreference('light');setQeliLang('ru');});
+      await overview.getByText('Статистика fixture-user',{exact:true}).waitFor({state:'visible'});
+      await overview.screenshot({path:process.env.QELI_STATS_SCREENSHOT});
+      await page.evaluate(()=>{qeliTheme.setPreference('dark');setQeliLang('en');});
+    }
+    await overview.locator('[aria-label="Report grouping"]').selectOption('month');
+    await overview.locator('[aria-label="Chart grouping"]').selectOption('day');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.report.bucket==='month'&&m.statsData.chart.bucket==='day';});
+    const download=page.waitForEvent('download');
+    await click(page,'exportUserStatistics()');
+    const file=await download;
+    assert.match(file.suggestedFilename(),/^qeli-statistics-user_periods-.*\.csv$/);
+    const csv=fs.readFileSync(await file.path(),'utf8');
+    assert.match(csv,/fixture-user,\d+,\d+,\d+/);
+    await click(page,"setStatsMode('periods')");
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.report.mode==='periods';});
+    assert.equal(await overview.locator('.user-stats-table button.qeli-cell-link').first().isVisible(),false);
+    await click(page,'clearStatsUsers()');await click(page,"setStatsMode('users')");
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsLoadedMode==='users';});
     await click(page,"selectUsersView('accounts')");
     await page.locator('.row-menu-trigger').first().click();
     await click(page,"runUserMenuAction(u, 'limit', $event)");await closeDialog(page,await dialog(page,'qeli-usage-editor-title'));
@@ -508,7 +568,7 @@ async function main(){
           await click(page,"selectUsersView('statistics')");
           const stats=page.locator('.user-stats-dashboard');
           await stats.locator('.user-stats-table button.qeli-cell-link').waitFor({state:'visible'});
-          await stats.getByText('История трафика',{exact:true}).waitFor({state:'visible'});
+          await stats.getByText('Общая статистика',{exact:true}).waitFor({state:'visible'});
           assert(await stats.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'mobile statistics stay within the page');
           assert(await stats.getByText('Старые записи истории удалены из-за достижения лимита хранилища.',{exact:true}).isVisible());
         }
