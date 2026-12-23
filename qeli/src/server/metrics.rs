@@ -81,7 +81,8 @@ impl MetricsState {
     /// Throughput / CPU / mem ring buffer (for the dashboard chart).
     pub async fn history_json(&self) -> Value {
         let h = self.history.lock().await;
-        json!({ "ok": true, "points": h.iter().cloned().collect::<Vec<_>>() })
+        json!({ "ok": true, "points": h.iter().cloned().collect::<Vec<_>>(),
+            "until": h.back().map(|p| p.t).unwrap_or_else(|| super::usage::now_unix().max(0) as u64) })
     }
 }
 
@@ -222,13 +223,13 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
     let rss = proc_now.map(|sample| sample.rss_bytes);
     let point = Point {
         t,
-        up_mbps: round1(up_mbps),
-        down_mbps: round1(down_mbps),
+        up_mbps,
+        down_mbps,
         cpu_pct: round1(cpu_pct),
         mem_pct: round1(mem_pct),
         clients,
-        wan_rx_mbps: wan_available.then(|| round1(rx_mbps)),
-        wan_tx_mbps: wan_available.then(|| round1(tx_mbps)),
+        wan_rx_mbps: wan_available.then_some(rx_mbps),
+        wan_tx_mbps: wan_available.then_some(tx_mbps),
         disk_pct: disk,
         rss_bytes: rss,
         tunnel_available,
@@ -263,10 +264,10 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
         "wan_available": wan_available,
         "tunnel_available": tunnel_available,
         "proc": { "pid": pid, "cpu_pct": round1(proc_pct), "rss_bytes": proc_rss },
-        "net": { "rx_mbps": round1(rx_mbps), "tx_mbps": round1(tx_mbps) },
+        "net": { "rx_mbps": rx_mbps, "tx_mbps": tx_mbps },
         "conns": { "tcp": tcp, "udp": udp },
-        "up_mbps": round1(up_mbps),
-        "down_mbps": round1(down_mbps),
+        "up_mbps": up_mbps,
+        "down_mbps": down_mbps,
         "clients": clients,
         "worker_responding": live.worker_ok,
         "session_totals_available": aggregate.is_some(),
@@ -699,7 +700,7 @@ mod tests {
             None,
             None,
             Some((1_000_125_000, 2_000_250_000)),
-            Some((1_000_250_000, 2_000_500_000)),
+            Some((1_000_126_250, 2_000_252_500)),
         ];
         let responder = tokio::spawn(async move {
             for (index, reply) in replies.into_iter().enumerate() {
@@ -752,7 +753,7 @@ mod tests {
             (false, false, 0.0, 0.0),
             (true, false, 0.0, 0.0),
             (true, true, 0.0, 0.0),
-            (true, true, 2.0, 1.0),
+            (true, true, 0.02, 0.01),
         ] {
             m.prev.lock().await.at = Some(Instant::now() - Duration::from_secs(1));
             assert_eq!(
@@ -763,8 +764,10 @@ mod tests {
             assert_eq!(snapshot["service_started_at"], json!(m.service_started_at));
             assert_eq!(snapshot["worker_responding"], responding);
             assert_eq!(snapshot["session_totals_available"], available);
-            assert_eq!(snapshot["up_mbps"], up);
-            assert_eq!(snapshot["down_mbps"], down);
+            // Real elapsed time includes the fixture RPC; compare raw rates
+            // with a tolerance rather than relying on one-decimal rounding.
+            assert!((snapshot["up_mbps"].as_f64().unwrap()-up).abs()<0.002);
+            assert!((snapshot["down_mbps"].as_f64().unwrap()-down).abs()<0.001);
         }
         responder.await.unwrap();
         assert_eq!(
@@ -778,6 +781,9 @@ mod tests {
         assert_eq!(points[2]["tunnel_available"], false);
         assert_eq!(points[3]["tunnel_available"], false);
         assert_eq!(points[4]["tunnel_available"], true);
+        assert!(points[4]["up_mbps"].as_f64().unwrap()>0.0);
+        assert!(points[4]["down_mbps"].as_f64().unwrap()>0.0);
+        assert_eq!(history["until"],points[4]["t"]);
         for key in ["wan_rx_mbps", "wan_tx_mbps", "disk_pct", "rss_bytes"] {
             assert!(points[4].get(key).is_some());
         }

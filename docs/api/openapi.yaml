@@ -195,6 +195,8 @@ x-qeli-guide:
       | `invalid_user_revision` | 200, PUT or DELETE of `/users/{username}` | The supplied revision is malformed. Use the opaque `revision` from the account's GET. |
       | `user_revision_conflict` | 200, PUT or DELETE of `/users/{username}` | The account changed or was removed. Read it again before retrying. `current_revision:null` indicates that the account is absent. |
       | `token_revision_conflict` | 409, PUT or DELETE of `/api/tokens` | The selected token changed or was revoked. Reload the list and review the current token before retrying. |
+      | `statistics_revision_required` | 200, POST `/api/statistics/settings` | Read the revision from GET and include it in X-Qeli-Revision. |
+      | `statistics_revision_conflict` | 200, POST `/api/statistics/settings` | The settings changed; reload and review before saving again. |
       | `user_revision_required` | 200, POST `/share` | A password reset requires the account revision from GET or the preceding share response. |
       | `group_revision_conflict` | 200, PUT or DELETE of `/groups/{name}` | The group changed, was removed, or already exists. Read `/groups` before retrying. |
       | `full_restart_required` | 200, `POST /server/restart` | A setting read only at startup changed. Apply it with a full Qeli process restart. |
@@ -460,6 +462,8 @@ x-qeli-guide:
       | `invalid_user_revision` | 200, PUT или DELETE для `/users/{username}` | Передана некорректная ревизия. Возьмите поле `revision` из GET этой учётной записи. |
       | `user_revision_conflict` | 200, PUT или DELETE для `/users/{username}` | Учётная запись изменилась или была удалена. Перечитайте её перед повтором. `current_revision:null` означает, что записи уже нет. |
       | `token_revision_conflict` | 409, PUT или DELETE для `/api/tokens` | Выбранный токен заменён или отозван. Обновите список и проверьте актуальный токен перед повтором. |
+      | `statistics_revision_required` | 200, POST `/api/statistics/settings` | Получите ревизию из GET и передайте её в X-Qeli-Revision. |
+      | `statistics_revision_conflict` | 200, POST `/api/statistics/settings` | Настройки изменились; перечитайте и проверьте их перед сохранением. |
       | `user_revision_required` | 200, POST `/share` | Для сброса пароля нужна ревизия записи из GET или предыдущего ответа на запрос ссылки. |
       | `group_revision_conflict` | 200, PUT или DELETE для `/groups/{name}` | Группа изменилась, была удалена или уже существует. Прочитайте `/groups` перед повтором. |
       | `full_restart_required` | 200, `POST /server/restart` | Изменились настройки, которые Qeli читает при запуске. Примените их полным перезапуском процесса. |
@@ -817,12 +821,12 @@ paths:
       summary: Read host and tunnel metrics
       description: Defaults to the live in-memory history of up to 300 one-second points.
         Longer periods use optional SQLite history with averaged values and peak fields.
-        Empty or partial history is possible; recording is off by default. Rates are in Mbit/s.
+        Empty or partial history is possible; recording is off by default. Rates are in Mbit/s without one-decimal quantization. The until field is the server-side window end, independent of the current system snapshot.
       x-qeli-ru:
         summary: Метрики сервера и туннелей
         description: По умолчанию до 300 секундных точек из оперативной памяти.
           Длительные периоды используют необязательную историю SQLite со средними и пиковыми значениями.
-          История может быть неполной; запись по умолчанию выключена. Скорости — Мбит/с.
+          История может быть неполной; запись по умолчанию выключена. Скорости в Мбит/с без округления до десятых. Поле until задаёт конец окна по времени сервера независимо от запроса текущих метрик.
       parameters:
       - name: period
         in: query
@@ -837,6 +841,7 @@ paths:
         response: |-
           {
             "ok": true,
+            "until": 1796724000,
             "points": [{"t":1796724000,"up_mbps":2.4,"down_mbps":8.1,"cpu_pct":12.5,"mem_pct":25,"clients":1}]
           }
         responseLanguage: json
@@ -5132,17 +5137,17 @@ paths:
   /api/statistics/settings:
     get:
       operationId: get-api-statistics-settings
-      tags: [Catalog, status and metrics]
+      tags: ['Catalog, status and metrics']
       summary: Read historical statistics settings
-      description: Panel-only settings; no database is created on a fresh install with recording disabled.
+      description: Panel-only settings; no database is created on a fresh install with recording disabled. Pass revision on subsequent writes. Session quality reports durable worker observations and known losses, not authoritative accounting.
       x-qeli-ru:
         summary: Настройки хранения статистики
-        description: Настройки панели; при выключенной записи новая база не создаётся.
+        description: Настройки панели; при выключенной записи новая база не создаётся. Передайте revision при сохранении. session_quality отражает наблюдения воркера и известные пропуски, а не учёт трафика.
       x-qeli-examples:
         requestEn: qpanel GET /statistics/settings
         requestRu: qpanel GET /statistics/settings
         response: |-
-          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30},"database_exists":false,"error":null}
+          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30},"revision":0,"database_exists":false,"error":null,"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null}}
         responseLanguage: json
       security:
       - panelSession: []
@@ -5157,29 +5162,40 @@ paths:
                 properties:
                   ok: {type: boolean}
                   settings: {$ref: '#/components/schemas/StatisticsSettings'}
+                  revision: {type: integer, minimum: 0}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
                   database_exists: {type: boolean}
                   error: {type: [string, 'null']}
         '401':
           $ref: '#/components/responses/Unauthorized'
     post:
       operationId: post-api-statistics-settings
-      tags: [Catalog, status and metrics]
+      tags: ['Catalog, status and metrics']
       summary: Save historical statistics settings
-      description: Apply the opt-in recording and retention settings without changing accounting or quotas.
+      description: Apply the opt-in recording and retention settings without changing accounting or quotas. A missing or stale X-Qeli-Revision returns ok=false with kind statistics_revision_required or statistics_revision_conflict without modifying settings. Reload and review before retrying.
       x-qeli-ru:
         summary: Сохранить настройки статистики
-        description: Применяет настройки записи и хранения без изменения учёта и квот.
+        description: Применяет настройки записи и хранения без изменения учёта и квот. При отсутствии или конфликте ревизии возвращает ok=false и kind statistics_revision_required или statistics_revision_conflict без записи. Перечитайте и проверьте настройки перед повтором.
       x-qeli-examples:
-        requestEn: >-
-          qpanel POST /statistics/settings --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30}'
-        requestRu: >-
-          qpanel POST /statistics/settings --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30}'
+        requestEn: |-
+          rev=$(qpanel GET /statistics/settings | jq -er .revision)
+          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30}'
+        requestRu: |-
+          rev=$(qpanel GET /statistics/settings | jq -er .revision)
+          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30}'
         response: |-
-          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30},"database_exists":false}
+          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30},"revision":0,"database_exists":false}
         responseLanguage: json
       security:
       - panelSession: []
       - panelBasic: []
+      parameters:
+      - name: X-Qeli-Revision
+        in: header
+        required: true
+        schema: {type: integer, minimum: 0}
+        description: Revision returned by GET /api/statistics/settings.
+        x-qeli-ru: Ревизия из GET /api/statistics/settings.
       requestBody:
         required: true
         content:
@@ -5196,6 +5212,8 @@ paths:
                 properties:
                   ok: {type: boolean}
                   settings: {$ref: '#/components/schemas/StatisticsSettings'}
+                  revision: {type: integer, minimum: 0}
+                  kind: {type: string, enum: [statistics_revision_conflict, statistics_revision_required]}
                   database_exists: {type: boolean}
                   error: {type: string}
         '401':
@@ -5203,17 +5221,17 @@ paths:
   /api/statistics/sessions/{username}:
     get:
       operationId: get-api-statistics-sessions-username
-      tags: [Catalog, status and metrics]
+      tags: ['Catalog, status and metrics']
       summary: Read completed session traffic history
-      description: Panel-only, best-effort telemetry. Returns session rows, not billing records; no direct peer bytes or retrospective data. With traffic=true, also returns observed account traffic buckets for a range of at most 730 days.
+      description: Panel-only, best-effort telemetry. Returns session rows, not billing records; no direct peer bytes or retrospective data. With traffic=true, also returns observed account traffic buckets for a range of at most 730 days. Use days without since for a server-clock-relative window; repeat the returned until on subsequent pages. Session quality is global, not specific to this user.
       x-qeli-ru:
         summary: История трафика завершённых сессий
-        description: Только для панели; диагностическая история без прямых байтов и данных за период выключенной записи. При traffic=true также возвращаются агрегаты наблюдаемого трафика учётной записи за период не более 730 дней.
+        description: Только для панели; диагностическая история без прямых байтов и данных за период выключенной записи. При traffic=true также возвращаются агрегаты наблюдаемого трафика учётной записи за период не более 730 дней. days без since задаёт окно по часам сервера; для следующих страниц повторите возвращённый until. session_quality описывает общую полноту записи, не конкретного пользователя.
       x-qeli-examples:
-        requestEn: qpanel GET '/statistics/sessions/alice?limit=50'
-        requestRu: qpanel GET '/statistics/sessions/alice?limit=50'
+        requestEn: qpanel GET '/statistics/sessions/alice?days=30&limit=50&traffic=true'
+        requestRu: qpanel GET '/statistics/sessions/alice?days=30&limit=50&traffic=true'
         response: |-
-          {"ok":true,"has_more":false,"recording":true,"sessions":[{"session_id":"0011223344556677","profile":"main","started":1796724000,"ended":1796724100,"down_bytes":1024,"up_bytes":512}]}
+          {"ok":true,"has_more":false,"recording":true,"since":1794132100,"until":1796724100,"server_time":1796724100,"session_quality":{"recording_since":1796720000,"worker_current":true,"observing_since":1796720005,"last_seen":1796724100,"dropped_sessions":0,"gap_from":1796720000,"gap_to":1796720005},"sessions":[{"session_id":"0011223344556677","profile":"main","started":1796724000,"ended":1796724100,"down_bytes":1024,"up_bytes":512}],"traffic":{"points":[],"step_secs":86400,"recording":true}}
         responseLanguage: json
       security:
       - panelSession: []
@@ -5229,6 +5247,12 @@ paths:
       - name: until
         in: query
         schema: {type: integer, minimum: 0}
+        description: Defaults to server time; pin this value on later pages.
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730}
+        description: Relative window in days, mutually exclusive with since.
+        x-qeli-ru: Длительность окна в днях; нельзя передавать вместе с since.
       - name: limit
         in: query
         schema: {type: integer, minimum: 1, maximum: 100, default: 50}
@@ -5251,6 +5275,10 @@ paths:
                   ok: {type: boolean}
                   has_more: {type: boolean}
                   recording: {type: boolean}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  server_time: {type: integer, minimum: 0}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
                   sessions:
                     type: array
                     items:
@@ -6886,9 +6914,9 @@ paths:
   /api/server/restart-advisory:
     get:
       operationId: get-api-server-restart-advisory
-      tags: [Catalog, status and metrics]
+      tags: ['Catalog, status and metrics']
       summary: Check full restart capability
-      description: Read-only panel advisory. A cached noninteractive authorization check distinguishes confirmed denial, unavailable prerequisites, and an inconclusive probe (with a machine-readable reason and optional pkcheck exit code). It does not restart the service or change permission rules.
+      description: Read-only panel advisory. A cached noninteractive authorization check distinguishes confirmed denial, unavailable prerequisites, and an inconclusive probe (with a machine-readable reason and optional pkcheck exit code). checked_at is the actual probe time; retry_after_secs is the remaining shared recheck cooldown. It does not restart the service or change permission rules.
       x-qeli-ru:
         summary: Проверить возможность полного перезапуска
         description: Безопасная фоновая диагностика отличает отказ в правах, отсутствие systemd и незавершившуюся проверку с кодом причины. Не выполняет перезапуск или изменение правил.
@@ -6905,7 +6933,7 @@ paths:
         requestEn: qpanel GET /server/restart-advisory
         requestRu: qpanel GET /server/restart-advisory
         response: |-
-          {"ok":true,"capability":"denied","unit":"qeli.service","user":"qeli","install_cmd":"sudo qeli install-polkit --unit qeli.service --user qeli"}
+          {"ok":true,"capability":"denied","unit":"qeli.service","user":"qeli","install_cmd":"sudo qeli install-polkit --unit qeli.service --user qeli","checked_at":1796724000,"cached":false,"retry_after_secs":10}
         responseLanguage: json
       responses:
         '200':
@@ -6923,6 +6951,9 @@ paths:
                   unit: {type: [string, 'null']}
                   user: {type: string}
                   install_cmd: {type: [string, 'null']}
+                  checked_at: {type: integer, minimum: 0, description: UTC Unix time of the completed probe.}
+                  cached: {type: boolean}
+                  retry_after_secs: {type: integer, minimum: 0, maximum: 10}
                   reason:
                     type: string
                     description: Present when capability is unknown; indicates why the probe did not determine permission. Older binaries may omit this field. Raw command output is not exposed.
@@ -8054,6 +8085,18 @@ components:
         user_five_minute_days: {type: integer, minimum: 1, maximum: 90, default: 30}
         user_daily_days: {type: integer, minimum: 1, maximum: 730, default: 365}
         session_days: {type: integer, minimum: 1, maximum: 730, default: 30}
+    SessionHistoryQuality:
+      type: object
+      description: Global best-effort telemetry health. Missing sessions before recording was observed or after a crash cannot always be counted. Dropped sessions are known queue losses persisted across restarts; gap fields describe the latest known interruption, not all historical gaps.
+      required: [recording_since, worker_current, observing_since, last_seen, dropped_sessions, gap_from, gap_to]
+      properties:
+        recording_since: {type: [integer, 'null'], minimum: 0}
+        worker_current: {type: boolean, description: Enabled generation observed by the worker within 20 seconds.}
+        observing_since: {type: [integer, 'null'], minimum: 0}
+        last_seen: {type: [integer, 'null'], minimum: 0}
+        dropped_sessions: {type: integer, minimum: 0}
+        gap_from: {type: [integer, 'null'], minimum: 0}
+        gap_to: {type: [integer, 'null'], minimum: 0}
     RestartRequest:
       type: object
       properties:
@@ -11162,6 +11205,7 @@ components:
                 ok:
                   const: true
                 period_secs: {type: integer}
+                until: {type: integer, minimum: 0}
                 step_secs: {type: integer}
                 recording: {type: boolean}
                 points:
@@ -11174,6 +11218,8 @@ components:
                         minimum: 0
                       up_mbps: {type: number}
                       down_mbps: {type: number}
+                      wan_rx_mbps: {type: [number, 'null']}
+                      wan_tx_mbps: {type: [number, 'null']}
                       cpu_pct: {type: number}
                       mem_pct: {type: number, minimum: 0}
                       clients: {type: number, minimum: 0}

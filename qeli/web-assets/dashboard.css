@@ -179,7 +179,8 @@ html[data-theme=light] .dash-alert-warning { color:#a85c00; } html[data-theme=li
   .dashboard-console .responsive-sessions th:nth-child(7) { width:14%; }
   .dashboard-console .responsive-sessions th:nth-child(8) { width:5%; }
   .dashboard-console .responsive-sessions th:nth-child(9) { width:10%; }
-  :root .responsive-sessions .dash-sort { max-width:100%; min-width:0; }
+  :root .responsive-sessions .dash-sort { max-width:100%; min-width:0; width:auto; gap:.2rem; white-space:nowrap; justify-content:flex-start; }
+  :root .responsive-sessions .dash-sort:not(.dash-traffic-sort) > span { flex:none; }
   .responsive-sessions .dash-traffic-sort { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:.1rem; width:100%; text-align:right; }
   .dash-traffic-sort .dash-traffic-label { color:var(--txt-mut); }
   .dash-traffic-sort-mark { text-align:center; }

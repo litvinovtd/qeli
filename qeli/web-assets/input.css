@@ -130,8 +130,10 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 @media(max-width:767px){
   .panel-sidebar{ transform:translateX(-100%); visibility:hidden; }
   .panel-sidebar.panel-sidebar-open{ transform:translateX(0); visibility:visible; }
-  .panel-page-title{ min-width:0; overflow-wrap:anywhere; }
-  .panel-topbar .server-host-badge{ max-width:27vw; min-width:0; }
+  .panel-topbar .panel-topbar-title{ flex:1; min-width:0; gap:.5rem; }
+  .panel-page-title{ min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .panel-topbar .server-host-badge{ display:none; }
+  .panel-mobile-host{ margin:0 .75rem .4rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 }
 .btn:focus-visible,.nav-link:focus-visible,.panel-nav-toggle:focus-visible{
   outline:2px solid var(--blue-2); outline-offset:2px;

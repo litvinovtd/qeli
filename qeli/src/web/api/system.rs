@@ -2,6 +2,7 @@ use crate::server::statistics::{period_resolution, Settings};
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -85,8 +86,12 @@ pub async fn statistics_settings(
 pub async fn save_statistics_settings(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
+    headers: HeaderMap,
     Json(settings): Json<Settings>,
 ) -> Result<Json<Value>, AuthError> {
+    let Some(revision) = headers.get("x-qeli-revision").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()) else {
+        return Ok(Json(json!({"ok":false,"kind":"statistics_revision_required","error":"Statistics settings revision required. Reload before saving."})));
+    };
     let Ok(permit) = HISTORY_IO.try_acquire() else {
         return Ok(Json(
             json!({"ok":false,"error":"Statistics history is busy"}),
@@ -96,7 +101,7 @@ pub async fn save_statistics_settings(
     Ok(Json(
         match tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            stats.save(settings)
+            stats.save(settings, revision)
         })
         .await
         {
@@ -114,9 +119,30 @@ pub async fn save_statistics_settings(
 pub struct SessionHistoryQuery {
     since: Option<u64>,
     until: Option<u64>,
+    days: Option<u64>,
     limit: Option<u32>,
     offset: Option<u32>,
     traffic: Option<bool>,
+}
+
+fn history_range(q: &SessionHistoryQuery, server_time: u64) -> Option<(u64,u64)> {
+    let until = q.until.unwrap_or(server_time);
+    let since = match q.days {
+        Some(days) if (1..=730).contains(&days) && q.since.is_none() => until.saturating_sub(days*86400),
+        Some(_) => return None,
+        None => q.since.unwrap_or_else(|| if q.traffic == Some(true) { until.saturating_sub(730*86400) } else { 0 }),
+    };
+    (since <= until && (q.traffic != Some(true) || until-since <= 730*86400)).then_some((since,until))
+}
+
+#[test]
+fn user_history_uses_server_clock_and_retains_paging_boundary() {
+    let t=1000*86400;
+    let mut q=SessionHistoryQuery{days:Some(730),traffic:Some(true),..Default::default()};
+    assert_eq!(history_range(&q,t),Some((t-730*86400,t)));
+    q.until=Some(t);assert_eq!(history_range(&q,t+1000),Some((t-730*86400,t)));
+    q.days=Some(731);assert_eq!(history_range(&q,t),None);
+    q.days=Some(1);q.since=Some(t);assert_eq!(history_range(&q,t),None);
 }
 
 pub async fn statistics_sessions(
@@ -151,8 +177,8 @@ pub async fn statistics_sessions(
     let stats = state.metrics.statistics.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let since=q.since.unwrap_or(0);
-        let until=q.until.unwrap_or(crate::server::usage::now_unix().max(0) as u64);
+        let server_time=crate::server::usage::now_unix().max(0) as u64;
+        let (since,until)=history_range(&q,server_time).ok_or_else(|| anyhow::anyhow!("Invalid session history range"))?;
         let mut value=stats.session_history(
             &account,
             since,
@@ -163,6 +189,9 @@ pub async fn statistics_sessions(
         if q.traffic == Some(true) {
             value["traffic"]=stats.user_traffic_history(&account,since,until)?;
         }
+        value["since"]=json!(since);
+        value["until"]=json!(until);
+        value["server_time"]=json!(server_time);
         Ok::<Value,anyhow::Error>(value)
     })
     .await;

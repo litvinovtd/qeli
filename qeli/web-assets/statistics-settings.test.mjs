@@ -8,11 +8,11 @@ const script=layout.slice(layout.indexOf('function qeliHistoryPeriod()'),layout.
 const dashboard=read('../src/web/templates/dashboard.html');
 const defaults={enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30};
 
-function fixture(reply={ok:true,settings:defaults}){
+function fixture(reply={ok:true,settings:defaults,revision:0},write=null){
   const reads=[],actions=[],store=new Map();
   const c={window:{qeliT:v=>v},qeliPolling:{paused:false},qeliRefreshSeconds:10,qeliReadRestoreState:()=>null,
     URL,document:{baseURI:'http://example.test/panel/'},localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},
-    apiFetch:async(url,opts)=>{reads.push([url,opts]);return opts?.method==='POST'?{ok:true,settings:JSON.parse(opts.body)}:reply;}};
+    apiFetch:async(url,opts)=>{reads.push([url,opts]);return opts?.method==='POST'?(write||{ok:true,settings:JSON.parse(opts.body),revision:1}):reply;}};
   vm.runInNewContext(layout.slice(layout.indexOf('const qeliPageSchemas'),layout.indexOf('function qeliRowMenu()')),c);
   vm.runInNewContext(script,c);
   const model=c.app();model.$dispatch=(...args)=>actions.push(args);
@@ -34,7 +34,24 @@ test('settings opt-in is explicit and validates every retention field',async()=>
   await model.saveStatistics();
   assert.equal(reads.length,2);
   assert.equal(JSON.parse(reads[1][1].body).enabled,true);
+  assert.equal(reads[1][1].headers['X-Qeli-Revision'],'0');
+  assert.equal(model.statisticsRevision,1);
   assert.equal(actions[0][0],'qeli-statistics-change');
+});
+
+test('stale statistics draft cannot silently re-enable recording or retry a conflict',async()=>{
+  const {model,reads}=fixture({ok:true,settings:{...defaults,enabled:true},revision:8},
+    {ok:false,kind:'statistics_revision_conflict',error:'Statistics settings changed. Reload before saving.',settings:defaults,revision:9});
+  await model.openSettings();model.statisticsDraft.raw_hours=5;
+  await model.saveStatistics();assert.equal(reads[1][1].headers['X-Qeli-Revision'],'8');
+  assert.equal(model.statisticsNeedsReload,true);assert.equal(model.statisticsRevision,null);
+  assert.equal(model.statisticsDraft.raw_hours,5);assert.equal(model.statisticsDirty(),true);
+  await model.saveStatistics();assert.equal(reads.length,2);
+});
+
+test('unversioned statistics snapshots remain read-only',async()=>{
+  const {model,reads}=fixture({ok:true,settings:defaults});await model.openSettings();
+  model.statisticsDraft.enabled=true;await model.saveStatistics();assert.equal(reads.length,1);
 });
 
 test('older servers cannot accidentally enable unknown storage settings',async()=>{

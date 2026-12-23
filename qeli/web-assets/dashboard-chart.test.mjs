@@ -6,9 +6,9 @@ import vm from 'node:vm';
 const html=readFileSync(new URL('../src/web/templates/dashboard.html',import.meta.url),'utf8');
 const script=html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
 const end=Date.UTC(2026,11,23,13,5)/1000;
-const fixture=()=>{
+const fixture=(apiFetch)=>{
   const c={window:{qeliLang:()=> 'en-GB',qeliT:s=>s,dur:s=>s+'s'},document:{hidden:false,addEventListener(){}},URLSearchParams,clearTimeout,
-    qeliTf:(s,...v)=>s.replace(/\{\}/g,()=>String(v.shift())),qeliStatusRefreshMs:()=>10000};
+    qeliTf:(s,...v)=>s.replace(/\{\}/g,()=>String(v.shift())),qeliStatusRefreshMs:()=>10000,apiFetch};
   vm.runInNewContext(script,c);
   const m=c.dashboard();
   m.historyEnd=end;m.historyPeriod=86400;m.historyStep=300;m.sys={t:end};
@@ -32,6 +32,20 @@ test('a partial day occupies its real time window and averages do not inherit th
   assert.ok(peaks.max>=64);assert.notEqual(peaks.primaryPath,average.primaryPath);
   assert.equal(peaks.series[0].peakLabel,average.series[0].peakLabel);
   assert.equal(peaks.start,average.start);assert.equal(peaks.end,average.end);
+});
+
+test('current system failure never disables successful history or its tooltip; failed history retains previous window',async()=>{
+  let historyFails=false;
+  const m=fixture(async url=>{
+    if(url==='api/system')throw Error('offline');
+    if(historyFails)throw Error('history unavailable');
+    return {ok:true,period_secs:86400,step_secs:300,until:end,points:[sample(end-300,.01,.03)]};
+  });
+  await m.loadMetrics();assert.equal(m.systemMetricsErr,true);assert.equal(m.metricsErr,false);
+  assert.equal(m.chart.end,end);assert.equal(m.chart.series[0].current,'—');
+  move(m,m.chart.inspectable[0].x);assert.equal(m.chartHover.rows[0].value,'0.01 Mbps');
+  historyFails=true;await m.loadMetrics();assert.equal(m.historyReadError,true);assert.equal(m.metricsErr,false);
+  assert.equal(m.chart.inspectable.length,1);assert.equal(m.chartHover.rows[0].value,'0.01 Mbps');
 });
 
 test('hover shows recorded bucket time, current plotted statistic and the other statistic; no gap snapping',()=>{

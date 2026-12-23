@@ -205,7 +205,7 @@ def request_details(spec, op, ui, language):
     if params:
         parts.append(f'<h4>{ui["params"]}</h4><dl class="fields">')
         for param in params:
-            required = ui["required"] if param["required"] else ui["optional"]
+            required = ui["required"] if param.get("required", False) else ui["optional"]
             schema = escape(type_label(param["schema"]))
             description = escape(localized(param, "description", language))
             parts.append(f'<div><dt><code>{escape(param["name"])}</code> <span>{param["in"]}</span></dt>'

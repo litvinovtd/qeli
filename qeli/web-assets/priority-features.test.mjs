@@ -102,12 +102,12 @@ test('Quick Start defaults to saved or preset port, validates preview and sends 
 
 test('per-user history uses current selected account, fixed paging window and server observations',async()=>{
   const calls=[];
-  const {c}=fixture({apiFetch:async url=>{calls.push(url);return {ok:true,recording:false,has_more:calls.length===1,sessions:[{session_id:'fixture1',profile:'udp',started:100,ended:200,down_bytes:123,up_bytes:45}],traffic:{points:[{t:0,down_bytes:120,up_bytes:40,discontinuities:1}]}};}});
-  const m=reactive(model('users','usersPage',c));m.historyDays=30;
+  const {c}=fixture({apiFetch:async url=>{calls.push(url);return {ok:true,since:0,until:100000000,recording:false,has_more:calls.length===1,sessions:[{session_id:'fixture1',profile:'udp',started:100,ended:200,down_bytes:123,up_bytes:45}],traffic:{points:[{t:0,down_bytes:120,up_bytes:40,discontinuities:1}]}};}});
+  const m=reactive(model('users','usersPage',c));m.historyDays=730;
   await m.openUserHistory('fixture space');assert.match(calls[0],/fixture%20space\?/);
   assert.equal(m.historySessions[0].down_bytes,123);assert.equal(m.historyTrafficTotals.gaps,1);
   await m.historyPage(1);const first=new URL(calls[0],'https://fixture.test'),second=new URL(calls[1],'https://fixture.test');
-  assert.equal(first.searchParams.get('until'),second.searchParams.get('until'));assert.equal(second.searchParams.get('offset'),'50');
+  assert.equal(first.searchParams.get('days'),'730');assert.equal(first.searchParams.get('until'),null);assert.equal(second.searchParams.get('until'),'100000000');assert.equal(second.searchParams.get('offset'),'50');
   m.closeUserHistory();assert.equal(m.historyData,null);
 });
 
@@ -252,7 +252,7 @@ test('reactive session history ignores obsolete user queries and clears loading 
   const pending=[];
   const {c}=fixture({apiFetch:(url,opts)=>new Promise(resolve=>pending.push({url,signal:opts.signal,resolve}))});
   const m=reactive(model('users','usersPage',c));
-  const result=id=>({ok:true,has_more:false,sessions:[{session_id:id,profile:'fixture',started:100,ended:200,down_bytes:1,up_bytes:2}]});
+  const result=id=>({ok:true,since:0,until:1000,has_more:false,sessions:[{session_id:id,profile:'fixture',started:100,ended:200,down_bytes:1,up_bytes:2}]});
   const old=m.openUserHistory('old');const next=m.openUserHistory('new');
   assert(pending[0].signal.aborted);pending[1].resolve(result('new'));await next;
   pending[0].resolve(result('old'));await old;

@@ -282,6 +282,16 @@ and completed sessions for 30 days. All retention periods are configurable.
 Disabling recording retains existing data; expired rows are pruned only
 while recording is enabled.
 
+VPN and WAN rates retain their measured precision before SQLite aggregation;
+the graph formats the values only for display. Previously quantized history is
+not reconstructed. If the current host snapshot is unavailable, stored history
+and its point inspection remain available; a failed history refresh retains the
+last successful window and marks it as stale.
+
+Settings saves are conditional on the revision read when the dialog was opened.
+If another administrator changes the settings, reload and review the new values
+before saving again. In particular, a stale dialog cannot silently re-enable recording.
+
 Completed session history stores the profile, observed start/end time and
 final byte totals after all session writers have stopped. A crash, full
 telemetry queue or inaccessible database may leave gaps. Existing traffic
@@ -290,6 +300,19 @@ the server. User aggregates reflect sampled increments of persisted counters,
 not billing records. Counter resets are marked as discontinuities. The
 configuration archive excludes the history database; back it up separately
 with a consistent SQLite snapshot.
+
+In **Users → … → Statistics**, select up to 730 days. The initial interval uses
+the server clock and remains fixed during pagination. Daily traffic buckets
+use UTC dates; missing observations are not inferred to be zero. Completed
+session history shows the worker's observation start, whether recording is
+currently confirmed, known dropped records (across all users), and the latest
+known interruption. These diagnostics are best effort: active sessions at
+enable time, unobserved outages and a process crash can cause unknown losses.
+
+**Settings → Diagnostics** shows the actual restart-permission probe timestamp
+and whether the result was cached. A manual recheck becomes available after
+the shared ten-second cooldown. The checks never restart the service or change
+permissions; a stale or incomplete statistics writer is indicated separately.
 
 ### Status
 

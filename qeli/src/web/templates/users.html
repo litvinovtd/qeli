@@ -677,7 +677,7 @@
         </div>
         <div class="flex items-center gap-2">
           <select class="inp inp-fit dui-select dui-select-sm" x-model.number="historyDays" @change="refreshUserHistory()" :aria-label="qeliT('History period')">
-            <option value="1">24 hours</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">365 days</option>
+            <option value="1">24 hours</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">365 days</option><option value="730">730 days</option>
           </select>
           <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="refreshUserHistory()" :disabled="historyLoading">Refresh</button>
         </div>
@@ -686,23 +686,28 @@
         <p x-show="historyLoading" class="qeli-muted" role="status">Loading…</p>
         <p x-show="historyError" class="qeli-notice-inline qeli-tone-critical" role="alert" x-text="qeliT(historyError)"></p>
         <p x-show="historyData && historyData.recording === false" class="qeli-muted">Recording is disabled. Previously recorded history remains available.</p>
+        <p x-show="historyData" class="qeli-caption" x-text="historyRangeLabel" data-i18n-skip></p>
         <section x-show="historyTab==='traffic' && historyData && !historyError">
           <p x-show="!historyTrafficAvailable" class="qeli-muted">Traffic rollups are not available on this server.</p>
           <p x-show="historyTrafficAvailable && !historyTraffic.length" class="qeli-muted">No recorded traffic for this period.</p>
+          <p x-show="historyTrafficAvailable" class="qeli-caption">Observed traffic only. Missing intervals and counter resets may make history incomplete. Accounting and quotas are unchanged.</p>
           <template x-if="historyTraffic.length">
             <div>
               <div class="user-history-totals"><div><span>To client</span><strong x-text="trafficAmount(historyTrafficTotals.down)"></strong></div><div><span>From client</span><strong x-text="trafficAmount(historyTrafficTotals.up)"></strong></div></div>
-              <p class="qeli-caption">Observed traffic only. Missing intervals and counter resets may make history incomplete. Accounting and quotas are unchanged.</p>
               <p x-show="historyTrafficTotals.gaps>0" class="qeli-caption qeli-tone-warning" x-text="qeliTf('Counter discontinuities: {}',historyTrafficTotals.gaps)"></p>
               <table class="qeli-table w-full dui-table dui-table-sm"><thead><tr><th class="tbl-th">Interval</th><th class="tbl-th text-right">To client</th><th class="tbl-th text-right">From client</th></tr></thead>
-                <tbody><template x-for="point in historyTraffic" :key="point.t"><tr><td class="tbl-td" x-text="historyTime(point.t)" data-i18n-skip></td><td class="tbl-td text-right" x-text="trafficAmount(point.down_bytes)"></td><td class="tbl-td text-right" x-text="trafficAmount(point.up_bytes)"></td></tr></template></tbody>
+                <tbody><template x-for="point in historyTraffic" :key="point.t"><tr><td class="tbl-td" x-text="historyBucketTime(point.t)" data-i18n-skip></td><td class="tbl-td text-right" x-text="trafficAmount(point.down_bytes)"></td><td class="tbl-td text-right" x-text="trafficAmount(point.up_bytes)"></td></tr></template></tbody>
               </table>
             </div>
           </template>
         </section>
         <section x-show="historyTab==='sessions' && historyData && !historyError">
-          <p class="qeli-caption">Completed sessions only. Active sessions are shown on the dashboard.</p>
-          <p x-show="!historySessions.length && !historyLoading" class="qeli-muted">No completed sessions for this period.</p>
+          <p class="qeli-caption">Recorded completed sessions only. Sessions already active when recording starts and interruptions may be missing.</p>
+          <p x-show="historyRecordingUnconfirmed" class="qeli-caption qeli-tone-warning">Session recording is not confirmed. History may be incomplete.</p>
+          <p x-show="historyObservedLabel" class="qeli-caption" x-text="historyObservedLabel" data-i18n-skip></p>
+          <p x-show="historyDroppedLabel" class="qeli-caption qeli-tone-warning" x-text="historyDroppedLabel" data-i18n-skip></p>
+          <p x-show="historyGapLabel" class="qeli-caption qeli-tone-warning" x-text="historyGapLabel" data-i18n-skip></p>
+          <p x-show="!historySessions.length && !historyLoading" class="qeli-muted">No recorded completed sessions for this period.</p>
           <div class="overflow-x-auto" x-show="historySessions.length">
             <table class="qeli-table w-full dui-table dui-table-sm"><thead><tr><th class="tbl-th">Profile</th><th class="tbl-th">Started</th><th class="tbl-th">Ended</th><th class="tbl-th text-right">To client</th><th class="tbl-th text-right">From client</th></tr></thead>
               <tbody><template x-for="entry in historySessions" :key="entry.session_id+':'+entry.started+':'+entry.profile"><tr><td class="tbl-td" x-text="entry.profile" data-i18n-skip></td><td class="tbl-td" x-text="historyTime(entry.started)" data-i18n-skip></td><td class="tbl-td" x-text="historyTime(entry.ended)" data-i18n-skip></td><td class="tbl-td text-right" x-text="trafficAmount(entry.down_bytes)"></td><td class="tbl-td text-right" x-text="trafficAmount(entry.up_bytes)"></td></tr></template></tbody>
@@ -995,14 +1000,25 @@ function usersPage() {
 
 
     historyOpen:false, historyUser:'', historyTab:'traffic', historyDays:7, historyData:null,
-    historyLoading:false, historyError:'', historyOffset:0, historyUntil:0, historyReader:null, historySequence:0,
+    historyLoading:false, historyError:'', historyOffset:0, historyUntil:null, historyReader:null, historySequence:0,
     get historySessions(){return this.historyData?.sessions || [];},
     get historyTrafficAvailable(){return !!this.historyData?.traffic;},
     get historyHasMore(){return this.historyData?.has_more === true;},
     get historyPageLabel(){return qeliTf('Page {}',Math.floor(this.historyOffset/50)+1);},
     get historyTraffic(){return this.historyData?.traffic?.points || [];},
+    get historyQuality(){return this.historyData?.session_quality||null;},
+    get historyRecordingUnconfirmed(){return this.historyData?.recording===true&&this.historyQuality?.worker_current!==true;},
+    get historyObservedLabel(){const t=this.historyQuality?.observing_since;return t?qeliTf('Session recording observed since: {}',this.historyTime(t)):'';},
+    get historyDroppedLabel(){const n=this.historyQuality?.dropped_sessions;return n>0?qeliTf('Known missed sessions (all users): {}',n):'';},
+    get historyRangeLabel(){return this.historyData?qeliTf('History range: {} – {}',this.historyTime(this.historyData.since),this.historyTime(this.historyData.until)):'';},
+    get historyGapLabel(){const q=this.historyQuality;return q?.gap_from&&q?.gap_to?qeliTf('Last recording interruption: {} – {}',this.historyTime(q.gap_from),this.historyTime(q.gap_to)):'';},
     get historyTrafficTotals(){return this.historyTraffic.reduce((sum,p)=>({down:sum.down+p.down_bytes,up:sum.up+p.up_bytes,gaps:sum.gaps+p.discontinuities}),{down:0,up:0,gaps:0});},
     historyTime(seconds){return new Date(seconds*1000).toLocaleString(window.qeliLang?.());},
+    historyBucketTime(seconds){
+      const step=this.historyData?.traffic?.step_secs;
+      if(step===86400)return new Date(seconds*1000).toLocaleDateString(window.qeliLang?.(),{timeZone:'UTC'})+' UTC';
+      return this.historyTime(seconds)+(step===3600?' – '+new Date((seconds+step)*1000).toLocaleTimeString(window.qeliLang?.(),{hour:'2-digit',minute:'2-digit'}):'');
+    },
     openUserHistory(username){
       this.closeUserHistory();this.historyUser=username;this.historyOpen=true;
       return this.refreshUserHistory();
@@ -1012,7 +1028,7 @@ function usersPage() {
       this.historyReader?.cancel();this.historyReader=null;this.historyOpen=false;this.historyData=null;this.historyUser='';this.historyLoading=false;this.historyError='';
     },
     refreshUserHistory(){
-      this.historyUntil=Math.floor(Date.now()/1000);this.historyOffset=0;
+      this.historyUntil=null;this.historyOffset=0;
       return this.loadUserHistory(0);
     },
     historyPage(direction){
@@ -1020,23 +1036,24 @@ function usersPage() {
       return this.loadUserHistory(Math.max(0,this.historyOffset+direction*50));
     },
     async loadUserHistory(offset){
-      if(!this.historyOpen || !this.historyUser || ![1,7,30,90,365].includes(this.historyDays))return;
+      if(!this.historyOpen || !this.historyUser || ![1,7,30,90,365,730].includes(this.historyDays))return;
       const owner=this.historyUser, days=this.historyDays, until=this.historyUntil;
       this.historyReader?.cancel();
       const reader=qeliLatestReader();this.historyReader=reader;
       const sequence=++this.historySequence;
       this.historyLoading=true;this.historyError='';this.historyData=null;
       const current=()=>this.historyOpen&&!this.destroyed&&this.historySequence===sequence&&this.historyUser===owner&&this.historyDays===days&&this.historyUntil===until;
-      const query=new URLSearchParams({since:String(Math.max(0,until-days*86400)),until:String(until),limit:'50',offset:String(offset),traffic:'true'});
+      const query=new URLSearchParams({days:String(days),limit:'50',offset:String(offset),traffic:'true'});
+      if(until!==null)query.set('until',String(until));
       const bytes=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
       const time=v=>Number.isSafeInteger(v)&&v>=0&&v<=8640000000000;
       try{
         const reply=await reader.read('api/statistics/sessions/'+encodeURIComponent(owner)+'?'+query,{cache:'no-store'});
         if(!reply.current||!current())return;const r=reply.result;
-        if(!r?.ok||!Array.isArray(r.sessions)||typeof r.has_more!=='boolean'||r.sessions.some(p=>!p||typeof p.session_id!=='string'||typeof p.profile!=='string'||!time(p.started)||!time(p.ended)||p.ended<p.started||!bytes(p.down_bytes)||!bytes(p.up_bytes)))throw Error(r?.error||'Session history unavailable');
+        if(!r?.ok||!time(r.since)||!time(r.until)||r.since>r.until||(until!==null&&r.until!==until)||!Array.isArray(r.sessions)||typeof r.has_more!=='boolean'||r.sessions.some(p=>!p||typeof p.session_id!=='string'||typeof p.profile!=='string'||!time(p.started)||!time(p.ended)||p.ended<p.started||!bytes(p.down_bytes)||!bytes(p.up_bytes)))throw Error(r?.error||'Session history unavailable');
         let traffic=null;
         if(r.traffic&&Array.isArray(r.traffic.points)&&r.traffic.points.every(p=>p&&time(p.t)&&bytes(p.down_bytes)&&bytes(p.up_bytes)&&bytes(p.discontinuities)))traffic=r.traffic;
-        this.historyData={sessions:r.sessions,has_more:r.has_more,recording:r.recording,traffic};this.historyOffset=offset;
+        this.historyData={sessions:r.sessions,has_more:r.has_more,recording:r.recording,traffic,since:r.since,until:r.until,session_quality:r.session_quality};this.historyUntil=r.until;this.historyOffset=offset;
       }catch(e){if(current())this.historyError=e.message||'Session history unavailable';}
       finally{if(this.historySequence===sequence){this.historyReader=null;this.historyLoading=false;}}
     },

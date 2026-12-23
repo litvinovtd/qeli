@@ -56,7 +56,8 @@
             <select aria-label="History period" class="inp inp-compact inp-fit dui-select dui-select-sm dash-period-select" :title="chart.caption" :value="historyPeriod" @change="setHistoryPeriod($event.target.value)"><option value="300">5 min</option><option value="900">15 min</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400">24 hours</option></select>
           </div>
         </div>
-        <p x-show="metricsErr" class="qeli-notice-inline" role="status" x-text="qeliT(systemMetricsErr || historyPeriod === 300 ? 'Metrics unavailable' : 'Statistics history unavailable')"></p>
+        <p x-show="metricsErr" class="qeli-notice-inline" role="status" x-text="qeliT(historyPeriod === 300 ? 'Metrics unavailable' : 'Statistics history unavailable')"></p>
+        <p x-show="historyReadError && !metricsErr" class="qeli-notice-inline" role="status">History refresh failed. Showing previously loaded data.</p>
         <div class="dash-chart-body">
           <div class="dash-chart-axis" aria-hidden="true">
             <template x-for="tick in chart.ticks" :key="tick"><span x-text="tick" data-i18n-skip></span></template>
@@ -172,12 +173,12 @@
     <table role="table" aria-label="Connected Clients" class="qeli-table dash-table w-full responsive-table responsive-sessions dui-table dui-table-sm">
       <thead role="rowgroup">
         <tr role="row">
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sessionSortState('username_asc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('username_asc')" title="Username A–Z"><span>Username</span><span aria-hidden="true" x-text="sessionSortMark('username_asc')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sessionSortState('username_asc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('username_asc')" title="Username A–Z"><span>User</span><span aria-hidden="true" x-text="sessionSortMark('username_asc')"></span></button></th>
           <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sessionSortState('profile_asc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('profile_asc')" title="Profile A–Z"><span>Profile</span><span aria-hidden="true" x-text="sessionSortMark('profile_asc')"></span></button></th>
           <th scope="col" role="columnheader" class="tbl-th">IP Address</th>
           <th scope="col" role="columnheader" class="tbl-th">Peer</th>
           <th scope="col" role="columnheader" class="tbl-th" title="Self-reported by the client, not verified by the server">Client</th>
-          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sessionSortState('uptime_desc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('uptime_desc')" title="Longest online"><span>Uptime</span><span aria-hidden="true" x-text="sessionSortMark('uptime_desc')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sessionSortState('uptime_desc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('uptime_desc')" title="Longest online"><span>Time online</span><span aria-hidden="true" x-text="sessionSortMark('uptime_desc')"></span></button></th>
           <th scope="colgroup" colspan="2" role="columnheader" class="tbl-th dash-traffic-sort-th" :aria-sort="sessionSortState('traffic_desc')"><button type="button" class="dash-sort dash-traffic-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('traffic_desc')" title="Sort by combined sent and received traffic" aria-label="Sort by combined sent and received traffic"><span class="dash-traffic-label">↑ Sent</span><span class="dash-traffic-sort-mark" aria-hidden="true" x-text="sessionSortMark('traffic_desc')"></span><span class="dash-traffic-label">↓ Recv</span></button></th>
           <th scope="col" role="columnheader" class="tbl-th text-right" :aria-sort="sessionSortState('drops_desc')" title="Packets dropped by writer backpressure / rate-limit"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('drops_desc')" title="Most drops"><span>Drop</span><span aria-hidden="true" x-text="sessionSortMark('drops_desc')"></span></button></th>
           <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
@@ -533,7 +534,7 @@ function dashboard() {
     sys: {},
     points: [], historyPeriod:typeof qeliHistoryPeriod==='function'?qeliHistoryPeriod():300, historyStep:1, historyFetchedAt:0, historyValid:false,
     historyEnd:null, historyValueMode:'average', chartHover:null,
-    metricsErr: false,
+    metricsErr: false, historyReadError:false,
     systemMetricsErr: false,
     metricsLoaded: false,
 
@@ -926,7 +927,8 @@ function dashboard() {
       this.loadSequence++; this.metricsSequence++; this.healthSequence++; this.peerSequence++;
       this.statusFresh = false; this.inboundFresh = false; this.profilesKnown = false;
       this.statusAt = this.inboundAt = this.healthAt = null;
-      this.healthRecent = false; this.systemMetricsErr = true; this.metricsErr = true;this.clearChartHover();
+      this.healthRecent = false; this.systemMetricsErr = true;
+      this.metricsErr = !this.historyValid;this.historyReadError=this.historyValid;
       this.healthLoading = false; this.peerLoading = false; this.loading = false;
       this.peerData = null; clearTimeout(this.healthExpiryTimer); clearTimeout(this.dataExpiryTimer);
       this.$dispatch?.('qeli-dashboard-stale');
@@ -979,7 +981,7 @@ function dashboard() {
     setHistoryPeriod(value){
       const period=[300,900,3600,21600,86400].includes(Number(value))?Number(value):300;
       if(period===this.historyPeriod)return;
-      this.historyPeriod=period;this.historyStep=1;this.historyFetchedAt=0;this.historyValid=false;this.historyEnd=null;this.points=[];
+      this.historyPeriod=period;this.historyStep=1;this.historyFetchedAt=0;this.historyValid=false;this.historyReadError=false;this.historyEnd=null;this.points=[];
       this.clearChartHover();
       if(typeof qeliSetHistoryPeriod==='function')qeliSetHistoryPeriod(period);
       this.loadMetrics();
@@ -993,29 +995,33 @@ function dashboard() {
         const period=this.historyPeriod;
         const cadence={300:2000,900:5000,3600:10000,21600:30000,86400:60000}[period]||2000;
         const needHistory=!background||Date.now()-this.historyFetchedAt>=cadence;
-        const [s, m] = await Promise.all([
+        const [systemResult, historyResult] = await Promise.allSettled([
           apiFetch('api/system'),
           needHistory?apiFetch(period===300?'api/metrics':'api/metrics?period='+period):Promise.resolve(null),
         ]);
         if (this.destroyed || sequence !== this.metricsSequence) return;
-        if (s.ok) this.sys = s;
-        if(m!==null){
-          this.historyValid=!!(m.ok&&Array.isArray(m.points)&&(period===300||m.period_secs===period));
+        const s=systemResult.status==='fulfilled'?systemResult.value:null;
+        const m=historyResult.status==='fulfilled'?historyResult.value:null;
+        if (s?.ok) this.sys = s;
+        if(needHistory){
+          const valid=!!(m?.ok&&Array.isArray(m.points)&&(period===300||m.period_secs===period));
+          this.historyReadError=!valid;
           this.historyFetchedAt=Date.now();
-          if(this.historyValid){
+          if(valid){
+            this.historyValid=true;
             this.points=m.points;
             this.historyStep=period===300?1:Number.isSafeInteger(m.step_secs)&&m.step_secs>0&&m.step_secs<=period?m.step_secs:1;
             // Use the server sampler's clock, not the browser clock. Keep
             // the selected window fixed until another history read completes.
-            this.historyEnd=this.validChartTime(s.t)?s.t:null;
-          }else{this.points=[];this.historyEnd=null;}
+            this.historyEnd=this.validChartTime(m.until)?m.until:(s?.ok&&this.validChartTime(s.t)?s.t:null);
+          }
         }
-        this.systemMetricsErr = this.pollingPaused || !s.ok;
-        this.metricsErr = this.pollingPaused || !(s.ok && this.historyValid);
+        this.systemMetricsErr = this.pollingPaused || !s?.ok;
+        this.metricsErr = !this.historyValid;
         this.refreshChartHover();
       } catch {
         if (!this.destroyed && sequence === this.metricsSequence) {
-          this.systemMetricsErr = true; this.metricsErr = true; this.clearChartHover();
+          this.systemMetricsErr = true; this.metricsErr = !this.historyValid; this.historyReadError=true;
         }
       } finally {
         this.metricsPending--;

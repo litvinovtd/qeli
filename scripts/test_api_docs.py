@@ -63,6 +63,23 @@ class ApiDocsTests(unittest.TestCase):
                 html = render_page(self.spec, language, "test")
                 self.assertIn('id="get-api-clients"', html)
                 self.assertIn("restart_id", html)
+                self.assertIn('id="post-api-statistics-settings"', html)
+                self.assertIn('id="get-api-server-restart-advisory"', html)
+
+    def test_statistics_settings_and_history_contract(self):
+        op = self.methods["post", "/api/statistics/settings"]
+        revision = next(p for p in op["parameters"] if p["name"] == "X-Qeli-Revision")
+        self.assertTrue(revision["required"])
+        for language in ("requestEn", "requestRu"):
+            self.assertIn('X-Qeli-Revision: $rev', op["x-qeli-examples"][language])
+        history = self.methods["get", "/api/statistics/sessions/{username}"]
+        period = next(p for p in history["parameters"] if p["name"] == "days")
+        self.assertEqual(period["schema"]["maximum"], 730)
+        for path in ("/api/statistics/settings", "/api/statistics/sessions/{username}"):
+            schema = self.methods["get", path]["responses"]["200"]["content"]["application/json"]["schema"]
+            self.assertIn("session_quality", schema["properties"])
+        advisory = self.methods["get", "/api/server/restart-advisory"]["responses"]["200"]["content"]["application/json"]["schema"]
+        self.assertTrue({"checked_at", "cached", "retry_after_secs"} <= advisory["properties"].keys())
 
     def test_routes_examples_and_schemas(self):
         verify_routes(self.spec)
@@ -130,7 +147,7 @@ class ApiDocsTests(unittest.TestCase):
     def test_kind_table_matches_handlers(self):
         web = ROOT / "qeli/src/web"
         runtime = {
-            kind for file in web.rglob("*.rs")
+            kind for file in [*web.rglob("*.rs"), ROOT / "qeli/src/server/statistics.rs"]
             for kind in re.findall(r'"kind":\s*"([^"]+)"', file.read_text(encoding="utf-8"))
         }
         self.assertTrue(runtime)

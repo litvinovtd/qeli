@@ -257,7 +257,7 @@ const qeliPageSchemas = {
   app:{settingsTab:['statistics','backup','diagnostics']},
   dashboard:{connectionView:['inbound','outbound','peers'],chartView:['vpn','wan','cpu','ram','disk','rss','sessions'],filterProfile:'text',search:'text',sortMode:['username_asc','profile_asc','uptime_desc','traffic_desc','drops_desc'],page:'page',pageSize:[25,50,100],outboundSearch:'text',peerProfile:'text',peerProfilePinned:'bool',peerSearch:'text',peerPath:'text',peerOffset:'page0'},
   transport:{query:'text',statusFilter:['all','attention','active','ready','session_totals_unavailable','unavailable','disabled','unknown']},
-  users:{historyDays:[1,7,30,90,365],historyTab:['traffic','sessions'],search:'text',statusFilter:['','online','offline','unknown','enabled','disabled'],groupFilter:'text',profileFilter:'text',attentionFilter:['','quota','expiring','expired'],sortMode:['online_desc','online_asc','username_asc','username_desc','usage_desc','usage_asc','address_asc','address_desc','bandwidth_desc','bandwidth_asc','lastseen_desc','group_asc','group_desc','profiles_asc','profiles_desc','sessions_desc','sessions_asc','created_desc','created_asc'],page:'page',pageSize:[25,50,100]},
+  users:{historyDays:[1,7,30,90,365,730],historyTab:['traffic','sessions'],search:'text',statusFilter:['','online','offline','unknown','enabled','disabled'],groupFilter:'text',profileFilter:'text',attentionFilter:['','quota','expiring','expired'],sortMode:['online_desc','online_asc','username_asc','username_desc','usage_desc','usage_asc','address_asc','address_desc','bandwidth_desc','bandwidth_asc','lastseen_desc','group_asc','group_desc','profiles_asc','profiles_desc','sessions_desc','sessions_asc','created_desc','created_asc'],page:'page',pageSize:[25,50,100]},
   config:{view:['form','raw'],preferredProfile:'text'},
   logs:{logView:['logs','operations'],operationFilter:'text',operationPage:'page',operationPageSize:[25,50,100],search:'text',maxLines:[100,200,500,1000,2000],selectedLevels:'levels'},
   blocked:{view:['blocks','policy']},
@@ -588,6 +588,7 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
 
   <!-- Personal preferences stay above the connection state and sign-out action. -->
   <footer class="sidebar-footer">
+    <p x-cloak x-show="hostname" class="panel-mobile-host md:hidden qeli-caption" :title="qeliTf('Server hostname: {}', hostname)" x-text="hostname" data-i18n-skip></p>
     <section class="sidebar-console dui-card" aria-label="Interface preferences">
       <div class="sidebar-control-row">
         <span class="sidebar-control-label" id="sidebar-language-label">
@@ -653,14 +654,14 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
 <div class="flex-1 flex flex-col overflow-hidden relative z-10">
   <!-- Topbar — same height as the sidebar brand band (their dividers align). -->
   <header class="panel-topbar flex items-center justify-between px-4 md:px-6 flex-shrink-0 gap-3" style="height:var(--topbar-h);background:var(--chrome-bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)">
-    <div class="flex items-center gap-3 min-w-0">
+    <div class="panel-topbar-title flex items-center gap-3 min-w-0">
       <!-- Drawer toggle — the only way to reach the nav below md, where the sidebar is off-canvas. -->
       <button type="button" class="panel-nav-toggle md:hidden flex-shrink-0 p-1 -ml-1 rounded-lg hover:bg-white/5 dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" aria-controls="panel-sidebar"
               style="color:var(--txt-mut)" @click="sidebarOpen = !sidebarOpen"
               :aria-expanded="sidebarOpen ? 'true' : 'false'" aria-label="Toggle navigation">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
       </button>
-      <h1 class="panel-page-title text-base font-semibold text-white md:truncate" x-text="pageTitle">Dashboard</h1>
+      <h1 class="panel-page-title text-base font-semibold text-white md:truncate" :title="qeliT(pageTitle)" x-text="pageTitle">Dashboard</h1>
       <!-- Server identity stays visible on every authenticated page. It is populated by
            /api/status instead of rendered into the public login page, so the host name is
            not disclosed before authentication. -->
@@ -776,6 +777,7 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
       <div x-show="settingsTab === 'statistics'" class="settings-pane">
         <p x-show="statisticsLoading" class="settings-feedback qeli-muted" role="status">Loading…</p>
         <p x-show="statisticsError" class="settings-feedback qeli-tone-critical" role="alert" x-text="qeliT(statisticsError)"></p>
+        <button x-show="statisticsNeedsReload" type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="statisticsLoading || statisticsSaving" @click="reloadStatisticsSettings()">Reload settings</button>
         <div x-show="statisticsLoaded" class="settings-statistics">
           <div class="settings-toggle-row">
             <div class="settings-toggle-copy">
@@ -826,9 +828,9 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
             <h4>Service readiness</h4>
             <p class="settings-diagnostic-summary" role="status" x-text="diagnosticSummary" data-i18n-skip></p>
           </div>
-          <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost settings-diagnostic-refresh" @click="loadPanelDiagnostics(true)" :disabled="diagnosticLoading" :aria-busy="diagnosticLoading">
+          <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost settings-diagnostic-refresh" @click="loadPanelDiagnostics(true)" :disabled="diagnosticLoading || diagnosticRetrySeconds > 0" :aria-busy="diagnosticLoading">
             <span class="qeli-icon qeli-icon-refresh w-4 h-4" :class="diagnosticLoading ? 'settings-checking' : ''" aria-hidden="true"></span>
-            <span>Check again</span>
+            <span x-text="diagnosticRetrySeconds>0?qeliTf('Check again in {}s',diagnosticRetrySeconds):qeliT('Check again')" data-i18n-skip>Check again</span>
           </button>
         </div>
         <dl class="settings-diagnostic-rows" :aria-busy="diagnosticLoading">
@@ -863,7 +865,7 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
     </div>
     <div class="qeli-dialog-footer">
       <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeSettings()" :disabled="statisticsSaving">Close</button>
-      <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" x-show="settingsTab === 'statistics' && statisticsLoaded" :disabled="statisticsSaving || !statisticsValid" @click="saveStatistics()">Save</button>
+      <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" x-show="settingsTab === 'statistics' && statisticsLoaded" :disabled="statisticsSaving || !statisticsValid || statisticsRevision===null" @click="saveStatistics()">Save</button>
     </div>
   </div>
 </dialog>
@@ -1107,16 +1109,24 @@ function app() {
 
 
     diagnosticReport:null,diagnosticError:'',diagnosticLoading:false,diagnosticReader:null,diagnosticSequence:0,diagnosticCheckedAt:null,
+    diagnosticRetrySeconds:0,diagnosticRetryTimer:null,
     setSettingsTab(tab){
       if(!['statistics','backup','diagnostics'].includes(tab))return;
       const changed=this.settingsTab!==tab;
-      if(tab!=='diagnostics'&&this.diagnosticLoading)this.cancelPanelDiagnostics();
+      if(tab!=='diagnostics'&&changed)this.cancelPanelDiagnostics();
       this.settingsTab=tab;
       if(tab==='diagnostics'&&(changed||!this.diagnosticReport)&&!this.diagnosticLoading)return this.loadPanelDiagnostics();
     },
     cancelPanelDiagnostics(){
       this.diagnosticSequence++;
       this.diagnosticReader?.cancel();this.diagnosticReader=null;this.diagnosticLoading=false;
+      if(this.diagnosticRetryTimer!==null)clearTimeout(this.diagnosticRetryTimer);this.diagnosticRetryTimer=null;this.diagnosticRetrySeconds=0;
+    },
+    startDiagnosticCooldown(seconds){
+      if(this.diagnosticRetryTimer!==null)clearTimeout(this.diagnosticRetryTimer);this.diagnosticRetryTimer=null;
+      this.diagnosticRetrySeconds=Number.isSafeInteger(seconds)&&seconds>0?Math.min(seconds,60):0;
+      const tick=()=>{this.diagnosticRetrySeconds=Math.max(0,this.diagnosticRetrySeconds-1);if(this.diagnosticRetrySeconds)this.diagnosticRetryTimer=setTimeout(tick,1000);else this.diagnosticRetryTimer=null;};
+      if(this.diagnosticRetrySeconds)this.diagnosticRetryTimer=setTimeout(tick,1000);
     },
     get diagnosticSummary(){
       if(this.diagnosticLoading)return this.qeliT('Checking…');
@@ -1160,12 +1170,16 @@ function app() {
       }else if(a?.capability==='missing_systemctl'){
         Object.assign(restart,{value:'systemctl missing',tone:warning,description:'Full restart unavailable: systemctl is missing. Restart Qeli using your service manager.'});
       }
-      const context=[typeof a?.unit==='string'&&a.unit?qeliTf('Service: {}',a.unit):'',typeof a?.user==='string'&&a.user?qeliTf('Service user: {}',a.user):'',restart.meta].filter(Boolean);
+      const checked=Number.isSafeInteger(a?.checked_at)&&a.checked_at>0&&a.checked_at<=8640000000000?qeliTf('Restart permission checked: {}',new Date(a.checked_at*1000).toLocaleString(window.qeliLang?.())):'';
+      const context=[typeof a?.unit==='string'&&a.unit?qeliTf('Service: {}',a.unit):'',typeof a?.user==='string'&&a.user?qeliTf('Service user: {}',a.user):'',restart.meta,checked,a?.cached===true?this.qeliT('Cached result'):''].filter(Boolean);
       restart.meta=context.join(' · ');
       if(stats?.ok===true&&typeof stats.settings?.enabled==='boolean'){
         if(stats.error||stats.settings.enabled&&stats.database_exists===false){
           Object.assign(storage,{value:'Storage error',tone:warning,description:'Statistics storage is not available. Check the server log and the SQLite database.',
             meta:typeof stats.error==='string'?stats.error.slice(0,320):'',href:'logs',linkLabel:'Server log'});
+        }else if(stats.settings.enabled&&stats.session_quality&&(!stats.session_quality.worker_current||stats.session_quality.dropped_sessions>0)){
+          Object.assign(storage,{value:'History may be incomplete',tone:warning,description:'Session recording has not been confirmed or sessions were missed. Check the server log.',
+            meta:stats.session_quality.dropped_sessions>0?qeliTf('Known missed sessions: {}',stats.session_quality.dropped_sessions):'',href:'logs',linkLabel:'Server log'});
         }else if(stats.settings.enabled){
           Object.assign(storage,{value:'Recording enabled',tone:success,description:'Historical metrics and user statistics are recorded in SQLite.'});
         }else{
@@ -1187,7 +1201,7 @@ function app() {
       if(!this.destroyed)this.notify(copied?'Command copied':'Copy failed',copied?'success':'error');
     },
     async loadPanelDiagnostics(refresh=false){
-      if(!this.settingsOpen||this.destroyed||this.diagnosticLoading)return;
+      if(!this.settingsOpen||this.destroyed||this.diagnosticLoading||(refresh&&this.diagnosticRetrySeconds>0))return;
       this.diagnosticReader?.cancel();const reader=qeliLatestReader();this.diagnosticReader=reader;
       // Alpine wraps assigned objects in reactive proxies. A numeric request
       // generation is stable even when the reader's object identity changes.
@@ -1203,6 +1217,7 @@ function app() {
         if(!reply.current||!current())return;
         const [ready,restart,statistics]=reply.result.map(item=>item.status==='fulfilled'?item.value:null);
         this.diagnosticReport={ready,restart:restart?.ok===true?restart:null,statistics};
+        this.startDiagnosticCooldown(restart?.retry_after_secs);
         this.diagnosticCheckedAt=Date.now();
         if(restart?.ok!==true||statistics?.ok!==true||(!ready?.ok&&!ready?.kind))this.diagnosticError='Some diagnostic checks are unavailable.';
       }catch{if(current()){this.diagnosticReport=null;this.diagnosticCheckedAt=Date.now();this.diagnosticError='Some diagnostic checks are unavailable.';}}
@@ -1212,6 +1227,7 @@ function app() {
     settingsOpen:false, settingsTab:'statistics',
     statisticsDraft:{enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30},
     statisticsLoaded:false,statisticsLoading:false,statisticsSaving:false,statisticsError:'',statisticsSaved:false,statisticsSequence:0,statisticsBaseline:null,
+    statisticsRevision:null,statisticsNeedsReload:false,
     get statisticsValid(){
       const d=this.statisticsDraft, limites={raw_hours:24,minute_days:90,five_minute_days:730,user_five_minute_days:90,user_daily_days:730,session_days:730};
       return typeof d.enabled==='boolean' && Object.entries(limites).every(([key,max])=>Number.isInteger(d[key])&&d[key]>=1&&d[key]<=max);
@@ -1222,18 +1238,23 @@ function app() {
       this.sidebarOpen=false;this.settingsOpen=true;
       this.cancelPanelDiagnostics();this.diagnosticReport=null;this.diagnosticCheckedAt=null;this.diagnosticError='';
       if(this.settingsTab==='diagnostics')this.loadPanelDiagnostics();
-      this.statisticsSaved=false;this.statisticsLoaded=false;this.statisticsError='';this.statisticsLoading=true;
+      this.statisticsSaved=false;this.statisticsLoaded=false;this.statisticsError='';this.statisticsLoading=true;this.statisticsRevision=null;this.statisticsNeedsReload=false;
       try{
         const r=await apiFetch('api/statistics/settings');
         if(this.destroyed||sequence!==this.statisticsSequence)return;
         if(!r.ok||!r.settings){this.statisticsError='Statistics settings unavailable on this server';return;}
         this.statisticsDraft={...this.statisticsDraft,...r.settings};
         this.statisticsLoaded=true;this.statisticsBaseline=qeliStamp(this.statisticsDraft);
-        this.statisticsError=r.error?'Statistics storage unavailable':'';
+        this.statisticsRevision=Number.isSafeInteger(r.revision)&&r.revision>=0?r.revision:null;
+        this.statisticsNeedsReload=this.statisticsRevision===null;
+        this.statisticsError=r.error?'Statistics storage unavailable':this.statisticsNeedsReload?'Statistics settings revision required. Reload before saving.':'';
       }catch{if(sequence===this.statisticsSequence)this.statisticsError='Statistics settings unavailable on this server';}
       finally{if(sequence===this.statisticsSequence)this.statisticsLoading=false;}
     },
     statisticsDirty(){return this.settingsOpen&&this.statisticsBaseline!==null&&qeliStamp(this.statisticsDraft)!==this.statisticsBaseline;},
+    async reloadStatisticsSettings(){
+      if(!this.statisticsLoading&&!this.statisticsSaving&&await qeliMayDiscard(this.statisticsDirty()))return this.openSettings();
+    },
     hasUnsavedChanges(){return this.statisticsDirty()||this.statisticsSaving;},
     async closeSettings(){
       const sequence=this.statisticsSequence;
@@ -1244,14 +1265,14 @@ function app() {
       }
     },
     async saveStatistics(){
-      if(!this.statisticsLoaded||!this.statisticsValid||this.statisticsSaving)return;
+      if(!this.statisticsLoaded||!this.statisticsValid||this.statisticsSaving||this.statisticsRevision===null)return;
       this.statisticsSaving=true;this.statisticsError='';this.statisticsSaved=false;
       try{
-        const r=await apiFetch('api/statistics/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.statisticsDraft)});
+        const r=await apiFetch('api/statistics/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Qeli-Revision':String(this.statisticsRevision)},body:JSON.stringify(this.statisticsDraft)});
         if(this.destroyed)return;
-        if(r.ok&&r.settings){this.statisticsDraft=r.settings;this.statisticsBaseline=qeliStamp(this.statisticsDraft);this.statisticsSaved=true;this.$dispatch('qeli-statistics-change');this.$dispatch('notify',{msg:'Statistics settings saved',type:'success'});}
-        else{this.statisticsError=r.error||'Could not save statistics settings';if(r.confirmation_unknown)this.statisticsLoaded=false;}
-      }catch{this.statisticsError='Statistics settings unavailable';this.statisticsLoaded=false;}
+        if(r.ok&&r.settings&&Number.isSafeInteger(r.revision)&&r.revision>=0){this.statisticsDraft=r.settings;this.statisticsRevision=r.revision;this.statisticsBaseline=qeliStamp(this.statisticsDraft);this.statisticsSaved=true;this.$dispatch('qeli-statistics-change');this.$dispatch('notify',{msg:'Statistics settings saved',type:'success'});}
+        else{this.statisticsError=r.error||'Could not save statistics settings';if(r.kind==='statistics_revision_conflict'||r.kind==='statistics_revision_required'||r.confirmation_unknown||r.ok){this.statisticsRevision=null;this.statisticsNeedsReload=true;}}
+      }catch{this.statisticsError='Statistics settings unavailable';this.statisticsRevision=null;this.statisticsNeedsReload=true;}
       finally{this.statisticsSaving=false;}
     },
     dashboardResources: [], dashboardChart: 'vpn',

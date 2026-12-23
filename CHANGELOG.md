@@ -8,6 +8,13 @@
 
 ### Русский
 
+- **Панель, итоги аудита:** сохранение точности VPN/WAN до агрегации,
+  независимая загрузка текущих метрик и истории, защита настроек статистики
+  от перезаписи устаревшим диалогом. История пользователей до 730 дней по
+  времени сервера, диагностика полноты записи сессий, пропусков и перерывов.
+  Учёт трафика и квоты не изменены. Диагностика перезапуска показывает время
+  фактической проверки, кеш и интервал повторной проверки; исправлены мобильный
+  хедер, заголовки таблицы подключений и кеширование ресурсов по хешу содержимого.
 - **Панель:** вкладка диагностики переработана в компактный список проверок
   со статусами, временем последней проверки и пояснениями рядом с каждой
   службой. Команды, ссылки и рекомендации располагаются у соответствующей
@@ -166,6 +173,13 @@
 
 ### English
 
+- **Panel audit:** preserve VPN/WAN rate precision before aggregation;
+  decouple live metrics from history; protect statistics settings against stale
+  writes. User history supports 730-day, server-clock-based windows and reports
+  session recording health, known losses and interruptions. Traffic accounting
+  and quotas are unchanged. Restart diagnostics report the actual probe time,
+  cached result and recheck cooldown; mobile headers, session table headings and
+  content-hashed asset cache keys are corrected.
 - **Panel:** redesigned Settings diagnostics as a compact check list with
   per-service statuses, last check time and contextual recovery guidance,
   commands and links. Disabled statistics recording is a neutral status.

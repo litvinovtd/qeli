@@ -22,7 +22,7 @@ const account = {username:'fixture-user',enabled:true,revision,profiles:['fixtur
 const outbound = {name:'fixture-out',server:'192.0.2.1:443',proto:'udp',mode:'fake-tls',dev:'vpn1',autostart:true,connected:true,config_available:true,revision,state:'up',running_wire:{proto:'udp',mode:'fake-tls'},tun_ip:'10.0.0.2',diagnostics:{state:'up',ts_ms:Date.now(),stats:{tx_bytes:10,rx_bytes:20},plan:{tunnel_address:'10.0.0.2'}}};
 const block = {ip:'192.0.2.99',unblock_in_secs:120,attempts:5};
 const settings = {enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30};
-const healthyRestart={ok:true,capability:'authorized',unit:'qeli.service'};
+const healthyRestart={ok:true,capability:'authorized',unit:'qeli.service',checked_at:now-5,cached:true,retry_after_secs:2};
 let restartFixture=healthyRestart;
 const lockout = {enabled:true,max_attempts:5,window_secs:60,lockout_secs:300};
 const config = {profiles:[profile],auth:{},web:{},logging:{level:'info'},firewall:'managed'};
@@ -77,8 +77,8 @@ function response(url,method) {
   if(p==='/api/usage/summary')return {ok:true,total_down:100,total_up:50};
   if(p==='/api/blocked')return {ok:true,vpn_available:true,blocked:{vpn:[block],panel:[]}};
   if(p==='/api/blocked/settings')return {ok:true,revision,settings:{vpn:lockout,panel:lockout}};
-  if(p==='/api/statistics/settings')return {ok:true,settings};
-  if(p.startsWith('/api/statistics/sessions/'))return {ok:true,recording:false,has_more:false,sessions:[{session_id:'fixture',profile:profile.name,started:now-60,ended:now,down_bytes:10,up_bytes:20}],traffic:{points:[]}};
+  if(p==='/api/statistics/settings')return {ok:true,settings,revision:0};
+  if(p.startsWith('/api/statistics/sessions/'))return {ok:true,since:now-7*86400,until:Number(url.searchParams.get('until')||now),recording:false,has_more:false,sessions:[{session_id:'fixture',profile:profile.name,started:now-60,ended:now,down_bytes:10,up_bytes:20}],traffic:{points:[]}};
   if(p==='/api/ready')return {ok:true,worker_ok:true,worker_pid:123,enabled_profiles:true};
   if(p==='/api/server/restart-advisory')return restartFixture;
   if(p==='/api/notify')return {ok:true,revision,config:{server_name:'fixture',telegram_enabled:false,telegram_token_set:false,telegram_chat_id:'',webhook_enabled:false,webhook_url:''}};
@@ -219,6 +219,11 @@ async function interact(page,name) {
     assert.equal(await modal.locator('.settings-diagnostic-row').count(),3);
     assert.match(await workerCheck.innerText(),/Ready/);
     assert.match(await restartCheck.innerText(),/Restart permitted/);
+    await restartCheck.locator('.settings-diagnostic-meta').first().waitFor({state:'visible'});
+    assert.match(await restartCheck.innerText(),/Restart permission checked:/);
+    assert.match(await restartCheck.innerText(),/Cached result/);
+    assert.match(await action(page,'loadPanelDiagnostics(true)').innerText(),/Check again in [12]s/);
+    assert.equal(await action(page,'loadPanelDiagnostics(true)').isEnabled(),false);
     assert.match(await storageCheck.innerText(),/Recording disabled/);
     assert.equal(await storageCheck.locator('.settings-diagnostic-value.qeli-tone-unknown').count(),1);
     assert.match(await modal.locator('.settings-diagnostic-summary').innerText(),/Updated:/);
@@ -228,6 +233,7 @@ async function interact(page,name) {
       await modal.screenshot({path:process.env.QELI_DIAGNOSTIC_SCREENSHOT.replace(/\.png$/,'.ready.png')});
       await page.evaluate(()=>setQeliLang('en'));
     }
+    await page.waitForFunction(()=>!document.querySelector('[aria-labelledby="qeli-settings-title"] [\\@click="loadPanelDiagnostics(true)"]').disabled);
     assert(await action(page,'loadPanelDiagnostics(true)').isEnabled());
     restartFixture={ok:true,capability:'unknown',reason:'polkit_unavailable',exit_code:127,unit:'qeli.service'};
     await click(page,'loadPanelDiagnostics(true)');
@@ -326,6 +332,9 @@ async function interact(page,name) {
     const history=await dialog(page,'qeli-user-history-title');
     await page.waitForFunction(()=>!Alpine.$data(document.querySelector('[x-data="usersPage"]')).historyLoading);
     assert.equal(await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).historySessions.length),1);
+    await history.locator('select').first().selectOption('730');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.historyLoading&&m.historyDays===730&&m.historyData;});
+    assert.equal(await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).historyUntil),now);
     await closeDialog(page,history);
     await page.locator('.row-menu-trigger').first().click();
     await click(page,"runUserMenuAction(u, 'limit', $event)");await closeDialog(page,await dialog(page,'qeli-usage-editor-title'));
@@ -416,6 +425,14 @@ async function main(){
       console.log('PAGE',name,'dialogs',await page.locator('dialog').count(),'buttons',await page.locator('button').count());
       try{await checkDisabledBindings(page);await interact(page,name);await checkDisabledBindings(page);console.log('INTERACT',name,'PASS');}
       catch(error){errors.push({page:name,error:'Interaction: '+error.message});}
+      if(['users','config','blocked'].includes(name)){
+        await page.setViewportSize({width:390,height:844});
+        await page.evaluate(()=>setQeliLang('ru'));
+        const title=page.locator('.panel-page-title');
+        assert(await title.evaluate(el=>getComputedStyle(el).whiteSpace==='nowrap'&&el.clientHeight<32),'mobile title stays on one line');
+        assert.equal(await page.locator('.panel-topbar .server-host-badge').isVisible(),false);
+        await page.evaluate(()=>setQeliLang('en'));
+      }
       await page.close();
     }
     console.log('unhandled fixture routes:',[...unhandled].join(', ')||'none');
