@@ -28,8 +28,11 @@ class Connection:
 
 class RouterToolchainTests(unittest.TestCase):
     def invoke(self, connection, targets=("aarch64-unknown-linux-musl",)):
-        with patch.object(policy,"LabConnection",return_value=connection):
-            return policy.ensure_router_toolchain(Mock(),targets)
+        client = Mock()
+        with patch.object(policy,"LabConnection",return_value=connection) as lab:
+            result = policy.ensure_router_toolchain(client,targets)
+            lab.assert_called_once_with(client,policy.native_environment())
+            return result
 
     def test_stable_and_all_targets_use_pins_and_nightly_only_for_mips(self):
         for targets in [("aarch64-unknown-linux-musl",),tuple(policy.TARGETS)]:
@@ -70,8 +73,8 @@ class RouterToolchainTests(unittest.TestCase):
                 self.assertNotIn("cargo +1.97.0 install --list",c.commands)
 
     def test_target_add_failure_and_false_success_are_rejected(self):
-        query="export PATH=/root/.cargo/bin:$PATH; rustup target list --toolchain 1.97.0 --installed"
-        install="export PATH=/root/.cargo/bin:$PATH; rustup target add --toolchain 1.97.0 aarch64-unknown-linux-musl"
+        query="rustup target list --toolchain 1.97.0 --installed"
+        install="rustup target add --toolchain 1.97.0 aarch64-unknown-linux-musl"
         for value in ["",RuntimeError("target add failed")]:
             c=Connection({query:"",install:value})
             with self.assertRaises(RuntimeError):self.invoke(c)

@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 import shlex
-from native_lab import LabConnection, ensure_rust_targets
+from native_lab import LabConnection, ensure_rust_targets, native_environment
 from native_repro import (DEFAULT_RUST_TOOLCHAIN, DEFAULT_ZIG_VERSION,
                           DEFAULT_CARGO_ZIGBUILD_VERSION)
 
@@ -53,7 +53,7 @@ def ensure_router_toolchain(client, targets):
     selected = tuple(targets)
     if not selected or any(target not in TARGETS for target in selected):
         raise ValueError("unsupported router toolchain targets")
-    connection = LabConnection(client)
+    connection = LabConnection(client, native_environment())
     zig = connection.checked("zig version", "router Zig version", timeout=30)
     if zig != ROUTER_ZIG:
         raise RuntimeError(f"router Zig must be {ROUTER_ZIG}, found {zig!r}")

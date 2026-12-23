@@ -1,7 +1,7 @@
 """⚠️  MAINTAINER-INTERNAL — NOT the way to build qeli for OpenWrt yourself.
 
-This script cross-builds on a PRIVATE lab host over SSH (`LAB_SRV`, creds from
-`QELI_LAB_PASS`); it only works on the maintainer's network. If you ran it and got
+This script cross-builds on a PRIVATE lab host over SSH (`LAB_BUILD`, SSH key from
+`QELI_LAB_SSH_KEY`); it only works on the maintainer's network. If you ran it and got
 `Error reading SSH protocol banner` / a connection error, that is why — you are not on
 that host's network. To build the OpenWrt client:
   • from source: OpenWrt SDK/buildroot + the package `Makefile` (rust feed):
@@ -11,7 +11,7 @@ that host's network. To build the OpenWrt client:
   See docs/eng/manuals/OPENWRT-INSTALL.md.
 
 Cross-build the qeli CLIENT-only binary for the common OpenWrt arches, on the
-lab build host (.10) via cargo-zigbuild — same toolchain as build_keenetic.py.
+dedicated lab build VM via cargo-zigbuild — same toolchain as build_keenetic.py.
 
 These prebuilt binaries are for hand-install / packing a per-arch .ipk without the
 full OpenWrt SDK. The proper from-source build is the package `Makefile` (rust feed).
@@ -22,7 +22,7 @@ full OpenWrt SDK. The proper from-source build is the package `Makefile` (rust f
   armv7-unknown-linux-musleabihf — older ARMv7 routers (ipq40xx, mvebu v7)
 
 MIPS uses `client-bin` without `ring`. ARM and x86_64 also enable `experimental-peer-client`.
-Creds from QELI_LAB_PASS. Run:  python qeli-openwrt/build/build_openwrt.py [--sync] [arch]
+SSH key from QELI_LAB_SSH_KEY. Run:  python qeli-openwrt/build/build_openwrt.py [--sync] [arch]
 """
 import argparse
 import os
@@ -36,7 +36,8 @@ from ssh_command import run_ssh_command
 from router_toolchain import ARCH_TARGETS, ensure_router_toolchain, router_build_command
 from router_source import (sync_router_source, require_router_source_ready,
                            create_router_checkout, restrict_router_crate_types as restrict_crate_types)
-from lab_common import connect, LAB_SRV  # noqa: E402
+from lab_common import connect, LAB_BUILD
+from native_lab import native_environment  # noqa: E402
 
 REMOTE_ROOT = None
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -79,7 +80,7 @@ def ensure_toolchain(c, targets):
 def build(c, arch, tgt):
     print(f"### {arch} ({tgt})")
     cmd = router_build_command(REMOTE_ROOT, tgt, BIN)
-    rc, out = run(c, cmd, t=1800)
+    rc, out = run(c, native_environment() + cmd, t=1800)
     print(tail(out, 20))
     print(f"{arch} rc: {rc}")
     if rc == 0:
@@ -100,10 +101,10 @@ def main():
     args = parser.parse_args()
     targets = {args.arch: TARGETS[args.arch]} if args.arch else TARGETS
     try:
-        c = connect(LAB_SRV)
+        c = connect(LAB_BUILD)
     except Exception as e:
         sys.exit(
-            f"\ncannot reach the maintainer's private build host {LAB_SRV[0]}: {type(e).__name__}: {e}\n\n"
+            f"\ncannot reach the maintainer's private build host {LAB_BUILD[0]}: {type(e).__name__}: {e}\n\n"
             "This is a MAINTAINER-INTERNAL helper — it cross-builds on a private lab host over SSH,\n"
             "it is NOT how you build qeli for OpenWrt yourself. To build the OpenWrt client:\n"
             "  * from source: OpenWrt SDK/buildroot + the package Makefile (rust feed):\n"

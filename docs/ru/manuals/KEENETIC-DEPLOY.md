@@ -449,7 +449,7 @@ wrapper; настоящий router integration исключён. См. [Q31](../
 
 ## Проверка host-сборки для мейнтейнера
 
-`python scripts/keenetic_verify.py` использует `QELI_LAB_PASS`, необязательные `QELI_LAB_SERVER` (default10.66.116.11) и `QELI_LAB_USER` (defaultroot). Сборка идёт в новом приватном `/var/tmp/qeli-keenetic-verify.*` с собственным target, locked dependencies и одной compiler job; сервисы продолжают работать. Напечатанный каталог сохраняется для разбора, после использования его нужно удалить. Exit0 означает успех host build/tests/Clippy/graph/ELF/hash; exit1 — verification/connect/close failure; exit2 — нет credentials. Host success не подтверждает MIPS/ARM ABI или firmware. [Подробности аудита](../reports/audit-0.8.2/AUDIT-Q31-OPENWRT-CONTROLS.md).
+`python scripts/keenetic_verify.py` использует `QELI_LAB_SSH_KEY` (по умолчанию `~/.ssh/id_ed25519`), необязательные `QELI_LAB_BUILD` (VM302 по умолчанию) и `QELI_LAB_USER` (по умолчанию `root`). Сборка идёт в новом приватном `/var/tmp/qeli-keenetic-verify.*` с собственным target, locked dependencies и одной compiler job; сервисы продолжают работать. Напечатанный каталог сохраняется для разбора, после использования его нужно удалить. Exit0 означает успех host build/tests/Clippy/graph/ELF/hash; exit1 — ошибка проверки, подключения или закрытия соединения. Host success не подтверждает MIPS/ARM ABI или firmware. [Подробности аудита](../reports/audit-0.8.2/AUDIT-Q31-OPENWRT-CONTROLS.md).
 
 
 ## Владелец gateway через INI-парсер ядра

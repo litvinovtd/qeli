@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 import router_release_gate as gate
+from lab_common import LAB_BUILD
 from test_router_artifact import elf_fixture
 
 ROOT = '/var/tmp/qeli-router-openwrt-ABC123'
@@ -157,26 +158,31 @@ class BuildGateTests(GitFixture, unittest.TestCase):
 
 
 class PreflightCallerTests(unittest.TestCase):
-    def execute_gate(self, credential='fixture-only', build_error=None, connect_error=None, close_error=None, snapshot_error=None):
+    def execute_gate(self, credential='fixture-only', build_error=None, connect_error=None, close_error=None, snapshot_error=None, key_available=False):
         path=Path(__file__).with_name('release_preflight.py')
         tree=ast.parse(path.read_text())
         nodes=[]
         for node in next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="main").body:
             if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='lab_pass' for t in node.targets):nodes.append(node)
-            elif isinstance(node,ast.If) and isinstance(node.test,ast.UnaryOp) and isinstance(node.test.operand,ast.Name) and node.test.operand.id=='lab_pass':nodes.append(node)
+            elif isinstance(node,ast.If) and any(isinstance(n,ast.Name) and n.id=='lab_pass' for n in ast.walk(node.test)):nodes.append(node)
         self.assertEqual(len(nodes),2)
         connection=Mock();connection.close.side_effect=close_error
         connect=Mock(return_value=connection,side_effect=connect_error)
         verify=Mock(return_value={'source_commit':'fixture','remote_root':ROOT,'archive_sha256':'0'*64,
             'results':[{'arch':'armv7','status':'PASS','artifact_sha256':'1'*64}]},side_effect=build_error)
-        namespace={'os':os,'ROOT':'fixture','source_commit':'fixture','failures':[],'connect_lab':connect,'verify_router_release':verify}
-        with patch.dict(os.environ,{'QELI_LAB_PASS':credential},clear=True),patch.object(gate,'committed_crate_archive',return_value=('fixture',b''),side_effect=snapshot_error),contextlib.redirect_stdout(io.StringIO()):
+        namespace={'os':os,'ROOT':'fixture','source_commit':'fixture','failures':[],'connect_lab':connect,'verify_router_release':verify,
+                   'lab_ssh_key':lambda: 'fixture-key','LAB_BUILD':LAB_BUILD}
+        with patch.dict(os.environ,{'QELI_LAB_PASS':credential},clear=True),patch.object(os.path,'isfile',return_value=key_available),patch.object(gate,'committed_crate_archive',return_value=('fixture',b''),side_effect=snapshot_error),contextlib.redirect_stdout(io.StringIO()):
             exec(compile(ast.Module(body=nodes,type_ignores=[]),str(path),'exec'),namespace)
         return namespace['failures'],connect,connection,verify
 
     def test_disabled_optional_gate_does_not_connect(self):
         errors,connect,connection,_=self.execute_gate(credential='')
         self.assertEqual(errors,[]);connect.assert_not_called();connection.close.assert_not_called()
+
+    def test_key_only_connects_to_build_vm(self):
+        errors,connect,connection,_=self.execute_gate(credential='',key_available=True)
+        self.assertEqual(errors,[]);connect.assert_called_once_with(*LAB_BUILD,'');connection.close.assert_called_once()
 
     def test_dirty_snapshot_refuses_before_connecting(self):
         errors,connect,connection,verify=self.execute_gate(snapshot_error=RuntimeError('dirty source'))

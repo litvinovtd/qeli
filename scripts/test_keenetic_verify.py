@@ -107,10 +107,11 @@ class MainTests(unittest.TestCase):
             redirect.__enter__();self.addCleanup(redirect.__exit__,None,None,None)
     def test_success_returns_zero_and_closes_connection(self):
         self.assertEqual(gate.main(),0);self.connection.close.assert_called_once()
-        self.connect_lab.assert_called_once_with('10.66.116.11','root','test-only credential')
+        self.connect_lab.assert_called_once_with(gate.LAB_BUILD[0],'root','test-only credential')
         self.assertIn('PASS',self.output.getvalue())
-    def test_missing_password_returns_two_without_connection(self):
-        os.environ.pop('QELI_LAB_PASS');self.assertEqual(gate.main(),2);self.connect_lab.assert_not_called()
+    def test_missing_password_uses_build_vm_key(self):
+        os.environ.pop('QELI_LAB_PASS');self.assertEqual(gate.main(),0)
+        self.connect_lab.assert_called_once_with(gate.LAB_BUILD[0],'root','')
     def test_connection_failure_returns_one_without_verification(self):
         self.connect_lab.side_effect=RuntimeError('cannot connect')
         self.assertEqual(gate.main(),1);self.verify.assert_not_called()
@@ -124,7 +125,7 @@ class MainTests(unittest.TestCase):
         self.verify.side_effect=RuntimeError('build failed');self.connection.close.side_effect=IOError('close failed')
         self.assertEqual(gate.main(),1);self.assertIn('build failed',self.output.getvalue());self.assertIn('close failed',self.output.getvalue())
     def test_explicit_host_user_are_forwarded(self):
-        os.environ.update(QELI_LAB_SERVER='fixture.invalid',QELI_LAB_USER='builder')
+        os.environ.update(QELI_LAB_BUILD='fixture.invalid',QELI_LAB_USER='builder')
         self.assertEqual(gate.main(),0);self.connect_lab.assert_called_once_with('fixture.invalid','builder','test-only credential')
 
 if __name__=='__main__':unittest.main()

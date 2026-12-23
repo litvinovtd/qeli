@@ -1,17 +1,18 @@
-"""Разведка тулчейна на лаб-сервере .10 под Фазу 2 (кросс-сборка Keenetic).
+"""Разведка тулчейна на сборочной VM302 под Фазу 2 (кросс-сборка Keenetic).
 
 Печатает инвентарь: rustup-тулчейны/таргеты, nightly + rust-src (нужны для
 tier-3 mipsel через -Zbuild-std), zig/cargo-zigbuild и поддержку zig'ом
 mipsel/aarch64 linux-musl. По выхлопу решаем: zigbuild для обеих арок или
 OpenWrt SDK для mipsel.
 
-Креды из QELI_LAB_PASS. Запуск:
-    $env:QELI_LAB_PASS="..."; python scripts/keenetic_toolchain_probe.py
+SSH-ключ из QELI_LAB_SSH_KEY. Запуск:
+    python scripts/keenetic_toolchain_probe.py
 """
 import os, sys
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, os.path.dirname(__file__))
-from lab_common import connect, run, LAB_SRV
+from lab_common import connect, run, LAB_BUILD
+from native_lab import native_environment
 from router_toolchain import ROUTER_RUST, ROUTER_NIGHTLY
 
 def installed_probe(pin, command):
@@ -39,12 +40,12 @@ CMDS = [
 
 
 def main():
-    c = connect(LAB_SRV)
+    c = connect(LAB_BUILD)
     try:
-        print("Подключено к", LAB_SRV[0], "\n")
+        print("Подключено к", LAB_BUILD[0], "\n")
         for label, cmd in CMDS:
             print(f"### {label}")
-            print(run(c, cmd, timeout=60))
+            print(run(c, native_environment() + cmd, timeout=60))
             print()
     finally:
         c.close()

@@ -55,6 +55,23 @@ class RouterBuildTests(unittest.TestCase):
             module.main()
         return client, changes
 
+    def test_both_build_helpers_connect_to_dedicated_vm(self):
+        for module in MODULES:
+            with self.subTest(module=module.__name__):
+                _, changes = self.invoke_main(module, ["aarch64"])
+                changes["connect"].assert_called_once_with(module.LAB_BUILD)
+
+    def test_router_cross_build_uses_pinned_lab_environment(self):
+        for module in MODULES:
+            with self.subTest(module=module.__name__), \
+                    patch.object(module, 'REMOTE_ROOT', '/var/tmp/qeli-router-openwrt-ABC123'), \
+                    patch.object(module, 'run', return_value=(17, 'fixture failure')) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                client = Mock()
+                self.assertEqual(module.build(client, 'aarch64', module.TARGETS['aarch64']), 17)
+                self.assertIs(run.call_args.args[0], client)
+                self.assertTrue(run.call_args.args[1].startswith(module.native_environment()))
+
     def test_model_build_no_longer_publishes_separate_legal_archive(self):
         import native_licenses
         with patch.object(native_licenses, 'export_bundle_zip', side_effect=AssertionError('No sidecar archive')):

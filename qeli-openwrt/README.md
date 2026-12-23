@@ -883,9 +883,24 @@ SDK и глобальные настройки не изменялись.
 feed. CI точного среза, проверки архитектур и строгая проверка архива обязательны.
 
 
-### 0.8.8 candidate source pin
+### 0.8.8 candidate source pin after the core audit
 
-The feed pins `9bee388722a2b6fc4024b56f2d1c4e46e1c99667`. Two stock OpenWrt SDK 24.10.4 Git exports with
+The feed pins `8740796bc3868b0058036593ecf8bdbdec1f91e1`, including the PMTU,
+GSO and statistics fixes. Two SDK 24.10.4 Git exports through distinct private
+mirror URLs produced the same `qeli-0.8.8.tar.zst` (37,585,417 bytes), SHA-256
+`1c93171ea213e29d08ac5586801f12986f7de9713af7d548ea5b4f5ac304ba7a`.
+SDK `prepare` matched all 4,036 tracked files with the pinned commit. The
+committed recipe passed the source gate against the actual archive. This evidence
+covers source export and preparation; SDK compilation and router runtime require
+separate verification. The public source URL is unchanged.
+
+Рецепт закреплён на срезе после аудита ядра. Два экспорта SDK дали одинаковый
+архив, а `prepare` подтвердил соответствие 4036 файлов закреплённому коммиту.
+Проверка source gate прошла. Отдельно проверяются компиляция SDK и работа на роутере.
+
+### Previous 0.8.8 candidate source pin
+
+The feed previously pinned `9bee388722a2b6fc4024b56f2d1c4e46e1c99667`. Two stock OpenWrt SDK 24.10.4 Git exports with
 empty download directories and distinct private mirror URLs produced the
 same `qeli-0.8.8.tar.zst` (37,407,055 bytes), SHA-256
 `3ecc4c70bf65c96bff0dd22d9d4cdc643a3430141fa0de98081927e2d6cbd9ad`. SDK `prepare` matched all 3,961 tracked
