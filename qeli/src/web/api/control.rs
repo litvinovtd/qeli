@@ -424,7 +424,8 @@ fn advisory_response(report: &Value, age: std::time::Duration, cached: bool) -> 
     let remaining = ADVISORY_MIN_REFRESH.saturating_sub(age);
     let mut response = report.clone();
     response["cached"] = json!(cached);
-    response["retry_after_secs"] = json!(remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0));
+    response["retry_after_secs"] =
+        json!(remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0));
     response
 }
 
@@ -441,7 +442,11 @@ pub async fn restart_advisory(
     let mut report = inspect_restart_advisory().await;
     report["checked_at"] = json!(crate::server::usage::now_unix().max(0) as u64);
     *cached = Some((std::time::Instant::now(), report.clone()));
-    Ok(Json(advisory_response(&report, std::time::Duration::ZERO, false)))
+    Ok(Json(advisory_response(
+        &report,
+        std::time::Duration::ZERO,
+        false,
+    )))
 }
 
 async fn inspect_restart_advisory() -> Value {
@@ -739,12 +744,15 @@ mod tests {
         assert!(!advisory_cache_fresh(Duration::from_secs(10), true));
         assert!(advisory_cache_fresh(Duration::from_secs(10), false));
         assert!(!advisory_cache_fresh(Duration::from_secs(60), false));
-        let original=serde_json::json!({"ok":true,"checked_at":1234});
-        let cached=super::advisory_response(&original,Duration::from_millis(3300),true);
-        assert_eq!(cached["checked_at"],1234);
-        assert_eq!(cached["cached"],true);
-        assert_eq!(cached["retry_after_secs"],7);
-        assert_eq!(super::advisory_response(&original,Duration::from_secs(11),true)["retry_after_secs"],0);
+        let original = serde_json::json!({"ok":true,"checked_at":1234});
+        let cached = super::advisory_response(&original, Duration::from_millis(3300), true);
+        assert_eq!(cached["checked_at"], 1234);
+        assert_eq!(cached["cached"], true);
+        assert_eq!(cached["retry_after_secs"], 7);
+        assert_eq!(
+            super::advisory_response(&original, Duration::from_secs(11), true)["retry_after_secs"],
+            0
+        );
     }
 
     #[test]

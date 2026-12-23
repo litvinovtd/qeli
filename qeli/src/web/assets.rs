@@ -20,7 +20,9 @@ const THEME_JS: &str = include_str!("assets/theme.js");
 /// including boundaries, once per process; equal-length edits also invalidate.
 pub fn asset_ver() -> String {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    VERSION.get_or_init(|| content_version(&[APP_CSS, ALPINE_JS, I18N_JS, THEME_JS, FONT_CSS])).clone()
+    VERSION
+        .get_or_init(|| content_version(&[APP_CSS, ALPINE_JS, I18N_JS, THEME_JS, FONT_CSS]))
+        .clone()
 }
 
 fn content_version(assets: &[&str]) -> String {
@@ -30,13 +32,22 @@ fn content_version(assets: &[&str]) -> String {
         hash.update((asset.len() as u64).to_le_bytes());
         hash.update(asset.as_bytes());
     }
-    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[test]
 fn asset_version_changes_for_same_length_edits_and_boundaries() {
-    assert_ne!(content_version(&["ab", "cd"]), content_version(&["ab", "ce"]));
-    assert_ne!(content_version(&["ab", "cd"]), content_version(&["a", "bcd"]));
+    assert_ne!(
+        content_version(&["ab", "cd"]),
+        content_version(&["ab", "ce"])
+    );
+    assert_ne!(
+        content_version(&["ab", "cd"]),
+        content_version(&["a", "bcd"])
+    );
     assert_eq!(asset_ver(), asset_ver());
 }
 const INTER_400: &[u8] = include_bytes!("assets/fonts/inter-400.woff2");

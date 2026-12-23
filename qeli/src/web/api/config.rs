@@ -380,10 +380,7 @@ fn quickstart_requested_port(body: &Value) -> Result<Option<u16>, String> {
         .ok_or_else(|| "Quick Start port must be an integer from 1 to 65535".into())
 }
 
-fn quickstart_apply_port(
-    profile: &mut crate::config::server::ProfileConfig,
-    port: Option<u16>,
-) {
+fn quickstart_apply_port(profile: &mut crate::config::server::ProfileConfig, port: Option<u16>) {
     let Some(port) = port else { return };
     let old = profile.bind.port;
     if port == old {
@@ -1186,7 +1183,11 @@ pub async fn get_quickstart_profile(
         None => None,
         Some(value) => match value.parse::<u16>().ok().filter(|port| *port != 0) {
             Some(port) => Some(port),
-            None => return Ok(Json(super::err_json("Quick Start port must be an integer from 1 to 65535"))),
+            None => {
+                return Ok(Json(super::err_json(
+                    "Quick Start port must be an integer from 1 to 65535",
+                )))
+            }
         },
     };
     match quickstart_profile_for_current(
@@ -3338,18 +3339,28 @@ mod raw_secret_tests {
     #[test]
     fn quickstart_port_is_optional_validated_and_keeps_unrelated_listeners() {
         assert_eq!(quickstart_requested_port(&json!({})).unwrap(), None);
-        assert_eq!(quickstart_requested_port(&json!({"port":65535})).unwrap(), Some(65535));
-        for invalid in [json!(0), json!(65536), json!(-1), json!(1.5), json!("443"), json!(null)] {
+        assert_eq!(
+            quickstart_requested_port(&json!({"port":65535})).unwrap(),
+            Some(65535)
+        );
+        for invalid in [
+            json!(0),
+            json!(65536),
+            json!(-1),
+            json!(1.5),
+            json!("443"),
+            json!(null),
+        ] {
             assert!(quickstart_requested_port(&json!({"port":invalid})).is_err());
         }
         let (mut profile, _, _) = build_quickstart_profile("fake-tls").unwrap();
         let old = profile.bind.port;
         profile.bind.listen = vec![format!("[::]:{old}"), "[::1]:22000".into()];
-        quickstart_apply_port(&mut profile,None);
-        assert_eq!(profile.bind.port,old);
-        quickstart_apply_port(&mut profile,Some(23456));
-        assert_eq!(profile.bind.port,23456);
-        assert_eq!(profile.bind.listen,vec!["[::]:23456","[::1]:22000"]);
+        quickstart_apply_port(&mut profile, None);
+        assert_eq!(profile.bind.port, old);
+        quickstart_apply_port(&mut profile, Some(23456));
+        assert_eq!(profile.bind.port, 23456);
+        assert_eq!(profile.bind.listen, vec!["[::]:23456", "[::1]:22000"]);
     }
 
     #[test]

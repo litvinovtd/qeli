@@ -89,8 +89,14 @@ pub async fn save_statistics_settings(
     headers: HeaderMap,
     Json(settings): Json<Settings>,
 ) -> Result<Json<Value>, AuthError> {
-    let Some(revision) = headers.get("x-qeli-revision").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()) else {
-        return Ok(Json(json!({"ok":false,"kind":"statistics_revision_required","error":"Statistics settings revision required. Reload before saving."})));
+    let Some(revision) = headers
+        .get("x-qeli-revision")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+    else {
+        return Ok(Json(
+            json!({"ok":false,"kind":"statistics_revision_required","error":"Statistics settings revision required. Reload before saving."}),
+        ));
     };
     let Ok(permit) = HISTORY_IO.try_acquire() else {
         return Ok(Json(
@@ -125,24 +131,41 @@ pub struct SessionHistoryQuery {
     traffic: Option<bool>,
 }
 
-fn history_range(q: &SessionHistoryQuery, server_time: u64) -> Option<(u64,u64)> {
+fn history_range(q: &SessionHistoryQuery, server_time: u64) -> Option<(u64, u64)> {
     let until = q.until.unwrap_or(server_time);
     let since = match q.days {
-        Some(days) if (1..=730).contains(&days) && q.since.is_none() => until.saturating_sub(days*86400),
+        Some(days) if (1..=730).contains(&days) && q.since.is_none() => {
+            until.saturating_sub(days * 86400)
+        }
         Some(_) => return None,
-        None => q.since.unwrap_or_else(|| if q.traffic == Some(true) { until.saturating_sub(730*86400) } else { 0 }),
+        None => q.since.unwrap_or_else(|| {
+            if q.traffic == Some(true) {
+                until.saturating_sub(730 * 86400)
+            } else {
+                0
+            }
+        }),
     };
-    (since <= until && (q.traffic != Some(true) || until-since <= 730*86400)).then_some((since,until))
+    (since <= until && (q.traffic != Some(true) || until - since <= 730 * 86400))
+        .then_some((since, until))
 }
 
 #[test]
 fn user_history_uses_server_clock_and_retains_paging_boundary() {
-    let t=1000*86400;
-    let mut q=SessionHistoryQuery{days:Some(730),traffic:Some(true),..Default::default()};
-    assert_eq!(history_range(&q,t),Some((t-730*86400,t)));
-    q.until=Some(t);assert_eq!(history_range(&q,t+1000),Some((t-730*86400,t)));
-    q.days=Some(731);assert_eq!(history_range(&q,t),None);
-    q.days=Some(1);q.since=Some(t);assert_eq!(history_range(&q,t),None);
+    let t = 1000 * 86400;
+    let mut q = SessionHistoryQuery {
+        days: Some(730),
+        traffic: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(history_range(&q, t), Some((t - 730 * 86400, t)));
+    q.until = Some(t);
+    assert_eq!(history_range(&q, t + 1000), Some((t - 730 * 86400, t)));
+    q.days = Some(731);
+    assert_eq!(history_range(&q, t), None);
+    q.days = Some(1);
+    q.since = Some(t);
+    assert_eq!(history_range(&q, t), None);
 }
 
 pub async fn statistics_sessions(
@@ -177,9 +200,10 @@ pub async fn statistics_sessions(
     let stats = state.metrics.statistics.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let server_time=crate::server::usage::now_unix().max(0) as u64;
-        let (since,until)=history_range(&q,server_time).ok_or_else(|| anyhow::anyhow!("Invalid session history range"))?;
-        let mut value=stats.session_history(
+        let server_time = crate::server::usage::now_unix().max(0) as u64;
+        let (since, until) = history_range(&q, server_time)
+            .ok_or_else(|| anyhow::anyhow!("Invalid session history range"))?;
+        let mut value = stats.session_history(
             &account,
             since,
             until,
@@ -187,12 +211,12 @@ pub async fn statistics_sessions(
             q.offset.unwrap_or(0),
         )?;
         if q.traffic == Some(true) {
-            value["traffic"]=stats.user_traffic_history(&account,since,until)?;
+            value["traffic"] = stats.user_traffic_history(&account, since, until)?;
         }
-        value["since"]=json!(since);
-        value["until"]=json!(until);
-        value["server_time"]=json!(server_time);
-        Ok::<Value,anyhow::Error>(value)
+        value["since"] = json!(since);
+        value["until"] = json!(until);
+        value["server_time"] = json!(server_time);
+        Ok::<Value, anyhow::Error>(value)
     })
     .await;
     Ok(Json(match result {
