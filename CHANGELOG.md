@@ -83,6 +83,10 @@
 
 #### Веб-панель, API и история статистики
 
+- **Статистика пользователей:** удалена отдельная кнопка обновления; отчёты
+  используют общий интервал из шапки панели без сброса фильтров и страницы
+  и без прерывания выгрузки CSV.
+
 - **Отчёты статистики:** общая и персональная сводка, выбор нескольких
   пользователей, точных календарных дат, независимой группировки графика
   и таблицы по дням, неделям и месяцам. Доступны отчёты по пользователям,
@@ -336,6 +340,10 @@
   text is retained in the catalogue and the global allow list is unchanged.
 
 #### Web panel, API and statistics history
+
+- **User statistics:** removed the separate refresh button; reports follow the
+  shared header cadence without resetting filters or pagination or interrupting
+  CSV export.
 
 - **Statistics reports:** overall and personal summaries, multiple user
   selection, exact calendar dates, independently grouped charts and

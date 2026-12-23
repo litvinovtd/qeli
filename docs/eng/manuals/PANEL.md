@@ -337,6 +337,9 @@ user/period row opens precisely that interval.
 visible page, with UTC timestamps, exact byte and second counts, and blank
 cells for missing traffic. A report above 100,000 rows or 16 MiB is refused
 without partial output; narrow the date range or select fewer users.
+Statistics follows the shared status-refresh interval in the header. The
+current range advances on the first page; historical ranges and subsequent
+pages keep their end time. Background updates do not interrupt CSV export.
 The server-clock end is pinned while paging and exporting. Only current
 account incarnations are included. Session duration is the sum of recorded
 completed sessions' durations, not unique online time. Missing traffic is

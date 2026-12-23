@@ -294,7 +294,6 @@
   <section x-show="usersView === 'statistics'" x-cloak aria-label="User statistics" class="user-stats-dashboard">
     <div class="qeli-section-head user-stats-heading">
       <div class="qeli-section-title"><h2 x-text="statsScopeLabel" data-i18n-skip></h2><span class="qeli-section-meta" x-show="statsData" x-text="statsRangeLabel" data-i18n-skip></span></div>
-      <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="statsLoading || statsCustomDirty" @click="refreshUserStatistics()"><span class="qeli-icon qeli-icon-refresh w-4 h-4" aria-hidden="true"></span>Refresh</button>
     </div>
     <div class="user-stats-controls">
       <div class="user-stats-control">
@@ -888,14 +887,14 @@ function userStatisticsController() {
     statsMode:'users', statsLoadedMode:'users', statsGroup:'auto', statsChartGroup:'auto', statsChartRange:'recorded', statsSeries:'both',
     statsFrom:'', statsTo:'', statsDraftFrom:'', statsDraftTo:'', statsSelectedUsers:[], statsUserPick:'',
     statsExportLoading:false,statsExportError:'',statsExportController:null,statsExportSequence:0,statsAppliedQuery:'',
-    statsServerTime:null, statsUntil:null, statsData:null, statsLoading:false, statsError:'', statsReader:null, statsSequence:0, statsHover:null,
+    statsServerTime:null, statsUntil:null, statsData:null, statsLoading:false, statsAutoLoading:false, statsError:'', statsReader:null, statsSequence:0, statsHover:null,
     selectUsersView(view){
       if(!['accounts','statistics'].includes(view)||view===this.usersView)return;
       this.usersView=view;
       if(view==='statistics')return this.refreshUserStatistics();
       this.cancelUserStatistics();this.cancelStatsExport();return this.refreshLive();
     },
-    cancelUserStatistics(){this.statsSequence++;this.statsReader?.cancel();this.statsReader=null;this.statsLoading=false;this.clearStatsHover();},
+    cancelUserStatistics(){this.statsSequence++;this.statsReader?.cancel();this.statsReader=null;this.statsLoading=false;this.statsAutoLoading=false;this.clearStatsHover();},
     statisticsSettingsChanged(){if(this.usersView==='statistics')return this.refreshUserStatistics();},
     get statsScopeLabel(){return this.statsSelectedUsers.length===0?this.qeliT('General statistics'):this.statsSelectedUsers.length===1?qeliTf('Statistics for {}',this.statsSelectedUsers[0]):qeliTf('Statistics for {} selected users',this.statsSelectedUsers.length);},
     get statsUserOptions(){return (this.users||[]).map(u=>u.username).filter(name=>typeof name==='string'&&!this.statsSelectedUsers.includes(name)).sort((a,b)=>a.localeCompare(b));},
@@ -974,6 +973,13 @@ function userStatisticsController() {
       if(this.statsPeriod==='custom'&&this.statsValidDates(this.statsFrom,this.statsTo)&&!this.statsDraftFrom){this.statsDraftFrom=this.statsFrom;this.statsDraftTo=this.statsTo;}
       return this.loadUserStatistics();
     },
+    async refreshStatisticsLive(){
+      // Share the header cadence without disturbing a report being inspected or exported.
+      if(this.destroyed||this.usersView!=='statistics'||qeliPolling.paused||document.hidden||this.statsLoading||this.statsAutoLoading||this.statsExportLoading||this.statsCustomDirty||this.statsHover||this.historyOpen)return true;
+      const today=this.statsDateMax;
+      const liveRange=!today||(this.statsPeriod==='month'?this.statsMonth>=today.slice(0,7):this.statsPeriod==='custom'?this.statsTo>=today:true);
+      return this.loadUserStatistics({automatic:true,advance:this.statsPage===1&&liveRange});
+    },
     setStatsMode(mode){
       if(!['users','periods','user_periods'].includes(mode)||mode===this.statsMode)return;
       this.statsMode=mode;this.statsSort=mode==='users'?'traffic_desc':'period_desc';return this.changeStatsTable();
@@ -993,6 +999,7 @@ function userStatisticsController() {
     cancelStatsExport(){this.statsExportSequence++;this.statsExportController?.abort();this.statsExportController=null;this.statsExportLoading=false;},
     async exportUserStatistics(){
       if(this.statsExportLoading||this.statsLoading||this.statsCustomDirty||this.statsError||!this.statsData||!this.statsAppliedQuery)return;
+      if(this.statsAutoLoading)this.cancelUserStatistics();
       const controller=new AbortController(),sequence=++this.statsExportSequence;this.statsExportController=controller;this.statsExportLoading=true;this.statsExportError='';
       const timeout=setTimeout(()=>controller.abort(),120000),query=new URLSearchParams(this.statsAppliedQuery);
       const range=this.statsData,mode=this.statsLoadedMode;
@@ -1010,16 +1017,16 @@ function userStatisticsController() {
       }catch(e){if(sequence===this.statsExportSequence)this.statsExportError=e.message||'User statistics export unavailable';}
       finally{clearTimeout(timeout);if(sequence===this.statsExportSequence){this.statsExportController=null;this.statsExportLoading=false;}}
     },
-    async loadUserStatistics(){
+    async loadUserStatistics({automatic=false,advance=false}={}){
       if(this.destroyed||this.usersView!=='statistics')return;
-      if(this.statsPeriod==='month'&&!/^\d{4}-\d{2}$/.test(this.statsMonth)){this.statsPeriod='30';this.statsMonth='';}
-      if(this.statsPeriod==='custom'&&!this.statsValidDates(this.statsFrom,this.statsTo)){this.statsPeriod='30';}
+      if(!automatic&&this.statsPeriod==='month'&&!/^\d{4}-\d{2}$/.test(this.statsMonth)){this.statsPeriod='30';this.statsMonth='';}
+      if(!automatic&&this.statsPeriod==='custom'&&!this.statsValidDates(this.statsFrom,this.statsTo)){this.statsPeriod='30';}
       if(this.statsPeriod!=='1'){if(this.statsGroup==='hour')this.statsGroup='auto';if(this.statsChartGroup==='hour')this.statsChartGroup='auto';}
       if(this.statsMode==='users'&&this.statsSort.startsWith('period_')||this.statsMode==='periods'&&this.statsSort.startsWith('username_'))this.statsSort=this.statsMode==='users'?'traffic_desc':'period_desc';
-      this.cancelStatsExport();this.statsExportError='';
+      if(!automatic){this.cancelStatsExport();this.statsExportError='';}
       this.cancelUserStatistics();const reader=qeliLatestReader();this.statsReader=reader;
-      const sequence=++this.statsSequence, sort=this.statsSort, size=this.statsPageSize, pin=this.statsUntil,mode=this.statsMode;
-      this.statsLoading=true;this.statsError='';
+      const sequence=++this.statsSequence, sort=this.statsSort, size=this.statsPageSize, pin=advance?null:this.statsUntil,mode=this.statsMode;
+      this.statsAutoLoading=automatic;this.statsLoading=!automatic;if(!automatic)this.statsError='';
       const query=this.statsParams(pin);
       const current=()=>!this.destroyed&&this.usersView==='statistics'&&this.statsSequence===sequence;
       const number=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0, nullable=v=>v===null||number(v), count=v=>Number.isSafeInteger(v)&&v>=0;
@@ -1028,9 +1035,12 @@ function userStatisticsController() {
         if(!reply.current||!current())return;const r=reply.result;
         if(!r?.ok||!this.statsTimeValid(r.since)||!this.statsTimeValid(r.until)||!this.statsTimeValid(r.server_time)||r.since>r.until||r.until>r.server_time||(pin!==null&&r.until!==pin)||!count(r.page)||r.page<1||!count(r.pages)||r.page>r.pages||r.page_size!==size||!count(r.matching_count)||!r.summary||!count(r.summary.accounts)||!count(r.summary.recorded_users)||!nullable(r.summary.down_bytes)||!nullable(r.summary.up_bytes)||!count(r.summary.completed_sessions)||!number(r.summary.duration_secs)||!Array.isArray(r.rows)||r.rows.length>size||r.rows.some(p=>!p||typeof p.username!=='string'||!nullable(p.down_bytes)||!nullable(p.up_bytes)||!count(p.completed_sessions)||!number(p.duration_secs))||!['hour','day','week','month'].includes(r.chart?.bucket)||!Array.isArray(r.chart.points)||r.chart.points.length>100||r.chart.points.some(p=>!p||!this.statsTimeValid(p.t)||!number(p.down_bytes)||!number(p.up_bytes)))throw Error(r?.error||'User statistics unavailable or invalid filters');
         if(mode!=='users'&&(r.report?.mode!==mode||!['hour','day','week','month'].includes(r.report.bucket)||r.rows.some(p=>!this.statsTimeValid(p.t)||!this.statsTimeValid(p.since)||!this.statsTimeValid(p.until)||p.since>p.until||p.since<r.since||p.until>r.until)))throw Error('User statistics unavailable or invalid filters');
-        this.statsData=r;this.statsUntil=r.until;this.statsServerTime=r.server_time;this.statsPage=r.page;this.statsLoadedSort=sort;this.statsLoadedMode=mode;this.statsAppliedQuery=query.toString();
-      }catch(e){if(current())this.statsError=e.message||'User statistics unavailable or invalid filters';}
-      finally{if(current()){this.statsReader=null;this.statsLoading=false;}}
+        // A hover or an open drill-down may have started while the background request was in flight.
+        if(automatic&&(this.statsHover||this.historyOpen||this.statsCustomDirty))return true;
+        this.statsError='';this.statsData=r;this.statsUntil=r.until;this.statsServerTime=r.server_time;this.statsPage=r.page;this.statsLoadedSort=sort;this.statsLoadedMode=mode;this.statsAppliedQuery=query.toString();
+        return true;
+      }catch(e){if(current()){this.statsError=e.message||'User statistics unavailable or invalid filters';return false;}}
+      finally{if(current()){this.statsReader=null;this.statsLoading=false;this.statsAutoLoading=false;}}
     },
     statsBucketEnd(t,bucket){if(bucket==='month'){const d=new Date(t*1000);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)/1000;}return t+({hour:3600,day:86400,week:604800}[bucket]||86400);},
     statsBucketTime(t,bucket){
@@ -1121,6 +1131,7 @@ function usersPage() {
     },
     usersPollingChanged(paused) {
       if (!paused) return;
+      if(this.statsAutoLoading)this.cancelUserStatistics();
       this.usageFresh = false; this.presenceAvailable = false; this.activeAddressesByUser = {};
       this.refreshUserView();
     },
@@ -1541,7 +1552,7 @@ function usersPage() {
       if (this.destroyed) return;
       this.restoringUserPage=false;this.refreshUserView();
       if(this.usersView==='statistics')this.refreshUserStatistics();
-      this.refreshTimer = qeliPoll(async () => { await this.refreshLive(); return this.usersView==='statistics'||(!this.readErrors.users && !this.readErrors.usage); }, qeliStatusRefreshMs());
+      this.refreshTimer = qeliPoll(async () => { const result=await this.refreshLive(); return this.usersView==='statistics'?result!==false:(!this.readErrors.users && !this.readErrors.usage); }, qeliStatusRefreshMs());
       this.visibilityHandler = () => { if (!this.destroyed && !document.hidden && !qeliPolling.paused) this.refreshLive(); };
       document.addEventListener('visibilitychange', this.visibilityHandler);
     },
@@ -1576,7 +1587,8 @@ function usersPage() {
       this.refreshTimer = this.visibilityHandler = null;
     },
     async refreshLive() {
-      if (this.destroyed || this.loading || this.usersView==='statistics') return;
+      if (this.destroyed || this.loading) return;
+      if (this.usersView==='statistics') return this.refreshStatisticsLive();
       await Promise.all([this.refreshUsers(), this.loadUsage(true)]);
     },
     applyUserList(rows) {

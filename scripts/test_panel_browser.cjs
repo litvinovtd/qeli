@@ -417,6 +417,13 @@ async function interact(page,name) {
     await click(page,"selectUsersView('statistics')");
     const overview=page.locator('.user-stats-dashboard');
     await overview.locator('.user-stats-table button.qeli-cell-link').waitFor({state:'visible'});
+    assert.equal(await action(page,'refreshUserStatistics()').count(),0,'statistics uses the header instead of a separate refresh button');
+    const statsPoll=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/statistics/users',{timeout:12000});
+    await page.locator('select[aria-label="Status refresh"]').selectOption('5');
+    assert.equal(await page.evaluate(()=>window.fixtureCadence),5000);
+    assert.equal(new URL((await statsPoll).url()).searchParams.has('until'),false,'live report follows header polling');
+    await page.locator('select[aria-label="Status refresh"]').selectOption('15');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsAutoLoading&&!m.statsLoading;});
     await overview.locator('[aria-label="History period"]').selectOption('730');
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.chart.bucket==='month';});
     assert.equal(await overview.locator('.user-stats-bar').count(),1);

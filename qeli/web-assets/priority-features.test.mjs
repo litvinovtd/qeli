@@ -132,6 +132,40 @@ test('calendar statistics pins the month and pages, bounds chart data, and ignor
   pending[3].resolve({ok:true,since:monthStart,until:monthEnd,sessions:[],has_more:false,traffic:{bucket:'day',points:[]}});await detail;
   assert.equal(m.historyRangeLocked,true);m.closeUserHistory();
   const old=m.changeStatsTable();m.cancelUserStatistics();pending[4].resolve(result(4));await old;assert.equal(m.statsPage,1);
+  const automatic=m.refreshLive();assert.equal(new URL(pending[5].url,'https://fixture.test').searchParams.get('until'),String(monthEnd));
+  pending[5].resolve(result());assert.equal(await automatic,true);assert.equal(m.statsMonth,'2024-02');
+});
+
+test('statistics shares header polling and preserves filters, pinned pages and exports',async()=>{
+  const pending=[],end=Date.UTC(2024,2,15,12)/1000;
+  const {c}=fixture({apiFetch:(url,opts)=>new Promise(resolve=>pending.push({url,signal:opts.signal,resolve}))});
+  const m=reactive(model('users','usersPage',c));
+  m.usersView='statistics';m.statsSearch='alice';m.statsSelectedUsers=['alice'];m.statsFilter='recorded';m.statsChartGroup='week';m.statsSort='username_asc';
+  const query=()=>new URL(pending.at(-1).url,'https://fixture.test').searchParams;
+  const result=(until=end,page=1)=>({ok:true,since:end-29*86400,until,server_time:until,recording:true,database_exists:true,
+    summary:{accounts:80,recorded_users:1,down_bytes:123,up_bytes:45,completed_sessions:1,duration_secs:90},chart:{bucket:'week',points:[]},
+    rows:[{username:'alice',down_bytes:123,up_bytes:45,completed_sessions:1,duration_secs:90}],page,page_size:50,pages:2,matching_count:80});
+  const initial=m.refreshUserStatistics();pending[0].resolve(result());await initial;
+  const automatic=m.refreshLive();assert.equal(m.statsAutoLoading,true);assert.equal(m.statsLoading,false);
+  assert.equal(query().has('until'),false);assert.equal(query().get('selected'),'["alice"]');assert.equal(query().get('search'),'alice');
+  assert.equal(query().get('recorded_only'),'true');assert.equal(query().get('chart_group'),'week');assert.equal(query().get('sort'),'username_asc');
+  await m.refreshLive();assert.equal(pending.length,2);
+  pending[1].resolve(result(end+60));assert.equal(await automatic,true);assert.equal(m.statsUntil,end+60);
+  const next=m.setStatsPage(1);assert.equal(query().get('until'),String(end+60));pending[2].resolve(result(end+60,2));await next;
+  const pinned=m.refreshLive();assert.equal(query().get('page'),'2');assert.equal(query().get('until'),String(end+60));pending[3].resolve(result(end+60,2));await pinned;
+  for(const key of ['statsExportLoading','historyOpen','statsHover']){m[key]=true;await m.refreshLive();assert.equal(pending.length,4);m[key]=false;}
+  c.qeliPolling.paused=true;await m.refreshLive();assert.equal(pending.length,4);c.qeliPolling.paused=false;
+  c.document.hidden=true;await m.refreshLive();assert.equal(pending.length,4);c.document.hidden=false;
+  const failed=m.refreshLive();pending[4].resolve({ok:false,error:'fixture error'});assert.equal(await failed,false);assert.equal(m.statsData.page,2);assert.equal(m.statsUntil,end+60);
+  const retry=m.refreshLive();pending[5].resolve(result(end+60,2));await retry;assert.equal(m.statsError,'');
+  const background=m.refreshLive();const exportRequest=m.exportUserStatistics();assert.equal(pending[6].signal.aborted,true);
+  assert.match(pending[7].url,/statistics\/users\/export\?/);assert.equal(query().get('until'),String(end+60));
+  await m.refreshLive();assert.equal(pending.length,8);assert.equal(pending[7].signal.aborted,false);
+  m.cancelStatsExport();pending[7].resolve({ok:false});await exportRequest;pending[6].resolve(result(end+60,2));await background;
+  const paused=m.refreshLive();m.usersPollingChanged(true);assert.equal(pending[8].signal.aborted,true);pending[8].resolve(result(end+60,1));await paused;
+  assert.equal(m.statsPage,2);assert.equal(m.statsAutoLoading,false);
+  m.statsPeriod='custom';m.statsFrom='2024-03-01';m.statsTo='2024-03-15';m.statsDraftFrom='2024-03-02';m.statsDraftTo=m.statsTo;
+  await m.refreshLive();assert.equal(pending.length,9);
 });
 
 test('personal report keeps calendar dates, table grouping, chart grouping and exact user filter independent',async()=>{
