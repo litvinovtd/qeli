@@ -49,6 +49,24 @@ test('stale statistics draft cannot silently re-enable recording or retry a conf
   await model.saveStatistics();assert.equal(reads.length,2);
 });
 
+test('database size limit is optional, validated and included in a revisioned save',async()=>{
+  const {model,reads}=fixture();
+  await model.openSettings();
+  assert.equal(model.statisticsDraft.max_mib,null);
+  for(const invalid of [15,4097,16.5,'x']){
+    model.statisticsDraft.max_mib=invalid;
+    assert.equal(model.statisticsValid,false);
+    await model.saveStatistics();
+  }
+  assert.equal(reads.length,1);
+  model.statisticsDraft.max_mib=512;
+  await model.saveStatistics();
+  assert.equal(JSON.parse(reads[1][1].body).max_mib,512);
+  model.statisticsDraft.max_mib='';
+  await model.saveStatistics();
+  assert.equal(JSON.parse(reads[2][1].body).max_mib,null);
+});
+
 test('unversioned statistics snapshots remain read-only',async()=>{
   const {model,reads}=fixture({ok:true,settings:defaults});await model.openSettings();
   model.statisticsDraft.enabled=true;await model.saveStatistics();assert.equal(reads.length,1);

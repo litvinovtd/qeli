@@ -5139,15 +5139,15 @@ paths:
       operationId: get-api-statistics-settings
       tags: ['Catalog, status and metrics']
       summary: Read historical statistics settings
-      description: Panel-only settings; no database is created on a fresh install with recording disabled. Pass revision on subsequent writes. Session quality reports durable worker observations and known losses, not authoritative accounting.
+      description: Panel-only settings; no database is created on a fresh install with default settings and recording disabled. Pass revision on subsequent writes. Storage reports the effective database limit and separate WAL size. Capacity eviction removes the oldest history in bounded batches when space runs low. Session quality is diagnostic, not authoritative accounting.
       x-qeli-ru:
         summary: Настройки хранения статистики
-        description: Настройки панели; при выключенной записи новая база не создаётся. Передайте revision при сохранении. session_quality отражает наблюдения воркера и известные пропуски, а не учёт трафика.
+        description: Настройки панели; по умолчанию при выключенной записи база не создаётся. Передайте revision при сохранении. storage показывает лимит базы и отдельный размер WAL. При заполнении удаляются самые старые записи истории. session_quality относится к диагностике, а не к учёту трафика.
       x-qeli-examples:
         requestEn: qpanel GET /statistics/settings
         requestRu: qpanel GET /statistics/settings
         response: |-
-          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30},"revision":0,"database_exists":false,"error":null,"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null}}
+          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null},"revision":0,"database_exists":false,"error":null,"storage":{"default_max_mib":256,"max_mib":256,"database_bytes":0,"wal_bytes":0},"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null}}
         responseLanguage: json
       security:
       - panelSession: []
@@ -5162,6 +5162,8 @@ paths:
                 properties:
                   ok: {type: boolean}
                   settings: {$ref: '#/components/schemas/StatisticsSettings'}
+                  storage: {$ref: '#/components/schemas/StatisticsStorage'}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
                   revision: {type: integer, minimum: 0}
                   session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
                   database_exists: {type: boolean}
@@ -5179,12 +5181,12 @@ paths:
       x-qeli-examples:
         requestEn: |-
           rev=$(qpanel GET /statistics/settings | jq -er .revision)
-          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30}'
+          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null}'
         requestRu: |-
           rev=$(qpanel GET /statistics/settings | jq -er .revision)
-          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30}'
+          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null}'
         response: |-
-          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30},"revision":0,"database_exists":false}
+          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null},"revision":0,"database_exists":false,"storage":{"default_max_mib":256,"max_mib":256,"database_bytes":0,"wal_bytes":0}}
         responseLanguage: json
       security:
       - panelSession: []
@@ -5212,9 +5214,116 @@ paths:
                 properties:
                   ok: {type: boolean}
                   settings: {$ref: '#/components/schemas/StatisticsSettings'}
+                  storage: {$ref: '#/components/schemas/StatisticsStorage'}
                   revision: {type: integer, minimum: 0}
                   kind: {type: string, enum: [statistics_revision_conflict, statistics_revision_required]}
                   database_exists: {type: boolean}
+                  error: {type: [string, 'null']}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/statistics/users:
+    get:
+      operationId: get-api-statistics-users
+      tags: ['Catalog, status and metrics']
+      summary: Aggregate recorded user statistics
+      description: Panel-only overview of current account incarnations. Last 24 hours are hourly; longer relative periods use the last N UTC calendar days, including today. A calendar month is exact UTC, clipped to server time. Chart uses hourly, daily, weekly or monthly buckets; only the table is searched, sorted and paginated. Missing traffic is null. Session totals include only recorded sessions ending in the interval.
+      x-qeli-ru:
+        summary: Сводка записанной статистики пользователей
+        description: Только существующие учётные записи. 24 часа — почасовые данные; длинные периоды — последние N календарных дней UTC, включая сегодня. Календарный месяц ограничен текущим временем сервера. График агрегируется по часам, дням, неделям или месяцам. Поиск, сортировка и пагинация касаются только таблицы. Отсутствие наблюдений обозначается null.
+      x-qeli-examples:
+        requestEn: qpanel GET '/statistics/users?month=2026-11&limit=50'
+        requestRu: qpanel GET '/statistics/users?month=2026-11&limit=50'
+        response: |-
+          {"ok":true,"since":1793491200,"until":1796083199,"server_time":1796724100,"recording":false,"database_exists":false,"storage_error":null,"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null},"summary":{"accounts":0,"recorded_users":0,"down_bytes":null,"up_bytes":null,"connections":null,"discontinuities":0,"completed_sessions":0,"duration_secs":0,"traffic_first":null,"traffic_last":null},"chart":{"bucket":"day","step_secs":86400,"points":[]},"rows":[],"page":1,"page_size":50,"pages":1,"matching_count":0}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730, default: 30}
+        description: Mutually exclusive with month.
+      - name: month
+        in: query
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+        description: UTC calendar month intersecting the last 730 days.
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Pin returned end time on subsequent pages.
+      - name: page
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      - name: search
+        in: query
+        schema: {type: string, maxLength: 256}
+      - name: sort
+        in: query
+        schema: {type: string, enum: [username_asc, username_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc], default: traffic_desc}
+      - name: recorded_only
+        in: query
+        schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: A bounded user statistics overview or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  server_time: {type: integer, minimum: 0}
+                  recording: {type: boolean}
+                  database_exists: {type: boolean}
+                  storage_error: {type: [string, 'null']}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
+                  summary:
+                    type: object
+                    properties:
+                      accounts: {type: integer, minimum: 0}
+                      recorded_users: {type: integer, minimum: 0}
+                      down_bytes: {type: [integer, 'null'], minimum: 0}
+                      up_bytes: {type: [integer, 'null'], minimum: 0}
+                      connections: {type: [integer, 'null'], minimum: 0}
+                      discontinuities: {type: integer, minimum: 0}
+                      completed_sessions: {type: integer, minimum: 0}
+                      duration_secs: {type: integer, minimum: 0}
+                      traffic_first: {type: [integer, 'null'], minimum: 0}
+                      traffic_last: {type: [integer, 'null'], minimum: 0}
+                  chart:
+                    type: object
+                    properties:
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                      step_secs: {type: [integer, 'null'], enum: [3600, 86400, 604800, null]}
+                      points:
+                        type: array
+                        maxItems: 100
+                        items: {$ref: '#/components/schemas/UserStatisticsPoint'}
+                  rows:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      properties:
+                        username: {type: string}
+                        recorded: {type: boolean}
+                        down_bytes: {type: [integer, 'null'], minimum: 0}
+                        up_bytes: {type: [integer, 'null'], minimum: 0}
+                        connections: {type: [integer, 'null'], minimum: 0}
+                        discontinuities: {type: [integer, 'null'], minimum: 0}
+                        completed_sessions: {type: integer, minimum: 0}
+                        duration_secs: {type: integer, minimum: 0}
+                  page: {type: integer, minimum: 1}
+                  page_size: {type: integer, minimum: 1, maximum: 100}
+                  pages: {type: integer, minimum: 1}
+                  matching_count: {type: integer, minimum: 0}
                   error: {type: string}
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -5264,6 +5373,11 @@ paths:
         schema: {type: boolean, default: false}
         description: Include observed traffic buckets for the requested interval.
         x-qeli-ru: Добавить интервальные наблюдения трафика за указанный период.
+      - name: rollup
+        in: query
+        schema: {type: boolean, default: false}
+        description: With traffic=true, use bounded hourly, daily, weekly or monthly chart buckets instead of legacy hourly/daily buckets.
+        x-qeli-ru: При traffic=true агрегировать историю по часам, дням, неделям или месяцам.
       responses:
         '200':
           description: Completed session records or an API error.
@@ -5279,6 +5393,7 @@ paths:
                   until: {type: integer, minimum: 0}
                   server_time: {type: integer, minimum: 0}
                   session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
                   sessions:
                     type: array
                     items:
@@ -5294,7 +5409,8 @@ paths:
                     type: object
                     description: Optional observations; absent buckets are not interpreted as zero.
                     properties:
-                      step_secs: {type: integer, enum: [3600, 86400]}
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                      step_secs: {type: [integer, 'null'], enum: [3600, 86400, 604800, null]}
                       recording: {type: boolean}
                       points:
                         type: array
@@ -8085,6 +8201,27 @@ components:
         user_five_minute_days: {type: integer, minimum: 1, maximum: 90, default: 30}
         user_daily_days: {type: integer, minimum: 1, maximum: 730, default: 365}
         session_days: {type: integer, minimum: 1, maximum: 730, default: 30}
+        max_mib: {type: [integer, 'null'], minimum: 16, maximum: 4096, default: null, description: Explicit SQLite main database cap in MiB; null inherits QELI_STATISTICS_MAX_MIB or 256 MiB.}
+    StatisticsStorage:
+      type: object
+      properties:
+        default_max_mib: {type: [integer, 'null'], minimum: 16, maximum: 4096}
+        max_mib: {type: [integer, 'null'], minimum: 16, maximum: 4096}
+        database_bytes: {type: integer, minimum: 0}
+        wal_bytes: {type: integer, minimum: 0}
+    StatisticsCapacityEviction:
+      type: object
+      properties:
+        last_eviction: {type: [integer, 'null'], minimum: 0}
+        deleted_rows: {type: integer, minimum: 0}
+    UserStatisticsPoint:
+      type: object
+      properties:
+        t: {type: integer, minimum: 0}
+        down_bytes: {type: integer, minimum: 0}
+        up_bytes: {type: integer, minimum: 0}
+        sessions: {type: integer, minimum: 0}
+        discontinuities: {type: integer, minimum: 0}
     SessionHistoryQuality:
       type: object
       description: Global best-effort telemetry health. Missing sessions before recording was observed or after a crash cannot always be counted. Dropped sessions are known queue losses persisted across restarts; gap fields describe the latest known interruption, not all historical gaps.

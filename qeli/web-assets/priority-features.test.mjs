@@ -111,6 +111,29 @@ test('per-user history uses current selected account, fixed paging window and se
   m.closeUserHistory();assert.equal(m.historyData,null);
 });
 
+test('calendar statistics pins the month and pages, bounds chart data, and ignores stale reads',async()=>{
+  const pending=[],monthStart=Date.UTC(2024,1,1)/1000,monthEnd=Date.UTC(2024,2,1)/1000-1;
+  const {c}=fixture({apiFetch:(url,opts)=>new Promise(resolve=>pending.push({url,signal:opts.signal,resolve}))});
+  const m=reactive(model('users','usersPage',c));m.usersView='statistics';m.statsPeriod='month';m.statsMonth='2024-02';m.statsPageSize=25;
+  const result=(page=1)=>({ok:true,since:monthStart,until:monthEnd,server_time:monthEnd+60,recording:true,database_exists:true,
+    capacity_eviction:{last_eviction:monthEnd,deleted_rows:10},summary:{accounts:80,recorded_users:1,down_bytes:123,up_bytes:45,completed_sessions:1,duration_secs:90},chart:{bucket:'day',points:[{t:monthStart,down_bytes:123,up_bytes:45}]},
+    rows:[{username:'alice',down_bytes:123,up_bytes:45,completed_sessions:1,duration_secs:90}],page,page_size:25,pages:4,matching_count:80});
+  const first=m.refreshUserStatistics();assert.match(pending[0].url,/month=2024-02/);
+  pending[0].resolve(result());await first;
+  assert.equal(m.statsUntil,monthEnd);assert.equal(m.statsChart.bars.length,1);assert.equal(m.statsCapacityEvicted,true);
+  assert.equal(m.statsMonths[1].value,'2024-02');
+  const next=m.setStatsPage(1);const pageUrl=new URL(pending[1].url,'https://fixture.test');
+  assert.equal(pageUrl.searchParams.get('page'),'2');assert.equal(pageUrl.searchParams.get('until'),String(monthEnd));
+  m.statsSearch='alice';const filtered=m.changeStatsTable();assert.equal(pending[1].signal.aborted,true);
+  pending[2].resolve(result());await filtered;pending[1].resolve(result(2));await next;
+  assert.equal(m.statsPage,1);
+  const detail=m.openStatsUser(m.statsRows[0]);const path=new URL(pending[3].url,'https://fixture.test');
+  assert.equal(path.searchParams.get('since'),String(monthStart));assert.equal(path.searchParams.get('until'),String(monthEnd));assert.equal(path.searchParams.get('rollup'),'true');
+  pending[3].resolve({ok:true,since:monthStart,until:monthEnd,sessions:[],has_more:false,traffic:{bucket:'day',points:[]}});await detail;
+  assert.equal(m.historyRangeLocked,true);m.closeUserHistory();
+  const old=m.changeStatsTable();m.cancelUserStatistics();pending[4].resolve(result(4));await old;assert.equal(m.statsPage,1);
+});
+
 test('diagnostic tab reads readiness, restart capability and storage without performing any writes',async()=>{
   const calls=[];
   const {c}=fixture({apiFetch:async(url,opts)=>{calls.push([url,opts?.method]);if(url.includes('restart-advisory'))return {ok:true,capability:'denied',install_cmd:'fixture manual advice'};

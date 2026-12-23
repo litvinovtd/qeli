@@ -257,7 +257,7 @@ const qeliPageSchemas = {
   app:{settingsTab:['statistics','backup','diagnostics']},
   dashboard:{connectionView:['inbound','outbound','peers'],chartView:['vpn','wan','cpu','ram','disk','rss','sessions'],filterProfile:'text',search:'text',sortMode:['username_asc','profile_asc','uptime_desc','traffic_desc','drops_desc'],page:'page',pageSize:[25,50,100],outboundSearch:'text',peerProfile:'text',peerProfilePinned:'bool',peerSearch:'text',peerPath:'text',peerOffset:'page0'},
   transport:{query:'text',statusFilter:['all','attention','active','ready','session_totals_unavailable','unavailable','disabled','unknown']},
-  users:{historyDays:[1,7,30,90,365,730],historyTab:['traffic','sessions'],search:'text',statusFilter:['','online','offline','unknown','enabled','disabled'],groupFilter:'text',profileFilter:'text',attentionFilter:['','quota','expiring','expired'],sortMode:['online_desc','online_asc','username_asc','username_desc','usage_desc','usage_asc','address_asc','address_desc','bandwidth_desc','bandwidth_asc','lastseen_desc','group_asc','group_desc','profiles_asc','profiles_desc','sessions_desc','sessions_asc','created_desc','created_asc'],page:'page',pageSize:[25,50,100]},
+  users:{usersView:['accounts','statistics'],statsPeriod:['1','7','30','90','365','730','month'],statsMonth:'text',statsSearch:'text',statsFilter:['all','recorded'],statsSort:['username_asc','username_desc','traffic_asc','traffic_desc','down_asc','down_desc','up_asc','up_desc','sessions_asc','sessions_desc','duration_asc','duration_desc'],statsPageSize:[25,50,100],historyDays:[1,7,30,90,365,730],historyTab:['traffic','sessions'],search:'text',statusFilter:['','online','offline','unknown','enabled','disabled'],groupFilter:'text',profileFilter:'text',attentionFilter:['','quota','expiring','expired'],sortMode:['online_desc','online_asc','username_asc','username_desc','usage_desc','usage_asc','address_asc','address_desc','bandwidth_desc','bandwidth_asc','lastseen_desc','group_asc','group_desc','profiles_asc','profiles_desc','sessions_desc','sessions_asc','created_desc','created_asc'],page:'page',pageSize:[25,50,100]},
   config:{view:['form','raw'],preferredProfile:'text'},
   logs:{logView:['logs','operations'],operationFilter:'text',operationPage:'page',operationPageSize:[25,50,100],search:'text',maxLines:[100,200,500,1000,2000],selectedLevels:'levels'},
   blocked:{view:['blocks','policy']},
@@ -787,6 +787,17 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
             </div>
             <button type="button" role="switch" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" :aria-checked="statisticsDraft.enabled" aria-labelledby="statistics-enable-label" :disabled="statisticsSaving" @click="statisticsDraft.enabled=!statisticsDraft.enabled"></button>
           </div>
+          <section aria-labelledby="statistics-size-label" class="settings-retention">
+            <h4 id="statistics-size-label">Storage limit</h4>
+            <label class="settings-size-row">
+              <span>Maximum database size</span>
+              <input aria-label="Maximum database size (MiB)" type="number" min="16" max="4096" step="1" class="inp dui-input dui-input-sm" x-model.number="statisticsDraft.max_mib" :placeholder="statisticsStorage.default_max_mib || '256'" :disabled="statisticsSaving">
+              <span class="settings-unit">MiB</span>
+            </label>
+            <p class="settings-note" x-show="statisticsStorage.max_mib != null" x-text="statisticsStorageLabel"></p>
+            <p class="settings-note">16–4096 MiB; leave blank to use the server default. The WAL is separate. When the database fills, the oldest statistics are removed to make room. Available history may be shorter than the retention periods.</p>
+            <p class="settings-note qeli-tone-warning" x-show="statisticsStorage.last_eviction" x-text="qeliT('Old history has been removed because the storage limit was reached.')"></p>
+          </section>
           <section aria-labelledby="statistics-retention-label" class="settings-retention">
             <h4 id="statistics-retention-label">Retention periods</h4>
             <div class="settings-retention-grid">
@@ -1225,12 +1236,17 @@ function app() {
     },
 
     settingsOpen:false, settingsTab:'statistics',
-    statisticsDraft:{enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30},
+    statisticsDraft:{enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30,max_mib:null},
+    statisticsStorage:{},
     statisticsLoaded:false,statisticsLoading:false,statisticsSaving:false,statisticsError:'',statisticsSaved:false,statisticsSequence:0,statisticsBaseline:null,
     statisticsRevision:null,statisticsNeedsReload:false,
     get statisticsValid(){
       const d=this.statisticsDraft, limites={raw_hours:24,minute_days:90,five_minute_days:730,user_five_minute_days:90,user_daily_days:730,session_days:730};
-      return typeof d.enabled==='boolean' && Object.entries(limites).every(([key,max])=>Number.isInteger(d[key])&&d[key]>=1&&d[key]<=max);
+      return typeof d.enabled==='boolean' && Object.entries(limites).every(([key,max])=>Number.isInteger(d[key])&&d[key]>=1&&d[key]<=max) && (d.max_mib==null||d.max_mib===''||Number.isInteger(d.max_mib)&&d.max_mib>=16&&d.max_mib<=4096);
+    },
+    get statisticsStorageLabel(){
+      const s=this.statisticsStorage, mib=b=>Number.isFinite(b)?(b/1048576).toFixed(1):'—';
+      return qeliTf('Database: {} / {} MiB · WAL: {} MiB',mib(s.database_bytes),s.max_mib,mib(s.wal_bytes));
     },
     async openSettings(){
       if(this.statisticsSaving)return;
@@ -1243,7 +1259,8 @@ function app() {
         const r=await apiFetch('api/statistics/settings');
         if(this.destroyed||sequence!==this.statisticsSequence)return;
         if(!r.ok||!r.settings){this.statisticsError='Statistics settings unavailable on this server';return;}
-        this.statisticsDraft={...this.statisticsDraft,...r.settings};
+        this.statisticsDraft={...this.statisticsDraft,max_mib:null,...r.settings};
+        this.statisticsStorage={...r.storage,...r.capacity_eviction};
         this.statisticsLoaded=true;this.statisticsBaseline=qeliStamp(this.statisticsDraft);
         this.statisticsRevision=Number.isSafeInteger(r.revision)&&r.revision>=0?r.revision:null;
         this.statisticsNeedsReload=this.statisticsRevision===null;
@@ -1268,9 +1285,10 @@ function app() {
       if(!this.statisticsLoaded||!this.statisticsValid||this.statisticsSaving||this.statisticsRevision===null)return;
       this.statisticsSaving=true;this.statisticsError='';this.statisticsSaved=false;
       try{
-        const r=await apiFetch('api/statistics/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Qeli-Revision':String(this.statisticsRevision)},body:JSON.stringify(this.statisticsDraft)});
+        const draft={...this.statisticsDraft,max_mib:this.statisticsDraft.max_mib===''?null:this.statisticsDraft.max_mib};
+        const r=await apiFetch('api/statistics/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Qeli-Revision':String(this.statisticsRevision)},body:JSON.stringify(draft)});
         if(this.destroyed)return;
-        if(r.ok&&r.settings&&Number.isSafeInteger(r.revision)&&r.revision>=0){this.statisticsDraft=r.settings;this.statisticsRevision=r.revision;this.statisticsBaseline=qeliStamp(this.statisticsDraft);this.statisticsSaved=true;this.$dispatch('qeli-statistics-change');this.$dispatch('notify',{msg:'Statistics settings saved',type:'success'});}
+        if(r.ok&&r.settings&&Number.isSafeInteger(r.revision)&&r.revision>=0){this.statisticsDraft={max_mib:null,...r.settings};this.statisticsStorage={...this.statisticsStorage,...r.storage,...r.capacity_eviction};this.statisticsRevision=r.revision;this.statisticsBaseline=qeliStamp(this.statisticsDraft);this.statisticsSaved=true;this.statisticsError=r.error?'Statistics storage unavailable':'';this.$dispatch('qeli-statistics-change');this.$dispatch('notify',{msg:'Statistics settings saved',type:'success'});}
         else{this.statisticsError=r.error||'Could not save statistics settings';if(r.kind==='statistics_revision_conflict'||r.kind==='statistics_revision_required'||r.confirmation_unknown||r.ok){this.statisticsRevision=null;this.statisticsNeedsReload=true;}}
       }catch{this.statisticsError='Statistics settings unavailable';this.statisticsRevision=null;this.statisticsNeedsReload=true;}
       finally{this.statisticsSaving=false;}

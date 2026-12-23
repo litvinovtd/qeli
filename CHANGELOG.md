@@ -83,6 +83,14 @@
 
 #### Веб-панель, API и история статистики
 
+- **Статистика пользователей:** отдельная вкладка с выбором календарного месяца
+  и периода до 730 дней, адаптивным графиком, сводкой, поиском, сортировкой,
+  пагинацией и детализацией завершённых сессий. Удалён пункт статистики из меню
+  действий. Учёт трафика и квоты не изменены.
+- **SQLite:** настраиваемый лимит 16–4096 МиБ, отображение размера базы и WAL,
+  ограниченная очистка самых старых записей истории для продолжения записи.
+
+- **Дашборд:** убран повторяющийся счётчик входящих сессий под таблицей. Информация о результатах фильтрации и пагинация сохранены.
 - **Дашборд:** заголовки отправленного и принятого трафика выровнены по значениям своих колонок с сохранением общей сортировки.
 - **Панель, итоги аудита:** сохранение точности VPN/WAN до агрегации,
   независимая загрузка текущих метрик и истории, защита настроек статистики
@@ -320,6 +328,13 @@
 
 #### Web panel, API and statistics history
 
+- **User statistics:** dedicated tab with exact calendar month and up to 730-day
+  periods, adaptive chart, summary, search, sorting, paging and completed-session
+  drill-down. Removed the statistics row-menu item. Accounting and quotas are unchanged.
+- **SQLite:** configurable 16–4096 MiB limit, database and WAL size display,
+  bounded oldest-history eviction to continue recording.
+
+- **Dashboard:** hide the duplicate incoming-session count below the table while retaining useful filtered counts and pagination.
 - **Dashboard:** align sent and received traffic headings with their respective values while preserving combined sorting.
 - **Panel audit:** preserve VPN/WAN rate precision before aggregation;
   decouple live metrics from history; protect statistics settings against stale

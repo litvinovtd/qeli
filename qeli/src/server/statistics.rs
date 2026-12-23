@@ -13,6 +13,8 @@ use std::sync::{
 };
 use std::time::Duration;
 
+pub(crate) mod user_overview;
+
 const DB_PATH: &str = "/var/lib/qeli/statistics.sqlite3";
 const DAY: u64 = 86400;
 const MIB: u64 = 1024 * 1024;
@@ -76,9 +78,130 @@ fn check_write_space(path: &Path, c: &Connection) -> Result<()> {
     }
     Ok(())
 }
+
+const CAPACITY_DELETE_BATCH: u64 = 512;
+const CAPACITY_DELETE_PASSES: usize = 8;
+
+fn is_database_full(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<rusqlite::Error>()
+        .is_some_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull))
+}
+
+fn capacity_status(c: Option<&Connection>) -> Result<Value> {
+    let data = match c {
+        Some(c) => c
+            .query_row(
+                "SELECT last_at,deleted FROM capacity_eviction WHERE id=1",
+                [],
+                |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)),
+            )
+            .optional()?,
+        None => None,
+    };
+    Ok(json!({"last_eviction":data.map(|v|v.0),"deleted_rows":data.map_or(0, |v|v.1)}))
+}
+
+/// Free a bounded number of oldest history rows, across all stored
+/// resolutions and completed sessions. Never touch settings, credentials,
+/// usage counters or quotas. Reuse SQLite free pages; the file need not shrink.
+/// Commit this separately from a later write so FULL cannot undo reclamation.
+fn reclaim_capacity(tx: &Transaction<'_>, limit: u64, now: u64, force: bool) -> Result<usize> {
+    let page_size: u64 = tx.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let cap = limit / page_size;
+    let reserve = (cap / 32).clamp(16, 512);
+    let room = |c: &Connection| -> Result<u64> {
+        let pages: u64 = c.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let free: u64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        Ok(cap.saturating_sub(pages).saturating_add(free))
+    };
+    let mut deleted = 0usize;
+    for pass in 0..CAPACITY_DELETE_PASSES {
+        if room(tx)? >= reserve && !(force && pass == 0) {
+            break;
+        }
+        let mut candidates = Vec::with_capacity(6);
+        for (table, resolution) in [
+            ("host", 1),
+            ("host", 60),
+            ("host", 300),
+            ("users", 300),
+            ("users", DAY),
+            ("sessions", 0),
+        ] {
+            let t: Option<u64> = match table {
+                "host" => tx.query_row(
+                    "SELECT MIN(t) FROM host WHERE resolution=?1",
+                    [resolution],
+                    |r| r.get(0),
+                )?,
+                "users" => tx.query_row(
+                    "SELECT MIN(t) FROM users WHERE resolution=?1",
+                    [resolution],
+                    |r| r.get(0),
+                )?,
+                _ => tx.query_row("SELECT MIN(ended) FROM sessions", [], |r| r.get(0))?,
+            };
+            if let Some(t) = t {
+                // Rollups represent a whole interval; preserve a current
+                // daily/minute bucket over a raw observation that ended earlier.
+                candidates.push((
+                    t.saturating_add(resolution.saturating_sub(1)),
+                    table,
+                    resolution,
+                ));
+            }
+        }
+        candidates.sort_unstable();
+        let Some(&(_, table, resolution)) = candidates.first() else {
+            break;
+        };
+        // Never skip past an older history source when reclaiming a chunk.
+        // Choose the next-oldest source's timestamp as an inclusive boundary.
+        let next = candidates
+            .get(1)
+            .map_or(i64::MAX as u64, |v| v.0)
+            .saturating_sub(resolution.saturating_sub(1));
+        let changed = match table {
+            "host" => tx.execute("DELETE FROM host WHERE (resolution,t,metric) IN
+                (SELECT resolution,t,metric FROM host WHERE resolution=?1 AND t<=?2 ORDER BY t,metric LIMIT ?3)",params![resolution,next,CAPACITY_DELETE_BATCH])?,
+            "users" => tx.execute("DELETE FROM users WHERE (resolution,t,account_key) IN
+                (SELECT resolution,t,account_key FROM users WHERE resolution=?1 AND t<=?2 ORDER BY t,account_key LIMIT ?3)",params![resolution,next,CAPACITY_DELETE_BATCH])?,
+            _ => tx.execute("DELETE FROM sessions WHERE (session_id,started,profile,account_key) IN
+                (SELECT session_id,started,profile,account_key FROM sessions WHERE ended<=?1 ORDER BY ended LIMIT ?2)",params![next,CAPACITY_DELETE_BATCH])?,
+        };
+        if changed == 0 {
+            break;
+        }
+        deleted += changed;
+    }
+    if deleted > 0 {
+        tx.execute("INSERT INTO capacity_eviction VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET last_at=excluded.last_at,deleted=MIN(9223372036854775807,deleted+excluded.deleted)",
+            params![now,deleted as u64])?;
+    }
+    Ok(deleted)
+}
+
+fn storage_status(path: Option<&Path>, settings: Settings) -> Value {
+    let size = |suffix: &str| -> u64 {
+        path.and_then(|path| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            std::fs::metadata(PathBuf::from(name)).ok()
+        })
+        .map_or(0, |meta| meta.len())
+    };
+    json!({
+        "default_max_mib":database_limit().ok().map(|bytes| bytes / MIB),
+        "max_mib":settings.storage_limit().ok().map(|bytes| bytes / MIB),
+        "database_bytes":size(""),
+        "wal_bytes":size("-wal")
+    })
+}
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings_meta (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, recording_since INTEGER);
+CREATE TABLE IF NOT EXISTS capacity_eviction (id INTEGER PRIMARY KEY CHECK(id=1), last_at INTEGER NOT NULL, deleted INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS session_health (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL,
     observing_since INTEGER NOT NULL, last_seen INTEGER NOT NULL, dropped INTEGER NOT NULL,
     gap_from INTEGER, gap_to INTEGER);
@@ -112,6 +235,9 @@ pub(crate) struct Settings {
     pub user_five_minute_days: u32,
     pub user_daily_days: u32,
     pub session_days: u32,
+    /// None uses the administrator's environment default (256 MiB otherwise).
+    #[serde(default)]
+    pub max_mib: Option<u32>,
 }
 
 impl Default for Settings {
@@ -124,12 +250,27 @@ impl Default for Settings {
             user_five_minute_days: 30,
             user_daily_days: 365,
             session_days: 30,
+            max_mib: None,
         }
     }
 }
 
 impl Settings {
+    fn storage_limit(self) -> Result<u64> {
+        match self.max_mib {
+            Some(mib) => {
+                anyhow::ensure!(
+                    (16..=4096).contains(&mib),
+                    "Statistics size limit must be 16–4096 MiB"
+                );
+                Ok(u64::from(mib) * MIB)
+            }
+            None => database_limit(),
+        }
+    }
+
     fn validate(self) -> Result<Self> {
+        self.storage_limit()?;
         anyhow::ensure!(
             (1..=24).contains(&self.raw_hours),
             "Raw retention must be 1–24 hours"
@@ -205,10 +346,23 @@ fn open(path: &Path) -> Result<Connection> {
     if created || version == 0 {
         c.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     }
-    apply_storage_limit(&c, database_limit()?)?;
+    let default_limit = database_limit()?;
+    // A previous version may already have reached its configured page cap.
+    // Permit only a small, one-time schema overhead for the eviction metadata;
+    // configure_path reinstates the persisted limit before recording.
+    let missing_capacity_table: bool = c.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='capacity_eviction' AND type='table')",[],|row|row.get(0))?;
+    let schema_limit = if version == 1 && missing_capacity_table {
+        let pages: u64 = c.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        let page_size: u64 = c.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        default_limit.max(pages.saturating_add(8).saturating_mul(page_size))
+    } else {
+        default_limit
+    };
+    apply_storage_limit(&c, schema_limit)?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
     c.execute_batch(SCHEMA)?;
     c.pragma_update(None, "user_version", 1)?;
+    apply_storage_limit(&c, default_limit)?;
     Ok(c)
 }
 
@@ -287,6 +441,7 @@ impl Statistics {
                 Some(v) => serde_json::from_str::<Settings>(&v)?.validate()?,
                 None => Settings::default(),
             };
+            apply_storage_limit(&c, settings.storage_limit()?)?;
             inner.connection = Some(c);
             inner.settings = settings;
             let (revision, recording_since) = inner
@@ -320,6 +475,8 @@ impl Statistics {
         Ok(
             json!({"ok":true,"settings":inner.settings,"error":inner.error,
             "database_exists":inner.connection.is_some(),"revision":inner.revision,
+            "storage":storage_status(inner.path.as_deref(), inner.settings),
+            "capacity_eviction":capacity_status(inner.connection.as_ref())?,
             "session_quality":session_quality(&inner, now())?}),
         )
     }
@@ -348,7 +505,7 @@ impl Statistics {
             );
             if !settings.enabled && settings == Settings::default() {
                 return Ok(
-                    json!({"ok":true,"settings":settings,"revision":inner.revision,"database_exists":false}),
+                    json!({"ok":true,"settings":settings,"revision":inner.revision,"database_exists":false,"storage":storage_status(Some(&path),settings)}),
                 );
             }
             inner.connection = Some(open(&path)?);
@@ -363,6 +520,8 @@ impl Statistics {
         } else {
             inner.recording_since
         };
+        let previous_limit = inner.settings.storage_limit()?;
+        let next_limit = settings.storage_limit()?;
         let c = inner
             .connection
             .as_mut()
@@ -370,13 +529,24 @@ impl Statistics {
         if settings.enabled {
             check_write_space(&path, c)?;
         }
-        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute("INSERT INTO settings (id,value,generation) VALUES (1,?1,1) ON CONFLICT(id) DO UPDATE SET
+        // Raise the limit before saving to permit recovery from SQLITE_FULL.
+        // Lower it after committing the configuration (never delete history).
+        apply_storage_limit(c, previous_limit.max(next_limit))?;
+        let saved = (|| -> Result<()> {
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute("INSERT INTO settings (id,value,generation) VALUES (1,?1,1) ON CONFLICT(id) DO UPDATE SET
             value=excluded.value,generation=generation+?2",
             params![serde_json::to_string(&settings)?,u32::from(toggled)])?;
-        tx.execute("INSERT INTO settings_meta VALUES (1,?1,?2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,recording_since=excluded.recording_since",
+            tx.execute("INSERT INTO settings_meta VALUES (1,?1,?2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,recording_since=excluded.recording_since",
             params![revision,recording_since])?;
-        tx.commit()?;
+            tx.commit()?;
+            Ok(())
+        })();
+        if let Err(error) = saved {
+            let _ = apply_storage_limit(c, previous_limit);
+            return Err(error);
+        }
+        let limit_error = apply_storage_limit(c, next_limit).err();
         if toggled {
             inner.enabled_at = now();
             inner.last_written = None;
@@ -385,11 +555,14 @@ impl Statistics {
         inner.settings = settings;
         inner.revision = revision;
         inner.recording_since = recording_since;
-        inner.error = None;
+        inner.error = limit_error.map(|e| e.to_string());
         // Prune according to changed retention on the next enabled batch.
         inner.last_pruned = 0;
         self.enabled.store(settings.enabled, Ordering::Release);
-        Ok(json!({"ok":true,"settings":settings,"revision":revision,"database_exists":true}))
+        Ok(
+            json!({"ok":true,"settings":settings,"revision":revision,"database_exists":true,
+            "error":inner.error,"storage":storage_status(Some(&path),settings)}),
+        )
     }
 
     pub fn record(
@@ -420,6 +593,8 @@ impl Statistics {
             .context("Statistics database unavailable")?;
         let mut pruned = false;
         let result = (|| -> Result<()> {
+            // Retry applying the current cap if applying it during save failed.
+            apply_storage_limit(c, settings.storage_limit()?)?;
             check_write_space(&path, c)?;
             // Commit retention independently. A full history file must not
             // roll back deletions merely because a later insert fails.
@@ -430,31 +605,43 @@ impl Statistics {
                 c.execute_batch("PRAGMA incremental_vacuum(128);")?;
                 pruned = true;
             }
-            let tx = c.transaction()?;
-            for p in points
-                .iter()
-                .filter(|p| p.t >= start && p.t <= t && previous.is_none_or(|last| p.t > last))
-            {
-                write_point(&tx, p)?;
-                latest = Some(latest.map_or(p.t, |last| last.max(p.t)));
-            }
-            if let Some(deltas) = &user_deltas {
-                for (account, down, up, sessions, gap) in deltas {
-                    let user = account
-                        .strip_prefix('\0')
-                        .and_then(|v| v.rsplit_once(':'))
-                        .map(|(name, _)| name)
-                        .unwrap_or(account);
-                    for step in [300, DAY] {
-                        tx.execute("INSERT INTO users VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+            for attempt in 0..2 {
+                let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                reclaim_capacity(&tx, settings.storage_limit()?, t, attempt > 0)?;
+                tx.commit()?;
+                latest = previous;
+                let write = (|| -> Result<()> {
+                    let tx = c.transaction()?;
+                    for p in points.iter().filter(|p| {
+                        p.t >= start && p.t <= t && previous.is_none_or(|last| p.t > last)
+                    }) {
+                        write_point(&tx, p)?;
+                        latest = Some(latest.map_or(p.t, |last| last.max(p.t)));
+                    }
+                    if let Some(deltas) = &user_deltas {
+                        for (account, down, up, sessions, gap) in deltas {
+                            let user = account
+                                .strip_prefix('\0')
+                                .and_then(|v| v.rsplit_once(':'))
+                                .map(|(name, _)| name)
+                                .unwrap_or(account);
+                            for step in [300, DAY] {
+                                tx.execute("INSERT INTO users VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
                           ON CONFLICT(resolution,t,account_key) DO UPDATE SET down=down+excluded.down,up=up+excluded.up,
                           sessions=sessions+excluded.sessions,discontinuities=discontinuities+excluded.discontinuities",
                           params![step,bucket(t,step),account,user,sql_count(*down),sql_count(*up),sql_count(*sessions),*gap])?;
+                            }
+                        }
                     }
+                    tx.commit()?;
+                    Ok(())
+                })();
+                match write {
+                    Err(ref error) if attempt == 0 && is_database_full(error) => continue,
+                    other => return other,
                 }
             }
-            tx.commit()?;
-            Ok(())
+            unreachable!()
         })();
         if pruned {
             inner.last_pruned = t;
@@ -561,6 +748,7 @@ impl Statistics {
         rows.truncate(limit as usize);
         Ok(
             json!({"ok":true,"sessions":rows,"has_more":has_more,"recording":inner.settings.enabled,
+                "capacity_eviction":capacity_status(inner.connection.as_ref())?,
                 "session_quality":session_quality(&inner, now())?}),
         )
     }
@@ -737,7 +925,6 @@ pub(crate) fn flush_worker_sessions() -> Result<()> {
     );
     let mut c = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     c.busy_timeout(Duration::from_secs(1))?;
-    apply_storage_limit(&c, database_limit()?)?;
     let (settings, generation) = worker_settings(&c)?;
     let generation = settings.enabled.then_some(generation);
     update_generation(generation);
@@ -756,15 +943,35 @@ pub(crate) fn flush_worker_sessions() -> Result<()> {
     };
     let result = (|| -> Result<bool> {
         check_write_space(&path, &c)?;
-        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let (settings, current) = worker_settings(&tx)?;
-        if !settings.enabled || current != generation {
-            return Ok(false);
+        for attempt in 0..2 {
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let (settings, current) = worker_settings(&tx)?;
+            if !settings.enabled || current != generation {
+                return Ok(false);
+            }
+            // Re-read and apply the cap under the writer lock: a concurrent
+            // settings save must not allow a worker to use the previous limit.
+            apply_storage_limit(&tx, settings.storage_limit()?)?;
+            reclaim_capacity(&tx, settings.storage_limit()?, now(), attempt > 0)?;
+            tx.commit()?;
+            let write = (|| -> Result<bool> {
+                let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let (settings, current) = worker_settings(&tx)?;
+                if !settings.enabled || current != generation {
+                    return Ok(false);
+                }
+                apply_storage_limit(&tx, settings.storage_limit()?)?;
+                write_sessions(&tx, &pending)?;
+                write_session_health(&tx, generation, observing_since, now(), dropped)?;
+                tx.commit()?;
+                Ok(true)
+            })();
+            match write {
+                Err(ref error) if attempt == 0 && is_database_full(error) => continue,
+                other => return other,
+            }
         }
-        write_sessions(&tx, &pending)?;
-        write_session_health(&tx, generation, observing_since, now(), dropped)?;
-        tx.commit()?;
-        Ok(true)
+        unreachable!()
     })();
     match result {
         Ok(true) => {
@@ -1270,6 +1477,202 @@ mod tests {
             Some(rusqlite::ErrorCode::DiskFull)
         );
         assert_eq!(c.execute("DELETE FROM sessions", []).unwrap(), 0);
+    }
+
+    #[test]
+    fn storage_limit_is_revisioned_persisted_and_backward_compatible() {
+        let legacy = serde_json::json!({"enabled":false,"raw_hours":1,"minute_days":30,
+            "five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30});
+        let old: Settings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(old.max_mib, None);
+        assert!(Settings {
+            max_mib: Some(15),
+            ..old
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            max_mib: Some(4097),
+            ..old
+        }
+        .validate()
+        .is_err());
+        let dir = std::env::temp_dir().join(format!(
+            "qeli-statistics-limit-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let path = dir.join("stats.sqlite3");
+        let stats = Statistics::default();
+        stats.configure_path(path.clone()).unwrap();
+        assert!(!path.exists());
+        stats
+            .save(
+                Settings {
+                    max_mib: Some(16),
+                    ..old
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(stats.status().unwrap()["storage"]["max_mib"], 16);
+        assert_eq!(
+            stats
+                .save(
+                    Settings {
+                        max_mib: Some(32),
+                        ..old
+                    },
+                    0
+                )
+                .unwrap()["kind"],
+            "statistics_revision_conflict"
+        );
+        stats
+            .save(
+                Settings {
+                    max_mib: Some(32),
+                    ..old
+                },
+                1,
+            )
+            .unwrap();
+        drop(stats);
+        let reopened = Statistics::default();
+        reopened.configure_path(path).unwrap();
+        assert_eq!(reopened.status().unwrap()["settings"]["max_mib"], 32);
+        let inner = reopened.inner.lock().unwrap();
+        let c = inner.connection.as_ref().unwrap();
+        let pages: u64 = c
+            .query_row("PRAGMA max_page_count", [], |r| r.get(0))
+            .unwrap();
+        let size: u64 = c.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+        assert_eq!(pages * size, 32 * MIB);
+        drop(inner);
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn existing_version_one_history_gets_capacity_metadata_without_losing_rows() {
+        let dir = std::env::temp_dir().join(format!(
+            "qeli-statistics-migrate-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let path = dir.join("stats.sqlite3");
+        let c = open(&path).unwrap();
+        c.execute("DROP TABLE capacity_eviction", []).unwrap();
+        c.execute(
+            "INSERT INTO sessions VALUES('1',1,2,'alice','alice','p',3,4)",
+            [],
+        )
+        .unwrap();
+        drop(c);
+        let stats = Statistics::default();
+        stats.configure_path(path).unwrap();
+        assert_eq!(
+            stats.status().unwrap()["capacity_eviction"]["deleted_rows"],
+            0
+        );
+        assert_eq!(
+            stats.session_history("alice", 0, 10, 50, 0).unwrap()["sessions"][0]["down_bytes"],
+            3
+        );
+        drop(stats);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn capacity_recycles_the_oldest_history_in_bounded_commits() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute("INSERT INTO settings VALUES(1,'{}',1)", [])
+            .unwrap();
+        c.execute(
+            "INSERT INTO host VALUES(1,100,'cpu',1,1,1),(1,900,'cpu',2,1,2)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO users VALUES(300,200,'alice','alice',10,20,1,0)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO sessions VALUES('1',100,150,'alice','alice','p',1,2)",
+            [],
+        )
+        .unwrap();
+        for expected in [100, 150, 200] {
+            let tx = c.transaction().unwrap();
+            assert_eq!(reclaim_capacity(&tx, 16 * MIB, 1000, true).unwrap(), 1);
+            tx.commit().unwrap();
+            let sql = match expected {
+                100 => "SELECT COUNT(*) FROM host WHERE t=100",
+                150 => "SELECT COUNT(*) FROM sessions WHERE ended=150",
+                _ => "SELECT COUNT(*) FROM users WHERE t=200",
+            };
+            assert_eq!(c.query_row(sql, [], |r| r.get::<_, u64>(0)).unwrap(), 0);
+        }
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM host WHERE t=900", [], |r| r
+                .get::<_, u64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get::<_, u64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(capacity_status(Some(&c)).unwrap()["deleted_rows"], 3);
+        let tx = c.transaction().unwrap();
+        assert_eq!(reclaim_capacity(&tx, 16 * MIB, 1001, false).unwrap(), 0);
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn full_database_accepts_new_history_after_capacity_reclamation() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let pages: u64 = c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        let size: u64 = c.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+        let cap = (pages + 40) * size;
+        apply_storage_limit(&c, cap).unwrap();
+        let profile = "x".repeat(size as usize);
+        let mut inserted = 0u64;
+        for i in 1..1000u64 {
+            match c.execute(
+                "INSERT INTO sessions VALUES(?1,0,?2,'alice','alice',?3,1,1)",
+                params![i.to_string(), i, profile],
+            ) {
+                Ok(_) => inserted = i,
+                Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert!(inserted > 0 && inserted < 999);
+        let tx = c.transaction().unwrap();
+        assert!(reclaim_capacity(&tx, cap, 1001, true).unwrap() > 0);
+        tx.commit().unwrap();
+        c.execute(
+            "INSERT INTO sessions VALUES('new',0,1001,'alice','alice',?1,1,1)",
+            [&profile],
+        )
+        .unwrap();
+        assert_eq!(
+            c.query_row("SELECT MAX(ended) FROM sessions", [], |r| r
+                .get::<_, u64>(0))
+                .unwrap(),
+            1001
+        );
+        assert!(
+            c.query_row("PRAGMA page_count", [], |r| r.get::<_, u64>(0))
+                .unwrap()
+                * size
+                <= cap
+        );
     }
 
     #[test]

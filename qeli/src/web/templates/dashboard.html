@@ -228,9 +228,9 @@
     </table>
     </div>
 
-    <div x-show="loaded && matchingCount > 0" class="qeli-pagination dash-pagination">
-      <span class="qeli-page-range" x-text="pageRangeLabel"></span>
-      <div class="qeli-pagination-controls">
+    <div x-show="showSessionFooter" x-cloak class="qeli-pagination dash-pagination">
+      <span x-show="showSessionRange" class="qeli-page-range" x-text="pageRangeLabel"></span>
+      <div class="qeli-pagination-controls ml-auto">
         <select class="inp inp-compact inp-fit dui-select dui-select-sm"
                 x-show="matchingCount > 25" aria-label="Rows per page" x-model.number="pageSize" @change="resetPage()">
           <option value="25">25 rows</option>
@@ -891,7 +891,18 @@ function dashboard() {
       const count = window.qeliJournal.remaining(entry).length;
       return [count ? qeliTf('More changes: {}', count) : '', entry.details?.truncated === true ? qeliT('Some changes were omitted.') : ''].filter(Boolean).join(' · ');
     },
-    get pageRangeLabel() { return this.pageCount === 1 ? qeliTf('Sessions: {}',this.matchingCount) : 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.matchingCount + ' sessions'; },
+    get sessionFilterActive() { return Boolean(this.search.trim() || this.filterProfile); },
+    // The incoming tab already displays the total. Show a separate count only
+    // for a meaningful filtered subset, an unavailable tab total or paging.
+    get showSessionRange() {
+      return this.pageCount > 1 || (this.inboundFresh && (this.sessionCountLabel === '—' && !this.loading ||
+        (this.sessionFilterActive && this.matchingCount !== this.totalClients)));
+    },
+    get showSessionFooter() { return this.loaded && this.matchingCount > 0 && (this.showSessionRange || this.matchingCount > 25); },
+    get pageRangeLabel() {
+      if (this.pageCount > 1) return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.matchingCount + ' sessions';
+      return this.sessionFilterActive ? qeliTf('Matching sessions: {}',this.matchingCount) : qeliTf('Sessions: {}',this.matchingCount);
+    },
     get pageLabel() { return 'Page ' + this.safePage + ' of ' + this.pageCount; },
 
     async init() {

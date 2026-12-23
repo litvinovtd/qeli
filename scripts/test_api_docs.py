@@ -64,6 +64,7 @@ class ApiDocsTests(unittest.TestCase):
                 self.assertIn('id="get-api-clients"', html)
                 self.assertIn("restart_id", html)
                 self.assertIn('id="post-api-statistics-settings"', html)
+                self.assertIn('id="get-api-statistics-users"', html)
                 self.assertIn('id="get-api-server-restart-advisory"', html)
 
     def test_statistics_settings_and_history_contract(self):
@@ -78,6 +79,17 @@ class ApiDocsTests(unittest.TestCase):
         for path in ("/api/statistics/settings", "/api/statistics/sessions/{username}"):
             schema = self.methods["get", path]["responses"]["200"]["content"]["application/json"]["schema"]
             self.assertIn("session_quality", schema["properties"])
+        maximum = self.spec["components"]["schemas"]["StatisticsSettings"]["properties"]["max_mib"]
+        self.assertEqual((maximum["minimum"], maximum["maximum"]), (16, 4096))
+        overview = self.methods["get", "/api/statistics/users"]
+        params = {p["name"]: p["schema"] for p in overview["parameters"]}
+        self.assertEqual(params["days"]["maximum"], 730)
+        self.assertEqual(params["limit"]["maximum"], 100)
+        self.assertIn("month", params)
+        props = overview["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+        self.assertEqual(props["rows"]["maxItems"], 100)
+        self.assertEqual(props["chart"]["properties"]["points"]["maxItems"], 100)
+        self.assertIn("capacity_eviction", props)
         advisory = self.methods["get", "/api/server/restart-advisory"]["responses"]["200"]["content"]["application/json"]["schema"]
         self.assertTrue({"checked_at", "cached", "retry_after_secs"} <= advisory["properties"].keys())
 

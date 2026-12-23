@@ -1,3 +1,4 @@
+use crate::server::statistics::user_overview::{HistoryWindow, OverviewQuery};
 use crate::server::statistics::{period_resolution, Settings};
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
@@ -129,6 +130,49 @@ pub struct SessionHistoryQuery {
     limit: Option<u32>,
     offset: Option<u32>,
     traffic: Option<bool>,
+    rollup: Option<bool>,
+}
+
+/// One bounded aggregation for all current account incarnations, not a series
+/// of per-user requests. Historical accounting remains strictly read-only.
+pub async fn statistics_users(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::AuthGuard,
+    Query(query): Query<OverviewQuery>,
+) -> Result<Json<Value>, AuthError> {
+    let now = crate::server::usage::now_unix().max(0) as u64;
+    if query.window(now).is_err() {
+        return Ok(Json(
+            json!({"ok":false,"error":"Invalid statistics period"}),
+        ));
+    }
+    let Ok(permit) = HISTORY_IO.try_acquire() else {
+        return Ok(Json(
+            json!({"ok":false,"error":"Statistics history is busy"}),
+        ));
+    };
+    let accounts = match super::current_config_and_users(&state).await {
+        Ok((_, db)) => db
+            .users
+            .iter()
+            .map(|u| (u.usage_account_key().into_owned(), u.username.clone()))
+            .collect(),
+        Err(_) => {
+            return Ok(Json(
+                json!({"ok":false,"error":"Current users unavailable"}),
+            ))
+        }
+    };
+    let stats = state.metrics.statistics.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        stats.users_overview(accounts, query, now)
+    })
+    .await;
+    Ok(Json(match result {
+        Ok(Ok(value)) => value,
+        _ => json!({"ok":false,"error":"User statistics unavailable or invalid filters"}),
+    }))
 }
 
 fn history_range(q: &SessionHistoryQuery, server_time: u64) -> Option<(u64, u64)> {
@@ -211,7 +255,11 @@ pub async fn statistics_sessions(
             q.offset.unwrap_or(0),
         )?;
         if q.traffic == Some(true) {
-            value["traffic"] = stats.user_traffic_history(&account, since, until)?;
+            value["traffic"] = if q.rollup == Some(true) {
+                stats.user_traffic_rollup(&account, HistoryWindow::new(since, until)?)?
+            } else {
+                stats.user_traffic_history(&account, since, until)?
+            };
         }
         value["since"] = json!(since);
         value["until"] = json!(until);

@@ -9,6 +9,26 @@ async function main() {
     assert.match(html,/<p x-show="loaded && !loading && inboundFresh && clients.length === 0" class="qeli-empty" role="status" x-text="[^"]*No matching clients[^"]*No clients connected[^"]*"><\/p>/);
     assert(!html.includes('w-10 h-10 mx-auto mb-3 opacity-30'));
   });
+  await check('incoming sessions do not repeat the tab count and retain useful filters and pagination',()=>{
+    const {model,html}=component('dashboard.html','dashboard',{qeliTf:(s,...args)=>s.replace(/\{\}/g,()=>args.shift())});
+    assert.match(html,/<div x-show="showSessionFooter" x-cloak class="qeli-pagination dash-pagination">\s*<span x-show="showSessionRange"/);
+    assert.equal(model.showSessionFooter,false);
+    Object.assign(model,{loaded:true,inboundFresh:true,statusFresh:true,statusAt:Date.now(),sessionTotalsAvailable:true,clientCount:1,matchingCount:1,loadedPageSize:50});
+    assert.equal(model.sessionCountLabel,'1');
+    assert.equal(model.showSessionRange,false);assert.equal(model.showSessionFooter,false);
+    model.search='alice';model.clientCount=4;
+    assert.equal(model.showSessionRange,true);assert.equal(model.showSessionFooter,true);assert.equal(model.pageRangeLabel,'Matching sessions: 1');
+    model.clientCount=1;assert.equal(model.showSessionFooter,false);
+    model.search='';model.clientCount=30;model.matchingCount=30;
+    assert.equal(model.showSessionRange,false);assert.equal(model.showSessionFooter,true,'keep page-size selector');
+    model.loadedPageSize=25;model.clients=Array(25).fill({});
+    assert.equal(model.showSessionRange,true);assert.equal(model.pageRangeLabel,'Showing 1–25 of 30 sessions');
+    model.matchingCount=1;model.clientCount=1;model.loadedPageSize=50;model.statusFresh=false;
+    assert.equal(model.showSessionFooter,true,'valid sessions count replaces unavailable tab total');
+    model.loading=true;assert.equal(model.showSessionFooter,false,'do not flash an extra count during initial load');model.loading=false;
+    model.inboundFresh=false;assert.equal(model.showSessionFooter,false);
+    model.matchingCount=0;assert.equal(model.showSessionFooter,false);
+  });
   await check('service uptime uses server timestamps and compact minute/hour/day labels',()=>{
     const {model,html}=component('dashboard.html','dashboard',{qeliTf:(s,...args)=>s.replace(/\{\}/g,()=>args.shift())});
     model.systemMetricsErr=false;model.sys={uptime_secs:86400,service_started_at:1700000000};
@@ -828,7 +848,7 @@ async function main() {
     const fs=require('node:fs');
     const path=require('node:path');
     const web=path.join(__dirname,'../qeli/src/web');
-    const tables={dashboard:4,users:2,blocked:2,quickstart:1,client:1};
+    const tables={dashboard:4,users:3,blocked:2,quickstart:1,client:1};
     for (const [page,count] of Object.entries(tables)) {
       const source=fs.readFileSync(path.join(web,'templates',page+'.html'),'utf8');
       const rendered=[...source.matchAll(/<table\b[^>]*\bclass="[^"]*\bresponsive-table\b[^"]*"[^>]*>/g)];

@@ -292,13 +292,21 @@ Settings saves are conditional on the revision read when the dialog was opened.
 If another administrator changes the settings, reload and review the new values
 before saving again. In particular, a stale dialog cannot silently re-enable recording.
 
-`QELI_STATISTICS_MAX_MIB` limits the database to 256 MiB by default (16–4096 MiB).
-History writes pause when the filesystem has less than 64 MiB free or a 32 MiB
-WAL cannot be checkpointed. These limits apply to both processes; existing rows
-are retained and authoritative traffic accounting continues independently.
-New databases reclaim expired pages incrementally. An existing oversized file
-may require an offline SQLite vacuum to reclaim disk space. WAL and reserve checks
-are performed before transactions, so leave additional room for in-progress writes.
+**Settings → Statistics → Storage limit** allows 16–4096 MiB for the SQLite main
+database, independent of retention. An empty field inherits
+`QELI_STATISTICS_MAX_MIB` or 256 MiB if unset. An explicit setting persists
+in SQLite and takes precedence over that environment default. The current
+database size and separate WAL size are shown in the dialog.
+Near the limit, Qeli recycles space by deleting the oldest statistical rows
+across host metrics, user rollups and completed sessions in bounded batches.
+The retention periods are therefore maxima, not guaranteed history lengths;
+the panel warns when capacity-based eviction has occurred. Freed pages are
+reused. Shrinking an existing larger database is not instantaneous, and old
+database formats may need an offline SQLite vacuum to reduce the physical file.
+If cleanup cannot make enough room, the filesystem has less than 64 MiB free,
+or a 32 MiB WAL cannot be checkpointed, history writes can pause. These checks
+apply to both processes; leave extra disk space for WAL and in-progress writes.
+Authoritative traffic accounting and quotas are never reclaimed.
 
 Completed session history stores the profile, observed start/end time and
 final byte totals after all session writers have stopped. A crash, full
@@ -309,9 +317,15 @@ not billing records. Counter resets are marked as discontinuities. The
 configuration archive excludes the history database; back it up separately
 with a consistent SQLite snapshot.
 
-In **Users → … → Statistics**, select up to 730 days. The initial interval uses
-the server clock and remains fixed during pagination. Daily traffic buckets
-use UTC dates; missing observations are not inferred to be zero. Completed
+In **Users → Statistics**, select up to 730 days or a specific calendar month
+(UTC). The 24-hour chart uses hourly observations, shorter calendar ranges
+use days, medium ranges weeks and longer ranges months. The server clock
+determines the period and its end remains fixed during pagination. Search,
+sort or filter recorded users in the bounded table; select a user to open
+traffic and paginated completed sessions for that exact selected period.
+The summary and chart cover current account incarnations independently of
+table filters. Session duration is the sum of recorded completed sessions'
+durations, not unique online time. Missing traffic is not zero. Completed
 session history shows the worker's observation start, whether recording is
 currently confirmed, known dropped records (across all users), and the latest
 known interruption. These diagnostics are best effort: active sessions at
