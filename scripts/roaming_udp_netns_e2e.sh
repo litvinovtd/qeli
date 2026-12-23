@@ -9,6 +9,7 @@
 # PATH_CHALLENGE and PATH_COMMIT and requires fresh encrypted retries to finish the handover;
 # pmtu moves to a narrower B and returns to A. pmtu-asym and pmtu-asym-uplink narrow one direction.
 # pmtu-recovery verifies an EMSGSIZE ceiling on path A and reprobes after switching to B.
+# pmtu-server-recovery verifies the same sticky policy on the reverse path and a new WAN.
 # pmtu-probe-loss and pmtu-probe-loss-uplink simulate a size-selective black hole during live confirmation.
 # Both verify independent PMTU and DATA_FRAG without replacing the session.
 # drain-reorder keeps authenticated fragments queued on old path A across commit, then verifies
@@ -499,19 +500,25 @@ elif [ "$CASE" = pmtu-server-recovery ]; then
   PING_PID=$!
   check "server certified 1252 after the directional MTU reduction" \
     "wait_for 250 \"grep -q 'reverse-probe certified UDP downlink budget 1252 bytes' $WORK/server.log\""
-  # Let the immediate recovery search recheck the narrow route first. The next
-  # growth attempt must retain the recovery cadence after a partial result.
-  sleep 6
+  check "reverse-probe kernel evidence retained the 1280-byte ceiling" \
+    "grep -q 'direction=downlink event=probe_size_error .*kernel_mtu_ceiling=Some(1280)' $WORK/server.log"
   RESTORE_START=$(( $(wc -l <"$WORK/server.log") + 1 ))
   ip netns exec "$SRV_NS" ip route replace "${reverse_route[@]}" mtu 1500 || exit 2
   ip netns exec "$SRV_NS" ip route flush cache || exit 2
-  check "server recovered 1472 after partial growth on the same path" \
-    "wait_for 300 \"tail -n +$RESTORE_START $WORK/server.log | grep -q 'reverse-probe certified UDP downlink budget 1472 bytes'\""
-  check "large downlink packets survived the temporary MTU reduction" \
-    "ip netns exec $SRV_NS ping -M do -s 1372 -c5 -W2 10.89.0.2"
-  check "server recovery preserved the process, TUN and authenticated session" \
-    "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && test \"\$(grep -c 'UDP client .* authenticated on profile' $WORK/server.log)\" -eq 1 && ! grep -Eq 'Connection error|Reconnecting in|committed candidate' $WORK/client.log"
-  ip netns exec "$SRV_NS" ip route del "${reverse_route[@]}" || exit 2
+  check "kernel route exposes 1500 while the authenticated path keeps its ceiling" \
+    "ip netns exec $SRV_NS ip route get 10.41.1.2 | grep -q 'mtu 1500'"
+  # One full confirmation interval must not lift a ceiling proved by EMSGSIZE.
+  sleep 35
+  check "same path retains the smaller downlink budget and carries large packets" \
+    "ip netns exec $SRV_NS ping -M do -s 1372 -c5 -W2 10.89.0.2 && ! tail -n +$RESTORE_START $WORK/server.log | grep -q 'reverse-probe certified UDP downlink budget 1472 bytes'"
+  check "same path preserved the process and tunnel before roaming" \
+    "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && ! grep -Eq 'Connection error|Reconnecting in|committed candidate' $WORK/client.log"
+  SWITCH_START=$(( $(wc -l <"$WORK/server.log") + 1 ))
+  ip netns exec "$CLI_NS" ip route replace default via 10.41.2.1 dev qru-b metric 50
+  check "different WAN path independently certifies the 1472-byte downlink budget" \
+    "wait_for 250 \"tail -n +$SWITCH_START $WORK/server.log | grep -q 'client at 10.41.2.2:.*reverse-probe certified UDP downlink budget 1472 bytes'\" && grep -q 'UDP make-before-break committed candidate' $WORK/client.log"
+  check "roaming preserved the process, TUN and authenticated session" \
+    "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && test \"\$(grep -c 'UDP client .* authenticated on profile' $WORK/server.log)\" -eq 1 && ! grep -Eq 'Connection error|Reconnecting in' $WORK/client.log"
   kill -INT "$PING_PID" 2>/dev/null || true
   wait "$PING_PID" 2>/dev/null || true
 elif [ "$CASE" = pmtu-recovery ]; then

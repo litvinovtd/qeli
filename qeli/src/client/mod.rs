@@ -238,8 +238,7 @@ impl LiveUdpMtuProbe {
         attempted_payload: usize,
         phase: &str,
     ) {
-        let mtu =
-            crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), socket.peer_is_ipv6());
+        let mtu = socket.observed_path_mtu();
         // EMSGSIZE may belong to a larger preceding probe. Retain the kernel
         // evidence even when the current (smaller) attempt already fits it.
         socket.retain_pmtu_error_mtu(mtu);
@@ -275,10 +274,7 @@ impl LiveUdpMtuProbe {
 
     fn observe_socket_mtu(&mut self, socket: &crate::protocol::obfs::ObfsUdp) -> Option<u32> {
         self.absorb_socket_advisory(socket);
-        self.remember_path_mtu(crate::protocol::pmtu::socket_path_mtu(
-            socket.raw_socket(),
-            socket.peer_is_ipv6(),
-        ))
+        self.remember_path_mtu(socket.observed_path_mtu())
     }
 
     fn reset_after_handover(&mut self, path_changed: bool) {
@@ -10857,6 +10853,7 @@ fn lower_client_udp_record_budget(
     socket: &crate::protocol::obfs::ObfsUdp,
     framing: crate::transport_core::udp_client_framing::UdpClientFraming,
     failed_datagram_bytes: usize,
+    path_mtu: Option<u32>,
     counters: &crate::transport_core::udp_buffer::UdpPathCounters,
 ) -> bool {
     let wrapper = socket.seal_overhead() + framing.wrapper_len();
@@ -10864,11 +10861,9 @@ fn lower_client_udp_record_budget(
     let floor = manual_ceiling.unwrap_or(current).min(
         crate::protocol::data_frag::conservative_udp_payload_budget(socket.peer_is_ipv6()),
     );
-    let path_mtu =
-        crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), socket.peer_is_ipv6());
     let candidate = if manual_ceiling.is_none() {
         path_mtu
-            .and_then(|mtu| (mtu as usize).checked_sub(if socket.peer_is_ipv6() { 48 } else { 28 }))
+            .and_then(|mtu| crate::protocol::pmtu::udp_payload_from_mtu(mtu, socket.peer_is_ipv6()))
             .filter(|budget| *budget >= floor && *budget < current)
             .unwrap_or(floor)
     } else {
@@ -10913,9 +10908,10 @@ fn prepare_client_udp_size_retry(
     counters: &crate::transport_core::udp_buffer::UdpPathCounters,
 ) -> bool {
     let current = *record_budget + socket.seal_overhead() + framing.wrapper_len();
-    let mtu = crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), socket.peer_is_ipv6());
+    let mtu = socket.observed_path_mtu();
+    socket.retain_pmtu_error_mtu(mtu);
     let hint = mtu.and_then(|value| {
-        (value as usize).checked_sub(if socket.peer_is_ipv6() { 48 } else { 28 })
+        crate::protocol::pmtu::udp_payload_from_mtu(value, socket.peer_is_ipv6())
     });
     if failed_datagram_bytes <= current
         && hint.is_some_and(|budget| failed_datagram_bytes <= budget)
@@ -10929,6 +10925,7 @@ fn prepare_client_udp_size_retry(
         socket,
         framing,
         failed_datagram_bytes,
+        mtu,
         counters,
     ) {
         return true;
@@ -13642,9 +13639,7 @@ pub(crate) async fn run_udp_tunnel(
                     // records before another data send or probe ACK can widen it.
                     continue 'udp;
                 }
-                let socket_mtu = crate::protocol::pmtu::socket_path_mtu(
-                    socket.raw_socket(), socket.peer_is_ipv6(),
-                );
+                let socket_mtu = socket.observed_path_mtu();
                 let route_mtu_increased = live_mtu_probe.cap_socket_mtu(socket_mtu)
                     .zip(live_mtu_probe.path_mtu_ceiling)
                     .is_some_and(|(current, previous)| current > previous);

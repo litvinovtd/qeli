@@ -40,11 +40,9 @@ impl PathMtuPolicy {
         observed_mtu: Option<u32>,
         outer_ipv6: bool,
     ) {
-        let overhead = if outer_ipv6 { 48 } else { 28 };
         let floor = crate::protocol::data_frag::conservative_udp_payload_budget(outer_ipv6);
         if let Some(mtu) = observed_mtu.filter(|&mtu| {
-            (mtu as usize)
-                .checked_sub(overhead)
+            udp_payload_from_mtu(mtu, outer_ipv6)
                 .is_some_and(|payload| floor <= payload && payload < previous_payload)
         }) {
             self.note_kernel_size_error(mtu, outer_ipv6);
@@ -55,8 +53,7 @@ impl PathMtuPolicy {
     /// A connected carrier reported EMSGSIZE through RX. Its failed datagram
     /// need not be the current (already smaller) data record.
     pub(crate) fn note_kernel_size_error(&mut self, mtu: u32, outer_ipv6: bool) {
-        let overhead = if outer_ipv6 { 48 } else { 28 };
-        if (mtu as usize).checked_sub(overhead).is_some_and(|payload| {
+        if udp_payload_from_mtu(mtu, outer_ipv6).is_some_and(|payload| {
             payload >= crate::protocol::data_frag::conservative_udp_payload_budget(outer_ipv6)
         }) {
             self.kernel_ceiling = self.cap_mtu(Some(mtu));
@@ -377,6 +374,93 @@ pub(crate) fn receive_payload_ceiling(inner_mtu: i32, wrapper: usize, outer_ipv6
     let ip_udp_overhead = if outer_ipv6 { 48 } else { 28 };
     let max_probe = probe_ceiling(inner_mtu, ip_udp_overhead + datagram_overhead, None);
     u16::try_from(max_probe as usize + datagram_overhead).expect("bounded UDP probe size")
+}
+
+/// IP/UDP overhead is a property of the outer address family.
+pub(crate) fn udp_payload_from_mtu(mtu: u32, ipv6: bool) -> Option<usize> {
+    (mtu as usize).checked_sub(if ipv6 { 48 } else { 28 })
+}
+
+/// A dedicated, unconnected probe socket may not expose IP_MTU. Ask Linux
+/// to attach the MTU to its extended error instead. The caller must own the
+/// socket exclusively and send only to one peer.
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn enable_probe_errors(socket: &socket2::Socket, ipv6: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let (level, option) = if ipv6 {
+        (libc::IPPROTO_IPV6, libc::IPV6_RECVERR)
+    } else {
+        (libc::IPPROTO_IP, libc::IP_RECVERR)
+    };
+    let enabled: libc::c_int = 1;
+    // SAFETY: the option value is a live integer with the expected size.
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            level,
+            option,
+            (&enabled as *const libc::c_int).cast(),
+            std::mem::size_of_val(&enabled) as libc::socklen_t,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn probe_error_mtu(socket: &socket2::Socket, ipv6: bool) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut control = [0usize; 16];
+    let mut data = [0u8; 1];
+    let mut iovec = libc::iovec {
+        iov_base: data.as_mut_ptr().cast(),
+        iov_len: data.len(),
+    };
+    // SAFETY: a zeroed msghdr is valid and all initialized buffers outlive recvmsg.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut iovec;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(&control);
+    let received = unsafe {
+        libc::recvmsg(
+            socket.as_raw_fd(),
+            &mut message,
+            libc::MSG_ERRQUEUE | libc::MSG_DONTWAIT,
+        )
+    };
+    if received < 0 || message.msg_flags & libc::MSG_CTRUNC != 0 {
+        return None;
+    }
+    let (level, kind) = if ipv6 {
+        (libc::IPPROTO_IPV6, libc::IPV6_RECVERR)
+    } else {
+        (libc::IPPROTO_IP, libc::IP_RECVERR)
+    };
+    // SAFETY: libc's CMSG helpers traverse only the ancillary buffer described
+    // by message. Read the extended error only after checking its full length.
+    unsafe {
+        let mut header = libc::CMSG_FIRSTHDR(&message);
+        while !header.is_null() {
+            if (*header).cmsg_level == level
+                && (*header).cmsg_type == kind
+                && (*header).cmsg_len
+                    >= libc::CMSG_LEN(std::mem::size_of::<libc::sock_extended_err>() as _) as usize
+            {
+                let error = std::ptr::read_unaligned(
+                    libc::CMSG_DATA(header).cast::<libc::sock_extended_err>(),
+                );
+                if error.ee_errno == libc::EMSGSIZE as u32 && error.ee_info > 0 {
+                    return Some(error.ee_info);
+                }
+            }
+            header = libc::CMSG_NXTHDR(&message, header);
+        }
+    }
+    None
 }
 
 /// Read the connected carrier's kernel PMTU without changing the socket policy.

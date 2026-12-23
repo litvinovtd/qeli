@@ -199,28 +199,69 @@ async fn recv_udp_downlink_batch(
 }
 
 #[cfg(target_os = "linux")]
+enum GsoBlock {
+    Unsupported(u64),
+    Size {
+        epoch: u64,
+        revision: u64,
+        retry_at: tokio::time::Instant,
+    },
+}
+
+#[cfg(target_os = "linux")]
+impl GsoBlock {
+    fn blocks(&self, epoch: u64, revision: u64, now: tokio::time::Instant) -> bool {
+        match *self {
+            Self::Unsupported(path) => path == epoch,
+            Self::Size {
+                epoch: path,
+                revision: budget,
+                retry_at,
+            } => path == epoch && budget == revision && now < retry_at,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 async fn send_udp_downlink_batch(
     egress: &UdpEgressSnapshot,
     datagrams: &[&[u8]],
     scratch: &mut crate::transport_core::udp_batch::BatchScratch,
-    gso_disabled_epoch: &mut Option<u64>,
+    gso_block: &mut Option<GsoBlock>,
     counters: &super::tun_metrics::UdpDownlink,
     mixed_limit: usize,
 ) -> (usize, std::io::Result<usize>) {
     // Framing has already produced complete wire datagrams. Segmentation can
     // group those datagrams without changing their bytes or boundaries.
-    if *gso_disabled_epoch != Some(egress.path_epoch) {
+    if !gso_block.as_ref().is_some_and(|block| {
+        block.blocks(
+            egress.path_epoch,
+            egress.budget_revision,
+            tokio::time::Instant::now(),
+        )
+    }) {
         match egress
             .socket
             .send_segmented_to(datagrams, egress.peer, scratch, mixed_limit)
             .await
         {
             Ok(Some(batch)) => {
+                *gso_block = None;
                 counters.gso_batches.add(batch.gso_batches);
                 counters.gso_datagrams.add(batch.gso_datagrams);
                 return (batch.requested, Ok(batch.sent));
             }
             Ok(None) => {}
+            Err(error) if is_message_too_long(&error) => {
+                // Size failures can recover. A changed budget or path permits
+                // immediate retry; an unchanged path probes at a bounded cadence.
+                *gso_block = Some(GsoBlock::Size {
+                    epoch: egress.path_epoch,
+                    revision: egress.budget_revision,
+                    retry_at: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+                });
+                counters.gso_fallbacks.add(1);
+            }
             Err(error)
                 if matches!(
                     error.raw_os_error(),
@@ -230,13 +271,10 @@ async fn send_udp_downlink_batch(
                             | libc::EOPNOTSUPP
                             | libc::ENOSYS
                             | libc::EIO
-                            | libc::EMSGSIZE
                     )
                 ) =>
             {
-                // Recheck the same packets with sendmmsg, including any genuine PMTU
-                // error. The next roaming path gets its own offload attempt.
-                *gso_disabled_epoch = Some(egress.path_epoch);
+                *gso_block = Some(GsoBlock::Unsupported(egress.path_epoch));
                 counters.gso_fallbacks.add(1);
             }
             Err(error) => return (datagrams.len(), Err(error)),
@@ -765,7 +803,12 @@ impl UdpActiveEgress {
         Ok(())
     }
 
-    fn remember_probe_size_error(&self, attempted: &UdpEgressSnapshot, payload: usize) {
+    fn remember_probe_size_error(
+        &self,
+        attempted: &UdpEgressSnapshot,
+        payload: usize,
+        mtu: Option<u32>,
+    ) {
         let mut current = self
             .0
             .write()
@@ -778,7 +821,6 @@ impl UdpActiveEgress {
             return;
         }
         let ipv6 = current.peer.is_ipv6();
-        let mtu = crate::protocol::pmtu::socket_path_mtu(current.socket.raw_socket(), ipv6);
         current.pmtu_policy.note_size_error(payload, mtu, ipv6);
         current.pmtu_policy.log_event(format_args!(
             "direction=downlink event=probe_size_error attempted_payload={payload} kernel_mtu={mtu:?} peer={} path_epoch={} budget_revision={}",
@@ -965,6 +1007,7 @@ fn send_downlink_mtu_probe(
     peer: SocketAddr,
     packet: &[u8],
     obfs_key: Option<[u8; 32]>,
+    error_mtu: &mut Option<u32>,
 ) -> std::io::Result<()> {
     use socket2::{Domain, Protocol, Socket, Type};
     if local_addr.is_ipv6() != peer.is_ipv6() {
@@ -990,6 +1033,10 @@ fn send_downlink_mtu_probe(
     socket.bind(&local_addr.into())?;
 
     set_probe_df(&socket, peer.is_ipv6())?;
+    // This private socket owns exactly one datagram. It cannot consume errors
+    // for other sessions or steal ACKs from the shared listener.
+    let error_queue_enabled =
+        crate::protocol::pmtu::enable_probe_errors(&socket, peer.is_ipv6()).is_ok();
 
     let sealed;
     let wire = if let Some(key) = obfs_key {
@@ -999,7 +1046,15 @@ fn send_downlink_mtu_probe(
         packet
     };
     let peer_addr = peer.into();
-    let sent = socket.send_to(wire, &peer_addr)?;
+    let sent = match socket.send_to(wire, &peer_addr) {
+        Ok(sent) => sent,
+        Err(error) => {
+            if error_queue_enabled && is_message_too_long(&error) {
+                *error_mtu = crate::protocol::pmtu::probe_error_mtu(&socket, peer.is_ipv6());
+            }
+            return Err(error);
+        }
+    };
     if sent == wire.len() {
         Ok(())
     } else {
@@ -1253,10 +1308,21 @@ async fn schedule_downlink_mtu_probe(
                     udp_payload_budget: challenge.budget as u32,
                     acknowledged_at: None,
                 });
-                let sent = send_downlink_mtu_probe(local_addr, snapshot.peer, &packet, obfs_key);
+                let mut error_mtu = None;
+                let sent = send_downlink_mtu_probe(
+                    local_addr,
+                    snapshot.peer,
+                    &packet,
+                    obfs_key,
+                    &mut error_mtu,
+                );
                 if let Err(error) = &sent {
                     if is_message_too_long(error) {
-                        active_egress.remember_probe_size_error(&snapshot, challenge.budget);
+                        active_egress.remember_probe_size_error(
+                            &snapshot,
+                            challenge.budget,
+                            error_mtu,
+                        );
                     }
                     *lock_or_recover(&pending_probe, "udp::pmtu_send_failed") = None;
                     log::debug!(
@@ -2136,6 +2202,8 @@ pub(crate) async fn run_udp_server(
         // keep their views alive across eviction; identity compares fd ownership + source.
         let mut reply_sockets: Vec<Arc<crate::protocol::obfs::ObfsUdp>> = Vec::new();
         let mut next_reply_slot = 0;
+        let mut receive_retry = crate::listener_retry::ReceiveRetry::default();
+        let receive_label = format!("UDP receiver on profile '{receive_profile}'");
         let mut addrs = vec![
             std::net::SocketAddr::from(([0, 0, 0, 0], 0));
             crate::transport_core::udp_batch::MAX_BATCH
@@ -2161,10 +2229,15 @@ pub(crate) async fn run_udp_server(
                 .recv_batch_local(&mut slots, &mut addrs, &mut scratch)
                 .await
             {
-                Ok(received) => received,
+                Ok(received) => {
+                    receive_retry.received();
+                    received
+                }
                 Err(error) => {
-                    log::error!("UDP recv error on profile '{}': {}", receive_profile, error);
-                    tokio::task::yield_now().await;
+                    if let Err(failure) = receive_retry.failed(&receive_label, error).await {
+                        log::error!("{failure:#}");
+                        return;
+                    }
                     continue;
                 }
             };
@@ -5858,7 +5931,7 @@ async fn handle_udp_auth(
         let mut queued_packets = Vec::new();
         let mut payloads = Vec::new();
         #[cfg(target_os = "linux")]
-        let mut gso_disabled_epoch = None;
+        let mut gso_block = None;
         'writer: loop {
             writer_tun_metrics.writer_depth(writer_rx.len() + queued_packets.len());
             let (current_egress, current_udp_payload_budget) =
@@ -6110,7 +6183,7 @@ async fn handle_udp_auth(
                         let send_started=std::time::Instant::now();
                         #[cfg(target_os = "linux")]
                         let (requested, sent) = send_udp_downlink_batch(
-                            &egress, datagrams, &mut udp_send_scratch, &mut gso_disabled_epoch, udp_downlink, mixed_limit,
+                            &egress, datagrams, &mut udp_send_scratch, &mut gso_block, udp_downlink, mixed_limit,
                         ).await;
                         #[cfg(target_os = "android")]
                         let (requested, sent) = (datagrams.len(), egress.socket.send_batch_to(datagrams, egress.peer, &mut udp_send_scratch).await);
@@ -7417,6 +7490,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gso_size_backoff_recovers_after_revision_or_timeout() {
+        use super::GsoBlock;
+        let now = tokio::time::Instant::now();
+        let retry_at = now + std::time::Duration::from_secs(1);
+        let block = GsoBlock::Size {
+            epoch: 2,
+            revision: 3,
+            retry_at,
+        };
+        assert!(block.blocks(2, 3, now));
+        assert!(!block.blocks(2, 4, now));
+        assert!(!block.blocks(3, 3, now));
+        assert!(!block.blocks(2, 3, retry_at));
+        assert!(GsoBlock::Unsupported(2).blocks(2, 4, retry_at));
+        assert!(!GsoBlock::Unsupported(2).blocks(3, 4, retry_at));
+    }
+
     #[tokio::test]
     #[ignore = "requires private Linux netns, lo MTU1280, QELI_SERVER_PMTU_FIXTURE=1"]
     async fn downlink_emsgsize_retains_the_exact_connected_socket_ceiling() {
@@ -7452,7 +7543,18 @@ mod tests {
         let active = super::UdpActiveEgress::new_legacy(socket, peer, false, [0; 4]);
         let cell = AtomicU32::new(1472);
         let before = active.snapshot();
-        active.remember_probe_size_error(&before, 1472);
+        let mut error_mtu = None;
+        let probe_error = super::send_downlink_mtu_probe(
+            "127.0.0.1:0".parse().unwrap(),
+            peer,
+            &[0x42; 1472],
+            None,
+            &mut error_mtu,
+        )
+        .unwrap_err();
+        assert!(super::is_message_too_long(&probe_error));
+        assert_eq!(error_mtu, Some(1280));
+        active.remember_probe_size_error(&before, 1472, error_mtu);
         assert_eq!(
             active.snapshot().pmtu_policy.cap_mtu(Some(1500)),
             Some(1280)

@@ -649,3 +649,74 @@ async fn probe_ceiling_survives_natural_kernel_expiry_and_receive_advisory() {
         eprintln!("natural expiry: async={asynchronous} kernel=1500 retained_ceiling=1480 payload=1452 new_path_payload=1472");
     }
 }
+
+/// A real delayed kernel advisory: a delayed ICMP error belongs to a prior large probe while
+/// this send fits. A subsequent growth search must still retain the evidence.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "audit fixture in private netns only"]
+async fn fitting_send_and_gso_retain_pmtu_error() {
+    assert_eq!(std::env::var("QELI_AUDIT_PMTU").as_deref(), Ok("1"));
+    let b = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    a.connect(b.local_addr().unwrap()).await.unwrap();
+    let socket = crate::protocol::obfs::ObfsUdp::new(a, None);
+    assert!(begin_mtu_probe(&socket));
+    inject_size_advisory_with_mtu(socket.raw_socket(), 1480);
+    assert_eq!(
+        crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), false),
+        Some(1480)
+    );
+    let framing = UdpClientFraming::legacy(false, [0; 4]);
+    let counters = crate::transport_core::udp_buffer::UdpPathCounters::default();
+    let mut budget = 1452;
+    let mut scratch = crate::transport_core::udp_batch::BatchScratch::new(32);
+    let (mut pn, mut id) = (0, 0);
+    let mut carrier = vec![];
+    send_client_udp_record(
+        &[42; 300],
+        &mut budget,
+        None,
+        &[3; 32],
+        &mut id,
+        &socket,
+        framing,
+        &mut pn,
+        &mut carrier,
+        &mut scratch,
+        &counters,
+    )
+    .await
+    .unwrap();
+    assert_eq!(budget, 1452);
+    let mut buffer = [0; 2048];
+    assert_eq!(b.recv(&mut buffer).await.unwrap(), 300);
+    assert_eq!(
+        socket2::SockRef::from(socket.raw_socket())
+            .take_error()
+            .unwrap()
+            .map(|e| e.raw_os_error()),
+        None
+    );
+    let fitting = socket.pmtu_error_mtu();
+    inject_size_advisory_with_mtu(socket.raw_socket(), 1460);
+    assert_eq!(
+        crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), false),
+        Some(1460)
+    );
+    let datagrams = [&[43u8; 300][..]; 4];
+    assert_eq!(
+        socket.send_batch(&datagrams, &mut scratch).await.unwrap(),
+        4
+    );
+    for _ in 0..4 {
+        assert_eq!(b.recv(&mut buffer).await.unwrap(), 300);
+    }
+    let gso = socket.pmtu_error_mtu();
+    eprintln!("fitting send retained={fitting:?}; GSO fallback retained={gso:?}");
+    assert_eq!(
+        (fitting, gso),
+        (Some(1480), Some(1460)),
+        "Both paths consumed a real EMSGSIZE without preserving PMTU evidence"
+    );
+}

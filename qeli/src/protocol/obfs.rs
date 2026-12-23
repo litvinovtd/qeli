@@ -1248,6 +1248,10 @@ pub struct ObfsUdp {
     key: Option<[u8; 32]>,
     #[cfg(all(target_os = "linux", any(feature = "client", test)))]
     connected_gso_unsupported: std::sync::atomic::AtomicBool,
+    // Largest ordinary kernel hint seen on this connected path. An EMSGSIZE
+    // from a fitting GSO group is evidence only when the route has shrunk.
+    #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+    connected_mtu_high_water: std::sync::atomic::AtomicU32,
 }
 
 impl ObfsUdp {
@@ -1273,7 +1277,24 @@ impl ObfsUdp {
         (mtu != u32::MAX).then_some(mtu)
     }
 
+    #[cfg(feature = "client")]
+    pub(crate) fn observed_path_mtu(&self) -> Option<u32> {
+        let mtu = crate::protocol::pmtu::socket_path_mtu(&self.sock, self.peer_is_ipv6());
+        #[cfg(target_os = "linux")]
+        if let Some(mtu) = mtu {
+            self.connected_mtu_high_water
+                .fetch_max(mtu, std::sync::atomic::Ordering::Relaxed);
+        }
+        mtu
+    }
+
     pub fn new(sock: tokio::net::UdpSocket, key: Option<[u8; 32]>) -> Self {
+        #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+        let initial_mtu = sock
+            .peer_addr()
+            .ok()
+            .and_then(|peer| crate::protocol::pmtu::socket_path_mtu(&sock, peer.is_ipv6()))
+            .unwrap_or(0);
         Self {
             sock: std::sync::Arc::new(sock),
             #[cfg(any(feature = "client", test))]
@@ -1283,6 +1304,8 @@ impl ObfsUdp {
             source: None,
             #[cfg(all(target_os = "linux", any(feature = "client", test)))]
             connected_gso_unsupported: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+            connected_mtu_high_water: std::sync::atomic::AtomicU32::new(initial_mtu),
         }
     }
 
@@ -1307,6 +1330,8 @@ impl ObfsUdp {
             source: Some(source),
             #[cfg(all(target_os = "linux", any(feature = "client", test)))]
             connected_gso_unsupported: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+            connected_mtu_high_water: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -1633,7 +1658,19 @@ impl ObfsUdp {
                 Ok(Some(batch.sent))
             }
             Ok(None) => Ok(None),
-            Err(error) if error.raw_os_error() == Some(libc::EMSGSIZE) => Ok(None),
+            Err(error) if error.raw_os_error() == Some(libc::EMSGSIZE) => {
+                let ipv6 = self.peer_is_ipv6();
+                if let Some(mtu) = crate::protocol::pmtu::socket_path_mtu(&self.sock, ipv6) {
+                    let smaller = mtu < self.connected_mtu_high_water.load(Relaxed);
+                    let oversized = crate::protocol::pmtu::udp_payload_from_mtu(mtu, ipv6)
+                        .is_some_and(|budget| wire.iter().any(|datagram| datagram.len() > budget));
+                    // An aggregate size failure alone cannot establish a sticky ceiling.
+                    if smaller || oversized {
+                        self.retain_pmtu_error_mtu(Some(mtu));
+                    }
+                }
+                Ok(None)
+            }
             Err(error)
                 if matches!(
                     error.raw_os_error(),

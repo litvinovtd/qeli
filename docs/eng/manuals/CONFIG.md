@@ -4734,7 +4734,11 @@ receive pump. If the actual datagram already fits this socket's PMTU, the client
 retries it at the unchanged budget, including the conservative floor, with a
 bounded retry count. It does not recreate the TUN for that advisory. Genuinely
 oversized records are still reduced and fragmented; repeated failure remains
-an error.
+an error. A fitting retry retains the kernel MTU even when the data budget is
+unchanged. Linux GSO retains a lower observed path MTU or a verified oversize
+segment; an aggregate size error alone does not establish a sticky ceiling.
+The server reads a reverse probe's own extended error from its private socket
+and retries GSO after a budget revision or bounded backoff.
 
 PMTU is directional. An ICMP ping or a fresh UDP source port is not proof of the
 active Qeli flow's PMTU: policy routing, marks, route tables and the upstream gateway
