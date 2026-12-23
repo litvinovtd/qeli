@@ -9,6 +9,13 @@ allow = ["Apache-2.0", "BSD-3-Clause", "CDLA-Permissive-2.0", "ISC", "MIT", "Uni
 name = "qeli"
 allow = ["AGPL-3.0-only"]
 
+# Reviewed foldhash 0.2.0 LICENSE is preserved in the locked legal catalogue.
+# Scope Zlib to this exact crate version; do not allow it for arbitrary dependencies.
+[[licenses.exceptions]]
+name = "foldhash"
+version = "=0.2.0"
+allow = ["Zlib"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

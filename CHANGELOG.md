@@ -74,6 +74,8 @@
   с исправлением RUSTSEC-2026-0459; синхронизированы lock-файл и оригинальные лицензии.
   Также обновлены `jni` до 0.22.5, `rustls` до 0.23.49, `rcgen` до 0.14.12,
   `tokio` до 1.54.2 и `ml-kem` до 0.3.8.
+  Политика лицензий отдельно разрешает Zlib только для проверенного `foldhash 0.2.0`;
+  оригинальный текст сохранён в каталоге, общий список разрешений не расширен.
   Тест APK использует закреплённый SDK VM302. Android-тест подтверждения импорта
   проверяет настоящий диалог и его кнопки в языке Activity, независимо от окна SystemUI.
   Серверный callback истории сессий исключён из client-only host-тестов без
@@ -312,6 +314,8 @@
   without disabling accounting tests; server history recording is preserved.
   Also updated `jni` to 0.22.5, `rustls` to 0.23.49, `rcgen` to 0.14.12,
   `tokio` to 1.54.2 and `ml-kem` to 0.3.8.
+  License policy permits Zlib only for the reviewed `foldhash 0.2.0`; its original
+  text is retained in the catalogue and the global allow list is unchanged.
 
 #### Web panel, API and statistics history
 
