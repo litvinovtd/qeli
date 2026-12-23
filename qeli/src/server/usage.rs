@@ -282,6 +282,7 @@ impl UsageStore {
             if finished {
                 // Read-only observation of the exact final counters. No extra
                 // Arc owners, I/O, or change to accounting/retirement decisions.
+                #[cfg(all(target_os = "linux", feature = "server"))]
                 super::statistics::session_finished(
                     *id,
                     counters.down.load(Ordering::Relaxed),

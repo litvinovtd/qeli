@@ -33,6 +33,8 @@
   с исправлением RUSTSEC-2026-0459; синхронизированы lock-файл и оригинальные лицензии.
   Тест APK использует закреплённый SDK VM302. Android-тест подтверждения импорта
   проверяет настоящий диалог и его кнопки в языке Activity, независимо от окна SystemUI.
+  Серверный callback истории сессий исключён из client-only host-тестов без
+  отключения проверок учёта; серверная запись истории сохранена.
 
 - **Панель, итоги аудита:** сохранение точности VPN/WAN до агрегации,
   независимая загрузка текущих метрик и истории, защита настроек статистики
@@ -225,6 +227,8 @@
   original licenses. The APK test uses the pinned VM302 SDK. Android import
   confirmation tests inspect the real dialog and buttons in the Activity language,
   independently of the active SystemUI accessibility window.
+  The server session-history callback is excluded from client-only host tests
+  without disabling accounting tests; server history recording is preserved.
 
 - **Panel audit:** preserve VPN/WAN rate precision before aggregation;
   decouple live metrics from history; protect statistics settings against stale

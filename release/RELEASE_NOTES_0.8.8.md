@@ -86,6 +86,8 @@
   `rusqlite 0.41` / `libsqlite3-sys 0.39` включают исправленную SQLite для
   RUSTSEC-2026-0459; проверяемые преобразования счётчиков сохранены.
   Рецепты нативных ядер и APK используют закреплённые инструменты VM302.
+  Исправлена компиляция host-тестов учёта без серверной статистики в client-only
+  конфигурациях; серверная запись истории не отключена.
 
 ### Проверки и ограничения Beta
 
@@ -186,6 +188,8 @@ history is new; live traffic accounting and quotas remain independent of it.
   `rusqlite 0.41` / `libsqlite3-sys 0.39` include the SQLite fix for
   RUSTSEC-2026-0459 while retaining checked counter conversions. Native-core
   and APK recipes use the pinned VM302 tools.
+  Fixed accounting host-test compilation without server statistics in client-only
+  configurations; server history recording remains enabled when configured.
 
 ### Testing and Beta limitations
 
