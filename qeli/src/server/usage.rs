@@ -280,6 +280,13 @@ impl UsageStore {
                 counters.up.load(Ordering::Relaxed),
             );
             if finished {
+                // Read-only observation of the exact final counters. No extra
+                // Arc owners, I/O, or change to accounting/retirement decisions.
+                super::statistics::session_finished(
+                    *id,
+                    counters.down.load(Ordering::Relaxed),
+                    counters.up.load(Ordering::Relaxed),
+                );
                 inner.committed.remove(id);
                 if let Some(ids) = inner.by_user.get_mut(&counters.user) {
                     ids.remove(id);

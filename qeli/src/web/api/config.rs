@@ -366,6 +366,42 @@ impl QuickStartIpMode {
     }
 }
 
+// Omission preserves the established default or a manually configured port.
+// An explicit change is validated again under the existing config write lock.
+fn quickstart_requested_port(body: &Value) -> Result<Option<u16>, String> {
+    let Some(value) = body.get("port") else {
+        return Ok(None);
+    };
+    value
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+        .map(Some)
+        .ok_or_else(|| "Quick Start port must be an integer from 1 to 65535".into())
+}
+
+fn quickstart_apply_port(
+    profile: &mut crate::config::server::ProfileConfig,
+    port: Option<u16>,
+) {
+    let Some(port) = port else { return };
+    let old = profile.bind.port;
+    if port == old {
+        return;
+    }
+    // Quick Start adds a V6ONLY wildcard companion to its IPv4 wildcard.
+    // Keep that pair on one port; unrelated manually added listeners remain.
+    if profile.bind.address == "0.0.0.0" {
+        let companion = format!("[::]:{old}");
+        for listen in &mut profile.bind.listen {
+            if listen.as_str() == companion.as_str() {
+                *listen = format!("[::]:{port}");
+            }
+        }
+    }
+    profile.bind.port = port;
+}
+
 const QUICKSTART_SPECS: &[QuickStartSpec] = &[
     QuickStartSpec {
         id: "reality-tls",
@@ -1146,6 +1182,13 @@ pub async fn get_quickstart_profile(
         Ok(mode) => mode,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    let requested_port = match query.get("port") {
+        None => None,
+        Some(value) => match value.parse::<u16>().ok().filter(|port| *port != 0) {
+            Some(port) => Some(port),
+            None => return Ok(Json(super::err_json("Quick Start port must be an integer from 1 to 65535"))),
+        },
+    };
     match quickstart_profile_for_current(
         &mode,
         &current,
@@ -1153,7 +1196,8 @@ pub async fn get_quickstart_profile(
         observed.ipv6_firewall_available,
         requested,
     ) {
-        Ok((profile, short_id, obfs_key, reused)) => {
+        Ok((mut profile, short_id, obfs_key, reused)) => {
+            quickstart_apply_port(&mut profile, requested_port);
             let mut candidate = current.clone();
             candidate.profiles.retain(|item| item.name != profile.name);
             candidate.profiles.push(profile.clone());
@@ -1215,6 +1259,10 @@ pub async fn apply_quickstart_profile(
         Ok(mode) => mode,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    let requested_port = match quickstart_requested_port(&body) {
+        Ok(port) => port,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
     let mut current = match crate::config::parse_server_config(&current_raw) {
         Ok(config) => config,
         Err(error) => {
@@ -1223,7 +1271,7 @@ pub async fn apply_quickstart_profile(
             ))));
         }
     };
-    let (profile, short_id, obfs_key, reused) = match quickstart_profile_for_current(
+    let (mut profile, short_id, obfs_key, reused) = match quickstart_profile_for_current(
         &mode,
         &current,
         observed.host.as_ref(),
@@ -1233,6 +1281,7 @@ pub async fn apply_quickstart_profile(
         Ok(result) => result,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    quickstart_apply_port(&mut profile, requested_port);
     current.profiles.retain(|item| item.name != profile.name);
     current.profiles.push(profile.clone());
     if let Some(error) = validate_config_structure(&current) {
@@ -3287,6 +3336,39 @@ mod raw_secret_tests {
     const SAMPLE: &str = "[web]\nusername = admin\npassword_hash = $argon2id$v=19$m=19456,t=2,p=1$abc$def\n\n[user:alice]\npassword_hash = $argon2id$alice\npassword_enc = ZW5jcnlwdGVk\n\n[user:bob]\npassword_hash = $argon2id$bob\n";
 
     #[test]
+    fn quickstart_port_is_optional_validated_and_keeps_unrelated_listeners() {
+        assert_eq!(quickstart_requested_port(&json!({})).unwrap(), None);
+        assert_eq!(quickstart_requested_port(&json!({"port":65535})).unwrap(), Some(65535));
+        for invalid in [json!(0), json!(65536), json!(-1), json!(1.5), json!("443"), json!(null)] {
+            assert!(quickstart_requested_port(&json!({"port":invalid})).is_err());
+        }
+        let (mut profile, _, _) = build_quickstart_profile("fake-tls").unwrap();
+        let old = profile.bind.port;
+        profile.bind.listen = vec![format!("[::]:{old}"), "[::1]:22000".into()];
+        quickstart_apply_port(&mut profile,None);
+        assert_eq!(profile.bind.port,old);
+        quickstart_apply_port(&mut profile,Some(23456));
+        assert_eq!(profile.bind.port,23456);
+        assert_eq!(profile.bind.listen,vec!["[::]:23456","[::1]:22000"]);
+    }
+
+    #[test]
+    fn quickstart_custom_port_goes_through_configured_listener_collision_check() {
+        let mut current = crate::config::parse_server_config("[profile:placeholder]\n").unwrap();
+        current.profiles.clear();
+        current.web.enabled = false;
+        let (one, _, _) = build_quickstart_profile("fake-tls").unwrap();
+        let (mut other, _, _) = build_quickstart_profile("obfs-ws").unwrap();
+        let collision = one.bind.port;
+        current.profiles.push(one);
+        current.profiles.push(other.clone());
+        assert!(crate::server::validate_profiles(&current).is_ok());
+        quickstart_apply_port(&mut other, Some(collision));
+        current.profiles[1] = other;
+        assert!(crate::server::validate_profiles(&current).is_err());
+    }
+
+    #[test]
     fn config_revision_covers_exact_file_bytes() {
         let a = config_revision("[web]\nport = 8080\n");
         assert_eq!(a.len(), 64);
@@ -3715,8 +3797,11 @@ mod raw_secret_tests {
     fn quickstart_page_checks_the_bind_that_relaunch_will_preserve() {
         let page = include_str!("../templates/quickstart.html");
         assert!(
-            page.contains("const effectivePort = existingProfile?.bind?.port ?? m.port"),
-            "relaunch collision check drifted back to the card's default port"
+            page.contains("if(draft.port===null)draft.port=existingProfile?.bind?.port ?? m.port")
+                && page.contains("const effectivePort=draft.port")
+                && page.contains("port:String(effectivePort)")
+                && page.contains("expected_revision: revision, ip_mode: ipMode, port"),
+            "relaunch must default to the saved port, validate the selected port and send it on confirmation"
         );
         assert!(
             page.contains(

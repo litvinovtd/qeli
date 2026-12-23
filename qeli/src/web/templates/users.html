@@ -1,10 +1,10 @@
-<div x-data="usersPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)" @qeli-polling-change.window="usersPollingChanged($event.detail.paused)">
+<div x-data="usersPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)" @qeli-polling-change.window="usersPollingChanged($event.detail.paused)" @qeli-status-refresh-change.window="statusCadenceChanged($event.detail)">
   <template x-for="entry in dataErrors" :key="entry.source">
     <div role="alert" class="qeli-notice" data-kind="error" x-text="entry.text"></div>
   </template>
   <button class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" x-show="dataErrors.length" @click="load()" :disabled="loading">Reload</button>
 
-  <div x-show="expiringSoon.length" class="card p-3 mb-4 dui-card">
+  <div x-show="expiringSoon.length" class="qeli-notice" data-kind="warning">
     <div class="flex items-center gap-x-3 gap-y-1 flex-wrap text-xs">
       <span class="font-semibold" style="color:var(--amber,#f59e0b)">Expiring soon</span>
       <template x-for="e in expiringSoon" :key="e.username">
@@ -13,10 +13,10 @@
     </div>
   </div>
 
-  <div class="panel-toolbar justify-between mb-4">
-    <div class="flex items-center gap-2">
+  <div class="qeli-section-head mb-4">
+    <div class="qeli-section-title">
       <div x-show="loading" class="w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
-      <span class="text-sm text-slate-500"
+      <span class="qeli-section-meta"
             x-text="userSummary"></span>
     </div>
     <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="openCreate()">
@@ -52,11 +52,11 @@
     </select>
     <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by quota or expiry" x-model="attentionFilter" @change="[page = 1, refreshUserView()]">
       <option value="">Any quota or expiry</option>
-      <option value="quota">At least 80% of quota</option>
-      <option value="expiring">Expires within 14 days</option>
+      <option value="quota" title="At least 80% of quota">Quota used ≥ 80%</option>
+      <option value="expiring" title="Expires within 14 days">Expiry ≤ 14 days</option>
       <option value="expired">Expired</option>
     </select>
-    <select class="inp inp-compact inp-fit dui-select dui-select-sm"
+    <select class="inp inp-compact inp-fit dui-select dui-select-sm users-mobile-sort"
             aria-label="Sort by" x-model="sortMode" @change="[page = 1, refreshUserView()]">
       <option value="online_desc">Online first</option>
       <option value="online_asc">Offline first</option>
@@ -78,35 +78,25 @@
       <option value="created_desc">Newest users</option>
       <option value="created_asc">Oldest users</option>
     </select>
-    <select class="inp inp-compact inp-fit dui-select dui-select-sm"
-            aria-label="Rows per page" x-model.number="pageSize" @change="page = 1">
-      <option value="25">25 rows</option>
-      <option value="50">50 rows</option>
-      <option value="100">100 rows</option>
-    </select>
-    <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
-      <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
-      <span x-show="!loading" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
-      Refresh
-    </button>
+    <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost users-recent-sort" :aria-pressed="sortMode === 'lastseen_desc'" @click="sortRecentlySeen()"><span aria-hidden="true">⇅</span><span>Recently seen</span></button>
   </div>
 
   <!-- Bulk actions (Tier-3) -->
-  <div x-show="selected.length" x-cloak class="flex items-center gap-2 mb-3 p-2 rounded-lg" style="background:var(--bg-2);border:1px solid var(--line)">
+  <div x-show="selected.length" x-cloak class="panel-toolbar mb-3 qeli-form-actions">
     <span class="text-xs text-slate-400" x-text="selected.length + ' selected'"></span>
     <div class="flex-1"></div>
-    <button class="btn btn-success btn-sm dui-btn dui-btn-sm dui-btn-success" @click="bulkAction('enable')" :disabled="bulkBusy || loadError">Enable</button>
-    <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="bulkAction('disable')" :disabled="bulkBusy || loadError">Disable</button>
-    <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="bulkAction('delete')" :disabled="bulkBusy || loadError">Delete</button>
+    <button class="btn btn-success btn-sm dui-btn dui-btn-sm dui-btn-success" @click="bulkAction('enable')" :disabled="bulkBusy || !!loadError">Enable</button>
+    <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="bulkAction('disable')" :disabled="bulkBusy || !!loadError">Disable</button>
+    <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="bulkAction('delete')" :disabled="bulkBusy || !!loadError">Delete</button>
     <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="selected = []">Clear</button>
   </div>
 
   <div class="qeli-list-surface">
-    <div x-show="loaded && !loading && !loadError && filteredUsers.length === 0" class="py-16 text-center text-slate-600 text-sm">
-      <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8z"/></svg>
+    <div x-show="loaded && !loading && !loadError && filteredUsers.length === 0" class="qeli-empty">
       <span x-text="users.length ? 'No matching users' : 'No users configured'"></span>
     </div>
-    <div class="users-table-scroll overflow-x-auto" x-show="filteredUsers.length > 0">
+    <div class="users-table-scroll overflow-x-auto" x-show="filteredUsers.length > 0"
+         x-init="watchActionColumn($el)" @scroll.passive="updateActionColumn($el)" @resize.window="updateActionColumn($el)">
       <label class="record-page-selection">
         <input class="dui-checkbox dui-checkbox-xs" type="checkbox" :checked="allSel" @change="toggleAll()">
         <span>Select users on this page</span>
@@ -222,13 +212,14 @@
               <div :id="userActionId(u.username)" class="row-action-menu dui-menu" popover="auto" role="menu"
                    :aria-labelledby="'toggle-' + userActionId(u.username)"
                    @toggle="updateRowMenuState($event)" @keydown="handleRowMenuKeys($event)">
+                <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'statistics', $event)">Statistics</button>
                 <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'limit', $event)">Set data cap / expiry</button>
                 <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'reset', $event)">Reset usage counter</button>
                 <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" :class="u.enabled ? 'row-menu-warn' : 'row-menu-enable'"
-                        :disabled="saving || bulkBusy || loadError" @click="runUserMenuAction(u, 'toggle', $event)"
+                        :disabled="saving || bulkBusy || !!loadError" @click="runUserMenuAction(u, 'toggle', $event)"
                         x-text="u.enabled ? 'Disable' : 'Enable'"></button>
                 <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger dui-btn dui-btn-sm dui-btn-ghost"
-                        :disabled="saving || bulkBusy || loadError" @click="runUserMenuAction(u, 'delete', $event)">Delete</button>
+                        :disabled="saving || bulkBusy || !!loadError" @click="runUserMenuAction(u, 'delete', $event)">Delete</button>
               </div>
             </td>
           </tr>
@@ -237,20 +228,22 @@
     </table>
     </div>
 
-    <div x-show="filteredUsers.length > 0" class="qeli-pagination flex flex-col gap-2 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
-      <span class="text-xs" style="color:var(--txt-dim)"
-            x-text="pageRangeLabel"></span>
+    <div x-show="filteredUsers.length > 0" class="qeli-pagination qeli-list-pagination">
+      <span class="qeli-page-range" x-text="pageRangeLabel"></span>
       <div class="qeli-pagination-controls">
+        <select x-show="filteredUsers.length > 25" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="pageSize" @change="page = 1"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
+        <div x-show="pageCount > 1" class="qeli-page-nav">
         <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setPage(page - 1)" :disabled="safePage <= 1">Previous</button>
         <span class="text-xs tabular-nums" style="color:var(--txt-mut)" x-text="pageLabel"></span>
         <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setPage(page + 1)" :disabled="safePage >= pageCount">Next</button>
+        </div>
       </div>
     </div>
   </div>
 
   <!-- ── Groups ── -->
-  <div class="flex flex-wrap items-center justify-between gap-2 mt-8 mb-4">
-    <h2 class="text-sm font-semibold text-white">Group templates <span class="text-slate-500 font-normal">— defaults a user inherits unless it overrides them</span></h2>
+  <div class="qeli-section-head mt-8 mb-4">
+    <div class="qeli-section-title"><h2>Group templates</h2><span class="qeli-section-meta">Defaults a user inherits unless it overrides them</span></div>
     <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openGroup()">
       <span class="qeli-icon qeli-icon-plus w-3.5 h-3.5" aria-hidden="true"></span>
       Add Group
@@ -302,7 +295,7 @@
           <p class="text-xs text-slate-400 mt-1" x-show="modal === 'edit'" x-text="lastActivity(form.username)"></p>
         </div>
         <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeUserModal()" :aria-label="qeliT('Close')">
-          <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
         </button>
       </div>
       <div class="transport-detail-nav shrink-0">
@@ -373,7 +366,7 @@
           <label class="field-label">Allowed profiles <span class="text-slate-600">(interfaces; none checked = all)</span></label>
           <div class="flex flex-wrap gap-2">
             <template x-for="p in profiles" :key="p.name">
-              <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg cursor-pointer text-xs" style="background:var(--bg-2);border:1px solid var(--line)">
+              <label class="qeli-choice-chip">
                 <input class="dui-checkbox dui-checkbox-xs" type="checkbox" :checked="(form.profiles || []).includes(p.name)" @change="toggleProfile(p.name)">
                 <span class="text-slate-300" x-text="p.name"></span>
                 <span x-show="p.enabled === false" class="text-amber-400" x-text="qeliT('Disabled')"></span>
@@ -435,7 +428,7 @@
               <div class="flex gap-2">
                 <input class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="net" placeholder="10.0.0.0/8"
                   @input="form.allowed_networks[i] = $event.target.value">
-                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="form.allowed_networks.splice(i,1)" aria-label="Remove item">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="form.allowed_networks.splice(i,1)" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
               </div>
             </template>
             <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="form.allowed_networks.push('')">+ Add network</button>
@@ -454,7 +447,7 @@
                   @input="form.routes[i].gateway = $event.target.value">
                 <input class="inp dui-input dui-input-sm" type="number" :value="r.metric" placeholder="metric"
                   @input="form.routes[i].metric = ($event.target.value===''?null:toInteger($event.target.value))">
-                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="form.routes.splice(i,1)" aria-label="Remove item">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="form.routes.splice(i,1)" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
               </div>
             </template>
             <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="form.routes.push({cidr:'', gateway:'', metric:null})">+ Add route</button>
@@ -470,7 +463,7 @@
               <div class="flex gap-2 items-center">
                 <input class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="s" placeholder="192.168.50.0/24 or 2001:db8:50::/64"
                   @input="form.client_subnets[i] = $event.target.value">
-                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="form.client_subnets.splice(i,1)" aria-label="Remove item">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="form.client_subnets.splice(i,1)" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
               </div>
             </template>
             <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="(form.client_subnets = form.client_subnets || []).push('')">+ Add subnet</button>
@@ -507,7 +500,7 @@
       <div class="qeli-dialog-header">
         <h3 id="qeli-group-editor-title" class="text-base font-semibold text-white" x-text="groupForm.isNew ? 'New Group' : qeliTf('Edit Group · {}', groupForm.name)"></h3>
         <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="requestCloseModal()" :disabled="modalSaving" :aria-label="qeliT('Close')">
-          <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
         </button>
       </div>
       <fieldset class="qeli-dialog-body space-y-4" :disabled="modalSaving">
@@ -532,7 +525,7 @@
               <div class="flex gap-2">
                 <input class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="net" placeholder="10.0.0.0/8"
                   @input="groupForm.allowed_networks[i] = $event.target.value">
-                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="groupForm.allowed_networks.splice(i,1)" aria-label="Remove item">×</button>
+                <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="groupForm.allowed_networks.splice(i,1)" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
               </div>
             </template>
             <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="groupForm.allowed_networks.push('')">+ Add network</button>
@@ -557,7 +550,7 @@
       <div class="qeli-dialog-header">
         <h3 id="qeli-usage-editor-title" class="min-w-0 break-words text-base font-semibold text-white" x-text="qeliT(usageForm.mode === 'reset' ? 'Reset usage' : 'Data cap & expiry') + ' — @' + usageForm.username"></h3>
         <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="requestCloseModal()" :disabled="modalSaving" :aria-label="qeliT('Close')">
-          <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
         </button>
       </div>
       <div class="qeli-dialog-body space-y-4">
@@ -599,19 +592,19 @@
           <h3 id="qeli-share-title" class="text-base font-semibold text-white">Share connection (QR)</h3>
           <p class="text-xs text-slate-500 mt-0.5" x-text="'@' + share.user"></p>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()" :disabled="share.resetting" :aria-label="qeliT('Close')">
-          <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeModal()" :disabled="!!share.resetting" :aria-label="qeliT('Close')">
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
         </button>
       </div>
       <div class="qeli-dialog-body space-y-4">
-        <div class="flex items-start gap-2.5 p-3 rounded-lg text-xs" style="background:var(--bg-2);border:1px solid var(--line);color:var(--txt-mut)">
+        <div class="qeli-notice qeli-notice-flex" data-kind="info">
           <span class="qeli-icon qeli-icon-info w-3.5 h-3.5 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" aria-hidden="true"></span>
           <span>Issues a connection link/QR for an <strong class="text-white">existing</strong> user from the password stored on the server — <strong class="text-white">no password entry needed</strong>, and it does <strong class="text-white">NOT</strong> change the password.</span>
         </div>
         <div class="share-fields grid grid-cols-2 gap-3">
           <div>
             <label for="share-profile" class="field-label">Profile</label>
-            <select id="share-profile" class="inp dui-select dui-select-sm" x-model="share.profile" @change="invalidateShare()" :disabled="share.resetting">
+            <select id="share-profile" class="inp dui-select dui-select-sm" x-model="share.profile" @change="invalidateShare()" :disabled="!!share.resetting">
               <option value="" x-show="!share.profile" disabled>Select profile</option>
               <template x-for="p in shareProfiles" :key="p.name">
                 <option data-i18n-skip :value="p.name" x-text="p.name + (p.enabled ? '' : ' — ' + qeliT('Disabled'))"></option>
@@ -620,20 +613,20 @@
           </div>
           <div>
             <label for="share-host" class="field-label">Public host <span class="text-red-400">*</span></label>
-            <input id="share-host" class="inp font-mono dui-input dui-input-sm" type="text" x-model="share.host" @input="invalidateShare()" :disabled="share.resetting" placeholder="vpn.example.com">
+            <input id="share-host" class="inp font-mono dui-input dui-input-sm" type="text" x-model="share.host" @input="invalidateShare()" :disabled="!!share.resetting" placeholder="vpn.example.com">
           </div>
         </div>
         <p x-show="!shareProfiles.length" class="text-xs text-amber-400">No allowed profiles are configured for this user.</p>
         <p x-show="shareProfileDisabled" class="text-xs text-amber-400">This profile is disabled. Enable it and restart the VPN worker before using the link.</p>
         <div>
           <label class="field-label">Label <span class="text-slate-600">(optional, shown in the app)</span></label>
-          <input class="inp dui-input dui-input-sm" type="text" x-model="share.label" @input="invalidateShare()" :disabled="share.resetting" placeholder="My VPN">
+          <input class="inp dui-input dui-input-sm" type="text" x-model="share.label" @input="invalidateShare()" :disabled="!!share.resetting" placeholder="My VPN">
         </div>
 
         <!-- Legacy user with no recoverable password — offer a reset. -->
-        <div x-show="share.needsReset" class="p-3 rounded-lg text-xs" style="background:#422006;color:#fbbf24;border:1px solid rgba(255,176,32,.35)">
+        <div x-show="share.needsReset" class="qeli-notice" data-kind="warning">
           <div class="mb-2" x-text="share.resetMsg"></div>
-          <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="generateShare(true)" :disabled="share.loading">Reset password &amp; issue config</button>
+          <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="generateShare(true)" :disabled="!!share.loading">Reset password &amp; issue config</button>
         </div>
 
         <div x-show="share.error" class="qeli-notice" data-kind="error" x-text="share.error"></div>
@@ -641,7 +634,7 @@
         <p x-show="share.warning" class="text-xs text-amber-400" x-text="share.warning"></p>
 
         <!-- After a reset, surface the new password. -->
-        <div x-show="share.reset && share.newPassword" class="p-2.5 rounded-lg text-xs" style="background:var(--bg-2);border:1px solid var(--line)">
+        <div x-show="share.reset && share.newPassword" class="qeli-notice" data-kind="warning">
           <span class="text-amber-400 font-medium">Password was reset.</span>
           <span>New password for future connections</span> <span class="font-mono text-white" x-text="share.newPassword"></span>
         </div>
@@ -669,6 +662,59 @@
     </div>
   </dialog>
 
+
+  <dialog x-cloak id="qeli-user-history-dialog" class="qeli-dialog qeli-dialog-lg dui-card" aria-labelledby="qeli-user-history-title"
+    x-effect="syncDialog($el, historyOpen)" @cancel.prevent="closeUserHistory()" @click.self="closeUserHistory()">
+    <div class="qeli-dialog-panel" @click.stop>
+      <header class="qeli-dialog-header">
+        <div><h3 id="qeli-user-history-title">User statistics</h3><p class="qeli-muted" x-text="historyUser" data-i18n-skip></p></div>
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeUserHistory()" :aria-label="qeliT('Close')"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
+      </header>
+      <div class="transport-detail-nav user-history-toolbar">
+        <div class="segmented dui-join" role="group" :aria-label="qeliT('User statistics')">
+          <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="historyTab==='traffic'" @click="historyTab='traffic'">Traffic</button>
+          <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="historyTab==='sessions'" @click="historyTab='sessions'">Sessions</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <select class="inp inp-fit dui-select dui-select-sm" x-model.number="historyDays" @change="refreshUserHistory()" :aria-label="qeliT('History period')">
+            <option value="1">24 hours</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">365 days</option>
+          </select>
+          <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="refreshUserHistory()" :disabled="historyLoading">Refresh</button>
+        </div>
+      </div>
+      <div class="qeli-dialog-body user-history-body">
+        <p x-show="historyLoading" class="qeli-muted" role="status">Loading…</p>
+        <p x-show="historyError" class="qeli-notice-inline qeli-tone-critical" role="alert" x-text="qeliT(historyError)"></p>
+        <p x-show="historyData && historyData.recording === false" class="qeli-muted">Recording is disabled. Previously recorded history remains available.</p>
+        <section x-show="historyTab==='traffic' && historyData && !historyError">
+          <p x-show="!historyTrafficAvailable" class="qeli-muted">Traffic rollups are not available on this server.</p>
+          <p x-show="historyTrafficAvailable && !historyTraffic.length" class="qeli-muted">No recorded traffic for this period.</p>
+          <template x-if="historyTraffic.length">
+            <div>
+              <div class="user-history-totals"><div><span>To client</span><strong x-text="trafficAmount(historyTrafficTotals.down)"></strong></div><div><span>From client</span><strong x-text="trafficAmount(historyTrafficTotals.up)"></strong></div></div>
+              <p class="qeli-caption">Observed traffic only. Missing intervals and counter resets may make history incomplete. Accounting and quotas are unchanged.</p>
+              <p x-show="historyTrafficTotals.gaps>0" class="qeli-caption qeli-tone-warning" x-text="qeliTf('Counter discontinuities: {}',historyTrafficTotals.gaps)"></p>
+              <table class="qeli-table w-full dui-table dui-table-sm"><thead><tr><th class="tbl-th">Interval</th><th class="tbl-th text-right">To client</th><th class="tbl-th text-right">From client</th></tr></thead>
+                <tbody><template x-for="point in historyTraffic" :key="point.t"><tr><td class="tbl-td" x-text="historyTime(point.t)" data-i18n-skip></td><td class="tbl-td text-right" x-text="trafficAmount(point.down_bytes)"></td><td class="tbl-td text-right" x-text="trafficAmount(point.up_bytes)"></td></tr></template></tbody>
+              </table>
+            </div>
+          </template>
+        </section>
+        <section x-show="historyTab==='sessions' && historyData && !historyError">
+          <p class="qeli-caption">Completed sessions only. Active sessions are shown on the dashboard.</p>
+          <p x-show="!historySessions.length && !historyLoading" class="qeli-muted">No completed sessions for this period.</p>
+          <div class="overflow-x-auto" x-show="historySessions.length">
+            <table class="qeli-table w-full dui-table dui-table-sm"><thead><tr><th class="tbl-th">Profile</th><th class="tbl-th">Started</th><th class="tbl-th">Ended</th><th class="tbl-th text-right">To client</th><th class="tbl-th text-right">From client</th></tr></thead>
+              <tbody><template x-for="entry in historySessions" :key="entry.session_id+':'+entry.started+':'+entry.profile"><tr><td class="tbl-td" x-text="entry.profile" data-i18n-skip></td><td class="tbl-td" x-text="historyTime(entry.started)" data-i18n-skip></td><td class="tbl-td" x-text="historyTime(entry.ended)" data-i18n-skip></td><td class="tbl-td text-right" x-text="trafficAmount(entry.down_bytes)"></td><td class="tbl-td text-right" x-text="trafficAmount(entry.up_bytes)"></td></tr></template></tbody>
+            </table>
+          </div>
+          <div class="qeli-pagination" x-show="historyOffset>0 || historyHasMore"><span class="qeli-page-range" x-text="historyPageLabel"></span><div class="qeli-page-nav"><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="historyLoading||historyOffset===0" @click="historyPage(-1)">Previous</button><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="historyLoading||!historyHasMore" @click="historyPage(1)">Next</button></div></div>
+        </section>
+      </div>
+      <footer class="qeli-dialog-footer"><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="closeUserHistory()">Close</button></footer>
+    </div>
+  </dialog>
+
   <!-- The confirm modal this page used to carry now lives in layout.html, so every page
        shares one dialog; reach it with the global qeliConfirm(). -->
 
@@ -688,6 +734,7 @@ function usersPage() {
     refreshingUsers: false,
     loading: false, loaded: false, groupsLoaded: false,
     destroyed: false, loadSequence: 0, refreshTimer: null, visibilityHandler: null,
+    stopActionColumnWatch: null,
     readSequences: { users: 0, groups: 0, profiles: 0, usage: 0 },
     readPending: { users: 0, groups: 0, profiles: 0, usage: 0 },
     readErrors: { users: '', groups: '', profiles: '', usage: '' },
@@ -699,7 +746,7 @@ function usersPage() {
     modalError: '',
     workerPeerPolicy: null,
     peerPolicySequence: 0,
-    form: {},
+    form: {}, modalBaseline: null,
     reservationConfig: null,
     reservationForm: {},
     groupForm: {},
@@ -721,7 +768,7 @@ function usersPage() {
     confirmDialog(title, message, opts = {}) { return qeliConfirm(title, message, opts); },
 
     get onlineCount() { return this.presenceAvailable ? this.usage.filter(u => u.online === true).length : '—'; },
-    get userSummary() { return this.filteredUsers.length + ' shown · ' + this.users.length + ' total · ' + this.onlineCount + ' online'; },
+    get userSummary() { return this.filteredUsers.length === this.users.length ? qeliTf('Total: {} · Online: {}',this.users.length,this.onlineCount) : qeliTf('Showing {} of {} · Online: {}',this.filteredUsers.length,this.users.length,this.onlineCount); },
     presence(name) {
       if (!this.presenceAvailable) return 'unknown';
       const online = this.usageFor(name).online;
@@ -782,6 +829,7 @@ function usersPage() {
       this.page = 1;
       this.refreshUserView();
     },
+    sortRecentlySeen() { if (this.sortMode === 'lastseen_desc') return; this.sortMode = 'lastseen_desc'; this.page = 1; this.refreshUserView(); },
     creationTime(user) {
       const value = user.created_at;
       return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -839,7 +887,7 @@ function usersPage() {
         if (cmp) return dir === 'desc' ? -cmp : cmp;
         return a.username.localeCompare(b.username);
       });
-      this.page = Math.min(this.safePage, this.pageCount);
+      if(!this.restoringUserPage)this.page = Math.min(this.safePage, this.pageCount);
     },
     get pageCount() { return Math.max(1, Math.ceil(this.filteredUsers.length / this.pageSize)); },
     get safePage() { return Math.min(Math.max(1, this.page), this.pageCount); },
@@ -849,7 +897,7 @@ function usersPage() {
     },
     get pageFrom() { return this.filteredUsers.length ? (this.safePage - 1) * this.pageSize + 1 : 0; },
     get pageTo() { return Math.min(this.safePage * this.pageSize, this.filteredUsers.length); },
-    get pageRangeLabel() { return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.filteredUsers.length + ' users'; },
+    get pageRangeLabel() { return this.pageCount === 1 ? qeliTf('Users: {}', this.filteredUsers.length) : 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.filteredUsers.length + ' users'; },
     get pageLabel() { return 'Page ' + this.safePage + ' of ' + this.pageCount; },
     setPage(next) { this.page = Math.min(Math.max(1, next), this.pageCount); },
 
@@ -945,9 +993,58 @@ function usersPage() {
       });
     },
 
+
+    historyOpen:false, historyUser:'', historyTab:'traffic', historyDays:7, historyData:null,
+    historyLoading:false, historyError:'', historyOffset:0, historyUntil:0, historyReader:null, historySequence:0,
+    get historySessions(){return this.historyData?.sessions || [];},
+    get historyTrafficAvailable(){return !!this.historyData?.traffic;},
+    get historyHasMore(){return this.historyData?.has_more === true;},
+    get historyPageLabel(){return qeliTf('Page {}',Math.floor(this.historyOffset/50)+1);},
+    get historyTraffic(){return this.historyData?.traffic?.points || [];},
+    get historyTrafficTotals(){return this.historyTraffic.reduce((sum,p)=>({down:sum.down+p.down_bytes,up:sum.up+p.up_bytes,gaps:sum.gaps+p.discontinuities}),{down:0,up:0,gaps:0});},
+    historyTime(seconds){return new Date(seconds*1000).toLocaleString(window.qeliLang?.());},
+    openUserHistory(username){
+      this.closeUserHistory();this.historyUser=username;this.historyOpen=true;
+      return this.refreshUserHistory();
+    },
+    closeUserHistory(){
+      this.historySequence++;
+      this.historyReader?.cancel();this.historyReader=null;this.historyOpen=false;this.historyData=null;this.historyUser='';this.historyLoading=false;this.historyError='';
+    },
+    refreshUserHistory(){
+      this.historyUntil=Math.floor(Date.now()/1000);this.historyOffset=0;
+      return this.loadUserHistory(0);
+    },
+    historyPage(direction){
+      if(this.historyLoading || (direction<0&&this.historyOffset===0) || (direction>0&&!this.historyData?.has_more))return;
+      return this.loadUserHistory(Math.max(0,this.historyOffset+direction*50));
+    },
+    async loadUserHistory(offset){
+      if(!this.historyOpen || !this.historyUser || ![1,7,30,90,365].includes(this.historyDays))return;
+      const owner=this.historyUser, days=this.historyDays, until=this.historyUntil;
+      this.historyReader?.cancel();
+      const reader=qeliLatestReader();this.historyReader=reader;
+      const sequence=++this.historySequence;
+      this.historyLoading=true;this.historyError='';this.historyData=null;
+      const current=()=>this.historyOpen&&!this.destroyed&&this.historySequence===sequence&&this.historyUser===owner&&this.historyDays===days&&this.historyUntil===until;
+      const query=new URLSearchParams({since:String(Math.max(0,until-days*86400)),until:String(until),limit:'50',offset:String(offset),traffic:'true'});
+      const bytes=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
+      const time=v=>Number.isSafeInteger(v)&&v>=0&&v<=8640000000000;
+      try{
+        const reply=await reader.read('api/statistics/sessions/'+encodeURIComponent(owner)+'?'+query,{cache:'no-store'});
+        if(!reply.current||!current())return;const r=reply.result;
+        if(!r?.ok||!Array.isArray(r.sessions)||typeof r.has_more!=='boolean'||r.sessions.some(p=>!p||typeof p.session_id!=='string'||typeof p.profile!=='string'||!time(p.started)||!time(p.ended)||p.ended<p.started||!bytes(p.down_bytes)||!bytes(p.up_bytes)))throw Error(r?.error||'Session history unavailable');
+        let traffic=null;
+        if(r.traffic&&Array.isArray(r.traffic.points)&&r.traffic.points.every(p=>p&&time(p.t)&&bytes(p.down_bytes)&&bytes(p.up_bytes)&&bytes(p.discontinuities)))traffic=r.traffic;
+        this.historyData={sessions:r.sessions,has_more:r.has_more,recording:r.recording,traffic};this.historyOffset=offset;
+      }catch(e){if(current())this.historyError=e.message||'Session history unavailable';}
+      finally{if(this.historySequence===sequence){this.historyReader=null;this.historyLoading=false;}}
+    },
+
     userActionId(name) { return 'user-actions-' + encodeURIComponent(name); },
     runUserMenuAction(user, action, event) {
       this.closeRowMenu(event.currentTarget.closest('.row-action-menu'));
+      if (action === 'statistics') return this.openUserHistory(user.username);
       if (action === 'toggle') return this.setEnabled(user, !user.enabled);
       if (action === 'delete') return this.del(user);
       return this.openUsage(user.username, this.usageFor(user.username), action);
@@ -983,7 +1080,7 @@ function usersPage() {
       const exp = cur && cur.expire_at ? Math.max(0, Math.ceil((cur.expire_at * 1000 - Date.now()) / 86400000)) : 0;
       const date = cur && cur.expire_at ? this.tsToDateStr(cur.expire_at) : '';
       this.usageForm = { username: name, revision: user?.revision ?? cur?.revision, data_limit_gb: cur?.data_limit_gb ?? 0, original_data_limit_gb: cur?.data_limit_gb ?? 0, expire_days: exp, expire_date: date, expiry_edited: false, expiry_input: null, expiry_edit_version: 0, mode };
-      this.modalError = ''; this.modalSaving = false; this.modal = 'usage';
+      this.modalError = ''; this.modalSaving = false; this.modalBaseline=qeliStamp(this.usageForm,['revision','expiry_edit_version']); this.modal = 'usage';
     },
     // Local yyyy-mm-dd for a unix ts (used to prefill the date picker).
     lastActivity(username) {
@@ -1085,13 +1182,35 @@ function usersPage() {
     async init() {
       await this.load();
       if (this.destroyed) return;
-      this.refreshTimer = qeliPoll(async () => { await this.refreshLive(); return !this.readErrors.users && !this.readErrors.usage; }, 10000);
+      this.restoringUserPage=false;this.refreshUserView();
+      this.refreshTimer = qeliPoll(async () => { await this.refreshLive(); return !this.readErrors.users && !this.readErrors.usage; }, qeliStatusRefreshMs());
       this.visibilityHandler = () => { if (!this.destroyed && !document.hidden && !qeliPolling.paused) this.refreshLive(); };
       document.addEventListener('visibilitychange', this.visibilityHandler);
     },
+    statusCadenceChanged(ms) { this.refreshTimer?.setCadence(ms); },
+    updateActionColumn(container) {
+      // Sticky actions need a background only when they overlap other cells.
+      const overlap = container.clientWidth > 0 && container.scrollWidth - container.clientWidth - container.scrollLeft > 1;
+      container.toggleAttribute('data-actions-overlap', overlap);
+    },
+    watchActionColumn(container) {
+      this.stopActionColumnWatch?.();
+      const update = () => this.updateActionColumn(container);
+      update();
+      if (typeof ResizeObserver !== 'undefined') {
+        const observer = new ResizeObserver(update);
+        observer.observe(container);
+        const table = container.querySelector('table');
+        if (table) observer.observe(table);
+        this.stopActionColumnWatch = () => observer.disconnect();
+      }
+    },
     destroy() {
+      this.closeUserHistory();
       this.destroyed = true; this.loadSequence++;
       this.loading = false;
+      this.stopActionColumnWatch?.();
+      this.stopActionColumnWatch = null;
       qeliStopPoll(this.refreshTimer);
       if (this.visibilityHandler) document.removeEventListener('visibilitychange', this.visibilityHandler);
       this.refreshTimer = this.visibilityHandler = null;
@@ -1154,6 +1273,7 @@ function usersPage() {
     closeModal() {
       if (this.modal === 'share' && this.share.resetting) return;
       this.modal = null;
+      this.modalBaseline = null;
       this.userEditorView = 'general';
       this.modalError = '';
       this.modalSaving = false;
@@ -1162,17 +1282,26 @@ function usersPage() {
       this.groupForm = {};
       this.share = {};
     },
-    requestCloseModal() {
+    modalDraftChanged() {
+      if(this.modal==='edit'||this.modal==='create')
+        return (this.modalBaseline!==null && this.modalBaseline!==qeliStamp(this.form,['revision','plainPassword'])) ||
+          !!this.form.plainPassword || (this.modal==='edit' && this.reservationEdits().length>0);
+      if(this.modal==='group')return this.modalBaseline!==null && this.modalBaseline!==qeliStamp(this.groupForm,['revision']);
+      if(this.modal==='usage')return this.modalBaseline!==null && this.modalBaseline!==qeliStamp(this.usageForm,['revision','expiry_edit_version']);
+      return false;
+    },
+    hasUnsavedChanges() { return this.modalDraftChanged() || this.modalSaving || this.share.resetting === true; },
+    async requestCloseModal() {
       if (this.modalSaving) return;
-      this.closeModal();
+      const current=this.modal, owner=current==='group'?this.groupForm:this.usageForm;
+      if (!await qeliMayDiscard(this.modalDraftChanged())) return;
+      if (this.modal===current && owner===(current==='group'?this.groupForm:this.usageForm) && !this.modalSaving) this.closeModal();
     },
 
     async closeUserModal() {
       if (this.modalSaving) return;
       const owner = this.form;
-      if (this.modal === 'edit' && this.reservationEdits().length && !await this.confirmDialog(
-        this.qeliT('Close'), this.qeliT('Discard unsaved reservation changes?')
-      )) return;
+      if (!await qeliMayDiscard(this.modalDraftChanged())) return;
       if (this.form === owner && !this.modalSaving) this.closeModal();
     },
 
@@ -1312,6 +1441,7 @@ function usersPage() {
       };
       this.modalError = '';
       this.modalSaving = false;
+      this.modalBaseline = qeliStamp(this.form,['revision','plainPassword']);
       this.modal = 'create';
     },
 
@@ -1332,6 +1462,7 @@ function usersPage() {
       };
       this.modalError = '';
       this.modalSaving = false;
+      this.modalBaseline = qeliStamp(this.form,['revision','plainPassword']);
       this.modal = 'edit';
       this.reservationForm = this.makeReservationForm(u.username, u.profiles, u.revision);
       this.workerPeerPolicy = null;
@@ -1684,6 +1815,7 @@ function usersPage() {
       }
       this.modalError = '';
       this.modalSaving = false;
+      this.modalBaseline = qeliStamp(this.groupForm,['revision']);
       this.modal = 'group';
     },
 
@@ -1771,5 +1903,5 @@ function usersPage() {
     },
   };
 }
-document.addEventListener('alpine:init', () => Alpine.data('usersPage', usersPage));
+document.addEventListener('alpine:init', () => Alpine.data('usersPage', () => qeliManagedPage('users', usersPage())));
 </script>

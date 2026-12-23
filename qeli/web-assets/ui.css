@@ -11,6 +11,7 @@
 body { font-size:var(--qeli-text); line-height:1.45; font-weight:400; }
 .panel-page-title { font-size:1.125rem; line-height:1.3; font-weight:700; letter-spacing:-.018em; }
 .panel-main :where(h2,h3) { font-weight:600; letter-spacing:-.012em; }
+html[data-theme=light] .panel-main { background:var(--bg-card); }
 .panel-main .text-xs { font-size:.78rem; line-height:1.4; }
 .panel-main :where(.diag-grid dd,.transport-row-count dd) { font-variant-numeric:tabular-nums; }
 .field-label { display:block; font-size:.8125rem; font-weight:600; color:var(--txt-mut); margin-bottom:.35rem; }
@@ -20,10 +21,18 @@ body { font-size:var(--qeli-text); line-height:1.45; font-weight:400; }
 .qeli-muted { color:var(--txt-mut); }
 .qeli-caption { font-size:var(--qeli-caption); line-height:1.4; }
 .qeli-divider { border-color:var(--line); }
+/* Tailwind divide utilities draw the borders on the children, not the parent.
+   Apply the theme's soft row separator to those actual border owners. */
+.qeli-divider:is(.divide-y,.divide-x) > :not(:last-child) { border-color:var(--line-soft); }
+.qeli-workspace-section { min-width:0; background:transparent; }
+.qeli-context-note { display:flex; align-items:flex-start; gap:.5rem; color:var(--txt-mut); font-size:var(--qeli-small); line-height:1.5; overflow-wrap:anywhere; }
+.qeli-context-note .qeli-icon { color:var(--blue-2); flex:none; margin-top:.15rem; }
+.qeli-form-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem .75rem; padding:.75rem 0; border-top:1px solid var(--line); }
+.qeli-code-surface { min-width:0; overflow:hidden; background:var(--log-bg); border:1px solid var(--line); border-radius:var(--qeli-field-radius); }
 :root .qeli-option { color:var(--txt-mut); border-color:transparent; background:transparent; }
 :root .qeli-option:hover:not(:disabled) { color:var(--txt); background:var(--bg-2); }
 :root .qeli-option:is([aria-pressed=true],[aria-current=true],.active) {
-  color:var(--txt); border-color:color-mix(in srgb,var(--blue) 33%,var(--line));
+  color:var(--blue-2); border-color:transparent;
   background:color-mix(in srgb,var(--blue) 12%,var(--bg-card));
 }
 .qeli-table { font-variant-numeric:tabular-nums; }
@@ -31,6 +40,13 @@ body { font-size:var(--qeli-text); line-height:1.45; font-weight:400; }
 .qeli-table .tbl-td { padding:.45rem .55rem; font-size:var(--qeli-small); line-height:1.4; border-color:var(--line-soft); overflow-wrap:anywhere; }
 .qeli-table .record-actions { white-space:normal; }
 .qeli-cell-link { padding:0; border:0; background:transparent; font:inherit; text-align:left; cursor:pointer; }
+/* A profile looks identical whether it links to another page or opens a dialog. */
+.qeli-profile-link { display:inline-flex; align-items:center; gap:.4rem; min-width:0; max-width:100%; padding:0; border:0; background:transparent; font:inherit; font-size:var(--qeli-small); text-align:left; color:var(--txt); text-decoration:none; cursor:pointer; }
+.qeli-profile-link > .badge { flex:none; }
+.qeli-profile-link > strong { min-width:0; font-weight:700; overflow-wrap:anywhere; }
+.qeli-profile-link:hover { color:var(--blue-2); text-decoration:none; }
+.qeli-profile-link:focus-visible { outline:2px solid var(--blue-2); outline-offset:3px; border-radius:4px; }
+@media(max-width:899px) { .qeli-profile-link { font-size:.9rem; } }
 .qeli-table .qeli-row-icon :is(svg,.qeli-icon) { width:var(--qeli-row-glyph-size); height:var(--qeli-row-glyph-size); flex:none; }
 @media(min-width:900px) {
   .qeli-table.responsive-table tbody tr { height:var(--qeli-row-height); }
@@ -67,9 +83,16 @@ html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21
 .qeli-tab[aria-pressed=true] { border-bottom-color:var(--blue-2); color:var(--blue-2); font-weight:600; }
 .qeli-tab:disabled { opacity:.55; cursor:not-allowed; }
 .qeli-tab:focus-visible,.qeli-link:focus-visible { outline:2px solid var(--blue-2); outline-offset:2px; border-radius:3px; }
+/* Page-level views use the same segmented control as the graph and dialogs.
+   Keep underlined tabs for switching table content only. */
+.qeli-page-segments { min-width:0; max-width:100%; align-items:stretch; }
+:root .qeli-page-segments .dui-btn.qeli-segment {
+  flex:0 1 auto; min-width:0; min-height:var(--qeli-field-compact-height); height:auto;
+  padding:.3rem .75rem; white-space:normal; line-height:1.3; overflow-wrap:anywhere;
+}
 .qeli-summary { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 0; min-height:2.6rem; padding:.2rem 0 .65rem; border-bottom:1px solid var(--line); font-size:.8125rem; margin:.4rem 0; }
 .qeli-summary > * { display:inline-flex; align-items:center; gap:.4rem; padding:0 .9rem; border-inline-end:1px solid var(--line); min-width:0; }
-.qeli-summary > :first-child { padding-left:0; }
+.qeli-summary > :first-child,.qeli-summary > template + * { padding-inline-start:0; }
 .qeli-summary > :last-child { border-inline-end:0; }
 .qeli-summary strong,.qeli-summary dd { font-weight:600; font-variant-numeric:tabular-nums; margin:0; }
 .qeli-summary dt { color:var(--txt-mut); }
@@ -78,6 +101,78 @@ html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21
 .qeli-pagination { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.4rem; color:var(--txt-mut); font-size:var(--qeli-caption); padding:.65rem 0; border-top:1px solid var(--line-soft); }
 .qeli-pagination-controls { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem; }
 .qeli-pagination-controls :is(.inp,.btn,.dui-btn) { min-height:1.85rem; height:1.85rem; font-size:var(--qeli-caption); }
+.qeli-section-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:.45rem .8rem; min-width:0; }
+.qeli-section-head :is(h2,h3),.qeli-section-title :is(h2,h3),.qeli-section-heading { color:var(--txt); font-size:var(--qeli-heading); font-weight:600; line-height:1.3; letter-spacing:-.012em; margin:0; }
+/* Configuration is a long form, not a flat dashboard. Keep its canvas white
+   in the light theme, but distinguish sections, nested settings and inputs. */
+.config-page {
+  --config-section-bg:var(--bg-card); --config-group-bg:var(--bg-2);
+  --config-section-padding:clamp(.875rem,1.3vw,1.25rem);
+  --config-group-padding:.85rem 1rem;
+}
+html[data-theme=light] .config-page {
+  --config-section-bg:var(--bg);
+  --config-group-bg:color-mix(in srgb,var(--bg-card) 60%,var(--bg));
+}
+/* Gap is based on visible children, so conditionally hidden sections leave no holes. */
+.config-global-sections,.config-profile-sections { display:flex; flex-direction:column; gap:1rem; min-width:0; }
+.config-global-sections > .card,.config-profile-sections > .cfg-anchor {
+  min-width:0; background:var(--config-section-bg); border:0;
+  border-radius:var(--qeli-radius-sm); padding:var(--config-section-padding);
+  container:config-section / inline-size;
+}
+.config-page .card > h3,.config-page .config-profile-nav-title { font-size:var(--qeli-heading); font-weight:600; letter-spacing:-.012em; }
+.config-global-sections > .card > h3,.config-profile-sections > .cfg-anchor > .section-hdr {
+  color:var(--txt); font-size:var(--qeli-heading); line-height:1.35;
+  border-bottom:1px solid var(--line); padding-bottom:.75rem;
+}
+.config-global-sections > .card > h3 { margin-bottom:.95rem; }
+.config-profile-sections > .cfg-anchor > .section-hdr { margin-block-end:.9rem; }
+.config-profile-sections > .config-performance-card > .section-hdr { margin-block-end:0; }
+.config-profile-sections .config-roaming-head { border-bottom:1px solid var(--line); padding-bottom:.75rem; }
+.config-roaming-head .section-hdr { font-size:var(--qeli-heading); padding:0; border:0; margin:0; }
+/* Subgroups in the long routing, obfuscation, web and performance forms have
+   their own lighter surfaces instead of running together as divider lines. */
+.config-profile-sections > #sec-obfuscation > :is(div,section):not(.section-hdr),
+.config-profile-sections > .cfg-anchor > .border-t.qeli-divider:not(.field-toggle),
+.config-global-sections > .card > .space-y-4 > .border-t.qeli-divider:not(.field-toggle),
+.config-global-sections > .card .grid > .col-span-3.border-t.qeli-divider,
+.config-page :is(.config-tuning-panel,.config-inter-pair,.identity-table-surface) {
+  min-width:0; background:var(--config-group-bg); border:1px solid var(--line);
+  border-radius:var(--qeli-field-radius); padding:var(--config-group-padding);
+}
+.config-page .identity-table-surface { padding:0; overflow:hidden; }
+.config-page :is(.field-label,.field-desc,.field-toggle > div,.config-tuning-help) { min-width:0; overflow-wrap:anywhere; }
+.config-global-sections .grid > div,.config-profile-sections .grid > div { min-width:0; }
+@container config-section (max-width:45rem) {
+  .config-page :is(.grid-cols-3,.grid-cols-4) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .config-page :is(.col-span-3,.col-span-4) { grid-column:1/-1; }
+}
+@container config-section (max-width:32rem) {
+  .config-page :is(.grid-cols-2,.grid-cols-3,.grid-cols-4) { grid-template-columns:minmax(0,1fr); }
+  .config-page :is(.col-span-2,.col-span-3,.col-span-4) { grid-column:1/-1; }
+}
+@media(max-width:639px) {
+  .config-global-sections,.config-profile-sections { gap:.75rem; }
+  .config-page { --config-section-padding:.75rem; --config-group-padding:.65rem .75rem; }
+}
+.qeli-section-title { display:flex; flex-wrap:wrap; align-items:baseline; gap:.35rem .65rem; min-width:0; }
+.qeli-section-meta { color:var(--txt-mut); font-size:var(--qeli-small); font-weight:400; }
+.qeli-list-heading { padding:.7rem 0; border-bottom:1px solid var(--line); }
+.qeli-list-pagination { padding:.65rem .35rem; }
+.qeli-page-range { color:var(--txt-mut); font-size:.75rem; }
+.qeli-page-nav { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; }
+.qeli-change-preview { display:grid; gap:.3rem; margin-top:.35rem; min-width:0; }
+.qeli-change-line { display:flex; flex-wrap:wrap; align-items:baseline; gap:.12rem .45rem; color:var(--txt-mut); font-size:var(--qeli-caption); overflow-wrap:anywhere; min-width:0; }
+.qeli-change-label { color:var(--txt-mut); min-width:0; }
+.qeli-change-values { display:flex; flex-wrap:wrap; align-items:baseline; gap:.3rem; min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.qeli-change-values strong { color:var(--txt); font-weight:600; min-width:0; }
+.users-mobile-sort { display:none; }
+.users-recent-sort { white-space:nowrap; cursor:pointer; }
+:root .dui-btn.users-recent-sort { font-size:var(--qeli-field-font); height:var(--qeli-field-compact-height); min-height:var(--qeli-field-compact-height); border-radius:var(--qeli-field-radius); }
+:root .dui-btn.users-recent-sort[aria-pressed=true] { color:var(--blue-2); border-color:color-mix(in srgb,var(--blue-2) 40%,var(--qeli-field-border)); background:color-mix(in srgb,var(--blue-2) 7%,var(--qeli-field-bg)); }
+@media(min-width:900px) { :root .responsive-users .users-sort, :root .responsive-sessions .dash-sort { text-transform:uppercase; white-space:normal; line-height:1.35; } }
+@media(max-width:899px) { .users-mobile-sort { display:inline-flex; } .users-recent-sort { display:none; } }
 .qeli-empty { padding:.9rem .35rem; font-size:var(--qeli-small); color:var(--txt-mut); }
 .qeli-notice { --notice-color:var(--qeli-info); display:block; min-width:0; padding:.6rem .8rem; margin:.35rem 0 .75rem; color:var(--notice-color); background:color-mix(in srgb,var(--notice-color) 7%,var(--bg)); border:1px solid color-mix(in srgb,var(--notice-color) 28%,var(--line)); border-radius:var(--qeli-radius-sm); font-size:var(--qeli-small); overflow-wrap:anywhere; }
 .qeli-notice[data-kind="warning"] { --notice-color:var(--qeli-warning); }
@@ -88,7 +183,7 @@ html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21
 .qeli-notice-inline[data-kind="info"] { color:var(--qeli-info); }
 /* Native modal surfaces are shared by editors, diagnostics and confirmation. */
 .qeli-dialog {
-  --qeli-dialog-width:35rem; position:fixed; inset:0; margin:auto; padding:0;
+  --qeli-dialog-width:35rem; --qeli-dialog-gutter:1.15rem; position:fixed; inset:0; margin:auto; padding:0;
   width:min(var(--qeli-dialog-width),calc(100% - 2rem)); max-width:none;
   max-height:calc(100dvh - 2rem); color:var(--txt); border:1px solid var(--line);
   border-radius:var(--radius); background:var(--bg-card); overflow:hidden;
@@ -101,14 +196,35 @@ html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21
 .qeli-dialog:not([open]) { display:none; }
 .qeli-dialog[open] { display:flex; flex-direction:column; }
 .qeli-dialog::backdrop { background:rgba(4,7,14,.62); backdrop-filter:blur(3px); }
-.qeli-dialog-panel { flex:1 1 auto; min-width:0; min-height:0; width:100%; max-height:inherit; display:flex; flex-direction:column; overflow:auto; background:var(--bg-card); border:0; border-radius:inherit; }
-.qeli-dialog-header { display:flex; flex:none; align-items:flex-start; justify-content:space-between; gap:.75rem; padding:.9rem 1.15rem; border-bottom:1px solid var(--line); background:var(--bg-card); }
-.qeli-dialog-header h3 { font-size:var(--qeli-heading); font-weight:600; }
-.qeli-dialog-body { flex:1 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; padding:1rem 1.15rem; }
-.qeli-dialog-footer { display:flex; flex:none; justify-content:flex-end; flex-wrap:wrap; gap:.45rem; padding:.75rem 1.15rem; border-top:1px solid var(--line); }
-.qeli-dialog .modal-close { flex:none; width:var(--qeli-control); height:var(--qeli-control); padding:0; justify-content:center; }
+.qeli-dialog-panel { flex:1 1 auto; min-width:0; min-height:0; width:100%; max-height:inherit; display:flex; flex-direction:column; overflow:hidden; background:var(--bg-card); border:0; border-radius:inherit; }
+.qeli-dialog-header { display:flex; flex:none; align-items:flex-start; justify-content:space-between; gap:.75rem; padding:.85rem var(--qeli-dialog-gutter); border-bottom:1px solid var(--line); background:var(--bg-card); }
+.qeli-dialog-header > :first-child { min-width:0; overflow-wrap:anywhere; }
+.qeli-dialog-header :is(h2,h3) { color:var(--txt); font-size:1.0625rem; font-weight:600; line-height:1.35; letter-spacing:-.012em; margin:0; }
+.qeli-dialog-header p { color:var(--txt-mut); font-size:var(--qeli-small); margin-top:.3rem; overflow-wrap:anywhere; }
+.qeli-dialog-body { flex:1 1 auto; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; padding:1rem var(--qeli-dialog-gutter); }
+.qeli-dialog-footer { display:flex; flex:none; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:.5rem; padding:.75rem var(--qeli-dialog-gutter); border-top:1px solid var(--line); background:var(--bg-card); }
+:root .qeli-dialog .dui-btn.modal-close { flex:none; width:var(--qeli-control); height:var(--qeli-control); min-height:var(--qeli-control); padding:0; justify-content:center; border:0; background:transparent; color:var(--txt-mut); }
+:root .qeli-dialog .dui-btn.modal-close:hover:not(:disabled) { background:var(--bg-2); color:var(--txt); }
+.qeli-dialog .modal-close .qeli-icon { width:1rem; height:1rem; }
+:root .qeli-dialog :is(.dui-input,.dui-select,.dui-textarea,.dui-file-input):not(.code-editor) { font-size:var(--qeli-field-font); }
+/* Ordinary dialog actions use exactly the same compact button component as the
+   page toolbar. Only allow extra height if a very long translated label wraps. */
+:root .qeli-dialog .dui-btn:not(.qeli-segment,.modal-close,.qeli-inline-action,.qeli-row-icon,.btn-copy,.btn-remove-field) { max-width:100%; height:auto; min-height:var(--qeli-control); white-space:normal; }
+:root .qeli-dialog-body :is(.btn-copy-field,.qeli-field-copy) { width:var(--qeli-control); min-width:var(--qeli-control); height:var(--qeli-control); min-height:var(--qeli-control); padding:0; align-self:center; }
+.qeli-dialog-body .transport-pair-action .dui-btn { align-self:end; margin-block-end:calc((var(--qeli-field-height) - var(--qeli-control)) / 2); }
+.qeli-dialog .transport-detail-nav { flex:none; padding:.65rem var(--qeli-dialog-gutter); border-bottom:1px solid var(--line-soft); }
+.qeli-dialog .transport-detail-nav .segmented { border-radius:var(--qeli-field-radius); background:var(--bg-card); }
+:root .qeli-dialog .transport-detail-nav .qeli-segment { font-size:var(--qeli-field-font); min-height:var(--qeli-field-compact-height); height:auto; padding:.3rem .7rem; white-space:normal; }
+.qeli-dialog .transport-detail-nav .segmented button:not([aria-pressed=true]):hover { background:var(--bg-2); }
+.qeli-dialog .field-label { color:var(--txt-mut); font-weight:600; }
+.qeli-dialog .qeli-notice { margin-block:.35rem; }
+.qeli-notice.qeli-notice-flex { display:flex; align-items:flex-start; gap:.5rem; }
+.qeli-dialog .qeli-choice-chip { display:inline-flex; align-items:center; gap:.35rem; background:var(--qeli-field-bg); border:1px solid var(--qeli-field-border); border-radius:var(--qeli-field-radius); padding:.35rem .6rem; color:var(--txt); cursor:pointer; font-size:var(--qeli-field-font); }
+.qeli-dialog .qeli-choice-chip:has(input:checked) { border-color:var(--blue-2); background:color-mix(in srgb,var(--blue-2) 7%,var(--qeli-field-bg)); }
+.qeli-dialog .qeli-dialog-list-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem .75rem; padding:.6rem 0; border-bottom:1px solid var(--line-soft); }
+.qeli-dialog .qeli-dialog-list-row:last-child { border-bottom:0; }
 .qeli-switch-row { display:flex; align-items:flex-start; gap:.65rem; }
-.qeli-status-refresh .inp { min-height:1.55rem; height:1.55rem; padding-block:0; font-size:var(--qeli-caption); }
+.qeli-status-refresh .inp { min-height:var(--qeli-field-compact-height); height:var(--qeli-field-compact-height); padding-block:0; font-size:var(--qeli-field-font); }
 .row-action-menu,.dash-actions-popover { padding:.3rem; border:1px solid var(--line); border-radius:var(--qeli-radius-sm); background:var(--bg-card); color:var(--txt); box-shadow:0 12px 28px rgba(0,0,0,.2); }
 /* Reusable glyphs use local CSS masks, including under a reverse-proxy base path. */
 .qeli-icon { display:inline-block; flex:none; background-color:currentColor; mask:var(--qeli-icon) center/contain no-repeat; }
@@ -116,10 +232,18 @@ html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21
 .qeli-icon-info { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M13%2016h-1v-4h-1m1-4h.01M21%2012a9%209%200%2011-18%200%209%209%200%200118%200z%22%2F%3E%3C%2Fsvg%3E"); }
 .qeli-icon-plus { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%205v14M5%2012h14%22%2F%3E%3C%2Fsvg%3E"); }
 .qeli-icon-edit { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M11%205H6a2%202%200%2000-2%202v11a2%202%200%20002%202h11a2%202%200%20002-2v-5m-1.414-9.414a2%202%200%20112.828%202.828L11.828%2015H9v-2.828l8.586-8.586z%22%2F%3E%3C%2Fsvg%3E"); }
-.qeli-icon-close { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M6%2018L18%206M6%206l12%2012%22%2F%3E%3C%2Fsvg%3E"); }
+/* One filled, symmetric silhouette on a native 16px grid. Do not layer two
+   stroked diagonals: independent antialiasing can leave a darker intersection
+   or a seam at compact UI sizes. The search clear control shares this glyph. */
+:root { --qeli-close-glyph: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Cpath%20fill%3D%22black%22%20d%3D%22M4%202.75L8%206.75L12%202.75L13.25%204L9.25%208L13.25%2012L12%2013.25L8%209.25L4%2013.25L2.75%2012L6.75%208L2.75%204Z%22%2F%3E%3C%2Fsvg%3E"); }
+.qeli-icon-close { --qeli-icon:var(--qeli-close-glyph); width:1rem; height:1rem; }
 .qeli-icon-bolt { --qeli-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M13%202L3%2014h9l-1%208%2010-12h-9l1-8z%22%2F%3E%3C%2Fsvg%3E"); }
 .qeli-login { min-height:100vh; min-height:100dvh; display:grid; place-items:center; padding:4rem 1.25rem 1.5rem; position:relative; }
 .qeli-login-card { position:relative; z-index:1; width:100%; max-width:24rem; padding:2rem 1.8rem; box-shadow:0 24px 60px -20px rgba(0,0,0,.4); }
+.panel-brand-link, .panel-brand-link:hover { color:inherit; text-decoration:none; }
+.panel-brand-link:focus-visible { outline:2px solid var(--blue-2); outline-offset:-2px; }
+button.cfg-jump { border:0; background:transparent; text-align:left; }
+button.cfg-jump:focus-visible { outline:2px solid var(--blue-2); outline-offset:-2px; }
 .qeli-login .brand { display:flex; flex-direction:column; align-items:center; gap:.875rem; margin-bottom:1.6rem; }
 .qeli-login .brand h1 { font-size:1.25rem; font-weight:700; letter-spacing:-.02em; }
 .qeli-login .brand p { color:var(--txt-mut); margin-top:.3rem; }
@@ -132,10 +256,75 @@ html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21
 .qeli-login .spin { width:15px; height:15px; border:2px solid rgba(255,255,255,.5); border-top-color:transparent; border-radius:50%; animation:spin .7s linear infinite; }
 @media(max-width:639px) {
   .qeli-summary > * { padding-inline:.45rem; font-size:.78rem; }
-  .qeli-dialog { width:calc(100% - 1rem); max-height:calc(100dvh - 1rem); }
-  .qeli-dialog-header,.qeli-dialog-body,.qeli-dialog-footer { padding-inline:.8rem; }
+  .qeli-dialog { --qeli-dialog-gutter:.8rem; width:calc(100% - 1rem); max-height:calc(100dvh - 1rem); }
+  :root .qeli-dialog .transport-detail-nav .qeli-segment { padding-inline:.5rem; }
+  .qeli-dialog .share-fields { grid-template-columns:minmax(0,1fr); }
   .qeli-pagination { align-items:flex-start; }
 }
 @media(max-width:767px) {
   .qeli-status-refresh .qeli-refresh-label { display:none; }
 }
+
+/* Shared settings dialog and its sidebar entry. */
+.qeli-settings-dialog{--qeli-dialog-width:39rem;}
+.settings-nav{flex:none;padding:.75rem var(--qeli-dialog-gutter) .15rem;}
+.settings-body{padding-top:.75rem;scrollbar-gutter:auto;}
+.settings-pane,.settings-toggle-copy,.settings-backup-row>div{min-width:0;}
+.settings-pane h4{margin:0;font-size:.875rem;font-weight:600;line-height:1.35;color:var(--txt);}
+.settings-note{margin:.25rem 0 0;font-size:.8rem;line-height:1.45;color:var(--txt-mut);overflow-wrap:anywhere;}
+.settings-toggle-row{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;}
+.settings-toggle-row .qeli-switch{flex:none;margin-top:.15rem;}
+.settings-retention{margin-top:1.3rem;}
+.settings-retention-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem 1.25rem;margin-top:.7rem;}
+.settings-retention-group{min-width:0;display:grid;align-content:start;gap:.45rem;}
+.settings-retention-group h5{margin:0 0 .1rem;font-size:.75rem;line-height:1.35;font-weight:600;color:var(--txt-mut);}
+.settings-retention-row{display:grid;grid-template-columns:minmax(0,1fr) 4.65rem 2.45rem;align-items:center;gap:.3rem;min-width:0;font-size:.8125rem;}
+.settings-retention-row .inp{width:100%;text-align:left;padding-inline:.6rem .4rem;}
+.settings-retention-row input[type=number]::-webkit-inner-spin-button{margin-inline-start:.3rem;}
+.settings-unit{color:var(--txt-mut);font-size:.75rem;}
+.settings-retention-note{margin-top:.7rem;}
+.settings-backup-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.5rem 1rem;}
+.settings-backup-row+.settings-backup-row{margin-top:1.15rem;}
+.settings-backup-row>.dui-btn{justify-self:end;min-width:6.25rem;}
+.settings-backup-note{margin-top:1.05rem;}
+.settings-feedback{margin:.5rem 0 0;font-size:.8125rem;line-height:1.4;overflow-wrap:anywhere;}
+.settings-feedback:first-child{margin-top:0;}
+@media(max-width:549px){.settings-retention-grid{grid-template-columns:minmax(0,1fr);gap:.8rem;}}
+@media(max-width:359px){.settings-backup-row{grid-template-columns:minmax(0,1fr);}.settings-backup-row>.dui-btn{justify-self:start;}}
+.dash-period-select{flex:none;min-width:5rem;}
+
+.dash-graph-controls{grid-area:picker;display:flex;align-items:center;justify-content:flex-end;justify-self:end;flex-wrap:wrap;gap:.45rem;min-width:0;max-width:100%;}
+@container(max-width:38rem){.dash-graph-controls{justify-self:start;justify-content:flex-start;}}
+
+.user-history-toolbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem;}
+.user-history-totals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin:.5rem 0;}
+.user-history-totals>div{display:grid;gap:.2rem;color:var(--txt-mut);font-size:.8rem;}
+.user-history-totals strong{color:var(--txt);font-size:1.05rem;}
+.user-history-body .qeli-caption{margin:.5rem 0;}
+
+.settings-diagnostics{display:flex;flex-direction:column;gap:.75rem;}
+.settings-diagnostic-toolbar{display:flex;align-items:center;justify-content:space-between;gap:.75rem;min-width:0;}
+.settings-diagnostic-toolbar>div{min-width:0;}
+.settings-diagnostic-summary{margin:.25rem 0 0;color:var(--txt-mut);font-size:.75rem;font-variant-numeric:tabular-nums;}
+.settings-diagnostic-refresh{flex:none;gap:.4rem;}
+.settings-checking{animation:settings-diagnostic-spin 1.1s linear infinite;}
+@keyframes settings-diagnostic-spin{to{transform:rotate(360deg);}}
+@media(prefers-reduced-motion:reduce){.settings-checking{animation:none;}}
+.settings-diagnostic-rows{display:flex;flex-direction:column;margin:0;}
+.settings-diagnostic-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content);gap:.25rem .75rem;align-items:baseline;padding:.8rem 0;border-top:1px solid var(--line-soft);min-width:0;}
+.settings-diagnostic-row:last-child{padding-bottom:.3rem;}
+.settings-diagnostic-row dt{font-size:.875rem;line-height:1.35;font-weight:600;color:var(--txt);}
+.settings-diagnostic-row dd{margin:0;min-width:0;}
+.settings-diagnostic-value{display:flex;align-items:baseline;justify-content:flex-end;gap:.4rem;font-size:.8rem;line-height:1.35;font-weight:600;text-align:right;max-width:16rem;overflow-wrap:anywhere;}
+.settings-diagnostic-value .qeli-dot{width:.42rem;height:.42rem;align-self:baseline;flex:none;}
+.settings-diagnostic-details{grid-column:1/-1;}
+.settings-diagnostic-details .settings-note{margin:0;}
+.settings-diagnostic-meta{font-size:.75rem;line-height:1.4;margin:.35rem 0 0;color:var(--txt-mut);overflow-wrap:anywhere;}
+.settings-diagnostic-command{margin-top:.65rem;min-width:0;}
+.settings-diagnostic-command-label{display:block;color:var(--txt-mut);font-weight:600;font-size:.72rem;margin-bottom:.3rem;}
+.settings-diagnostic-command-line{display:flex;align-items:center;justify-content:flex-start;gap:.5rem;min-width:0;}
+.settings-diagnostic-command-line code{min-width:0;overflow-wrap:anywhere;user-select:all;font-size:.75rem;color:var(--txt);line-height:1.4;}
+.settings-diagnostic-link{display:inline-flex;align-items:center;margin-top:.4rem;font-size:.77rem;line-height:1.4;}
+.settings-diagnostic-footnote{display:flex;align-items:flex-start;gap:.42rem;margin:0;color:var(--txt-mut);font-size:.73rem;line-height:1.4;}
+.settings-diagnostic-footnote .qeli-icon-info{width:.9rem;height:.9rem;margin-top:.05rem;flex:none;}
+@media(max-width:450px){.settings-diagnostic-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}.settings-diagnostic-value{max-width:none;}.settings-diagnostic-toolbar{gap:.4rem;}}

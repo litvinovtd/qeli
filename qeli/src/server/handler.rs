@@ -1905,6 +1905,12 @@ where
                 .ndp_ready
                 .store(true, std::sync::atomic::Ordering::Release);
 
+            super::statistics::session_started(
+                session.session_id,
+                &session.username,
+                &session.usage_key,
+                &profile.name,
+            );
             server_state.usage.track(
                 session.session_id,
                 &session.usage_key,

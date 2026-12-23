@@ -14,7 +14,8 @@
   --size-selector:.25rem; --size-field:.25rem; --border:1px; --depth:0; --noise:0;
 }
 :root .dui-btn.dui-btn-sm {
-  --dui-size:2rem; height:2rem; min-height:2rem; padding-block:0;
+  --dui-size:2rem; height:2rem; min-height:2rem; padding-block:0; padding-inline:.6875rem;
+  border-radius:.5rem;
   font-size:.75rem; line-height:1.35; box-shadow:none; text-transform:none;
 }
 :root .dui-btn.dui-btn-primary {
@@ -28,15 +29,24 @@
 :root .dui-btn.dui-btn-ghost { --dui-btn-bg:var(--bg-card); --dui-btn-border:var(--line); --dui-btn-fg:var(--txt-mut); }
 :root .dui-btn.dui-btn-ghost:hover:not(:disabled) { --dui-btn-bg:var(--bg-card-2); --dui-btn-fg:var(--txt); }
 :root :is(.dui-input,.dui-select,.dui-textarea,.dui-file-input) {
-  min-width:0; max-width:100%; border-color:var(--line);
-  background-color:var(--bg-2); color:var(--txt); font-size:.8125rem;
+  min-width:0; max-width:100%; border:1px solid var(--qeli-field-border);
+  border-radius:var(--qeli-field-radius); background-color:var(--qeli-field-bg);
+  color:var(--txt); font-size:var(--qeli-field-font); line-height:1.35;
+  padding-inline:.65rem; box-shadow:none; color-scheme:var(--qeli-field-scheme);
 }
-:root :is(.dui-input,.dui-select,.dui-file-input) { height:2rem; min-height:2rem; padding-block:0; }
-:root :is(.dui-input.inp,.dui-select.inp) { height:2rem; min-height:2rem; padding-block:0; }
+:root :is(.dui-input,.dui-select,.dui-file-input) { height:var(--qeli-field-height); min-height:var(--qeli-field-height); padding-block:0; }
+:root :is(.dui-input.inp-compact,.dui-select.inp-compact),
+:root :is(.panel-filters,.panel-filter-fields,.qeli-pagination-controls) :is(.dui-input,.dui-select) { height:var(--qeli-field-compact-height); min-height:var(--qeli-field-compact-height); padding-block:0; }
+:root select.dui-select { padding-inline:.65rem 1.8rem; text-align:left; text-align-last:left; }
+:root .dui-input[type=search] { padding-inline-start:1.9rem; }
 :root .dui-textarea { min-height:5rem; height:auto; padding:.55rem .75rem; line-height:1.5; }
+:root :is(.dui-input,.dui-select,.dui-textarea,.dui-file-input):hover:not(:disabled) { border-color:var(--qeli-field-hover-border); }
 :root :is(.dui-input,.dui-select,.dui-textarea):focus {
-  outline:none; border-color:rgba(74,158,255,.55); box-shadow:0 0 0 3px rgba(74,158,255,.12);
+  outline:none; border-color:var(--blue-2); box-shadow:0 0 0 2px color-mix(in srgb,var(--blue-2) 16%,transparent);
 }
+:root :is(.dui-input,.dui-textarea)[readonly] { background-color:var(--qeli-field-readonly-bg); }
+:root :is(.dui-input,.dui-select,.dui-textarea,.dui-file-input):disabled { background-color:var(--qeli-field-readonly-bg); color:var(--txt-dim); cursor:not-allowed; opacity:.72; }
+:root :is(.dui-input,.dui-select,.dui-textarea)[aria-invalid=true] { border-color:var(--red); }
 :root select.dui-select.inp-fit { width:var(--qeli-select-fit-width,auto); flex:0 0 auto; }
 :root .dui-input.flex-1 { width:auto; }
 :root .dui-input.panel-search { width:14rem; }
@@ -60,14 +70,16 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 :root .dui-btn.qeli-segment { border:0; border-radius:0; box-shadow:none; font-size:.875rem; }
 :root .dui-btn.qeli-segment[aria-pressed=true] { --dui-btn-fg:#fff; color:#fff; background:#2268c2; }
 :root .dui-btn.qeli-inline-action { height:auto; min-height:0; border:0; padding:0; border-radius:0; background:transparent; color:inherit; font:inherit; justify-content:inherit; }
-:root .dui-btn.modal-close,:root .dui-btn.btn-remove-field,:root .dui-btn.btn-copy { width:2rem; min-width:2rem; padding:0; }
-:root .dui-menu:is(.row-action-menu,.dash-resource-menu) { gap:0; }
+:root .dui-btn.modal-close,:root .dui-btn.btn-copy { width:2rem; min-width:2rem; padding:0; }
+/* Field removal is a square control matching the adjacent form field. */
+:root .dui-btn.btn-remove-field { width:var(--qeli-field-height); min-width:var(--qeli-field-height); height:var(--qeli-field-height); min-height:var(--qeli-field-height); padding:0; }
+:root .dui-menu:is(.row-action-menu,.dash-actions-popover) { gap:0; }
 /* Menu entries share one popover surface, with no individual button frames. */
-:root .dui-menu:is(.row-action-menu,.dash-resource-menu) .dui-btn {
+:root .dui-menu:is(.row-action-menu,.dash-actions-popover) .dui-btn {
   --dui-btn-bg:transparent; --dui-btn-border:transparent;
   border:0; background:transparent; box-shadow:none; padding:0 .65rem;
 }
-:root .dui-menu:is(.row-action-menu,.dash-resource-menu) .dui-btn:is(:hover,:focus-visible):not(:disabled) { background:var(--bg-card-2); }
+:root .dui-menu:is(.row-action-menu,.dash-actions-popover) .dui-btn:is(:hover,:focus-visible):not(:disabled) { background:var(--bg-card-2); }
 
 /* Method rows are full-width compact choices, rather than inline text actions. */
 :root .dui-btn.api-method-button {
@@ -83,7 +95,7 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 
 :root .dui-btn.panel-nav-toggle { width:2rem; height:2rem; min-height:2rem; }
 :root .dui-textarea.code-editor { min-height:calc(100vh - 300px); border-radius:0; background:var(--log-bg); }
-:root .dui-file-input::file-selector-button { height:2rem; font-size:.75rem; background:var(--bg-card-2); color:var(--txt); }
+:root .dui-file-input::file-selector-button { height:var(--qeli-field-height); font-size:.75rem; background:var(--qeli-field-readonly-bg); color:var(--txt); }
 @media(max-width:639px){ :root .dui-input.panel-search { width:100%; } }
 
 /* Profile selectors retain their original icon/name row layout. */
@@ -100,11 +112,11 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 .config-page .dui-card.space-y-4 > .section-hdr { margin-bottom:0; }
 
 /* Preserve usable address widths when the route editor wraps on small screens. */
-.config-route-row { display:grid; grid-template-columns:minmax(0,.65fr) minmax(0,1fr) 2rem; align-items:center; gap:.5rem; }
+.config-route-row { display:grid; grid-template-columns:minmax(0,.65fr) minmax(0,1fr) var(--qeli-field-height); align-items:center; gap:.5rem; }
 .config-route-row > .dui-input { width:100%; }
 .config-route-network,.config-route-gateway { grid-column:1/-1; }
 @media(min-width:1024px){
-  .config-route-row { grid-template-columns:minmax(11rem,1fr) minmax(9rem,.65fr) 6rem minmax(8rem,1fr) 2rem; }
+  .config-route-row { grid-template-columns:minmax(11rem,1fr) minmax(9rem,.65fr) 6rem minmax(8rem,1fr) var(--qeli-field-height); }
   .config-route-row > .dui-input { grid-column:auto; }
 }
 
@@ -133,7 +145,7 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 .config-inter-pair > .btn-remove-field { align-self:end; justify-self:end; }
 .config-inter-feedback { grid-column:1/-1; margin:0; }
 @container(min-width:42rem){
-  .config-inter-pair { grid-template-columns:minmax(0,1fr) 1.5rem minmax(0,1fr) 2rem; }
+  .config-inter-pair { grid-template-columns:minmax(0,1fr) 1.5rem minmax(0,1fr) var(--qeli-field-height); }
   .config-inter-direction { padding-top:1rem; line-height:normal; }
 }
 @container(max-width:17rem){ .config-inter-endpoint { grid-template-columns:minmax(0,1fr); } }
@@ -158,7 +170,7 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 
 /* Compact sidebar console: preferences first, server status and logout below. */
 .sidebar-footer { flex:none; padding:.75rem; }
-.sidebar-console { min-width:0; padding:.625rem; gap:.5rem; border:0; border-radius:14px; background:var(--bg-card); }
+.sidebar-console { display:flex; flex-direction:column; min-width:0; padding:.625rem; gap:.5rem; border:0; border-radius:14px; background:var(--bg-card); }
 .sidebar-control-row { min-width:0; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:.375rem; }
 .sidebar-control-label { min-width:0; display:flex; align-items:center; gap:.375rem; color:var(--txt-mut); font-size:.6875rem; }
 .sidebar-control-label svg { width:.875rem; height:.875rem; flex:none; }
@@ -169,16 +181,17 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 :root .dui-btn.sidebar-choice svg { width:1rem; height:1rem; }
 :root .dui-btn.sidebar-choice:not([aria-pressed=true]):hover { background:var(--bg-card-2); color:var(--txt); }
 :root .dui-btn.sidebar-choice[aria-pressed=true],:root .dui-btn.sidebar-choice[aria-pressed=true]:hover { --dui-btn-fg:#fff; color:#fff; background:var(--color-primary); }
-.sidebar-console-bottom { display:flex; align-items:center; justify-content:space-between; gap:.375rem; border-top:1px solid var(--line); margin-top:1px; padding-top:.5rem; }
+.sidebar-console-bottom { display:flex; align-items:center; justify-content:space-between; gap:.375rem; border-top:1px solid var(--line-soft); margin-top:.25rem; padding-top:.625rem; }
 .sidebar-server-state { min-width:0; display:flex; align-items:center; gap:.375rem; color:var(--txt-mut); font-size:.6875rem; line-height:1.4; }
 .sidebar-server-state > span { min-width:0; overflow-wrap:anywhere; }
 .sidebar-status-icon { width:.875rem; height:.875rem; flex:none; color:var(--txt-dim); }
 .sidebar-server-state[data-state=online] .sidebar-status-icon { color:var(--green-2); }
 .sidebar-server-state[data-state=worker] .sidebar-status-icon { color:var(--amber); }
 .sidebar-server-state:is([data-state=offline],[data-state=unavailable]) .sidebar-status-icon { color:var(--red); }
-:root .dui-btn.sidebar-logout { --dui-btn-bg:transparent; width:2rem; min-width:2rem; flex:none; padding:0; border:0; border-radius:7px; background:transparent; color:var(--txt-mut); }
-:root .dui-btn.sidebar-logout:hover { background:var(--bg-card-2); color:var(--txt); }
-.sidebar-logout svg { width:1rem; height:1rem; }
+.sidebar-console-actions { display:flex; flex:none; align-items:center; gap:.125rem; }
+:root .dui-btn.sidebar-icon-action { --dui-btn-bg:transparent; width:2rem; min-width:2rem; flex:none; padding:0; border:0; border-radius:7px; background:transparent; color:var(--txt-mut); }
+:root .dui-btn.sidebar-icon-action:hover { background:var(--bg-card-2); color:var(--txt); }
+.sidebar-icon-action svg { width:1rem; height:1rem; }
 
 .login-language-controls { position:fixed; top:1rem; right:1rem; z-index:2; }
 

@@ -4,6 +4,17 @@ const path = require('node:path');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const templates = path.join(__dirname, '..', 'qeli', 'src', 'web', 'templates');
+// Run the same regression cases against the vendored Alpine reactivity engine,
+// without starting its DOM walker. The browser suite tests actual DOM bindings.
+let alpineRuntime = null;
+if (process.env.QELI_TEST_ALPINE === '1') {
+  const Element=class {};
+  const sandbox={window:{Element},Element,document:{createElement:()=>new Element()},
+    HTMLIFrameElement:class extends Element{},HTMLScriptElement:class extends Element{},ShadowRoot:class{},
+    MutationObserver:class {},queueMicrotask(){},console};
+  vm.runInNewContext(fs.readFileSync(path.join(templates,'../assets/alpine.js'),'utf8'),sandbox);
+  alpineRuntime=sandbox.window.Alpine;
+}
 let passed = 0;
 const userRevision = 'a'.repeat(64);
 function component(file, factory, overrides = {}) {
@@ -17,7 +28,7 @@ function component(file, factory, overrides = {}) {
   const events = [];
   const context = {
     clearInterval() {}, clearTimeout() {}, setTimeout() { return 0; },
-    console, URLSearchParams, AbortSignal, document: { readyState: 'loading', hidden: false, addEventListener() {}, removeEventListener() {}, getElementById() { return null; } }, window: {},
+    console, URL, URLSearchParams, AbortSignal, AbortController, document: { readyState: 'loading', hidden: false, addEventListener() {}, removeEventListener() {}, getElementById() { return null; } }, window: {},
     qeliT: s => s, qeliTf: s => s, qeliConfirm: async () => true,
     apiFetch: async () => ({ ok: true }), fetch: async () => ({ json: async () => ({ ok: false }) }),
     ...overrides,
@@ -30,9 +41,14 @@ function component(file, factory, overrides = {}) {
     context.apiFetch = overrides.apiFetch || (async () => ({ok:true}));
   }
   for (const match of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) new vm.Script(match[1]).runInContext(context);
-  if (file === 'layout.html') context.apiFetch = overrides.apiFetch || (async () => ({ok:true}));
+  if (file === 'layout.html') {
+    context.realApiFetch = context.apiFetch;
+    context.apiFetch = overrides.apiFetch || (async () => ({ok:true}));
+  }
   if (file === 'quickstart.html') context.window.location ||= {hostname:'fixture'};
-  const model = context[factory]();
+  const rawModel = context[factory]();
+  const model = alpineRuntime ? alpineRuntime.reactive(rawModel) : rawModel;
+  model.$nextTick = fn => fn();
   model.$dispatch = (...args) => events.push(args);
   return { model, context, events, html };
 }
@@ -215,7 +231,7 @@ async function main() {
   await check('inline remove buttons share the DNS field size and an accessible name', () => {
     for (const [file, count] of [['config.html', 14], ['users.html', 4]]) {
       const html = fs.readFileSync(path.join(templates, file), 'utf8');
-      const buttons = [...html.matchAll(/<button\b([^>]*)>\s*×\s*<\/button>/g)];
+      const buttons = [...html.matchAll(/<button\b([^>]*\bbtn-remove-field\b[^>]*)>\s*<span class="qeli-icon qeli-icon-close" aria-hidden="true"><\/span>\s*<\/button>/g)];
       assert.equal(buttons.length, count, file);
       for (const [, attrs] of buttons) {
         assert.match(attrs, /class="[^"\n]*\bbtn-remove-field\b[^"\n]*"/, file);
@@ -226,8 +242,11 @@ async function main() {
     const css = fs.readFileSync(path.join(templates, '../assets/app.css'), 'utf8');
     const rule = css.match(/\.btn\.btn-remove-field\{([^}]+)\}/)?.[1];
     assert.ok(rule, 'the served stylesheet must contain the shared button rule');
-    assert.match(rule, /(?:^|;)align-self:stretch(?:;|$)/);
-    assert.match(rule, /(?:^|;)min-height:2rem(?:;|$)/);
+    assert.match(rule, /(?:^|;)align-self:center(?:;|$)/);
+    const fieldRule = css.match(/:root \.dui-btn\.btn-remove-field\{([^}]+)\}/)?.[1];
+    assert.ok(fieldRule);
+    for (const prop of ['width','min-width','height','min-height'])
+      assert.match(fieldRule, new RegExp('(?:^|;)'+prop+':var\\(--qeli-field-height\\)(?:;|$)'));
   });
   await check('editing an account preserves legacy addresses and shows them in the list', async () => {
     let update;
@@ -585,7 +604,7 @@ async function main() {
     context.qeliPausePolling();
     assert.deepEqual(names(),['down']);
     assert.equal(value(),'—');
-    assert.equal(model.priorityAlert(model.profiles[1]),critical);
+    assert.equal(alpineRuntime ? alpineRuntime.raw(model.priorityAlert(model.profiles[1])) : model.priorityAlert(model.profiles[1]),critical);
     await model.refresh(); // Manual refresh still works while the poll is paused.
     assert.equal(value(),'81');
     model.destroy();
@@ -753,12 +772,17 @@ async function main() {
       const before=JSON.stringify(model.cfg);
       for (let i=0;i<model.cfg.profiles.length;i++) {
         const scope=vm.createContext({...model,i});
+        // Alpine binds methods to the component scope; a bare VM global call
+        // must explicitly emulate that binding for the persisted profile tab.
+        scope.selectProfileTab=tab=>model.selectProfileTab.call(scope,tab);
         new vm.Script(expression(profile,'@click')).runInContext(scope);
         assert.equal(scope.activeTab,i);
+        assert.equal(scope.preferredProfile,model.cfg.profiles[i].name);
         assert.equal(new vm.Script(expression(profile,':aria-pressed')).runInContext(scope),true);
         assert.equal(new vm.Script(expression(common,':aria-pressed')).runInContext(scope),false);
         new vm.Script(expression(common,'@click')).runInContext(scope);
         assert.equal(scope.activeTab,'__global');
+        assert.equal(scope.preferredProfile,'');
         assert.equal(new vm.Script(expression(common,':aria-pressed')).runInContext(scope),true);
         assert.equal(scope.dirty,dirty);
         assert.equal(JSON.stringify(scope.cfg),before);
@@ -1064,8 +1088,7 @@ async function main() {
       clearTimeout(key) { timers.delete(key); },
     });
     // component() supplies a fake API; run the real head helper for this check.
-    const html = fs.readFileSync(path.join(templates, 'layout.html'), 'utf8');
-    new vm.Script([...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].find(m => m[1].includes('async function apiFetch'))[1]).runInContext(context);
+    context.apiFetch = context.realApiFetch;
     context.fetch = async (_url, options) => {
       request = options;
       return {text: () => new Promise((_resolve, reject) => {
@@ -1119,7 +1142,7 @@ async function main() {
     for (const [query, expected] of [['администратор панели', panel], ['токен api', token], ['automation', token], ['alice', panel]]) {
       model.operationFilter = query;
       assert.equal(model.filteredOperations.length, 1);
-      assert.equal(model.filteredOperations[0], expected);
+      assert.equal(alpineRuntime ? alpineRuntime.raw(model.filteredOperations[0]) : model.filteredOperations[0], expected);
     }
   });
   await check('operation results retain partial publication status and support older entries', () => {
@@ -2011,24 +2034,25 @@ async function main() {
     const page=model.peerPage(1);assert(requests[2].url.includes('offset=2'));requests[2].resolve(response(2));await page;
     assert.equal(model.peerHasNext,false);
   });
-  await check('dashboard header delegates graph and restore actions to the active console',()=>{
-    const {model,events}=component('layout.html','app');model.page='dashboard';model.$refs={dashActions:{open:true}};
+  await check('dashboard header delegates graphs and settings owns restore actions',()=>{
+    let clicked=0;
+    const {model,events}=component('layout.html','app');model.page='dashboard';model.$refs={restoreFile:{click(){clicked++;}}};
     model.setDashboardResources([{key:'cpu',value:'90%'}]);assert.equal(model.dashboardResources.length,1);
     model.dashboardSelect('cpu');assert.equal(model.dashboardChart,'cpu');assert.equal(events.at(-1)[0],'qeli-dashboard-chart');
-    model.requestDashboardRestore();assert.equal(model.$refs.dashActions.open,false);assert.equal(events.at(-1)[0],'qeli-dashboard-restore');
-    model.$refs.dashActions.open=true;model.requestDashboardBackup();assert.equal(model.$refs.dashActions.open,false);assert.equal(events.at(-1)[0],'qeli-dashboard-backup');
+    model.settingsOpen=true;model.chooseRestore();assert.equal(model.settingsOpen,false);assert.equal(clicked,1);
+    assert.equal(typeof model.downloadBackup,'function');
   });
   await check('dashboard detail links open the selected transport, client and operation journal views',async()=>{
     const transport=component('transport.html','transportHealthPage',{window:{location:{search:'?profile=udp-quic&view=peers'}}});
     let profile,peerView=false;
-    transport.model.refresh=async()=>{transport.model.profiles=[{name:'udp-quic'}];};
+    transport.model.refresh=async()=>{transport.model.profiles=[{name:'udp-quic'}];transport.model.resolveRequestedProfile();};
     transport.model.openDetails=p=>{profile=p.name;};
     transport.model.selectPeers=()=>{peerView=true;};
     transport.model.init();await Promise.resolve();await Promise.resolve();
     assert.equal(profile,'udp-quic');assert(peerView);
     const client=component('client.html','clientPage',{window:{location:{search:'?profile=office-link'}}});
     let outbound;
-    client.model.load=async()=>{client.model.profiles=[{name:'office-link'}];};
+    client.model.load=async()=>{client.model.profiles=[{name:'office-link'}];client.model.resolveRequestedProfile();};
     client.model.openDiagnostics=p=>{outbound=p.name;};
     client.model.init();await Promise.resolve();await Promise.resolve();assert.equal(outbound,'office-link');
     const logs=component('logs.html','logsPage',{window:{location:{search:'?view=operations'}}});
@@ -2145,7 +2169,7 @@ async function main() {
     model.share.host = 'vpn.example.test';
     const pending = model.generateShare(true);
     assert.equal(sent.expected_user_revision, userRevision);
-    assert.match(html, /modal-close\b[^"]*" @click="closeModal\(\)" :disabled="share.resetting"/);
+    assert.match(html, /modal-close\b[^"]*" @click="closeModal\(\)" :disabled="!!share.resetting"/);
     model.closeModal();
     assert.equal(model.modal, 'share');
     finish({ok:true, reset:true, new_password:'fixture-password', uri:'qeli://fixture'});
@@ -2258,55 +2282,58 @@ async function main() {
   const quickReply = () => ({ok:true,config:{profiles:[]},revision:'r1'});
   const builtReply = id => ({ok:true,profile:{name:id,bind:{port:8447,transport:'tcp'}}});
   await check('quickstart captures IP mode before reading and confirming, with one build/restart',async()=>{
-    let read,confirm,writes=0,restarts=0,sent,prompt;
+    let read,writes=0,restarts=0,sent;
     const {model}=component('quickstart.html','quickstartPage',{
       apiFetch:(url,opts)=>url.startsWith('api/config/quickstart/') && !opts?.method ? Promise.resolve(builtReply('plain')) : opts?.method ? (writes++,sent=JSON.parse(opts.body),Promise.resolve(builtReply('plain'))) : new Promise(r=>read=r),
-      qeliConfirm:(title,message)=>{prompt=message;return new Promise(r=>confirm=r);},restartServer:async()=>{restarts++;return true;},
+      restartServer:async()=>{restarts++;return true;},
     });
-    model.ipMode='ipv4';const pending=model.quickStart(model.modes.find(m=>m.id==='plain'));
-    model.ipMode='dual';await model.quickStart(model.modes[0]);read(quickReply());
-    for(let n=0;n<100&&!confirm;n++)await Promise.resolve();assert(confirm,'confirmation not reached');assert.match(prompt(),/ipv4$/);model.ipMode='ipv6';assert.match(prompt(),/ipv4$/);confirm(true);await pending;
+    const pending=model.quickStart(model.modes.find(m=>m.id==='plain'));
+    await model.quickStart(model.modes[0]);read(quickReply());await pending;
+    const selection=model.prepareLaunch('ipv4');read(quickReply());await selection;
+    assert(model.canConfirmLaunch);model.ipMode='ipv6';assert(!model.canConfirmLaunch);
+    model.ipMode='ipv4';await Promise.all([model.confirmLaunch(),model.confirmLaunch()]);
     assert.equal(sent.ip_mode,'ipv4');assert.equal(sent.expected_revision,'r1');assert.equal(writes,1);assert.equal(restarts,1);assert.equal(model.qs.busy,null);
     assert.equal(model.qs.done.ok,true);
   });
   for(const reply of [null,{ok:false,error:'fixture read failed'},{ok:true,config:null,revision:'r1'},{ok:true,config:{profiles:{}},revision:'r1'},{ok:true,config:{profiles:[null]},revision:'r1'},{ok:true,config:{profiles:[]}}])await check('quickstart invalid config/revision releases busy and never builds: '+JSON.stringify(reply),async()=>{
     let writes=0;const {model,events}=component('quickstart.html','quickstartPage',{apiFetch:async(url,opts)=>{if(opts?.method)writes++;return reply;}});
-    await model.quickStart(model.modes[0]);assert.equal(model.qs.busy,null);assert.equal(writes,0);assert.equal(events[0][1].type,'error');
+    await model.quickStart(model.modes[0]);assert.equal(model.qs.busy,null);assert.equal(writes,0);assert(model.launch.error);assert(!model.canConfirmLaunch);
   });
   await check('quickstart cancellation, stale revision and malformed build never restart',async()=>{
     for(const variant of ['cancel','conflict','bad build']){
       let writes=0,restarts=0;const {model}=component('quickstart.html','quickstartPage',{
-        apiFetch:async(url,opts)=>opts?.method?(writes++,variant==='conflict'?{ok:false,kind:'config_conflict',error:'stale'}:{ok:true,profile:null}):url.startsWith('api/config/quickstart/')?builtReply('reality-tls'):quickReply(),
+        apiFetch:async(url,opts)=>opts?.method?(writes++,variant==='conflict'?{ok:false,kind:'config_conflict',error:'stale'}:{ok:true,profile:null}):url.startsWith('api/config/quickstart/')?builtReply('plain'):quickReply(),
         qeliConfirm:async()=>variant!=='cancel',restartServer:async()=>{restarts++;return true;},
       });
-      await model.quickStart(model.modes[0]);assert.equal(writes,variant==='cancel'?0:1);assert.equal(restarts,0);assert.equal(model.qs.busy,null);
+      await model.quickStart(model.modes.find(m=>m.id==='plain'));if(variant==='cancel')model.closeLaunch();await model.confirmLaunch();assert.equal(writes,variant==='cancel'?0:1);assert.equal(restarts,0);assert.equal(model.qs.busy,null);
     }
   });
   await check('quickstart delegates socket overlap to the server preview and never writes a rejected plan',async()=>{
     let writes=0;const {model,context}=component('quickstart.html','quickstartPage');
     const profiles=[{name:'plain',bind:{port:9443,transport:'udp'}},{name:'other',bind:{port:9443,transport:'udp'}}];
     context.apiFetch=async(url,opts)=>opts?.method?(writes++,builtReply('plain')):url.startsWith('api/config/quickstart/')?{ok:false,error:'socket overlap'}:{ok:true,revision:'r1',config:{profiles}};
-    context.restartServer=async()=>true;await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(writes,0);
-    context.apiFetch=async(url,opts)=>opts?.method?(writes++,builtReply('plain')):url.startsWith('api/config/quickstart/')?builtReply('plain'):{ok:true,revision:'r1',config:{profiles}};
-    profiles[1].bind.transport='tcp';await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(writes,1);
+    context.restartServer=async()=>true;await model.quickStart(model.modes.find(m=>m.id==='plain'));await model.confirmLaunch();assert.equal(writes,0);model.closeLaunch();
+    const existing=()=>({ok:true,profile:{name:'plain',bind:{port:9443,transport:'udp'}}});
+    context.apiFetch=async(url,opts)=>opts?.method?(writes++,existing()):url.startsWith('api/config/quickstart/')?existing():{ok:true,revision:'r1',config:{profiles}};
+    profiles[1].bind.transport='tcp';await model.quickStart(model.modes.find(m=>m.id==='plain'));await model.confirmLaunch();assert.equal(writes,1);
     assert(model.modes.every(m=>Object.keys(m).every(k=>['id','name','transport','port','tag','flag','desc'].includes(k))));
   });
   await check('quickstart restart failure retains saved/unconfirmed result and clipboard failures are visible',async()=>{
     for(const failure of [false,'throw']){
       const {model,context,events}=component('quickstart.html','quickstartPage',{apiFetch:async(url,opts)=>opts?.method||url.startsWith('api/config/quickstart/')?builtReply('plain'):quickReply(),restartServer:async()=>{if(failure==='throw')throw Error('rejected');return false;},navigator:{}});
-      await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(model.qs.done.ok,false);assert.equal(events.at(-1)[1].type,failure==='throw'?'error':'warn');
+      await model.quickStart(model.modes.find(m=>m.id==='plain'));await model.confirmLaunch();assert.equal(model.qs.done.ok,false);assert.equal(events.at(-1)[1].type,failure==='throw'?'error':'warn');
       await model.copy('fixture');assert.equal(events.at(-1)[1].msg,'Copy failed');
       context.navigator.clipboard={writeText:async()=>{throw Error('permission');}};await model.copy('fixture');assert.equal(events.at(-1)[1].msg,'Copy failed');
       context.navigator.clipboard={writeText:async()=>{}};await model.copy('fixture');assert.equal(events.at(-1)[1].msg,'Copied');
     }
   });
   await check('destroyed quickstart stops after read, confirmation or build without restart',async()=>{
-    for(const stop of ['read','confirm','build']){
+    for(const stop of ['read','preview','build']){
       let finish,writes=0,restarts=0;const {model}=component('quickstart.html','quickstartPage',{
-        apiFetch:async(url,opts)=>opts?.method?(writes++,stop==='build'?new Promise(r=>finish=()=>r(builtReply('plain'))):builtReply('plain')):url.startsWith('api/config/quickstart/')?builtReply('plain'):stop==='read'?new Promise(r=>finish=()=>r(quickReply())):quickReply(),
-        qeliConfirm:async()=>stop==='confirm'?new Promise(r=>finish=()=>r(true)):true,restartServer:async()=>{restarts++;return true;},
+        apiFetch:async(url,opts)=>opts?.method?(writes++,stop==='build'?new Promise(r=>finish=()=>r(builtReply('plain'))):builtReply('plain')):url.startsWith('api/config/quickstart/')?(stop==='preview'?new Promise(r=>finish=()=>r(builtReply('plain'))):builtReply('plain')):stop==='read'?new Promise(r=>finish=()=>r(quickReply())):quickReply(),
+        restartServer:async()=>{restarts++;return true;},
       });
-      const pending=model.quickStart(model.modes.find(m=>m.id==='plain'));for(let n=0;n<100&&!finish;n++)await Promise.resolve();assert(finish,'fixture request did not start');model.destroy();finish();await pending;
+      const start=model.quickStart(model.modes.find(m=>m.id==='plain'));const pending=stop==='build'?start.then(()=>model.confirmLaunch()):start;for(let n=0;n<100&&!finish;n++)await Promise.resolve();assert(finish,'fixture request did not start');model.destroy();finish();await pending;
       assert.equal(restarts,0);assert.equal(writes,stop==='build'?1:0);assert.equal(model.qs.done,null);assert.equal(model.qs.busy,null);
     }
   });
@@ -2576,11 +2603,11 @@ async function main() {
     assert.equal(model.revision,'r1');assert.equal(events.length,0);assert.equal(model.cfg.web.password_hash,undefined);assert.equal(model.identity.length,0);assert.equal(model.history.length,0);
   });
   await check('config beforeunload protects only dirty drafts and unregisters the exact handler',async()=>{
-    let added,removed;const {model}=readyEditor(false,{window:{addEventListener:(e,f)=>added=f,removeEventListener:(e,f)=>removed=f}});model.load=()=>{};model.init();let prevented=0;const event={preventDefault(){prevented++;}};
-    added(event);assert.equal(prevented,0);model.dirty=true;added(event);assert.equal(prevented,1);assert.equal(event.returnValue,'');model.destroy();assert.equal(removed,added);assert.equal(model._beforeUnload,null);
+    let added,removed;const {model,context}=readyEditor(false,{window:{addEventListener:(e,f)=>{if(e==='beforeunload')added=f;},removeEventListener:(e,f)=>{if(e==='beforeunload')removed=f;}}});model.load=()=>{};context.qeliManagedPage('config',model);model.init();let prevented=0;const event={preventDefault(){prevented++;}};
+    added(event);assert.equal(prevented,0);model.dirty=true;added(event);assert.equal(prevented,1);assert.equal(event.returnValue,'');model.destroy();assert.equal(removed,added);
   });
   await check('shared confirmation focuses cancel, traps both tab directions and restores original focus once',async()=>{
-    const frames=[],nodes={};let active;const make=id=>nodes[id]={id,disabled:false,isConnected:true,getClientRects:()=>[1],getAttribute:()=>null,focus(){active=this;}};const origin=make('origin'),close=make('close'),cancel=make('qeli-confirm-cancel'),apply=make('apply');active=origin;
+    const frames=[],nodes={};let active;const make=id=>nodes[id]={__v_skip:true,id,disabled:false,isConnected:true,getClientRects:()=>[1],getAttribute:()=>null,focus(){active=this;}};const origin=make('origin'),close=make('close'),cancel=make('qeli-confirm-cancel'),apply=make('apply');active=origin;
     const dialog=make('qeli-confirm-dialog');dialog.querySelectorAll=()=>[close,cancel,apply];dialog.contains=el=>[dialog,close,cancel,apply].includes(el);const document={readyState:'loading',addEventListener(){},getElementById:id=>nodes[id],get activeElement(){return active;}};
     const {model}=component('layout.html','app',{document,requestAnimationFrame:f=>frames.push(f)});model.$nextTick=f=>f();let answer;
     model.onConfirmRequest({title:'fixture',message:'fixture',resolve:v=>answer=v});assert.equal(active,cancel);let prevented=0;model.confirmTab({shiftKey:true,preventDefault(){prevented++;}});assert.equal(active,close);model.confirmTab({shiftKey:true,preventDefault(){}});assert.equal(active,apply);model.confirmTab({shiftKey:false,preventDefault(){}});assert.equal(active,close);assert.equal(prevented,1);
@@ -2695,24 +2722,25 @@ async function main() {
     assert.deepEqual(Array.from(model.warnings),['VPN unavailable']);
     assert.match(model.loadError,/live session list/);
     const event=()=>({target:{files:[{name:'backup-fixture',arrayBuffer:async()=>new ArrayBuffer(0)}]}});
-    await model.restore(event());
-    assert.equal(model.restoreIssue.snapshot,'rollback-fixture.tar.gz');
+    const {model:settings}=component('layout.html','app',{window:{qeliT:s=>s},apiFetch:async()=>response});
+    await settings.restore(event());
+    assert.equal(settings.restoreIssue.snapshot,'rollback-fixture.tar.gz');
     response = {ok:false,error:'subsequent preflight failed'};
-    await model.restore(event());
-    assert.equal(model.restoreIssue.snapshot,'rollback-fixture.tar.gz');
-    model.acknowledgeRestore();
-    response = {ok:true,rollback_snapshot:'saved-fixture.tar.gz'}; await model.restore(event());
-    assert.equal(model.restoreIssue.kind,'saved');
-    assert.equal(model.restoreIssue.snapshot,'saved-fixture.tar.gz');
-    model.acknowledgeRestore(); assert.equal(model.restoreIssue,null);
+    await settings.restore(event());
+    assert.equal(settings.restoreIssue.snapshot,'rollback-fixture.tar.gz');
+    settings.acknowledgeRestore();
+    response = {ok:true,rollback_snapshot:'saved-fixture.tar.gz'}; await settings.restore(event());
+    assert.equal(settings.restoreIssue.kind,'saved');
+    assert.equal(settings.restoreIssue.snapshot,'saved-fixture.tar.gz');
+    settings.acknowledgeRestore(); assert.equal(settings.restoreIssue,null);
   });
   await check('dashboard restore preflights size, persists unconfirmed results and requires acknowledgement', async () => {
     let reads=0,writes=0,selected=0;
     const storage=new Map();
-    const options={sessionStorage:{
+    const options={window:{qeliT:s=>s},sessionStorage:{
       getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key),
     },apiFetch:async()=>{writes++;return {ok:false,confirmation_unknown:true,error:'fixture'};}};
-    const {model,context}=component('dashboard.html','dashboard',options);
+    const {model,context}=component('layout.html','app',options);
     context.qeliConfirm=async()=>true;
     model.$refs={restoreFile:{click:()=>selected++}};
     const event=size=>({target:{files:[{name:'fixture.gz',size,arrayBuffer:async()=>{reads++;return new ArrayBuffer(0);}}]}});
@@ -2720,7 +2748,7 @@ async function main() {
     await model.restore(event(1));assert.equal(writes,1);assert.equal(model.restoreIssue.kind,'unknown');
     model.chooseRestore();assert.equal(selected,0);
     await model.restore(event(1));assert.equal(writes,1);
-    const second=component('dashboard.html','dashboard',options).model;
+    const second=component('layout.html','app',options).model;
     second.recallRestore();assert.equal(second.restoreIssue.kind,'unknown');
     second.acknowledgeRestore();assert.equal(storage.size,0);
   });
@@ -2729,7 +2757,7 @@ async function main() {
     const document={baseURI:'https://fixture.invalid/qeli/',readyState:'loading',hidden:false,addEventListener(){},removeEventListener(){},getElementById(){return null;}};
     let writes=0;
     const options={URL,document,sessionStorage,apiFetch:async()=>{writes++;return {ok:false,error:'fixture'};}};
-    const dashboard=component('dashboard.html','dashboard',{...options,window:{location:{pathname:'/qeli/'}}}).model;
+    const dashboard=component('layout.html','app',{...options,window:{location:{pathname:'/qeli/'}}}).model;
     dashboard.rememberRestore({kind:'partial',message:'fixture',snapshot:'fixture.tgz'});
     const config=component('layout.html','app',{...options,window:{location:{pathname:'/qeli/config'}}});
     assert.equal(config.model.restoreIssue.kind,'partial');
@@ -2802,10 +2830,11 @@ async function main() {
     await model.savePolicy();assert.equal(writes,1);assert(!model.policyLoaded);assert.equal(model.policyRevision,'');
     await model.savePolicy();assert.equal(writes,1);await model.loadPolicy();assert(model.policyLoaded);assert.equal(model.policyRevision,'new-fixture');
   });
-  await check('dashboard backup handles failures, validates download metadata and suppresses duplicate requests', async () => {
+  await check('settings backup handles failures, validates download metadata and suppresses duplicate requests', async () => {
     let resolve,reads=0,clicked=0,revoked=0;
     const link={click(){clicked++;},remove(){}};
-    const {model}=component('dashboard.html','dashboard',{
+    const {model}=component('layout.html','app',{
+      window:{qeliT:s=>s},
       AbortController, URL:{createObjectURL:()=> 'blob:fixture',revokeObjectURL:()=>revoked++},
       document:{readyState:'loading',addEventListener(){},removeEventListener(){},getElementById(){return null;},createElement:()=>link,body:{appendChild(){}}},
       fetch:async()=>{reads++;return new Promise(r=>resolve=r);},
@@ -2950,7 +2979,7 @@ async function main() {
     assert(!html.includes('portClash'));
     const config=component('config.html','configPage').html;
     assert(!/<div\b[^>]*class="[^"]*\btoggle-wrap\b[^"]*"[^>]*@click=/s.test(config));
-    assert.equal([...config.matchAll(/<button type="button" role="switch"/g)].length,34);
+    assert.equal([...config.matchAll(/<button type="button" role="switch"/g)].length,33);
     assert(!component('layout.html','app').html.includes('data-a11y'));
   });
   await check('log polling stops on the administrative journal and resumes on the server log', async () => {

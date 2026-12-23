@@ -1,8 +1,9 @@
 use crate::server::web::auth::{self, AuthError};
 use crate::server::{ServerState, WorkerCmd};
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::Json;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -233,8 +234,12 @@ pub async fn full_restart(
     };
     let unit = detect_systemd_unit().unwrap_or_else(|| "qeli.service".to_string());
 
-    match restart_capability(&unit).await {
-        RestartReady::Ok => {
+    let capability = restart_capability(&unit).await;
+    if matches!(capability, RestartReady::Unknown(_)) {
+        log::warn!("full-restart: authorization for {unit} could not be preflighted; deferring to systemctl");
+    }
+    match capability {
+        RestartReady::Ok | RestartReady::Unknown(_) => {
             let id = format!("{:032x}", rand::random::<u128>());
             if let Ok(mut history) = RESTART_HISTORY.lock() {
                 history.start(id.clone());
@@ -353,6 +358,8 @@ pub async fn full_restart(
 enum RestartReady {
     /// systemd present and we may manage the unit (root, or polkit authorises it).
     Ok,
+    /// An unavailable or inconclusive probe must not deny a real request.
+    Unknown(RestartProbeIssue),
     /// Not under systemd — a container (docker/podman/lxc) or a hand-run process.
     NoSystemd { container: bool },
     /// `systemctl` binary absent.
@@ -386,16 +393,159 @@ async fn restart_capability(unit: &str) -> RestartReady {
             unit: unit.to_string(),
             user: effective_username(),
         },
-        PolkitAuthorization::Unknown => {
-            // `pkcheck` is optional and its own operational failure says nothing about
-            // whether systemd will authorise the real request. Do not recreate the old
-            // false-negative with a different probe: let systemctl make the authoritative
-            // decision. A failure remains available in the supervisor status.
-            log::warn!(
-                "full-restart: could not preflight polkit authorization for {unit}; \
-                 deferring the authorization decision to systemctl"
-            );
-            RestartReady::Ok
+        PolkitAuthorization::Unknown(reason) => RestartReady::Unknown(reason),
+    }
+}
+
+// The dashboard advisory is intentionally separate from full_restart: no
+// configuration preflight, restart command, or changes to local permissions.
+// Share one bounded probe among concurrent browsers. The real restart always
+// performs its own fresh authorization check.
+const ADVISORY_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+const ADVISORY_MIN_REFRESH: std::time::Duration = std::time::Duration::from_secs(10);
+static RESTART_ADVISORY: tokio::sync::Mutex<Option<(std::time::Instant, Value)>> =
+    tokio::sync::Mutex::const_new(None);
+
+#[derive(Deserialize)]
+pub struct RestartAdvisoryQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+fn advisory_cache_fresh(age: std::time::Duration, refresh: bool) -> bool {
+    age < if refresh {
+        ADVISORY_MIN_REFRESH
+    } else {
+        ADVISORY_TTL
+    }
+}
+
+pub async fn restart_advisory(
+    _guard: auth::AuthGuard,
+    Query(query): Query<RestartAdvisoryQuery>,
+) -> Result<Json<Value>, AuthError> {
+    let mut cached = RESTART_ADVISORY.lock().await;
+    if let Some((at, report)) = cached.as_ref() {
+        if advisory_cache_fresh(at.elapsed(), query.refresh) {
+            return Ok(Json(report.clone()));
+        }
+    }
+    let report = inspect_restart_advisory().await;
+    *cached = Some((std::time::Instant::now(), report.clone()));
+    Ok(Json(report))
+}
+
+async fn inspect_restart_advisory() -> Value {
+    // Unlike the existing restart command's fallback, an advisory must not
+    // diagnose permissions for qeli.service when this process has no unit.
+    let Some(unit) = detect_systemd_unit() else {
+        return advisory_json(
+            RestartReady::NoSystemd {
+                container: in_container(),
+            },
+            None,
+        );
+    };
+    advisory_json(restart_capability(&unit).await, Some(unit.as_str()))
+}
+
+fn advisory_json(capability: RestartReady, unit: Option<&str>) -> Value {
+    match capability {
+        RestartReady::Ok => json!({"ok":true,"capability":"authorized","unit":unit}),
+        RestartReady::Unknown(reason) => {
+            let mut report =
+                json!({"ok":true,"capability":"unknown","unit":unit,"reason":reason.code()});
+            if let Some(code) = reason.exit_code() {
+                report["exit_code"] = json!(code);
+            }
+            report
+        }
+        RestartReady::NoSystemd { container } => {
+            json!({"ok":true,"capability":if container {"container"} else {"manual"}})
+        }
+        RestartReady::NoSystemctl => {
+            json!({"ok":true,"capability":"missing_systemctl","unit":unit})
+        }
+        RestartReady::PolkitDenied { unit, user } => {
+            let install_cmd = advisory_install_command(&unit, &user);
+            json!({"ok":true,"capability":"denied","unit":unit,"user":user,"install_cmd":install_cmd})
+        }
+    }
+}
+
+fn advisory_install_command(unit: &str, user: &str) -> Option<String> {
+    // The operator may copy the suggestion into a shell. Match the existing
+    // install-polkit CLI's restricted names; never render unsafe arguments.
+    let valid_unit = unit.ends_with(".service")
+        && unit.len() <= 255
+        && unit
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@' | b':'))
+        && unit.as_bytes().first().is_some_and(|b| *b != b'-');
+    let valid_user = user.len() <= 64
+        && user
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        && user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && !user.bytes().all(|b| b.is_ascii_digit());
+    (valid_unit && valid_user)
+        .then(|| format!("sudo qeli install-polkit --unit {unit} --user {user}"))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RestartProbeIssue {
+    MissingPkcheck,
+    ProcStatUnreadable,
+    ProcStatInvalid,
+    Timeout,
+    ExecPermission,
+    ExecUnavailable,
+    InvalidOutput,
+    Io,
+    Signaled,
+    PolkitUnavailable(i32),
+    DbusUnavailable(i32),
+    Exit(i32),
+}
+
+impl RestartProbeIssue {
+    fn code(self) -> &'static str {
+        match self {
+            Self::MissingPkcheck => "pkcheck_missing",
+            Self::ProcStatUnreadable => "proc_stat_unreadable",
+            Self::ProcStatInvalid => "proc_stat_invalid",
+            Self::Timeout => "pkcheck_timeout",
+            Self::ExecPermission => "pkcheck_permission_denied",
+            Self::ExecUnavailable => "pkcheck_exec_unavailable",
+            Self::InvalidOutput => "pkcheck_output_invalid",
+            Self::Io => "pkcheck_io",
+            Self::Signaled => "pkcheck_signaled",
+            Self::PolkitUnavailable(_) => "polkit_unavailable",
+            Self::DbusUnavailable(_) => "dbus_unavailable",
+            Self::Exit(_) => "pkcheck_exit",
+        }
+    }
+
+    fn exit_code(self) -> Option<i32> {
+        match self {
+            Self::PolkitUnavailable(code) | Self::DbusUnavailable(code) | Self::Exit(code) => {
+                Some(code)
+            }
+            _ => None,
+        }
+    }
+
+    fn from_io(kind: std::io::ErrorKind) -> Self {
+        use std::io::ErrorKind;
+        match kind {
+            ErrorKind::TimedOut => Self::Timeout,
+            ErrorKind::PermissionDenied => Self::ExecPermission,
+            ErrorKind::NotFound => Self::ExecUnavailable,
+            ErrorKind::InvalidData => Self::InvalidOutput,
+            _ => Self::Io,
         }
     }
 }
@@ -404,10 +554,10 @@ async fn restart_capability(unit: &str) -> RestartReady {
 enum PolkitAuthorization {
     Authorized,
     Denied,
-    Unknown,
+    Unknown(RestartProbeIssue),
 }
 
-fn classify_pkcheck_exit(code: Option<i32>) -> PolkitAuthorization {
+fn classify_pkcheck_exit(code: Option<i32>, stderr: &[u8]) -> PolkitAuthorization {
     match code {
         Some(0) => PolkitAuthorization::Authorized,
         // pkcheck documents 1 as an outright denial, 2 as authorization unavailable
@@ -415,7 +565,30 @@ fn classify_pkcheck_exit(code: Option<i32>) -> PolkitAuthorization {
         // authentication request. A headless system service cannot proceed in any of
         // those cases. 126/127 mean the probe itself was malformed or failed.
         Some(1..=3) => PolkitAuthorization::Denied,
-        _ => PolkitAuthorization::Unknown,
+        None => PolkitAuthorization::Unknown(RestartProbeIssue::Signaled),
+        Some(code) => {
+            // Only recognize explicit transport/service errors. Do not infer a
+            // permission denial from arbitrary output or expose command stderr
+            // (which may include local paths or host details) to the browser.
+            let error = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+            let reason = if (error.contains("org.freedesktop.dbus.error.serviceunknown")
+                || error.contains("org.freedesktop.dbus.error.namehasnoowner")
+                || error.contains("org.freedesktop.dbus.error.spawn"))
+                && error.contains("org.freedesktop.policykit1")
+            {
+                RestartProbeIssue::PolkitUnavailable(code)
+            } else if error.contains("error getting authority")
+                && (error.contains("could not connect")
+                    || error.contains("failed to connect")
+                    || error.contains("connection refused")
+                    || error.contains("org.freedesktop.dbus.error.disconnected"))
+            {
+                RestartProbeIssue::DbusUnavailable(code)
+            } else {
+                RestartProbeIssue::Exit(code)
+            };
+            PolkitAuthorization::Unknown(reason)
+        }
     }
 }
 
@@ -425,6 +598,7 @@ fn pkcheck_process_subject(stat: &str, pid: u32, uid: u32) -> Option<String> {
     // Starting at field 3 (`state`), starttime is token index 19.
     let after_command = stat.rsplit_once(')')?.1;
     let start_time = after_command.split_whitespace().nth(19)?;
+    start_time.parse::<u64>().ok()?;
     Some(format!("{pid},{start_time},{uid}"))
 }
 
@@ -435,19 +609,19 @@ async fn polkit_restart_authorization(unit: &str) -> PolkitAuthorization {
         .into_iter()
         .find(|path| std::path::Path::new(path).is_file())
     else {
-        return PolkitAuthorization::Unknown;
+        return PolkitAuthorization::Unknown(RestartProbeIssue::MissingPkcheck);
     };
 
     // The full pid,start-time,uid form avoids the PID-reuse race explicitly warned about
     // in pkcheck(1). If procfs is unexpectedly unavailable, treat the probe as unknown and
     // let the real systemctl request decide instead of falling back to the racy short form.
     let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
-        return PolkitAuthorization::Unknown;
+        return PolkitAuthorization::Unknown(RestartProbeIssue::ProcStatUnreadable);
     };
     let Some(subject) =
         pkcheck_process_subject(&stat, std::process::id(), unsafe { libc::geteuid() })
     else {
-        return PolkitAuthorization::Unknown;
+        return PolkitAuthorization::Unknown(RestartProbeIssue::ProcStatInvalid);
     };
     let mut command = tokio::process::Command::new(pkcheck);
     command
@@ -463,20 +637,26 @@ async fn polkit_restart_authorization(unit: &str) -> PolkitAuthorization {
             "verb",
             "restart",
         ])
-        .kill_on_drop(true)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let check = command.status();
-    match tokio::time::timeout(std::time::Duration::from_secs(3), check).await {
-        Ok(Ok(status)) => classify_pkcheck_exit(status.code()),
-        Ok(Err(error)) => {
-            log::warn!("full-restart: could not execute {pkcheck}: {error}");
-            PolkitAuthorization::Unknown
+        .env("LC_ALL", "C");
+    // Bounded output collection and child ownership keep the advisory read-only
+    // and prevent a stuck command or excessive output from holding the panel.
+    match crate::hook_process::run_output(
+        &mut command,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(3),
+        8 * 1024,
+    )
+    .await
+    {
+        Ok(output) => {
+            let result = classify_pkcheck_exit(output.status.code(), &output.stderr);
+            if let PolkitAuthorization::Unknown(reason) = result {
+                log::warn!("full-restart: {pkcheck} check for {unit}: {reason:?}");
+            }
+            result
         }
-        Err(_) => {
-            log::warn!("full-restart: {pkcheck} timed out while checking {unit}");
-            PolkitAuthorization::Unknown
+        Err(error) => {
+            log::warn!("full-restart: {pkcheck} check for {unit} failed: {error}");
+            PolkitAuthorization::Unknown(RestartProbeIssue::from_io(error.kind()))
         }
     }
 }
@@ -500,16 +680,25 @@ fn in_container() -> bool {
         .unwrap_or(false)
 }
 
-/// getpwuid(geteuid()).pw_name — the user this process runs as (the polkit rule's subject).
+/// getpwuid_r(geteuid()).pw_name — the user this process runs as (the polkit rule's subject).
 /// Falls back to the numeric euid if the lookup fails.
 fn effective_username() -> String {
     unsafe {
         let uid = libc::geteuid();
-        let pw = libc::getpwuid(uid);
-        if pw.is_null() || (*pw).pw_name.is_null() {
+        let mut pw = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut result = std::ptr::null_mut();
+        let mut buffer = vec![0u8; 16 * 1024];
+        let status = libc::getpwuid_r(
+            uid,
+            pw.as_mut_ptr(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut result,
+        );
+        if status != 0 || result.is_null() || (*result).pw_name.is_null() {
             return uid.to_string();
         }
-        std::ffi::CStr::from_ptr((*pw).pw_name)
+        std::ffi::CStr::from_ptr((*result).pw_name)
             .to_string_lossy()
             .into_owned()
     }
@@ -529,26 +718,150 @@ fn detect_systemd_unit() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_pkcheck_exit, pkcheck_process_subject, PolkitAuthorization};
+    use super::{
+        advisory_cache_fresh, advisory_install_command, advisory_json, classify_pkcheck_exit,
+        pkcheck_process_subject, PolkitAuthorization, RestartProbeIssue, RestartReady,
+    };
+
+    #[test]
+    fn manual_recheck_is_globally_rate_limited() {
+        use std::time::Duration;
+        assert!(advisory_cache_fresh(Duration::from_secs(3), true));
+        assert!(!advisory_cache_fresh(Duration::from_secs(10), true));
+        assert!(advisory_cache_fresh(Duration::from_secs(10), false));
+        assert!(!advisory_cache_fresh(Duration::from_secs(60), false));
+    }
+
+    #[test]
+    fn restart_advisory_distinguishes_denial_unknown_and_external_restart() {
+        let report = advisory_json(
+            RestartReady::PolkitDenied {
+                unit: "qeli-example.service".into(),
+                user: "vpn".into(),
+            },
+            None,
+        );
+        assert_eq!(report["capability"], "denied");
+        assert_eq!(
+            report["install_cmd"],
+            "sudo qeli install-polkit --unit qeli-example.service --user vpn"
+        );
+        let unknown = advisory_json(
+            RestartReady::Unknown(RestartProbeIssue::Timeout),
+            Some("qeli.service"),
+        );
+        assert_eq!(unknown["capability"], "unknown");
+        assert_eq!(unknown["reason"], "pkcheck_timeout");
+        assert!(unknown.get("install_cmd").is_none());
+        assert_eq!(
+            advisory_json(RestartReady::NoSystemd { container: true }, None)["capability"],
+            "container"
+        );
+        assert_eq!(
+            advisory_json(RestartReady::NoSystemd { container: false }, None)["capability"],
+            "manual"
+        );
+        assert_eq!(
+            advisory_json(RestartReady::NoSystemctl, Some("qeli.service"))["capability"],
+            "missing_systemctl"
+        );
+        assert_eq!(
+            advisory_json(RestartReady::Ok, Some("qeli.service"))["capability"],
+            "authorized"
+        );
+    }
+
+    #[test]
+    fn suggested_install_command_rejects_unsafe_or_unresolved_names() {
+        assert!(advisory_install_command("bad;unit.service", "qeli").is_none());
+        assert!(advisory_install_command("qeli.service", "bad user").is_none());
+        assert!(advisory_install_command("qeli.service", "1000").is_none());
+        assert!(advisory_install_command("-bad.service", "qeli").is_none());
+    }
 
     #[test]
     fn pkcheck_exit_status_is_interpreted_without_false_denials() {
         assert_eq!(
-            classify_pkcheck_exit(Some(0)),
+            classify_pkcheck_exit(Some(0), b""),
             PolkitAuthorization::Authorized
         );
-        assert_eq!(classify_pkcheck_exit(Some(1)), PolkitAuthorization::Denied);
-        assert_eq!(classify_pkcheck_exit(Some(2)), PolkitAuthorization::Denied);
-        assert_eq!(classify_pkcheck_exit(Some(3)), PolkitAuthorization::Denied);
+        for code in 1..=3 {
+            assert_eq!(
+                classify_pkcheck_exit(Some(code), b""),
+                PolkitAuthorization::Denied
+            );
+        }
         assert_eq!(
-            classify_pkcheck_exit(Some(126)),
-            PolkitAuthorization::Unknown
+            classify_pkcheck_exit(Some(126), b""),
+            PolkitAuthorization::Unknown(RestartProbeIssue::Exit(126))
         );
         assert_eq!(
-            classify_pkcheck_exit(Some(127)),
-            PolkitAuthorization::Unknown
+            classify_pkcheck_exit(Some(127), b""),
+            PolkitAuthorization::Unknown(RestartProbeIssue::Exit(127))
         );
-        assert_eq!(classify_pkcheck_exit(None), PolkitAuthorization::Unknown);
+        assert_eq!(
+            classify_pkcheck_exit(None, b""),
+            PolkitAuthorization::Unknown(RestartProbeIssue::Signaled)
+        );
+    }
+
+    #[test]
+    fn restart_probe_reports_explicit_polkit_and_dbus_errors_without_leaking_stderr() {
+        let cases: &[(&[u8], RestartProbeIssue)] = &[
+            (b"GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.PolicyKit1 was not provided", RestartProbeIssue::PolkitUnavailable(127)),
+            (b"Error getting authority: Could not connect: No such file or directory", RestartProbeIssue::DbusUnavailable(127)),
+            (b"fixture confidential detail; permission denied", RestartProbeIssue::Exit(127)),
+        ];
+        for (stderr, expected) in cases {
+            assert_eq!(
+                classify_pkcheck_exit(Some(127), stderr),
+                PolkitAuthorization::Unknown(*expected)
+            );
+            let report = advisory_json(RestartReady::Unknown(*expected), Some("qeli.service"));
+            assert_eq!(report["capability"], "unknown");
+            assert_eq!(report["reason"], expected.code());
+            assert_eq!(report["exit_code"], 127);
+            assert!(report.get("install_cmd").is_none());
+            assert!(!report.to_string().contains("confidential"));
+        }
+    }
+
+    #[test]
+    fn every_probe_failure_has_a_distinct_advisory_reason() {
+        use std::io::ErrorKind;
+        let cases = [
+            (RestartProbeIssue::MissingPkcheck, "pkcheck_missing"),
+            (
+                RestartProbeIssue::ProcStatUnreadable,
+                "proc_stat_unreadable",
+            ),
+            (RestartProbeIssue::ProcStatInvalid, "proc_stat_invalid"),
+            (
+                RestartProbeIssue::from_io(ErrorKind::TimedOut),
+                "pkcheck_timeout",
+            ),
+            (
+                RestartProbeIssue::from_io(ErrorKind::PermissionDenied),
+                "pkcheck_permission_denied",
+            ),
+            (
+                RestartProbeIssue::from_io(ErrorKind::NotFound),
+                "pkcheck_exec_unavailable",
+            ),
+            (
+                RestartProbeIssue::from_io(ErrorKind::InvalidData),
+                "pkcheck_output_invalid",
+            ),
+            (RestartProbeIssue::from_io(ErrorKind::Other), "pkcheck_io"),
+            (RestartProbeIssue::Signaled, "pkcheck_signaled"),
+        ];
+        for (issue, reason) in cases {
+            let report = advisory_json(RestartReady::Unknown(issue), Some("qeli.service"));
+            assert_eq!(report["reason"], reason);
+            assert_eq!(report["capability"], "unknown");
+            assert!(report.get("exit_code").is_none());
+            assert!(report.get("install_cmd").is_none());
+        }
     }
 
     #[test]
@@ -558,6 +871,8 @@ mod tests {
             pkcheck_process_subject(stat, 4242, 991),
             Some("4242,987654,991".to_string())
         );
+        assert!(pkcheck_process_subject(&stat.replace("987654", "invalid"), 4242, 991).is_none());
+        assert!(pkcheck_process_subject("4242 (qeli) S 1", 4242, 991).is_none());
     }
 }
 

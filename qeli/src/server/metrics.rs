@@ -55,6 +55,8 @@ pub struct MetricsState {
     history: Mutex<VecDeque<Point>>,
     latest: Mutex<Value>,
     prev: Mutex<Prev>,
+    service_started_at: Option<u64>,
+    pub(crate) statistics: Arc<super::statistics::Statistics>,
     /// Data-plane worker pid (set by the supervise loop on each (re)spawn).
     pub worker_pid: AtomicI32,
 }
@@ -65,6 +67,8 @@ impl MetricsState {
             history: Mutex::new(VecDeque::with_capacity(HISTORY_LEN)),
             latest: Mutex::new(json!({"ok": true, "warming_up": true})),
             prev: Mutex::new(Prev::default()),
+            service_started_at: process_started_at_unix(),
+            statistics: Arc::new(super::statistics::Statistics::default()),
             worker_pid: AtomicI32::new(0),
         }
     }
@@ -78,6 +82,51 @@ impl MetricsState {
     pub async fn history_json(&self) -> Value {
         let h = self.history.lock().await;
         json!({ "ok": true, "points": h.iter().cloned().collect::<Vec<_>>() })
+    }
+}
+
+/// Separate slow I/O task: do not make the 1 Hz sampler wait on SQLite or
+/// the usage sidecar. A delayed or failed write never blocks tunnel traffic.
+pub async fn run_history_writer(
+    metrics: Arc<MetricsState>,
+    usage: Arc<super::usage::UsageStore>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let stats = metrics.statistics.clone();
+    let mut tick = tokio::time::interval(Duration::from_secs(15));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_users = None;
+    while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
+        if !stats.enabled() {
+            last_users = None;
+            continue;
+        }
+        let t = super::usage::now_unix().max(0) as u64;
+        let users = if last_users.is_none_or(|last: u64| t.saturating_sub(last) >= 300) {
+            match usage.reload_snapshot_async().await {
+                Ok(snapshot) => Some(snapshot),
+                Err(e) => {
+                    log::debug!("Statistics usage snapshot unavailable: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let points = metrics
+            .history
+            .lock()
+            .await
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let writer = stats.clone();
+        let sampled_users = users.is_some();
+        match tokio::task::spawn_blocking(move || writer.record(&points, users, t)).await {
+            Ok(Ok(())) if sampled_users => last_users = Some(t),
+            Ok(_) => {}
+            Err(e) => log::warn!("Statistics writer task failed: {e}"),
+        }
     }
 }
 
@@ -200,6 +249,7 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
         "ok": true,
         "t": t,
         "uptime_secs": uptime_secs().unwrap_or(0),
+        "service_started_at": m.service_started_at,
         "cpu_pct": round1(cpu_pct),
         "cores": cores,
         "mem_used": mem_used,
@@ -357,6 +407,27 @@ fn uptime_secs() -> Option<u64> {
     let l = read_first_line("/proc/uptime")?;
     let f: f64 = l.split_whitespace().next()?.parse().ok()?;
     Some(f as u64)
+}
+
+/// Convert procfs process start ticks to Unix seconds. This is measured once
+/// for the supervisor itself, not the data-plane worker or the host's boot.
+fn process_start_timestamp(boot: u64, ticks: u64, ticks_per_second: i64) -> Option<u64> {
+    let hz = u64::try_from(ticks_per_second).ok().filter(|&hz| hz > 0)?;
+    boot.checked_add(ticks / hz)
+}
+
+fn process_started_at_unix() -> Option<u64> {
+    let pid = i32::try_from(std::process::id()).ok()?;
+    let start_ticks = proc_stat(pid)?.start_ticks;
+    let boot = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("btime ")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        })?;
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as i64;
+    process_start_timestamp(boot, start_ticks, hz)
 }
 
 /// Used-space percentage of the filesystem holding `path`, via statvfs(3).
@@ -591,6 +662,16 @@ mod tests {
         assert!(proc_stat(0).is_none());
     }
 
+    #[test]
+    fn service_start_uses_process_ticks_not_host_uptime() {
+        assert_eq!(process_start_timestamp(1000, 2500, 100), Some(1025));
+        assert_eq!(process_start_timestamp(1000, 2500, 0), None);
+        assert_eq!(process_start_timestamp(u64::MAX, 100, 100), None);
+        let started = process_started_at_unix().expect("Linux process start timestamp");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert!(started > 0 && started <= now);
+    }
+
     #[tokio::test]
     async fn sampler_recovers_from_real_control_disconnect_without_traffic_spike() {
         use std::os::unix::fs::DirBuilderExt;
@@ -679,6 +760,7 @@ mod tests {
                 responding
             );
             let snapshot = m.latest_json().await;
+            assert_eq!(snapshot["service_started_at"], json!(m.service_started_at));
             assert_eq!(snapshot["worker_responding"], responding);
             assert_eq!(snapshot["session_totals_available"], available);
             assert_eq!(snapshot["up_mbps"], up);

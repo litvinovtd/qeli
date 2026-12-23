@@ -1,0 +1,270 @@
+import assert from 'node:assert/strict';
+import {readFileSync,readdirSync} from 'node:fs';
+import {test} from 'node:test';
+import vm from 'node:vm';
+const read=n=>readFileSync(new URL('../src/web/templates/'+n+'.html',import.meta.url),'utf8');
+const layout=read('layout');
+const helper=layout.slice(layout.indexOf('const qeliPageSchemas'),layout.indexOf('function qeliRowMenu()'));
+const translate=(s,...args)=>s.replace(/\{\}/g,()=>String(args.shift()));
+function fixture(extra={}){
+  const values=new Map(), listeners=new Map();
+  const window={addEventListener:(k,fn)=>listeners.set(k,fn),removeEventListener:k=>listeners.delete(k),qeliT:s=>s,location:{href:'https://fixture.test/qeli/'}};
+  const c={window,document:{baseURI:'https://fixture.test/qeli/',hidden:false,addEventListener(){},removeEventListener(){}},
+    URL,URLSearchParams,AbortController,AbortSignal,setTimeout,clearTimeout,sessionStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)},
+    qeliT:s=>s,qeliTf:translate,qeliConfirm:async()=>true,qeliRowMenu:()=>({}),qeliPolling:{paused:false},qeliRefreshSeconds:10,qeliReadRestoreState:()=>null,qeliStatusRefreshMs:()=>10000,apiFetch:async()=>({ok:false}),...extra};
+  vm.runInNewContext(helper,c);
+  return {c,values,listeners};
+}
+function model(name,factory,c){
+  const script=read(name).match(/<script>\s*([\s\S]*?)<\/script>/)[1];vm.runInNewContext(script,c);
+  const m=c[factory]();m.$dispatch=()=>{};return m;
+}
+function app(c){const start=layout.indexOf('function qeliHistoryPeriod()'),end=layout.indexOf("document.addEventListener('alpine:init', () => Alpine.data('app',");vm.runInNewContext(layout.slice(start,end),c);const m=c.app();m.$dispatch=()=>{};m.notify=()=>{};return m;}
+// Use the very same Alpine reactivity engine that the browser uses. Do not
+// start its DOM walker: these are component/lifecycle tests without a document.
+const Element=class {};
+const alpineContext={window:{Element},Element,document:{createElement:()=>new Element()},
+  HTMLIFrameElement:class extends Element{},HTMLScriptElement:class extends Element{},ShadowRoot:class{},
+  MutationObserver:class {},queueMicrotask(){},console};
+vm.runInNewContext(readFileSync(new URL('../src/web/assets/alpine.js',import.meta.url),'utf8'),alpineContext);
+const reactive=value=>alpineContext.window.Alpine.reactive(value);
+function evaluateBinding(expression,scope){
+  const element=new Element();element._x_dataStack=[scope];
+  return alpineContext.window.Alpine.evaluate(element,expression);
+}
+
+test('shared state persists only allowlisted display preferences and isolates panel paths',()=>{
+  const {c,values}=fixture();
+  c.qeliWritePageState('users',{search:'alice',statusFilter:'online',page:3,pageSize:100,sortMode:'username_asc',historyDays:30,plainPassword:'fixture-secret',form:{pass:'fixture-secret'},secret:'fixture-secret'});
+  assert.equal(values.size,1);const saved=values.values().next().value;assert.ok(!saved.includes('fixture-secret'));
+  const r=c.qeliReadPageState('users');assert.equal(r.page,3);assert.equal(r.historyDays,30);
+  values.set('qeli_view_v1:/qeli/:users',JSON.stringify({page:-1,pageSize:999,sortMode:'bad',statusFilter:'bad',historyDays:90,search:'x'.repeat(257)}));
+  assert.deepEqual(Object.keys(c.qeliReadPageState('users')),['historyDays']);
+  c.document.baseURI='https://fixture.test/other/';assert.equal(Object.keys(c.qeliReadPageState('users')).length,0);
+});
+
+test('one managed draft guard protects multiple editors and unregisters on destroy',()=>{
+  const {c,listeners}=fixture();const x=c.qeliManagedPage('client',{dirty:false,hasUnsavedChanges(){return this.dirty;}});
+  const y=c.qeliManagedPage('config',{dirty:false,hasUnsavedChanges(){return this.dirty;}});
+  x.init();y.init();assert.equal(listeners.size,1);let prevented=0;const ev={preventDefault(){prevented++;}};
+  listeners.get('beforeunload')(ev);assert.equal(prevented,0);
+  y.dirty=true;listeners.get('beforeunload')(ev);assert.equal(prevented,1);
+  y.destroy();x.dirty=true;listeners.get('beforeunload')(ev);assert.equal(prevented,2);
+  x.destroy();assert.equal(listeners.size,0);
+});
+
+test('user, group, and client draft guards preserve unsaved input when dismissal is declined',async()=>{
+  const {c}=fixture({qeliConfirm:async()=>false});
+  const u=model('users','usersPage',c);u.openCreate();u.form.username='fixture-user';assert.equal(u.hasUnsavedChanges(),true);
+  await u.closeUserModal();assert.equal(u.modal,'create');assert.equal(u.form.username,'fixture-user');
+  u.closeModal();u.openGroup();u.groupForm.name='fixture-group';await u.requestCloseModal();assert.equal(u.modal,'group');
+  const cl=model('client','clientPage',c);cl.openCreate();cl.form.name='fixture-client';await cl.closeForm();assert.equal(cl.formOpen,true);
+  cl.form.name='';await cl.closeForm();assert.equal(cl.formOpen,false);
+});
+
+test('real Alpine CSP evaluator permits healthy account actions and preserves error guards',()=>{
+  const {c}=fixture();
+  const u=reactive(model('users','usersPage',c));
+  const controls=[...read('users').matchAll(/<button\b[^>]*>/g)]
+    .map(([tag])=>tag)
+    .filter(tag=>/@click="(?:bulkAction|runUserMenuAction)/.test(tag)&&tag.includes(':disabled='));
+  assert.equal(controls.length,5);
+  const expressions=controls.map(tag=>tag.match(/:disabled="([^"]+)"/)[1]);
+  for(const expr of expressions)assert.equal(evaluateBinding(expr,u),false);
+  u.readErrors.users='fixture unavailable';
+  for(const expr of expressions)assert.equal(evaluateBinding(expr,u),true);
+  u.readErrors.users='';u.bulkBusy=true;
+  for(const expr of expressions)assert.equal(evaluateBinding(expr,u),true);
+});
+
+test('latest reader discards an out-of-order response after a newer request',async()=>{
+  const {c}=fixture();const pending=[];
+  const reader=c.qeliLatestReader((url,opts)=>new Promise(resolve=>pending.push({url,signal:opts.signal,resolve})));
+  const first=reader.read('old'),second=reader.read('new');assert.equal(pending[0].signal.aborted,true);
+  pending[1].resolve({ok:true,id:2});pending[0].resolve({ok:true,id:1});
+  assert.equal((await second).current,true);assert.equal((await first).current,false);
+});
+
+test('Quick Start defaults to saved or preset port, validates preview and sends explicit port only on confirmation',async()=>{
+  let posts=[],queries=[];
+  const {c}=fixture({apiFetch:async(url,opts)=>{
+    if(url==='api/config')return {ok:true,config:{profiles:[]},revision:'fixture'};
+    if(opts?.method==='POST'){const body=JSON.parse(opts.body);posts.push(body);return {ok:true,revision:'next',profile:{name:'fake-tls',bind:{port:body.port,transport:'tcp',address:'127.0.0.1'}}};}
+    const port=Number(new URL(url,'https://fixture.test/').searchParams.get('port'));queries.push(port);
+    return {ok:true,profile:{name:'fake-tls',bind:{port,transport:'tcp'}}};
+  },restartServer:async()=>true});
+  const m=reactive(model('quickstart','quickstartPage',c));
+  await m.quickStart(m.modes.find(v=>v.id==='fake-tls'));assert.equal(m.launch.port,8444);assert.equal(m.canConfirmLaunch,true);
+  m.launch.port=25000;assert.equal(m.canConfirmLaunch,false);
+  await m.prepareLaunch('auto');assert.equal(m.canConfirmLaunch,true);assert.deepEqual(queries,[8444,25000]);assert.equal(posts.length,0);
+  await m.confirmLaunch();assert.equal(posts.length,1);assert.equal(posts[0].port,25000);
+});
+
+test('per-user history uses current selected account, fixed paging window and server observations',async()=>{
+  const calls=[];
+  const {c}=fixture({apiFetch:async url=>{calls.push(url);return {ok:true,recording:false,has_more:calls.length===1,sessions:[{session_id:'fixture1',profile:'udp',started:100,ended:200,down_bytes:123,up_bytes:45}],traffic:{points:[{t:0,down_bytes:120,up_bytes:40,discontinuities:1}]}};}});
+  const m=reactive(model('users','usersPage',c));m.historyDays=30;
+  await m.openUserHistory('fixture space');assert.match(calls[0],/fixture%20space\?/);
+  assert.equal(m.historySessions[0].down_bytes,123);assert.equal(m.historyTrafficTotals.gaps,1);
+  await m.historyPage(1);const first=new URL(calls[0],'https://fixture.test'),second=new URL(calls[1],'https://fixture.test');
+  assert.equal(first.searchParams.get('until'),second.searchParams.get('until'));assert.equal(second.searchParams.get('offset'),'50');
+  m.closeUserHistory();assert.equal(m.historyData,null);
+});
+
+test('diagnostic tab reads readiness, restart capability and storage without performing any writes',async()=>{
+  const calls=[];
+  const {c}=fixture({apiFetch:async(url,opts)=>{calls.push([url,opts?.method]);if(url.includes('restart-advisory'))return {ok:true,capability:'denied',install_cmd:'fixture manual advice'};
+    if(url==='api/ready')return {ok:false,kind:'profiles_not_ready'};
+    return {ok:true,settings:{enabled:false}};
+  }});
+  const m=reactive(app(c));m.settingsOpen=true;await m.loadPanelDiagnostics(true);
+  assert.equal(calls.length,3);assert.ok(calls.every(([,method])=>!method||method==='GET'));
+  assert.equal(m.diagnosticRows[0].value,'Profiles not ready');assert.equal(m.diagnosticRows[1].value,'Permission denied');assert.equal(m.diagnosticCommand,'fixture manual advice');
+  assert.equal(m.diagnosticRows[0].href,'transport');
+  assert.equal(m.diagnosticRows[1].command,m.diagnosticCommand);
+  assert.equal(m.diagnosticRows[1].commandLabel,'Administrator command');
+  assert.equal(m.diagnosticRows[2].tone,'qeli-tone-unknown');assert.equal(m.diagnosticRows[2].settingsLink,true);
+  assert.ok(m.diagnosticCheckedAt>0);assert.match(m.diagnosticSummary,/^Updated:/);
+  assert.equal(m.diagnosticLoading,false);assert.equal(m.diagnosticReader,null);
+});
+
+test('diagnostic reason replaces the unknown label, shows a safe command and clears after recheck',async()=>{
+  let reply={ok:true,capability:'unknown',reason:'polkit_unavailable',exit_code:127,install_cmd:'sudo forbidden'};
+  const calls=[];
+  const {c}=fixture({apiFetch:async(url,opts)=>{
+    calls.push([url,opts?.method]);return url.includes('restart-advisory')?reply:{ok:true,settings:{enabled:false}};
+  }});
+  const m=reactive(app(c));m.settingsOpen=true;await m.loadPanelDiagnostics();
+  assert.equal(m.diagnosticRows[1].value,'Polkit unavailable');
+  assert.match(m.diagnosticProbe.message,/Polkit D-Bus service is unavailable/);
+  assert.equal(m.diagnosticProbe.exitCode,127);
+  assert.equal(m.diagnosticCommand,'systemctl status polkit --no-pager');
+  assert.equal(m.diagnosticRows[1].commandLabel,'Read-only diagnostic command');
+  assert.match(m.diagnosticRows[1].meta,/127/);
+  assert.ok(m.diagnosticRows[1].note);
+  assert.equal(evaluateBinding("diagnosticCapability === 'unknown'",m),true);
+  assert.equal(evaluateBinding("diagnosticProbe.exitCode !== null",m),true);
+  reply={ok:true,capability:'unknown'};
+  await m.loadPanelDiagnostics(true);
+  assert.equal(m.diagnosticRows[1].value,'Check details unavailable');
+  assert.equal(evaluateBinding("diagnosticProbe.exitCode !== null",m),false);
+  reply={ok:true,capability:'authorized'};
+  await m.loadPanelDiagnostics(true);
+  assert.equal(m.diagnosticRows[1].value,'Restart permitted');
+  assert.equal(m.diagnosticCommand,'');
+  assert.equal(m.diagnosticRows[1].command,'');assert.equal(m.diagnosticRows[1].note,'');
+  assert.equal(evaluateBinding("diagnosticCapability === 'unknown'",m),false);
+  assert(calls.every(([,method])=>!method||method==='GET'));
+});
+
+test('diagnostic timeout preserves successful checks, releases loading and permits retry',async()=>{
+  let deadline, timedOut=false, block=true;
+  const {c}=fixture({
+    setTimeout(fn,ms){assert.equal(ms,15000);deadline=fn;return 1;},clearTimeout(){},
+    apiFetch:async(url,opts)=>{
+      if(url==='api/ready')return {ok:true};
+      if(url.includes('restart-advisory')){
+        if(!block)return {ok:true,capability:'authorized'};
+        return new Promise(resolve=>opts.signal.addEventListener('abort',()=>{timedOut=true;resolve({ok:false,error:'timeout'});},{once:true}));
+      }
+      return {ok:true,settings:{enabled:false}};
+    },
+  });
+  const m=reactive(app(c));m.settingsOpen=true;
+  const check=m.loadPanelDiagnostics();
+  assert.equal(m.diagnosticLoading,true);deadline();await check;
+  assert(timedOut);assert.equal(m.diagnosticLoading,false);
+  assert.equal(m.diagnosticRows[0].value,'Ready');
+  assert.equal(m.diagnosticRows[1].value,'Unavailable');
+  assert.equal(m.diagnosticRows[2].value,'Recording disabled');
+  assert.equal(m.diagnosticError,'Some diagnostic checks are unavailable.');
+  block=false;await m.loadPanelDiagnostics(true);assert.equal(m.diagnosticRows[1].value,'Restart permitted');
+  assert.equal(m.diagnosticLoading,false);assert.equal(m.diagnosticError,'');
+});
+
+test('diagnostic cancellation on tab change or close cannot publish stale results',async()=>{
+  const pending=[];let deferred=true;
+  const {c}=fixture({apiFetch:(url,opts)=>{
+    if(deferred)return new Promise(resolve=>pending.push({url,signal:opts.signal,resolve}));
+    if(url.includes('restart-advisory'))return Promise.resolve({ok:true,capability:'authorized'});
+    return Promise.resolve({ok:true,settings:{enabled:true}});
+  }});
+  const m=reactive(app(c));m.settingsOpen=true;m.settingsTab='diagnostics';
+  const old=m.loadPanelDiagnostics();
+  assert.equal(pending.length,3);m.setSettingsTab('backup');
+  assert(pending.every(call=>call.signal.aborted));assert.equal(m.diagnosticLoading,false);
+  deferred=false;m.settingsTab='diagnostics';await m.loadPanelDiagnostics(true);
+  assert.equal(m.diagnosticRows[1].value,'Restart permitted');
+  for(const call of pending)call.resolve({ok:true,capability:'denied',settings:{enabled:false}});
+  await old;assert.equal(m.diagnosticRows[1].value,'Restart permitted');
+  pending.length=0;deferred=true;const closing=m.loadPanelDiagnostics(true);await m.closeSettings();
+  assert.equal(m.settingsOpen,false);assert.equal(m.diagnosticLoading,false);
+  assert(pending.every(call=>call.signal.aborted));
+  for(const call of pending)call.resolve({ok:true,capability:'denied'});
+  await closing;assert.equal(m.diagnosticRows[1].value,'Restart permitted');
+});
+
+test('diagnostic rows distinguish normal deployment modes, unavailable checks and storage errors',()=>{
+  const {c}=fixture();const m=reactive(app(c));
+  assert.equal(m.diagnosticRows.length,3);
+  assert.ok(m.diagnosticRows.every(row=>row.value==='Not checked yet'&&row.tone==='qeli-tone-unknown'));
+  m.diagnosticLoading=true;
+  assert.ok(m.diagnosticRows.every(row=>row.value==='Checking…'));
+  assert.equal(m.diagnosticSummary,'Checking…');
+  m.diagnosticLoading=false;
+  m.diagnosticReport={
+    ready:{ok:false,kind:'profiles_not_ready',enabled_profiles:false,worker_pid:123},
+    restart:{ok:true,capability:'container'},
+    statistics:{ok:true,settings:{enabled:true},database_exists:false}
+  };
+  assert.equal(m.diagnosticRows[0].href,'config');assert.equal(m.diagnosticRows[0].meta,'PID 123');
+  assert.equal(m.diagnosticRows[1].tone,'qeli-tone-unknown');assert.equal(m.diagnosticRows[1].value,'Container host');
+  assert.equal(m.diagnosticRows[2].value,'Storage error');assert.equal(m.diagnosticRows[2].href,'logs');
+  m.diagnosticReport={ready:{ok:false,kind:'worker_unavailable'},restart:{ok:true,capability:'manual'},statistics:{ok:true,settings:{enabled:true},database_exists:true}};
+  assert.equal(m.diagnosticRows[0].tone,'qeli-tone-critical');assert.equal(m.diagnosticRows[0].href,'logs');
+  assert.equal(m.diagnosticRows[1].tone,'qeli-tone-unknown');assert.equal(m.diagnosticRows[2].tone,'qeli-tone-success');
+  m.diagnosticReport={ready:{ok:true},restart:{ok:true,capability:'missing_systemctl'},statistics:{ok:true,settings:{}}};
+  assert.equal(m.diagnosticRows[1].value,'systemctl missing');assert.equal(m.diagnosticRows[2].value,'Unavailable');
+  assert.equal(m.diagnosticRows[2].settingsLink,false);
+});
+
+test('returning to diagnostics refreshes changed statistics without stale commands or writes',async()=>{
+  let enabled=false;const calls=[],copies=[];
+  const {c}=fixture({qeliCopyText:async text=>{copies.push(text);return true;},apiFetch:async(url,opts)=>{
+    calls.push([url,opts?.method]);
+    if(url.includes('restart-advisory'))return enabled?{ok:true,capability:'authorized'}:{ok:true,capability:'unknown',reason:'pkcheck_timeout'};
+    if(url==='api/ready')return {ok:true};
+    return {ok:true,settings:{enabled},database_exists:enabled};
+  }});
+  const m=reactive(app(c));m.settingsOpen=true;
+  await m.setSettingsTab('diagnostics');
+  assert.equal(m.diagnosticRows[2].value,'Recording disabled');
+  await m.copyDiagnosticCommand();assert.deepEqual(copies,['systemctl status polkit --no-pager']);
+  m.setSettingsTab('statistics');enabled=true;
+  const refresh=m.setSettingsTab('diagnostics');assert.equal(m.diagnosticLoading,true);
+  await m.copyDiagnosticCommand();assert.equal(copies.length,1);
+  await refresh;
+  assert.equal(m.diagnosticRows[2].value,'Recording enabled');assert.equal(m.diagnosticCommand,'');
+  assert.equal(calls.length,6);assert.ok(calls.every(([,method])=>!method||method==='GET'));
+});
+
+test('reactive session history ignores obsolete user queries and clears loading on close',async()=>{
+  const pending=[];
+  const {c}=fixture({apiFetch:(url,opts)=>new Promise(resolve=>pending.push({url,signal:opts.signal,resolve}))});
+  const m=reactive(model('users','usersPage',c));
+  const result=id=>({ok:true,has_more:false,sessions:[{session_id:id,profile:'fixture',started:100,ended:200,down_bytes:1,up_bytes:2}]});
+  const old=m.openUserHistory('old');const next=m.openUserHistory('new');
+  assert(pending[0].signal.aborted);pending[1].resolve(result('new'));await next;
+  pending[0].resolve(result('old'));await old;
+  assert.equal(m.historyUser,'new');assert.equal(m.historySessions[0].session_id,'new');
+  assert.equal(m.historyLoading,false);assert.equal(m.historyReader,null);
+  const closing=m.refreshUserHistory();m.closeUserHistory();
+  assert(pending[2].signal.aborted);pending[2].resolve(result('late'));await closing;
+  assert.equal(m.historyData,null);assert.equal(m.historyLoading,false);
+});
+
+test('all inline scripts on the twelve pages parse after lifecycle integration',()=>{
+  const names=readdirSync(new URL('../src/web/templates/',import.meta.url)).filter(n=>n.endsWith('.html'));
+  assert.equal(names.length,12);
+  for(const name of names)for(const [,script] of read(name.slice(0,-5)).matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g))assert.doesNotThrow(()=>new vm.Script(script),name);
+});

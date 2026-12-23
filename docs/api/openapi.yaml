@@ -782,6 +782,7 @@ paths:
             "ok": true,
             "t": 1796724000,
             "uptime_secs": 3600,
+            "service_started_at": 1796721000,
             "cpu_pct": 12.5,
             "cores": 4,
             "mem_used": 1073741824,
@@ -814,12 +815,22 @@ paths:
       tags:
       - Catalog, status and metrics
       summary: Read host and tunnel metrics
-      description: In-memory history of up to 300 points at about one-second intervals, oldest first. The list can
-        be empty at startup. `clients` counts sessions and rates are in Mbit/s.
+      description: Defaults to the live in-memory history of up to 300 one-second points.
+        Longer periods use optional SQLite history with averaged values and peak fields.
+        Empty or partial history is possible; recording is off by default. Rates are in Mbit/s.
       x-qeli-ru:
         summary: Метрики сервера и туннелей
-        description: История в памяти, до 300 точек с шагом около секунды, от старой к новой. После запуска массив
-          может быть пустым. `clients` — число сессий, а скорости — Мбит/с.
+        description: По умолчанию до 300 секундных точек из оперативной памяти.
+          Длительные периоды используют необязательную историю SQLite со средними и пиковыми значениями.
+          История может быть неполной; запись по умолчанию выключена. Скорости — Мбит/с.
+      parameters:
+      - name: period
+        in: query
+        required: false
+        schema:
+          type: integer
+          enum: [300, 900, 3600, 21600, 86400]
+          default: 300
       x-qeli-examples:
         requestEn: qapi GET /metrics
         requestRu: qapi GET /metrics
@@ -2996,13 +3007,15 @@ paths:
       summary: Preview a Quick Start profile
       description: Prepares the requested profile and checks server compatibility. The `ip_mode` query accepts `auto`,
         `ipv4`, `dual`, or `ipv6`. `sid` and `obfs_key` can be `null`; `reused:true` means an existing profile was
-        reused. The profile example is abbreviated. Preview reserves neither the port nor generated values. Use
+        reused. Optional `port` selects the primary listener port (1–65535). Omission retains the current or preset port.
+        The profile example is abbreviated. Preview reserves neither the port nor generated values. Use
         the POST response for provisioning.
       x-qeli-ru:
         summary: Предпросмотр профиля быстрого старта
         description: Готовит профиль для указанного режима и проверяет его применимость к серверу. `ip_mode` в query
           принимает `auto`, `ipv4`, `dual`, `ipv6`. `sid` и `obfs_key` могут быть `null`; `reused:true` означает
-          использование существующего профиля. Профиль в примере сокращён. Предпросмотр не резервирует порт и не
+          использование существующего профиля. Необязательный `port` задаёт основной порт (1–65535); без него сохраняется текущий или стандартный порт.
+          Профиль в примере сокращён. Предпросмотр не резервирует порт и не
           фиксирует сгенерированные значения. Для использования берите данные из ответа POST.
       x-qeli-examples:
         requestEn: qapi GET '/config/quickstart/plain?ip_mode=ipv4'
@@ -3056,6 +3069,13 @@ paths:
         description: Requested tunnel address family.
         x-qeli-ru: Семейство адресов внутри туннеля.
         example: ipv4
+      - name: port
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 65535}
+        description: Optional primary listener port. Configured listener collisions are validated.
+        x-qeli-ru: Необязательный основной порт; проверяются конфликты слушателей в конфигурации.
+        example: 8447
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1ConfigQuickstartMode'
@@ -3073,13 +3093,13 @@ paths:
       - Server configuration and Quick Start
       summary: Save a Quick Start profile. Apply separately
       description: Creates a profile or enables an existing one while keeping its credentials. Take `rev` from GET
-        `/config`. The body contains `expected_revision` and optional `ip_mode`. The server validates the current
+        `/config`. The body contains `expected_revision` and optional `ip_mode` and `port`. The server validates the current
         network again and saves INI. Response values include `sid` and `obfs_key` where applicable. Restart the
         VPN worker to apply the profile.
       x-qeli-ru:
         summary: Сохранить профиль быстрого старта. Применяется отдельным действием
         description: Создаёт профиль или включает существующий, сохраняя его реквизиты. Возьмите `rev` из GET `/config`.
-          Тело содержит `expected_revision` и необязательный `ip_mode`. Сервер снова проверяет текущую сеть и записывает
+          Тело содержит `expected_revision` и необязательные `ip_mode` и `port`. Сервер снова проверяет текущую сеть и записывает
           INI. Ответ содержит итоговые значения, включая `sid` и `obfs_key` для режимов, где они нужны. Применение
           профиля к VPN требует перезапуска.
       x-qeli-examples:
@@ -5089,6 +5109,14 @@ paths:
         summary: Метрики сервера и туннелей
         description: Маршрут панели для операции `GET /api/v1/metrics`.
       x-qeli-alias-for: /api/v1/metrics
+      parameters:
+      - name: period
+        in: query
+        required: false
+        schema:
+          type: integer
+          enum: [300, 900, 3600, 21600, 86400]
+          default: 300
       security:
       - panelSession: []
       - panelBasic: []
@@ -5101,6 +5129,158 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/LockedOut'
+  /api/statistics/settings:
+    get:
+      operationId: get-api-statistics-settings
+      tags: [Catalog, status and metrics]
+      summary: Read historical statistics settings
+      description: Panel-only settings; no database is created on a fresh install with recording disabled.
+      x-qeli-ru:
+        summary: Настройки хранения статистики
+        description: Настройки панели; при выключенной записи новая база не создаётся.
+      x-qeli-examples:
+        requestEn: qpanel GET /statistics/settings
+        requestRu: qpanel GET /statistics/settings
+        response: |-
+          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30},"database_exists":false,"error":null}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      responses:
+        '200':
+          description: Current settings or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  settings: {$ref: '#/components/schemas/StatisticsSettings'}
+                  database_exists: {type: boolean}
+                  error: {type: [string, 'null']}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      operationId: post-api-statistics-settings
+      tags: [Catalog, status and metrics]
+      summary: Save historical statistics settings
+      description: Apply the opt-in recording and retention settings without changing accounting or quotas.
+      x-qeli-ru:
+        summary: Сохранить настройки статистики
+        description: Применяет настройки записи и хранения без изменения учёта и квот.
+      x-qeli-examples:
+        requestEn: >-
+          qpanel POST /statistics/settings --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30}'
+        requestRu: >-
+          qpanel POST /statistics/settings --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30}'
+        response: |-
+          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30},"database_exists":false}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatisticsSettings'
+      responses:
+        '200':
+          description: Saved settings or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  settings: {$ref: '#/components/schemas/StatisticsSettings'}
+                  database_exists: {type: boolean}
+                  error: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/statistics/sessions/{username}:
+    get:
+      operationId: get-api-statistics-sessions-username
+      tags: [Catalog, status and metrics]
+      summary: Read completed session traffic history
+      description: Panel-only, best-effort telemetry. Returns session rows, not billing records; no direct peer bytes or retrospective data. With traffic=true, also returns observed account traffic buckets for a range of at most 730 days.
+      x-qeli-ru:
+        summary: История трафика завершённых сессий
+        description: Только для панели; диагностическая история без прямых байтов и данных за период выключенной записи. При traffic=true также возвращаются агрегаты наблюдаемого трафика учётной записи за период не более 730 дней.
+      x-qeli-examples:
+        requestEn: qpanel GET '/statistics/sessions/alice?limit=50'
+        requestRu: qpanel GET '/statistics/sessions/alice?limit=50'
+        response: |-
+          {"ok":true,"has_more":false,"recording":true,"sessions":[{"session_id":"0011223344556677","profile":"main","started":1796724000,"ended":1796724100,"down_bytes":1024,"up_bytes":512}]}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: username
+        in: path
+        required: true
+        schema: {type: string}
+      - name: since
+        in: query
+        schema: {type: integer, minimum: 0}
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      - name: offset
+        in: query
+        schema: {type: integer, minimum: 0, maximum: 100000, default: 0}
+      - name: traffic
+        in: query
+        schema: {type: boolean, default: false}
+        description: Include observed traffic buckets for the requested interval.
+        x-qeli-ru: Добавить интервальные наблюдения трафика за указанный период.
+      responses:
+        '200':
+          description: Completed session records or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  has_more: {type: boolean}
+                  recording: {type: boolean}
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        session_id: {type: string}
+                        profile: {type: string}
+                        started: {type: integer}
+                        ended: {type: integer}
+                        down_bytes: {type: integer}
+                        up_bytes: {type: integer}
+                  traffic:
+                    type: object
+                    description: Optional observations; absent buckets are not interpreted as zero.
+                    properties:
+                      step_secs: {type: integer, enum: [3600, 86400]}
+                      recording: {type: boolean}
+                      points:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            t: {type: integer, minimum: 0}
+                            down_bytes: {type: integer, minimum: 0}
+                            up_bytes: {type: integer, minimum: 0}
+                            sessions: {type: integer, minimum: 0}
+                            discontinuities: {type: integer, minimum: 0}
+                  error: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /api/transport/health:
     get:
       operationId: get-api-transport-health
@@ -6473,6 +6653,13 @@ paths:
         description: Requested tunnel address family.
         x-qeli-ru: Семейство адресов внутри туннеля.
         example: ipv4
+      - name: port
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 65535}
+        description: Optional primary listener port.
+        x-qeli-ru: Необязательный основной порт слушателя.
+        example: 8447
     post:
       operationId: post-api-config-quickstart-mode
       tags:
@@ -6696,6 +6883,55 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/LockedOut'
+  /api/server/restart-advisory:
+    get:
+      operationId: get-api-server-restart-advisory
+      tags: [Catalog, status and metrics]
+      summary: Check full restart capability
+      description: Read-only panel advisory. A cached noninteractive authorization check distinguishes confirmed denial, unavailable prerequisites, and an inconclusive probe (with a machine-readable reason and optional pkcheck exit code). It does not restart the service or change permission rules.
+      x-qeli-ru:
+        summary: Проверить возможность полного перезапуска
+        description: Безопасная фоновая диагностика отличает отказ в правах, отсутствие systemd и незавершившуюся проверку с кодом причины. Не выполняет перезапуск или изменение правил.
+      parameters:
+      - name: refresh
+        in: query
+        required: false
+        description: Explicit recheck, limited to one probe per ten seconds across browsers.
+        schema: {type: boolean, default: false}
+      security:
+      - panelSession: []
+      - panelBasic: []
+      x-qeli-examples:
+        requestEn: qpanel GET /server/restart-advisory
+        requestRu: qpanel GET /server/restart-advisory
+        response: |-
+          {"ok":true,"capability":"denied","unit":"qeli.service","user":"qeli","install_cmd":"sudo qeli install-polkit --unit qeli.service --user qeli"}
+        responseLanguage: json
+      responses:
+        '200':
+          description: A cached advisory, not a guarantee of restart success.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, capability]
+                properties:
+                  ok: {const: true}
+                  capability:
+                    type: string
+                    enum: [authorized, denied, unknown, missing_systemctl, container, manual]
+                  unit: {type: [string, 'null']}
+                  user: {type: string}
+                  install_cmd: {type: [string, 'null']}
+                  reason:
+                    type: string
+                    description: Present when capability is unknown; indicates why the probe did not determine permission. Older binaries may omit this field. Raw command output is not exposed.
+                    enum: [pkcheck_missing, proc_stat_unreadable, proc_stat_invalid, pkcheck_timeout, pkcheck_permission_denied, pkcheck_exec_unavailable, pkcheck_output_invalid, pkcheck_io, pkcheck_signaled, polkit_unavailable, dbus_unavailable, pkcheck_exit]
+                  exit_code:
+                    type: integer
+                    description: Present for an unexpected pkcheck exit status, including explicit Polkit or D-Bus service errors.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /api/server/full-restart:
     post:
       operationId: post-api-server-full-restart
@@ -7806,6 +8042,18 @@ components:
       type: http
       scheme: basic
   schemas:
+    StatisticsSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, raw_hours, minute_days, five_minute_days, user_five_minute_days, user_daily_days, session_days]
+      properties:
+        enabled: {type: boolean, default: false}
+        raw_hours: {type: integer, minimum: 1, maximum: 24, default: 1}
+        minute_days: {type: integer, minimum: 1, maximum: 90, default: 30}
+        five_minute_days: {type: integer, minimum: 1, maximum: 730, default: 365}
+        user_five_minute_days: {type: integer, minimum: 1, maximum: 90, default: 30}
+        user_daily_days: {type: integer, minimum: 1, maximum: 730, default: 365}
+        session_days: {type: integer, minimum: 1, maximum: 730, default: 30}
     RestartRequest:
       type: object
       properties:
@@ -8761,6 +9009,11 @@ components:
           - ipv4
           - dual
           - ipv6
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: Optional primary port; omission preserves existing or preset port.
       required:
       - expected_revision
     RawConfigSave:
@@ -10775,6 +11028,12 @@ components:
                 uptime_secs:
                   type: integer
                   minimum: 0
+                service_started_at:
+                  description: Unix seconds when the Qeli supervisor process started, or null if unavailable. Independent of host uptime and worker restarts.
+                  type:
+                  - integer
+                  - 'null'
+                  minimum: 0
                 cpu_pct:
                   type: number
                 cores:
@@ -10839,6 +11098,7 @@ components:
               - ok
               - t
               - uptime_secs
+              - service_started_at
               - cpu_pct
               - cores
               - mem_used
@@ -10866,6 +11126,7 @@ components:
             ok: true
             t: 1796724000
             uptime_secs: 3600
+            service_started_at: 1796721000
             cpu_pct: 12.5
             cores: 4
             mem_used: 1073741824
@@ -10895,33 +11156,38 @@ components:
       content:
         application/json:
           schema:
-            type: object
-            properties:
-              ok:
-                const: true
-              points:
-                type: array
-                items:
-                  type: object
-                  properties:
-                    t:
-                      type: integer
-                      minimum: 0
-                    up_mbps:
-                      type: number
-                    down_mbps:
-                      type: number
-                    cpu_pct:
-                      type: number
-                    mem_pct:
-                      type: integer
-                      minimum: 0
-                    clients:
-                      type: integer
-                      minimum: 0
-            required:
-            - ok
-            - points
+            oneOf:
+            - type: object
+              properties:
+                ok:
+                  const: true
+                period_secs: {type: integer}
+                step_secs: {type: integer}
+                recording: {type: boolean}
+                points:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      t:
+                        type: integer
+                        minimum: 0
+                      up_mbps: {type: number}
+                      down_mbps: {type: number}
+                      cpu_pct: {type: number}
+                      mem_pct: {type: number, minimum: 0}
+                      clients: {type: number, minimum: 0}
+                      peak_up_mbps: {type: number}
+                      peak_down_mbps: {type: number}
+                      peak_cpu_pct: {type: number}
+                      peak_mem_pct: {type: number}
+                      peak_clients: {type: number}
+                      peak_disk_pct: {type: number}
+                      peak_rss_bytes: {type: number}
+                      peak_wan_rx_mbps: {type: number}
+                      peak_wan_tx_mbps: {type: number}
+              required: [ok, points]
+            - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
             points:

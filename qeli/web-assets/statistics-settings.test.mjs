@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import vm from 'node:vm';
+const read=file=>readFileSync(new URL(file,import.meta.url),'utf8');
+const layout=read('../src/web/templates/layout.html');
+const script=layout.slice(layout.indexOf('function qeliHistoryPeriod()'),layout.indexOf("document.addEventListener('alpine:init', () => Alpine.data('app',"));
+const dashboard=read('../src/web/templates/dashboard.html');
+const defaults={enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30};
+
+function fixture(reply={ok:true,settings:defaults}){
+  const reads=[],actions=[],store=new Map();
+  const c={window:{qeliT:v=>v},qeliPolling:{paused:false},qeliRefreshSeconds:10,qeliReadRestoreState:()=>null,
+    URL,document:{baseURI:'http://example.test/panel/'},localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},
+    apiFetch:async(url,opts)=>{reads.push([url,opts]);return opts?.method==='POST'?{ok:true,settings:JSON.parse(opts.body)}:reply;}};
+  vm.runInNewContext(layout.slice(layout.indexOf('const qeliPageSchemas'),layout.indexOf('function qeliRowMenu()')),c);
+  vm.runInNewContext(script,c);
+  const model=c.app();model.$dispatch=(...args)=>actions.push(args);
+  return {model,reads,actions,store,c};
+}
+
+test('settings opt-in is explicit and validates every retention field',async()=>{
+  const {model,reads,actions}=fixture();
+  assert.equal(model.statisticsDraft.enabled,false);
+  await model.openSettings();
+  assert.equal(model.statisticsLoaded,true);
+  assert.equal(reads.length,1);
+  model.statisticsDraft.enabled=true;
+  assert.equal(reads.length,1);
+  model.statisticsDraft.session_days=0;
+  await model.saveStatistics();
+  assert.equal(reads.length,1);
+  model.statisticsDraft.session_days=30;
+  await model.saveStatistics();
+  assert.equal(reads.length,2);
+  assert.equal(JSON.parse(reads[1][1].body).enabled,true);
+  assert.equal(actions[0][0],'qeli-statistics-change');
+});
+
+test('older servers cannot accidentally enable unknown storage settings',async()=>{
+  const {model,reads}=fixture({ok:false,error:'not found'});
+  await model.openSettings();
+  assert.equal(model.statisticsLoaded,false);
+  await model.saveStatistics();
+  assert.equal(reads.length,1);
+});
+
+test('history preference is validated and scoped to the current panel',()=>{
+  const {c,store}=fixture();
+  assert.equal(c.qeliHistoryPeriod(),300);
+  assert.equal(c.qeliSetHistoryPeriod(21600),21600);
+  assert.equal(store.get('qeli-history-period:/panel/'),'21600');
+  assert.equal(c.qeliHistoryPeriod(),21600);
+  assert.equal(c.qeliSetHistoryPeriod(9999),300);
+});
+
+test('global settings owns backup and restore, while chart supports aggregate peaks and gaps',()=>{
+  assert.match(layout,/id="qeli-settings-dialog"/);
+  assert.doesNotMatch(layout,/<details class="dash-actions-menu/);
+  assert.match(layout,/@click="downloadBackup\(\)"/);
+  assert.match(layout,/@click="chooseRestore\(\)"/);
+  assert.doesNotMatch(layout,/settingsTab === 'interface'/);
+  assert.doesNotMatch(dashboard,/@click="downloadBackup\(\)"/);
+  assert.match(dashboard,/aria-label="History period"/);
+  assert.match(dashboard,/<div class="dash-graph-controls">[\s\S]*?class="dash-graph-picker"[\s\S]*?aria-label="History period"/);
+  const heading=dashboard.slice(dashboard.indexOf('<div class="dash-heading-group">'),dashboard.indexOf('<div class="dash-chart-legend">'));
+  assert.doesNotMatch(heading,/aria-label="History period"/);
+  assert.match(dashboard,/m\.period_secs===period/);
+  assert.match(dashboard,/peak_.*key/);
+  assert.match(dashboard,/Math\.max\(5,this\.historyStep\*1\.5\)/);
+});

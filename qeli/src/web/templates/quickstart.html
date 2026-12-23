@@ -1,55 +1,49 @@
 <div x-data="quickstartPage">
 
-  <!-- Intro / explanation -->
-  <div class="card p-5 mb-6 dui-card" style="background:linear-gradient(180deg,rgba(74,158,255,.05),transparent),var(--bg-card)">
-    <div class="flex items-center gap-2.5 mb-2">
-      <span class="qeli-icon qeli-icon-bolt w-5 h-5" style="color:var(--blue-2)" aria-hidden="true"></span>
-      <h2 class="text-base font-semibold text-white">Launch a profile</h2>
+  <!-- The launch settings are a single, compact workspace of their own. -->
+  <section class="quickstart-launch" aria-labelledby="quickstart-launch-title">
+    <header class="qeli-section-head quickstart-launch-header">
+      <div class="quickstart-launch-title">
+        <span class="qeli-icon qeli-icon-bolt w-4 h-4" aria-hidden="true"></span>
+        <h2 id="quickstart-launch-title">Launch a profile</h2>
+      </div>
+      <nav class="quickstart-launch-links" aria-label="Quick start">
+        <a href="users" class="qeli-link">Users</a>
+        <a href="config" class="qeli-link">Config</a>
+      </nav>
+    </header>
+    <div class="quickstart-launch-body">
+      <div class="quickstart-launch-intro">
+        <p class="qeli-context-note">Choose a masking mode. The panel checks the interface, subnet and port, then saves the profile and requests a worker restart.</p>
+      </div>
+      <details class="quickstart-launch-details qeli-muted">
+        <summary class="qeli-link cursor-pointer">What the profile includes</summary>
+        <p>Quick Start configures TUN, NAT, DNS, MTU 1400 and authenticated roaming. TCP profiles also enable stream bonding.</p>
+      </details>
     </div>
-    <p class="text-sm leading-relaxed mb-3" style="color:var(--txt-mut)">Choose a masking mode. The panel checks the interface, subnet and port, then saves the profile and requests a worker restart.</p>
-    <details class="text-sm mb-3" style="color:var(--txt-mut)">
-      <summary class="cursor-pointer">What the profile includes</summary>
-      <p class="mt-2">Quick Start configures TUN, NAT, DNS, MTU 1400 and authenticated roaming. TCP profiles also enable stream bonding.</p>
-    </details>
-    <div class="flex flex-wrap items-center gap-3 mb-3">
-      <label for="quickstart-ip-mode" class="text-xs font-medium" style="color:var(--txt-mut)">Inner IP mode</label>
-      <select id="quickstart-ip-mode" class="inp inp-fit dui-select dui-select-sm" x-model="ipMode" :disabled="qs.busy">
-        <option value="auto">Auto (dual-stack when native IPv6 and its firewall are available)</option>
-        <option value="ipv4">IPv4 only</option>
-        <option value="dual">Dual-stack (IPv4 + IPv6)</option>
-        <option value="ipv6">IPv6 only</option>
-      </select>
-      <span class="text-xs" style="color:var(--txt-dim)">Auto is resolved once and stored; relaunching an existing profile preserves its current mode.</span>
-    </div>
-    <div class="flex items-center gap-3 text-sm">
-      <a href="users" class="text-white underline">Users</a>
-      <span style="color:var(--txt-dim)">·</span>
-      <a href="config" class="text-white underline">Config</a>
-    </div>
-  </div>
+  </section>
 
   <!-- All 10 masking modes — each launchable -->
   <div class="qeli-list-surface overflow-hidden mb-3">
-    <table role="table" aria-label="Quick start" class="qeli-table w-full responsive-table dui-table dui-table-sm">
+    <table role="table" aria-label="Quick start" class="qeli-table w-full responsive-table quickstart-modes-table dui-table dui-table-sm">
       <thead role="rowgroup">
         <tr role="row">
           <th scope="col" role="columnheader" class="tbl-th">Mode</th>
           <th scope="col" role="columnheader" class="tbl-th">Transport · Port</th>
           <th scope="col" role="columnheader" class="tbl-th">What it does</th>
-          <th scope="col" role="columnheader" class="tbl-th text-right">Action</th>
+          <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
         </tr>
       </thead>
       <tbody role="rowgroup">
         <template x-for="m in modes" :key="m.id">
-          <tr role="row" :style="m.flag ? 'background:rgba(0,230,118,.045)' : ''">
+          <tr role="row">
             <td class="tbl-td record-title record-wide" role="cell" data-label="Mode">
               <span class="font-medium text-white" x-text="m.name"></span>
-              <span x-show="m.flag" class="badge badge-on dui-badge dui-badge-sm" style="font-size:.6rem">flagship</span>
             </td>
             <td class="tbl-td text-xs" role="cell" data-label="Transport · Port"><span class="badge dui-badge dui-badge-sm" :class="protocolBadge(m.transport)" x-text="m.tag"></span></td>
             <td class="tbl-td record-wide text-xs text-slate-400" x-text="m.desc" role="cell" data-label="What it does"></td>
-            <td class="tbl-td record-actions text-right" role="cell" data-label="Action">
-              <button class="btn btn-sm dui-btn dui-btn-sm" :class="m.flag ? 'btn-success dui-btn-success' : 'btn-primary dui-btn-primary'" :disabled="qs.busy" @click="quickStart(m)">
+            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
+              <button class="btn btn-primary btn-sm dui-btn dui-btn-sm dui-btn-primary" :disabled="qs.busy" @click="quickStart(m)">
                 <div x-show="qs.busy === m.id" class="w-3 h-3 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
                 <span x-show="qs.busy !== m.id">Launch</span>
                 <span x-show="qs.busy === m.id" x-text="qs.step || '…'"></span>
@@ -62,6 +56,50 @@
   </div>
   <p class="text-xs mb-6" style="color:var(--txt-dim)">Modes are independent — running several at once is the recommended production layout (it is exactly what server-multiprofile.conf.example ships). A client connects to whichever port gets through its network.</p>
 
+  <!-- The selected IP mode belongs to this launch and is previewed before any write. -->
+  <dialog x-cloak class="qeli-dialog qeli-dialog-md dui-card" aria-labelledby="qeli-quickstart-launch-title" x-effect="syncDialog($el, launch.show)" @cancel.prevent="closeLaunch()" @click.self="closeLaunch()">
+    <div class="qeli-dialog-panel" @click.stop>
+      <div class="qeli-dialog-header">
+        <div>
+          <h3 id="qeli-quickstart-launch-title">Set up and restart</h3>
+          <p x-text="launch.mode ? launch.mode.name : ''" data-i18n-skip></p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeLaunch()" :aria-label="qeliT('Close')">
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div class="qeli-dialog-body space-y-3">
+        <div>
+          <label for="quickstart-ip-mode" class="field-label">Inner IP mode</label>
+          <select id="quickstart-ip-mode" class="inp dui-select dui-select-sm" x-model="ipMode" @change="prepareLaunch($event.target.value)" aria-describedby="quickstart-ip-help">
+            <option value="auto">Auto</option>
+            <option value="ipv4">IPv4 only</option>
+            <option value="dual">Dual-stack (IPv4 + IPv6)</option>
+            <option value="ipv6">IPv6 only</option>
+          </select>
+          <p id="quickstart-ip-help" class="field-desc mt-2">For a new profile, Auto selects dual-stack when native IPv6 and its firewall are available. For an existing profile, Auto preserves the current IP mode.</p>
+        </div>
+        <div>
+          <label for="quickstart-port" class="field-label">Listener port</label>
+          <input id="quickstart-port" class="inp dui-input dui-input-sm" type="number" min="1" max="65535" step="1"
+                 x-model.number="launch.port" @input.debounce.300ms="prepareLaunch(ipMode)" :disabled="launch.port === null" aria-describedby="quickstart-port-help">
+          <p id="quickstart-port-help" class="field-desc">The default is the existing primary port or the preset port. Other additional listeners are preserved. Configured port conflicts are checked again on save.</p>
+        </div>
+        <p x-show="launch.loading" class="qeli-muted" role="status">Checking…</p>
+        <div x-show="launch.error" class="qeli-notice" data-kind="error" role="alert" x-text="qeliT(launch.error)"></div>
+        <button type="button" x-show="launch.error && !launch.loading" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="prepareLaunch(ipMode)">Reload</button>
+        <div x-show="canConfirmLaunch" class="space-y-2">
+          <p x-text="launchPrompt()" data-i18n-skip></p>
+          <p :class="launch.preview && launch.preview.existingProfile && launch.preview.ipMode !== 'auto' ? 'qeli-notice' : 'qeli-context-note'" data-kind="warning" x-text="launchExplanation()" data-i18n-skip></p>
+        </div>
+      </div>
+      <div class="qeli-dialog-footer">
+        <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeLaunch()" autofocus>Cancel</button>
+        <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="confirmLaunch()" :disabled="!canConfirmLaunch" :aria-busy="launch.loading">Set up</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Quick-start result modal -->
   <dialog x-cloak class="qeli-dialog qeli-dialog-md dui-card" aria-labelledby="qeli-quickstart-result-title" x-effect="syncDialog($el, qs.done)" @cancel.prevent="qs.done=null" @click.self="qs.done=null">
     <div class="qeli-dialog-panel" @click.stop>
@@ -73,7 +111,7 @@
         </div>
         <h3 id="qeli-quickstart-result-title" class="flex-1 text-base font-semibold text-white" x-text="doneValue('ok') ? qeliTf('{} server is live', doneValue('name')) : qeliTf(doneValue('restartError') ? '{} profile saved; restart refused' : '{} profile saved; restart unconfirmed', doneValue('name'))"></h3>
         <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="qs.done=null" :aria-label="qeliT('Close')">
-          <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
         </button>
       </div>
       <div class="qeli-dialog-body">
@@ -87,7 +125,7 @@
             <label class="block text-xs font-medium mb-1" style="color:var(--txt-mut)">REALITY short_id <span style="color:var(--txt-dim)">— set reality_sid to this on every client</span></label>
             <div class="flex gap-2">
               <input class="inp flex-1 font-mono text-xs dui-input dui-input-sm" readonly :value="qs.done.sid" @focus="$event.target.select()">
-              <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copy(qs.done.sid)" title="Copy short ID" aria-label="Copy short ID"></button>
+              <button type="button" class="btn btn-ghost btn-copy qeli-field-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copy(qs.done.sid)" title="Copy short ID" aria-label="Copy short ID"></button>
             </div>
           </div>
         </template>
@@ -96,16 +134,16 @@
             <label class="block text-xs font-medium mb-1" style="color:var(--txt-mut)">obfs pre-shared key <span style="color:var(--txt-dim)">— set obfs_key to this on every client</span></label>
             <div class="flex gap-2">
               <input class="inp flex-1 font-mono text-xs dui-input dui-input-sm" readonly :value="qs.done.obfsKey" @focus="$event.target.select()">
-              <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copy(qs.done.obfsKey)" title="Copy obfuscation key" aria-label="Copy obfuscation key"></button>
+              <button type="button" class="btn btn-ghost btn-copy qeli-field-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copy(qs.done.obfsKey)" title="Copy obfuscation key" aria-label="Copy obfuscation key"></button>
             </div>
           </div>
         </template>
-        <div class="flex items-start gap-2.5 p-3 rounded-lg text-xs" style="background:var(--bg-2);border:1px solid var(--line);color:var(--txt-mut)">
+        <div class="qeli-notice qeli-notice-flex" data-kind="info">
           <span class="qeli-icon qeli-icon-info w-3.5 h-3.5 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" aria-hidden="true"></span>
           <span>Clients also need the server's pinned public key — run qeli show-identity on the server. Then add users below and share a QR/link from the Users page.</span>
         </div>
         <template x-if="doneValue('tcp')">
-          <div class="flex items-start gap-2.5 p-3 rounded-lg text-xs" style="background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.28);color:var(--txt-mut)">
+          <div class="qeli-notice qeli-notice-flex" data-kind="warning">
             <svg class="w-3.5 h-3.5 flex-shrink-0 mt-0.5" style="color:#f59e0b" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
             <span>Mobile / LTE clients: the large handshake can black-hole behind a sub-1500 path MTU. On the server apply the OS tuning (outer-port MSS clamp + BBR/PMTU probing) — see docs/*/manuals/PANEL.md → "Mobile / LTE" or CONFIG.md → "sysctl + iptables". The install-qeli-server.sh installer does this automatically.</span>
           </div>
@@ -131,11 +169,14 @@ function quickstartPage() {
   return {
     qs: { busy: null, step: '', done: null },
     ipMode: 'auto',
+    launch: { show:false, mode:null, port:null, loading:false, error:'', preview:null },
+    launchSequence: 0, launchReader: null,
     destroyed: false,
-    destroy() { this.destroyed = true; },
+    hasUnsavedChanges(){return !!this.qs.busy;},
+    destroy() { this.destroyed = true; this.closeLaunch(); },
     // Display and collision-check metadata only; Rust builds and validates the profiles.
     modes: [
-      { id: 'reality-tls', name: 'reality-tls', transport: 'tcp', port: 443, tag: 'TCP · 443', flag: true,
+      { id: 'reality-tls', name: 'reality-tls', transport: 'tcp', port: 443, tag: 'TCP · 443',
         desc: 'REALITY TLS 1.3 with a genuine HTTP/2 streaming carrier and randomized batching. Server authentication uses qeli identity proof and the pinned key; no transport is literally indistinguishable. Best default.' },
       { id: 'reality', name: 'reality', transport: 'tcp', port: 8443, tag: 'TCP · 8443',
         desc: 'REALITY proxy: foreign / prober traffic is bridged to a real site; our clients are recognised by a short_id token (fake-TLS, no inner TLS).' },
@@ -178,15 +219,51 @@ function quickstartPage() {
     },
 
     async quickStart(m) {
-      if (this.destroyed || this.qs.busy) return;
-      // Capture the user's intent before any read or confirmation can suspend it.
-      const ipMode = this.ipMode;
-      if (!m || !this.modes.some(mode => mode.id === m.id) || !['auto', 'ipv4', 'dual', 'ipv6'].includes(ipMode)) return;
-      this.qs.busy = m.id; this.qs.step = 'Checking…';
+      if (this.destroyed || this.qs.busy || this.launch.show) return;
+      const mode = this.modes.find(candidate => candidate.id === m?.id);
+      if (!mode) return;
+      this.ipMode = 'auto';
       this.qs.done = null;
+      this.launch = { show:true, mode, port:null, loading:false, error:'', preview:null };
+      return this.prepareLaunch(this.ipMode);
+    },
+    closeLaunch() {
+      this.launchSequence++; this.launchReader?.cancel();
+      this.launch = { show:false, mode:null, port:null, loading:false, error:'', preview:null };
+    },
+    get canConfirmLaunch() {
+      const {show,mode,loading,error,preview} = this.launch;
+      return !this.destroyed && !this.qs.busy && show && !!mode && !loading && !error &&
+        !!preview && preview.modeId === mode.id && preview.ipMode === this.ipMode && preview.port===this.launch.port;
+    },
+    launchPrompt() {
+      const preview = this.launch.preview;
+      return preview ? qeliTf('Set up the "{}" server ({}) and restart now?', preview.modeId, preview.effectiveTag) : '';
+    },
+    launchExplanation() {
+      const preview = this.launch.preview;
+      if (!preview) return '';
+      return qeliT(preview.existingProfile
+        ? (preview.ipMode === 'auto'
+            ? 'This profile already exists. Quick Start keeps credentials and other settings, applies the selected primary port, enables it and restarts the server.'
+            : 'This profile already exists. Quick Start keeps credentials, applies the selected port and IP mode, enables it and restarts the server.')
+        : 'This creates the profile with new credentials and brings the server up.');
+    },
+    async prepareLaunch(ipMode) {
+      if (this.destroyed || this.qs.busy || !this.launch.show || !this.launch.mode) return;
+      if (!['auto','ipv4','dual','ipv6'].includes(ipMode)) return;
+      const draft = this.launch, m = draft.mode;
+      // Changing the mode or closing the dialog invalidates any older read.
+      const sequence = ++this.launchSequence;
+      this.launchReader?.cancel();this.launchReader=qeliLatestReader();
+      this.ipMode = ipMode;
+      draft.loading = true; draft.error = ''; draft.preview = null;
+      const current = () => !this.destroyed && this.launch.show && this.launch === draft &&
+        this.launchSequence === sequence && this.ipMode === ipMode;
       try {
-        const cur = await apiFetch('api/config', { cache: 'no-store' });
-        if (this.destroyed) return;
+        const configRead = await this.launchReader.read('api/config', {cache:'no-store'});
+        if(!configRead.current)return;const cur=configRead.result;
+        if (!current()) return;
         if (!cur || cur.ok !== true) throw new Error(cur?.error || 'cannot read config');
         const cfg = cur.config, revision = cur.revision;
         if (!cfg || !Array.isArray(cfg.profiles) || cfg.profiles.some(p => !p || typeof p !== 'object' || Array.isArray(p))) throw new Error('Invalid configuration response');
@@ -194,35 +271,40 @@ function quickstartPage() {
 
         // Relaunch preserves the existing manual bind; check its actual port/transport.
         const existingProfile = cfg.profiles.find(p => p.name === m.id);
-        const effectivePort = existingProfile?.bind?.port ?? m.port;
+        if(draft.port===null)draft.port=existingProfile?.bind?.port ?? m.port;
+        const effectivePort=draft.port;
+        if(!Number.isInteger(effectivePort)||effectivePort<1||effectivePort>65535)throw new Error('Quick Start port must be an integer from 1 to 65535');
         const effectiveTransport = existingProfile?.bind?.transport || m.transport;
         const effectiveTag = `${String(effectiveTransport).toUpperCase()} · ${effectivePort}`;
         // Kernel socket overlap depends on addresses, wildcards and extra listeners,
         // not just the port number. The server uses the same validator again on write.
-        const preview = await apiFetch('api/config/quickstart/' + encodeURIComponent(m.id) + '?ip_mode=' + encodeURIComponent(ipMode), {cache:'no-store'});
-        if (this.destroyed) return;
+        const query=new URLSearchParams({ip_mode:ipMode,port:String(effectivePort)});
+        const previewRead=await this.launchReader.read('api/config/quickstart/'+encodeURIComponent(m.id)+'?'+query,{cache:'no-store'});
+        if(!previewRead.current)return;const preview=previewRead.result;
+        if (!current()) return;
         if (!preview || preview.ok !== true || !preview.profile || preview.profile.name !== m.id) throw new Error(preview?.error || 'Quick Start preview unavailable');
-
-        if (!await qeliConfirm('Set up and restart',
-              () => qeliTf('Set up the "{}" server ({}) and restart now?', m.id, effectiveTag) + '\n\n'
-                + qeliT(existingProfile
-                  ? (ipMode === 'auto'
-                      ? 'This profile already exists. Quick Start will keep its credentials, IP mode and manual settings, enable it and restart the server.'
-                      : 'This profile already exists. Quick Start will keep its credentials and manual settings, explicitly switch its inner IP mode, enable it and restart the server.')
-                  : 'This creates the profile with new credentials and brings the server up.')
-                + '\n' + qeliT('Inner IP mode: ') + ipMode,
-              { label: 'Set up' })) return;
-        if (this.destroyed) return;
-
-        this.qs.step = 'Building…';
+        if(preview.profile.bind?.port!==effectivePort)throw new Error('This server does not support custom Quick Start ports.');
+        draft.preview = { modeId:m.id, ipMode, port:effectivePort, revision, effectiveTag, existingProfile:!!existingProfile };
+      } catch (e) {
+        if (current()) draft.error = e.message || 'Quick Start preview unavailable';
+      } finally {
+        if (current()) draft.loading = false;
+      }
+    },
+    async confirmLaunch() {
+      if (!this.canConfirmLaunch) return;
+      const m = this.launch.mode, {ipMode,revision,port} = this.launch.preview;
+      this.qs.busy = m.id; this.qs.step = 'Building…';
+      this.closeLaunch();
+      try {
         const built = await apiFetch('api/config/quickstart/' + encodeURIComponent(m.id), {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ expected_revision: revision, ip_mode: ipMode }),
+          body: JSON.stringify({ expected_revision: revision, ip_mode: ipMode, port }),
         });
         if (this.destroyed) return;
         if (!built || built.ok !== true) throw new Error(built?.error || 'profile build failed');
         const profile = built.profile;
-        if (!profile || profile.name !== m.id || !profile.bind || !Number.isInteger(profile.bind.port) || profile.bind.port < 1 || profile.bind.port > 65535) throw new Error('Invalid configuration response');
+        if (!profile || profile.name !== m.id || !profile.bind || profile.bind.port !== port) throw new Error('Invalid configuration response');
         this.qs.step = 'Restarting…';
         // The profile is already saved: distinguish an unconfirmed restart from a failed save.
         let ok = false, restartError = '';
@@ -241,5 +323,5 @@ function quickstartPage() {
     },
   };
 }
-document.addEventListener('alpine:init', () => Alpine.data('quickstartPage', quickstartPage));
+document.addEventListener('alpine:init', () => Alpine.data('quickstartPage', () => qeliManagedPage('quickstart', quickstartPage())));
 </script>

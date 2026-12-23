@@ -131,8 +131,8 @@ mod tests {
     fn panel_grid_controls_and_localized_options_are_embedded() {
         assert!(has_declarations(
             APP_CSS,
-            ".transport-profile-grid",
-            &[("display", "grid")]
+            ".transport-detail-stack",
+            &[("display", "grid"), ("align-content", "start")]
         ));
         // The dashboard now has a responsive workspace instead of the old
         // six-column tile grid. Test the shipped layout, including its

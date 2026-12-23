@@ -1,5 +1,5 @@
 <div class="notify-page" x-data="notificationsPage" @qeli-language-change.window="languageChanged()" x-cloak>
-  <p class="card notify-notice dui-card" x-show="loading && !loaded" role="status">Loading notification settings…</p>
+  <p class="qeli-empty" x-show="loading && !loaded" role="status">Loading notification settings…</p>
   <div class="qeli-notice notify-notice" data-kind="error" x-show="loadFailed" role="alert">
     <div>
       <strong>Could not load current notification settings</strong>
@@ -9,8 +9,8 @@
   </div>
 
   <div class="notify-grid" x-show="loaded">
-    <nav class="card notify-channels dui-card" aria-labelledby="notify-channels-title">
-      <h2 id="notify-channels-title">Delivery channels</h2>
+    <nav class="qeli-workspace-section notify-channels" aria-labelledby="notify-channels-title">
+      <h2 id="notify-channels-title" class="qeli-section-heading">Delivery channels</h2>
       <div class="notify-channel-list">
         <button type="button" class="notify-channel-link qeli-option dui-btn dui-btn-sm dui-btn-ghost" :aria-pressed="activeChannel === 'telegram'" @click="selectChannel('telegram')">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
@@ -33,8 +33,8 @@
       </div>
     </nav>
 
-    <section class="card notify-editor dui-card" aria-labelledby="notify-channel-title">
-      <header class="notify-editor-head">
+    <section class="qeli-workspace-section notify-editor" aria-labelledby="notify-channel-title">
+      <header class="notify-editor-head qeli-section-head">
         <h2 id="notify-channel-title" x-text="channelTitle()" data-i18n-skip></h2>
         <div class="qeli-switch-row">
           <span id="notify-automatic-label">Automatic notifications</span>
@@ -136,7 +136,7 @@
               <input class="inp notify-tech dui-input dui-input-sm" type="text" x-model="rule.pattern" spellcheck="false"
                      autocapitalize="off" autocomplete="off" aria-describedby="notify-log-rule-help" placeholder="(?i)timeout|reconnect">
             </label>
-            <button type="button" class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="removeLogRule(activeChannel, index)"
+            <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="removeLogRule(activeChannel, index)"
                     aria-label="Remove log rule" title="Remove log rule">
               <svg class="w-4 h-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16m-10 4v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
             </button>
@@ -145,8 +145,8 @@
       </fieldset>
     </section>
 
-    <section class="card notify-shared dui-card" aria-labelledby="notify-shared-title">
-      <h2 id="notify-shared-title">Shared settings</h2>
+    <section class="qeli-workspace-section notify-shared" aria-labelledby="notify-shared-title">
+      <h2 id="notify-shared-title" class="qeli-section-heading">Shared settings</h2>
       <div class="notify-field">
         <label for="notify-server-name">Server name</label>
         <input class="inp dui-input dui-input-sm" type="text" id="notify-server-name" aria-describedby="notify-server-name-help"
@@ -156,7 +156,7 @@
     </section>
   </div>
 
-  <div class="notify-save card dui-card" x-show="loaded" :data-affixed="dirty || busy">
+  <div class="notify-save qeli-workspace-section" x-show="loaded" :data-affixed="dirty || busy">
     <p role="status" x-text="saveStatus()" data-i18n-skip></p>
     <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="save()" :disabled="!canSave()" :aria-busy="busy">
       <span x-show="!busy">Save changes</span><span x-show="busy">Saving…</span>
@@ -166,10 +166,10 @@
   </div>
 
   <section class="qeli-list-surface notify-history" aria-labelledby="delivery-status-title" x-init="loadDeliveryHistory()">
-    <header class="notify-history-head">
+    <header class="notify-history-head qeli-section-head">
       <h2 id="delivery-status-title">Delivery history</h2>
       <div class="panel-toolbar">
-        <select class="inp inp-fit dui-select dui-select-sm" x-model="deliveryChannel" aria-label="Delivery channel">
+        <select class="inp inp-compact inp-fit dui-select dui-select-sm" x-model="deliveryChannel" aria-label="Delivery channel">
           <option value="all">All channels</option>
           <option value="telegram">Telegram</option>
           <option value="webhook">Webhook</option>
@@ -241,7 +241,7 @@ function notificationsPage() {
     destroyed: false,
     busy: false,
     deliveryHistory: null, deliveryLoading: false, deliveryRefreshPending: false, deliveryError: '', deliveryChannel: 'all',
-    deliveryUpdatedAt: 0, unloadGuard: null,
+    deliveryUpdatedAt: 0,
     testingTg: false,
     testingWh: false,
     resultTg: null,
@@ -261,9 +261,8 @@ function notificationsPage() {
 
     destroy() {
       this.destroyed = true;
-      if (this.unloadGuard) window.removeEventListener?.('beforeunload', this.unloadGuard);
-      this.unloadGuard = null;
     },
+    hasUnsavedChanges() { return this.dirty || this.busy; },
     canEdit() { return this.loaded && !this.loading && !this.loadFailed && !this.destroyed; },
     languageChanged() {
       if (typeof qeliLang === 'function') this.language = qeliLang();
@@ -434,12 +433,6 @@ function notificationsPage() {
       const draft = JSON.stringify(this.cfg);
       const preserveDraft = this.loaded && this.dirty;
       const prior = this.savedSettings;
-      if (!this.unloadGuard) {
-        this.unloadGuard = event => {
-          if (this.dirty) { event.preventDefault(); event.returnValue = ''; }
-        };
-        window.addEventListener?.('beforeunload', this.unloadGuard);
-      }
       try {
         if (preserveDraft && !await qeliConfirm('Reload',
           'Reload current notification settings and keep your unsaved edits for review?')) return;
@@ -558,5 +551,5 @@ function notificationsPage() {
     },
   };
 }
-document.addEventListener('alpine:init', () => Alpine.data('notificationsPage', notificationsPage));
+document.addEventListener('alpine:init', () => Alpine.data('notificationsPage', () => qeliManagedPage('notifications', notificationsPage())));
 </script>

@@ -26,7 +26,7 @@ pub async fn dashboard(State(state): State<Arc<ServerState>>, headers: HeaderMap
 }
 #[cfg(test)]
 mod tests {
-    use super::DASHBOARD;
+    use super::{DASHBOARD, LAYOUT};
 
     #[test]
     fn roaming_rollout_uses_one_transport_aware_dashboard_contract() {
@@ -56,9 +56,20 @@ mod tests {
             "openTcpDetails(c)",
             "kick(c)",
             "saveBw()",
-            "qeli-dashboard-restore",
+            "dash-graph-controls",
+            "History period",
         ] {
             assert!(DASHBOARD.contains(marker), "missing {marker}");
         }
+        for marker in [
+            "qeli-settings-dialog",
+            "panel-settings-link",
+            "@click=\"downloadBackup()\"",
+            "@click=\"chooseRestore()\"",
+        ] {
+            assert!(LAYOUT.contains(marker), "missing {marker}");
+        }
+        assert!(!LAYOUT.contains("<details class=\"dash-actions-menu"));
+        assert!(!LAYOUT.contains("settingsTab === 'interface'"));
     }
 }

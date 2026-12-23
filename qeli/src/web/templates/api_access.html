@@ -1,8 +1,8 @@
-<div class="api-access" x-data="apiAccessPage" @qeli-language-change.window="languageChanged()" x-cloak>
+<div class="api-access" :class="{'api-access-methods': view === 'methods'}" x-data="apiAccessPage" @qeli-language-change.window="languageChanged()" x-cloak>
   <div class="api-page-toolbar">
-    <div class="qeli-tabs" role="group" aria-label="API">
-      <button class="qeli-tab" type="button" :aria-pressed="view === 'tokens'" @click="showTokens()">API tokens</button>
-      <button class="qeli-tab" type="button" :aria-pressed="view === 'methods'" @click="showMethods()">Methods</button>
+    <div class="segmented dui-join qeli-page-segments" role="group" aria-label="API">
+      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'tokens'" @click="showTokens()">API tokens</button>
+      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'methods'" @click="showMethods()">Methods</button>
     </div>
     <div class="api-base">
       <span>Base URL</span>
@@ -11,10 +11,10 @@
     </div>
   </div>
 
-  <section class="card api-token-card dui-card" x-show="view === 'tokens'" aria-labelledby="api-token-title">
-    <header class="api-card-head">
+  <section class="qeli-workspace-section api-token-card" x-show="view === 'tokens'" aria-labelledby="api-token-title">
+    <header class="api-card-head qeli-section-head">
       <div>
-        <h2 id="api-token-title">API tokens</h2>
+        <h2 id="api-token-title" class="sr-only">API tokens</h2>
         <p>Use a separate token for each integration. Monitoring tokens can check VPN readiness and read metrics. VPN operators can manage VPN accounts and sessions.</p>
       </div>
       <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="openCreate()" :disabled="busy || !loaded || !!secret || tokenUnconfirmed"
@@ -74,37 +74,40 @@
     </div>
     <p class="api-empty" role="status" x-show="!loaded && busy">Loading tokens…</p>
     <p class="api-empty" x-show="loaded && !tokens.length">No API tokens issued.</p>
-    <div x-show="tokens.length" class="api-token-list">
-      <div class="api-token-row api-token-labels" aria-hidden="true">
-        <span>Token name</span><span>Issued at</span><span>Actions</span>
-      </div>
-      <ul role="list">
+    <div x-show="tokens.length" class="api-token-list qeli-list-surface">
+      <table class="qeli-table responsive-table dui-table dui-table-sm w-full" role="table" aria-labelledby="api-token-title">
+        <thead role="rowgroup"><tr role="row"><th class="tbl-th" scope="col">Token name</th><th class="tbl-th" scope="col" :title="t('Token status is based on expiry. Revoked tokens are removed from the list.')">State</th><th class="tbl-th" scope="col">Issued at</th><th class="tbl-th text-right" scope="col">Actions</th></tr></thead>
+        <tbody role="rowgroup">
         <template x-for="entry in tokens" :key="entry.name">
-          <li class="api-token-row">
-            <div class="min-w-0">
+          <tr role="row">
+            <td class="tbl-td record-title" role="cell" data-label="Token name">
               <span class="api-token-name" x-text="entry.name" data-i18n-skip></span>
               <p class="text-xs text-slate-400" x-text="apiScope(entry)"></p>
-            </div>
-            <div class="min-w-0 text-xs">
+            </td>
+            <td class="tbl-td" role="cell" data-label="State">
+              <span class="badge dui-badge dui-badge-sm" :class="tokenStateClass(entry)" x-text="tokenStateLabel(entry)" data-i18n-skip></span>
+            </td>
+            <td class="tbl-td" role="cell" data-label="Issued at">
               <time :datetime="issuedTime(entry.issued_at)" x-text="issuedDate(entry.issued_at)" data-i18n-skip></time>
               <p class="text-slate-400" x-text="tokenExpiry(entry)"></p>
               <p class="text-slate-400" x-text="tokenActivity(entry)"></p>
-            </div>
-            <div class="api-actions">
+            </td>
+            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions"><div class="api-actions justify-end">
               <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="busy || !!secret || !loaded || tokenUnconfirmed"
                       @click="mutate('PUT', entry.name, entry.revision)" x-show="!tokenExpired(entry)" aria-label="Rotate token">Reissue</button>
               <button type="button" class="btn btn-ghost btn-sm api-danger dui-btn dui-btn-sm dui-btn-ghost" :disabled="busy || !!secret || !loaded || tokenUnconfirmed"
                       @click="mutate('DELETE', entry.name, entry.revision)" aria-label="Revoke token">Revoke</button>
-            </div>
-          </li>
+            </div></td>
+          </tr>
         </template>
-      </ul>
+        </tbody>
+      </table>
     </div>
   </section>
 
   <section class="api-browser" :class="browserClass()" x-show="view === 'methods'" aria-label="API methods">
-    <div class="card api-catalog dui-card">
-      <header class="api-card-head">
+    <div class="qeli-workspace-section api-catalog">
+      <header class="api-card-head qeli-section-head">
         <h2>API methods</h2>
         <span class="api-count" x-text="methodCount()" aria-live="polite" data-i18n-skip></span>
       </header>
@@ -135,12 +138,14 @@
       </ul>
     </div>
 
-    <div class="card api-detail dui-card" x-show="activeMethod">
+    <div class="qeli-workspace-section api-detail" x-show="activeMethod">
       <button type="button" class="btn btn-ghost btn-sm api-back dui-btn dui-btn-sm dui-btn-ghost" @click="backToMethods()">Back to methods</button>
       <div class="api-endpoint">
         <span class="api-verb" :data-method="activeVerb()" x-text="activeVerb()" data-i18n-skip></span>
-        <h2 x-ref="endpointTitle" tabindex="-1"><code class="api-path" x-text="endpointPath()" data-i18n-skip></code></h2>
-        <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyEndpoint()" title="Copy endpoint" aria-label="Copy endpoint"></button>
+        <div class="api-endpoint-target">
+          <h2 x-ref="endpointTitle" tabindex="-1"><code class="api-path" x-text="endpointPath()" data-i18n-skip></code></h2>
+          <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyEndpoint()" :title="t('Copy full method URL')" :aria-label="t('Copy full method URL')"></button>
+        </div>
       </div>
       <p class="api-summary" x-text="methodDescription(activeMethod)" data-i18n-skip></p>
       <p class="api-request-hint" x-show="activeMethodScope"><span>Minimum access:</span> <strong x-text="activeMethodScope"></strong></p>
@@ -241,27 +246,55 @@ const qeliNoBodyActions = new Set([
 
 function apiShellQuote(value) { return "'" + value.replaceAll("'", "'\"'\"'") + "'"; }
 
-document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () => ({
+document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () => qeliManagedPage('api', {
   view: 'tokens', language: qeliLang(), name: '', scope: 'monitoring', expiryMode: 'date', expiryDate: '', secret: '', tokens: [], methods: [],
   filter: '', verb: '', selectedKey: 'GET /api/v1/status', mobileDetail: false,
   tokenError: '', tokenUnconfirmed: false, methodsError: '', busy: false, loaded: false, loadingMethods: false, creating: false,
-  init() { this.loadTokens(); },
+  tokenNow: Date.now() / 1000, tokenExpiryTimer: null, destroyed: false,
+  hasUnsavedChanges(){return this.busy || !!this.secret || (this.creating && !!this.name.trim());},
+  init() { this.loadTokens(); if(this.view==='methods')this.showMethods(); },
+  destroy() { this.destroyed = true; clearTimeout(this.tokenExpiryTimer); this.tokenExpiryTimer = null; },
   languageChanged() { this.language = qeliLang(); },
   t(label) { return this.language === 'en' ? label : qeliT(label); },
   apiScope(entry) {
     const labels = { monitoring: 'Monitoring only', vpn_operator: 'VPN operator', admin: 'Administrator' };
     return this.t(labels[entry.scope] || 'Administrator');
   },
-  tokenExpired(entry) { return !!entry.expires_at && entry.expires_at <= Date.now() / 1000; },
+  tokenExpiryState(entry) {
+    // The API serializes unlimited expiry as null; an absent or invalid value
+    // cannot establish validity. The server rejects a token at its expiry instant.
+    const expires = entry?.expires_at;
+    if (expires === null) return 'active';
+    if (!Number.isSafeInteger(expires) || expires < 0 || expires > 8640000000000) return 'unknown';
+    return expires <= this.tokenNow ? 'expired' : 'active';
+  },
+  tokenExpired(entry) { return this.tokenExpiryState(entry) === 'expired'; },
+  tokenState(entry) { return this.loaded ? this.tokenExpiryState(entry) : 'unknown'; },
+  tokenStateClass(entry) { return ({active:'badge-on',expired:'badge-red',unknown:'badge-off'})[this.tokenState(entry)]; },
+  tokenStateLabel(entry) { return this.t(({active:'Active',expired:'Expired',unknown:'Unknown'})[this.tokenState(entry)]); },
+  scheduleTokenExpiry() {
+    clearTimeout(this.tokenExpiryTimer); this.tokenExpiryTimer = null;
+    this.tokenNow = Date.now() / 1000;
+    if (this.destroyed || !this.loaded) return;
+    const next = this.tokens.reduce((earliest, entry) => {
+      const expiry = entry?.expires_at;
+      return this.tokenExpiryState(entry) === 'active' && expiry !== null ? Math.min(earliest, expiry) : earliest;
+    }, Infinity);
+    // Refresh the badges exactly when the next token expires, without polling the API.
+    if (Number.isFinite(next)) this.tokenExpiryTimer = setTimeout(() => this.scheduleTokenExpiry(), Math.min(2147483647, Math.max(1, Math.ceil((next - this.tokenNow) * 1000))));
+  },
   tokenExpiry(entry) {
-    if (this.tokenExpired(entry)) return this.t('Expired');
-    return entry.expires_at ? qeliTf('Expires: {}', this.issuedDate(entry.expires_at)) : this.t('No expiry');
+    const state = this.tokenExpiryState(entry);
+    if (state === 'unknown') return this.t('Unknown');
+    if (entry.expires_at === null) return this.t('No expiry');
+    return qeliTf(state === 'expired' ? 'Expired at: {}' : 'Expires: {}', this.issuedDate(entry.expires_at));
   },
   tokenActivity(entry) {
     return entry.last_used_at ? qeliTf('Last used: {}', this.issuedDate(entry.last_used_at)) : this.t('No recorded use');
   },
-  issuedTime(seconds) { return new Date(seconds * 1000).toISOString(); },
-  issuedDate(seconds) { return new Date(seconds * 1000).toLocaleString(this.language); },
+  validIssuedTime(seconds) { return Number.isSafeInteger(seconds) && seconds >= 0 && seconds <= 8640000000000; },
+  issuedTime(seconds) { return this.validIssuedTime(seconds) ? new Date(seconds * 1000).toISOString() : ''; },
+  issuedDate(seconds) { return this.validIssuedTime(seconds) ? new Date(seconds * 1000).toLocaleString(this.language) : this.t('Unknown time'); },
   baseUrl() { return new URL('api/v1', document.baseURI).href; },
   relativePath(entry) { return entry.path.slice('/api/v1'.length); },
   methodKey(entry) { return entry.method + ' ' + entry.path; },
@@ -362,7 +395,7 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
   copyBaseUrl() { return this.copyValue(this.baseUrl(), 'URL copied'); },
   copyEndpoint() {
     if (this.activeMethod) {
-      return this.copyValue(this.baseUrl() + this.relativePath(this.activeMethod), 'Endpoint copied');
+      return this.copyValue(this.baseUrl() + this.relativePath(this.activeMethod), 'Method URL copied');
     }
   },
   copyRequest() { return this.copyValue(this.curlExample(this.activeMethod), 'Request copied'); },
@@ -370,7 +403,7 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
     const prompt = apiShellQuote(this.t('Qeli API token: '));
     return this.copyValue("read -rsp " + prompt + " QELI_API_TOKEN\nprintf '\\n'", 'Token setup copied');
   },
-  showTokens() { this.view = 'tokens'; },
+  showTokens() { this.view = 'tokens'; this.scheduleTokenExpiry(); },
   localDate(date) {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   },
@@ -404,6 +437,7 @@ document.addEventListener('alpine:init', () => Alpine.data('apiAccessPage', () =
     this.loaded = result.ok && Array.isArray(result.tokens);
     if (this.loaded) this.tokens = result.tokens;
     this.tokenError = this.loaded ? '' : (result.error || 'Invalid API token response');
+    this.scheduleTokenExpiry();
   },
   async loadTokens() {
     if (this.busy) return;

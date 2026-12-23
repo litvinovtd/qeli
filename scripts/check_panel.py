@@ -262,12 +262,14 @@ if not select_block_match:
 else:
     select_block = select_block_match.group("body")
 for marker in (
-    "padding:0 2.25rem 0 .75rem",
     "text-align:left",
     "text-align-last:left",
 ):
     if marker not in select_block:
         fail(SELECT_CSS, 1, f"shared select.inp styling is missing {marker!r}")
+component_css = (SELECT_CSS.parent / "components.css").read_text(encoding="utf-8")
+if not re.search(r":root\s+select\.dui-select\s*\{[^}]*padding-inline:\s*\.65rem\s+1\.8rem", component_css):
+    fail(SELECT_CSS.parent / "components.css", 1, "shared select control does not reserve the dropdown arrow space")
 for marker in ("text-align:center", "text-align-last:center"):
     if marker in select_block:
         fail(SELECT_CSS, 1, f"shared select.inp styling must not contain {marker!r}")

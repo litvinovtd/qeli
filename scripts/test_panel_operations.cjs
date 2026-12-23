@@ -40,9 +40,10 @@ async function run(component) {
     const next={...old,details:{changes:[{field:'[user:alice] enabled',before:'true',after:'false',redacted:false}],truncated:true}};
     assert.equal(m.operationHasDetails(next),true);assert.equal(m.operationDetailsTruncated(next),true);
     assert.equal(m.operationValue({before:null},'before'),'Not set');
-    assert.equal(m.operationValue({after:''},'after'),'Empty value');
+    assert.equal(m.operationValue({field:'[user:alice] enabled',after:'',redacted:false},'after'),'Empty value');
+    assert.equal(m.operationValue({after:''},'after'),'Hidden');
     assert.equal(m.operationValue({after:'do-not-display',redacted:true},'after'),'Hidden');
-    assert.equal(m.operationValue({field:'[user:alice]',after:'present'},'after'),'Present');
+    assert.equal(m.operationValue({field:'[user:alice]',after:'present',redacted:false},'after'),'Present');
     assert(m.operationResult({...old,accepted:false,outcome:'saved_unconfirmed'}).includes('Saved without worker confirmation'));
     assert(!html.includes('x-html='));assert(html.includes('x-text="change.field"'));
   });

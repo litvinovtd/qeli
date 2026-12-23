@@ -1,39 +1,31 @@
 <div x-data="logsPage">
   <div class="panel-toolbar mb-4">
-    <div class="qeli-tabs" role="group" aria-label="Log contents">
-      <button class="qeli-tab" type="button" :aria-pressed="logView === 'logs'" @click="showLogs()">Server log</button>
-      <button class="qeli-tab" type="button" :aria-pressed="logView === 'operations'" @click="showOperations()">Administrative actions</button>
+    <div class="segmented dui-join qeli-page-segments" role="group" aria-label="Log contents">
+      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="logView === 'logs'" @click="showLogs()">Server log</button>
+      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="logView === 'operations'" @click="showOperations()">Administrative actions</button>
     </div>
   </div>
   <div x-show="logView === 'operations'">
-    <div class="panel-toolbar panel-filters operations-toolbar mb-4">
-      <div class="panel-filter-fields">
+    <div class="qeli-section-head mb-3">
+      <h2 id="operations-title">Journal entries</h2>
+      <div class="panel-toolbar panel-filters operations-toolbar">
         <input type="search" class="inp inp-compact panel-search dui-input dui-input-sm" x-model="operationFilter" @input="operationPage = 1"
                placeholder="Search actions…" aria-label="Search actions…">
-        <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page"
-                x-model.number="operationPageSize" @change="operationPage = 1">
-          <option value="25">25 rows</option>
-          <option value="50">50 rows</option>
-          <option value="100">100 rows</option>
-        </select>
-      </div>
       <button type="button" class="btn btn-ghost btn-sm ml-auto dui-btn dui-btn-sm dui-btn-ghost" @click="loadOperations()" :disabled="operationsLoading">
         <div x-show="operationsLoading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
         <span x-show="!operationsLoading" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
         Refresh
       </button>
+      </div>
     </div>
     <section class="qeli-list-surface" aria-labelledby="operations-title">
-      <header class="px-4 py-3 border-b qeli-divider">
-        <h2 id="operations-title" class="font-semibold">Administrative actions</h2>
-      </header>
-      <p class="px-4 py-3 text-xs text-slate-400" role="status" x-show="operationsLoading">Loading…</p>
-      <p class="px-4 py-3 text-xs text-red-400" role="alert" x-show="operationsError" x-text="qeliT(operationsError)"></p>
-      <p class="px-4 py-3 text-xs text-red-400" role="alert" x-show="operationWriteFailures > 0" x-text="qeliTf('Administrative journal may be incomplete: {} write failures since panel start.', operationWriteFailures)"></p>
-      <p class="px-4 py-3 text-xs text-slate-400" x-show="!operationsLoading && !operationsError && !filteredOperations.length">No matching actions</p>
+      <p class="qeli-empty" role="status" x-show="operationsLoading">Loading…</p>
+      <p class="qeli-notice" data-kind="error" role="alert" x-show="operationsError" x-text="qeliT(operationsError)"></p>
+      <p class="qeli-notice" data-kind="error" role="alert" x-show="operationWriteFailures > 0" x-text="qeliTf('Administrative journal may be incomplete: {} write failures since panel start.', operationWriteFailures)"></p>
+      <p class="qeli-empty" x-show="!operationsLoading && !operationsError && !filteredOperations.length">No matching actions</p>
       <ul class="divide-y qeli-divider" role="list">
         <template x-for="(entry, index) in pagedOperations" :key="safeOperationPage + ':' + index + ':' + entry.at + ':' + entry.action + ':' + entry.target">
-          <li class="px-4 py-3 text-xs">
+          <li class="px-2 py-2 text-xs">
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
               <time class="text-slate-400" x-text="operationTime(entry)" data-i18n-skip></time>
               <strong x-text="operationLabel(entry)"></strong>
@@ -41,11 +33,15 @@
               <span class="text-slate-400" x-text="operationActor(entry)" data-i18n-skip></span>
               <span class="badge dui-badge dui-badge-sm" :class="entry.outcome ? 'badge-blue' : entry.accepted === true ? 'badge-on' : 'badge-off'" x-text="operationResult(entry)"></span>
             </div>
+            <div class="qeli-change-preview" x-show="operationPreview(entry).length">
+              <template x-for="(change, changeIndex) in operationPreview(entry)" :key="changeIndex"><div class="qeli-change-line"><span class="qeli-change-label" x-text="change.field" data-i18n-skip></span><span class="qeli-change-values"><span x-text="operationValue(change, 'before')" data-i18n-skip></span><span aria-hidden="true">→</span><strong x-text="operationValue(change, 'after')" data-i18n-skip></strong></span></div></template>
+            </div>
+            <p class="qeli-muted mt-2" x-show="operationMissingChanges(entry)">Values not recorded in journal</p>
             <template x-if="operationHasDetails(entry)">
               <details class="operation-details mt-2">
-                <summary class="cursor-pointer text-blue-400" x-text="operationDetailsLabel(entry)" data-i18n-skip></summary>
+                <summary class="cursor-pointer qeli-link" x-text="operationDetailsLabel(entry)" data-i18n-skip></summary>
                 <div class="operation-changes mt-2" role="list" aria-label="Saved changes">
-                  <template x-for="(change, changeIndex) in operationChanges(entry)" :key="changeIndex">
+                  <template x-for="(change, changeIndex) in operationRemaining(entry)" :key="changeIndex">
                     <div class="operation-change" role="listitem">
                       <div class="operation-change-field"><span class="text-slate-500">Parameter</span><code x-text="change.field" data-i18n-skip></code></div>
                       <div><span class="text-slate-500">Before</span><span class="operation-change-value" x-text="operationValue(change, 'before')" data-i18n-skip></span></div>
@@ -60,15 +56,18 @@
           </li>
         </template>
       </ul>
-      <div x-show="filteredOperations.length > 0" class="qeli-pagination flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between border-t qeli-divider">
-        <span class="text-xs" style="color:var(--txt-dim)" x-text="operationRangeLabel" data-i18n-skip></span>
-        <div class="qeli-pagination-controls" role="navigation" aria-label="Administrative actions pages">
+      <div x-show="filteredOperations.length > 0" class="qeli-pagination qeli-list-pagination">
+        <span class="qeli-page-range" x-text="operationRangeLabel" data-i18n-skip></span>
+        <div class="qeli-pagination-controls">
+          <select x-show="filteredOperations.length > 25" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="operationPageSize" @change="operationPage = 1"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
+          <div class="qeli-page-nav" x-show="operationPageCount > 1" role="navigation" aria-label="Administrative actions pages">
           <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setOperationPage(safeOperationPage - 1)" :disabled="safeOperationPage <= 1">Previous</button>
           <span class="text-xs tabular-nums" style="color:var(--txt-mut)" x-text="operationPageLabel"></span>
           <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setOperationPage(safeOperationPage + 1)" :disabled="safeOperationPage >= operationPageCount">Next</button>
+          </div>
         </div>
       </div>
-      <p class="px-4 pb-3 text-xs text-slate-500">The journal keeps up to 200 recent actions. Details are available for newly recorded changes.</p>
+      <p class="qeli-context-note px-2 pb-2">The journal keeps up to 200 recent actions. Details are available for newly recorded changes.</p>
     </section>
   </div>
 
@@ -129,9 +128,9 @@
   <div x-show="error" role="alert" class="qeli-notice-inline" data-kind="error" x-text="error"></div>
 
   <!-- Log output -->
-  <div class="card overflow-hidden dui-card font-mono">
+  <div class="qeli-code-surface font-mono">
     <div id="log-container" class="overflow-auto" style="height:calc(100vh - 260px);background:var(--log-bg);padding:12px 0">
-      <div x-show="loaded && !loading && !error && filtered.length === 0" class="text-center text-slate-600 text-sm py-12">
+      <div x-show="loaded && !loading && !error && filtered.length === 0" class="qeli-empty">
         No log entries match the current filter
       </div>
       <template x-for="line in filtered" :key="line.index">
@@ -167,18 +166,32 @@ function logsPage() {
     levelOrder: ['ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE'],
     maxLines: 200,
 
+    syncLogViewUrl() {
+      if (!window.location?.href || !window.history?.replaceState) return;
+      const url = new URL(window.location.href);
+      if (this.logView === 'operations') url.searchParams.set('view', 'operations');
+      else url.searchParams.delete('view');
+      if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url.href);
+    },
     showOperations() {
       this.logView = 'operations';
+      this.syncLogViewUrl();
       this.handleAutoRefresh();
       return this.loadOperations();
     },
     showLogs() {
+      const changed = this.logView !== 'logs';
       this.logView = 'logs';
+      this.syncLogViewUrl();
       this.handleAutoRefresh();
+      if ((!changed && this.loaded && !this.error) || this.loading) return;
+      return this.load().then(() => {
+        if (!this.destroyed && this.logView === 'logs' && !this.error) this.scrollBottom();
+      });
     },
     get filteredOperations() {
       const filter = this.operationFilter.trim().toLowerCase();
-      return this.operations.filter(entry => !filter || [entry.target, entry.actor, this.operationActor(entry), entry.action, this.operationLabel(entry), ...this.operationChanges(entry).flatMap(change => [change.field, change.redacted ? '' : change.before, change.redacted ? '' : change.after])]
+      return this.operations.filter(entry => !filter || [entry.target, entry.actor, this.operationActor(entry), entry.action, this.operationLabel(entry), ...this.operationChanges(entry).flatMap(change => [change.field, change.redacted !== false ? '' : change.before, change.redacted !== false ? '' : change.after])]
         .some(value => String(value || '').toLowerCase().includes(filter)));
     },
     get operationPageCount() { return Math.max(1, Math.ceil(this.filteredOperations.length / this.operationPageSize)); },
@@ -190,22 +203,19 @@ function logsPage() {
     get operationRangeLabel() {
       const total = this.filteredOperations.length;
       const from = total ? (this.safeOperationPage - 1) * this.operationPageSize + 1 : 0;
-      return qeliTf('Showing {}–{} of {} actions', from, Math.min(this.safeOperationPage * this.operationPageSize, total), total);
+      return this.operationPageCount === 1 ? qeliTf('Actions: {}', total) : qeliTf('Showing {}–{} of {} actions', from, Math.min(this.safeOperationPage * this.operationPageSize, total), total);
     },
     get operationPageLabel() { return 'Page ' + this.safeOperationPage + ' of ' + this.operationPageCount; },
     setOperationPage(page) { this.operationPage = Math.min(Math.max(1, page), this.operationPageCount); },
-    operationChanges(entry) { return Array.isArray(entry.details?.changes) ? entry.details.changes : []; },
+    operationChanges(entry) { return window.qeliJournal.changes(entry); },
+    operationPreview(entry) { return window.qeliJournal.preview(entry); },
+    operationRemaining(entry) { return window.qeliJournal.remaining(entry); },
+    operationMissingChanges(entry) { return window.qeliJournal.missing(entry); },
     operationDetailsTruncated(entry) { return entry.details?.truncated === true; },
     operationDetailsUnavailable(entry) { return entry.details?.unavailable === true; },
-    operationHasDetails(entry) { return this.operationChanges(entry).length > 0 || this.operationDetailsTruncated(entry) || this.operationDetailsUnavailable(entry); },
-    operationDetailsLabel(entry) { return qeliT('Saved changes') + ' · ' + this.operationChanges(entry).length; },
-    operationValue(change, side) {
-      const value = change[side];
-      if (value === null || value === undefined) return qeliT('Not set');
-      if (change.redacted) return qeliT('Hidden');
-      if (value === 'present' && !change.field.includes('] ')) return qeliT('Present');
-      return value === '' ? qeliT('Empty value') : String(value);
-    },
+    operationHasDetails(entry) { return this.operationRemaining(entry).length > 0 || this.operationDetailsTruncated(entry) || (this.operationDetailsUnavailable(entry) && !this.operationMissingChanges(entry)); },
+    operationDetailsLabel(entry) { return this.operationRemaining(entry).length ? qeliTf('More changes: {}', this.operationRemaining(entry).length) : qeliT('Saved changes'); },
+    operationValue(change, side) { return window.qeliJournal.value(change, side); },
     operationLabel(entry) {
       return qeliT(entry.action === 'Office route update' ? 'Subnet route update' : entry.action);
     },
@@ -237,7 +247,7 @@ function logsPage() {
       }
     },
     init() {
-      if (new URLSearchParams(window.location?.search || '').get('view') === 'operations') this.showOperations();
+      if (new URLSearchParams(window.location?.search || '').get('view') === 'operations' || this.logView === 'operations') this.showOperations();
       else this.load().then(() => this.scrollBottom());
     },
 
@@ -377,5 +387,5 @@ function logsPage() {
 
   };
 }
-document.addEventListener('alpine:init', () => Alpine.data('logsPage', logsPage));
+document.addEventListener('alpine:init', () => Alpine.data('logsPage', () => qeliManagedPage('logs', logsPage())));
 </script>

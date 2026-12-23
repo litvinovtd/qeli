@@ -5783,6 +5783,12 @@ async fn handle_udp_auth(
         log::warn!("UDP AuthOK send failed for {addr}: {error}; admission rolled back");
         return;
     }
+    super::statistics::session_started(
+        writer_session.session_id,
+        &writer_session.username,
+        &writer_session.usage_key,
+        &profile.name,
+    );
     server_state.usage.track(
         writer_session.session_id,
         &writer_session.usage_key,

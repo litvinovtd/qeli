@@ -264,6 +264,33 @@ nothing parses `/proc` per request.
   the chosen interval and the response budget. A pending kick blocks another
   kick for the same account and profile.
 
+### Statistics history
+
+Open **Settings → Statistics** at the bottom of the sidebar. Recording is
+disabled by default. When enabled, Qeli stores historical observations in
+the separate local SQLite database `/var/lib/qeli/statistics.sqlite3`.
+Use an individual absolute `QELI_STATISTICS_FILE` for multiple instances.
+Keep this database, which contains user names and diagnostic data, in a
+private directory on persistent storage.
+
+The live five-minute chart works independently of recording. The chart
+offers 5 and 15 minutes, 1, 6 and 24 hours; longer windows display averaged
+values while retaining peaks. Default retention: second-level metrics for
+1 hour, minute-level metrics for 30 days, five-minute metrics for 365 days;
+five-minute user traffic for 30 days, daily user aggregates for 365 days,
+and completed sessions for 30 days. All retention periods are configurable.
+Disabling recording retains existing data; expired rows are pruned only
+while recording is enabled.
+
+Completed session history stores the profile, observed start/end time and
+final byte totals after all session writers have stopped. A crash, full
+telemetry queue or inaccessible database may leave gaps. Existing traffic
+accounting and quotas are independent; direct peer traffic is not counted by
+the server. User aggregates reflect sampled increments of persisted counters,
+not billing records. Counter resets are marked as discontinuities. The
+configuration archive excludes the history database; back it up separately
+with a consistent SQLite snapshot.
+
 ### Status
 
 The profile overview includes server-side UDP socket and TUN write drops,
@@ -354,8 +381,8 @@ the control socket and take effect immediately.
   current settings before retrying.
 
 ### Backup / Restore
-The **Backup** and **Restore** buttons are in the dashboard header's **Actions**
-menu (next to the resource summary on narrow screens). Backup preparation is
+The **Backup** and **Restore** buttons are in **Settings → Backups** at the
+bottom of the sidebar. Backup preparation is
 shown in the panel, download errors stay on the dashboard, and a second backup
 request is not dispatched while the first is running.
 
@@ -625,6 +652,17 @@ are re-read under the lock. [Details](../reports/audit-0.8.2/AUDIT-Q05-PANEL-TRA
 > sudo qeli install-polkit                 # defaults: user=qeli unit=qeli.service
 > sudo qeli install-polkit --unit qeli-server.service --user vpn   # custom
 > ```
+> The dashboard attention section checks restart authorization without
+> restarting and shows the applicable command on confirmed denial. Results are
+> cached for up to one minute; Check again requests a fresh check after
+> installation (at most once per ten seconds per server). An inconclusive
+> probe is not a denial. Settings → Diagnostics and the dashboard show why
+> the check was inconclusive (missing pkcheck, process information, timeout,
+> execution/I/O failure, unavailable Polkit or D-Bus, or an unexpected exit
+> code) with a corresponding troubleshooting instruction. Commands for an
+> inconclusive check are read-only suggestions; a permission-install command
+> is offered only for confirmed denial. The panel never grants permissions
+> automatically; the real restart checks again.
 > Then `Apply & Restart` works. **Inside a container** systemctl is not available:
 > profile/data-plane changes are applied automatically via the in-process worker
 > restart; a change to the **panel socket** (`web.bind`/`port`/`tls`/`enabled`)

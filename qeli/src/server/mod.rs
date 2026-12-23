@@ -29,6 +29,7 @@ pub mod reality;
 pub(crate) mod reservations;
 mod roaming_metrics;
 mod session_drops;
+pub(crate) mod statistics;
 mod tun_dispatch;
 mod tun_metrics;
 mod tun_read;
@@ -4862,6 +4863,11 @@ async fn run_worker_inner(
         usage_persistence(state.usage.clone(), worker_services.subscribe()),
     );
     worker_services.spawn(
+        "statistics session history",
+        false,
+        session_statistics_persistence(worker_services.subscribe()),
+    );
+    worker_services.spawn(
         "session policy",
         true,
         session_policy_sweep(state.clone(), worker_services.subscribe()),
@@ -5059,6 +5065,13 @@ async fn run_worker_inner(
             Ok(())
         };
         let usage_flush = state.usage.shutdown_async().await;
+        // Telemetry is best effort, independent of the worker shutdown result.
+        // The final accounting sweep above already observed retired counters.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(statistics::flush_worker_sessions),
+        )
+        .await;
         crate::server_shutdown::result(
             fatal_reason,
             task_failures.result(),
@@ -5157,6 +5170,18 @@ async fn usage_persistence(
     while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
         if let Err(error) = usage.flush_async().await {
             log::error!("usage: periodic flush failed: {error}");
+        }
+    }
+}
+
+async fn session_statistics_persistence(mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
+        match tokio::task::spawn_blocking(statistics::flush_worker_sessions).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => log::debug!("Statistics session history unavailable: {e}"),
+            Err(e) => log::debug!("Statistics session history task failed: {e}"),
         }
     }
 }
@@ -5693,6 +5718,22 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         run_sighup_loop(state.clone(), sighup, services.subscribe()),
     );
 
+    // Optional on-disk history is independent of panel availability. A failure
+    // here is telemetry-only and must never prevent a VPN worker from starting.
+    let statistics = state.metrics.statistics.clone();
+    let init = statistics.clone();
+    match tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || init.configure()),
+    )
+    .await
+    {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => log::warn!("Statistics initialisation unavailable: {e}"),
+        Ok(Err(e)) => log::warn!("Statistics initialisation task failed: {e}"),
+        Err(_) => log::warn!("Statistics initialisation timed out; VPN startup continues"),
+    }
+
     // Web panel — the always-up control plane.
     //
     // The outcome is AWAITED (briefly) rather than assumed. This used to be spawn-and-forget,
@@ -5718,9 +5759,8 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         "off"
     };
 
-    // Dashboard metrics sampler (host /proc + tunnel aggregate, 1 Hz). Only useful
-    // with the panel up, so gate it on web.enabled like the panel itself.
-    if state.config.web.enabled {
+    // Live dashboard or explicitly enabled recorded statistics.
+    if state.config.web.enabled || statistics.enabled() {
         let m = state.metrics.clone();
         // Exclude THIS server's tunnel interfaces from the WAN counters by name — a
         // profile whose tun.name is not vpn*/tun* used to be counted as WAN. (S4)
@@ -5733,6 +5773,13 @@ pub async fn run_supervisor(cfg_path: &str) -> anyhow::Result<()> {
         let shutdown = services.subscribe();
         services.spawn("metrics sampler", async move {
             metrics::run_sampler(m, tun_names, shutdown).await;
+            Ok(())
+        });
+        let m = state.metrics.clone();
+        let usage = state.usage.clone();
+        let shutdown = services.subscribe();
+        services.spawn("statistics history", async move {
+            metrics::run_history_writer(m, usage, shutdown).await;
             Ok(())
         });
     }

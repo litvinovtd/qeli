@@ -1,51 +1,52 @@
-<div x-data="blockedPage" @qeli-polling-change.window="blockedPollingChanged($event.detail.paused)">
+<div class="blocked-page" x-data="blockedPage" @qeli-polling-change.window="blockedPollingChanged($event.detail.paused)" @qeli-status-refresh-change.window="statusCadenceChanged($event.detail)">
 
   <div class="flex flex-wrap items-center gap-2 mb-4">
-    <div class="qeli-tabs" role="group" aria-label="Blocked IPs">
-      <button class="qeli-tab" type="button" :aria-pressed="view === 'blocks'" @click="view = 'blocks'">Active blocks</button>
-      <button class="qeli-tab" type="button" :aria-pressed="view === 'policy'" @click="view = 'policy'">Lockout policy</button>
+    <div class="segmented dui-join qeli-page-segments" role="group" aria-label="Blocked IPs">
+      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'blocks'" @click="view = 'blocks'">Active blocks</button>
+      <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'policy'" @click="view = 'policy'">Lockout policy</button>
     </div>
   </div>
 
   <section x-show="view === 'blocks'" aria-label="Active blocks" x-cloak>
     <!-- Toolbar -->
-    <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-      <p class="text-xs text-slate-500 max-w-xl">VPN and panel blocks are listed separately. Both lists refresh every 5 seconds.</p>
-      <button class="btn btn-ghost btn-sm flex-shrink-0 dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
+    <div class="qeli-section-head mb-4">
+      <p class="qeli-context-note">VPN and panel blocks are listed separately. Both lists use the refresh interval selected in the header.</p>
+      <button x-show="error || (loaded && (!vpnAvailable || !panelAvailable))" class="btn btn-ghost btn-sm flex-shrink-0 dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
         <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
         <span x-show="!loading" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
-        Refresh
+        Reload
       </button>
     </div>
 
-    <div x-show="error" role="alert" class="qeli-notice-inline" data-kind="error" x-text="error"></div>
+    <div x-show="error" role="alert" class="qeli-notice" data-kind="error" x-text="error"></div>
+    <p x-show="loading && !loaded" role="status" class="qeli-empty">Loading…</p>
 
     <!-- VPN auth journal -->
-    <div class="mb-6">
-      <div class="flex items-center justify-between mb-2">
-        <h3 class="text-sm font-semibold text-white">VPN authentication <span class="text-xs font-normal text-slate-500" x-text="'(' + blocked.vpn.length + ')'"></span></h3>
+    <section class="qeli-workspace-section mb-6" aria-labelledby="blocked-vpn-title">
+      <div class="qeli-section-head mb-2">
+        <div class="qeli-section-title"><h3 id="blocked-vpn-title">VPN authentication</h3><span class="qeli-section-meta" x-text="vpnAvailable ? blocked.vpn.length : '—'"></span></div>
         <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="clearAll('vpn')" x-show="blocked.vpn.length > 0" :disabled="!vpnAvailable || saving">Clear all</button>
       </div>
       <div x-show="loaded && !loading && vpnAvailable && blocked.vpn.length === 0" class="qeli-empty">
         No blocked IPs.
       </div>
       <div class="qeli-list-surface overflow-hidden" x-show="blocked.vpn.length > 0">
-        <table role="table" aria-label="VPN authentication" class="qeli-table w-full responsive-table text-sm dui-table dui-table-sm">
+        <table role="table" aria-label="VPN authentication" class="qeli-table w-full responsive-table blocked-table dui-table dui-table-sm">
           <thead role="rowgroup">
             <tr role="row">
               <th scope="col" role="columnheader" class="tbl-th text-left">IP address</th>
               <th scope="col" role="columnheader" class="tbl-th text-right">Failures</th>
               <th scope="col" role="columnheader" class="tbl-th text-right">Unblock in</th>
-              <th scope="col" role="columnheader" class="tbl-th text-right">Action</th>
+              <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
             </tr>
           </thead>
           <tbody role="rowgroup">
             <template x-for="b in blocked.vpn" :key="b.ip">
-              <tr role="row" class="hover:bg-white/5">
+              <tr role="row">
                 <td class="tbl-td record-title record-wide qeli-address" x-text="b.ip" role="cell" data-label="IP address"></td>
                 <td class="tbl-td text-right" x-text="b.failures" role="cell" data-label="Failures"></td>
                 <td class="tbl-td text-right text-amber-400" x-text="fmt(b.unblock_in_secs)" role="cell" data-label="Unblock in"></td>
-                <td class="tbl-td record-actions text-right" role="cell" data-label="Action">
+                <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
                   <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="unblock('vpn', b.ip)" :disabled="!vpnAvailable || saving">
                     <div x-show="saving === 'vpn:'+b.ip" class="w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
                     <span x-show="saving !== 'vpn:'+b.ip">Unblock</span>
@@ -56,34 +57,34 @@
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
 
     <!-- Panel login journal -->
-    <div>
-      <div class="flex items-center justify-between mb-2">
-        <h3 class="text-sm font-semibold text-white">Panel login <span class="text-xs font-normal text-slate-500" x-text="'(' + blocked.panel.length + ')'"></span></h3>
+    <section class="qeli-workspace-section" aria-labelledby="blocked-panel-title">
+      <div class="qeli-section-head mb-2">
+        <div class="qeli-section-title"><h3 id="blocked-panel-title">Panel login</h3><span class="qeli-section-meta" x-text="panelAvailable ? blocked.panel.length : '—'"></span></div>
         <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="clearAll('panel')" x-show="blocked.panel.length > 0" :disabled="!panelAvailable || saving">Clear all</button>
       </div>
       <div x-show="loaded && !loading && panelAvailable && blocked.panel.length === 0" class="qeli-empty">
         No blocked IPs.
       </div>
       <div class="qeli-list-surface overflow-hidden" x-show="blocked.panel.length > 0">
-        <table role="table" aria-label="Panel login" class="qeli-table w-full responsive-table text-sm dui-table dui-table-sm">
+        <table role="table" aria-label="Panel login" class="qeli-table w-full responsive-table blocked-table dui-table dui-table-sm">
           <thead role="rowgroup">
             <tr role="row">
               <th scope="col" role="columnheader" class="tbl-th text-left">IP address</th>
               <th scope="col" role="columnheader" class="tbl-th text-right">Failures</th>
               <th scope="col" role="columnheader" class="tbl-th text-right">Unblock in</th>
-              <th scope="col" role="columnheader" class="tbl-th text-right">Action</th>
+              <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
             </tr>
           </thead>
           <tbody role="rowgroup">
             <template x-for="b in blocked.panel" :key="b.ip">
-              <tr role="row" class="hover:bg-white/5">
+              <tr role="row">
                 <td class="tbl-td record-title record-wide qeli-address" x-text="b.ip" role="cell" data-label="IP address"></td>
                 <td class="tbl-td text-right" x-text="b.failures" role="cell" data-label="Failures"></td>
                 <td class="tbl-td text-right text-amber-400" x-text="fmt(b.unblock_in_secs)" role="cell" data-label="Unblock in"></td>
-                <td class="tbl-td record-actions text-right" role="cell" data-label="Action">
+                <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
                   <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="unblock('panel', b.ip)" :disabled="!panelAvailable || saving">
                     <div x-show="saving === 'panel:'+b.ip" class="w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
                     <span x-show="saving !== 'panel:'+b.ip">Unblock</span>
@@ -94,29 +95,24 @@
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
   </section>
 
   <section x-show="view === 'policy'" aria-label="Lockout policy" x-cloak>
     <!-- Lockout policy editor — two INDEPENDENT policies. VPN keys patch [auth]
          brute_force, panel keys patch [web] brute_force (comments preserved),
          applied live without a session drop. Each can be turned off entirely. -->
-    <div class="card p-4 mb-5 dui-card">
-      <div class="flex items-center gap-2 mb-1">
-        <span class="qeli-icon qeli-icon-info w-4 h-4 flex-shrink-0" style="color:var(--blue-2)" aria-hidden="true"></span>
-        <h3 class="text-sm font-semibold text-white">Lockout policy</h3>
-        <span class="text-xs text-slate-500">— panel login and VPN auth are limited independently</span>
-      </div>
-      <p class="text-xs text-slate-500 mb-4">Policies are saved to INI and applied live when reload succeeds; applying changed thresholds resets that surface's failure counters. Turn a switch off to disable rate-limiting for that surface entirely.</p>
+    <div class="qeli-workspace-section">
+      <p class="qeli-context-note mb-4">Policies are saved to INI and applied live when reload succeeds; applying changed thresholds resets that surface's failure counters. Turn a switch off to disable rate-limiting for that surface entirely.</p>
 
-      <fieldset :disabled="!policyLoaded || policyLoading || savingPolicy" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <fieldset :disabled="!policyLoaded || policyLoading || savingPolicy" class="blocked-policy-grid">
         <!-- VPN authentication policy -->
-        <div class="rounded-lg border qeli-divider p-3.5">
-          <label class="flex items-center gap-2.5 cursor-pointer mb-3">
-            <input type="checkbox" class="accent-blue-600 w-4 h-4 dui-checkbox dui-checkbox-xs" x-model="policy.vpn.enabled">
-            <span class="text-sm font-medium text-white">VPN authentication</span>
+        <div class="blocked-policy-section">
+          <label class="qeli-section-head mb-3 cursor-pointer">
+            <span class="qeli-section-heading">VPN authentication</span>
+            <input type="checkbox" class="dui-toggle dui-toggle-primary" x-model="policy.vpn.enabled">
           </label>
-          <fieldset class="grid grid-cols-3 gap-3" :disabled="!policy.vpn.enabled" :class="!policy.vpn.enabled ? 'opacity-50' : ''">
+          <fieldset class="blocked-policy-fields" :disabled="!policy.vpn.enabled" :class="!policy.vpn.enabled ? 'opacity-50' : ''">
             <div>
               <label class="field-label" for="lockout-vpn-max-attempts">Max attempts</label>
               <input class="inp dui-input dui-input-sm" type="number" min="1" max="10000" id="lockout-vpn-max-attempts" x-model.number="policy.vpn.max_attempts">
@@ -133,12 +129,12 @@
         </div>
 
         <!-- Panel login policy -->
-        <div class="rounded-lg border qeli-divider p-3.5">
-          <label class="flex items-center gap-2.5 cursor-pointer mb-3">
-            <input type="checkbox" class="accent-blue-600 w-4 h-4 dui-checkbox dui-checkbox-xs" x-model="policy.panel.enabled">
-            <span class="text-sm font-medium text-white">Panel login</span>
+        <div class="blocked-policy-section">
+          <label class="qeli-section-head mb-3 cursor-pointer">
+            <span class="qeli-section-heading">Panel login</span>
+            <input type="checkbox" class="dui-toggle dui-toggle-primary" x-model="policy.panel.enabled">
           </label>
-          <fieldset class="grid grid-cols-3 gap-3" :disabled="!policy.panel.enabled" :class="!policy.panel.enabled ? 'opacity-50' : ''">
+          <fieldset class="blocked-policy-fields" :disabled="!policy.panel.enabled" :class="!policy.panel.enabled ? 'opacity-50' : ''">
             <div>
               <label class="field-label" for="lockout-panel-max-attempts">Max attempts</label>
               <input class="inp dui-input dui-input-sm" type="number" min="1" max="10000" id="lockout-panel-max-attempts" x-model.number="policy.panel.max_attempts">
@@ -155,12 +151,13 @@
         </div>
       </fieldset>
 
-      <div class="flex items-center gap-2 mt-4">
+      <div class="qeli-form-actions mt-4">
         <button class="btn btn-primary btn-sm dui-btn dui-btn-sm dui-btn-primary" @click="savePolicy()" :disabled="!policyLoaded || policyLoading || savingPolicy">
           <div x-show="savingPolicy" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           Save policy
         </button>
         <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="loadPolicy()" x-show="!policyLoaded" :disabled="policyLoading || savingPolicy">Reload</button>
+        <span x-show="policyDirty" class="qeli-caption">Unsaved changes</span>
         <span x-show="policyMsg" class="text-xs" :class="policyOk ? 'text-green-400' : 'text-red-400'" x-text="policyMsg"></span>
       </div>
     </div>
@@ -187,6 +184,7 @@ function blockedPage() {
     saving: null,
     policy: { vpn: defPolicy(), panel: defPolicy() },
     policyRevision: '',
+    policyBaseline: null,
     policyLoaded: false,
     policyConflict: false,
     policyLoading: false,
@@ -194,6 +192,8 @@ function blockedPage() {
     policyMsg: '',
     policyOk: false,
 
+    get policyDirty() { return this.policyBaseline !== null && JSON.stringify(this.policy) !== this.policyBaseline; },
+    hasUnsavedChanges() { return this.policyDirty || this.savingPolicy; },
     init() {
       this.load();
       this.loadPolicy();
@@ -205,9 +205,10 @@ function blockedPage() {
     blockedPollingChanged(paused) {
       if (paused) { this.vpnAvailable = false; this.panelAvailable = false; }
     },
+    statusCadenceChanged(ms) { this.refreshTimer?.setCadence(ms); },
 
     // Background polls pass silent=true so the refresh spinner / empty-state
-    // don't flicker every 5s; the manual Refresh button still shows progress.
+    // don't flicker on polls; the manual Refresh button still shows progress.
     async load(silent = false) {
       if (this.destroyed || (silent && this.pendingLoads)) return;
       const sequence = ++this.loadSequence;
@@ -238,7 +239,7 @@ function blockedPage() {
       if (this.destroyed) return;
       qeliStopPoll(this.refreshTimer);
       clearInterval(this.countdownTimer);
-      this.refreshTimer = qeliPoll(async () => { await this.load(true); return !this.error; }, 5000);
+      this.refreshTimer = qeliPoll(async () => { await this.load(true); return !this.error; }, qeliStatusRefreshMs());
       this.countdownTimer = setInterval(() => this.tick(), 1000);
     },
 
@@ -268,7 +269,7 @@ function blockedPage() {
       if (this.destroyed || this.policyLoading || this.savingPolicy) return;
       this.policyLoading = true;
       try {
-        if (this.policyConflict && !await qeliConfirm('Reload',
+        if ((this.policyConflict || this.policyDirty) && !await qeliConfirm('Reload',
           'Discard unsaved lockout policy changes and reload the current settings?')) return;
         if (this.destroyed) return;
         this.policyLoaded = false;
@@ -284,6 +285,7 @@ function blockedPage() {
             vpn: Object.assign(defPolicy(), d.settings.vpn || {}),
             panel: Object.assign(defPolicy(), d.settings.panel || {}),
           };
+          this.policyBaseline = JSON.stringify(this.policy);
           this.policyOk = d.panel_applied !== false;
           this.policyMsg = this.policyOk ? '' : this.t('Saved panel policy is not active; check INI and logs before restart');
         } else {
@@ -296,6 +298,7 @@ function blockedPage() {
 
     async savePolicy() {
       if (!this.policyLoaded || this.policyLoading || this.savingPolicy || !this.policyRevision) return;
+      const submittedPolicy = JSON.stringify(this.policy);
       this.savingPolicy = true; this.policyMsg = '';
       try {
         const r = await apiFetch('api/blocked/settings', {
@@ -312,7 +315,7 @@ function blockedPage() {
           this.policyMsg = r.error || this.t('Settings revision unavailable. Reload before saving.');
           return;
         }
-        if (r.ok) this.policyRevision = r.revision;
+        if (r.ok) { this.policyRevision = r.revision; this.policyBaseline = submittedPolicy; }
         this.policyOk = !!r.ok && r.panel_applied !== false && r.vpn_reload_requested !== false;
         this.policyMsg = !r.ok ? (r.error || this.t('Save failed'))
           : r.panel_applied === false && r.vpn_reload_requested === false
@@ -364,5 +367,5 @@ function blockedPage() {
     },
   };
 }
-document.addEventListener('alpine:init', () => Alpine.data('blockedPage', blockedPage));
+document.addEventListener('alpine:init', () => Alpine.data('blockedPage', () => qeliManagedPage('blocked', blockedPage())));
 </script>

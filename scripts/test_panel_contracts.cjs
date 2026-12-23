@@ -4,6 +4,28 @@ const {component} = require('./test_panel_editors.cjs');
 let passed = 0;
 async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
 async function main() {
+  await check('empty inbound connection list uses the shared text-only status style',()=>{
+    const {html}=component('dashboard.html','dashboard');
+    assert.match(html,/<p x-show="loaded && !loading && inboundFresh && clients.length === 0" class="qeli-empty" role="status" x-text="[^"]*No matching clients[^"]*No clients connected[^"]*"><\/p>/);
+    assert(!html.includes('w-10 h-10 mx-auto mb-3 opacity-30'));
+  });
+  await check('service uptime uses server timestamps and compact minute/hour/day labels',()=>{
+    const {model,html}=component('dashboard.html','dashboard',{qeliTf:(s,...args)=>s.replace(/\{\}/g,()=>args.shift())});
+    model.systemMetricsErr=false;model.sys={uptime_secs:86400,service_started_at:1700000000};
+    assert.match(html,/<dd class="whitespace-nowrap" x-text="serviceUptimeLabel"/);
+    for(const [seconds,label] of [[0,'0m'],[59,'0m'],[600,'10m'],[3600,'1h 0m'],[18780,'5h 13m'],[86400,'1d 0h 0m'],[191820,'2d 5h 17m']]){
+      model.sys.t=1700000000+seconds;assert.equal(model.serviceUptimeLabel,label);
+    }
+    for(const invalid of [undefined,null,0,-1,'1700000000',Infinity,Number.MAX_SAFE_INTEGER]){
+      model.sys.service_started_at=invalid;assert.equal(model.serviceUptimeLabel,'—');
+    }
+    model.sys.service_started_at=1700000000;
+    for(const invalid of [undefined,null,1699999999,'1700000000',Infinity,Number.MAX_SAFE_INTEGER]){
+      model.sys.t=invalid;assert.equal(model.serviceUptimeLabel,'—');
+    }
+    model.sys.t=1700000600;model.systemMetricsErr=true;
+    assert.equal(model.serviceUptimeLabel,'—');
+  });
   await check('resource graph selector is an overlay and preserves header shortcuts, selection and keyboard focus', () => {
     const fs=require('node:fs'),path=require('node:path');
     const {model,html,events}=component('dashboard.html','dashboard');
@@ -41,9 +63,9 @@ async function main() {
     assert(!html.includes('dash-chart-choices'));
     const css=fs.readFileSync(path.join(__dirname,'../qeli/web-assets/dashboard.css'),'utf8');
     assert.match(css,/\.dash-graph-picker\s*\{[^}]*position:relative/);
-    assert.match(css,/\.dash-graph-picker \.dash-resource-trigger\s*\{\s*width:7rem/);
-    assert.match(css,/\.dash-chart-body\s*\{[^}]*grid-template-columns:6rem minmax\(0,1fr\)/);
-    assert.match(css,/@container \(max-width:38rem\)\s*\{[\s\S]*?grid-template-rows:repeat\(2,1\.15rem\)/);
+    assert.match(css,/\.dash-graph-picker \.dash-resource-trigger\s*\{\s*width:5\.5rem/);
+    assert.match(css,/\.dash-chart-body\s*\{[^}]*grid-template-columns:5\.25rem minmax\(0,1fr\)/);
+    assert.match(css,/@container \(max-width:38rem\)\s*\{[\s\S]*?grid-template-rows:repeat\(2,2rem\)/);
   });
   await check('dashboard direct-pair view opens a profile with pairs and respects manual selection', async () => {
     const makeProfile=(name,direct_pairs,runtime_available=true)=>({
@@ -128,15 +150,16 @@ async function main() {
   await check('dashboard headings, chart history, and connection controls use one compact layout', () => {
     const fs = require('node:fs'), path = require('node:path');
     const {model,html,context} = component('dashboard.html','dashboard',{window:{qeliLang:()=> 'en-GB',qeliT:s=>s}});
-    for (const [view,title] of [['inbound','Connected clients'],['outbound','Outgoing connections'],['peers','Direct pairs']]) {
+    for (const view of ['inbound','outbound','peers']) {
       model.connectionView=view;
-      assert.equal(model.connectionTitle,title);
       assert(html.includes("selectConnections('" + view + "')"));
+      assert(html.includes(":aria-pressed=\"connectionView === '" + view + "'\""));
     }
-    assert.match(html,/<h2 id="dash-connections-title" x-text="connectionTitle">/);
+    assert.match(html,/<h2 id="dash-connections-title">Connections overview<\/h2>/);
     assert.match(html,/<section class="dash-section dash-connections" aria-labelledby="dash-connections-title">/);
-    assert.match(html,/<div class="dash-section-heading dash-connection-heading">\s*<h2 id="dash-connections-title"[^>]*>[^<]*<\/h2>\s*<\/div>\s*<div class="dash-connection-toolbar">/);
-    assert.match(html,/<div class="dash-heading-group">\s*<h2[^>]*>Traffic and load<\/h2>\s*<span[^>]*x-show="!metricsErr"[^>]*x-text="chart.caption"/);
+    assert.match(html,/<div class="dash-section-heading dash-connection-heading dash-section-header">\s*<h2 id="dash-connections-title">Connections overview<\/h2>[\s\S]*?<div class="dash-connection-toolbar">/);
+    assert.match(html,/<div class="dash-heading-group">\s*<h2[^>]*>Traffic and load<\/h2>\s*<span[^>]*x-show="!metricsErr && points.length<2"[^>]*x-text="chart.caption"/);
+    assert.match(html,/<select aria-label="History period"[^>]*:title="chart.caption"/);
     assert(!html.includes('dash-chart-footer'));
     assert(!html.includes('Accounted through the server'));
     assert(!html.includes('>Counters reset when the data-plane worker restarts.</p>'));
@@ -167,7 +190,8 @@ async function main() {
     const css=fs.readFileSync(path.join(__dirname,'../qeli/web-assets/dashboard.css'),'utf8');
     const layout=fs.readFileSync(path.join(__dirname,'../qeli/src/web/templates/layout.html'),'utf8');
     assert(layout.includes('data-page="{{page}}"'));
-    assert.match(css,/html\[data-theme=light\] \.panel-main\[data-page=dashboard\]\s*\{\s*background:var\(--bg-card\)/);
+    const ui=fs.readFileSync(path.join(__dirname,'../qeli/web-assets/ui.css'),'utf8');
+    assert.match(ui,/html\[data-theme=light\] \.panel-main\s*\{\s*background:var\(--bg-card\)/);
     assert(!css.includes('dash-chart-footer'));
     assert(!css.includes('.dash-refresh'));
     assert.match(css,/\.dash-limit\s*\{[^}]*width:1\.5rem; height:1\.25rem;[^}]*background:color-mix\(in srgb,var\(--qeli-warning\) 18%,var\(--bg-card\)\)/);
@@ -299,6 +323,64 @@ async function main() {
     await model.refresh();assert(model.listingError);assert.equal(model.connectionDisabled(profile),false);assert(model.deleteDisabled(profile));
     assert(model.connectionDisabled({...profile,connected:false}));
   });
+  await check('error-string bindings never leave available client, account or identity actions disabled', async () => {
+    const vm=require('node:vm');
+    const bindings=(html,match)=>[...html.matchAll(/<button\b[^>]*>/g)]
+      .filter(([tag])=>match.test(tag)).map(([tag])=>tag.match(/:disabled="([^"]+)"/)?.[1]);
+    const evaluate=(expression,scope)=>vm.runInNewContext(expression,scope);
+    // Alpine's boolean attribute binder removes disabled only for false,
+    // null or undefined. An empty error string still sets the attribute.
+    const profile={name:'fixture',connected:true,config_available:true,revision:'r1'};
+    const {model,html}=component('client.html','clientPage',{apiFetch:async url=>url==='api/client/profiles'
+      ?{ok:true,profiles:[profile],listing_error:null}
+      :{ok:true,raw:'[qeli]\nserver = fixture.invalid:443\n',revision:'r1'}});
+    await model.refresh();
+    const clientBindings=bindings(html,/@click="openEdit\(p.name\)"/);
+    assert.equal(clientBindings.length,1);
+    const disabled=clientBindings[0];
+    assert.equal(evaluate(disabled,{p:profile,listingError:model.listingError}),false);
+    assert.equal(evaluate(disabled,{p:{...profile,connected:false},listingError:''}),false);
+    assert.equal(evaluate(disabled,{p:{...profile,config_available:false},listingError:''}),true);
+    assert.equal(evaluate(disabled,{p:profile,listingError:'unavailable'}),true);
+    await model.openEdit(profile.name);
+    assert.equal(model.formOpen,true);assert.equal(model.form.revision,'r1');
+
+    const users=component('users.html','usersPage').html;
+    const userBindings=bindings(users,/@click="(?:bulkAction|runUserMenuAction)/)
+      .filter(value=>value!==undefined);
+    assert.equal(userBindings.length,5);
+    for(const expression of userBindings){
+      assert.equal(evaluate(expression,{saving:false,bulkBusy:false,loadError:''}),false);
+      assert.equal(evaluate(expression,{saving:false,bulkBusy:false,loadError:'unavailable'}),true);
+      assert.equal(evaluate(expression,{saving:false,bulkBusy:true,loadError:''}),true);
+    }
+    const config=component('config.html','configPage').html;
+    const rotation=bindings(config,/@click="rotateIdentity\(id.name\)"/);
+    assert.equal(rotation.length,1);
+    assert.equal(evaluate(rotation[0],{action:null,identityLoading:false,identityError:''}),false);
+    assert.equal(evaluate(rotation[0],{action:null,identityLoading:false,identityError:'unavailable'}),true);
+    assert.equal(evaluate(rotation[0],{action:'save',identityLoading:false,identityError:''}),true);
+  });
+  await check('outbound dashboard uses the shared profile badge and state-specific compact actions', () => {
+    const {model,html}=component('dashboard.html','dashboard');
+    const connected={name:'fixture',connected:true,revision:'r1',proto:'tcp',running_wire:{proto:'udp',mode:'fake-tls'}};
+    const stopped={name:'fixture',connected:false,revision:'r1',proto:'tcp',mode:'reality-tls',cleanup_error:''};
+    assert.equal(model.outboundProtocol(connected),'UDP');
+    assert.equal(model.outboundProtocol(stopped),'TCP');
+    assert.equal(model.outboundProtocol({...connected,running_wire:null}),'—','never guess the running protocol from saved configuration');
+    assert.equal(model.outboundActionDisabled(connected),false);
+    assert.equal(model.outboundActionDisabled(stopped),false);
+    assert.equal(model.outboundActionDisabled({...stopped,cleanup_error:'pending cleanup'}),true);
+    assert.equal(model.outboundActionDisabled({...stopped,config_available:false}),true);
+    model.outboundListingError='unavailable';
+    assert.equal(model.outboundActionDisabled(stopped),true);
+    assert.equal(model.outboundActionDisabled(connected),false);
+    model.outboundPending=['fixture'];
+    assert.equal(model.outboundActionDisabled(connected),true);
+    assert.match(html,/<button[^>]*x-show="p.connected"[^>]*btn-danger[^>]*qeli-row-icon[^>]*@click="changeOutbound\(p\)"[^>]*aria-label="Disconnect"/);
+    assert.match(html,/<button[^>]*x-show="!p.connected"[^>]*btn-success[^>]*qeli-row-icon[^>]*@click="changeOutbound\(p\)"[^>]*aria-label="Connect"/);
+    assert.match(html,/<a :href="outboundLink\(p.name\)" class="dash-profile-link qeli-profile-link"/);
+  });
   await check('shared status semantics distinguish unavailable, unknown and ready across panel pages', () => {
     const {model: transport}=component('transport.html','transportHealthPage');
     const {model: dashboard}=component('dashboard.html','dashboard');
@@ -341,15 +423,15 @@ async function main() {
   await check('backup restore requires an explicit mode, cancels on dismissal and guards navigation', async () => {
     const flush = () => new Promise(resolve => setImmediate(resolve));
     const fixture = () => {
-      const {model: shell, context: layout, html} = component('layout.html', 'app');
-      layout.CustomEvent = class { constructor(type, options) { this.detail = options.detail; } };
-      layout.window.dispatchEvent = event => shell.onConfirmRequest(event.detail);
       const posts = [];
-      const {model: dashboard} = component('dashboard.html', 'dashboard', {
-        qeliConfirm: layout.window.qeliConfirm,
+      const {model: shell, context: layout, html} = component('layout.html', 'app', {
+        window: {qeliT:s=>s,qeliTf:(s,...v)=>s.replace(/\{\}/g,()=>v.shift())},
         apiFetch: async (url, opts) => { posts.push([url, opts]); return {ok:true}; },
       });
-      return {shell, html, dashboard, posts};
+      layout.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options.detail; } };
+      layout.window.dispatchEvent = event => { if (event.type === 'qeli-confirm') shell.onConfirmRequest(event.detail); };
+      layout.qeliConfirm = layout.window.qeliConfirm;
+      return {shell, html, dashboard:shell, posts};
     };
     for (const [mode, url] of [[false, null], ['alternate', 'api/restore'], [true, 'api/restore?exact=1']]) {
       const {shell, dashboard, posts, html} = fixture();
@@ -662,12 +744,12 @@ async function main() {
     let writes=0,previews=0;const {model,context}=component('quickstart.html','quickstartPage',{restartServer:async()=>true,
       apiFetch:async(u,o)=>{
         if(o?.method){writes++;return {ok:true,profile:{name:'plain',bind:{address:'192.0.2.10',port:8447,transport:'tcp'}}};}
-        if(u.startsWith('api/config/quickstart/')){previews++;return {ok:true,profile:{name:'plain'}};}
+        if(u.startsWith('api/config/quickstart/')){previews++;return {ok:true,profile:{name:'plain',bind:{port:8447,transport:'tcp'}}};}
         return {ok:true,revision:'r1',config:{profiles:[{name:'plain',bind:{address:'192.0.2.10',port:8447,transport:'tcp'}},{name:'other',bind:{address:'192.0.2.11',port:8447,transport:'tcp'}}]}};
       }});
-    await model.quickStart(model.modes.find(m=>m.id==='plain'));assert.equal(previews,1);assert.equal(writes,1);
+    await model.quickStart(model.modes.find(m=>m.id==='plain'));await model.confirmLaunch();assert.equal(previews,1);assert.equal(writes,1);
     context.apiFetch=async(u,o)=>u.startsWith('api/config/quickstart/')?{ok:false,error:'wildcard conflict'}:{ok:true,revision:'r1',config:{profiles:[]}};
-    await model.quickStart(model.modes[0]);assert.equal(writes,1);assert.equal(model.qs.done,null);
+    await model.quickStart(model.modes[0]);await model.confirmLaunch();assert.equal(writes,1);assert.equal(model.qs.done,null);
   });
   await check('partial VPN block-list failure retains VPN snapshot while panel journal updates', async () => {
     const {model,context}=component('blocked.html','blockedPage',{apiFetch:async()=>({ok:true,vpn_available:false,vpn_error:'worker unavailable',blocked:{vpn:null,panel:[{ip:'192.0.2.1',unblock_in_secs:18}]}})});
@@ -795,7 +877,7 @@ async function main() {
     let input,removed=0,focused=0,selected=0,works=true;
     const {model}=component('client.html','clientPage',{navigator:{},document:{
       readyState:'loading',addEventListener(){},activeElement:{focus(){focused++;}},
-      body:{appendChild(value){input=value;}},createElement(){return {style:{},focus(){},select(){selected++;},remove(){removed++;}};},
+      body:{appendChild(value){input=value;value.parentNode=this;},removeChild(value){assert.equal(value,input);removed++;value.parentNode=null;}},createElement(){return {style:{},focus(){},select(){selected++;}};},
       execCommand(command){assert.equal(command,'copy');return works;},
     }});
     model.diagOpen=true;model.diagProfile={name:'fixture'};model.logText='shown fragment';

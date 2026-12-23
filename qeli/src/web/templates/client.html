@@ -1,12 +1,13 @@
-<div x-data="clientPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)" @qeli-polling-change.window="clientPollingChanged($event.detail.paused)">
+<div x-data="clientPage" @resize.window="positionOpenRowMenu($event)" @scroll.window.capture="positionOpenRowMenu($event)" @qeli-polling-change.window="clientPollingChanged($event.detail.paused)" @qeli-status-refresh-change.window="statusCadenceChanged($event.detail)">
   <div x-show="loadError" role="alert" class="qeli-notice" data-kind="error" x-text="loadError"></div>
   <div x-show="listingError" role="alert" class="qeli-notice" data-kind="warning" x-text="listingError"></div>
   <button class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" x-show="loadError || listingError" @click="load()" :disabled="loading">Reload</button>
 
-  <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
-    <div class="flex items-center gap-2">
+  <div class="qeli-section-head mb-4">
+    <div class="qeli-section-title">
+      <h2>Outbound profiles</h2>
       <div x-show="loading" class="w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
-      <span class="text-sm text-slate-500" x-text="(loaded && !loadError && !listingError && !snapshotPaused ? profiles.length : '—') + ' outbound profile(s)'"></span>
+      <span class="qeli-section-meta" x-text="loaded && !loadError && !listingError && !snapshotPaused ? profiles.length : '—'"></span>
     </div>
     <div class="flex flex-wrap gap-2">
       <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="openImport()">Import qeli:// link</button>
@@ -18,14 +19,13 @@
     </div>
   </div>
 
-  <div class="flex items-start gap-2.5 p-3 rounded-lg text-xs mb-4" style="background:var(--bg-2);border:1px solid var(--line);color:var(--txt-mut)">
-    <span class="qeli-icon qeli-icon-info w-3.5 h-3.5 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" aria-hidden="true"></span>
+  <div class="qeli-context-note mb-4">
+    <span class="qeli-icon qeli-icon-info w-3.5 h-3.5" aria-hidden="true"></span>
     <span>Outbound connections: this box dials out to other qeli servers (a client role). Add one by importing a qeli:// link, filling the form, or pasting a full INI config, then Connect.</span>
   </div>
 
   <div class="qeli-list-surface overflow-x-auto">
-    <div x-show="loaded && !loading && !loadError && !listingError && profiles.length === 0" class="py-16 text-center text-slate-600 text-sm">
-      <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 007.07 0l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.07 0l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
+    <div x-show="loaded && !loading && !loadError && !listingError && profiles.length === 0" class="qeli-empty">
       No client profiles yet — Import a qeli:// link or Add one manually.
     </div>
     <table role="table" aria-label="Client connections" class="qeli-table w-full responsive-table client-profile-table dui-table dui-table-sm" x-show="profiles.length > 0">
@@ -77,7 +77,7 @@
                         aria-haspopup="dialog" title="Diagnostics and log" aria-label="Details">
                   <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 12h4l3-7 4 14 3-7h4"/></svg><span class="record-action-text" aria-hidden="true">Details</span>
                 </button>
-                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost qeli-row-icon" @click="openEdit(p.name)" :disabled="p.config_available === false || listingError" title="Edit" aria-label="Edit">
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost qeli-row-icon" @click="openEdit(p.name)" :disabled="p.config_available === false || !!listingError" title="Edit" aria-label="Edit">
                   <span class="qeli-icon qeli-icon-edit w-3.5 h-3.5" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">Edit</span>
                 </button>
                 <button type="button" class="btn btn-ghost btn-sm row-menu-trigger dui-btn dui-btn-sm dui-btn-ghost qeli-row-icon"
@@ -121,7 +121,7 @@
           </div>
         </div>
         <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeDiagnostics()" :aria-label="qeliT('Close')" autofocus>
-          <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
         </button>
       </header>
       <div class="transport-detail-nav">
@@ -233,7 +233,7 @@
       <div class="qeli-dialog-header">
         <h3 id="qeli-client-import-title" class="text-base font-semibold text-white">Import qeli:// link</h3>
         <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeImport()" :disabled="importSaving" :aria-label="qeliT('Close')">
-          <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
         </button>
       </div>
       <div class="qeli-dialog-body space-y-4">
@@ -263,13 +263,13 @@
         <h3 id="qeli-client-editor-title" class="text-base font-semibold text-white" x-text="form.editing ? 'Edit profile' : 'Add client profile'"></h3>
         <div class="flex items-center gap-2">
           <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="toggleRaw()" :disabled="form.saving || formConverting" x-text="form.rawMode ? '↤ Form view' : 'Raw INI ↦'"></button>
-          <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeForm()" :aria-label="qeliT('Close')">
-            <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
+          <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeForm()" :disabled="form.saving || formConverting" :aria-label="qeliT('Close')">
+            <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
           </button>
         </div>
       </div>
 
-      <fieldset :disabled="form.saving" class="qeli-dialog-body space-y-4">
+      <fieldset :disabled="form.saving || formConverting" class="qeli-dialog-body space-y-4">
         <div>
           <label class="field-label">Name <span class="text-red-400">*</span></label>
           <input x-model="form.name" class="inp dui-input dui-input-sm" :disabled="form.editing" placeholder="home-relay">
@@ -390,8 +390,8 @@
       </fieldset>
 
       <div class="qeli-dialog-footer">
-        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeForm()">Cancel</button>
-        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="save()" :disabled="form.saving || saveUnconfirmed">Save</button>
+        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeForm()" :disabled="form.saving || formConverting">Cancel</button>
+        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="save()" :disabled="form.saving || formConverting || saveUnconfirmed">Save</button>
       </div>
     </div>
   </dialog>
@@ -403,17 +403,14 @@ function clientPage() {
     ...qeliRowMenu(),
     profiles: [], loading: false, loaded: false, loadError: '', timer: null,
     loadSequence: 0, pendingLoads: 0, destroyed: false, editorSequence: 0, connectTimers: [],
-    connectionPending: [], listingError: '', snapshotPaused: false,
+    connectionPending: [], listingError: '', snapshotPaused: false, requestedProfile: null,
     importSequence: 0, importSaving: false, importUnconfirmed: false, saveUnconfirmed: false,
     init() {
-      this.load().then(() => {
-        if (this.destroyed || this.loadError) return;
-        const name = new URLSearchParams(window.location?.search || '').get('profile');
-        const profile = this.profiles.find(p => p.name === name);
-        if (profile) this.openDiagnostics(profile);
-      });
-      this.timer = qeliPoll(async () => { await this.refresh(true); return !this.loadError; }, 5000);
+      this.requestedProfile = new URLSearchParams(window.location?.search || '').get('profile') || null;
+      this.load();
+      this.timer = qeliPoll(async () => { await this.refresh(true); return !this.loadError; }, qeliStatusRefreshMs());
     },
+    statusCadenceChanged(ms) { this.timer?.setCadence(ms); },
     destroy() {
       this.destroyed = true; this.loadSequence++; this.editorSequence++; this.importSequence++;
       this.logSequence++;
@@ -438,19 +435,7 @@ function clientPage() {
       const text=this.logText, name=this.diagProfile.name, sequence=this.logActionSequence;
       this.logCopying=true;this.logActionError='';this.logActionMessage='';
       try {
-        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
-        else {
-          // Non-HTTPS panels cannot use Clipboard API. Keep a user-initiated
-          // browser fallback without changing browser permissions or policies.
-          const previous=document.activeElement, input=document.createElement('textarea');
-          input.value=text;input.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;opacity:0';
-          try {
-            const dialog = this.$refs?.diagnosticDialog;
-            const container = dialog?.open ? dialog : document.body;
-            container.appendChild(input);input.focus();input.select();
-            if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
-          } finally { input.remove();previous?.focus?.({preventScroll:true}); }
-        }
+        if (!await qeliCopyText(text)) throw new Error('Clipboard unavailable');
         if(this.logActionCurrent(name,sequence))this.logActionMessage=this.qeliT('Shown log copied');
       } catch {
         if(this.logActionCurrent(name,sequence))this.logActionError=this.qeliT('Could not copy the log. Select the text and copy it manually.');
@@ -497,7 +482,7 @@ function clientPage() {
         if(this.logActionCurrent(name,sequence)){this.logDownloading=false;this.downloadController=null;}
       }
     },
-    formOpen: false,
+    formOpen: false, formBaseline:null,
     formConverting: false,
     onClientTransportChange() {
       if (this.form.proto !== 'udp') this.form.quic = false;
@@ -525,6 +510,7 @@ function clientPage() {
           if (next) this.diagProfile = next;
           else this.closeDiagnostics();
         }
+        this.resolveRequestedProfile();
       } catch (e) {
         if (!this.destroyed && sequence === this.loadSequence) this.loadError = e.message;
       } finally {
@@ -595,7 +581,18 @@ function clientPage() {
       const body = this.$refs?.diagnosticBody;
       if (body) body.scrollTop = 0;
     },
+    resolveRequestedProfile() {
+      const name = this.requestedProfile;
+      if (!name || this.destroyed) return;
+      if (this.diagOpen || this.formOpen || this.importOpen) { this.requestedProfile = null; return; }
+      const profile = this.profiles.find(p => p.name === name);
+      if (!profile && this.listingError) return; // a partial listing cannot prove absence
+      this.requestedProfile = null;
+      if (profile) this.openDiagnostics(profile);
+      else this.notify(qeliTf('Requested profile "{}" was not found.', name), 'warn');
+    },
     openDiagnostics(profile) {
+      this.requestedProfile = null;
       this.resetLogActions();
       this.diagProfile = profile;
       this.diagOpen = true;
@@ -720,8 +717,15 @@ function clientPage() {
       } finally { this.connectionPending = this.connectionPending.filter(value => value !== n); }
     },
 
-    closeImport() { if (!this.importSaving) this.importOpen=false; },
-    openImport() { this.editorSequence++; this.importSequence++; this.importSaving=false; this.importUnconfirmed=false; this.importLink=''; this.importName=''; this.importGateway=false; this.importOpen=true; },
+    importDraftChanged(){return this.importOpen && (!!this.importLink || !!this.importName || !!this.importGateway);},
+    formDraftChanged(){return this.formOpen && this.formBaseline!==null && qeliStamp(this.form,['saving','revision'])!==this.formBaseline;},
+    hasUnsavedChanges(){return this.formDraftChanged()||this.importDraftChanged()||this.form.saving||this.formConverting||this.importSaving;},
+    async closeImport() {
+      if(this.importSaving)return;
+      const sequence=this.importSequence;
+      if(await qeliMayDiscard(this.importDraftChanged()) && this.importOpen && sequence===this.importSequence && !this.importSaving)this.importOpen=false;
+    },
+    openImport() { this.requestedProfile = null; this.editorSequence++; this.importSequence++; this.importSaving=false; this.importUnconfirmed=false; this.importLink=''; this.importName=''; this.importGateway=false; this.importOpen=true; },
     async doImport() {
       if (this.destroyed || !this.importOpen || this.importSaving || this.importUnconfirmed) return;
       const sequence = this.importSequence;
@@ -831,16 +835,21 @@ function clientPage() {
         catch (error) { this.notify(error.message, 'error'); }
       }
     },
-    closeForm() { if (this.form.saving || this.formConverting) return; this.editorSequence++; this.formOpen = false; },
-    openCreate() { this.editorSequence++; this.saveUnconfirmed=false; this.form = this.blankForm(); this.formOpen = true; },
-    openRaw() {
+    async closeForm() {
+      if(this.form.saving||this.formConverting)return;
+      const owner=this.form, sequence=this.editorSequence;
+      if(await qeliMayDiscard(this.formDraftChanged()) && owner===this.form && sequence===this.editorSequence && !this.form.saving&&!this.formConverting){this.editorSequence++;this.formOpen=false;}
+    },
+    openCreate() { this.requestedProfile = null; this.editorSequence++; this.saveUnconfirmed=false; this.form = this.blankForm(); this.formBaseline=qeliStamp(this.form,['saving','revision']); this.formOpen = true; },
+    openRaw() { this.requestedProfile = null;
       this.editorSequence++;
       this.saveUnconfirmed=false;
       this.form = this.blankForm(); this.form.rawMode = true;
       this.form.raw = '[qeli]\nserver = vpn.example.com:443\nproto = tcp\nuser = \npass = \nkey = \nmode = fake-tls\nsni = www.microsoft.com\nipv6 = auto\n# allow_ipv4_leak = false\n# allow_ipv6_leak = false\n# dev = vpn0\n# mtu = 0\ngateway = false\n# route_local = false\n# kill_switch = false\n# dns = tunnel\n# autostart = false\n\n[logging]\nlevel = info\n';
+      this.formBaseline=qeliStamp(this.form,['saving','revision']);
       this.formOpen = true;
     },
-    async openEdit(n) {
+    async openEdit(n) { this.requestedProfile = null;
       const sequence = ++this.editorSequence;
       const r = await apiFetch(`api/client/profiles/${encodeURIComponent(n)}`);
       if (this.destroyed || sequence !== this.editorSequence) return;
@@ -848,7 +857,7 @@ function clientPage() {
       const f = this.blankForm(); f.editing = true; f.name = n; f.raw = r.raw || ''; f.revision = r.revision;
       try { this.parseIni(r.raw, f); }
       catch (error) { f.rawMode = true; this.notify(error.message, 'error'); }
-      this.form = f; this.formOpen = true;
+      this.form = f; this.formBaseline=qeliStamp(f,['saving','revision']); this.formOpen = true;
       this.saveUnconfirmed=false;
     },
     async save() {
@@ -900,5 +909,5 @@ function clientPage() {
     },
   };
 }
-document.addEventListener('alpine:init', () => Alpine.data('clientPage', clientPage));
+document.addEventListener('alpine:init', () => Alpine.data('clientPage', () => qeliManagedPage('client', clientPage())));
 </script>

@@ -56,6 +56,7 @@ async function run(component){
    restartServer:async()=>{throw Error('full restart required');},
   });
   await model.quickStart(model.modes.find(mode=>mode.id==='plain'));
+  await model.confirmLaunch();
   assert.equal(model.qs.done.profile,'plain');assert.equal(model.qs.done.ok,false);
   assert.equal(model.qs.done.restartError,'full restart required');
   assert.equal(events.at(-1)[1].type,'error');assert.match(events.at(-1)[1].msg,/full restart required/);

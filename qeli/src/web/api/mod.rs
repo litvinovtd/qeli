@@ -97,6 +97,14 @@ pub fn routes() -> Router<Arc<ServerState>> {
         // Host + tunnel metrics (dashboard observability)
         .route("/system", get(system::get_system))
         .route("/metrics", get(system::get_metrics))
+        .route(
+            "/statistics/settings",
+            get(system::statistics_settings).post(system::save_statistics_settings),
+        )
+        .route(
+            "/statistics/sessions/{username}",
+            get(system::statistics_sessions),
+        )
         .route("/transport/health", get(transport::health))
         .route("/transport/tcp", get(transport::tcp_diagnostics))
         .route("/transport/office-routes/preview", post(offices::preview))
@@ -180,6 +188,7 @@ pub fn routes() -> Router<Arc<ServerState>> {
         // Server control
         .route("/server/restart", post(control::restart))
         .route("/server/full-restart", post(control::full_restart))
+        .route("/server/restart-advisory", get(control::restart_advisory))
         // Off-box backup of /etc/qeli (config + users + identity) as a .tar.gz
         .route("/backup", get(backup::download_backup))
         // Restore /etc/qeli from an uploaded backup .tar.gz (reversible)

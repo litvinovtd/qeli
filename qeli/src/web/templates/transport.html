@@ -1,13 +1,22 @@
 <div class="transport-page" x-data="transportHealthPage" @qeli-language-change.window="languageChanged()"
      @qeli-polling-change.window="transportPollingChanged($event.detail.paused)"
+     @qeli-status-refresh-change.window="statusCadenceChanged($event.detail)"
      @visibilitychange.document="expireRecentSnapshot()" x-cloak>
   <div class="transport-overview">
+    <dl x-show="loaded" class="qeli-summary transport-summary">
+      <template x-for="item in summaryCards" :key="item.label">
+        <div>
+          <dt x-text="translate(item.label)" data-i18n-skip></dt>
+          <dd x-text="item.value" :class="item.highlight ? 'qeli-tone-warning' : ''" data-i18n-skip></dd>
+        </div>
+      </template>
+    </dl>
     <div class="transport-update" x-show="generatedAt">
       <span>Last update</span>
       <time :datetime="snapshotTime()" x-text="updatedAt()" data-i18n-skip></time>
     </div>
-    <button type="button" class="btn btn-ghost btn-sm ml-auto dui-btn dui-btn-sm dui-btn-ghost" @click="refresh()" :disabled="loading"
-            :aria-busy="loading">Refresh</button>
+    <button x-show="error || pollingPaused" type="button" class="btn btn-ghost btn-sm ml-auto dui-btn dui-btn-sm dui-btn-ghost" @click="refresh()" :disabled="loading"
+            :aria-busy="loading">Reload</button>
   </div>
 
   <div x-show="error" role="alert" class="qeli-notice" data-kind="error">
@@ -21,25 +30,16 @@
     <p>Configured profiles are shown, but their listeners and sessions cannot be verified.</p>
   </div>
 
-  <dl x-show="loaded" class="qeli-summary">
-    <template x-for="item in summaryCards" :key="item.label">
-      <div class="transport-summary-item">
-        <dt x-text="translate(item.label)" data-i18n-skip></dt>
-        <dd x-text="item.value" :class="item.highlight ? 'transport-number-warn' : ''" data-i18n-skip></dd>
-      </div>
-    </template>
-  </dl>
-
-  <section class="qeli-list-surface transport-list" aria-labelledby="transport-profiles-title">
-    <header class="transport-list-head">
-      <div class="transport-section-title">
+  <section class="transport-list" aria-labelledby="transport-profiles-title">
+    <header class="transport-list-head qeli-section-head">
+      <div class="qeli-section-title">
         <h2 id="transport-profiles-title">Profiles</h2>
-        <span class="transport-count" x-show="loaded && profiles.length" x-text="profileCount()" data-i18n-skip></span>
+        <span class="qeli-section-meta" x-show="loaded && profiles.length" x-text="profileCount()" data-i18n-skip></span>
       </div>
       <div class="panel-toolbar panel-filter-fields transport-filters" x-show="loaded && profiles.length">
-        <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp dui-input dui-input-sm" type="search"
+        <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp inp-compact panel-search dui-input dui-input-sm" type="search"
                placeholder="Search profiles" aria-label="Search profiles">
-        <select x-model="statusFilter" class="inp inp-fit dui-select dui-select-sm" aria-label="Filter by state">
+        <select x-model="statusFilter" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by state">
           <option value="all">All states</option>
           <option value="attention">Needs attention</option>
           <option value="active">Has active sessions</option>
@@ -59,57 +59,54 @@
       <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="resetFilters()">Reset filters</button>
     </div>
 
-    <div x-show="visibleProfiles.length" class="transport-profile-labels transport-profile-grid" aria-hidden="true">
-      <span>Profile</span><span>State</span><span>Sessions</span>
-      <span title="Pairs with a fresh direct UDP or TCP report in at least one direction">Direct pairs</span>
-      <span>Session traffic</span>
-    </div>
-    <ul class="transport-profiles" role="list">
+    <table x-show="visibleProfiles.length" class="transport-table qeli-table responsive-table dui-table" role="table" aria-labelledby="transport-profiles-title">
+      <thead><tr>
+        <th scope="col" class="tbl-th">Profile</th>
+        <th scope="col" class="tbl-th">Listener</th>
+        <th scope="col" class="tbl-th">State</th>
+        <th scope="col" class="tbl-th text-right">Sessions</th>
+        <th scope="col" class="tbl-th text-right" title="Pairs with a fresh direct UDP or TCP report in at least one direction">Direct pairs</th>
+        <th scope="col" class="tbl-th text-right">↓ To clients</th>
+        <th scope="col" class="tbl-th text-right">↑ From clients</th>
+        <th scope="col" class="tbl-th text-right">Losses (60 s)</th>
+      </tr></thead>
       <template x-for="profile in visibleProfiles" :key="profile.name">
-        <li class="transport-profile-row transport-profile-grid">
-          <div class="transport-profile-id">
-            <h3>
-              <button type="button" class="transport-profile-open qeli-link" aria-haspopup="dialog" @click="openDetails(profile)">
-                <span x-text="profile.name" data-i18n-skip></span>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                  <path d="m9 6 6 6-6 6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
+        <tbody class="transport-profile-group" :class="rowPriorityAlert(profile) ? 'has-alert' : ''" role="rowgroup">
+          <tr class="transport-profile-row" role="row">
+            <td class="tbl-td record-title" role="cell" data-label="Profile">
+              <button type="button" class="transport-profile-open qeli-profile-link" aria-haspopup="dialog" @click="openDetails(profile)">
+                <span class="badge dui-badge dui-badge-sm" :class="protocolClass(profile)" x-text="protocol(profile)" data-i18n-skip></span>
+                <strong x-text="profile.name" data-i18n-skip></strong>
               </button>
-            </h3>
-            <div class="transport-profile-address">
-              <span class="badge dui-badge dui-badge-sm" :class="protocolClass(profile)" x-text="protocol(profile)" data-i18n-skip></span>
-              <span class="qeli-address" x-text="endpoint(profile)" data-i18n-skip></span>
-            </div>
-          </div>
-          <div class="transport-profile-state">
-            <span class="qeli-state" :class="availabilityTone(profile)"><i class="qeli-dot" aria-hidden="true"></i><span x-text="availabilityLabel(profile)" data-i18n-skip></span></span>
-            <span class="qeli-caption qeli-muted block" x-show="availability(profile) === 'ready'" x-text="statusLabel(profileState(profile))" data-i18n-skip></span>
-            <span class="text-xs" x-show="profile.pending_restart">Pending restart</span>
-          </div>
-          <dl class="transport-row-count">
-            <dt class="transport-mobile-label">Sessions</dt>
-            <dd x-text="sessionMetric(profile.sessions)" data-i18n-skip></dd>
-          </dl>
-          <dl class="transport-row-count" title="Pairs with a fresh direct UDP or TCP report in at least one direction">
-            <dt class="transport-mobile-label">Direct pairs</dt>
-            <dd x-text="metric(profile.direct_pairs)" data-i18n-skip></dd>
-          </dl>
-          <dl class="transport-row-traffic">
-            <div><dt>To clients</dt><dd x-text="sessionMetric(profile.bytes_sent, true)" data-i18n-skip></dd></div>
-            <div><dt>From clients</dt><dd x-text="sessionMetric(profile.bytes_recv, true)" data-i18n-skip></dd></div>
-          </dl>
-          <div class="transport-row-alert" :data-severity="rowAlertSeverity(profile)"
-               x-show="priorityAlert(profile)">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" stroke-width="1.7"/><path d="M12 7v5m0 4h.01" stroke-width="2" stroke-linecap="round"/>
-            </svg>
-            <span x-text="rowAlertText(profile)" data-i18n-skip></span>
-            <span class="transport-more-alerts" x-show="attentionAlerts(profile).length > 1"
-                  x-text="extraAlerts(profile)" data-i18n-skip></span>
-          </div>
-        </li>
+            </td>
+            <td class="tbl-td qeli-address" role="cell" data-label="Listener" x-text="endpoint(profile)" data-i18n-skip></td>
+            <td class="tbl-td transport-profile-state" role="cell" data-label="State">
+              <div class="transport-state-line">
+                <span class="qeli-state" :class="availabilityTone(profile)"><i class="qeli-dot" aria-hidden="true"></i><span x-text="availabilityLabel(profile)" data-i18n-skip></span></span>
+                <span class="qeli-caption qeli-muted" x-show="availability(profile) === 'ready'" x-text="statusLabel(profileState(profile))" data-i18n-skip></span>
+              </div>
+              <span class="qeli-caption qeli-tone-warning block" x-show="profile.pending_restart" :title="translate('Saved profile settings differ from the running worker. Restart to apply them.')">Pending restart</span>
+            </td>
+            <td class="tbl-td text-right" role="cell" data-label="Sessions" x-text="sessionMetric(profile.sessions)" data-i18n-skip></td>
+            <td class="tbl-td text-right" role="cell" data-label="Direct pairs" x-text="metric(profile.direct_pairs)" data-i18n-skip></td>
+            <td class="tbl-td text-right" role="cell" data-label="↓ To clients" x-text="sessionMetric(profile.bytes_sent, true)" data-i18n-skip></td>
+            <td class="tbl-td text-right" role="cell" data-label="↑ From clients" x-text="sessionMetric(profile.bytes_recv, true)" data-i18n-skip></td>
+            <td class="tbl-td text-right" role="cell" :data-label="translate('Losses (60 s)')" :class="profileRecentDrops(profile) > 0 ? 'qeli-tone-warning' : ''" x-text="metric(profileRecentDrops(profile))" data-i18n-skip></td>
+          </tr>
+          <tr class="transport-alert-row" x-show="rowPriorityAlert(profile)" role="row">
+            <td class="tbl-td record-wide" colspan="8" role="cell">
+              <div class="transport-row-alert" :data-severity="rowAlertSeverity(profile)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" stroke-width="1.7"/><path d="M12 7v5m0 4h.01" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <span x-text="rowAlertText(profile)" data-i18n-skip></span>
+                <span class="transport-more-alerts" x-show="rowAttentionAlerts(profile).length > 1" x-text="extraAlerts(profile)" data-i18n-skip></span>
+              </div>
+            </td>
+          </tr>
+        </tbody>
       </template>
-    </ul>
+    </table>
   </section>
 
   <dialog class="qeli-dialog qeli-dialog-lg transport-details-dialog dui-card" x-ref="details" aria-labelledby="transport-details-title"
@@ -125,7 +122,7 @@
             </div>
           </div>
           <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeDetails()" :aria-label="qeliT('Close')" autofocus>
-            <span class="qeli-icon qeli-icon-close w-5 h-5" aria-hidden="true"></span>
+            <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
           </button>
         </header>
         <div class="transport-detail-nav">
@@ -263,7 +260,9 @@
               </template>
             </section>
           </div>
-          <div class="transport-detail-stack" x-show="detailView === 'configuration'">
+          <p class="transport-detail-note" role="status" x-show="detailView === 'configuration' && !detailConfigurationAvailable">Configuration unavailable</p>
+          <template x-if="detailView === 'configuration' && detailConfigurationAvailable">
+          <div class="transport-detail-stack">
             <section class="transport-detail-section">
               <h3>Tunnel and routing</h3>
               <dl class="diag-grid">
@@ -324,6 +323,7 @@
               </dl>
             </section>
           </div>
+          </template>
           <div class="transport-detail-stack" x-show="detailView === 'peers'">
             <p class="transport-detail-note" x-show="peerLoading && !peers" role="status">Loading direct peer status…</p>
             <div class="qeli-notice" data-kind="warning" x-show="!workerOk || peerError" role="status">
@@ -336,10 +336,10 @@
                 <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="openOfficeRoutes()">Subnet routes</button>
               </div>
               <dl class="diag-grid transport-peer-policy-grid">
-                <dt>Configured direct peers</dt><dd x-text="yesNo(selectedProfile.routing.peer_direct)"></dd>
+                <dt>Configured direct peers</dt><dd x-text="configuredPeerDirectLabel"></dd>
                 <dt>Worker direct peers</dt><dd x-text="peers ? yesNo(peers.enabled) : qeliT('Unavailable')"></dd>
                 <dt>Worker LAN routing</dt><dd x-text="peers ? yesNo(peers.lan_enabled) : qeliT('Unavailable')"></dd>
-                <dt>Configured cipher</dt><dd x-text="selectedProfile.routing.peer_direct_cipher"></dd>
+                <dt>Configured cipher</dt><dd x-text="configuredPeerCipherLabel"></dd>
                 <dt>Worker cipher</dt><dd x-text="peerCipherLabel()" data-i18n-skip></dd>
                 <dt>UDP observer</dt><dd x-text="peers && peers.observer_ready ? qeliT('Available') : qeliT('Unavailable')"></dd>
               </dl>
@@ -487,7 +487,7 @@ function transportHealthPage() {
     loadSequence: 0, pendingLoads: 0, destroyed: false,
     query: '', statusFilter: 'all', selectedName: null, generatedAt: 0, timer: null,
     recentDeadline: 0, recentExpiryTimer: null, pollingPaused: false,
-    detailView: 'overview', detailSequence: 0,
+    detailView: 'overview', detailSequence: 0, requestedProfile: null,
     peerSupported: '{{transportPeerSupported}}' !== 'false',
     officeAccounts: [], officeSelected: [], officePlan: null, officeError: '', officeMessage: '',
     officeLoading: false, officeBusy: false, officeRequest: 0,
@@ -502,16 +502,13 @@ function transportHealthPage() {
     fmt(value) { return window.fmt ? window.fmt(value) : String(value); },
     qeliT(value) { return window.qeliT ? window.qeliT(value) : value; },
     init() {
-      this.refresh().then(() => {
-        if (this.destroyed || this.error) return;
-        const query = new URLSearchParams(window.location?.search || '');
-        const profile = this.profiles.find(p => p.name === query.get('profile'));
-        if (!profile) return;
-        this.openDetails(profile);
-        if (query.get('view') === 'peers') this.selectPeers();
-      });
-      this.timer = qeliPoll(async () => { await this.refresh(true); await this.refreshPeers(true); return !this.error; }, 5000);
+      const query = new URLSearchParams(window.location?.search || '');
+      const requested = query.get('profile');
+      this.requestedProfile = requested ? {name:requested, peers:query.get('view') === 'peers'} : null;
+      this.refresh();
+      this.timer = qeliPoll(async () => { await this.refresh(true); await this.refreshPeers(true); return !this.error; }, qeliStatusRefreshMs());
     },
+    statusCadenceChanged(ms) { this.timer?.setCadence(ms); },
     destroy() {
       this.destroyed = true;
       this.loadSequence++;
@@ -545,6 +542,7 @@ function transportHealthPage() {
         this.error = '';
         if (background && this.pollingPaused) this.clearRecentSnapshot();
         else this.keepRecentSnapshot();
+        this.resolveRequestedProfile();
       } catch (error) {
         if (!this.destroyed && sequence === this.loadSequence) {
           this.error = error.message || 'Transport health is unavailable';
@@ -607,9 +605,19 @@ function transportHealthPage() {
       const alerts = this.attentionAlerts(profile);
       return alerts.find(alert => alert.severity === 'critical') || alerts[0] || null;
     },
-    rowAlertSeverity(profile) { return this.priorityAlert(profile)?.severity || ''; },
-    rowAlertText(profile) { return this.translate(this.priorityAlert(profile)?.message); },
-    extraAlerts(profile) { return '+' + this.number(Math.max(0, this.attentionAlerts(profile).length - 1)); },
+    rowAttentionAlerts(profile) {
+      // The state column already shows a pending restart. Preserve it for
+      // attention counts, filtering and the detailed profile view.
+      return this.attentionAlerts(profile).filter(alert =>
+        !(profile.pending_restart === true && alert.code === 'settings_pending' && alert.severity === 'warning'));
+    },
+    rowPriorityAlert(profile) {
+      const alerts = this.rowAttentionAlerts(profile);
+      return alerts.find(alert => alert.severity === 'critical') || alerts[0] || null;
+    },
+    rowAlertSeverity(profile) { return this.rowPriorityAlert(profile)?.severity || ''; },
+    rowAlertText(profile) { return this.translate(this.rowPriorityAlert(profile)?.message); },
+    extraAlerts(profile) { return '+' + this.number(Math.max(0, this.rowAttentionAlerts(profile).length - 1)); },
     priority(profile) {
       const alert = this.priorityAlert(profile);
       if (alert?.severity === 'critical' || profile.status === 'unavailable') return 3;
@@ -642,6 +650,10 @@ function transportHealthPage() {
           highlight:this.workerOk && Number.isFinite(recentDrops) && recentDrops > 0},
       ];
     },
+    profileRecentDrops(profile) {
+      return this.workerOk && this.recentSnapshotFresh() && Number.isFinite(profile.dropped_last_60s)
+        ? profile.dropped_last_60s : null;
+    },
     queueDepth(queue) { return this.number(queue.queued_packets) + ' / ' + this.number(queue.limit_packets); },
     queueWait(queue) {
       if (!queue.delivered_packets || !Number.isFinite(queue.wait_p95_upper_us)) return '—';
@@ -655,12 +667,34 @@ function transportHealthPage() {
       return wire.multipath_adaptive ? this.translate('Automatic') : this.translate('Enabled') + ' ×' + this.number(wire.max_streams);
     },
     get selectedProfile() { return this.profiles.find(profile => profile.name === this.selectedName) || null; },
+    get detailConfigurationAvailable() {
+      const p=this.selectedProfile;
+      return !!p && ['tunnel','routing','dns','wire','buffers','limits'].every(key=>p[key]&&typeof p[key]==='object'&&!Array.isArray(p[key])) && Array.isArray(p.dns.upstreams);
+    },
+    get configuredPeerDirectLabel() {
+      const enabled=this.selectedProfile?.routing?.peer_direct;
+      return typeof enabled==='boolean'?this.yesNo(enabled):this.qeliT('Unavailable');
+    },
+    get configuredPeerCipherLabel() { return this.selectedProfile?.routing?.peer_direct_cipher || this.qeliT('Unavailable'); },
     showDetailView(view) {
       this.detailView = view;
       const body = this.$refs?.detailsBody;
       if (body) body.scrollTop = 0;
     },
+    resolveRequestedProfile() {
+      const requested = this.requestedProfile;
+      if (!requested || this.destroyed) return;
+      this.requestedProfile = null;
+      const profile = this.profiles.find(p => p.name === requested.name);
+      if (!profile) {
+        this.$dispatch('notify', {msg:qeliTf('Requested profile "{}" was not found.', requested.name), type:'warn'});
+        return;
+      }
+      this.openDetails(profile);
+      if (requested.peers) this.selectPeers();
+    },
     openDetails(profile) {
+      this.requestedProfile = null;
       this.closeDetails();
       this.selectedName = profile.name;
       this.showDetailView('overview');
@@ -953,7 +987,15 @@ function transportHealthPage() {
       if (!endpoint.telemetry_supported) return qeliT('Client telemetry unavailable');
       if (!endpoint.report) return qeliT('Waiting for client report');
       const path = endpoint.report.path === 'server' ? qeliT('Server forwarding') : endpoint.report.path.toUpperCase();
-      const reason = this.peerLabel(endpoint.report.reason);
+      const shortReason = {
+        'udp:udp_verified':'Verified',
+        'tcp:udp_unavailable_tcp_verified':'Verified; UDP unavailable',
+        'udp:tcp_unavailable_udp_verified':'Verified; TCP unavailable',
+        'tcp:tcp_preferred':'Preferred',
+        'udp:udp_only':'Only allowed direct transport',
+        'tcp:tcp_only':'Only allowed direct transport',
+      }[endpoint.report.path + ':' + endpoint.report.reason];
+      const reason = shortReason ? qeliT(shortReason) : this.peerLabel(endpoint.report.reason);
       return (endpoint.report.stale ? qeliT('Stale report') + ' · ' : '') + path + ' · ' + reason;
     },
     peerLabel(status) {
@@ -981,5 +1023,5 @@ function transportHealthPage() {
     },
   };
 }
-document.addEventListener('alpine:init', () => Alpine.data('transportHealthPage', transportHealthPage));
+document.addEventListener('alpine:init', () => Alpine.data('transportHealthPage', () => qeliManagedPage('transport', transportHealthPage())));
 </script>

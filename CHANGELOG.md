@@ -8,6 +8,76 @@
 
 ### Русский
 
+- **Панель:** вкладка диагностики переработана в компактный список проверок
+  со статусами, временем последней проверки и пояснениями рядом с каждой
+  службой. Команды, ссылки и рекомендации располагаются у соответствующей
+  проблемы; отключённая запись статистики не считается ошибкой.
+- **Дашборд:** длинные периоды графика показывают фактическое выбранное окно
+  времени, пропуски и правильную шкалу выбранных средних значений или пиков.
+  Наведение, касание и клавиши со стрелками показывают курсор, дату, время и
+  значения ближайшего замера (среднее и пик для агрегированных интервалов).
+- **Панель:** унифицированы крестики закрытия, отключения, удаления полей
+  и очистки поиска. Вместо пересекающихся штрихов и текстового символа
+  используется единый цельный SVG-значок без наложений.
+- **Панель:** диагностика полного перезапуска вместо неопределённого
+  статуса показывает причину неудавшейся проверки Polkit, код завершения
+  при наличии и инструкции по устранению. Те же рекомендации доступны в
+  предупреждениях дашборда; неполная проверка не считается отказом в правах.
+- **Панель:** интервал обновления в шапке применяется также к спискам
+  пользователей, исходящих подключений, состояния транспорта и блокировок.
+  В интерактивном аудите исправлены булевы привязки элементов выдачи ссылки,
+  обработка некорректных дат API-токенов и неполных деталей транспорта.
+  Добавлены тесты в настоящем Alpine CSP и headless Chromium с фиктивным API.
+- **Дашборд:** время запуска службы Qeli отображается отдельно от аптайма
+  хоста. API метрик сообщает Unix-время запуска процесса или null, если
+  оно недоступно; перезапуск воркера не изменяет время запуска службы.
+  Пустой список входящих подключений оформлен текстом без отдельной иконки.
+- **Панель:** устранено бесконечное ожидание в диагностике настроек и
+  истории сессий пользователя из-за сравнения объектов Alpine. Ответы
+  теперь привязаны к поколению запроса; отменённые проверки не изменяют
+  новый диалог, частичная недоступность отображается с возможностью
+  повторной проверки.
+- **Панель:** исправлено ошибочное отключение редактирования исходящих
+  подключений, массовых операций с учётными записями и ротации ключей
+  идентичности при отсутствии ошибки загрузки. Реальные блокировки
+  при недоступности данных и выполнении операции сохранены.
+- **Дашборд:** исходящие подключения используют общие бейджи протоколов
+  и оформление названий профилей, компактные кнопки подключения и
+  отключения. В настройках увеличен зазор между значениями сроков
+  хранения статистики и стрелками числового поля.
+- **Панель:** единый внешний вид всех встроенных страниц и диалогов:
+  таблицы, фильтры, сортировка, пагинация и кнопки в светлой и тёмной темах.
+  Статус API-токенов, компактный список ключей идентичности, копирование
+  рядом с путём API-метода и отображение изменений «до → после» в журнале.
+  Настройки и резервные копии доступны из бокового меню; период статистики
+  выбирается непосредственно на графике. Локальный прокси предпросмотра
+  не входит в бинарник.
+- **Панель:** вкладки, фильтры, сортировка и пагинация сохраняются в рамках
+  вкладки браузера; единый механизм защищает несохранённые изменения и
+  отменяет устаревшие запросы чтения. В настройках добавлена диагностика
+  готовности VPN, прав перезапуска и хранилища статистики без изменения
+  прав или состояния служб.
+- **Пользователи:** история завершённых сессий с итоговым трафиком и
+  интервальная статистика из необязательного SQLite-хранилища. Учёт и
+  квоты не изменены; пропуски истории не считаются нулевым трафиком.
+- **Быстрый старт:** выбор основного порта в пределах 1–65535, сохранение
+  текущего/стандартного порта по умолчанию и повторная проверка
+  конфликтов слушателей в конфигурации перед записью.
+
+- **Панель:** в «Требует внимания» показывается подтверждённое отсутствие
+  разрешения на полный перезапуск и подходящая команда для администратора.
+  Проверка прав выполняется без перезапуска, с минутным серверным кэшем;
+  неизвестный результат не считается отказом. Права не выдаются автоматически.
+
+- **Статистика (операторские настройки):** отдельное необязательное локальное
+  хранилище SQLite, выключенное по умолчанию. Сохраняет историю нагрузки,
+  агрегаты метрик и учтённого трафика пользователей, а также итоговые байты
+  завершённых сессий с настраиваемыми сроками хранения. Текущий учёт трафика
+  и квоты остаются независимыми; отключение записи сохраняет старую историю.
+  Периоды графика (5/15 мин, 1/6/24 ч) доступны на дашборде, а резервные копии —
+  в настройках. Сессионная история диагностическая, не биллинговая:
+  записывается пакетами, только после включения.
+
 - **Дашборд:** выбор графиков ресурсов перенесён в компактное выпадающее
   меню над графиком. Переключение VPN/WAN/ресурсов не сдвигает график;
   переключатели CPU, RAM, диска и RSS в хедере сохранены.
@@ -95,6 +165,67 @@
   измерен коммит `355321ba`, а не итоговый бинарник 0.8.8.
 
 ### English
+
+- **Panel:** redesigned Settings diagnostics as a compact check list with
+  per-service statuses, last check time and contextual recovery guidance,
+  commands and links. Disabled statistics recording is a neutral status.
+- **Dashboard:** historical charts use the selected time window, explicit
+  gaps and a scale for the selected average or peak values. Hover, touch
+  and arrow keys inspect the nearest recorded point with a crosshair,
+  timestamp and values, including both statistics for aggregated intervals.
+- **Panel:** close, disconnect, field removal and search clear icons
+  use one filled SVG silhouette instead of overlapping strokes or text
+  glyphs.
+- **Panel:** full restart diagnostics now show the specific inconclusive
+  Polkit probe reason, exit code when available, and troubleshooting steps.
+  Dashboard advisories share the same guidance; an inconclusive probe is
+  not treated as a permission denial.
+- **Panel:** the header refresh interval also controls account, outbound
+  connection, transport status and block lists. Interactive audit fixes
+  boolean bindings in the sharing dialog, invalid API-token dates and
+  incomplete transport settings. Added real Alpine CSP and headless Chromium
+  tests with a synthetic API.
+- **Dashboard:** shows the Qeli service start time separately from host
+  uptime. The metrics API reports the process start as Unix time or null
+  when unavailable; worker restarts do not alter the service start time.
+  Empty inbound connections use the shared text-only status style.
+- **Panel:** fixed endless loading in Settings diagnostics and user session
+  history caused by comparing reactive Alpine objects. Request generations
+  isolate stale responses; cancelled checks cannot update a newer dialog
+  and partial failures allow retry.
+- **Panel:** fixed accidentally disabled outbound profile editing, account
+  bulk actions and identity key rotation when no load error exists. Genuine
+  unavailable-data and in-progress guards remain in effect.
+- **Dashboard:** outgoing connections use shared profile and protocol badge
+  styling, compact connect/disconnect actions, and the settings retention
+  fields leave more space between numbers and spinner controls.
+- **Panel:** unified styling of every embedded page and dialog, including
+  tables, filters, sorting, pagination and buttons in both themes. API-token
+  status, compact identity keys, endpoint copy controls and before/after
+  operation changes are now visible. Settings and backups are in the sidebar;
+  the graph has its own statistics range selector. Local preview proxy files
+  are not embedded in the binary.
+- **Panel:** session-scoped tabs, filters, sorting and pagination, a shared
+  unsaved-draft guard and cancellation of obsolete reads. Settings includes
+  read-only VPN readiness, restart authorization and statistics storage checks.
+- **Users:** completed-session traffic history and interval observations from
+  optional SQLite history. Existing accounting and quotas are unchanged;
+  missing history is not interpreted as zero traffic.
+- **Quick Start:** configurable primary listener port (1–65535), preserving
+  existing/preset ports by default and revalidating configured listener
+  conflicts before saving.
+
+- **Panel:** the attention section proactively reports a confirmed full-restart
+  authorization denial and the applicable administrator command. A cached,
+  read-only check distinguishes an inconclusive result from denial; it never
+  restarts the service or changes local permissions.
+
+- **Statistics:** optional local SQLite history (off by default), with
+  configurable retention for host metrics, user traffic aggregates and final
+  counters of completed sessions. Existing accounting and quotas are
+  independent. Turning recording off retains existing history. The dashboard
+  provides 5/15-minute and 1/6/24-hour ranges, and the new Settings dialog
+  includes backups. Session history is best-effort telemetry, not billing.
 
 - **Dashboard:** resource charts now use a compact overlay selector; switching
   VPN/WAN/resources keeps the graph in place, including the header shortcuts.
