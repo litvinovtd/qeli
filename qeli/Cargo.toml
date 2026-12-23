@@ -101,7 +101,9 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_ignored = "0.1"
-rusqlite = { version = "0.32.1", features = ["bundled"], optional = true }
+# Keep checked u64/i64 SQLite conversions and the statement cache. The default
+# wasm backend is not part of any supported server target.
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache", "fallible_uint"], optional = true }
 rand = "0.10"
 x25519-dalek = { version = "3", features = ["static_secrets", "getrandom", "zeroize"] }
 chacha20poly1305 = "0.11"

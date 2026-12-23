@@ -8,6 +8,32 @@
 
 ### Русский
 
+- **PMTU:** различаются подтверждённый ядром потолок физического пути и временное
+  снижение после EMSGSIZE без достоверного MTU. Подтверждённое ограничение сохраняется
+  на том же пути; временное снижение снимается только успешными пробами. Учитываются
+  ошибки первой отправки, периодических проб и асинхронного приёма; смена физического
+  маршрута сбрасывает прежние ограничения. Ручной размер остаётся верхним пределом,
+  а не разрешением отправлять пакеты поверх обнаруженного PMTU.
+- **UDP:** ограничены повторные попытки при ошибках приёма; после ошибки размера
+  GSO временно используется обычная отправка с ограниченной повторной проверкой.
+  Готовность сокета и подтверждённые сведения о MTU не теряются при fallback.
+- **Сервер:** согласованное перечитывание пользователей и групп выполняется вне
+  рабочих потоков с ограничением файла пользователей 16 МиБ. Журнал DHCP записывается
+  вне блокировки пула с откатом неудавшейся операции; ускорен поиск сессий и префиксов,
+  уточнено владение сокетами кандидатов. `QELI_USAGE_FILE` задаёт единый абсолютный
+  путь учёта для supervisor, воркеров, CLI и резервного копирования.
+- **Настройки Linux:** неявный адрес DNS-слушателя следует за адресом TUN-профиля;
+  NAT различает автоматический выбор интерфейса и явный `if:eth0`. Установочный
+  multiprofile-шаблон явно задаёт `firewall = managed`, `isolate_profiles = false`
+  и показывает исключение `inter_profile_allow` в комментарии, не меняя существующие INI.
+- **История статистики:** ограничены размер SQLite, WAL, расход свободного диска
+  и снимок учётных записей в IPC. Удаление старых данных освобождает страницы постепенно;
+  проблемы диагностической истории не подменяют авторитетный учёт трафика и квот.
+- **Зависимости и сборка:** SQLite обновлена через `rusqlite 0.41` / `libsqlite3-sys 0.39`
+  с исправлением RUSTSEC-2026-0459; синхронизированы lock-файл и оригинальные лицензии.
+  Тест APK использует закреплённый SDK VM302. Android-тест подтверждения импорта
+  проверяет настоящий диалог и его кнопки в языке Activity, независимо от окна SystemUI.
+
 - **Панель, итоги аудита:** сохранение точности VPN/WAN до агрегации,
   независимая загрузка текущих метрик и истории, защита настроек статистики
   от перезаписи устаревшим диалогом. История пользователей до 730 дней по
@@ -172,6 +198,33 @@
   измерен коммит `355321ba`, а не итоговый бинарник 0.8.8.
 
 ### English
+
+- **PMTU:** distinguish a kernel-confirmed physical-path ceiling from a temporary
+  reduction after EMSGSIZE without credible MTU evidence. A confirmed ceiling remains
+  on the same path; only successful probes lift a temporary reduction. Initial sends,
+  periodic probes and asynchronous receive errors retain their MTU evidence; changing
+  the physical route resets previous limits. A manual size is an upper bound, not
+  permission to send beyond the discovered PMTU.
+- **UDP:** bounded receive-error retries and a bounded GSO size-error backoff to
+  regular sends. Fallback preserves socket readiness and confirmed MTU evidence.
+- **Server:** coherent users/group reload runs off the worker threads with a 16 MiB
+  users-file limit. DHCP journal writes run outside the pool lock with rollback on
+  failure; session/prefix indexes and candidate socket ownership are improved.
+  `QELI_USAGE_FILE` provides one absolute accounting path shared by the supervisor,
+  workers, CLI and backup operations.
+- **Linux configuration:** an implicit DNS listener follows the profile TUN address;
+  NAT distinguishes automatic interface selection from explicit `if:eth0`. The
+  installation multiprofile template explicitly sets `firewall = managed` and
+  `isolate_profiles = false`, with a commented `inter_profile_allow` exception;
+  existing INI files are not changed.
+- **Statistics history:** bounded SQLite size, WAL, free-disk consumption and IPC
+  account snapshots. Expiry gradually reclaims pages; diagnostic history failures
+  do not replace authoritative traffic accounting or quotas.
+- **Dependencies and builds:** updated SQLite through `rusqlite 0.41` /
+  `libsqlite3-sys 0.39` to address RUSTSEC-2026-0459, with synchronized lock and
+  original licenses. The APK test uses the pinned VM302 SDK. Android import
+  confirmation tests inspect the real dialog and buttons in the Activity language,
+  independently of the active SystemUI accessibility window.
 
 - **Panel audit:** preserve VPN/WAN rate precision before aggregation;
   decouple live metrics from history; protect statistics settings against stale

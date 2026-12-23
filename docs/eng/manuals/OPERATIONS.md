@@ -336,6 +336,47 @@ identity key was really saved.
 
 ---
 
+### Accounting path: `QELI_USAGE_FILE`
+
+Authoritative lifetime counters and quotas are separate from diagnostic SQLite
+history; their default file is `/etc/qeli/usage.json`. `QELI_USAGE_FILE` accepts
+an absolute file path, not a directory; an empty value retains the default.
+The supervisor, workers, CLI and backup operations must receive the same value.
+A new empty file does not restore existing quotas.
+
+For a `.deb` installation, an existing file can be moved into private state
+storage. First stop the service and retain a backup; never move it while writers
+are running. Then, as an administrator:
+
+```bash
+sudo systemctl stop qeli
+sudo install -d -o qeli -g qeli -m 0700 /etc/qeli/accounting
+sudo install -o qeli -g qeli -m 0600 /etc/qeli/usage.json /etc/qeli/accounting/usage.json
+sudo systemctl edit qeli
+```
+
+Add this drop-in:
+
+```ini
+[Service]
+Environment=QELI_USAGE_FILE=/etc/qeli/accounting/usage.json
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl start qeli
+sudo env QELI_USAGE_FILE=/etc/qeli/accounting/usage.json qeli check-config --config /etc/qeli/server.conf
+```
+
+The final command validates configuration, not accounting preservation: separately
+compare previous counters and quotas in the panel. Pass the variable to manual
+CLI operations too. For a different path, check ownership, permissions and the
+service sandbox. This example stays within `/etc/qeli` to preserve portable panel
+backups. An active accounting file outside that tree blocks ordinary backup:
+Qeli refuses an incomplete archive without quotas. A custom external location
+requires a separate consistent backup/restore plan. Remove the old file only
+after verifying the migration and backup.
+
 ## 5. Firewall: what to open
 
 The minimum is **the port of each enabled profile** (`bind.port`, with the right protocol)

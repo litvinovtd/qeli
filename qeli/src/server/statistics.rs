@@ -994,6 +994,22 @@ fn prune_history(tx: &Transaction<'_>, s: Settings, t: u64) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn sqlite_counter_conversions_remain_checked() {
+        let c = Connection::open_in_memory().unwrap();
+        let maximum = i64::MAX as u64;
+        let stored: u64 = c.query_row("SELECT ?1", [maximum], |r| r.get(0)).unwrap();
+        assert_eq!(stored, maximum);
+        assert!(c
+            .query_row("SELECT -1", [], |r| r.get::<_, u64>(0))
+            .is_err());
+        c.execute("CREATE TABLE counters(value INTEGER NOT NULL)", [])
+            .unwrap();
+        assert!(c
+            .execute("INSERT INTO counters VALUES(?1)", [u64::MAX])
+            .is_err());
+    }
+
     fn point(t: u64, cpu: f64) -> Point {
         Point {
             t,

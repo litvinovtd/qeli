@@ -13,7 +13,8 @@ commits, but the local jemalloc gate stayed green and nobody looked at CI):
                  32-bit clients compile. Needs `gh` authenticated.
   2. 32-bit    — optional belt-and-suspenders: cross-build the mipsel + armv7
                  router client on the lab, independent of CI. Runs only when
-                 QELI_LAB_PASS is set; host from QELI_LAB_SERVER (default .10).
+                 the build VM SSH key is available; host from QELI_LAB_BUILD
+                 (default VM302, 192.168.50.81).
                  Builds a private immutable Git snapshot with the common pinned
                  router recipe, then verifies artifact SHA256 and static target ELF.
                  Dirty source/recipe inputs fail before SSH; no artifacts are published.
