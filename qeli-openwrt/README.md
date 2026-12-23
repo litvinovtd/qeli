@@ -883,9 +883,26 @@ SDK и глобальные настройки не изменялись.
 feed. CI точного среза, проверки архитектур и строгая проверка архива обязательны.
 
 
-### 0.8.8 candidate source pin after dependency and CI fixes
+### 0.8.8 candidate source pin after scoped license-policy review
 
-The feed pins `6bdbd062a590567fb57cd10c30d91a2696070192`, preserving the core
+The feed pins `f5e4f437401bb07edba8c8d18ff1283902f8c1e2`, adding only the reviewed
+`foldhash 0.2.0` Zlib policy exception and changelog clarification to the previous
+candidate; compiled core inputs are unchanged. Two actual SDK 24.10.4 Git exports
+through distinct private mirror URLs produced the same `qeli-0.8.8.tar.zst`
+(37,615,078 bytes), SHA-256
+`839fc4174d87877ab831032ad9c139d7de9961385cd85f285e783c2fc89a0223`.
+SDK `prepare` matched all 4,014 tracked files with the pinned full commit.
+The public source URL is unchanged. This qualifies source export/prepare only,
+not SDK compilation, an IPK or physical router behavior.
+
+Новый pin включает только узкое разрешение лицензии `foldhash 0.2.0` и пояснение
+ченджлога; компилируемые исходники ядра не менялись. Два реальных SDK-экспорта
+совпали, `prepare` сверил 4014 файлов с закреплённым коммитом. Публичный URL прежний.
+Это проверка исходного архива, а не SDK/IPK-сборки или физического роутера.
+
+### Previous 0.8.8 candidate source pin after dependency and CI fixes
+
+The feed previously pinned `6bdbd062a590567fb57cd10c30d91a2696070192`, preserving the core
 audit fixes and adding the SQLite update and CI feature-matrix fixes. Two actual
 SDK 24.10.4 Git exports through distinct private mirror URLs produced the same
 `qeli-0.8.8.tar.zst` (37,611,235 bytes), SHA-256
@@ -895,7 +912,7 @@ This verifies source export and preparation, not SDK compilation, an IPK or a
 physical router. The public source URL is unchanged; the pinned `qeli/` tree
 must match the release candidate.
 
-Рецепт закреплён на срезе с обновлением SQLite и исправлениями CI, сохранившем
+Прежний рецепт закреплял срез с обновлением SQLite и исправлениями CI, сохранивший
 доработки ядра. Два реальных экспорта SDK дали одинаковый архив; `prepare`
 сверил 4014 файлов с полным закреплённым коммитом. Это проверка исходного архива,
 а не SDK/IPK-сборки или физического роутера. Публичный URL прежний, дерево `qeli/`
