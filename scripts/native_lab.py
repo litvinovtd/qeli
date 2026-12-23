@@ -12,16 +12,29 @@ from typing import Any, Iterable
 
 from native_repro import atomic_write_bytes, sha256_bytes, sha256_file
 from ssh_command import run_ssh_command
+from lab_common import LAB_BUILD, ssh_credentials
+
+LAB_TOOLS = os.environ.get("QELI_LAB_TOOLS", "/opt/qeli-release-dev-083-20261021/tools")
+
+def native_environment() -> str:
+    if not LAB_TOOLS.startswith("/") or ".." in LAB_TOOLS.split("/"):
+        raise ValueError("QELI_LAB_TOOLS must be an absolute remote toolchain directory")
+    cargo = shlex.quote(LAB_TOOLS + "/cargo")
+    rustup = shlex.quote(LAB_TOOLS + "/rustup")
+    zig = shlex.quote(LAB_TOOLS + "/zig-linux-x86_64-0.13.0")
+    return (f"export CARGO_HOME={cargo} RUSTUP_HOME={rustup} PATH={cargo}/bin:{zig}:$PATH; "
+            "export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true}; ")
 
 
 class LabConnection:
     """Small checked-command wrapper around a Paramiko-compatible SSH client."""
 
-    def __init__(self, client: Any):
+    def __init__(self, client: Any, environment: str = ""):
         self.client = client
+        self.environment = environment
 
     def run(self, command: str, timeout: int = 2400) -> tuple[str, int]:
-        output, status = run_ssh_command(self.client, command, timeout)
+        output, status = run_ssh_command(self.client, self.environment + command, timeout)
         return output.strip(), status
 
     def checked(self, command: str, label: str, timeout: int = 2400) -> str:
@@ -50,10 +63,10 @@ def connect_lab(host: str, user: str, password: str) -> LabConnection:
         client.connect(
             host,
             username=user,
-            password=password,
             timeout=20,
             look_for_keys=False,
             allow_agent=False,
+            **ssh_credentials(host, password),
         )
     except Exception as error:
         if client is not None:
@@ -62,7 +75,7 @@ def connect_lab(host: str, user: str, password: str) -> LabConnection:
             except Exception:
                 pass  # Preserve the original connection failure.
         raise RuntimeError(f"cannot connect to native build lab {host}: {error}") from error
-    return LabConnection(client)
+    return LabConnection(client, native_environment())
 
 
 def first_line(output: str) -> str:
@@ -75,7 +88,7 @@ def installed_cargo_package(connection: LabConnection, package: str) -> str:
     if not re.fullmatch(r"[a-z0-9-]+", package):
         raise ValueError(f"invalid cargo package name: {package!r}")
     output = connection.checked(
-        "export PATH=/root/.cargo/bin:$PATH; "
+        ""
         f"cargo install --list | grep -m1 '^{package} v'",
         f"{package} inventory probe",
     )
@@ -106,14 +119,14 @@ def ensure_rust_targets(
     ):
         raise ValueError("Rust targets must be non-empty validated triples")
     command = (
-        "export PATH=/root/.cargo/bin:$PATH; "
+        ""
         f"rustup target list --toolchain {toolchain} --installed"
     )
     installed = set(connection.checked(command, "Rust target inventory").splitlines())
     missing = [target for target in required if target not in installed]
     if missing:
         connection.checked(
-            "export PATH=/root/.cargo/bin:$PATH; "
+            ""
             f"rustup target add --toolchain {toolchain} {' '.join(missing)}",
             "install pinned Rust targets",
             timeout=1200,

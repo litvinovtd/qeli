@@ -40,7 +40,7 @@ class PreflightTests(unittest.TestCase):
                  "commit", "--quiet", "-m", message, *args)
 
     def execute(self, change=None, phase="ci", credential="", errors=None, cert_error=None,
-                snapshot_commit=None, report_commit=None, close_error=None):
+                snapshot_commit=None, report_commit=None, close_error=None, ssh_key=False):
         events = []
         def event(name):
             events.append(name)
@@ -91,7 +91,10 @@ class PreflightTests(unittest.TestCase):
         ast.fix_missing_locations(tree)
         namespace = {"__file__": str(path), "__name__": "audit_fixture"}
         output = io.StringIO()
-        with patch.dict(os.environ, {"QELI_LAB_PASS": credential}, clear=False), \
+        key = self.root / ".git" / "fixture-key"
+        if ssh_key:
+            key.write_text("fixture")
+        with patch.dict(os.environ, {"QELI_LAB_PASS": credential, "QELI_LAB_SSH_KEY": str(key)}, clear=False), \
              patch.object(release_ci_gate, "check_release_ci", side_effect=ci), \
              patch.object(openwrt_source_gate, "check_openwrt_source", side_effect=source), \
              patch.object(native_lab, "connect_lab", connect), \
@@ -112,6 +115,13 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(rc, 0, text)
         self.assertEqual(events, ["ci", "source", "certification", "versions"])
         connect.assert_not_called()
+
+    def test_ssh_key_enables_build_gate_without_password(self):
+        rc, text, events, connect, connection = self.execute(ssh_key=True)
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(events, ["ci", "lab", "source", "certification", "versions"])
+        connect.assert_called_once_with(*native_lab.LAB_BUILD, "")
+        connection.close.assert_called_once()
 
     def test_commit_change_after_ci_refuses_before_other_gates(self):
         rc, text, events, _, _ = self.execute(change=lambda: self.git("checkout", "--quiet", self.second))

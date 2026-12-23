@@ -57,7 +57,7 @@ def verify_router_release(connection, repo_root, snapshot=None):
     restrict_router_crate_types(connection.client, remote)
     results = []
     for arch, target in TARGETS.items():
-        command = "export PATH=/root/.cargo/bin:$PATH; " + router_build_command(remote, target)
+        command = router_build_command(remote, target)
         row = {"arch": arch, "target": target, "command": command}
         try:
             output, rc = connection.run(command, timeout=1800)

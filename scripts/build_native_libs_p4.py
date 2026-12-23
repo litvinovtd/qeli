@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reproducibly rebuild and pull the Windows/macOS whole-client native cores.
 
-The .10 lab receives the exact clean local qeli source, then builds each artifact twice in
+The build VM receives the exact clean local qeli source, then builds each artifact twice in
 independent target directories. Nothing is pulled unless A and B are byte-identical and the
 required Reality, whole-client and Windows peer firewall exports are present. The final pull writes both
 the canonical and client-consumed copies and records evidence for provenance.py.
@@ -48,8 +48,9 @@ LOCAL_QELI = REPO / "qeli"
 REMOTE_SOURCE = f"{REPRO_BUILD_ROOT}/desktop-source"
 REMOTE_BUILD_ROOT = REPRO_BUILD_ROOT
 REMOTE_MACHO_REPRO = f"{REMOTE_BUILD_ROOT}/macho_repro.py"
-RCODESIGN = "/usr/local/bin/rcodesign"
-HOST = ("10.66.116.10", os.environ.get("QELI_LAB_USER", "root"))
+from native_lab import LAB_BUILD, LAB_TOOLS
+RCODESIGN = f"{LAB_TOOLS}/cargo/bin/rcodesign"
+HOST = (LAB_BUILD[0], os.environ.get("QELI_LAB_USER", LAB_BUILD[1]))
 WIN_TARGET = "x86_64-pc-windows-gnu"
 MAC_TARGET = "universal2-apple-darwin"
 EXPECTED_REALITY_EXPORTS = "6"
@@ -77,7 +78,7 @@ ARTIFACTS = {
 
 
 def inventory(client: LabConnection, toolchain: str) -> dict[str, str]:
-    path = "export PATH=/root/.cargo/bin:$PATH; "
+    path = ""
     rustc = first_line(client.checked(f"{path}rustc +{toolchain} --version", "rustc probe"))
     cargo = first_line(client.checked(f"{path}cargo +{toolchain} --version", "cargo probe"))
     zig = first_line(client.checked(f"{path}zig version", "Zig probe"))
@@ -186,7 +187,7 @@ def build_pass(
         f"create build pass {pass_name}",
     )
     common = (
-        "export PATH=/root/.cargo/bin:$PATH; "
+        ""
         f"export SOURCE_DATE_EPOCH={source_date_epoch}; "
         "export CARGO_INCREMENTAL=0; "
         "export CARGO_PROFILE_RELEASE_PANIC=unwind; "
