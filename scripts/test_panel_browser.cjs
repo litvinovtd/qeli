@@ -792,6 +792,12 @@ async function interact(page,name) {
     await click(page,"view = 'policy'");await click(page,"view = 'blocks'");
   }else if(name==='api_access'){
     assert.match(await page.locator('time').last().innerText(),/Unknown time/);
+    await click(page,'openCreate()');
+    await page.locator('.api-token-form input[type="date"]').waitFor({state:'visible'});
+    const tokenControls=page.locator('.api-token-form :is(input, select, button):visible');
+    const heights=await tokenControls.evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().height));
+    assert.deepEqual(heights,Array(6).fill(32),'Token fields and actions must use the compact panel height');
+    await click(page,'cancelCreate()');
     await click(page,'showMethods()');
     await page.waitForFunction(count=>document.querySelectorAll('.api-method-button').length===count,catalog.length);
     const apiAudit=await page.evaluate(()=>{

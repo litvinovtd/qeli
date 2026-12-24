@@ -855,7 +855,6 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
 .api-token-expiry-note{ flex-basis:100%; color:var(--txt-mut); font-size:.8125rem; }
 .api-token-field input,.api-token-field select{ min-width:0; }
 .api-actions{ display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; }
-:root .api-token-form .dui-btn{ height:var(--qeli-field-height); min-height:var(--qeli-field-height); }
 .api-secret,.api-notice{
   display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.65rem 1rem;
   margin:.6rem 0; padding:.6rem .8rem; border:1px solid var(--line); border-radius:var(--qeli-field-radius);

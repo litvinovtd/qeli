@@ -24,11 +24,11 @@
     <form class="api-token-form" x-show="creating" @submit.prevent="mutate('POST', name.trim())">
       <label class="api-token-field">
         <span>Token name</span>
-        <input x-ref="tokenName" class="inp dui-input dui-input-sm" x-model="name" maxlength="64" placeholder="automation" autocomplete="off" :disabled="busy || tokenUnconfirmed" required>
+        <input x-ref="tokenName" class="inp inp-compact dui-input dui-input-sm" x-model="name" maxlength="64" placeholder="automation" autocomplete="off" :disabled="busy || tokenUnconfirmed" required>
       </label>
       <label class="api-token-field api-token-field-compact">
         <span>Access</span>
-        <select class="inp dui-select dui-select-sm" x-model="scope" :disabled="busy || tokenUnconfirmed">
+        <select class="inp inp-compact dui-select dui-select-sm" x-model="scope" :disabled="busy || tokenUnconfirmed">
           <option value="monitoring">Monitoring only</option>
           <option value="vpn_operator">VPN operator</option>
           <option value="admin">Administrator</option>
@@ -37,11 +37,11 @@
       <div class="api-token-field api-token-expiry-field">
         <label for="api-token-expiry-mode">Token lifetime</label>
         <div class="api-token-expiry-controls">
-          <select id="api-token-expiry-mode" class="inp dui-select dui-select-sm" x-model="expiryMode" :disabled="busy || tokenUnconfirmed">
+          <select id="api-token-expiry-mode" class="inp inp-compact dui-select dui-select-sm" x-model="expiryMode" :disabled="busy || tokenUnconfirmed">
             <option value="date">Until a date</option>
             <option value="unlimited">No expiry</option>
           </select>
-          <input class="inp dui-input dui-input-sm" type="date" x-model="expiryDate" :min="todayDate()"
+          <input class="inp inp-compact dui-input dui-input-sm" type="date" x-model="expiryDate" :min="todayDate()"
                  x-show="expiryMode === 'date'" :disabled="expiryMode !== 'date' || busy || tokenUnconfirmed" :required="expiryMode === 'date'"
                  aria-label="Expiration date" aria-describedby="api-token-expiry-note">
         </div>
