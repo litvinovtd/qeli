@@ -57,6 +57,9 @@ default = ["server", "client"]
 # Every server build includes session roaming: shipped profiles and Quick Start enable it.
 server = ["dep:regex", "dep:ring", "dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:rcgen", "dep:axum", "dep:axum-server", "dep:qrcode", "dep:tokio-util", "dep:rusqlite", "tokio/fs", "experimental-roaming"]
 client = []
+# Reuse the Linux server record backend in supported client builds. It preserves
+# the wire format and authentication checks; portable/MIPS clients keep RustCrypto.
+native-record-aead = ["dep:ring"]
 # Standard standalone and FFI clients carry the same roaming state machine. Runtime
 # capability negotiation still falls back safely on unsupported platforms and peers.
 client-bin = ["client", "experimental-roaming"]

@@ -27,6 +27,15 @@ class Connection:
         raise AssertionError(command)
 
 class RouterToolchainTests(unittest.TestCase):
+    def test_native_record_provider_only_on_qualified_arm64_target(self):
+        self.assertEqual(policy.router_client_features("aarch64-unknown-linux-musl"),
+                         "client-bin,experimental-peer-client,native-record-aead")
+        self.assertEqual(policy.router_client_features("mipsel-unknown-linux-musl"), "client-bin")
+        for target in ["armv7-unknown-linux-musleabihf", "x86_64-unknown-linux-musl"]:
+            self.assertEqual(policy.router_client_features(target), "client-bin,experimental-peer-client")
+        with self.assertRaises(ValueError):
+            policy.router_client_features("unknown")
+
     def invoke(self, connection, targets=("aarch64-unknown-linux-musl",)):
         client = Mock()
         with patch.object(policy,"LabConnection",return_value=connection) as lab:

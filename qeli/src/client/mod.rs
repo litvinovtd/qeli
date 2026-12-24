@@ -2361,6 +2361,7 @@ impl ClientStatusReporter {
                 "rx_packets": counters.rx_packets.load(portable_atomic::Ordering::Relaxed),
                 "rx_bytes": counters.rx_bytes.load(portable_atomic::Ordering::Relaxed),
                 "udp_kernel_drops": udp.kernel_drops,
+                "udp_mux_inplace_records": udp.mux_inplace_records,
                 "udp_internal_drops": udp.internal_drops,
                 "udp_drops_pool_exhausted": udp.pool_exhausted_drops,
                 "udp_drops_queue_full": udp.queue_full_drops,
@@ -13438,6 +13439,8 @@ pub(crate) async fn run_udp_tunnel(
 
     let mut unsupported_inner_drops = 0u64;
     let mut result = Ok(());
+    // Diagnostic opt-out keeps the old receive path available for same-binary A/B.
+    let udp_mux_inplace = std::env::var("QELI_UDP_RX_INPLACE").as_deref() != Ok("0");
     'udp: loop {
         // A sender may have lowered its budget while retrying EMSGSIZE. Publish
         // the change before accepting a probe ACK or building another record.
@@ -14717,6 +14720,21 @@ pub(crate) async fn run_udp_tunnel(
                         // carrier datagrams suppress reconnect indefinitely.
                         last_activity = tokio::time::Instant::now();
                         last_rx_inst = last_activity;
+                        let mut single_mux_packet = false;
+                        if udp_mux_inplace {
+                            if let Some(reassembler) = udp_rx_recordizer.as_mut() {
+                                match reassembler.decode_single_whole_in_place(record.as_vec_mut()) {
+                                    Ok(single) => single_mux_packet = single,
+                                    Err(error) => {
+                                        log::debug!("UDP recordizer decode error: {error}");
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        if single_mux_packet {
+                            runtime_counters.udp.mux_inplace_records.fetch_add(1, Ordering::Relaxed);
+                        }
                         #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                         let eligible_peer = if receive_is_draining { &None } else { &peer_consent };
                         #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
@@ -14746,7 +14764,10 @@ pub(crate) async fn run_udp_tunnel(
                             }
                             continue;
                         }
-                        if let Some(reassembler) = udp_rx_recordizer.as_mut() {
+                        if let Some(reassembler) = udp_rx_recordizer
+                            .as_mut()
+                            .filter(|_| !single_mux_packet)
+                        {
                             if record.is_empty() {
                                 continue;
                             }

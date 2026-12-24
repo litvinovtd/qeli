@@ -418,6 +418,18 @@ See [Q31 audit](../reports/audit-0.8.2/AUDIT-Q31-OPENWRT-CONTROLS.md).
 
 ## Release build checks
 
+The `scripts/router_toolchain.py` recipe enables `native-record-aead` for
+`aarch64-unknown-linux-musl`. It reuses the existing Linux server record backend;
+the packet format and authentication checks are unchanged. Other architectures
+keep the existing portable backend. Ordinary `cargo build` and SDK builds do
+not automatically enable this feature.
+
+This reduces CPU cost; it does not guarantee zero UDP drops. Under load, check
+UDP socket receive overflows, internal queues and reassembly separately. A
+receiver running on the router itself consumes its CPU and does not replace
+a test with an external LAN client. TUN MTU and the outer UDP payload budget
+are independent; the server TUN MTU can also limit download segment size.
+
 Maintainer Zig builds and router CI use `scripts/router_zig.py` with the pinned
 native Zig. The adapter removes only the ignored `-Wl,-O1` linker option, including
 in rustc response files. Rust optimization, fat LTO, linker diagnostics and exit

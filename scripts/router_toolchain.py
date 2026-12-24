@@ -41,7 +41,13 @@ def router_client_features(target):
         raise ValueError("unsupported router build target")
     # The peer TLS backend supports the ARM and x86 targets. Keep the
     # existing standalone relay path on little-endian MIPS.
-    return "client-bin" if TARGETS[target] else "client-bin,experimental-peer-client"
+    features = "client-bin" if TARGETS[target] else "client-bin,experimental-peer-client"
+    # Qualified on the ARM64 Linux router: reuse the existing server record
+    # provider without changing the protocol. Other architectures stay portable
+    # until their cross builds and runtime measurements have been qualified.
+    if target == "aarch64-unknown-linux-musl":
+        features += ",native-record-aead"
+    return features
 
 def _toolchain_present(inventory, pin):
     return any(line.split() and (line.split()[0] == pin or
