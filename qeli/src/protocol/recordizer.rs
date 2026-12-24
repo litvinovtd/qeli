@@ -5,8 +5,10 @@
 //! share one record and one packet may span several records. The mux marker and
 //! headers are therefore encrypted and add no visible wire signature.
 
+use portable_atomic::{AtomicU64, Ordering};
 use rand::RngExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const MAGIC: &[u8; 4] = b"QRM1";
@@ -102,6 +104,25 @@ impl RuntimeConfig {
             max_fragments_per_packet: usize::from(config.fragment.max_fragments_per_packet),
             max_packet_bytes,
         })
+    }
+
+    fn whole_packet_capacity(&self) -> usize {
+        self.max_payload_bytes
+            .saturating_sub(MAGIC.len() + FRAME_HEADER_LEN)
+    }
+
+    /// Largest whole inner packet that fits one UDP record, without using DATA_FRAG.
+    #[cfg(any(feature = "client", test))]
+    pub(crate) fn udp_whole_packet_capacity(
+        config: &crate::config::RecordizerConfig,
+        datagram_payload_budget: usize,
+    ) -> Result<usize, RecordizerError> {
+        Ok(Self::from_config(
+            config,
+            datagram_payload_budget,
+            crate::protocol::packet::MAX_TUNNEL_MTU,
+        )?
+        .whole_packet_capacity())
     }
 
     fn payload_for_tunnel_mtu(&self, mtu: usize) -> usize {
@@ -289,10 +310,7 @@ impl Recordizer {
             return Err(RecordizerError::PacketSize);
         }
         let packet_id = self.next_packet_id;
-        let full_fragment_capacity = self
-            .config
-            .max_payload_bytes
-            .saturating_sub(MAGIC.len() + FRAME_HEADER_LEN);
+        let full_fragment_capacity = self.config.whole_packet_capacity();
         let minimum_fragments = packet.len().div_ceil(full_fragment_capacity.max(1));
         if self.config.fragment_enabled && minimum_fragments > self.config.max_fragments_per_packet
         {
@@ -477,10 +495,79 @@ struct PendingPacket {
     received_bytes: usize,
 }
 
+/// UDP packet reassembly losses and rejected envelopes have different units, so
+/// report them separately. The counters are shared by all sessions of a profile.
+#[derive(Debug, Default)]
+pub(crate) struct ReassemblyCounters {
+    expired_packets: AtomicU64,
+    evicted_packets: AtomicU64,
+    resource_rejected_packets: AtomicU64,
+    ignored_fragments: AtomicU64,
+    rejected_envelopes: AtomicU64,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ReassemblySnapshot {
+    pub expired_packets: u64,
+    pub evicted_packets: u64,
+    pub resource_rejected_packets: u64,
+    pub ignored_fragments: u64,
+    pub rejected_envelopes: u64,
+}
+
+impl ReassemblyCounters {
+    pub(crate) fn snapshot(&self) -> ReassemblySnapshot {
+        ReassemblySnapshot {
+            expired_packets: self.expired_packets.load(Ordering::Relaxed),
+            evicted_packets: self.evicted_packets.load(Ordering::Relaxed),
+            resource_rejected_packets: self.resource_rejected_packets.load(Ordering::Relaxed),
+            ignored_fragments: self.ignored_fragments.load(Ordering::Relaxed),
+            rejected_envelopes: self.rejected_envelopes.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Bound the history independently of the payload allocation. Late fragments
+/// of recently discarded packets must not evict packets that can still finish.
+struct UdpReassembly {
+    counters: Arc<ReassemblyCounters>,
+    discarded: VecDeque<(u32, Instant)>,
+    discarded_ids: HashSet<u32>,
+}
+
+impl UdpReassembly {
+    fn forget_oldest(&mut self) {
+        if let Some((id, _)) = self.discarded.pop_front() {
+            self.discarded_ids.remove(&id);
+        }
+    }
+
+    fn remember(&mut self, id: u32, now: Instant, capacity: usize) {
+        if capacity == 0 || !self.discarded_ids.insert(id) {
+            return;
+        }
+        while self.discarded.len() >= capacity {
+            self.forget_oldest();
+        }
+        self.discarded.push_back((id, now));
+    }
+
+    fn expire(&mut self, now: Instant, timeout: Duration) {
+        while self
+            .discarded
+            .front()
+            .is_some_and(|(_, since)| now.saturating_duration_since(*since) > timeout)
+        {
+            self.forget_oldest();
+        }
+    }
+}
+
 /// Receiver state. One instance belongs to one ordered TCP stream or one UDP
 /// session. All limits are authenticated-peer resource bounds.
 pub struct Reassembler {
     config: RuntimeConfig,
+    udp: Option<UdpReassembly>,
     pending: HashMap<u32, PendingPacket>,
     oldest_pending_since: Option<Instant>,
     buffered_bytes: usize,
@@ -490,9 +577,22 @@ impl Reassembler {
     pub fn new(config: RuntimeConfig) -> Self {
         Self {
             config,
+            udp: None,
             pending: HashMap::new(),
             oldest_pending_since: None,
             buffered_bytes: 0,
+        }
+    }
+
+    #[cfg(any(feature = "client", feature = "server", test))]
+    pub(crate) fn new_udp(config: RuntimeConfig, counters: Arc<ReassemblyCounters>) -> Self {
+        Self {
+            udp: Some(UdpReassembly {
+                counters,
+                discarded: VecDeque::new(),
+                discarded_ids: HashSet::new(),
+            }),
+            ..Self::new(config)
         }
     }
 
@@ -522,6 +622,23 @@ impl Reassembler {
     }
 
     fn decode_with_at(
+        &mut self,
+        record: &[u8],
+        now: Instant,
+        completed: impl FnMut(&[u8]),
+    ) -> Result<(), RecordizerError> {
+        let result = self.decode_record(record, now, completed);
+        if result.is_err() {
+            if let Some(udp) = &self.udp {
+                udp.counters
+                    .rejected_envelopes
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        result
+    }
+
+    fn decode_record(
         &mut self,
         record: &[u8],
         now: Instant,
@@ -611,12 +728,18 @@ impl Reassembler {
                     return Err(RecordizerError::Conflict);
                 }
             } else {
-                if self.pending.len() >= self.config.max_inflight_packets {
-                    return Err(RecordizerError::ResourceLimit);
+                if let Some(udp) = &self.udp {
+                    if udp.discarded_ids.contains(&packet_id) {
+                        udp.counters
+                            .ignored_fragments
+                            .fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
                 }
-                if self.buffered_bytes.saturating_add(total_len) > self.config.max_reassembly_bytes
-                {
-                    return Err(RecordizerError::ResourceLimit);
+                // A UDP record may also contain complete packets. Capacity pressure is
+                // local to one fragmented packet, not a malformed authenticated envelope.
+                if !self.make_room(packet_id, total_len, now)? {
+                    continue;
                 }
                 self.pending.insert(
                     packet_id,
@@ -640,6 +763,13 @@ impl Reassembler {
                 .is_some_and(|packet| packet.chunks.len() >= self.config.max_fragments_per_packet)
             {
                 self.remove(packet_id);
+                if let Some(udp) = &mut self.udp {
+                    udp.remember(packet_id, now, self.config.max_inflight_packets);
+                    udp.counters
+                        .resource_rejected_packets
+                        .fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 return Err(RecordizerError::ResourceLimit);
             }
             let packet = self.pending.get_mut(&packet_id).expect("packet exists");
@@ -668,8 +798,51 @@ impl Reassembler {
         Ok(())
     }
 
+    fn make_room(
+        &mut self,
+        id: u32,
+        total_len: usize,
+        now: Instant,
+    ) -> Result<bool, RecordizerError> {
+        let limit = self.config.max_inflight_packets;
+        let bytes = self.config.max_reassembly_bytes;
+        if self.pending.len() < limit && self.buffered_bytes.saturating_add(total_len) <= bytes {
+            return Ok(true);
+        }
+        let Some(udp) = &mut self.udp else {
+            return Err(RecordizerError::ResourceLimit);
+        };
+        if limit == 0 || total_len > bytes {
+            udp.remember(id, now, limit);
+            udp.counters
+                .resource_rejected_packets
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(false);
+        }
+        while self.pending.len() >= limit || self.buffered_bytes.saturating_add(total_len) > bytes {
+            let oldest_id = *self
+                .pending
+                .iter()
+                .min_by_key(|(id, packet)| (packet.created_at, **id))
+                .expect("nonempty pending packets exceed limits")
+                .0;
+            let packet = self
+                .pending
+                .remove(&oldest_id)
+                .expect("oldest pending packet");
+            self.buffered_bytes -= packet.total_len;
+            udp.remember(oldest_id, now, limit);
+            udp.counters.evicted_packets.fetch_add(1, Ordering::Relaxed);
+        }
+        self.oldest_pending_since = self.pending.values().map(|packet| packet.created_at).min();
+        Ok(true)
+    }
+
     fn expire(&mut self, now: Instant) {
         let timeout = self.config.reassembly_timeout;
+        if let Some(udp) = &mut self.udp {
+            udp.expire(now, timeout);
+        }
         if self
             .oldest_pending_since
             .is_none_or(|oldest| now.saturating_duration_since(oldest) <= timeout)
@@ -677,9 +850,15 @@ impl Reassembler {
             return;
         }
         let mut oldest_pending_since: Option<Instant> = None;
-        self.pending.retain(|_, packet| {
+        let udp = &mut self.udp;
+        let limit = self.config.max_inflight_packets;
+        self.pending.retain(|id, packet| {
             if now.saturating_duration_since(packet.created_at) > timeout {
                 self.buffered_bytes -= packet.total_len;
+                if let Some(udp) = udp {
+                    udp.remember(*id, now, limit);
+                    udp.counters.expired_packets.fetch_add(1, Ordering::Relaxed);
+                }
                 return false;
             }
             oldest_pending_since = Some(
@@ -832,6 +1011,137 @@ mod tests {
             assert_eq!(calls, 0);
             assert_eq!(rx.buffered_bytes, if resource { 6 } else { 0 });
         }
+    }
+
+    #[test]
+    fn udp_pressure_keeps_new_packets_moving_and_ignores_evicted_tails() {
+        let mut cfg = config(256);
+        cfg.max_inflight_packets = 2;
+        let counters = Arc::new(ReassemblyCounters::default());
+        let mut rx = Reassembler::new_udp(cfg, counters.clone());
+        let start = Instant::now();
+        let envelope = |id, total, offset, bytes: &[u8]| {
+            [MAGIC.as_slice(), frame(id, total, offset, bytes).as_slice()].concat()
+        };
+        for id in 1..=2 {
+            rx.decode_with_at(
+                &envelope(id, 6, 0, b"abc"),
+                start + Duration::from_millis(id.into()),
+                |_| unreachable!(),
+            )
+            .unwrap();
+        }
+        let now = start + Duration::from_millis(3);
+        rx.decode_with_at(&envelope(3, 6, 0, b"abc"), now, |_| unreachable!())
+            .unwrap();
+        assert_eq!(rx.pending.len(), 2);
+        assert!(!rx.pending.contains_key(&1));
+        rx.decode_with_at(&envelope(1, 6, 3, b"def"), now, |_| unreachable!())
+            .unwrap();
+        let mut completed = Vec::new();
+        rx.decode_with_at(&envelope(3, 6, 3, b"def"), now, |packet| {
+            completed.push(packet.to_vec())
+        })
+        .unwrap();
+        assert_eq!(completed, vec![b"abcdef".to_vec()]);
+        assert!(rx.pending.contains_key(&2));
+        assert_eq!(rx.buffered_bytes, 6);
+        assert_eq!(counters.snapshot().evicted_packets, 1);
+        assert_eq!(counters.snapshot().ignored_fragments, 1);
+        assert_eq!(counters.snapshot().rejected_envelopes, 0);
+    }
+
+    #[test]
+    fn udp_pressure_keeps_history_and_payload_bounded_over_many_lost_packets() {
+        let mut cfg = config(256);
+        cfg.max_inflight_packets = 64;
+        let counters = Arc::new(ReassemblyCounters::default());
+        let mut rx = Reassembler::new_udp(cfg, counters.clone());
+        let now = Instant::now();
+        for id in 0..256 {
+            let mut record = MAGIC.to_vec();
+            record.extend(frame(id, 12, 0, b"abc"));
+            rx.decode_with_at(&record, now, |_| unreachable!()).unwrap();
+            assert!(rx.pending.len() <= 64);
+            assert!(rx.buffered_bytes <= 64 * 12);
+            let udp = rx.udp.as_ref().unwrap();
+            assert!(udp.discarded.len() <= 64);
+            assert_eq!(udp.discarded.len(), udp.discarded_ids.len());
+        }
+        let mut record = MAGIC.to_vec();
+        record.extend(frame(256, 6, 0, b"abc"));
+        record.extend(frame(256, 6, 3, b"def"));
+        assert_eq!(rx.decode(&record).unwrap(), vec![b"abcdef".to_vec()]);
+        assert_eq!(counters.snapshot().evicted_packets, 193);
+    }
+
+    #[test]
+    fn udp_whole_packet_capacity_accounts_for_mux_and_configured_limits() {
+        let mut config = crate::config::RecordizerConfig::default();
+        assert_eq!(
+            RuntimeConfig::udp_whole_packet_capacity(&config, 1396).unwrap(),
+            1382
+        );
+        config.record.max_payload_bytes = 1000;
+        assert_eq!(
+            RuntimeConfig::udp_whole_packet_capacity(&config, 1396).unwrap(),
+            986
+        );
+        config.record.max_payload_bytes = 0;
+        config.batch.max_queue_bytes = 900;
+        assert_eq!(
+            RuntimeConfig::udp_whole_packet_capacity(&config, 1396).unwrap(),
+            886
+        );
+    }
+
+    #[test]
+    fn udp_byte_limit_does_not_discard_whole_packets_or_exceed_memory() {
+        let mut cfg = config(256);
+        cfg.max_inflight_packets = 4;
+        cfg.max_reassembly_bytes = 12;
+        let counters = Arc::new(ReassemblyCounters::default());
+        let mut rx = Reassembler::new_udp(cfg, counters.clone());
+        let mut record = MAGIC.to_vec();
+        record.extend(frame(1, 8, 0, b"abc"));
+        rx.decode(&record).unwrap();
+        let mut record = MAGIC.to_vec();
+        record.extend(frame(2, 8, 0, b"xyz"));
+        record.extend(frame(3, 20, 0, b"oversized"));
+        record.extend(frame(4, 3, 0, b"one"));
+        assert_eq!(rx.decode(&record).unwrap(), vec![b"one".to_vec()]);
+        assert_eq!(rx.buffered_bytes, 8);
+        assert_eq!(rx.pending.len(), 1);
+        assert_eq!(counters.snapshot().evicted_packets, 1);
+        assert_eq!(counters.snapshot().resource_rejected_packets, 1);
+    }
+
+    #[test]
+    fn udp_fragment_limit_and_expiry_are_counted_and_malformed_envelopes_are_atomic() {
+        let mut cfg = config(256);
+        cfg.max_fragments_per_packet = 1;
+        let timeout = cfg.reassembly_timeout;
+        let counters = Arc::new(ReassemblyCounters::default());
+        let mut rx = Reassembler::new_udp(cfg, counters.clone());
+        let start = Instant::now();
+        let mut record = MAGIC.to_vec();
+        record.extend(frame(1, 6, 0, b"abc"));
+        record.extend(frame(2, 6, 0, b"abc"));
+        rx.decode_with_at(&record, start, |_| unreachable!())
+            .unwrap();
+        let mut record = MAGIC.to_vec();
+        record.extend(frame(1, 6, 3, b"def"));
+        record.extend(frame(3, 3, 0, b"one"));
+        record.push(0);
+        assert_eq!(
+            rx.decode_with_at(&record, start, |_| panic!("invalid envelope")),
+            Err(RecordizerError::Truncated)
+        );
+        rx.expire(start + timeout + Duration::from_millis(1));
+        assert_eq!(rx.buffered_bytes, 0);
+        assert_eq!(counters.snapshot().resource_rejected_packets, 1);
+        assert_eq!(counters.snapshot().expired_packets, 1);
+        assert_eq!(counters.snapshot().rejected_envelopes, 1);
     }
 
     #[test]

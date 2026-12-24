@@ -116,6 +116,7 @@ impl UdpPathCounters {
 #[derive(Debug, Default)]
 pub(crate) struct UdpBufferCounters {
     pub path: UdpPathCounters,
+    pub recordizer: Arc<crate::protocol::recordizer::ReassemblyCounters>,
     pub kernel_drops: AtomicU64,
     /// Sum of the five reason counters below; kept as-is so existing consumers (FFI, JNI,
     /// the mobile UIs) keep reporting the same total.
@@ -157,6 +158,7 @@ pub(crate) struct UdpSocketBufferSnapshot {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct UdpBufferSnapshot {
     pub path: UdpPathSnapshot,
+    pub recordizer: crate::protocol::recordizer::ReassemblySnapshot,
     pub kernel_drops: u64,
     pub internal_drops: u64,
     pub pool_exhausted_drops: u64,
@@ -187,6 +189,7 @@ impl UdpBufferCounters {
     pub(crate) fn snapshot(&self) -> UdpBufferSnapshot {
         UdpBufferSnapshot {
             path: self.path.snapshot(),
+            recordizer: self.recordizer.snapshot(),
             kernel_drops: self.kernel_drops.load(Ordering::Relaxed),
             internal_drops: self.internal_drops.load(Ordering::Relaxed),
             pool_exhausted_drops: self.pool_exhausted_drops.load(Ordering::Relaxed),

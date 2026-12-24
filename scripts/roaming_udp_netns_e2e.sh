@@ -292,6 +292,12 @@ fi
 HEARTBEAT_ENABLED=true
 if [ "$CASE" = drain-reorder ] || [ "$CASE" = frag-loss ]; then HEARTBEAT_ENABLED=false; fi
 RECORDIZER_OVERRIDE=
+CLIENT_MTU_OVERRIDE=
+if [ "$CASE" = drain-reorder ]; then
+  # This case needs a deliberately oversized inner packet on the narrow startup
+  # path to exercise reassembly and draining across handover.
+  CLIENT_MTU_OVERRIDE='mtu = 1400'
+fi
 if [ "$CASE" = frag-loss ]; then
   # Put fragmentation at the DATA_FRAG layer so the deterministic length rule
   # targets a full-size fragment of one encrypted record.
@@ -374,6 +380,7 @@ mode = $CLIENT_OBF_MODE
 quic = $QUIC_ENABLED
 $CLIENT_OBF_EXTRA
 dev = qru0
+$CLIENT_MTU_OVERRIDE
 device_type = $DEVICE_TYPE
 bind_static = false
 gateway = true
@@ -427,6 +434,7 @@ check "client $DEVICE_TYPE device has the requested kernel kind" \
 
 CLIENT_PID=$(ip netns pids "$CLI_NS" 2>/dev/null | head -n1)
 TUN_IFINDEX=$(ip netns exec "$CLI_NS" cat /sys/class/net/qru0/ifindex 2>/dev/null || true)
+INITIAL_TUN_MTU=$(ip netns exec "$CLI_NS" cat /sys/class/net/qru0/mtu 2>/dev/null || true)
 check "UDP roaming capability was negotiated" \
   "grep -q 'UDP make-before-break negotiated' $WORK/client.log"
 # The TUN exists before the client finishes installing its carrier bypass.
@@ -633,8 +641,8 @@ elif [[ "$CASE" == pmtu || "$CASE" == pmtu-asym* ]]; then
     check "large inner packet survives through DATA_FRAG on narrow path" \
       "ip netns exec $CLI_NS ping -M do -s 1350 -c5 -W2 10.89.0.1"
   fi
-  check "inner TUN MTU remains 1400 after outer PMTU reset" \
-    "test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/mtu)\" = 1400"
+  check "selected inner TUN MTU remains stable after outer PMTU reset" \
+    "test -n '$INITIAL_TUN_MTU' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/mtu)\" = '$INITIAL_TUN_MTU'"
   check "carrier bypass ends on narrow path B" \
     "ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -q '^10.41.3.2 via 10.41.2.1 dev qru-b'"
   check "PMTU handover preserves process and TUN" \

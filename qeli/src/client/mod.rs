@@ -2372,6 +2372,7 @@ impl ClientStatusReporter {
                 "udp_socket_buffers": counters.udp.socket_diagnostics(),
                 "udp_receive_queue": udp.receive_queue,
                 "udp_data_fragmentation": udp.path,
+                "udp_recordizer_reassembly": udp.recordizer,
                 "tcp_uplink_drops": counters.tcp_uplink.snapshot(),
                 "tcp_downlink_drops": counters.tcp_downlink.snapshot(),
                 "tcp_carriers": serde_json::from_slice::<serde_json::Value>(
@@ -9344,8 +9345,8 @@ fn finish_mtu_probe(socket: &crate::protocol::obfs::ObfsUdp, success: bool) {
 /// Active path-MTU discovery on a UDP transport. Sends DF-marked probe datagrams from
 /// `ceiling` down a small ladder; each rung is expressed in inner-packet units but the actual
 /// datagram includes every active outer wrapper. Returns the largest certified rung. The
-/// caller converts it into a complete outer UDP-payload budget; only a legacy peer without
-/// DATA_FRAG also uses it to lower an IPv4 TUN MTU. `None` keeps the pushed/effective inner
+/// caller converts it into a complete outer UDP-payload budget and can select a smaller
+/// automatic inner MTU. `None` keeps the pushed/effective inner
 /// MTU and selects the conservative DATA_FRAG budget (or legacy IP-fragmentation fallback).
 // The probe owns the session's codecs, framing counter, and management-control state while it
 // is the sole UDP receiver during startup. Keeping those dependencies explicit prevents hidden
@@ -9620,25 +9621,31 @@ async fn probe_udp_mtu(
 
 /// Select the inner MTU after a successful UDP path probe.
 ///
-/// With DATA_FRAG_V1 the inner interface and the outer datagram budget are independent. For a
-/// legacy peer an automatic IPv4 TUN can use the certified record size to avoid oversized
-/// sends. An explicit inner MTU always wins; legacy sockets retain IP fragmentation. IPv6
-/// interfaces may not advertise less than 1280, so automatic dual/IPv6 sessions keep that floor.
+/// For automatic PACKET_MUX sessions use the certified whole-packet capacity at startup.
+/// A legacy peer can also use its probe rung. Explicit MTUs, non-mux DATA_FRAG sessions and
+/// later live path changes keep a stable inner interface. IPv6 retains its 1280-byte floor.
 fn udp_inner_mtu_after_probe(
     base_mtu: i32,
     probed_mtu: i32,
     data_frag_enabled: bool,
+    mux_whole_packet: Option<usize>,
     family_mode: crate::transport_core::NetworkFamilyMode,
     explicit_inner_mtu: bool,
 ) -> i32 {
-    if explicit_inner_mtu || data_frag_enabled {
+    if explicit_inner_mtu {
         return base_mtu;
     }
-    match family_mode {
-        crate::transport_core::NetworkFamilyMode::Ipv4 => probed_mtu.min(base_mtu),
+    let path_mtu = match mux_whole_packet {
+        Some(size) => i32::try_from(size).unwrap_or(i32::MAX),
+        None if data_frag_enabled => return base_mtu,
+        None => probed_mtu,
+    };
+    let floor = match family_mode {
+        crate::transport_core::NetworkFamilyMode::Ipv4 => crate::config::server::MTU_MIN as i32,
         crate::transport_core::NetworkFamilyMode::Ipv6
-        | crate::transport_core::NetworkFamilyMode::Dual => probed_mtu.max(1280).min(base_mtu),
-    }
+        | crate::transport_core::NetworkFamilyMode::Dual => 1280,
+    };
+    path_mtu.max(floor).min(base_mtu)
 }
 
 /// Certify the largest working byte instead of leaving a 256-byte gap (#69).
@@ -9881,30 +9888,91 @@ mod mtu_ladder_tests {
     }
 
     #[test]
-    fn negotiated_record_fragmentation_keeps_inner_and_outer_mtu_independent() {
+    fn negotiated_record_fragmentation_keeps_inner_and_outer_mtu_independent_without_mux() {
         assert_eq!(
-            udp_inner_mtu_after_probe(1400, 1160, true, NetworkFamilyMode::Dual, false),
+            udp_inner_mtu_after_probe(1400, 1160, true, None, NetworkFamilyMode::Dual, false),
             1400
         );
     }
 
     #[test]
+    fn automatic_mux_mtu_respects_whole_record_capacity_and_family_floor() {
+        for data_frag in [false, true] {
+            assert_eq!(
+                udp_inner_mtu_after_probe(
+                    1400,
+                    1391,
+                    data_frag,
+                    Some(1382),
+                    NetworkFamilyMode::Ipv4,
+                    false
+                ),
+                1382
+            );
+            assert_eq!(
+                udp_inner_mtu_after_probe(
+                    1400,
+                    1391,
+                    data_frag,
+                    Some(1402),
+                    NetworkFamilyMode::Dual,
+                    false
+                ),
+                1400
+            );
+            assert_eq!(
+                udp_inner_mtu_after_probe(
+                    1400,
+                    1160,
+                    data_frag,
+                    Some(1150),
+                    NetworkFamilyMode::Dual,
+                    false
+                ),
+                1280
+            );
+            assert_eq!(
+                udp_inner_mtu_after_probe(
+                    1400,
+                    576,
+                    data_frag,
+                    Some(500),
+                    NetworkFamilyMode::Ipv4,
+                    false
+                ),
+                576
+            );
+            assert_eq!(
+                udp_inner_mtu_after_probe(
+                    1400,
+                    1391,
+                    data_frag,
+                    Some(1382),
+                    NetworkFamilyMode::Ipv4,
+                    true
+                ),
+                1400
+            );
+        }
+    }
+
+    #[test]
     fn legacy_udp_peer_uses_probe_without_breaking_ipv6_minimum_mtu() {
         assert_eq!(
-            udp_inner_mtu_after_probe(1365, 1403, false, NetworkFamilyMode::Ipv4, false),
+            udp_inner_mtu_after_probe(1365, 1403, false, None, NetworkFamilyMode::Ipv4, false),
             1365,
             "a wider outer path must never raise the server-pushed inner MTU"
         );
         assert_eq!(
-            udp_inner_mtu_after_probe(1400, 1160, false, NetworkFamilyMode::Ipv4, false),
+            udp_inner_mtu_after_probe(1400, 1160, false, None, NetworkFamilyMode::Ipv4, false),
             1160
         );
         assert_eq!(
-            udp_inner_mtu_after_probe(1400, 1160, false, NetworkFamilyMode::Ipv6, false),
+            udp_inner_mtu_after_probe(1400, 1160, false, None, NetworkFamilyMode::Ipv6, false),
             1280
         );
         assert_eq!(
-            udp_inner_mtu_after_probe(1400, 1320, false, NetworkFamilyMode::Dual, false),
+            udp_inner_mtu_after_probe(1400, 1320, false, None, NetworkFamilyMode::Dual, false),
             1320
         );
     }
@@ -9919,7 +9987,9 @@ mod mtu_ladder_tests {
             for data_frag in [false, true] {
                 for (configured, probed) in [(1400, 1160), (9000, 1400), (1280, 576)] {
                     assert_eq!(
-                        udp_inner_mtu_after_probe(configured, probed, data_frag, family, true),
+                        udp_inner_mtu_after_probe(
+                            configured, probed, data_frag, None, family, true
+                        ),
                         configured,
                         "an explicit inner MTU must not become the probed outer-path size"
                     );
@@ -9952,6 +10022,7 @@ mod mtu_ladder_tests {
                 1365,
                 certified,
                 true,
+                None,
                 crate::transport_core::NetworkFamilyMode::Ipv4,
                 false
             ),
@@ -12687,6 +12758,10 @@ pub(crate) async fn run_udp_tunnel(
         std::sync::Mutex::new(crate::protocol::control_v2::Reassembler::new());
     let (management_tx, mut management_rx) = tokio::sync::watch::channel(None);
     let base_mtu = effective_mtu(config.tun.mtu, pushed_mtu);
+    let udp_recordizer_config = pushed_obf
+        .as_ref()
+        .and_then(|pushed| pushed.recordizer.as_ref())
+        .cloned();
     // The startup ladder and live searches belong to the same connected carrier.
     // Initialize this before the first IP_MTU read, so configuring the inner
     // network cannot discard an MTU that was already observed on that carrier.
@@ -12739,14 +12814,35 @@ pub(crate) async fn run_udp_tunnel(
                     socket.seal_overhead(),
                     udp_framing.wrapper_len(),
                 );
-                // Inner and outer MTU stay independent when DATA_FRAG_V1 was negotiated.
-                // Preserve an explicit inner MTU. For legacy peers only auto IPv4 may
-                // shrink; auto IPv6 keeps its 1280 floor. The probe restored outer IP
-                // fragmentation for legacy compatibility in either case.
+                // Derive the whole-packet capacity from the actually certified wire budget,
+                // including the active framing, codec and mux headers. The peer receives the
+                // selected inner MTU through the existing authenticated MTU report.
+                let mux_whole_packet = if let Some(recordizer) = &udp_recordizer_config {
+                    let record_budget =
+                        crate::protocol::data_frag::unfragmented_record_budget_with_wrapper(
+                            uplink_udp_payload_budget,
+                            socket.seal_overhead(),
+                            udp_framing.wrapper_len(),
+                        )?;
+                    let plaintext_budget = client_tx
+                        .max_data_for_record_budget(record_budget)
+                        .map_err(|error| {
+                            anyhow::anyhow!("UDP recordizer budget is invalid: {error}")
+                        })?;
+                    Some(
+                        crate::protocol::recordizer::RuntimeConfig::udp_whole_packet_capacity(
+                            recordizer,
+                            plaintext_budget,
+                        )?,
+                    )
+                } else {
+                    None
+                };
                 let inner_mtu = udp_inner_mtu_after_probe(
                     base_mtu,
                     m,
                     data_frag_enabled,
+                    mux_whole_packet,
                     family_mode,
                     config.tun.mtu > 0,
                 );
@@ -12875,10 +12971,6 @@ pub(crate) async fn run_udp_tunnel(
     let mut mux_payload_budget = client_tx
         .max_data_for_record_budget(data_record_budget)
         .map_err(|error| anyhow::anyhow!("UDP recordizer budget is invalid: {error}"))?;
-    let udp_recordizer_config = pushed_obf
-        .as_ref()
-        .and_then(|pushed| pushed.recordizer.as_ref())
-        .cloned();
     let udp_recordizer_runtime = udp_recordizer_config
         .as_ref()
         .map(|config| {
@@ -13136,8 +13228,12 @@ pub(crate) async fn run_udp_tunnel(
     let mut udp_tx_recordizer = udp_recordizer_runtime
         .clone()
         .map(crate::protocol::recordizer::Recordizer::new_udp);
-    let mut udp_rx_recordizer =
-        udp_recordizer_runtime.map(crate::protocol::recordizer::Reassembler::new);
+    let mut udp_rx_recordizer = udp_recordizer_runtime.map(|config| {
+        crate::protocol::recordizer::Reassembler::new_udp(
+            config,
+            runtime_counters.udp.recordizer.clone(),
+        )
+    });
     if udp_tx_recordizer.is_some() {
         log::info!("Packet recordizer: PACKET_MUX_V1 active on UDP");
         log::info!(

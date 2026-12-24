@@ -2155,6 +2155,15 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 .iter()
                 .map(|(name, profile)| (name.clone(), profile.recent_session_drops.last_minute()))
                 .collect();
+            let recordizer_reassembly: std::collections::BTreeMap<_, _> = profiles
+                .iter()
+                .map(|(name, profile)| {
+                    (
+                        name.clone(),
+                        profile.udp_buffer_counters.recordizer.snapshot(),
+                    )
+                })
+                .collect();
             let losses: std::collections::BTreeMap<_, _> = profiles
                 .iter()
                 .map(|(name, profile)| {
@@ -2196,7 +2205,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 clients: None,
                 message: Some(
                     serde_json::json!({"profiles": queues, "scope": "udp_batch_handoff", "data_fragmentation": fragmentation, "udp_socket_buffers": buffers,
-                        "losses": losses, "tun_pipeline": tun_pipeline, "direct_pairs": direct_pairs,
+                        "losses": losses, "recordizer_reassembly": recordizer_reassembly, "tun_pipeline": tun_pipeline, "direct_pairs": direct_pairs,
                         "profile_readiness": profile_readiness, "session_drops_60s": session_drops_60s,
                         "worker_pid": std::process::id()})
                         .to_string(),

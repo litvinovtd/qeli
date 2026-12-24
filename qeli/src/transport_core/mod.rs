@@ -1107,17 +1107,21 @@ impl RuntimeCounters {
         } else {
             self.tcp_carriers.diagnostics_json()
         };
-        #[cfg(all(
-            feature = "experimental-peer-client",
-            any(
-                target_os = "linux",
-                target_os = "android",
-                target_os = "windows",
-                target_os = "macos",
-                target_os = "ios"
-            )
-        ))]
         if let Ok(serde_json::Value::Object(mut object)) = serde_json::from_slice(&bytes) {
+            object.insert(
+                "udp_recordizer_reassembly".into(),
+                serde_json::json!(self.udp.recordizer.snapshot()),
+            );
+            #[cfg(all(
+                feature = "experimental-peer-client",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "windows",
+                    target_os = "macos",
+                    target_os = "ios"
+                )
+            ))]
             // The FFI response has a 64 KiB budget shared with carrier diagnostics.
             self.add_peer_diagnostics(&mut object, 64);
             return serde_json::Value::Object(object).to_string().into_bytes();

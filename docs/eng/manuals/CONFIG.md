@@ -724,7 +724,7 @@ including when relaunched through Quick Start. Client defaults `mtu = 0` and
 Priority on the client:
 
 1. **an explicit client MTU** (`mtu` in the `[qeli]` INI or the `qeli://` link, `> 0`) — wins;
-2. otherwise (auto, `mtu = 0`) — the authenticated **server-pushed inner MTU**;
+2. otherwise (auto, `mtu = 0`) — the authenticated **server-pushed inner MTU** as the ceiling;
 3. otherwise (an old server pushing nothing) — a fallback inner MTU of **1400**.
 
 **`mtu = 0` on the client = "auto" (this is the default).** On a negotiated modern UDP
@@ -741,8 +741,13 @@ session, the inner MTU and the outer datagram size are deliberately independent:
   the largest complete **outer UDP payload** that
   traverses client → server without IP fragmentation. Probing also runs with an explicit
   `mtu > 0`: this selects the inner TUN MTU rather than disabling outer-path discovery.
-  With `UDP_DATA_FRAG_V1`, the inner TUN keeps the explicit/pushed MTU and an encrypted record that exceeds this outer budget is split
-  into separately authenticated DATA_FRAG envelopes and exactly reassembled by the peer.
+  With negotiated `PACKET_MUX_V1` and automatic MTU, the initial TUN MTU is capped at
+  the largest whole inner packet that fits the certified UDP budget after encryption,
+  transport and recordizer headers, respecting the IPv4/IPv6 interface floors. The client
+  reports the selected MTU to the server for per-session downlink enforcement. An explicit
+  MTU and a modern non-mux session keep their existing inner MTU. After the interface is
+  created, live path changes adjust the directional carrier budgets without changing its
+  MTU; DATA_FRAG and recordizer fragmentation continue to support small or asymmetric paths.
 - A legacy peer cannot reassemble DATA_FRAG. With automatic MTU a successful probe
   lowers an IPv4 inner MTU to the certified record size. An explicit inner MTU is preserved;
   outer IP fragmentation remains enabled for legacy compatibility. IPv6/dual-stack keeps IPv6's mandatory
@@ -3760,6 +3765,15 @@ boundaries, and can split one IP packet across several inner records.
 | `obf.recordizer.fragment.max_inflight_packets` | `64` | maximum packets being reassembled per direction |
 | `obf.recordizer.fragment.max_reassembly_bytes` | `4194304` | total hard reassembly-memory limit per direction |
 | `obf.recordizer.fragment.max_fragments_per_packet` | `64` | maximum fragments for one IP packet |
+
+On UDP, capacity pressure evicts the oldest incomplete packet while preserving the configured
+packet, byte and fragment limits. A bounded recent-discard history ignores late fragments.
+Malformed envelopes still apply no completed-packet callbacks. Ordered TCP reassembly retains
+its original strict resource-error policy. The default 64 slots and 3000 ms timeout are unchanged.
+Linux client status and common carrier diagnostics expose `udp_recordizer_reassembly`, and
+server `queue-stats` exposes per-profile `recordizer_reassembly`. Expirations, evictions and
+resource rejections count incomplete packets; ignored fragments and rejected envelopes have
+their own units and are separate from socket and TUN drop counters.
 
 Only the server owns these values and pushes them inside authenticated `AUTH OK`; no client-side
 recordizer keys are required. Since 0.8.4, omitted keys mean `prefer` +

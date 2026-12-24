@@ -5502,8 +5502,12 @@ async fn handle_udp_auth(
                     != 0
             });
             client.active_egress = Some(active_egress.clone());
-            client.rx_recordizer =
-                negotiated_rx_recordizer.map(crate::protocol::recordizer::Reassembler::new);
+            client.rx_recordizer = negotiated_rx_recordizer.map(|config| {
+                crate::protocol::recordizer::Reassembler::new_udp(
+                    config,
+                    profile.udp_buffer_counters.recordizer.clone(),
+                )
+            });
             // Cache for idempotent AuthOK re-emit: a lost AuthOK leaves the client
             // retransmitting THIS exact AUTH datagram, which the replay window would
             // drop — the existing-session re-emit branch resends `auth_ok` on a byte
