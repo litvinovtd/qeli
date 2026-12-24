@@ -617,7 +617,9 @@ fn build_quickstart_profile(
     profile.bind.listen.clear();
     profile.tun.name = format!("vpn{}", spec.index);
     profile.tun.address = format!("10.9.{}.1", spec.index);
-    profile.tun.mtu = 1400;
+    // UDP templates leave more room for carrier encapsulation. Existing profiles
+    // are reused by the caller and the general server default remains unchanged.
+    profile.tun.mtu = if spec.transport == "udp" { 1380 } else { 1400 };
     profile.pool.cidr = format!("10.9.{}.0/24", spec.index);
     profile.dns.enabled = true;
     profile.dns.listen = profile.tun.address.clone();
@@ -3738,6 +3740,12 @@ mod raw_secret_tests {
                 spec.port
             );
             let (profile, sid, obfs_key) = build_quickstart_profile(spec.id).unwrap();
+            assert_eq!(
+                profile.tun.mtu,
+                if spec.transport == "udp" { 1380 } else { 1400 },
+                "{}: Quick Start MTU",
+                spec.id
+            );
             assert_eq!(sid.is_some(), spec.needs_short_id);
             assert_eq!(obfs_key.is_some(), spec.needs_obfs_key);
             assert!(
@@ -4327,6 +4335,43 @@ mod raw_secret_tests {
         );
         assert!(normalized.routing.ipv6.ndp_proxy_interface.is_empty());
         assert_eq!(normalized.dns.listen_ipv6, normalized.tun.ipv6_address);
+    }
+
+    #[test]
+    fn udp_quickstart_mtu_for_new_and_existing_profiles() {
+        let host = native_ipv6_host();
+        for id in ["udp-fake-tls", "udp-quic", "udp-obfs"] {
+            for mode in [
+                QuickStartIpMode::Ipv4,
+                QuickStartIpMode::Dual,
+                QuickStartIpMode::Ipv6,
+            ] {
+                let mut current =
+                    crate::config::parse_server_config("[profile:placeholder]\n").unwrap();
+                current.profiles.clear();
+                let (profile, _, _, reused) =
+                    quickstart_profile_for_current(id, &current, Some(&host), true, Some(mode))
+                        .unwrap();
+                assert!(!reused);
+                assert_eq!(profile.tun.mtu, 1380, "{id} {mode:?}");
+                current.profiles = vec![profile];
+                for saved in [1400, 1337] {
+                    current.profiles[0].tun.mtu = saved;
+                    for requested in [None, Some(QuickStartIpMode::Auto), Some(mode)] {
+                        let (profile, _, _, reused) = quickstart_profile_for_current(
+                            id,
+                            &current,
+                            Some(&host),
+                            true,
+                            requested,
+                        )
+                        .unwrap();
+                        assert!(reused);
+                        assert_eq!(profile.tun.mtu, saved, "{id} {requested:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

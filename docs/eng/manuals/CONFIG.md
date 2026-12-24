@@ -695,6 +695,15 @@ tun.queues = 0
 The server sets the MTU of its TUN via `tun.mtu` (per-profile, default 1400) **and
 pushes this value to the client** at auth.
 
+Starting with 0.8.8, the shipped `server-multiprofile.conf` and Quick Start
+explicitly set `tun.mtu = 1380` for new UDP profiles (`udp-fake-tls`, `udp-quic`,
+`udp-obfs`); TCP stays at 1400. This leaves extra room for outer encapsulation
+and reduces the likelihood of record fragmentation on 1500-byte paths. A
+smaller PMTU may still require DATA_FRAG. The core default when the key is
+omitted remains 1400; existing profiles and their manual MTU stay unchanged,
+including when relaunched through Quick Start. Client defaults `mtu = 0` and
+`udp_payload_size = 0` remain automatic.
+
 > **The accepted range is `576..=16602`, and it is hard.** 576 is the IPv4
 > minimum reassembly buffer (RFC 791). The ceiling is **derived from the PacketCodec record
 > format**, not chosen: each complete inner IP packet must first fit one encrypted record

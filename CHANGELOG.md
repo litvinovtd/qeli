@@ -10,6 +10,9 @@
 
 #### Ядро, сетевой тракт и восстановление
 
+- **Шаблоны UDP:** MTU 1380 в поставляемом мультипрофильном примере и новых
+  UDP-профилях «Быстрого старта», чтобы оставить запас для инкапсуляции.
+  TCP, дефолт ядра, существующие профили и автоматические MTU клиента не изменены.
 - **Пакетный UDP I/O в Linux:** сервер принимает датаграммы через `recvmmsg`,
   отправляет готовые пачки через `sendmmsg` и повторно использует состояние обработки
   пакетов. Размер работы за одну итерацию ограничен; при обратном давлении отправка
@@ -266,6 +269,9 @@
 
 #### Core, network data path and recovery
 
+- **UDP templates:** MTU 1380 in the shipped multiprofile example and newly
+  created UDP Quick Start profiles to leave room for encapsulation. TCP, the
+  core default, existing profiles and automatic client MTU are unchanged.
 - **Linux batched UDP I/O:** the server receives datagrams through `recvmmsg`,
   sends ready batches through `sendmmsg` and reuses packet-processing state.
   Work per iteration is bounded; backpressured sends wait for socket readiness

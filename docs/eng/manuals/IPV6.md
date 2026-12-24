@@ -646,8 +646,9 @@ sudo qeli check-config --config /etc/qeli/server.conf
 qeli check-config --config ~/qeli-client.conf --client
 ```
 
-IPv6 requires `tun.mtu >= 1280`. A value of 1400 is a safe starting point for ordinary
-encapsulation; the effective PMTU still depends on the outer transport and path.
+IPv6 requires `tun.mtu >= 1280`. Shipped examples and Quick Start use 1400 for TCP
+and 1380 for UDP to leave room for encapsulation; the effective PMTU still depends
+on the outer transport and path. The core default and existing profiles are unchanged.
 
 ## 11. Verification after connect
 
