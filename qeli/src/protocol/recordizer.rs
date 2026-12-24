@@ -1593,7 +1593,10 @@ mod tests {
         assert_eq!(counters.snapshot().rejected_envelopes, 1);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        any(feature = "client", feature = "transport-core-ffi")
+    ))]
     #[test]
     fn single_whole_packet_reaches_tun_with_only_one_pool_slot() {
         use crate::transport_core::{buffer_pool::BufferPool, linux_tun::TunWriter};
