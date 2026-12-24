@@ -2844,17 +2844,37 @@ async function main() {
     await model.load();assert.equal(model.sessionCountLabel,'—');assert.equal(model.totalSent,'—');assert.equal(model.totalRecv,'—');
   });
   await check('dashboard prevents duplicate kicks for the same account and profile while pending',async()=>{
-    let writes=0,resolve;
-    const {model,context}=component('dashboard.html','dashboard',{apiFetch:(_,opts)=>{
-      assert.equal(opts.method,'POST');writes++;return new Promise(r=>resolve=r);
+    const writes=[];let resolve;
+    const {model}=component('dashboard.html','dashboard',{apiFetch:(url,opts)=>{
+      assert.equal(url,'api/clients/fixture/kick');
+      assert.equal(opts.method,'POST');writes.push(JSON.parse(opts.body));return new Promise(r=>resolve=r);
     }});
     model.statusFresh=model.inboundFresh=true;model.statusAt=model.inboundAt=Date.now();
-    context.qeliConfirm=async()=>true;
-    const row={username:'fixture',profile:'p'};
-    const first=model.kick(row);for(let n=0;n<100&&!resolve;n++)await Promise.resolve();
-    assert.equal(writes,1);assert(!model.canKick(row));
-    await model.kick(row);assert.equal(writes,1);
+    const row={username:'fixture',profile:'p',kick_reconnect_supported:true};
+    model.clients=[row];
+    model.kick(row);
+    assert.equal(model.kickModal.mode,'allow');
+    assert.equal(writes.length,0);
+    const first=model.confirmKick();
+    assert.deepEqual(writes,[{profile:'p',reconnect_allowed:true}]);assert(!model.canKick(row));
+    model.closeKick();assert(model.kickModal.show);
+    await model.confirmKick();assert.equal(writes.length,1);
     resolve({ok:false,error:'fixture'});await first;assert(model.canKick(row));
+    model.kick(row);model.kickModal.mode='stop';
+    const second=model.confirmKick();
+    assert.deepEqual(writes[1],{profile:'p',reconnect_allowed:false});
+    resolve({ok:false,error:'fixture'});await second;
+    model.kick(row);assert.equal(model.kickModal.mode,'allow');
+    model.clients=[];await model.confirmKick();assert.equal(writes.length,2);
+    model.closeKick();
+    for (const supported of [undefined,false]) {
+      const old={...row,kick_reconnect_supported:supported};
+      model.clients=[old];model.kick(old);
+      assert.equal(model.kickModal.mode,'stop');
+      const legacy=model.confirmKick();
+      assert.deepEqual(writes.at(-1),{profile:'p'});
+      resolve({ok:false,error:'fixture'});await legacy;
+    }
   });
   await check('dashboard personal bandwidth does not turn inherited limits or blanks into writes',async()=>{
     let own=0,reply={ok:false,kind:'user_revision_conflict',error:'fixture'},writes=[];

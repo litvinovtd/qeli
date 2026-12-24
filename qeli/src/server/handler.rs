@@ -770,14 +770,19 @@ impl SessionShared {
                 (KickReason::Administrative, "Session revoked")
             }
         };
-        self.send_revoked_kick(reason, message).await;
+        self.send_revoked_kick(reason, message, false).await;
     }
 
     #[cfg(feature = "experimental-roaming")]
-    pub(super) async fn send_administrative_kick(&self) {
+    pub(super) async fn send_administrative_kick(&self, reconnect_allowed: bool) {
         self.send_revoked_kick(
             crate::protocol::control_v2::KickReason::Administrative,
-            "Disconnected by the server administrator",
+            if reconnect_allowed {
+                "Session closed by the server administrator"
+            } else {
+                "Disconnected by the server administrator"
+            },
+            reconnect_allowed,
         )
         .await;
     }
@@ -787,12 +792,13 @@ impl SessionShared {
         &self,
         reason: crate::protocol::control_v2::KickReason,
         message: &str,
+        reconnect_allowed: bool,
     ) {
         use crate::protocol::control_v2::{Kick, ManagementEvent};
         let event = ManagementEvent::Kick(Kick {
             reason,
             message: message.to_string(),
-            reconnect_allowed: false,
+            reconnect_allowed,
         });
         let _ = self.deliver_management(&event, true).await;
     }

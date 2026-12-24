@@ -2153,21 +2153,28 @@ paths:
       operationId: post-api-v1-clients-username-kick
       tags:
       - Sessions, traffic and quotas
-      summary: Disconnect a user. Set profile to target one profile, or omit it to target all
-      description: Closes the account’s current sessions. Send a JSON object. `{}` or an empty `profile` targets
-        all profiles. No matching session yields `ok:false`. An account that remains authorized can connect again.
+      summary: 'End sessions. Set profile to target one profile, or omit it for all. Set reconnect_allowed to true to permit automatic reconnect (default: false)'
+      description: >-
+        Ends all current sessions of the account on the selected profile, without disabling the account.
+        An omitted or empty profile targets all profiles. Set reconnect_allowed to true to permit automatic
+        reconnection. The client must have retries enabled and still be authorized. By default, compatible
+        clients stop retrying until started manually. Older clients may reconnect in either mode.
+        No matching session yields ok:false.
       x-qeli-ru:
-        summary: Отключить пользователя. Укажите profile для одного профиля или опустите его для всех
-        description: Завершает текущие сессии учётной записи. Передайте JSON-объект. `{}` или пустой `profile` выбирает
-          все профили. Если подходящих сессий нет, вернётся `ok:false`. Пользователь с действующими правами может
-          подключиться заново.
+        summary: 'Завершить сессии. Укажите profile для одного профиля или опустите его для всех. Передайте reconnect_allowed: true, чтобы разрешить автопереподключение (по умолчанию false)'
+        description: >-
+          Завершает все текущие сессии учётной записи в выбранном профиле, не отключая саму запись.
+          Пустой или отсутствующий profile означает все профили. Для автопереподключения передайте
+          reconnect_allowed со значением true. У клиента должны быть включены повторные попытки и сохранён
+          доступ. По умолчанию совместимый клиент прекращает попытки до ручного запуска. Старые клиенты
+          могут переподключиться в обоих режимах. Если подходящих сессий нет, вернётся ok:false.
       x-qeli-examples:
         requestEn: |-
           qapi POST /clients/alice/kick \
-            --json '{"profile":"main"}'
+            --json '{"profile":"main","reconnect_allowed":true}'
         requestRu: |-
           qapi POST /clients/alice/kick \
-            --json '{"profile":"main"}'
+            --json '{"profile":"main","reconnect_allowed":true}'
         response: |-
           {
             "ok": true,
@@ -2191,6 +2198,7 @@ paths:
               $ref: '#/components/schemas/ClientCommand'
             example:
               profile: main
+              reconnect_allowed: true
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ClientsUsernameKick'
@@ -6505,10 +6513,10 @@ paths:
       operationId: post-api-clients-username-kick
       tags:
       - Sessions, traffic and quotas
-      summary: Disconnect a user. Set profile to target one profile, or omit it to target all
+      summary: 'End sessions. Set profile to target one profile, or omit it for all. Set reconnect_allowed to true to permit automatic reconnect (default: false)'
       description: Panel route for the operation documented at `POST /api/v1/clients/{username}/kick`.
       x-qeli-ru:
-        summary: Отключить пользователя. Укажите profile для одного профиля или опустите его для всех
+        summary: 'Завершить сессии. Укажите profile для одного профиля или опустите его для всех. Передайте reconnect_allowed: true, чтобы разрешить автопереподключение (по умолчанию false)'
         description: Маршрут панели для операции `POST /api/v1/clients/{username}/kick`.
       x-qeli-alias-for: /api/v1/clients/{username}/kick
       security:
@@ -6546,6 +6554,7 @@ paths:
               $ref: '#/components/schemas/ClientCommand'
             example:
               profile: main
+              reconnect_allowed: true
       x-qeli-body-limit-bytes: 16777216
   /api/clients/{username}/bandwidth:
     post:
@@ -10055,6 +10064,13 @@ components:
       properties:
         profile:
           type: string
+          description: Limit the operation to one profile. Omit or send an empty string for all profiles.
+          x-qeli-ru: Ограничить действие одним профилем. Без поля или с пустой строкой выбираются все профили.
+        reconnect_allowed:
+          type: boolean
+          default: false
+          description: Allow compatible clients to retry according to their settings. False stops automatic retries.
+          x-qeli-ru: Разрешить совместимым клиентам повторять подключение по их настройкам. Значение false останавливает автоматические попытки.
     ClientBandwidth:
       type: object
       properties:
@@ -12745,6 +12761,10 @@ components:
                         type: string
                       username:
                         type: string
+                      kick_reconnect_supported:
+                        type: boolean
+                        description: Whether the session supports a choice of reconnect policy. Omitted by older workers.
+                        x-qeli-ru: Поддерживает ли сессия выбор режима переподключения. Старые воркеры не возвращают это поле.
                       ip:
                         type: string
                       addresses:

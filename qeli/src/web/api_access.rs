@@ -707,6 +707,11 @@ mod tests {
             ),
             (
                 "/clients/alice/kick",
+                json!({"reconnect_allowed":"true"}),
+                "reconnect_allowed must be a boolean",
+            ),
+            (
+                "/clients/alice/kick",
                 json!([]),
                 "request body must be a JSON object",
             ),

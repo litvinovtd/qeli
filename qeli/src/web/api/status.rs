@@ -425,6 +425,26 @@ pub async fn status(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn kick_command_requires_an_explicit_boolean_to_allow_reconnect() {
+        use serde_json::json;
+        for body in [
+            json!({}),
+            json!({"profile":"main","reconnect_allowed":false}),
+        ] {
+            assert_eq!(super::kick_command("alice", &body).unwrap()["cmd"], "kick");
+        }
+        let body = json!({"profile":"main","reconnect_allowed":true});
+        assert_eq!(
+            super::kick_command("alice", &body).unwrap(),
+            json!({"cmd":"kick-reconnect","username":"alice","profile":"main"})
+        );
+        for invalid in [json!(null), json!("true"), json!(1), json!([])] {
+            assert!(super::kick_command("alice", &json!({"reconnect_allowed":invalid})).is_err());
+        }
+        assert!(super::kick_command("alice", &json!({"profile":null})).is_err());
+    }
+
+    #[test]
     fn status_keeps_running_profiles_without_claiming_unreadable_saved_config_changed() {
         use crate::config::server::{ProfileConfig, ServerConfig};
         use crate::server::profile_status::{Snapshot, View};
@@ -714,17 +734,29 @@ fn command_profile(body: &Value) -> Result<&str, String> {
     }
 }
 
+fn kick_command(username: &str, body: &Value) -> Result<Value, String> {
+    let profile = command_profile(body)?;
+    // A distinct verb makes an older worker reject the request instead of
+    // silently ignoring the option and preventing automatic reconnection.
+    let cmd = match body.get("reconnect_allowed") {
+        Some(Value::Bool(true)) => "kick-reconnect",
+        None | Some(Value::Bool(false)) => "kick",
+        Some(_) => return Err("reconnect_allowed must be a boolean".to_owned()),
+    };
+    Ok(json!({"cmd": cmd, "username": username, "profile": profile}))
+}
+
 pub async fn kick_client(
     State(_state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
-    let profile = match command_profile(&body) {
-        Ok(profile) => profile,
+    let command = match kick_command(&username, &body) {
+        Ok(command) => command,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    let reply = control(json!({"cmd": "kick", "username": username, "profile": profile}))
+    let reply = control(command)
         .await
         .unwrap_or_else(|| super::err_json("data-plane worker unavailable"));
     Ok(Json(reply))

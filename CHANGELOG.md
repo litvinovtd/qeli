@@ -109,6 +109,12 @@
 
 #### Веб-панель, API и история статистики
 
+- **Подключения:** крестик в таблице входящих подключений открывает выбор режима
+  для всех сессий пользователя в выбранном профиле. По умолчанию клиенту
+  разрешено автопереподключение. Второй режим останавливает повторные попытки
+  совместимого клиента до ручного запуска. Учётная запись остаётся активной.
+  В API `/clients/{username}/kick` для разрешения повторных попыток нужно явно
+  передать `reconnect_allowed: true`; без поля сохранено прежнее поведение.
 - **Пользователи:** вкладка «Ограничения» с недельным расписанием входа,
   временной блокировкой и опциональным отключением активных сессий.
   Настройки сохраняются в `access_schedule` и действуют для TCP и UDP.
@@ -413,6 +419,11 @@
 
 #### Web panel, API and statistics history
 
+- **Connections:** the incoming connection dialog ends all sessions for the
+  selected user and profile. By default, clients may reconnect automatically.
+  The second mode stops automatic retries on compatible clients until manually
+  restarted. Neither mode disables the account. The kick API preserves its
+  previous behavior unless `reconnect_allowed: true` is sent explicitly.
 - **Users:** the Restrictions tab supports weekly login schedules, temporary
   blocks and optional disconnection of active sessions. The `access_schedule`
   policy applies to TCP and UDP. Form hints now use regular-weight text.

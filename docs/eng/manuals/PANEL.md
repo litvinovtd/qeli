@@ -232,7 +232,7 @@ sits at the bottom of the sidebar (and in the corner of the login page).
   PMTU probing) — see [CONFIG.md](CONFIG.md) → "sysctl + iptables". The
   `install-qeli-server.sh` installer does this automatically.
 - **Live clients** — who's connected (profile, IP, peer, client build, uptime, traffic,
-  limit), with **Kick** and **Set bandwidth**. Per-profile filter, configurable auto-refresh (10s by default).
+  limit), with **End session** and **Set bandwidth**. Per-profile filter, configurable auto-refresh (10s by default).
   The **Client** column shows the version and platform each session reports over the
   tunnel (e.g. `0.7.14 android`) — the quick answer to "who still has to update". A dash
   means the client does not report one: every build that predates the feature, and the
@@ -440,13 +440,30 @@ and page controls above the list.
 
 **Pause a pair.** Select the profile and both accounts, then enter 1–1,440 minutes. The worker immediately stops issuing and renewing grants for the pair. The panel shows pending revocation until both clients acknowledge or the last grant expires (at most 30 seconds). Clients without acknowledgment support use the expiry bound. The pause survives reconnection and automatic recovery of one profile within the worker. A profile can hold up to 128 simultaneous pauses. Use **Resume pair** to remove the pause. Pauses expire on worker restart. In **Users**, enable **Disable direct peer connections** to persist a ban on direct connections for that account. The INI key is `peer_direct_disabled = true`. Normal VPN access remains available. The panel reports the saved INI value and the worker's effective policy separately, including reload delays and failures. Administrative pair actions are recorded in the server log.
 
-### Per-client actions (Kick, Set bandwidth)
+### Active connection actions
 Each row of the live-client table carries two operations; both go to the data plane over
 the control socket and take effect immediately.
 
-- **Kick** (`POST /api/clients/{username}/kick`) — after a confirmation, drops every
-  session that user has on that profile. If they aren't connected the panel answers
-  "user … not connected".
+- **End session** — click the cross on an incoming connection. Both modes end
+  all of this user's sessions on the selected profile, including sessions on
+  other devices. The account stays active.
+  - **End session** (default) allows the client to retry if automatic reconnection
+    is enabled, retries remain and access is still permitted.
+  - **Disconnect without automatic reconnect** stops automatic retries on
+    compatible clients. Start the connection manually to reconnect. This does
+    not block future sign-ins.
+
+  The dialog resets its choice each time it opens. The panel warns when the
+  server or client cannot offer a choice. Older clients may reconnect in either
+  mode. Success confirms that the server ended the sessions, not that every
+  device received the command.
+
+  For `POST /api/clients/{username}/kick` and `POST /api/v1/clients/{username}/kick`,
+  send `{"profile":"main","reconnect_allowed":true}` to allow retries. Passing
+  `false` or omitting the field preserves the original API behavior. Omit
+  `profile` to target all profiles. The clients list reports
+  `kick_reconnect_supported` per session. Older workers omit this field.
+
 - **Set bandwidth** (`POST /api/clients/{username}/bandwidth`) — an individual
   account limit in Mbps. The dialog displays the effective session limit separately
   and reads the saved individual override; an inherited group limit is not

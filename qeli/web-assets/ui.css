@@ -207,6 +207,13 @@ html[data-theme=light] .config-page {
   box-shadow:0 24px 60px -20px rgba(0,0,0,.45);
 }
 .qeli-dialog-sm { --qeli-dialog-width:28rem; }
+.kick-options,.kick-options fieldset { display:grid; gap:.9rem; min-width:0; }
+.kick-options label { display:flex; align-items:flex-start; gap:.65rem; cursor:pointer; font-size:var(--qeli-small); color:var(--txt); }
+.kick-options label strong { font-weight:600; }
+.kick-options label .field-desc { display:block; margin-top:.2rem; }
+.kick-options input[type=radio] { flex:none; width:1rem; height:1rem; margin-top:.12rem; accent-color:var(--blue-2); }
+.kick-options fieldset:disabled label { cursor:wait; }
+.kick-options label:has(input:checked) strong { color:var(--blue-2); }
 .qeli-dialog-md { --qeli-dialog-width:35rem; }
 .qeli-dialog-lg { --qeli-dialog-width:45rem; }
 .qeli-dialog-wide { --qeli-dialog-width:66rem; }

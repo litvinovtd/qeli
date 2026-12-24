@@ -236,8 +236,8 @@
                 <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning qeli-row-icon" @click="openBw(c)" :disabled="!canOpenBw(c)" title="Set bandwidth" aria-label="Set bandwidth">
                   <span class="qeli-icon qeli-icon-bolt w-3 h-3" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">Set bandwidth</span>
                 </button>
-                <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error qeli-row-icon" @click="kick(c)" :disabled="!canKick(c)" title="Kick" aria-label="Kick">
-                  <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">Kick</span>
+                <button type="button" class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error qeli-row-icon" @click="kick(c)" :disabled="!canKick(c)" title="End session" aria-label="End session" aria-haspopup="dialog">
+                  <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">End session</span>
                 </button>
               </div>
             </td>
@@ -387,6 +387,41 @@
           </dl>
         </section>
       </template>
+    </div>
+  </dialog>
+
+  <dialog x-cloak class="qeli-dialog qeli-dialog-sm dui-card" aria-labelledby="qeli-kick-title" x-effect="syncDialog($el, kickModal.show)" @cancel.prevent="closeKick()" @click.self="closeKick()">
+    <div class="qeli-dialog-panel" @click.stop>
+      <div class="qeli-dialog-header">
+        <div>
+          <h3 id="qeli-kick-title">End sessions</h3>
+          <p data-i18n-skip><strong x-text="kickModal.username"></strong> · <span x-text="kickModal.profile"></span></p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeKick()" :disabled="kickModal.saving" :aria-label="qeliT('Close')">
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div class="qeli-dialog-body kick-options">
+        <p class="qeli-caption">All sessions of this user on the selected profile will end. The account stays active.</p>
+        <fieldset x-show="kickModal.supported === true" :disabled="kickModal.saving" :aria-label="qeliT('Reconnection')">
+          <label>
+            <input type="radio" name="kick-mode" value="allow" x-model="kickModal.mode">
+            <span><strong>End session</strong><span class="field-desc">The client can reconnect automatically if enabled in its settings.</span></span>
+          </label>
+          <label>
+            <input type="radio" name="kick-mode" value="stop" x-model="kickModal.mode">
+            <span><strong>Disconnect without automatic reconnect</strong><span class="field-desc">Start the connection manually on the device to reconnect.</span></span>
+          </label>
+        </fieldset>
+        <p class="qeli-caption qeli-tone-warning" x-show="kickModal.supported == null">This server does not offer a choice. The client may need to be started manually.</p>
+        <p class="qeli-caption qeli-tone-warning" x-show="kickModal.supported === false">This client does not support reconnect control. It may reconnect after the session ends.</p>
+        <p class="qeli-caption qeli-tone-warning" x-show="kickModal.mixed">Some sessions do not support reconnect control and may reconnect.</p>
+        <p class="qeli-caption qeli-tone-warning" x-show="!kickModal.saving && !canConfirmKick" role="status">Session data changed or is unavailable. Close this dialog and check the connections again.</p>
+      </div>
+      <div class="qeli-dialog-footer">
+        <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeKick()" :disabled="kickModal.saving">Cancel</button>
+        <button type="button" class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="confirmKick()" :disabled="!canConfirmKick" x-text="kickActionLabel" data-i18n-skip></button>
+      </div>
     </div>
   </dialog>
 
@@ -542,6 +577,7 @@ function dashboard() {
     tcpTarget: null, tcpSlots: [], tcpOutcome: null, tcpError: '', tcpLoading: false, tcpRequest: 0,
     bwModal: { show: false, username: '', profile: '', mbps: null, saving: false },
     kickPending: [], bandwidthPending: [],
+    kickModal: {show:false, saving:false, username:'', profile:'', supported:null, mode:'allow', mixed:false},
     sys: {},
     points: [], historyPeriod:typeof qeliHistoryPeriod==='function'?qeliHistoryPeriod():300, historyStep:1, historyFetchedAt:0, historyValid:false,
     historyEnd:null, historyValueMode:'average', chartHover:null,
@@ -987,6 +1023,7 @@ function dashboard() {
     destroy() {
       this.stopEventFit?.(); this.stopEventFit = null;
       this.destroyed = true;
+      this.kickModal.show = false;
       this.cancelResourceMenuClose();
       this.loadSequence++; this.metricsSequence++; this.healthSequence++; this.slowSequence++; this.outboundSequence++; this.peerSequence++;
       this.loading = false;
@@ -1511,29 +1548,55 @@ function dashboard() {
 
     kickKey(c) { return JSON.stringify([c.profile,c.username]); },
     canKick(c) { return !this.destroyed && this.canUseInbound && !this.kickPending.includes(this.kickKey(c)); },
-    async kick(c) {
-      if (!this.canKick(c)) return;
-      const {username,profile} = c, key = this.kickKey(c);
+    kick(c) {
+      if (!this.canKick(c) || this.kickModal.show) return;
+      const supported = c.kick_reconnect_supported;
+      this.kickModal = {
+        show:true, saving:false, username:c.username, profile:c.profile, supported,
+        mode:supported === true ? 'allow' : 'stop',
+        mixed:supported === true && this.clients.some(other =>
+          this.kickKey(other) === this.kickKey(c) && other.kick_reconnect_supported !== true)
+      };
+    },
+    get kickActionLabel() {
+      if (this.kickModal.supported !== true) return qeliT('Disconnect');
+      return qeliT(this.kickModal.mode === 'allow' ? 'End session' : 'Disconnect without automatic reconnect');
+    },
+    get canConfirmKick() {
+      const modal = this.kickModal;
+      return modal.show && !modal.saving && this.canKick(modal) && this.clients.some(c =>
+        this.kickKey(c) === this.kickKey(modal) && c.kick_reconnect_supported === modal.supported);
+    },
+    closeKick() {
+      if (!this.kickModal.saving) this.kickModal.show = false;
+    },
+    async confirmKick() {
+      if (!this.canConfirmKick) return;
+      const modal = this.kickModal;
+      const {username,profile} = modal, key = this.kickKey(modal);
+      const body = {profile};
+      if (modal.supported === true) body.reconnect_allowed = modal.mode === 'allow';
+      modal.saving = true;
       this.kickPending.push(key);
       try {
-        if (!await qeliConfirm('Kick client', () => qeliTf('Kick "{}" from "{}"?', username, profile),
-          {danger:true,label:'Kick'}) || this.destroyed || !this.canUseInbound) return;
         const r = await apiFetch(`api/clients/${encodeURIComponent(username)}/kick`, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ profile }),
+          body: JSON.stringify(body),
         });
-        if (this.destroyed) return;
-        if (r.ok) {
-          this.$dispatch('notify', { msg: r.message, type: 'success' });
-          await this.load();
-        } else {
-          this.$dispatch('notify', { msg: r.error, type: 'error' });
-          if (r.confirmation_unknown) await this.load();
-        }
+        if (this.destroyed || modal !== this.kickModal) return;
+        modal.show = false;
+        this.$dispatch('notify', { msg: r.ok ? r.message : r.error, type: r.ok ? 'success' : 'error' });
+        if (r.ok || r.confirmation_unknown) await this.load();
       } catch (error) {
-        if (!this.destroyed) this.$dispatch('notify', { msg: error.message, type: 'error' });
-      } finally { this.kickPending = this.kickPending.filter(pending=>pending!==key); }
+        if (!this.destroyed && modal === this.kickModal) {
+          modal.show = false;
+          this.$dispatch('notify', { msg: error.message, type: 'error' });
+        }
+      } finally {
+        modal.saving = false;
+        this.kickPending = this.kickPending.filter(pending=>pending!==key);
+      }
     },
 
     canOpenBw(c) { return !this.destroyed && this.canUseInbound && !this.bandwidthPending.includes(c.username); },

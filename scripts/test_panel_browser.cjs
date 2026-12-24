@@ -58,7 +58,7 @@ function response(url,method) {
       wan_rx_mbps:mean,wan_tx_mbps:mean/2,peak_wan_rx_mbps:peak,peak_wan_tx_mbps:peak/2,cpu_pct:20,peak_cpu_pct:70,mem_pct:25,peak_mem_pct:35});
     return {ok:true,period_secs:period,step_secs:step,points:[sample(first,1.5,64),sample(first+step,2,50),sample(last-step,3.2,32)]};
   }
-  if(p==='/api/clients')return {ok:true,clients:[{username:account.username,profile:profile.name,ip:'10.0.0.2',addresses:['10.0.0.2','2001:0db8:1234:5678:9abc:def0:1234:5678'],peer:'[2001:0db8:abcd:ef01:2345:6789:abcd:ef01]:65535',connected_secs:120,bytes_sent:10,bytes_recv:20,bandwidth_limit_mbps:12}],pagination:{page:Number(url.searchParams.get('page')||1),per_page:Number(url.searchParams.get('per_page')||50),total:1,pages:1}};
+  if(p==='/api/clients')return {ok:true,clients:[{username:account.username,profile:profile.name,kick_reconnect_supported:true,ip:'10.0.0.2',addresses:['10.0.0.2','2001:0db8:1234:5678:9abc:def0:1234:5678'],peer:'[2001:0db8:abcd:ef01:2345:6789:abcd:ef01]:65535',connected_secs:120,bytes_sent:10,bytes_recv:20,bandwidth_limit_mbps:12}],pagination:{page:Number(url.searchParams.get('page')||1),per_page:Number(url.searchParams.get('per_page')||50),total:1,pages:1}};
   if(p==='/api/transport/health')return {ok:true,worker_ok:true,generated_at_ms:Date.now(),profiles:[transportProfile,{...profile,name:'fixture-partial',transport:'udp',listeners_ready:true,runtime_available:true,status:'active',sessions:0,alerts:[],direct_pairs:0}],summary:{sessions:1,dropped_last_60s:0}};
   if(p==='/api/transport/peers')return {ok:true,status:{offset:0,total:0,page_size:50,pairs:[],paused:[]}};
   if(p==='/api/transport/tcp')return {ok:true,diagnostics:{slots:[],outcome:'ok'}};
@@ -422,6 +422,23 @@ async function interact(page,name) {
     assert.equal(await search.inputValue(),'');
     await page.evaluate(()=>setQeliLang('en'));
     await click(page,'openBw(c)');await closeDialog(page,await dialog(page,'qeli-bandwidth-title'));
+    await page.evaluate(()=>setQeliLang('ru'));
+    await click(page,'kick(c)');
+    const kick=await dialog(page,'qeli-kick-title');
+    const confirm=kick.locator('button[\\@click="confirmKick()"]');
+    assert(await kick.locator('input[value=allow]').isChecked());
+    assert.equal(await confirm.innerText(),'Разорвать сессию');
+    await kick.locator('input[value=stop]').check();
+    assert.equal(await confirm.innerText(),'Отключить без автопереподключения');
+    await page.setViewportSize({width:390,height:844});
+    assert(await kick.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.keyboard.press('Escape');
+    await kick.waitFor({state:'hidden'});
+    await page.setViewportSize({width:1600,height:1000});
+    await click(page,'kick(c)');
+    assert(await kick.locator('input[value=allow]').isChecked());
+    await closeDialog(page,kick);
+    await page.evaluate(()=>setQeliLang('en'));
     await click(page,"selectConnections('peers')");
     await checkSearchClear(page.locator('input[x-model="peerSearch"]'));
     await click(page,"selectConnections('inbound')");

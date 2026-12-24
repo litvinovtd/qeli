@@ -271,6 +271,9 @@ pub struct BlockedInfo {
 pub struct ClientInfo {
     pub profile: String,
     pub username: String,
+    /// Omitted by older workers. A legacy client cannot receive a reconnect policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kick_reconnect_supported: Option<bool>,
     /// Stable primary address retained for older clients of the control API.
     pub ip: String,
     /// Every address assigned to this session, in deterministic IPv4/IPv6 order.
@@ -468,6 +471,7 @@ async fn handle_control(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionKick {
     Administrative,
+    AllowReconnect,
     AccessRevoked,
 }
 
@@ -540,9 +544,12 @@ async fn finish_kicks(batch: Vec<ProfileKicks>) -> usize {
     {
         let mut deliveries = tokio::task::JoinSet::new();
         for (_, kicked) in &batch {
-            for (session, _) in kicked {
+            for (session, reason) in kicked {
                 let session = session.clone();
-                deliveries.spawn(async move { session.send_administrative_kick().await });
+                let reconnect_allowed = *reason == SessionKick::AllowReconnect;
+                deliveries.spawn(async move {
+                    session.send_administrative_kick(reconnect_allowed).await
+                });
             }
         }
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -1339,6 +1346,7 @@ fn client_info(profile: String, ip: String, session: &super::SessionShared) -> C
     ClientInfo {
         profile,
         username: session.username.clone(),
+        kick_reconnect_supported: Some(session.management_v1),
         ip,
         addresses: session
             .assigned_addresses()
@@ -2286,7 +2294,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             clients: None,
             message: Some(roaming_status(state).await.to_string()),
         },
-        "kick" => {
+        "kick" | "kick-reconnect" => {
             if req.username.is_empty() {
                 return Response {
                     ok: false,
@@ -2313,9 +2321,12 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     }
                 }
             };
-            let total_kicked =
-                kick_user_on_profiles(&target_profiles, &req.username, SessionKick::Administrative)
-                    .await;
+            let reason = if req.cmd == "kick-reconnect" {
+                SessionKick::AllowReconnect
+            } else {
+                SessionKick::Administrative
+            };
+            let total_kicked = kick_user_on_profiles(&target_profiles, &req.username, reason).await;
 
             if total_kicked == 0 {
                 Response {
@@ -2718,19 +2729,37 @@ mod tests {
                 shutdown_tx,
             });
             session.mark_revoked();
-            receivers.push((terminal_rx, kick_rx, shutdown_rx));
-            batch.push((
-                format!("profile-{id}"),
-                vec![(session, SessionKick::Administrative)],
-            ));
+            let reason = match id {
+                1 => SessionKick::Administrative,
+                2 => SessionKick::AllowReconnect,
+                _ => SessionKick::AccessRevoked,
+            };
+            receivers.push((terminal_rx, kick_rx, shutdown_rx, id == 2));
+            batch.push((format!("profile-{id}"), vec![(session, reason)]));
         }
 
         let start = tokio::time::Instant::now();
         // All writers accept the request but leave its delivery receipt pending.
         assert_eq!(finish_kicks(batch).await, 3);
         assert!((Duration::from_secs(2)..Duration::from_secs(3)).contains(&start.elapsed()));
-        for (mut terminal, mut kick, shutdown) in receivers {
-            assert!(!terminal.try_recv().unwrap().frames.is_empty());
+        for (mut terminal, mut kick, shutdown, expected) in receivers {
+            use crate::protocol::control_v2::{
+                ManagementEvent, Reassembler, ReassemblyOutcome, decode, decode_management,
+            };
+            let mut receiver = Reassembler::new();
+            let mut delivered = None;
+            for frame in terminal.try_recv().unwrap().frames {
+                let result = receiver
+                    .push_management(std::time::Instant::now(), decode(&frame).unwrap())
+                    .unwrap();
+                if let ReassemblyOutcome::Complete(message) = result {
+                    delivered = decode_management(&message).unwrap();
+                }
+            }
+            let Some(ManagementEvent::Kick(event)) = delivered else {
+                panic!("missing KICK")
+            };
+            assert_eq!(event.reconnect_allowed, expected);
             assert!(kick.try_recv().is_ok());
             assert!(*shutdown.borrow());
         }
@@ -3227,6 +3256,7 @@ mod tests {
             "queue-stats",
             "tun-stats",
             "kick",
+            "kick-reconnect",
             "disable-user",
             "set-limit",
             "reset-usage",

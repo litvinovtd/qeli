@@ -3005,6 +3005,30 @@ mod terminal_lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn kick_allowing_reconnect_preserves_the_client_retry_policy() {
+        let ManagementEvent::Kick(mut event) = kick() else {
+            unreachable!()
+        };
+        event.reconnect_allowed = true;
+        let (sender, mut receiver) = tokio::sync::watch::channel(None);
+        let (dead_tx, mut dead_rx) = mpsc::channel(1);
+        sender.send(Some(ManagementEvent::Kick(event))).unwrap();
+        dead_tx.send(()).await.unwrap();
+        let TcpLifecycleEvent::Management(Some(event)) =
+            next_tcp_lifecycle_event(&mut receiver, &mut dead_rx).await
+        else {
+            panic!("EOF discarded the reconnect policy")
+        };
+        let error = management_result(event, Ok(())).unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<ServerKickError>()
+                .unwrap()
+                .reconnect_allowed
+        );
+    }
+
+    #[tokio::test]
     async fn received_kick_wins_when_eof_is_also_ready() {
         let (sender, mut receiver) = tokio::sync::watch::channel(None);
         let (dead_tx, mut dead_rx) = mpsc::channel(1);

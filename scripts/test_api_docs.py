@@ -369,6 +369,21 @@ qapi() {
         self.validator(schema("/api/usage/summary")).validate({"ok":True,"bytes_sent":15,"bytes_recv":0})
         self.assertFalse(self.validator(schema("/api/usage/summary")).is_valid({"ok":True,"bytes_sent":-1,"bytes_recv":0}))
 
+    def test_kick_modes_and_legacy_default(self):
+        for prefix in ("/api", "/api/v1"):
+            path = prefix + "/clients/{username}/kick"
+            body = self.methods["post", path]["requestBody"]["content"]["application/json"]
+            schema = self.dereference(body["schema"])
+            self.assertIs(schema["properties"]["reconnect_allowed"]["default"], False)
+            validator = self.validator(schema)
+            for value in ({}, {"profile": "main"}, {"reconnect_allowed": True}, {"reconnect_allowed": False}):
+                validator.validate(value)
+            for value in (None, "true", 1, [], {}):
+                self.assertFalse(validator.is_valid({"reconnect_allowed": value}))
+            response = self.dereference(self.methods["get", prefix + "/clients"]["responses"]["200"])
+            rows = response["content"]["application/json"]["schema"]["oneOf"][0]["properties"]["clients"]
+            self.assertEqual(rows["items"]["properties"]["kick_reconnect_supported"]["type"], "boolean")
+
     def test_bandwidth_routes_require_explicit_integer_and_document_optional_revision(self):
         for path in ("/api/clients/{username}/bandwidth", "/api/v1/clients/{username}/bandwidth"):
             operation = self.methods["post", path]
