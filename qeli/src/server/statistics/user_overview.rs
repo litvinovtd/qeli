@@ -134,7 +134,7 @@ fn month_bounds(value: &str) -> Option<(u64, u64)> {
     if !(1970..=9998).contains(&year) || !(1..=12).contains(&month) {
         return None;
     }
-    let leap = |y: u64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let leap = |y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
     let leaps_before = |y: u64| {
         let n = y - 1;
         n / 4 - n / 100 + n / 400
@@ -746,6 +746,14 @@ mod tests {
         assert_eq!(end - start + 1, 29 * DAY);
         assert_eq!(
             month_bounds("2023-02").map(|(a, b)| b - a + 1),
+            Some(28 * DAY)
+        );
+        assert_eq!(
+            month_bounds("2000-02").map(|(a, b)| b - a + 1),
+            Some(29 * DAY)
+        );
+        assert_eq!(
+            month_bounds("2100-02").map(|(a, b)| b - a + 1),
             Some(28 * DAY)
         );
         assert_eq!(
