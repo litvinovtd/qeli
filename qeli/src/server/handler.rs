@@ -5099,7 +5099,11 @@ pub(crate) async fn verify_client_auth(
     // client handles it unchanged — no protocol change, no client rebuild.
     // Both transports share this check. Do not count a scheduled denial as a
     // failed password attempt, and re-check the boundary when committing auth.
-    if verified.access_schedule.as_ref().is_some_and(|policy| !policy.permits(crate::server::usage::now_unix())) {
+    if verified
+        .access_schedule
+        .as_ref()
+        .is_some_and(|policy| !policy.permits(crate::server::usage::now_unix()))
+    {
         return Err(anyhow::anyhow!("outside the account access schedule"));
     }
     if let Some(exp) = expire_at {
@@ -6681,14 +6685,21 @@ mod handshake_deadline_tests {
         drop(guard);
 
         let mut restricted = account.clone();
-        restricted.access_schedule = Some(serde_json::from_value(serde_json::json!({
-            "mode":"deny","utc_offset_minutes":0,"windows":[],
-            "blocked_until":253402300799_i64
-        })).unwrap());
+        restricted.access_schedule = Some(
+            serde_json::from_value(serde_json::json!({
+                "mode":"deny","utc_offset_minutes":0,"windows":[],
+                "blocked_until":253402300799_i64
+            }))
+            .unwrap(),
+        );
         let mut blocked_db = db.clone();
         blocked_db.users[0] = restricted.clone();
         // The policy has not changed, but the account is still outside its window.
-        assert!(!VerifiedAuth::new(&restricted, &blocked_db).matches(&blocked_db, "fixture", "vpn"));
+        assert!(!VerifiedAuth::new(&restricted, &blocked_db).matches(
+            &blocked_db,
+            "fixture",
+            "vpn"
+        ));
 
         for update in [
             UserEntry {

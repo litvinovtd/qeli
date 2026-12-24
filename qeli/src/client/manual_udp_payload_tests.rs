@@ -258,8 +258,10 @@ async fn whole_mux_packet_uses_outer_fragments_at_a_548_byte_limit() {
         let mut tx = PacketCodec::new([8; 32]);
         let mut rx = PacketCodec::new([8; 32]);
         let config = ClientConfig::from_ini(
-            &crate::config::format::IniDoc::parse("[qeli]\nserver=h:443\nbind_static=false\n").unwrap(),
-        ).unwrap();
+            &crate::config::format::IniDoc::parse("[qeli]\nserver=h:443\nbind_static=false\n")
+                .unwrap(),
+        )
+        .unwrap();
         // This profile deliberately disables MUX fragmentation: DATA_FRAG owns
         // the outer split. Verify the receive fast path after real reassembly.
         let mut settings = crate::config::RecordizerConfig::default();
@@ -271,32 +273,57 @@ async fn whole_mux_packet_uses_outer_fragments_at_a_548_byte_limit() {
         payloads.extend(mux.finish_ready_batch());
         assert_eq!(payloads.len(), 1, "one IP packet must be encrypted once");
         let mut budget = crate::protocol::data_frag::unfragmented_record_budget_with_wrapper(
-            548, sender.seal_overhead(), framing.wrapper_len(),
-        ).unwrap();
+            548,
+            sender.seal_overhead(),
+            framing.wrapper_len(),
+        )
+        .unwrap();
         let original_budget = budget;
         let (mut id, mut pn) = (0, 0);
         let (mut wire, mut carrier, mut padding) = (Vec::new(), Vec::new(), Vec::new());
         let mut scratch = crate::transport_core::udp_batch::BatchScratch::new(32);
         let counters = crate::transport_core::udp_buffer::UdpPathCounters::default();
-        assert_eq!(send_client_udp_payloads(
-            &payloads, &mut tx, &config.obfuscation, 1380, &mut budget, Some(548), true,
-            &[9; 32], &mut id, &sender, framing, &mut pn, &mut wire, &mut carrier,
-            &mut padding, &mut scratch, &counters,
-        ).await, ClientUdpPayloadSendOutcome::Sent);
+        assert_eq!(
+            send_client_udp_payloads(
+                &payloads,
+                &mut tx,
+                &config.obfuscation,
+                1380,
+                &mut budget,
+                Some(548),
+                true,
+                &[9; 32],
+                &mut id,
+                &sender,
+                framing,
+                &mut pn,
+                &mut wire,
+                &mut carrier,
+                &mut padding,
+                &mut scratch,
+                &counters,
+            )
+            .await,
+            ClientUdpPayloadSendOutcome::Sent
+        );
         assert_eq!(budget, original_budget);
         let mut fragments = DataReassembler::new();
         let mut data = vec![0; 65536];
         let mut datagrams = 0;
         loop {
             let n = tokio::time::timeout(Duration::from_secs(2), receiver.recv(&mut data))
-                .await.unwrap().unwrap();
+                .await
+                .unwrap()
+                .unwrap();
             assert!(n <= 548, "outer cap includes the QUIC wrapper");
             datagrams += 1;
             let part = framing.unwrap(&data[..n]).unwrap();
             assert!(is_data_fragment(part));
             if let Some(record) = fragments.push(part, &[9; 32]).unwrap() {
                 let mut plaintext = rx.decrypt_packet(&record).unwrap();
-                assert!(Reassembler::new(runtime).decode_single_whole_in_place(&mut plaintext).unwrap());
+                assert!(Reassembler::new(runtime)
+                    .decode_single_whole_in_place(&mut plaintext)
+                    .unwrap());
                 assert_eq!(plaintext, original);
                 break;
             }

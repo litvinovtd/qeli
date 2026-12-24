@@ -99,12 +99,14 @@ fn validate_static_ipv6(ip: &str) -> Result<(), String> {
 fn access_schedule_patch(
     body: &Value,
 ) -> Result<Option<Option<crate::config::users::AccessSchedule>>, String> {
-    let Some(value) = body.get("access_schedule") else { return Ok(None) };
+    let Some(value) = body.get("access_schedule") else {
+        return Ok(None);
+    };
     if value.is_null() {
         return Ok(Some(None));
     }
-    let policy: crate::config::users::AccessSchedule = serde_json::from_value(value.clone())
-        .map_err(|_| "Invalid access schedule".to_string())?;
+    let policy: crate::config::users::AccessSchedule =
+        serde_json::from_value(value.clone()).map_err(|_| "Invalid access schedule".to_string())?;
     policy.validate().map_err(|error| error.to_string())?;
     Ok(Some(Some(policy)))
 }
@@ -112,7 +114,10 @@ fn access_schedule_patch(
 #[test]
 fn access_schedule_patch_distinguishes_omission_clear_and_invalid_policy() {
     assert_eq!(access_schedule_patch(&json!({})).unwrap(), None);
-    assert_eq!(access_schedule_patch(&json!({"access_schedule":null})).unwrap(), Some(None));
+    assert_eq!(
+        access_schedule_patch(&json!({"access_schedule":null})).unwrap(),
+        Some(None)
+    );
     let body = json!({"access_schedule":{
         "mode":"allow","utc_offset_minutes":345,
         "windows":[{"days":[1,2],"start_minute":540,"end_minute":1080}]
@@ -125,10 +130,15 @@ fn access_schedule_patch_distinguishes_omission_clear_and_invalid_policy() {
     let mut fresh = before.clone();
     merge_changed_fields(&before, &after, &mut fresh);
     assert_eq!(fresh.access_schedule, after.access_schedule);
-    assert_eq!(listed_users(vec![fresh])[0]["access_schedule"]["mode"], "allow");
-    for bad in [json!({"mode":"allow","utc_offset_minutes":0,"windows":[]}),
+    assert_eq!(
+        listed_users(vec![fresh])[0]["access_schedule"]["mode"],
+        "allow"
+    );
+    for bad in [
+        json!({"mode":"allow","utc_offset_minutes":0,"windows":[]}),
         json!({"mode":"deny","utc_offset_minutes":1,"windows":[],"blocked_until":120}),
-        json!({"mode":"deny","utc_offset_minutes":0,"windows":[],"blocked_until":120,"extra":false})] {
+        json!({"mode":"deny","utc_offset_minutes":0,"windows":[],"blocked_until":120,"extra":false}),
+    ] {
         assert!(access_schedule_patch(&json!({"access_schedule":bad})).is_err());
     }
 }

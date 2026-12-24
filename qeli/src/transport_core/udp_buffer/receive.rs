@@ -1,7 +1,8 @@
 //! Per-socket receive requests. Linux auto clients can bypass an undersized host limit,
 //! but all their live controllers share a memory budget; fixed/zero/server policy is unchanged.
 use std::io;
-#[cfg(target_os = "linux")]
+// Parser-only builds do not have the trusted runtime state-storage module.
+#[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
 mod shared;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -125,7 +126,7 @@ struct ClientReservation {
     budget: Arc<Mutex<ClientMemoryBudget>>,
     reserved: u64,
     send_kernel_bytes: u64,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
     lease: Option<shared::Lease>,
 }
 
@@ -142,7 +143,7 @@ impl ClientReservation {
             budget,
             reserved,
             send_kernel_bytes,
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
             lease: None,
         }
     }
@@ -166,7 +167,7 @@ impl ClientReservation {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let others = budget.reserved_kernel_bytes.saturating_sub(self.reserved);
         let ceiling = available / divisor;
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
         let ceiling = if let Some(lease) = self.lease.as_ref() {
             let desired_raw = u64::from(desired) * 2 + self.send_kernel_bytes;
             lease
@@ -207,7 +208,7 @@ impl ClientReservation {
             .saturating_sub(self.reserved)
             .saturating_add(actual);
         self.reserved = actual;
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
         if let Some(lease) = self.lease.as_ref() {
             lease.reconcile(actual);
         }
@@ -243,12 +244,17 @@ impl ReceiveBufferRequest {
                 .ok()
                 .zip(socket.send_buffer_size().ok())
                 .map(|(receive, send)| {
-                    let mut reservation =
+                    let reservation =
                         ClientReservation::new(process_budget(), receive, send as u64);
-                    #[cfg(target_os = "linux")]
-                    {
+                    #[cfg(all(
+                        target_os = "linux",
+                        any(test, feature = "client", feature = "server")
+                    ))]
+                    let reservation = {
+                        let mut reservation = reservation;
                         reservation.lease = shared::Lease::open(reservation.reserved);
-                    }
+                        reservation
+                    };
                     reservation
                 })
         } else {

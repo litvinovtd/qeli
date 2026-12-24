@@ -94,10 +94,16 @@ impl Cipher {
 }
 
 /// Record AEAD using the established provider in Linux server or opted-in client builds.
-#[cfg(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux"))]
+#[cfg(all(
+    any(feature = "server", feature = "native-record-aead"),
+    target_os = "linux"
+))]
 pub(crate) struct RingRecordAead(std::mem::MaybeUninit<ring::aead::LessSafeKey>);
 
-#[cfg(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux"))]
+#[cfg(all(
+    any(feature = "server", feature = "native-record-aead"),
+    target_os = "linux"
+))]
 impl RingRecordAead {
     pub(crate) fn new(key: &[u8; KEY_SIZE]) -> Self {
         let key = ring::aead::UnboundKey::new(&ring::aead::CHACHA20_POLY1305, key)
@@ -145,7 +151,10 @@ impl RingRecordAead {
     }
 }
 
-#[cfg(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux"))]
+#[cfg(all(
+    any(feature = "server", feature = "native-record-aead"),
+    target_os = "linux"
+))]
 impl Drop for RingRecordAead {
     fn drop(&mut self) {
         use zeroize::Zeroize;

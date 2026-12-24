@@ -1476,7 +1476,8 @@ fn user_to(u: &UserEntry) -> Section {
         put(&mut s, "peer_direct_disabled", true);
     }
     if let Some(schedule) = &u.access_schedule {
-        let value = serde_json::to_string(schedule).expect("access schedule contains only JSON primitives");
+        let value =
+            serde_json::to_string(schedule).expect("access schedule contains only JSON primitives");
         put_str(&mut s, "access_schedule", &value);
     }
     put_list(&mut s, "allowed_networks", &u.allowed_networks);
@@ -1542,8 +1543,12 @@ fn access_schedule_from(s: &Section) -> Option<crate::config::users::AccessSched
 fn invalid_schedule(s: &Section) -> Option<crate::config::users::AccessSchedule> {
     s.record_bad_value("invalid or repeated access_schedule".to_string());
     // Even non-strict readers must never turn malformed restrictions into unrestricted access.
-    Some(serde_json::from_str(r#"{"mode":"allow","utc_offset_minutes":0,"windows":[],"disconnect_active":true}"#)
-        .expect("deny-all sentinel"))
+    Some(
+        serde_json::from_str(
+            r#"{"mode":"allow","utc_offset_minutes":0,"windows":[],"disconnect_active":true}"#,
+        )
+        .expect("deny-all sentinel"),
+    )
 }
 
 fn user_from(s: &Section) -> UserEntry {

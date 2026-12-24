@@ -745,7 +745,10 @@ pub async fn start(
         .route("/assets/{file}", axum::routing::get(assets::asset))
         .route("/login", axum::routing::get(pages::login::login_page))
         .route("/users", axum::routing::get(pages::users::users_page))
-        .route("/statistics", axum::routing::get(pages::users::statistics_page))
+        .route(
+            "/statistics",
+            axum::routing::get(pages::users::statistics_page),
+        )
         .route("/config", axum::routing::get(pages::config::config_page))
         .route("/client", axum::routing::get(pages::client::client_page))
         .route(

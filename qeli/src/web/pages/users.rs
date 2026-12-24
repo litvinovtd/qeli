@@ -12,11 +12,27 @@ pub async fn users_page(State(state): State<Arc<ServerState>>, headers: HeaderMa
     render(state, headers, "Users", "users", USERS_PAGE).await
 }
 
-pub async fn statistics_page(State(state): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
-    render(state, headers, "Statistics", "statistics", include_str!("../templates/statistics.html")).await
+pub async fn statistics_page(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+) -> Response {
+    render(
+        state,
+        headers,
+        "Statistics",
+        "statistics",
+        include_str!("../templates/statistics.html"),
+    )
+    .await
 }
 
-async fn render(state: Arc<ServerState>, headers: HeaderMap, title: &str, page: &str, content: &str) -> Response {
+async fn render(
+    state: Arc<ServerState>,
+    headers: HeaderMap,
+    title: &str,
+    page: &str,
+    content: &str,
+) -> Response {
     if !auth::is_authed_cookie_only(&headers, &*state.live_web.read().await) {
         return Redirect::to("/login").into_response();
     }

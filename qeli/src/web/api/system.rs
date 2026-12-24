@@ -241,23 +241,38 @@ async fn profile_report(
     export: bool,
 ) -> Result<Json<Value>, AuthError> {
     let Ok(permit) = HISTORY_IO.try_acquire() else {
-        return Ok(Json(json!({"ok":false,"error":"Statistics history is busy"})));
+        return Ok(Json(
+            json!({"ok":false,"error":"Statistics history is busy"}),
+        ));
     };
     let Ok((_, db)) = super::current_config_and_users(&state).await else {
-        return Ok(Json(json!({"ok":false,"error":"Current users unavailable"})));
+        return Ok(Json(
+            json!({"ok":false,"error":"Current users unavailable"}),
+        ));
     };
-    let accounts = db.users.iter().map(|u| (u.usage_account_key().into_owned(), u.username.clone())).collect();
+    let accounts = db
+        .users
+        .iter()
+        .map(|u| (u.usage_account_key().into_owned(), u.username.clone()))
+        .collect();
     let stats = state.metrics.statistics.clone();
     let now = crate::server::usage::now_unix().max(0) as u64;
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         stats.profiles_report(accounts, query, now, export)
-    }).await;
+    })
+    .await;
     Ok(Json(match result {
         Ok(Ok(value)) => value,
-        Ok(Err(err)) if matches!(err.to_string().as_str(), "Invalid statistics period" |
-            "Report is too large. Narrow the date range or select fewer users.") =>
-            json!({"ok":false,"error":err.to_string()}),
+        Ok(Err(err))
+            if matches!(
+                err.to_string().as_str(),
+                "Invalid statistics period"
+                    | "Report is too large. Narrow the date range or select fewer users."
+            ) =>
+        {
+            json!({"ok":false,"error":err.to_string()})
+        }
         _ => json!({"ok":false,"error":"Profile statistics unavailable or invalid filters"}),
     }))
 }

@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
-mod report;
 mod profiles;
+mod report;
 
 pub(crate) fn validate_report_offset(minutes: i16) -> Result<()> {
     anyhow::ensure!(
@@ -493,7 +493,10 @@ impl Statistics {
         query: OverviewQuery,
         now: u64,
     ) -> Result<Value> {
-        anyhow::ensure!(query.profile.is_none(), "Use a profile report for profile filters");
+        anyhow::ensure!(
+            query.profile.is_none(),
+            "Use a profile report for profile filters"
+        );
         let (page, limit, field, descending, search) = query.options()?;
         let mode = query.mode()?;
         let accounts = query.scoped_accounts(accounts)?;
@@ -706,7 +709,10 @@ impl Statistics {
         query: OverviewQuery,
         now: u64,
     ) -> Result<Value> {
-        anyhow::ensure!(query.profile.is_none(), "Use a profile report for profile filters");
+        anyhow::ensure!(
+            query.profile.is_none(),
+            "Use a profile report for profile filters"
+        );
         let accounts = query.scoped_accounts(accounts)?;
         let inner = self
             .inner

@@ -584,11 +584,10 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
             let mut by_user: std::collections::HashMap<&str, Vec<_>> =
                 std::collections::HashMap::new();
             for (&ip, session) in &sessions.by_ip {
-                let Some(user) = users
-                    .find_user(&session.username)
-                    .filter(|user| user.allowed_on_profile(&profile.name)
-                        && user.permits_session_at(crate::server::usage::now_unix()))
-                else {
+                let Some(user) = users.find_user(&session.username).filter(|user| {
+                    user.allowed_on_profile(&profile.name)
+                        && user.permits_session_at(crate::server::usage::now_unix())
+                }) else {
                     denied.push((ip, SessionKick::AccessRevoked));
                     continue;
                 };

@@ -556,13 +556,15 @@ fn default_enabled() -> bool {
 
 impl UserEntry {
     pub fn permits_login_at(&self, now: i64) -> bool {
-        self.access_schedule.as_ref().is_none_or(|policy| policy.permits(now))
+        self.access_schedule
+            .as_ref()
+            .is_none_or(|policy| policy.permits(now))
     }
 
     pub fn permits_session_at(&self, now: i64) -> bool {
-        self.access_schedule.as_ref().is_none_or(|policy| {
-            !policy.disconnect_active || policy.permits(now)
-        })
+        self.access_schedule
+            .as_ref()
+            .is_none_or(|policy| !policy.disconnect_active || policy.permits(now))
     }
 
     pub fn new_usage_id() -> String {
@@ -636,7 +638,11 @@ mod load_tests {
         let saved = db.to_ini_string();
         let again = UsersDb::parse_strict(&saved, "users.conf").unwrap();
         assert_eq!(again.users[0].access_schedule, db.users[0].access_schedule);
-        assert!(UsersDb::parse_strict(&format!("{input}access_schedule = {value}\n"), "users.conf").is_err());
+        assert!(UsersDb::parse_strict(
+            &format!("{input}access_schedule = {value}\n"),
+            "users.conf"
+        )
+        .is_err());
         for bad in ["null", "{}", "{broken", &value.replace("1320", "420")] {
             let bad_input = format!("[user:alice]\naccess_schedule={bad}\n");
             assert!(UsersDb::parse_strict(&bad_input, "users.conf").is_err());

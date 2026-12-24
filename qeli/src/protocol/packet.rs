@@ -55,7 +55,10 @@ pub enum Framing {
 
 pub struct PacketCodec {
     cipher: RecordCipher,
-    #[cfg(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "server", feature = "native-record-aead"),
+        target_os = "linux"
+    ))]
     ring_aead: Option<Box<crate::crypto::cipher::RingRecordAead>>,
     counter: u64,
     /// 4-byte random seed mixed into every nonce. Unique per session/key.
@@ -81,7 +84,10 @@ pub struct PacketCodec {
 
 /// Round function for the nonce PRP: first 6 bytes of SHA256(key‖round‖half).
 fn prp_round(key: &[u8; 32], round: u8, half: &[u8; 6]) -> [u8; 6] {
-    #[cfg(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "server", feature = "native-record-aead"),
+        target_os = "linux"
+    ))]
     let digest = {
         let mut input = zeroize::Zeroizing::new([0u8; 32 + 1 + 6]);
         input[..32].copy_from_slice(key);
@@ -89,7 +95,10 @@ fn prp_round(key: &[u8; 32], round: u8, half: &[u8; 6]) -> [u8; 6] {
         input[33..].copy_from_slice(half);
         ring::digest::digest(&ring::digest::SHA256, &input[..])
     };
-    #[cfg(not(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux")))]
+    #[cfg(not(all(
+        any(feature = "server", feature = "native-record-aead"),
+        target_os = "linux"
+    )))]
     let digest = {
         let mut h = Sha256::new();
         h.update(key);
@@ -360,7 +369,10 @@ impl PacketCodec {
     pub(crate) fn new_with_native_aead(key: [u8; 32], framing: Framing) -> Self {
         let mut codec = Self::new(key);
         codec.framing = framing;
-        #[cfg(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux"))]
+        #[cfg(all(
+            any(feature = "server", feature = "native-record-aead"),
+            target_os = "linux"
+        ))]
         {
             let provider = crate::crypto::cipher::RingRecordAead::new(&key);
             codec.ring_aead = Some(Box::new(provider));
@@ -384,7 +396,10 @@ impl PacketCodec {
         };
         PacketCodec {
             cipher,
-            #[cfg(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "server", feature = "native-record-aead"),
+                target_os = "linux"
+            ))]
             ring_aead: None,
             counter: 0,
             nonce_seed,
@@ -478,7 +493,10 @@ impl PacketCodec {
         nonce: &[u8; NONCE_SIZE],
         body: &mut [u8],
     ) -> Result<[u8; TAG_SIZE], crate::crypto::cipher::CryptoError> {
-        #[cfg(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux"))]
+        #[cfg(all(
+            any(feature = "server", feature = "native-record-aead"),
+            target_os = "linux"
+        ))]
         if let Some(sealer) = &self.ring_aead {
             return sealer.seal(nonce, body);
         }
@@ -573,7 +591,10 @@ impl PacketCodec {
             .get(tag_start..record_len)
             .and_then(|s| s.try_into().ok())
             .ok_or(PacketError::PacketTooShort)?;
-        #[cfg(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux"))]
+        #[cfg(all(
+            any(feature = "server", feature = "native-record-aead"),
+            target_os = "linux"
+        ))]
         let opened = match &self.ring_aead {
             Some(provider) => provider.open(&nonce, &mut record[nonce_end..tag_start], &tag),
             None => self.cipher.decrypt_in_place_detached(
@@ -582,7 +603,10 @@ impl PacketCodec {
                 &tag,
             ),
         };
-        #[cfg(not(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux")))]
+        #[cfg(not(all(
+            any(feature = "server", feature = "native-record-aead"),
+            target_os = "linux"
+        )))]
         let opened =
             self.cipher
                 .decrypt_in_place_detached(&nonce, &mut record[nonce_end..tag_start], &tag);
@@ -1151,7 +1175,10 @@ mod tests {
         assert_eq!(record, expected);
     }
 
-    #[cfg(all(any(feature = "server", feature = "native-record-aead"), target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "server", feature = "native-record-aead"),
+        target_os = "linux"
+    ))]
     #[test]
     fn linux_native_aead_matches_the_existing_backend() {
         let key = [0x27; 32];

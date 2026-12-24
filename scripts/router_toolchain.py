@@ -168,11 +168,22 @@ def router_build_command(remote_root, target, binary="qeli-client"):
             f"--no-default-features --features {router_client_features(target)} --target {target} 2>&1")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--print-release-profile", action="store_true", required=True,
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--print-release-profile", action="store_true",
                         help="print the common standalone router release environment")
-    parser.parse_args()
-    for key, value in router_release_environment().items():
-        print(key + "=" + value)
+    output.add_argument("--print-features", choices=tuple(TARGETS), metavar="TARGET",
+                        help="print the canonical client feature set for one router target")
+    args = parser.parse_args(argv)
+    if args.print_features:
+        print(router_client_features(args.print_features))
+    else:
+        for key, value in router_release_environment().items():
+            print(key + "=" + value)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

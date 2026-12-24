@@ -5584,10 +5584,16 @@ mod usage_policy_tests {
 
     #[test]
     fn schedule_only_disconnects_existing_sessions_when_requested() {
-        let mut user = crate::config::users::UserEntry { enabled:true, ..Default::default() };
-        user.access_schedule = Some(serde_json::from_value(serde_json::json!({
-            "mode":"deny","utc_offset_minutes":0,"blocked_until":60,"windows":[]
-        })).unwrap());
+        let mut user = crate::config::users::UserEntry {
+            enabled: true,
+            ..Default::default()
+        };
+        user.access_schedule = Some(
+            serde_json::from_value(serde_json::json!({
+                "mode":"deny","utc_offset_minutes":0,"blocked_until":60,"windows":[]
+            }))
+            .unwrap(),
+        );
         assert!(!user.permits_login_at(30));
         assert_eq!(usage_disconnect_reason(Some(&user), "tcp", 0, 30), None);
         user.access_schedule.as_mut().unwrap().disconnect_active = true;

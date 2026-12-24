@@ -621,8 +621,11 @@ impl Reassembler {
         let total = usize::from(u16::from_be_bytes(h[4..6].try_into().unwrap()));
         let offset = u16::from_be_bytes(h[6..8].try_into().unwrap());
         let len = usize::from(u16::from_be_bytes(h[8..10].try_into().unwrap()));
-        if offset != 0 || total == 0 || total > self.config.max_packet_bytes
-            || len != total || record.len() != start + len
+        if offset != 0
+            || total == 0
+            || total > self.config.max_packet_bytes
+            || len != total
+            || record.len() != start + len
         {
             return Ok(false);
         }
@@ -630,7 +633,9 @@ impl Reassembler {
         if self.pending.contains_key(&id) {
             self.remove(id);
             if let Some(udp) = &self.udp {
-                udp.counters.rejected_envelopes.fetch_add(1, Ordering::Relaxed);
+                udp.counters
+                    .rejected_envelopes
+                    .fetch_add(1, Ordering::Relaxed);
             }
             return Err(RecordizerError::Conflict);
         }
@@ -1527,7 +1532,9 @@ mod tests {
             wire.extend(frame(7, size as u16, 0, &payload));
             let expected = Reassembler::new(config(16000)).decode(&wire).unwrap();
             let ptr = wire.as_ptr();
-            assert!(Reassembler::new(config(16000)).decode_single_whole_in_place(&mut wire).unwrap());
+            assert!(Reassembler::new(config(16000))
+                .decode_single_whole_in_place(&mut wire)
+                .unwrap());
             assert_eq!(wire.as_ptr(), ptr);
             assert_eq!(expected, vec![wire]);
         }
@@ -1537,9 +1544,12 @@ mod tests {
     fn single_whole_in_place_declines_suffixes_and_fragments_atomically() {
         let mut whole = MAGIC.to_vec();
         whole.extend(frame(7, 3, 0, b"one"));
-        let mut multi = whole.clone(); multi.extend(frame(8, 3, 0, b"two"));
-        let mut bad = whole.clone(); bad.push(0);
-        let mut fragment = MAGIC.to_vec(); fragment.extend(frame(9, 6, 0, b"abc"));
+        let mut multi = whole.clone();
+        multi.extend(frame(8, 3, 0, b"two"));
+        let mut bad = whole.clone();
+        bad.push(0);
+        let mut fragment = MAGIC.to_vec();
+        fragment.extend(frame(9, 6, 0, b"abc"));
         for original in [multi.clone(), bad.clone(), fragment, b"bad".to_vec()] {
             let mut wire = original.clone();
             let mut rx = Reassembler::new(config(256));
@@ -1547,24 +1557,37 @@ mod tests {
             assert_eq!(wire, original);
             assert!(rx.pending.is_empty());
         }
-        assert_eq!(Reassembler::new(config(256)).decode(&multi).unwrap(), vec![b"one".to_vec(), b"two".to_vec()]);
+        assert_eq!(
+            Reassembler::new(config(256)).decode(&multi).unwrap(),
+            vec![b"one".to_vec(), b"two".to_vec()]
+        );
         assert!(Reassembler::new(config(256)).decode(&bad).is_err());
     }
 
     #[test]
     fn single_whole_in_place_preserves_conflict_and_expiry_accounting() {
         let now = Instant::now();
-        let mut partial = MAGIC.to_vec(); partial.extend(frame(9, 6, 0, b"abc"));
-        let mut whole = MAGIC.to_vec(); whole.extend(frame(9, 6, 0, b"abcdef"));
+        let mut partial = MAGIC.to_vec();
+        partial.extend(frame(9, 6, 0, b"abc"));
+        let mut whole = MAGIC.to_vec();
+        whole.extend(frame(9, 6, 0, b"abcdef"));
         let counters = Arc::new(ReassemblyCounters::default());
         let mut rx = Reassembler::new_udp(config(256), counters.clone());
-        rx.decode_with_at(&partial, now, |_| panic!("partial packet")).unwrap();
-        assert!(matches!(rx.decode_single_whole_in_place_at(&mut whole.clone(), now), Err(RecordizerError::Conflict)));
-        assert!(rx.pending.is_empty()); assert_eq!(rx.buffered_bytes, 0);
+        rx.decode_with_at(&partial, now, |_| panic!("partial packet"))
+            .unwrap();
+        assert!(matches!(
+            rx.decode_single_whole_in_place_at(&mut whole.clone(), now),
+            Err(RecordizerError::Conflict)
+        ));
+        assert!(rx.pending.is_empty());
+        assert_eq!(rx.buffered_bytes, 0);
         assert_eq!(counters.snapshot().rejected_envelopes, 1);
-        rx.decode_with_at(&partial, now, |_| panic!("partial packet")).unwrap();
+        rx.decode_with_at(&partial, now, |_| panic!("partial packet"))
+            .unwrap();
         let later = now + rx.config.reassembly_timeout + Duration::from_millis(1);
-        assert!(rx.decode_single_whole_in_place_at(&mut whole, later).unwrap());
+        assert!(rx
+            .decode_single_whole_in_place_at(&mut whole, later)
+            .unwrap());
         assert_eq!(whole, b"abcdef");
         assert_eq!(counters.snapshot().expired_packets, 1);
         assert_eq!(counters.snapshot().rejected_envelopes, 1);
@@ -1581,7 +1604,9 @@ mod tests {
         record.as_vec_mut().extend_from_slice(MAGIC);
         record.as_vec_mut().extend(frame(7, 64, 0, &[0x45; 64]));
         let pointer = record.as_ptr();
-        assert!(Reassembler::new(config(256)).decode_single_whole_in_place(record.as_vec_mut()).unwrap());
+        assert!(Reassembler::new(config(256))
+            .decode_single_whole_in_place(record.as_vec_mut())
+            .unwrap());
         assert!(writer.try_acquire().is_none());
         writer.try_send(record).unwrap();
         let delivered = receiver.recv().unwrap();

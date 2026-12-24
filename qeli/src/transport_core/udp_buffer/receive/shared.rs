@@ -2,11 +2,11 @@
 //! Each socket owns a locked, sparse tmpfs inode. Its length records the
 //! reservation (raw Linux receive + send bytes), without storing payloads.
 use crate::state_storage::state_dir::Directory;
+use portable_atomic::{AtomicU64, Ordering};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const MIB: u64 = 1024 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(0);

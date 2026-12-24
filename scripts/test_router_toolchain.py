@@ -27,6 +27,23 @@ class Connection:
         raise AssertionError(command)
 
 class RouterToolchainTests(unittest.TestCase):
+    def test_feature_cli_matches_the_router_recipe_for_every_target(self):
+        import contextlib
+        import io
+        for target in policy.TARGETS:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(policy.main(["--print-features", target]), 0)
+            self.assertEqual(output.getvalue().strip(), policy.router_client_features(target))
+
+    def test_ci_uses_canonical_target_features_for_both_compilers(self):
+        from pathlib import Path
+        workflow = (Path(__file__).resolve().parent.parent/'.github/workflows/ci.yml').read_text(encoding='utf-8')
+        router = workflow.split('      - name: Cross-build qeli-client', 1)[1].split('      - name: Verify static target ELF', 1)[0]
+        self.assertIn('router_toolchain.py --print-features', router)
+        self.assertEqual(router.count('--features "$QELI_ROUTER_FEATURES"'), 2)
+        self.assertNotIn('--features client-bin', router)
+
     def test_native_record_provider_only_on_qualified_arm64_target(self):
         self.assertEqual(policy.router_client_features("aarch64-unknown-linux-musl"),
                          "client-bin,experimental-peer-client,native-record-aead")

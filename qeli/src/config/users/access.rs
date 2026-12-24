@@ -36,24 +36,35 @@ impl AccessSchedule {
             (-720..=840).contains(&self.utc_offset_minutes) && self.utc_offset_minutes % 15 == 0,
             "access_schedule: invalid UTC offset"
         );
-        anyhow::ensure!(self.windows.len() <= 32, "access_schedule: at most 32 windows");
         anyhow::ensure!(
-            !self.windows.is_empty() || (self.mode == ScheduleMode::Deny && self.blocked_until.is_some()),
+            self.windows.len() <= 32,
+            "access_schedule: at most 32 windows"
+        );
+        anyhow::ensure!(
+            !self.windows.is_empty()
+                || (self.mode == ScheduleMode::Deny && self.blocked_until.is_some()),
             "access_schedule: a window or a temporary block is required"
         );
         anyhow::ensure!(
-            self.blocked_until.is_none_or(|t| (1..=253_402_300_799).contains(&t)),
+            self.blocked_until
+                .is_none_or(|t| (1..=253_402_300_799).contains(&t)),
             "access_schedule: invalid blocked_until"
         );
         for window in &self.windows {
             anyhow::ensure!(
-                !window.days.is_empty() && window.days.len() <= 7
+                !window.days.is_empty()
+                    && window.days.len() <= 7
                     && window.days.iter().all(|day| (1..=7).contains(day))
-                    && window.days.iter().enumerate().all(|(i, day)| !window.days[..i].contains(day)),
+                    && window
+                        .days
+                        .iter()
+                        .enumerate()
+                        .all(|(i, day)| !window.days[..i].contains(day)),
                 "access_schedule: select distinct weekdays from 1 to 7"
             );
             anyhow::ensure!(
-                window.start_minute < 1440 && window.end_minute <= 1440
+                window.start_minute < 1440
+                    && window.end_minute <= 1440
                     && window.start_minute != window.end_minute,
                 "access_schedule: invalid time range"
             );
@@ -92,7 +103,11 @@ mod tests {
         let mut policy = AccessSchedule {
             utc_offset_minutes: 345,
             mode: ScheduleMode::Deny,
-            windows: vec![AccessWindow { days: vec![7], start_minute: 1320, end_minute: 120 }],
+            windows: vec![AccessWindow {
+                days: vec![7],
+                start_minute: 1320,
+                end_minute: 120,
+            }],
             blocked_until: None,
             disconnect_active: false,
         };

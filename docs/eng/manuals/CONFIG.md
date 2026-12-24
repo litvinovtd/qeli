@@ -278,6 +278,21 @@ test), unlike the rest of this block.
   configuration whose fixed requests exceed that budget, or whose queue count leaves less than
   256 KiB per automatic socket, is rejected. Thus `4 → 8 → 16 MiB` remains the ceiling for a
   normal host, not a promise to allocate it independently 256 times.
+
+  Linux clients account automatic receive queues against a process-wide budget,
+  including raw kernel send/receive values. When a trusted tmpfs directory is
+  available, leases additionally coordinate memory across processes under one UID;
+  an unavailable lease retains the local budget instead of allowing unbounded growth.
+  Observed socket overflow permits another bounded growth attempt when memory
+  becomes available; pressure does not shrink live queues. Denied FORCE or unknown
+  available memory cannot invent a buffer grant. This changes neither global sysctls,
+  server policy, an explicit size nor `recv_buffer_size = 0`.
+
+  The process environment variable `QELI_UDP_RX_INPLACE=0` disables the fast receive
+  path that reuses the buffer for one whole MUX packet. The path is on otherwise;
+  fragments and multiple frames always use the general validating decoder. This
+  is a diagnostic switch, not an INI key. `udp_mux_inplace_records` counts records
+  handled this way; it measures neither throughput nor all received packets.
 - `send_buffer_size = <bytes>` (default `0` — leave the kernel alone) — `SO_SNDBUF` on the UDP
   socket. The default differs on purpose: an undersized send buffer does **not** lose data
   (`sendto` just applies backpressure), so raising it rarely helps — while pinning an explicit
@@ -1939,9 +1954,33 @@ The file is flat-INI, written atomically by `add-client` and the web panel. Full
 | `data_limit_gb` | `0` | lifetime download cap in decimal GB. The server counts the inner bytes it queues for the client and checks fresh totals at login and during periodic enforcement. See [Usage & quotas](PANEL.md#usage--quotas) |
 | `usage_id` | — | stable accounting ID, generated for new accounts by the panel and `add-client`. Keep it for edits and password rotations. Give a new manually created account a distinct 32-digit hexadecimal ID. Existing entries with no ID continue using their username-keyed totals. |
 | `expire_at` | — | account expiry as a Unix timestamp (seconds); absent = never expires. Past it the user is rejected at auth and disconnected by the sweep |
+| `access_schedule` | — | Optional JSON policy for weekly login windows and a temporary block; omitting it leaves access hours unrestricted. Enforced by the server for TCP and UDP; `disconnect_active = true` inside the JSON additionally enables disconnection of active sessions when denied. See the example and limits below. |
 | `metadata.<key>` | — | free-form string annotations (repeatable, one per `<key>`); stored as-is, not interpreted by the server |
 | `peer_direct_disabled` | `false` | Keeps an account on server forwarding while preserving its VPN access. A user reload withdraws any live direct grants. |
 | `created_at` | — | creation time as Unix seconds UTC; panel/API and `add-client` record it once at creation. Read-only in Users API edits. Missing on legacy/manual entries means unknown, not file modification time. Backups/restores and inline INI retain it. The new key requires a version that supports it |
+
+Set `access_schedule` as one JSON value in the user section, not as separate INI
+keys. In the panel use **Users → edit → Restrictions**. For example, permit new
+connections Monday–Friday from 09:00 to 18:00 at a fixed UTC+03:00 offset:
+
+```ini
+access_schedule = {"mode":"allow","utc_offset_minutes":180,"windows":[{"days":[1,2,3,4,5],"start_minute":540,"end_minute":1080}],"disconnect_active":false}
+```
+
+`mode = allow` permits login only inside the windows; `deny` rejects it inside
+them. Days run from Monday `1` to Sunday `7`; starts are inclusive and ends are
+exclusive. An end earlier than the start crosses midnight, with the weekday
+identifying the start. `utc_offset_minutes` ranges from −720 to +840 in 15-minute
+steps; it is independent of the statistics-report time zone and does not switch
+automatically for daylight saving time. At most 32 windows are allowed;
+`start_minute` is 0–1439, `end_minute` is 0–1440, and the two must differ.
+Optional `blocked_until` is UTC Unix seconds: login is denied before that instant
+regardless of the windows. A temporary-only block may use `mode = deny` and
+`windows = []`; any weekly rules remain after the temporary block expires.
+`disconnect_active` defaults to `false`: existing sessions are not ended by the
+schedule. With `true`, periodic server enforcement terminates denied sessions.
+The server supplies the time, not the client; an invalid policy cannot open access.
+Removing `access_schedule` removes only the time rules, not other account limits.
 
 Traffic counters are collected and persisted every ten seconds. Completed TCP/UDP
 sessions remain accounted for even when they start and end between sweeps; shutdown

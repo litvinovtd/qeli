@@ -12,7 +12,29 @@
 
 - **Шаблоны UDP:** MTU 1380 в поставляемом мультипрофильном примере и новых
   UDP-профилях «Быстрого старта», чтобы оставить запас для инкапсуляции.
-  TCP, дефолт ядра, существующие профили и автоматические MTU клиента не изменены.
+  Эта правка шаблонов не переписывает существующие профили и не меняет TCP или
+  дефолт ядра. Изменения автоматического MTU описаны отдельно ниже.
+- **Автоматический UDP MTU:** при старте PACKET_MUX-клиент учитывает вместимость
+  целого пакета на подтверждённом PMTU. Явный внутренний MTU сохраняется; IPv6
+  остаётся не ниже 1280, IPv4 — 576. Без MUX согласованный DATA_FRAG и последующие
+  изменения живого пути не перестраивают внутренний интерфейс.
+- **Прогресс UDP reassembly:** обработка частичных envelope не мешает истечению
+  старых сборок; добавлена диагностика reassembly. Целый одиночный MUX-пакет
+  принимается в исходном буфере без повторной аллокации; фрагменты, несколько
+  кадров и конфликты проходят прежние проверки. `QELI_UDP_RX_INPLACE=0` отключает
+  только этот диагностируемый быстрый путь, не протокол.
+- **Linux-клиенты и память:** автоматические очереди UDP учитывают общий бюджет
+  сокетов процесса и, при доступном безопасном tmpfs-каталоге, других процессов
+  того же UID. Если межпроцессная аренда недоступна, остаётся локальный бюджет.
+  После наблюдаемого переполнения ядра рост может повториться при появлении
+  памяти; сетевые sequence gaps не подменяют счётчик дропов. Явные, нулевые и
+  серверные настройки этим клиентским механизмом не меняются.
+- **ARM64-роутеры:** штатные standalone OpenWrt/Keenetic-сборки aarch64 включают
+  `native-record-aead` и существующий Linux backend `ring`. Канонический рецепт
+  и CI используют одинаковые флаги; другие архитектуры сохраняют переносимый
+  backend. Формат записей и проверки аутентификации не меняются; обычный Cargo
+  или SDK не включает этот флаг автоматически. Исправлена сборка общих UDP-
+  бюджетов для MIPS и parser-only конфигурации без runtime-хранилища.
 - **Пакетный UDP I/O в Linux:** сервер принимает датаграммы через `recvmmsg`,
   отправляет готовые пачки через `sendmmsg` и повторно использует состояние обработки
   пакетов. Размер работы за одну итерацию ограничен; при обратном давлении отправка
@@ -36,8 +58,9 @@
 - **Обработка записей:** полная Linux-сборка переиспользует уже подключённый backend
   `ring` для серверного SHA-256 в генерации nonce и ChaCha20-Poly1305 seal/open
   в тракте записей, включая Linux UDP-приём и отправку. Это смена реализации
-  существующих операций, не новый алгоритм или формат пакета. Минимальные
-  клиентские сборки и другие платформы сохраняют свои поддерживаемые backend.
+  существующих операций, не новый алгоритм или формат пакета. Для standalone
+  ARM64-роутеров backend включён отдельно; остальные минимальные клиентские
+  сборки и другие платформы сохраняют свои поддерживаемые backend.
 - **Roaming и кандидаты пути:** UDP-handover вынесен из основного цикла клиента;
   TCP/UDP используют общую логику подключения к альтернативным адресам в пределах
   одного срока. Привязка сокета и подтверждение платформы входят в этот бюджет.
@@ -291,7 +314,29 @@
 
 - **UDP templates:** MTU 1380 in the shipped multiprofile example and newly
   created UDP Quick Start profiles to leave room for encapsulation. TCP, the
-  core default, existing profiles and automatic client MTU are unchanged.
+  This template edit does not rewrite existing profiles or change TCP or the
+  core default. Automatic-MTU changes are described separately below.
+- **Automatic UDP MTU:** at startup a PACKET_MUX client considers the whole-packet
+  capacity at the confirmed PMTU. Explicit inner MTU is preserved; IPv6 keeps
+  its 1280-byte floor and IPv4 its 576-byte floor. Non-MUX negotiated DATA_FRAG
+  sessions and subsequent live path changes do not rebuild the inner interface.
+- **UDP reassembly progress:** partial envelopes do not prevent stale assemblies
+  from expiring; added reassembly diagnostics. One whole MUX packet can reuse
+  its receive buffer without another allocation; fragments, multiple frames and
+  conflicts retain their checks. `QELI_UDP_RX_INPLACE=0` disables only this
+  observable fast path, not the protocol.
+- **Linux client memory:** automatic UDP queues account for a process-wide socket
+  budget and, when a trusted tmpfs directory is available, other processes under
+  the same UID. Without a cross-process lease, the local budget remains in force.
+  Observed kernel overflow may retry growth when memory becomes available; wire
+  sequence gaps do not replace the drop counter. Explicit, zero and server
+  settings are not changed by this client mechanism.
+- **ARM64 routers:** standard standalone aarch64 OpenWrt/Keenetic builds enable
+  `native-record-aead` and the existing Linux `ring` backend. The canonical recipe
+  and CI use the same flags; other architectures keep the portable backend.
+  Record format and authentication checks are unchanged; ordinary Cargo or SDK
+  builds do not enable the flag automatically. Fixed shared UDP-budget compilation
+  on MIPS and in parser-only configurations without runtime state storage.
 - **Linux batched UDP I/O:** the server receives datagrams through `recvmmsg`,
   sends ready batches through `sendmmsg` and reuses packet-processing state.
   Work per iteration is bounded; backpressured sends wait for socket readiness
@@ -316,7 +361,8 @@
   backend for server SHA-256 during nonce generation and ChaCha20-Poly1305
   record seal/open, including Linux UDP send/receive. This changes the
   implementation of existing operations, not the algorithm or packet format.
-  Minimal clients and other platforms retain their supported backends.
+  Standalone ARM64 routers enable the backend separately; other minimal clients
+  and other platforms retain their supported backends.
 - **Roaming and path candidates:** UDP handover is separated from the main
   client loop. TCP/UDP share alternative-address dialing within one deadline,
   including socket binding and platform acknowledgement. Cancellation and

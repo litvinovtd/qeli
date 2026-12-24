@@ -10,6 +10,21 @@
 
 ### Транспорт и восстановление
 
+- Клиентский UDP Recordizer поддерживает прогресс и истечение частичных сборок.
+  Целый одиночный MUX-пакет передаётся в том же буфере; фрагменты и несколько
+  кадров используют общий проверяющий декодер. `QELI_UDP_RX_INPLACE=0` — переменная
+  окружения для сравнения с прежним приёмом, не новый ключ INI.
+- При старте автоматический внутренний MTU PACKET_MUX учитывает подтверждённую
+  вместимость пути. Явный MTU не переопределяется; сохраняются минимумы 1280 для
+  IPv6 и 576 для IPv4. Последующие переключения пути и DATA_FRAG без MUX не
+  перестраивают внутренний интерфейс. Новые UDP-профили «Быстрого старта» и
+  поставляемый multiprofile-пример используют MTU 1380; старые INI не переписываются.
+- Linux-клиенты ограничивают автоматический рост UDP-очередей общим бюджетом
+  процесса и, при доступной безопасной tmpfs-аренде, процессов того же UID.
+  При недоступности аренды остаётся локальный лимит. Наблюдаемые дропы ядра
+  допускают повтор роста после освобождения памяти; явные и нулевые размеры
+  сохраняют прежний смысл. Это не гарантия отсутствия потерь и не изменение
+  глобальных sysctl или серверного распределения памяти.
 - Linux-сервер использует пакетный приём `recvmmsg` и отправку готовых пачек
   через `sendmmsg`, переиспользует состояние обработки и распределяет пакеты
   между писателями TUN. Ограничены размер работы за итерацию и всплески
@@ -27,7 +42,10 @@
 - Полная Linux-сборка переиспользует уже подключённый `ring` для серверного
   SHA-256 в генерации nonce и ChaCha20-Poly1305 seal/open, включая Linux UDP.
   Это смена реализации существующих операций, не алгоритма или формата пакета.
-  Минимальные клиенты и другие платформы сохраняют свои поддерживаемые backend.
+  В штатных standalone OpenWrt/Keenetic aarch64 отдельно включён
+  `native-record-aead`; остальные минимальные клиенты и другие платформы
+  сохраняют свои поддерживаемые backend. Обычная Cargo/SDK-сборка не включает
+  этот флаг автоматически.
 - PMTU определяется отдельно для каждого направления. Сохраняются сведения
   ядра из первой отправки, периодических проб и асинхронных ошибок приёма.
   Подтверждённый ядром потолок действует на том же физическом пути до его
@@ -47,6 +65,29 @@
 
 ### Панель и API
 
+- Страница **Статистика** разделяет отчёты по пользователям и профилям.
+  Доступны выбранные аккаунты, календарный месяц и даты до 730 дней, детализация
+  по периодам, сортировка, страницы и CSV всего подходящего отчёта. Профильный
+  отчёт считает записанные завершённые сессии по времени окончания, не живой
+  трафик. Отсутствие наблюдений не показывается как ноль; CSV ограничен
+  100 000 строками и 16 МиБ без частичной выгрузки.
+- Часовой пояс отчётов — фиксированное смещение UTC от −12:00 до +14:00
+  с шагом 15 минут. Новые 15-минутные наблюдения уточняют календарные границы;
+  старые суточные итоги доступны как **Архив UTC**, без приблизительного
+  переноса в другой пояс. График и таблица группируются независимо, обновление
+  использует общий интервал панели и сохраняет зафиксированное окно выгрузки.
+- В **Пользователи → редактирование → Ограничения** добавлены недельные окна
+  входа и временная блокировка. На сервере это один JSON-параметр `access_schedule`
+  секции `[user:имя]`: `mode`, `utc_offset_minutes`, `windows`, необязательные
+  `blocked_until` и `disconnect_active`. Проверяется для TCP и UDP по часам
+  сервера. По умолчанию активные сессии не отключаются по расписанию; это
+  отдельный флаг. Политика входа не зависит от часового пояса отчётов.
+- Для токена администратора доступны пять методов чтения:
+  `GET /api/v1/statistics/users`, `GET /api/v1/statistics/users/export`,
+  `GET /api/v1/statistics/profiles`, `GET /api/v1/statistics/profiles/export` и
+  `GET /api/v1/statistics/sessions/{username}`. CSV возвращается в JSON-поле `csv`.
+  Для следующих страниц и выгрузки сохраняйте `until` и `utc_offset_minutes`.
+  Примеры и пределы есть в руководстве панели и OpenAPI RU/EN.
 - Новый компактный дашборд: сводка CPU/RAM/диска, переключаемые графики
   VPN/WAN/ресурсов, таблицы профилей, входящих, исходящих подключений и Direct
   Peer. Выбирается профиль с активными прямыми парами; ручной выбор сохраняется.
@@ -133,6 +174,21 @@ history is new; live traffic accounting and quotas remain independent of it.
 
 ### Transport and recovery
 
+- Client UDP Recordizer retains progress and expiry of partial assemblies.
+  One whole MUX packet reuses its receive buffer; fragments and multiple frames
+  use the general validating decoder. `QELI_UDP_RX_INPLACE=0` is a process
+  environment switch for comparison with the previous receive path, not an INI key.
+- At startup automatic inner PACKET_MUX MTU considers the confirmed path capacity.
+  Explicit MTU is not overridden; the IPv6 1280-byte and IPv4 576-byte floors remain.
+  Later path switches and DATA_FRAG without MUX do not rebuild the inner interface.
+  New UDP Quick Start profiles and the shipped multiprofile example use MTU 1380;
+  existing INI files are not rewritten.
+- Linux clients bound automatic UDP queue growth by a process-wide budget and,
+  when a trusted tmpfs lease is available, by other processes under the same UID.
+  Without a lease, the local limit remains. Observed kernel drops allow growth
+  to be retried after memory is freed; explicit and zero sizes keep their meaning.
+  This neither guarantees loss-free operation nor changes global sysctls or the
+  server's memory distribution policy.
 - The Linux server uses `recvmmsg` batch reception and sends ready batches
   through `sendmmsg`, reuses processing state and distributes packets across
   TUN writers. Per-iteration work and send bursts are bounded; backpressure
@@ -150,7 +206,9 @@ history is new; live traffic accounting and quotas remain independent of it.
 - Full Linux builds reuse the already linked `ring` backend for server SHA-256
   during nonce generation and ChaCha20-Poly1305 seal/open, including Linux UDP.
   This changes the implementation of existing operations, not the algorithm or
-  packet format. Minimal clients and other platforms keep supported backends.
+  packet format. Standard standalone aarch64 OpenWrt/Keenetic builds separately
+  enable `native-record-aead`; other minimal clients and other platforms keep
+  supported backends. Ordinary Cargo/SDK builds do not enable this flag automatically.
 - PMTU is determined separately in each direction. Kernel evidence from initial
   sends, periodic probes and asynchronous receive errors is retained. A confirmed
   ceiling remains on the same physical path until it changes. Only successful
@@ -169,6 +227,28 @@ history is new; live traffic accounting and quotas remain independent of it.
 
 ### Panel and API
 
+- The **Statistics** page separates user and profile reports. It supports selected
+  accounts, calendar months and dates up to 730 days, detailed period grouping,
+  sorting, pages and CSV of the complete matching report. Profile reports count
+  recorded completed sessions by end time, not live traffic. Missing observations
+  are not shown as zero; CSV is bounded to 100,000 rows and 16 MiB without partial output.
+- Report time zone is a fixed UTC offset from −12:00 to +14:00 in 15-minute steps.
+  New quarter-hour observations refine calendar boundaries; older daily totals
+  remain in the **UTC archive**, without approximate conversion to another offset.
+  Chart and table grouping are independent; refresh uses the shared panel cadence
+  and preserves the pinned export window.
+- **Users → edit → Restrictions** adds weekly login windows and a temporary block.
+  The server stores one JSON `access_schedule` value in `[user:name]`: `mode`,
+  `utc_offset_minutes`, `windows`, optional `blocked_until` and `disconnect_active`.
+  TCP and UDP enforce server time. Existing sessions are not disconnected by the
+  schedule by default; that is a separate flag. Login policy is independent of
+  the statistics-report time zone.
+- Administrator tokens can use five read-only endpoints:
+  `GET /api/v1/statistics/users`, `GET /api/v1/statistics/users/export`,
+  `GET /api/v1/statistics/profiles`, `GET /api/v1/statistics/profiles/export` and
+  `GET /api/v1/statistics/sessions/{username}`. CSV is returned in the JSON field `csv`.
+  Retain `until` and `utc_offset_minutes` for subsequent pages and exports.
+  The panel manual and RU/EN OpenAPI describe examples and bounds.
 - New compact dashboard with CPU/RAM/disk summary, switchable VPN/WAN/resource
   charts, profile, incoming/outgoing and Direct Peer tables. Direct pairs
   initially select a profile with active pairs; manual selection survives

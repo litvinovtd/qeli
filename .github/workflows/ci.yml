@@ -1108,15 +1108,16 @@ jobs:
           install -m 700 ../scripts/router_zig.py "$RUNNER_TEMP/qeli-router-zig"
           export CARGO_ZIGBUILD_PYTHON_PATH=/bin/false
           export CARGO_ZIGBUILD_ZIG_PATH="$RUNNER_TEMP/qeli-router-zig"
+          QELI_ROUTER_FEATURES="$(python3 ../scripts/router_toolchain.py --print-features '${{ matrix.target }}')"
           sed -i 's/^crate-type = \["rlib", "cdylib", "staticlib"\]$/crate-type = ["rlib"]/' Cargo.toml
           grep -qxF 'crate-type = ["rlib"]' Cargo.toml
           if [ "${{ matrix.arch }}" = "mipsel" ]; then
             RUSTFLAGS='-C link-arg=-msoft-float' cargo +${{ matrix.toolchain }} zigbuild --locked --jobs 1 -Z build-std=std,panic_abort \
-              --release --bin qeli-client --no-default-features --features client-bin \
+              --release --bin qeli-client --no-default-features --features "$QELI_ROUTER_FEATURES" \
               --target ${{ matrix.target }}
           else
             RUSTFLAGS='' cargo +${{ matrix.toolchain }} zigbuild --locked --jobs 1 \
-              --release --bin qeli-client --no-default-features --features client-bin,experimental-peer-client \
+              --release --bin qeli-client --no-default-features --features "$QELI_ROUTER_FEATURES" \
               --target ${{ matrix.target }}
           fi
       - name: Verify static target ELF

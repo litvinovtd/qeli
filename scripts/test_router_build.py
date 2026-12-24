@@ -211,7 +211,12 @@ class RouterBuildTests(unittest.TestCase):
                 self.assertIn('--jobs 1',command)
                 self.assertIn('CARGO_TARGET_DIR=',command)
                 self.assertIn('CARGO_INCREMENTAL=0',command)
-                features = 'client-bin' if arch.startswith('mips') else 'client-bin,experimental-peer-client'
+                features = {
+                    'aarch64': 'client-bin,experimental-peer-client,native-record-aead',
+                    'armv7': 'client-bin,experimental-peer-client',
+                    'x86_64': 'client-bin,experimental-peer-client',
+                    'mipsel': 'client-bin',
+                }[arch]
                 self.assertIn(f'--no-default-features --features {features} --target', command)
                 self.assertIn('--bin qeli-client', command)
 

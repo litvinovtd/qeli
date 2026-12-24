@@ -8,12 +8,16 @@ use std::collections::HashMap;
 
 pub(super) const EXPORT_ROWS: usize = 100_000;
 pub(super) const EXPORT_BYTES: usize = 16 * 1024 * 1024;
-pub(super) const EXPORT_ERROR: &str = "Report is too large. Narrow the date range or select fewer users.";
+pub(super) const EXPORT_ERROR: &str =
+    "Report is too large. Narrow the date range or select fewer users.";
 
 /// A temporary account table avoids SQLite parameter-count limits and keeps
 /// embedded NULs in incarnation keys intact. Dropping this transaction rolls
 /// back only temporary state; the main history database is never modified.
-pub(super) fn scoped<'a>(c: &'a Connection, accounts: &HashMap<String, String>) -> Result<Transaction<'a>> {
+pub(super) fn scoped<'a>(
+    c: &'a Connection,
+    accounts: &HashMap<String, String>,
+) -> Result<Transaction<'a>> {
     let tx = c.unchecked_transaction()?;
     tx.execute_batch("CREATE TEMP TABLE report_accounts(account_key TEXT PRIMARY KEY, username TEXT NOT NULL) WITHOUT ROWID")?;
     {
