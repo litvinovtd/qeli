@@ -415,11 +415,11 @@
                   </div>
                   <p class="transport-detail-note" x-show="!peers.total && (peerSearch || peerPath)">No matching direct peers</p>
                   <p class="transport-detail-note" x-show="!peers.total && !peerSearch && !peerPath">No direct peer grants or invitations</p>
-                  <nav class="flex items-center justify-between gap-2" aria-label="Direct peer pages"
+                  <nav class="qeli-page-nav" aria-label="Direct peer pages"
                        x-show="peers.total > peers.page_size || peers.offset">
-                    <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peers.offset" @click="peerPage(-1)">Previous</button>
-                    <span class="text-xs text-slate-400" role="status" x-text="peerPageRange()" data-i18n-skip></span>
-                    <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || peers.offset + peers.page_size >= peers.total" @click="peerPage(1)">Next</button>
+                    <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="peerLoading || !peers.offset" @click="peerPage(-1)"></button>
+                    <span class="qeli-page-number" role="status" x-text="peerPageRange()" data-i18n-skip></span>
+                    <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="peerLoading || peers.offset + peers.page_size >= peers.total" @click="peerPage(1)"></button>
                   </nav>
                   <template x-for="pair in peers.pairs" :key="pair.id">
                     <article class="transport-peer-pair" :aria-label="pairAccounts(pair)">

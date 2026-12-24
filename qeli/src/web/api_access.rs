@@ -306,6 +306,11 @@ mod tests {
         for (method, path, monitor, operator) in [
             (Method::GET, "/ready", true, true),
             (Method::GET, "/metrics", true, true),
+            (Method::GET, "/statistics/users", false, false),
+            (Method::GET, "/statistics/profiles", false, false),
+            (Method::GET, "/statistics/profiles/export", false, false),
+            (Method::GET, "/statistics/users/export", false, false),
+            (Method::GET, "/statistics/sessions/alice", false, false),
             (Method::GET, "/users", false, true),
             (Method::PUT, "/users/alice", false, true),
             (Method::POST, "/clients/alice/kick", false, true),

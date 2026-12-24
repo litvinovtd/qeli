@@ -18,11 +18,16 @@ macro_rules! endpoints {
             GET "/status" => status::status, "Read the version, worker health, profiles and connection count.", "Версия, состояние VPN-процесса, профили и число подключений.";
             GET "/system" => system::get_system, "Read host system information.", "Сведения о системе сервера.";
             GET "/metrics" => system::get_metrics, "Read host and tunnel metrics.", "Метрики сервера и туннелей.";
+            GET "/statistics/users" => system::statistics_users, "Read recorded traffic by user or period.", "Статистика трафика по пользователям или периодам.";
+            GET "/statistics/users/export" => system::statistics_users_export, "Export user statistics as CSV in JSON.", "Выгрузка статистики пользователей: CSV в JSON.";
+            GET "/statistics/profiles" => system::statistics_profiles, "Read completed sessions by profile or period.", "Статистика завершённых сессий по профилям или периодам.";
+            GET "/statistics/profiles/export" => system::statistics_profiles_export, "Export profile statistics as CSV in JSON.", "Выгрузка статистики профилей: CSV в JSON.";
+            GET "/statistics/sessions/{username}" => system::statistics_sessions, "Read a user's completed sessions and optional traffic history.", "Завершённые сессии пользователя и, по запросу, история трафика.";
             GET "/transport/health" => transport::health, "Read transport health and diagnostics.", "Состояние и диагностика транспортов.";
             GET "/transport/tcp" => transport::tcp_diagnostics, "Read socket diagnostics for an active TCP session. Query: profile, session.", "Диагностика сокетов активной TCP-сессии. Параметры profile, session.";
             POST "/transport/office-routes/preview" => offices::preview, "Preview routes between gateway subnets. JSON: profile, gateways. Returns a revision for apply.", "Предпросмотр маршрутов между подсетями шлюзов. JSON: profile, gateways. Возвращает ревизию для применения.";
             POST "/transport/office-routes/apply" => offices::apply, "Apply a previously previewed route plan. JSON: profile, gateways, expected_revision.", "Применить проверенный план маршрутов. JSON: profile, gateways, expected_revision.";
-            GET "/transport/peers" => transport::peers, "Read Direct Peer connection state.", "Состояние прямых подключений Direct Peer.";
+            GET "/transport/peers" => transport::peers, "Read Direct Peer connection state. Use ?profile=NAME.", "Состояние прямых подключений Direct Peer. Укажите ?profile=NAME.";
             POST "/transport/peers" => transport::pause_peer_pair, "Pause a Direct Peer pair. JSON: profile, first, second, seconds.", "Приостановить прямое соединение пары. JSON: profile, first, second, seconds.";
             GET "/clients" => status::clients, "List active clients. Optional query: profile, search, sort, page, per_page.", "Активные подключения. Необязательные параметры: profile, search, sort, page, per_page.";
             POST "/clients/{username}/kick" => status::kick_client, "Disconnect a user. Set profile to target one profile, or omit it to target all.", "Отключить пользователя. Укажите profile для одного профиля или опустите его для всех.";
@@ -75,7 +80,7 @@ macro_rules! endpoints {
             POST "/client/import" => client::import_link, "Import a Qeli connection link as an outgoing tunnel profile.", "Импортировать ссылку Qeli в профиль исходящего туннеля.";
             POST "/client/preview" => client::preview_profile, "Preview the outgoing tunnel configuration without saving it.", "Предпросмотр конфигурации исходящего туннеля перед сохранением.";
             GET "/client/profiles/{name}" => client::get_profile, "Read an outgoing tunnel profile.", "Настройки исходящего туннеля.";
-            DELETE "/client/profiles/{name}" => client::delete_profile, "Delete an outgoing tunnel profile.", "Удалить профиль исходящего туннеля.";
+            DELETE "/client/profiles/{name}" => client::delete_profile, "Delete an outgoing tunnel profile. Requires X-Qeli-Revision.", "Удалить профиль исходящего туннеля. Требуется X-Qeli-Revision.";
             POST "/client/profiles/{name}/connect" => client::connect, "Start an outgoing tunnel profile.", "Подключить исходящий туннель.";
             POST "/client/profiles/{name}/disconnect" => client::disconnect, "Stop an outgoing tunnel profile.", "Отключить исходящий туннель.";
             GET "/client/profiles/{name}/log" => client::get_profile_log, "Read recent outgoing tunnel log entries.", "Последние события в журнале исходящего туннеля.";

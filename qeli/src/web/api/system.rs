@@ -219,6 +219,49 @@ pub async fn statistics_users_export(
     }))
 }
 
+pub async fn statistics_profiles(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::AuthGuard,
+    Query(query): Query<OverviewQuery>,
+) -> Result<Json<Value>, AuthError> {
+    profile_report(state, query, false).await
+}
+
+pub async fn statistics_profiles_export(
+    State(state): State<Arc<ServerState>>,
+    _guard: auth::AuthGuard,
+    Query(query): Query<OverviewQuery>,
+) -> Result<Json<Value>, AuthError> {
+    profile_report(state, query, true).await
+}
+
+async fn profile_report(
+    state: Arc<ServerState>,
+    query: OverviewQuery,
+    export: bool,
+) -> Result<Json<Value>, AuthError> {
+    let Ok(permit) = HISTORY_IO.try_acquire() else {
+        return Ok(Json(json!({"ok":false,"error":"Statistics history is busy"})));
+    };
+    let Ok((_, db)) = super::current_config_and_users(&state).await else {
+        return Ok(Json(json!({"ok":false,"error":"Current users unavailable"})));
+    };
+    let accounts = db.users.iter().map(|u| (u.usage_account_key().into_owned(), u.username.clone())).collect();
+    let stats = state.metrics.statistics.clone();
+    let now = crate::server::usage::now_unix().max(0) as u64;
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        stats.profiles_report(accounts, query, now, export)
+    }).await;
+    Ok(Json(match result {
+        Ok(Ok(value)) => value,
+        Ok(Err(err)) if matches!(err.to_string().as_str(), "Invalid statistics period" |
+            "Report is too large. Narrow the date range or select fewer users.") =>
+            json!({"ok":false,"error":err.to_string()}),
+        _ => json!({"ok":false,"error":"Profile statistics unavailable or invalid filters"}),
+    }))
+}
+
 fn history_range(q: &SessionHistoryQuery, server_time: u64) -> Option<(u64, u64)> {
     let until = q.until.unwrap_or(server_time);
     let since = match q.days {

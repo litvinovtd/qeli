@@ -257,7 +257,8 @@ const qeliPageSchemas = {
   app:{settingsTab:['statistics','backup','diagnostics']},
   dashboard:{connectionView:['inbound','outbound','peers'],chartView:['vpn','wan','cpu','ram','disk','rss','sessions'],filterProfile:'text',search:'text',sortMode:['username_asc','profile_asc','uptime_desc','traffic_desc','drops_desc'],page:'page',pageSize:[25,50,100],outboundSearch:'text',peerProfile:'text',peerProfilePinned:'bool',peerSearch:'text',peerPath:'text',peerOffset:'page0'},
   transport:{query:'text',statusFilter:['all','attention','active','ready','session_totals_unavailable','unavailable','disabled','unknown']},
-  users:{usersView:['accounts','statistics'],statsPeriod:['1','7','30','90','365','730','month','custom'],statsMonth:'text',statsFrom:'text',statsTo:'text',statsMode:['users','periods','user_periods'],statsGroup:['auto','hour','day','week','month'],statsChartGroup:['auto','hour','day','week','month'],statsChartRange:['recorded','period'],statsSeries:['both','down','up','total'],statsSearch:'text',statsFilter:['all','recorded'],statsSort:['username_asc','username_desc','traffic_asc','traffic_desc','down_asc','down_desc','up_asc','up_desc','sessions_asc','sessions_desc','duration_asc','duration_desc','period_asc','period_desc'],statsPageSize:[25,50,100],historyDays:[1,7,30,90,365,730],historyTab:['traffic','sessions'],search:'text',statusFilter:['','online','offline','unknown','enabled','disabled'],groupFilter:'text',profileFilter:'text',attentionFilter:['','quota','expiring','expired'],sortMode:['online_desc','online_asc','username_asc','username_desc','usage_desc','usage_asc','address_asc','address_desc','bandwidth_desc','bandwidth_asc','lastseen_desc','group_asc','group_desc','profiles_asc','profiles_desc','sessions_desc','sessions_asc','created_desc','created_asc'],page:'page',pageSize:[25,50,100]},
+  statistics:{reportTab:['users','profiles'],statsPeriod:['1','7','30','90','365','730','month','custom'],statsMonth:'text',statsFrom:'text',statsTo:'text',statsMode:['users','periods','user_periods'],statsGroup:['auto','hour','day','week','month'],statsChartGroup:['auto','hour','day','week','month'],statsChartRange:['recorded','period'],statsSeries:['both','down','up','total'],statsSearch:'text',statsFilter:['all','recorded'],statsSort:['username_asc','username_desc','traffic_asc','traffic_desc','down_asc','down_desc','up_asc','up_desc','sessions_asc','sessions_desc','duration_asc','duration_desc','period_asc','period_desc'],statsPageSize:[25,50,100],historyDays:[1,7,30,90,365,730],historyTab:['traffic','sessions'],profilePageSize:[25,50,100]},
+  users:{search:'text',statusFilter:['','online','offline','unknown','enabled','disabled'],groupFilter:'text',profileFilter:'text',attentionFilter:['','quota','expiring','expired'],sortMode:['online_desc','online_asc','username_asc','username_desc','usage_desc','usage_asc','address_asc','address_desc','bandwidth_desc','bandwidth_asc','lastseen_desc','group_asc','group_desc','profiles_asc','profiles_desc','sessions_desc','sessions_asc','created_desc','created_asc'],page:'page',pageSize:[25,50,100]},
   config:{view:['form','raw'],preferredProfile:'text'},
   logs:{logView:['logs','operations'],operationFilter:'text',operationPage:'page',operationPageSize:[25,50,100],search:'text',maxLines:[100,200,500,1000,2000],selectedLevels:'levels'},
   blocked:{view:['blocks','policy']},
@@ -558,29 +559,33 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 12h3l2-6 4 12 3-9 2 3h4"/></svg>
       Status
     </a>
-    <a href="quickstart" class="nav-link" :class="{ active: page === 'quickstart' }" :aria-current="page === 'quickstart' ? 'page' : null">
-      <span class="qeli-icon qeli-icon-bolt w-4 h-4 flex-shrink-0" aria-hidden="true"></span>
-      Quick start
+    <a href="statistics" class="nav-link" :class="{ active: page === 'statistics' }" :aria-current="page === 'statistics' ? 'page' : null">
+      <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 3v18h18M8 16v-5m5 5V5m5 11V8"/></svg>
+      Statistics
     </a>
     <a href="users" class="nav-link" :class="{ active: page === 'users' }" :aria-current="page === 'users' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>
       Users
     </a>
-    <a href="config" class="nav-link" :class="{ active: page === 'config' }" :aria-current="page === 'config' ? 'page' : null">
-      <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M12 15a3 3 0 100-6 3 3 0 000 6z"/><path stroke-width="1.8" d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
-      Config
-    </a>
     <a href="client" class="nav-link" :class="{ active: page === 'client' }" :aria-current="page === 'client' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 007.07 0l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.07 0l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
       Client
     </a>
-    <a href="logs" class="nav-link" :class="{ active: page === 'logs' }" :aria-current="page === 'logs' ? 'page' : null">
-      <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01m-.01 4h.01"/></svg>
-      Logs
+    <a href="quickstart" class="nav-link" :class="{ active: page === 'quickstart' }" :aria-current="page === 'quickstart' ? 'page' : null">
+      <span class="qeli-icon qeli-icon-bolt w-4 h-4 flex-shrink-0" aria-hidden="true"></span>
+      Quick start
+    </a>
+    <a href="config" class="nav-link" :class="{ active: page === 'config' }" :aria-current="page === 'config' ? 'page' : null">
+      <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M12 15a3 3 0 100-6 3 3 0 000 6z"/><path stroke-width="1.8" d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+      Config
     </a>
     <a href="blocked" class="nav-link" :class="{ active: page === 'blocked' }" :aria-current="page === 'blocked' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v5c0 4.5-3 8.34-7 10-4-1.66-7-5.5-7-10V6l7-3z"/><path stroke-width="1.8" stroke-linecap="round" d="M9.5 12l1.8 1.8 3.2-3.6"/></svg>
       Blocked IPs
+    </a>
+    <a href="logs" class="nav-link" :class="{ active: page === 'logs' }" :aria-current="page === 'logs' ? 'page' : null">
+      <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01m-.01 4h.01"/></svg>
+      Logs
     </a>
     <a href="notifications" class="nav-link" :class="{ active: page === 'notifications' }" :aria-current="page === 'notifications' ? 'page' : null">
       <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 01-3.46 0"/></svg>
@@ -1208,7 +1213,7 @@ function app() {
           Object.assign(storage,{value:'History may be incomplete',tone:warning,description:'Session recording has not been confirmed or sessions were missed. Check the server log.',
             meta:stats.session_quality.dropped_sessions>0?qeliTf('Known missed sessions: {}',stats.session_quality.dropped_sessions):'',href:'logs',linkLabel:'Server log'});
         }else if(stats.settings.enabled){
-          Object.assign(storage,{value:'Recording enabled',tone:success,description:'Historical metrics and user statistics are recorded in SQLite.'});
+          Object.assign(storage,{value:'No errors',tone:success,description:'Statistics storage is available.'});
         }else{
           Object.assign(storage,{value:'Recording disabled',tone:neutral,description:'History is not being recorded. Live metrics and traffic accounting are independent.',settingsLink:true});
         }
@@ -1327,6 +1332,26 @@ function app() {
     // CSP Alpine resolves helpers through the component scope, not window globals.
     qeliT(text) { return window.qeliT(text); },
     qeliTf(text, ...values) { return window.qeliTf(text, ...values); },
+    syncChartGrid(element, ticks) {
+      // Reuse the same pixel-aligned guides when a chart is refreshed.
+      const count = 5 + ticks.length;
+      while (element.children.length > count) element.lastElementChild.remove();
+      while (element.children.length < count) {
+        const index = element.children.length;
+        const line = document.createElement('i');
+        if (index < 5) {
+          line.className = 'qeli-grid-horizontal';
+          if (index === 4) line.style.bottom = '0';
+          else line.style.top = index * 25 + '%';
+        } else line.className = 'qeli-grid-vertical';
+        element.appendChild(line);
+      }
+      ticks.forEach((tick, index) => {
+        const line = element.children[index + 5];
+        const left = tick.style.slice(5);
+        if (line.style.left !== left) line.style.left = left;
+      });
+    },
     syncDialog(element, visible) { window.qeliUi.syncDialog(element, Boolean(visible)); this.rehomeToast(); },
     protocolBadge(value) { return window.qeliUi.protocolBadge(value); },
     protocolLabel(value) { return window.qeliUi.protocolLabel(value); },
@@ -1352,7 +1377,7 @@ function app() {
     },
 
     get pageTitle() {
-      return { dashboard: 'Dashboard', transport: 'Status', quickstart: 'Quick start', users: 'Users', config: 'Configuration', client: 'Client connections', logs: 'Logs', blocked: 'Blocked IPs', notifications: 'Notifications', 'api-access': 'API' }[this.page] || 'Qeli';
+      return { dashboard: 'Dashboard', transport: 'Status', quickstart: 'Quick start', users: 'Users', statistics: 'Statistics', config: 'Configuration', client: 'Client connections', logs: 'Logs', blocked: 'Blocked IPs', notifications: 'Notifications', 'api-access': 'API' }[this.page] || 'Qeli';
     },
 
     init() {

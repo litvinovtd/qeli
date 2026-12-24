@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {chromium} = require(process.env.QELI_PLAYWRIGHT_MODULE || 'playwright-core');
+const catalog=[...fs.readFileSync(path.join(__dirname,'../qeli/src/web/api/v1.rs'),'utf8').matchAll(/^\s*(GET|POST|DELETE|PUT) "([^"]+)" => [^,]+, "([^"]+)", "([^"]+)";/gm)].map(([,method,path,en,ru])=>({method,path:'/api/v1'+path,en,ru,required_scope:'admin'}));
 const crate = path.join(__dirname, '../qeli');
 const web = path.join(crate, 'src/web');
 const origin = 'http://qeli-fixture.invalid';
@@ -28,7 +29,7 @@ const lockout = {enabled:true,max_attempts:5,window_secs:60,lockout_secs:300};
 const config = {profiles:[profile],auth:{},web:{},logging:{level:'info'},firewall:'managed'};
 const pages = new Map([
   ['/', ['dashboard','Dashboard']], ['/transport',['transport','Status']], ['/quickstart',['quickstart','Quick start']],
-  ['/users',['users','Users']], ['/config',['config','Configuration']], ['/client',['client','Client connections']],
+  ['/users',['users','Users']], ['/statistics',['statistics','Statistics']], ['/config',['config','Configuration']], ['/client',['client','Client connections']],
   ['/logs',['logs','Logs']], ['/blocked',['blocked','Blocked IPs']], ['/notifications',['notifications','Notifications']],
   ['/api-access',['api_access','API']], ['/login',['login','Login']],
 ]);
@@ -78,7 +79,7 @@ function response(url,method) {
   if(p==='/api/blocked')return {ok:true,vpn_available:true,blocked:{vpn:[block],panel:[]}};
   if(p==='/api/blocked/settings')return {ok:true,revision,settings:{vpn:lockout,panel:lockout}};
   if(p==='/api/statistics/settings')return {ok:true,settings,revision:0,storage:{default_max_mib:256,max_mib:256,database_bytes:0,wal_bytes:0},capacity_eviction:{last_eviction:null,deleted_rows:0}};
-  if(p==='/api/statistics/users'||p==='/api/statistics/users/export'){
+  if(/^\/api\/statistics\/(users|profiles)(\/export)?$/.test(p)){
     const month=url.searchParams.get('month'),days=Number(url.searchParams.get('days')||30),pin=url.searchParams.get('until');
     const from=url.searchParams.get('from'),to=url.searchParams.get('to');
     const mode=url.searchParams.get('mode')||'users',group=url.searchParams.get('group')||'auto',selected=JSON.parse(url.searchParams.get('selected')||'[]');
@@ -93,23 +94,41 @@ function response(url,method) {
     const reportBucket=group==='auto'?automatic:group;
     const local=until+shift;const timeFor=b=>(b==='month'?Date.UTC(new Date(local*1000).getUTCFullYear(),new Date(local*1000).getUTCMonth(),1)/1000:b==='week'?Math.floor((local+259200)/604800)*604800-259200:b==='hour'?Math.floor(local/3600)*3600:Math.floor(local/day)*day)-shift;
     const t=timeFor(bucket),rt=timeFor(reportBucket);
+    if(p.includes('/profiles')){
+      const filter=url.searchParams.get('profile'),names=['fixture-udp','other'];
+      const list=filter?names.filter(n=>n===filter):names;
+      const sessions=list.flatMap(name=>Array.from({length:name==='other'?1:124},(_,i)=>({profile:name,username:account.username,started:until-i-60,ended:until-i,t:until-i,down_bytes:10,up_bytes:20,duration_secs:60,completed_sessions:1})));
+      const aggregate=rows=>({username:'',profile:'',t:rt,started:0,ended:0,down_bytes:10*rows.length,up_bytes:20*rows.length,duration_secs:60*rows.length,completed_sessions:rows.length});
+      const data=mode==='sessions'?sessions:mode==='periods'?(sessions.length?[aggregate(sessions)]:[]):list.map(profile=>({...aggregate(sessions.filter(s=>s.profile===profile)),profile}));
+      if(p.endsWith('/export'))return {ok:true,since,until,utc_offset_minutes:utcOffset,rows:data.length,csv:'profile,down_bytes\r\n'+data.map(row=>row.profile+','+row.down_bytes).join('\r\n')};
+      return {ok:true,since,until,server_time:now,utc_offset_minutes:utcOffset,configured_utc_offset_minutes:settings.report_utc_offset_minutes,profiles:names,summary:{accounts:101,profiles:list.length,...aggregate(sessions)},chart:{bucket,points:sessions.length?[{...aggregate(sessions),t}]:[]},report:{mode,bucket:reportBucket},page,page_size:limit,pages:Math.max(1,Math.ceil(data.length/limit)),matching_count:data.length,rows:data.slice((page-1)*limit,page*limit)};
+    }
     const samples=from&&selected.length?[{t:since,down_bytes:1073741824,up_bytes:268435456},{t:since+2*day,down_bytes:2147483648,up_bytes:536870912},{t:since+4*day,down_bytes:1610612736,up_bytes:134217728}].filter(p=>p.t<=until):null;
     const totals=samples?samples.reduce((a,p)=>({down_bytes:a.down_bytes+p.down_bytes,up_bytes:a.up_bytes+p.up_bytes}),{down_bytes:0,up_bytes:0}):{down_bytes:100,up_bytes:50};
     if(p.endsWith('/export'))return {ok:true,since,until,utc_offset_minutes:utcOffset,rows:1,csv:'\ufefffrom_utc,to_utc,username,total_bytes,to_clients_bytes,from_clients_bytes\r\n'+new Date(since*1000).toISOString()+','+new Date(until*1000).toISOString()+',fixture-user,'+(totals.down_bytes+totals.up_bytes)+','+totals.down_bytes+','+totals.up_bytes+'\r\n'};
     const reportRows=samples&&mode!=='users'&&reportBucket==='day'?samples.map(p=>({username:mode==='periods'?'':account.username,t:p.t,since:p.t,until:Math.min(p.t+day-1,until),down_bytes:p.down_bytes,up_bytes:p.up_bytes,completed_sessions:1,duration_secs:60})):
       [{username:mode==='periods'?'':account.username,t:rt,since:Math.max(since,rt),until,...totals,completed_sessions:samples?.length||1,duration_secs:60*(samples?.length||1)}];
+    if(mode==='periods'&&group==='month'&&days===730&&url.searchParams.get('recorded_only')==='true'){
+      const d=new Date(local*1000),prev=Date.UTC(d.getUTCFullYear(),d.getUTCMonth()-1,1)/1000-shift;
+      reportRows.push({username:'',t:prev,since:prev,until:rt-1,down_bytes:0,up_bytes:0,completed_sessions:1,duration_secs:60});
+    }
     const matching=selected.length||mode!=='users'?reportRows.length:80;
     return {ok:true,since,until,server_time:now,utc_offset_minutes:utcOffset,configured_utc_offset_minutes:settings.report_utc_offset_minutes,recording:false,database_exists:true,storage_error:null,
-      capacity_eviction:{last_eviction:now-60,deleted_rows:5},summary:{accounts:selected.length||80,recorded_users:1,...totals,completed_sessions:samples?.length||1,duration_secs:60*(samples?.length||1),traffic_first:samples?.[0]?.t??t,traffic_last:samples?.at(-1)?.t??t},
+      capacity_eviction:{last_eviction:now-60,deleted_rows:5},summary:{accounts:selected.length||1,recorded_users:1,...totals,completed_sessions:samples?.length||1,duration_secs:60*(samples?.length||1),traffic_first:samples?.[0]?.t??t,traffic_last:samples?.at(-1)?.t??t},
       chart:{bucket,points:samples&&bucket==='day'?samples:[{t,...totals}]},report:{mode,bucket:reportBucket},rows:reportRows,page:Math.min(page,Math.ceil(matching/limit)),page_size:limit,pages:Math.ceil(matching/limit),matching_count:matching};
   }
-  if(p.startsWith('/api/statistics/sessions/'))return {ok:true,since:Number(url.searchParams.get('since')||now-7*86400),until:Number(url.searchParams.get('until')||now),utc_offset_minutes:Number(url.searchParams.get('utc_offset_minutes')??settings.report_utc_offset_minutes),recording:false,has_more:false,sessions:[{session_id:'fixture',profile:profile.name,started:now-60,ended:now,down_bytes:10,up_bytes:20}],traffic:{points:[]}};
+  if(p.startsWith('/api/statistics/sessions/')){
+    const since=Number(url.searchParams.get('since')||now-7*86400),until=Number(url.searchParams.get('until')||now);
+    const offset=Number(url.searchParams.get('offset')),limit=Number(url.searchParams.get('limit'));
+    const rows=Array.from({length:125},(_,i)=>({session_id:'s'+i,profile:i===120?'other':profile.name,started:until-i*800-(i===120?700:60),ended:until-i*800,down_bytes:i,up_bytes:20}));
+    return {ok:true,since,until,server_time:now,utc_offset_minutes:Number(url.searchParams.get('utc_offset_minutes')??settings.report_utc_offset_minutes),recording:false,has_more:offset+limit<rows.length,sessions:rows.slice(offset,offset+limit),traffic:{bucket:'day',points:[{t:since,down_bytes:50,up_bytes:20,discontinuities:0}]}};
+  }
   if(p==='/api/ready')return {ok:true,worker_ok:true,worker_pid:123,enabled_profiles:true};
   if(p==='/api/server/restart-advisory')return restartFixture;
   if(p==='/api/notify')return {ok:true,revision,config:{server_name:'fixture',telegram_enabled:false,telegram_token_set:false,telegram_chat_id:'',webhook_enabled:false,webhook_url:''}};
   if(p==='/api/notify/deliveries')return {ok:true,entries:[]};
   if(p==='/api/tokens')return {ok:true,tokens:[{name:'fixture-token',scope:'admin',revision,issued_at:now-60,expires_at:now+3600},{name:'fixture-malformed-time',scope:'admin',revision,issued_at:9007199254740991,expires_at:null}]};
-  if(p==='/api/tokens/methods')return {ok:true,methods:[{method:'GET',path:'/api/v1/status',en:'Status',ru:'Состояние',role:'monitor'}]};
+  if(p==='/api/tokens/methods')return {ok:true,version:1,methods:catalog};
   if(p==='/api/logs')return {ok:true,lines:['INFO fixture log'],text:'INFO fixture log',total:1};
   if(p==='/api/logs/operations')return {ok:true,entries:[],write_failures:0};
   if(p.endsWith('/peer-policy'))return {ok:true,saved_disabled:false,effective_disabled:false};
@@ -226,11 +245,61 @@ async function checkTrafficHeaderAlignment(page){
   await table.locator('.dash-sort').filter({hasText:'Time online'}).click();
   await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="dashboard"]')).sortMode==='uptime_desc');
 }
+async function checkGrid(page,plot,name){
+  const {PNG}=require(path.join(process.env.QELI_PLAYWRIGHT_MODULE,'lib/utilsBundle.js'));
+  await plot.waitFor();
+  await page.evaluate(()=>{const app=Alpine.$data(document.body);app.toastQueue=[];app.dismissToast();});
+  const data=plot.locator('.dash-plot-line,.dash-plot-dot,.user-stats-bar');
+  if(name==='dashboard')assert.equal(await data.first().evaluate(el=>getComputedStyle(el).strokeWidth),'1.8px');
+  const guides=plot.locator('.qeli-grid-vertical');
+  assert.ok(await guides.count()>0);
+  const height=136;
+  for(const width of [1600,390]){
+    await page.setViewportSize({width,height:900});
+    for(const theme of ['light','dark']){
+      await page.evaluate(t=>qeliTheme.setPreference(t),theme);
+      await plot.evaluate((el,t)=>el.style.backgroundColor=t==='light'?'white':'#0b1020',theme);
+      await data.evaluateAll(nodes=>nodes.forEach(el=>el.style.visibility='hidden'));
+      const {y}=await plot.boundingBox(),top=Math.round(y)-Math.floor(y);
+      const image=PNG.sync.read(await plot.screenshot({path:'test-grid-'+name+'-'+width+'-'+theme+'.png'}));
+      const rgb=(x,y)=>image.data.slice(4*(x+y*image.width),4*(x+y*image.width)+3).toString('hex');
+      const base=rgb(8,12),rows=Array.from({length:height},(_,y)=>rgb(8,y+top));
+      const h=rows.flatMap((v,i)=>v!==base?[i]:[]);
+      const v=Array.from({length:image.width-1},(_,x)=>x).filter(x=>rgb(x,12)!==base);
+      console.log(name,width,theme,h,rows[0],v,rgb(v[0],12));
+      assert.equal(h.length,5);assert.equal(h.at(-1)-h[0],height-1);
+      assert.equal(new Set(h.map(i=>rows[i])).size,1,'All five guides must have the same color');
+      assert.ok(v.length>0&&v.every((n,i)=>i===0||n-v[i-1]>1),'vertical strokes are single-pixel');
+      await plot.evaluate(el=>el.style.removeProperty('background-color'));
+      await data.evaluateAll(nodes=>nodes.forEach(el=>el.style.removeProperty('visibility')));
+    }
+  }
+  await page.setViewportSize({width:1600,height:1000});
+  await page.evaluate(()=>qeliTheme.setPreference('dark'));
+}
 async function interact(page,name) {
+  async function checkValueLink(selector){
+    const link=page.locator(selector).first();
+    await link.waitFor({state:'visible'});
+    for(const theme of ['dark','light']){
+      await page.evaluate(theme=>qeliTheme.setPreference(theme),theme);
+      await link.hover();
+      const style=await link.evaluate(el=>{
+        const text=el.querySelector('strong')||el,computed=getComputedStyle(text);
+        const probe=document.createElement('span');probe.style.color='var(--blue-2)';el.appendChild(probe);
+        const expected=getComputedStyle(probe).color;probe.remove();
+        return [computed.color===expected,computed.fontWeight,computed.fontSize===getComputedStyle(el.closest('td')).fontSize,computed.textDecorationLine,el.querySelector(".badge")?getComputedStyle(el.querySelector(".badge")).textDecorationLine:"none"];
+      });
+      assert.deepEqual(style,[true,'500',true,'underline','none'],selector+' '+theme);
+    }
+    await page.mouse.move(0,0);
+  }
   if(name==='dashboard'){
+    await checkValueLink('table[aria-label="Profiles"] .qeli-profile-link');
     await page.locator('select[aria-label="History period"]').selectOption('86400');
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="dashboard"]'));return m.historyValid&&m.historyStep===300;});
     const plot=page.locator('.dash-plot-frame');
+    if(process.env.QELI_GRID_TEST)await checkGrid(page,plot,'dashboard');
     const tooltip=plot.locator('.dash-plot-tooltip');
     const average=await page.evaluate(()=>{const c=Alpine.$data(document.querySelector('[x-data="dashboard"]')).chart;return {x:c.inspectable[0].x,max:c.max,period:c.end-c.start};});
     assert.equal(average.period,86400);assert.ok(average.max<10);
@@ -271,6 +340,7 @@ async function interact(page,name) {
     await page.locator('select[aria-label="History period"]').selectOption('300');
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="dashboard"]'));return m.historyValid&&m.historyStep===1;});
     await click(page,"selectConnections('outbound')");
+    await checkValueLink('table[aria-label="Outgoing"] .qeli-profile-link');
     assert(await action(page,'changeOutbound(p)').isEnabled());
     await click(page,"selectConnections('inbound')");
     await checkTrafficHeaderAlignment(page);
@@ -384,6 +454,7 @@ async function interact(page,name) {
     assert.equal(await uptime.evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
   }else if(name==='transport'){
     await checkCadence(page,'transportHealthPage','timer');
+    await checkValueLink('.transport-table .qeli-profile-link');
     await page.getByText('fixture-udp',{exact:true}).first().click();
     const modal=await dialog(page,'transport-details-title');await click(page,"showDetailView('configuration')");
     assert.match(await modal.innerText(),/1400/);
@@ -420,91 +491,7 @@ async function interact(page,name) {
     await page.locator('.row-menu-trigger').first().click();
     assert.equal(await action(page,"runUserMenuAction(u, 'statistics', $event)").count(),0);
     await page.keyboard.press('Escape');
-    await click(page,"selectUsersView('statistics')");
-    const overview=page.locator('.user-stats-dashboard');
-    await overview.locator('.user-stats-table button.qeli-cell-link').waitFor({state:'visible'});
-    assert.equal(await action(page,'refreshUserStatistics()').count(),0,'statistics uses the header instead of a separate refresh button');
-    const statsPoll=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/statistics/users',{timeout:12000});
-    await page.locator('select[aria-label="Status refresh"]').selectOption('5');
-    assert.equal(await page.evaluate(()=>window.fixtureCadence),5000);
-    assert.equal(new URL((await statsPoll).url()).searchParams.has('until'),false,'live report follows header polling');
-    await page.locator('select[aria-label="Status refresh"]').selectOption('15');
-    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsAutoLoading&&!m.statsLoading;});
-    settings.report_utc_offset_minutes=345;
-    await page.evaluate(()=>window.dispatchEvent(new CustomEvent('qeli-statistics-change',{detail:{offset:345}})));
-    await overview.getByText('Report time zone: UTC+05:45',{exact:true}).waitFor();
-    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).statsData?.utc_offset_minutes===345);
-    await overview.getByText('Show UTC archive',{exact:true}).click();
-    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).statsData?.utc_offset_minutes===0);
-    await overview.getByText('Return to configured time zone',{exact:true}).click();
-    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).statsData?.utc_offset_minutes===345);
-    settings.report_utc_offset_minutes=0;
-    await page.evaluate(()=>window.dispatchEvent(new CustomEvent('qeli-statistics-change',{detail:{offset:0}})));
-    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).statsData?.utc_offset_minutes===0);
-    await overview.locator('[aria-label="History period"]').selectOption('730');
-    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.chart.bucket==='month';});
-    assert.equal(await overview.locator('.user-stats-bar').count(),1);
-    await overview.locator('[aria-label="History period"]').selectOption('month');
-    const calendar=overview.locator('[aria-label="Calendar month"]');
-    await calendar.waitFor({state:'visible'});
-    const previousMonth=await calendar.locator('option').nth(1).getAttribute('value');
-    await calendar.selectOption(previousMonth);
-    await page.waitForFunction(month=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData&&new Date(m.statsData.since*1000).toISOString().slice(0,7)===month;},previousMonth);
-    const range=await page.evaluate(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return [m.statsData.since,m.statsData.until];});
-    await click(page,'setStatsPage(1)');
-    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsPage===2;});
-    await overview.locator('.user-stats-table button.qeli-cell-link').click();
-    const history=await dialog(page,'qeli-user-history-title');
-    await page.waitForFunction(()=>!Alpine.$data(document.querySelector('[x-data="usersPage"]')).historyLoading);
-    assert.equal(await history.locator('#user-history-time-zone').innerText(),'Report time zone: UTC');
-    assert.equal(await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).historySessions.length),1);
-    assert.equal(await history.locator('select').first().isVisible(),false);
-    assert.deepEqual(await page.evaluate(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return [m.historyData.since,m.historyData.until];}),range);
-    await closeDialog(page,history);
-    await overview.locator('[aria-label="History period"]').selectOption('custom');
-    await overview.locator('#stats-from').fill(previousMonth+'-01');
-    await overview.locator('#stats-to').fill(previousMonth+'-07');
-    await click(page,'applyStatsDates()');
-    await page.waitForFunction(from=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData&&new Date(m.statsData.since*1000).toISOString().slice(0,10)===from;},previousMonth+'-01');
-    await overview.locator('[aria-label="Users in report"]').selectOption(account.username);
-    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsSummary.accounts===1;});
-    await overview.getByText('Statistics for fixture-user',{exact:true}).waitFor({state:'visible'});
-    await click(page,"setStatsMode('user_periods')");
-    await overview.locator('[aria-label="Report grouping"]').selectOption('day');
-    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.report.mode==='user_periods'&&m.statsData.report.bucket==='day';});
-    assert.equal(await overview.locator('.user-stats-table tbody tr').count(),3);
-    assert.equal((await overview.innerText()).match(/UTC/g)?.length,1,'UTC is stated once in the report heading');
-    const reportPeriods=overview.locator('.user-stats-table tbody td[data-label="Period"]');
-    assert.equal(await reportPeriods.count(),3);
-    for(const cell of await reportPeriods.all()){
-      assert.doesNotMatch(await cell.innerText(),/UTC/);assert.doesNotMatch(await cell.getAttribute('title'),/UTC/);
-    }
-    await page.evaluate(()=>setQeliLang('ru'));
-    await overview.getByText('Часовой пояс отчётов: UTC',{exact:true}).waitFor({state:'visible'});
-    await page.evaluate(()=>setQeliLang('en'));
-    await overview.getByText('Report time zone: UTC',{exact:true}).waitFor({state:'visible'});
-    if(process.env.QELI_STATS_SCREENSHOT){
-      await page.evaluate(()=>{const app=Alpine.$data(document.body);app.toastQueue=[];app.dismissToast();qeliTheme.setPreference('light');setQeliLang('ru');});
-      await overview.getByText('Статистика fixture-user',{exact:true}).waitFor({state:'visible'});
-      await overview.screenshot({path:process.env.QELI_STATS_SCREENSHOT});
-      await page.evaluate(()=>{qeliTheme.setPreference('dark');setQeliLang('en');});
-    }
-    await overview.locator('[aria-label="Report grouping"]').selectOption('month');
-    await overview.locator('[aria-label="Chart grouping"]').selectOption('day');
-    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.report.bucket==='month'&&m.statsData.chart.bucket==='day';});
-    assert.doesNotMatch(await reportPeriods.first().innerText(),/UTC/);
-    const download=page.waitForEvent('download');
-    await click(page,'exportUserStatistics()');
-    const file=await download;
-    assert.match(file.suggestedFilename(),/^qeli-statistics-user_periods-.*\.csv$/);
-    const csv=fs.readFileSync(await file.path(),'utf8');
-    assert.match(csv,/fixture-user,\d+,\d+,\d+/);
-    await click(page,"setStatsMode('periods')");
-    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.report.mode==='periods';});
-    assert.equal(await overview.locator('.user-stats-table button.qeli-cell-link').first().isVisible(),false);
-    await click(page,'clearStatsUsers()');await click(page,"setStatsMode('users')");
-    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsLoadedMode==='users';});
-    await click(page,"selectUsersView('accounts')");
+    assert.equal(await page.locator('.qeli-page-segments').count(),0);
     await page.locator('.row-menu-trigger').first().click();
     await click(page,"runUserMenuAction(u, 'limit', $event)");await closeDialog(page,await dialog(page,'qeli-usage-editor-title'));
     await click(page,'openGroup()');
@@ -516,6 +503,243 @@ async function interact(page,name) {
     await remove.waitFor({state:'hidden'});
     await closeDialog(page,group);
     await click(page,'openCreate()');await closeDialog(page,await dialog(page,'qeli-user-editor-title'));
+  }else if(name==='statistics'){
+    await checkCadence(page,'statisticsPage','refreshTimer');
+    const overview=page.locator('.user-stats-dashboard');
+    await overview.locator('.user-stats-table button.qeli-cell-link').waitFor({state:'visible'});
+    await checkValueLink('.user-stats-table button.qeli-cell-link');
+    if(process.env.QELI_GRID_TEST)await checkGrid(page,overview.locator('.qeli-chart-plot'),'users');
+    const graph=overview.locator('.user-stats-chart-section');
+    await page.evaluate(()=>{
+      const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]')),start=Date.UTC(2026,11,23,14)/1000;
+      m.statsLoadedOffset=0;m.statsData={...m.statsData,since:start-120,until:start+24*3600-120,chart:{bucket:'hour',points:[0,5,6,23].map(i=>({t:start+i*3600,down_bytes:100,up_bytes:50}))}};
+    });
+    await graph.locator('.user-stats-bar').nth(3).waitFor();
+    for(const width of [1600,390]){
+      await page.setViewportSize({width,height:960});
+      const ticks=await graph.locator('.user-stats-times span:visible').allTextContents();
+      assert.deepEqual(ticks,width===1600?['14:00','20:00','02:00','08:00','14:00']:['14:00','02:00','14:00']);
+      const positions=await graph.evaluate(el=>{
+        const lines=el.querySelectorAll('.qeli-grid-vertical'),bars=el.querySelectorAll('.user-stats-bar');
+        return [lines[1].getBoundingClientRect().x,bars[1].getBoundingClientRect().right,bars[2].getBoundingClientRect().left];
+      });
+      assert.ok(positions[1]<=positions[0]+1&&positions[2]>=positions[0]-1);
+    }
+    await page.setViewportSize({width:1600,height:960});
+    await graph.locator('.user-stats-bar').last().hover();
+    assert.match(await graph.locator('.user-stats-tooltip').innerText(),/13:00–13:58/);
+    await page.mouse.move(0,0);
+    await page.evaluate(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));const end=Date.UTC(2026,11,24,12)/1000;const start=Date.UTC(2026,11,23)/1000;m.statsData={...m.statsData,since:start-28*86400,until:end,server_time:end,chart:{bucket:'day',points:[{t:start,down_bytes:13000000000,up_bytes:3500000000},{t:start+86400,down_bytes:5400000000,up_bytes:1400000000}]}};});
+    await graph.locator('.user-stats-bar').nth(1).waitFor();
+    assert.equal(await graph.locator('.user-stats-current,.user-stats-partial').count(),0);
+    await page.evaluate(()=>document.fonts.ready);
+    for (const width of [1600,390,320]) {
+      await page.setViewportSize({width,height:1000});
+      const positions=await graph.evaluate(el=>{
+        const d=sel=>[...el.querySelectorAll(sel)].map(e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.width]});
+        return {bars:d('.user-stats-bar'),labels:d('.user-stats-times span'),plot:d('.qeli-chart-plot')[0]};
+      });
+      assert.equal(positions.labels.length,2);assert.equal(positions.bars.length,2);
+      assert.ok(Math.abs(positions.bars[0][0]+positions.bars[1][0]-2*positions.plot[0])<1);
+      assert.ok(Math.abs(positions.bars[0][0]-positions.labels[0][0])<1);
+      assert.ok(Math.abs(positions.bars[1][0]-positions.labels[1][0])<1);
+      assert.ok(Math.abs(positions.bars[0][0]-positions.bars[1][0])-96<1);
+      console.log('short chart',width,positions);
+    }
+    await page.setViewportSize({width:1600,height:1000});
+    await graph.locator('.user-stats-bar').last().hover();
+    await graph.locator('.user-stats-tooltip').waitFor();
+    assert.doesNotMatch(await graph.locator('.user-stats-tooltip').innerText(),/Incomplete day/);
+    await page.mouse.move(0,0);
+    await page.evaluate(()=>{const app=Alpine.$data(document.body);app.toastQueue=[];app.dismissToast();qeliTheme.setPreference('light');setQeliLang('ru');});
+    assert.doesNotMatch(await graph.innerText(),/неполный день/);
+    await overview.locator('.user-stats-status .qeli-state').waitFor();
+    assert.equal(await overview.locator('.user-stats-status').count(),1);
+    assert.equal(await overview.locator('.user-stats-status .qeli-state').count(),1);
+    assert.equal(await overview.locator('.user-stats-status').evaluate(el=>el.getBoundingClientRect().right===el.parentElement.getBoundingClientRect().right),true);
+    await page.evaluate(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));m.statsData.recording=true;m.statsData.database_exists=true;});
+    await overview.locator('.user-stats-status .qeli-state').waitFor({state:'hidden'});
+    assert.ok(await overview.locator('#user-stats-time-zone').isVisible());
+    await page.evaluate(()=>{Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData.recording=false;});
+    await overview.locator('.user-stats-status .qeli-state').waitFor();
+    await page.evaluate(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));const last=m.statsData.chart.points.at(-1);m.statsData.chart.points=Array.from({length:7},(_,i)=>({...last,t:last.t-(6-i)*86400}));});
+    await page.setViewportSize({width:320,height:900});
+    await page.waitForFunction(()=>document.querySelectorAll('.user-stats-times span').length===7);
+    await page.evaluate(()=>qeliTheme.setPreference('dark'));
+    const labels=await graph.locator('.user-stats-times span').evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON()));
+    assert.ok(labels.every((r,i)=>i===0||r.x>=labels[i-1].right),'daily tick labels overlap on narrow screens');
+    await page.setViewportSize({width:1600,height:1000});
+    await page.evaluate(()=>setQeliLang('en'));
+    await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).refreshUserStatistics());
+    assert.equal(await action(page,'refreshUserStatistics()').count(),0,'statistics uses the header instead of a separate refresh button');
+    const statsPoll=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/statistics/users',{timeout:12000});
+    await page.locator('select[aria-label="Status refresh"]').selectOption('5');
+    assert.equal(await page.evaluate(()=>window.fixtureCadence),5000);
+    assert.equal(new URL((await statsPoll).url()).searchParams.has('until'),false,'live report follows header polling');
+    await page.locator('select[aria-label="Status refresh"]').selectOption('15');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsAutoLoading&&!m.statsLoading;});
+    settings.report_utc_offset_minutes=345;
+    await page.evaluate(()=>window.dispatchEvent(new CustomEvent('qeli-statistics-change',{detail:{offset:345}})));
+    await overview.locator('#user-stats-time-zone').waitFor();
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.utc_offset_minutes===345);
+    await overview.getByText('Show UTC archive',{exact:true}).click();
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.utc_offset_minutes===0);
+    await overview.getByText('Return to configured time zone',{exact:true}).click();
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.utc_offset_minutes===345);
+    settings.report_utc_offset_minutes=0;
+    await page.evaluate(()=>window.dispatchEvent(new CustomEvent('qeli-statistics-change',{detail:{offset:0}})));
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.utc_offset_minutes===0);
+    await overview.locator('[aria-label="History period"]').selectOption('730');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsData?.chart.bucket==='month';});
+    assert.equal(await overview.locator('.user-stats-bar').count(),1);
+    await overview.locator('[aria-label="History period"]').selectOption('month');
+    const calendar=overview.locator('[aria-label="Calendar month"]');
+    await calendar.waitFor({state:'visible'});
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&!m.monthsLoading&&m.monthValues.length===2;});
+    assert.equal(await calendar.locator('option:not([value=""])').count(),2);
+    const previousMonth=await calendar.locator('option:not([value=""])').nth(1).getAttribute('value');
+    await calendar.selectOption(previousMonth);
+    await page.waitForFunction(month=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsData&&new Date(m.statsData.since*1000).toISOString().slice(0,7)===month;},previousMonth);
+    const range=await page.evaluate(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return [m.statsData.since,m.statsData.until];});
+    const pager=overview.locator('.qeli-page-nav:visible');
+    assert.equal(await pager.locator('.qeli-page-prev').isDisabled(),true);
+    assert.match(await pager.locator('.qeli-page-number').innerText(),/^1 \/ \d+$/);
+    assert.equal(await pager.locator('.qeli-page-next').getAttribute('aria-label'),'Next');
+    assert.notEqual(await pager.locator('.qeli-page-next').evaluate(el=>getComputedStyle(el,'::before').transform),'none');
+    await click(page,'setStatsPage(1)');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsPage===2;});
+    assert.match(await pager.locator('.qeli-page-number').innerText(),/^2 \/ \d+$/);
+    await overview.locator('.user-stats-table button.qeli-cell-link').click();
+    const history=page.locator('#qeli-user-history-page');
+    await history.waitFor();
+    await page.waitForFunction(()=>!Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyLoading);
+    assert.equal(await history.locator('#user-history-time-zone').innerText(),'Report time zone: UTC');
+    await page.setViewportSize({width:390,height:844});
+    assert.ok(await history.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'mobile filters fit');
+    await page.setViewportSize({width:1440,height:940});
+    assert.equal(await page.locator('dialog[open]').count(),0);
+    assert.deepEqual(await page.evaluate(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return [m.historyData.since,m.historyData.until];}),range);
+    await page.evaluate(()=>setQeliLang('ru'));
+    const interval=page.locator('.history-table:visible');
+    await interval.locator('th').first().waitFor();
+    assert.equal(await interval.locator('th').first().innerText().then(s=>s.toLowerCase()),'интервал');
+    assert.equal(await interval.locator('td').first().getAttribute('data-label'),'Интервал');
+    await page.evaluate(()=>setQeliLang('en'));
+    await page.locator('.user-stats-bar:visible').first().waitFor();
+    await click(page,"setHistoryTab('sessions')");
+    await page.locator('#history-duration').selectOption('long');
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyIndex?.length===125);
+    assert.equal(await page.locator('.history-table:visible tbody tr').count(),1);
+    await page.locator('#history-profile').selectOption('other');
+    assert.equal(await page.locator('.history-table:visible tbody td').first().innerText(),'other');
+    await click(page,'resetHistoryFilters()');
+    await page.locator('#history-sort').selectOption('traffic');
+    await click(page,'historyPage(1)');
+    assert.equal(await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyOffset),50);
+    await page.locator('#history-period').selectOption('custom');
+    await page.locator('#history-from').fill(previousMonth+'-01');
+    await page.locator('#history-to').fill(previousMonth+'-07');
+    await click(page,'applyHistoryDates()');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return m.historyData?.until-m.historyData?.since===604799;});
+    await page.locator('#history-period').selectOption('report');
+    await page.waitForFunction(range=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyData?.since===range[0],range);
+    await page.goBack();
+    await history.waitFor({state:'hidden'});
+    await page.goForward();
+    await history.waitFor();
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyData);
+    await click(page,'backToStatistics()');
+    await history.waitFor({state:'hidden'});
+    await overview.locator('[aria-label="History period"]').selectOption('custom');
+    await overview.locator('#stats-from').fill(previousMonth+'-01');
+    await overview.locator('#stats-to').fill(previousMonth+'-07');
+    await click(page,'applyStatsDates()');
+    await page.waitForFunction(from=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsData&&new Date(m.statsData.since*1000).toISOString().slice(0,10)===from;},previousMonth+'-01');
+    await overview.locator('[aria-label="Users in report"]').selectOption(account.username);
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsSummary.accounts===1;});
+    await overview.getByText('Statistics for fixture-user',{exact:true}).waitFor({state:'visible'});
+    const removeChip=overview.locator('.user-stats-chip button');
+    await removeChip.hover();
+    assert.equal(await removeChip.evaluate(el=>getComputedStyle(el).borderTopWidth),'0px');
+    await page.keyboard.press('Tab');await removeChip.focus();
+    assert.ok(await removeChip.evaluate(el=>getComputedStyle(el).outlineStyle!=='none'));
+    await removeChip.click();
+    await removeChip.waitFor({state:'hidden'});
+    await overview.locator('[aria-label="Users in report"]').selectOption(account.username);
+    await overview.getByText('Statistics for fixture-user',{exact:true}).waitFor();
+    await click(page,"setStatsMode('user_periods')");
+    await overview.locator('[aria-label="Report grouping"]').selectOption('day');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsData?.report.mode==='user_periods'&&m.statsData.report.bucket==='day';});
+    assert.equal(await overview.locator('.user-stats-table tbody tr').count(),3);
+    assert.equal((await overview.innerText()).match(/UTC/g)?.length,1,'UTC is stated once in the report heading');
+    const reportPeriods=overview.locator('.user-stats-table tbody td[data-label="Period"]');
+    assert.equal(await reportPeriods.count(),3);
+    for(const cell of await reportPeriods.all()){
+      assert.doesNotMatch(await cell.innerText(),/UTC/);assert.doesNotMatch(await cell.getAttribute('title'),/UTC/);
+    }
+    await page.evaluate(()=>setQeliLang('ru'));
+    await overview.locator('#user-stats-time-zone').waitFor({state:'visible'});
+    await page.evaluate(()=>setQeliLang('en'));
+    await overview.locator('#user-stats-time-zone').waitFor({state:'visible'});
+    if(process.env.QELI_STATS_SCREENSHOT){
+      await page.evaluate(()=>{const app=Alpine.$data(document.body);app.toastQueue=[];app.dismissToast();qeliTheme.setPreference('light');setQeliLang('ru');});
+      await overview.getByText('Статистика fixture-user',{exact:true}).waitFor({state:'visible'});
+      await overview.screenshot({path:process.env.QELI_STATS_SCREENSHOT});
+      await page.evaluate(()=>{qeliTheme.setPreference('dark');setQeliLang('en');});
+    }
+    await overview.locator('[aria-label="Report grouping"]').selectOption('month');
+    await overview.locator('[aria-label="Chart grouping"]').selectOption('day');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsData?.report.bucket==='month'&&m.statsData.chart.bucket==='day';});
+    assert.doesNotMatch(await reportPeriods.first().innerText(),/UTC/);
+    const download=page.waitForEvent('download');
+    assert.equal(await page.locator('.qeli-report-download:visible').innerText(),'Download CSV');
+    await click(page,'exportUserStatistics()');
+    const file=await download;
+    assert.match(file.suggestedFilename(),/^qeli-statistics-user_periods-.*\.csv$/);
+    const csv=fs.readFileSync(await file.path(),'utf8');
+    assert.match(csv,/fixture-user,\d+,\d+,\d+/);
+    await click(page,"setStatsMode('periods')");
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsData?.report.mode==='periods';});
+    assert.equal(await overview.locator('.user-stats-table button.qeli-cell-link').first().isVisible(),false);
+    await click(page,'clearStatsUsers()');await click(page,"setStatsMode('users')");
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsLoadedMode==='users';});
+    await click(page,"selectReport('profiles')");
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.summary.completed_sessions===125);
+    await page.locator('.profile-stats-table:visible').waitFor();
+    await checkValueLink('.profile-stats-table button.qeli-cell-link');
+    assert.equal(await page.locator('.profile-stats-table:visible tbody tr').count(),2);
+    const profileDownload=page.waitForEvent('download');
+    await page.locator('.qeli-report-download:visible').click();
+    assert.match((await profileDownload).suggestedFilename(),/^qeli-statistics-profiles-.*\.csv$/);
+    await click(page,"setProfileMode('sessions')");
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.report.mode==='sessions');
+    await click(page,'setProfilePage(1)');
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.page===2);
+    assert.equal(await page.locator('.qeli-page-number:visible').innerText(),'2 / 3');
+    await click(page,'setProfilePage(-1)');
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.page===1);
+    await click(page,"setProfileMode('profiles')");
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.report.mode==='profiles');
+    await page.locator('#stats-profile').selectOption('other');
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.summary.completed_sessions===1);
+    assert.equal(await page.locator('.profile-stats-table:visible tbody tr').count(),1);
+    await page.locator('.profile-stats-table:visible tbody button').click();
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.report.mode==='sessions');
+    assert.equal(await page.locator('.profile-stats-table:visible tbody tr').count(),1);
+    await click(page,"setProfileMode('periods')");
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.report.mode==='periods');
+    await page.locator('#stats-profile').selectOption('');
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.summary.completed_sessions===125);
+    await page.locator('#stats-period').selectOption('7');
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.summary.completed_sessions===125);
+    await page.setViewportSize({width:390,height:844});
+    await page.evaluate(()=>setQeliLang('ru'));
+    await page.getByText('Статистика профилей',{exact:true}).waitFor();
+    assert.ok(await page.locator('.user-stats-dashboard').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'mobile profiles fit');
+    await page.setViewportSize({width:1440,height:940});
+    await page.evaluate(()=>setQeliLang('en'));
+    await click(page,"selectReport('users')");
+    await page.locator('.user-stats-table:visible').waitFor();
   }else if(name==='client'){
     await checkCadence(page,'clientPage','timer');
     await click(page,'openEdit(p.name)');await closeDialog(page,await dialog(page,'qeli-client-editor-title'));
@@ -547,7 +771,36 @@ async function interact(page,name) {
     await click(page,"view = 'policy'");await click(page,"view = 'blocks'");
   }else if(name==='api_access'){
     assert.match(await page.locator('time').last().innerText(),/Unknown time/);
-    await click(page,'showMethods()');await click(page,'showTokens()');
+    await click(page,'showMethods()');
+    await page.waitForFunction(count=>document.querySelectorAll('.api-method-button').length===count,catalog.length);
+    const apiAudit=await page.evaluate(()=>{
+      const m=Alpine.$data(document.querySelector('[x-data="apiAccessPage"]'));
+      const results=[];
+      for(const row of m.methods){
+        m.selectedKey=m.methodKey(row);
+        const cmd=m.curlExample(row);
+        if(!cmd.includes('curl ')||!cmd.includes('QELI_API_TOKEN')||!m.activeMethodScope||!m.methodDescription(row)||m.endpointPath()!==row.path)results.push(m.methodKey(row));
+      }
+      return results;
+    });
+    assert.deepEqual(apiAudit,[]);
+    const apiList=page.locator('.api-method-button');
+    const filter=page.locator('[aria-label="Filter by HTTP method"]');
+    for(const verb of ['GET','POST','PUT','DELETE']){
+      await filter.selectOption(verb);
+      assert.equal(await apiList.count(),catalog.filter(m=>m.method===verb).length);
+    }
+    await filter.selectOption('');
+    await page.locator('input[aria-label="Search API methods"]').fill('transport/tcp');
+    assert.equal(await apiList.count(),1);
+    await page.locator('input[aria-label="Search API methods"]').fill('');
+    await page.setViewportSize({width:390,height:844});
+    await apiList.first().click();
+    await page.locator('.api-detail').waitFor();
+    await click(page,'backToMethods()');
+    await page.setViewportSize({width:1600,height:1000});
+    console.log('CATALOG PASS',catalog.length);
+    await click(page,'showTokens()');
     await click(page,'openCreate()');
     assert.equal(await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="apiAccessPage"]')).busy),false);
   }else if(name==='notifications'){
@@ -581,32 +834,64 @@ async function main(){
   });
   try{
     for(const [route,[name]] of pages){
+      if(process.env.QELI_GRID_TEST && !['dashboard','transport','users','statistics'].includes(name))continue;
+      if(process.env.QELI_CHART_ONLY && !['users','statistics'].includes(name))continue;
       const page=await context.newPage();
       page.setDefaultTimeout(2500);
       page.on('pageerror',e=>errors.push({page:name,error:e.message}));
       page.on('console',m=>{if(/Alpine Expression Error|Content Security Policy|CSP.*[Ee]rror/.test(m.text()))errors.push({page:name,error:m.text().slice(0,350)});});
       const before=writes.length;
       await page.goto(origin+route,{waitUntil:'domcontentloaded'});
+      if(name!=='login'){
+        await page.waitForFunction(()=>window.Alpine?.version&&!!document.querySelector('[x-data]')?._x_dataStack);
+        await page.waitForTimeout(250);
+        await page.evaluate(()=>setQeliLang('ru'));
+        await page.waitForTimeout(100);
+        for(const width of [1440,390,320]){
+          await page.setViewportSize({width,height:900});
+          const metrics=await page.evaluate(()=>{
+            const main=document.querySelector('.panel-main');
+            const visible=el=>!!el.getClientRects().length;
+            const button=[...main.querySelectorAll('button')].filter(el=>visible(el)&&!el.innerText.trim()&&!el.getAttribute('aria-label')&&!el.getAttribute('title')&&!el.querySelector('svg title'));
+            const english=[...main.querySelectorAll('th,button,option,label,h2,h3,summary')].filter(el=>visible(el)&&!el.closest('[data-i18n-skip]')&&/^[A-Za-z][A-Za-z ]{3,}$/.test(el.innerText.trim())).map(el=>el.innerText.trim());
+            return {overflow:main.scrollWidth-main.clientWidth,unlabelled:button.map(el=>el.getAttribute('@click')||el.className).slice(0,5),english:[...new Set(english)].slice(0,12)};
+          });
+          if(metrics.overflow>1||metrics.unlabelled.length||metrics.english.length)console.log('UI',name,width,JSON.stringify(metrics));
+        }
+        await page.setViewportSize({width:1600,height:1000});await page.evaluate(()=>setQeliLang('en'));
+      }
+      if(name==='users'){
+        const menu=page.locator('#panel-sidebar nav .nav-link');
+        const expected=['/','transport','statistics','users','client','quickstart','config','blocked','logs','notifications','api-access'];
+        for(const width of [1440,390]){
+          await page.setViewportSize({width,height:900});
+          if(width===390)await page.locator('.panel-nav-toggle').click();
+          await menu.first().waitFor();
+          assert.deepEqual(await menu.evaluateAll(links=>links.map(a=>a.getAttribute('href'))),expected);
+          assert.equal(await page.locator('#panel-sidebar nav [aria-current="page"]').getAttribute('href'),'users');
+          if(width===390)await page.keyboard.press('Escape');
+        }
+        await page.setViewportSize({width:1440,height:900});
+      }
       if(name!=='login')await page.waitForFunction(()=>window.Alpine?.version&&!!document.querySelector('[x-data]')?._x_dataStack);
       // Allow mocked reads and Alpine effects to settle before examining the DOM.
       await page.waitForTimeout(300);
       assert.equal(writes.length,before,name+' initial render must not write');
       console.log('PAGE',name,'dialogs',await page.locator('dialog').count(),'buttons',await page.locator('button').count());
       try{await checkDisabledBindings(page);await interact(page,name);await checkDisabledBindings(page);console.log('INTERACT',name,'PASS');}
-      catch(error){errors.push({page:name,error:'Interaction: '+error.message});}
-      if(['users','config','blocked'].includes(name)){
+      catch(error){console.log(error.stack);errors.push({page:name,error:'Interaction: '+error.message});}
+      if(['users','statistics','config','blocked'].includes(name)&&!errors.some(e=>e.page===name)){
         await page.setViewportSize({width:390,height:844});
         await page.evaluate(()=>setQeliLang('ru'));
         const title=page.locator('.panel-page-title');
         assert(await title.evaluate(el=>getComputedStyle(el).whiteSpace==='nowrap'&&el.clientHeight<32),'mobile title stays on one line');
         assert.equal(await page.locator('.panel-topbar .server-host-badge').isVisible(),false);
-        if(name==='users'){
-          await click(page,"selectUsersView('statistics')");
+        if(name==='statistics'){
           const stats=page.locator('.user-stats-dashboard');
           await stats.locator('.user-stats-table button.qeli-cell-link').waitFor({state:'visible'});
           await stats.getByText('Общая статистика',{exact:true}).waitFor({state:'visible'});
           assert(await stats.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'mobile statistics stay within the page');
-          assert(await stats.getByText('Старые записи истории удалены из-за достижения лимита хранилища.',{exact:true}).isVisible());
+          assert(await stats.locator('[role=status]').getByText('Старые записи истории удалены из-за достижения лимита хранилища.',{exact:true}).isVisible());
         }
         await page.evaluate(()=>setQeliLang('en'));
       }
@@ -617,7 +902,7 @@ async function main(){
     for(const error of errors)console.log('ERROR',error.page,error.error);
     assert.deepEqual(writes,[['/api/users/fixture-user/disable','POST'],['/api/users/fixture-user','DELETE']],'no duplicate or unexpected fixture writes');
     assert.equal(errors.length,0,'Alpine/CSP expressions must render without exceptions');
-    console.log(pages.size+' actual Chromium/Alpine pages passed');
+    console.log((process.env.QELI_GRID_TEST?4:process.env.QELI_CHART_ONLY?2:pages.size)+' actual Chromium/Alpine pages passed');
   }finally{await context.close();await browser.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

@@ -17,10 +17,17 @@ function page(name,factory,extra={}){
   return name==='blocked'?c.qeliManagedPage(name,model):model;
 }
 
+test('sidebar follows monitoring, accounts, setup and administration in keyboard order',()=>{
+  const nav=layout.slice(layout.indexOf('<nav class="flex-1'),layout.indexOf('</nav>'));
+  const routes=Array.from(nav.matchAll(/<a href="([^"]+)" class="nav-link"/g),m=>m[1]);
+  assert.deepEqual(routes,["{{baseroot}}","transport","statistics","users","client","quickstart","config","blocked","logs","notifications","api-access"]);
+  assert.equal((nav.match(/:aria-current=/g)||[]).length,routes.length);
+});
+
 test('every page template has wired buttons and valid action expressions; local page links resolve with a base path',()=>{
   const files=readdirSync(directory).filter(name=>name.endsWith('.html')).sort();
-  assert.equal(files.length,12);
-  const routes=new Set(['','transport','quickstart','users','config','client','logs','blocked','notifications','api-access','login']);
+  assert.equal(files.length,13);
+  const routes=new Set(['','transport','quickstart','statistics','users','config','client','logs','blocked','notifications','api-access','login']);
   let buttons=0,actions=0;
   const decode=s=>s.replace(/&(?:amp|lt|gt|quot|apos|#39);/g,m=>({'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'",'&#39;':"'"})[m]);
   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;

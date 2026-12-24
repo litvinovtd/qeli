@@ -6,14 +6,14 @@ use rusqlite::{params, Connection, Row, Transaction};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const EXPORT_ROWS: usize = 100_000;
-const EXPORT_BYTES: usize = 16 * 1024 * 1024;
-const EXPORT_ERROR: &str = "Report is too large. Narrow the date range or select fewer users.";
+pub(super) const EXPORT_ROWS: usize = 100_000;
+pub(super) const EXPORT_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const EXPORT_ERROR: &str = "Report is too large. Narrow the date range or select fewer users.";
 
 /// A temporary account table avoids SQLite parameter-count limits and keeps
 /// embedded NULs in incarnation keys intact. Dropping this transaction rolls
 /// back only temporary state; the main history database is never modified.
-fn scoped<'a>(c: &'a Connection, accounts: &HashMap<String, String>) -> Result<Transaction<'a>> {
+pub(super) fn scoped<'a>(c: &'a Connection, accounts: &HashMap<String, String>) -> Result<Transaction<'a>> {
     let tx = c.unchecked_transaction()?;
     tx.execute_batch("CREATE TEMP TABLE report_accounts(account_key TEXT PRIMARY KEY, username TEXT NOT NULL) WITHOUT ROWID")?;
     {
@@ -214,7 +214,7 @@ pub(super) fn page(
     ))
 }
 
-fn csv_field(value: &str) -> String {
+pub(super) fn csv_field(value: &str) -> String {
     // Spreadsheet applications can evaluate a username as a formula even in
     // quoted CSV; prefix the potentially executable forms with a literal quote.
     let prefix = if value

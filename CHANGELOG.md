@@ -86,6 +86,16 @@
 
 #### Веб-панель, API и история статистики
 
+- **Статистика:** отдельная страница `/statistics` для пользователей и профилей.
+  Отчёт по завершённым сессиям рассчитывается в SQLite с сортировкой, пагинацией
+  и CSV. При смене периода сохраняется выбранный профиль, личная история не меняет
+  список месяцев общего отчёта. Исправлено экранирование имён в CSV.
+- **API:** пять методов чтения статистики в `/api/v1/statistics` для токена
+  администратора и два внутренних маршрута отчёта по профилям. Исправлены
+  примеры запросов в каталоге. Учёт трафика и квоты не изменены.
+- **Панель:** общий стиль сетки графиков, ссылок в таблицах и пагинации.
+  Обновлён порядок пунктов меню, отчёты открываются на отдельных страницах.
+
 - **Статистика пользователей:** настраиваемое смещение UTC для календарных
   отчётов и времени сессий, единая подпись часового пояса в заголовке. Новые
   15-минутные агрегаты позволяют менять границы суток; старые суточные
@@ -104,7 +114,7 @@
 - **Дашборд:** компактная колонка времени подключения; дополнительная ширина
   направлена на IP-адреса и пиры, включая длинные IPv6-адреса.
 
-- **Статистика пользователей:** отдельная вкладка с выбором календарного месяца
+- **Статистика пользователей:** выбор календарного месяца
   и периода до 730 дней, адаптивным графиком, сводкой, поиском, сортировкой,
   пагинацией и детализацией завершённых сессий. Удалён пункт статистики из меню
   действий. Учёт трафика и квоты не изменены.
@@ -352,6 +362,16 @@
 
 #### Web panel, API and statistics history
 
+- **Statistics:** dedicated `/statistics` page for users and profiles. SQLite
+  aggregates completed sessions with sorting, pagination and CSV export.
+  Changing periods preserves the selected profile. Personal history has a
+  separate month list. Fixed CSV name escaping.
+- **API:** five read-only statistics methods under `/api/v1/statistics` for
+  administrator tokens and two internal profile report endpoints. Fixed
+  the catalog examples. Traffic accounting and quotas are unchanged.
+- **Panel:** shared chart grids, table links and pagination styles. Reordered
+  the sidebar and moved reports out of dialogs.
+
 - **User statistics:** configurable UTC offset for calendar reports and session
   timestamps, displayed once in the report heading. New quarter-hour rollups
   support regrouping; legacy daily totals remain separately available in the
@@ -370,7 +390,7 @@
 - **Dashboard:** compact connection-duration column transfers its spare width to
   tunnel and peer addresses, including long IPv6 addresses.
 
-- **User statistics:** dedicated tab with exact calendar month and up to 730-day
+- **User statistics:** exact calendar month and up to 730-day
   periods, adaptive chart, summary, search, sorting, paging and completed-session
   drill-down. Removed the statistics row-menu item. Accounting and quotas are unchanged.
 - **SQLite:** configurable 16–4096 MiB limit, database and WAL size display,

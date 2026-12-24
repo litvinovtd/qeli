@@ -98,6 +98,18 @@ class ApiDocsTests(unittest.TestCase):
         export_props = export["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
         self.assertEqual(export_props["rows"]["maximum"],100000)
         self.assertEqual(export_props["csv"]["maxLength"],16777216)
+        for suffix in ("users", "users/export", "profiles", "profiles/export", "sessions/{username}"):
+            path = "/api/v1/statistics/" + suffix
+            public = self.methods["get", path]
+            panel = self.methods["get", path.replace("/v1", "")]
+            self.assertEqual(panel["x-qeli-alias-for"], path)
+            self.assertEqual(public["parameters"], panel["parameters"])
+            self.assertIn("403", public["responses"])
+        profiles = self.methods["get", "/api/v1/statistics/profiles"]
+        filters = {p["name"]: p["schema"] for p in profiles["parameters"]}
+        self.assertIn("profile", filters)
+        self.assertEqual(filters["mode"]["enum"], ["profiles", "periods", "sessions"])
+        self.assertEqual(filters["limit"]["maximum"], 100)
         advisory = self.methods["get", "/api/server/restart-advisory"]["responses"]["200"]["content"]["application/json"]["schema"]
         self.assertTrue({"checked_at", "cached", "retry_after_secs"} <= advisory["properties"].keys())
 

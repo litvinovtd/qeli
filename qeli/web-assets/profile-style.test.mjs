@@ -14,12 +14,12 @@ test('both profile tables use one control style and preserve their actions',()=>
   assert.match(transport,/<strong x-text="profile.name" data-i18n-skip><\/strong>/);
 });
 
-test('shared profile style has neutral bold text, color-only hover and keyboard focus',()=>{
+test('clickable table values use the same blue, medium-weight text and keyboard focus',()=>{
   for(const css of [read('./ui.css'),read('../src/web/assets/app.css')]){
-    assert.match(css,/\.qeli-profile-link\s*\{[^}]*color:\s*var\(--txt\)/);
-    assert.match(css,/\.qeli-profile-link\s*>\s*strong\s*\{[^}]*font-weight:\s*700/);
-    assert.match(css,/\.qeli-profile-link:hover\s*\{[^}]*text-decoration:\s*none/);
-    assert.match(css,/\.qeli-profile-link:focus-visible\s*\{[^}]*outline:/);
+    assert.match(css,/\.qeli-table :is\(\.qeli-cell-link,\s*\.qeli-profile-link\)\s*\{[^}]*color:\s*var\(--blue-2\)[^}]*font-weight:\s*500[^}]*text-decoration:\s*none/);
+    assert.match(css,/\.qeli-profile-link\s*>\s*strong\s*\{[^}]*font-weight:\s*inherit/);
+    assert.match(css,/\.qeli-table \.qeli-cell-link:hover,\s*\.qeli-table \.qeli-profile-link:hover\s*>\s*strong\s*\{[^}]*text-decoration:\s*underline/);
+    assert.match(css,/\.qeli-table :is\(\.qeli-cell-link,\s*\.qeli-profile-link\):focus-visible\s*\{[^}]*outline:/);
   }
   for(const css of [read('./input.css'),read('./dashboard.css'),read('../src/web/assets/app.css')]) assert.doesNotMatch(css,/\.transport-profile-open:hover|\.dash-profile-link:hover/);
 });

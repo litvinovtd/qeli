@@ -61,9 +61,9 @@
         <div class="qeli-pagination-controls">
           <select x-show="filteredOperations.length > 25" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="operationPageSize" @change="operationPage = 1"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
           <div class="qeli-page-nav" x-show="operationPageCount > 1" role="navigation" aria-label="Administrative actions pages">
-          <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setOperationPage(safeOperationPage - 1)" :disabled="safeOperationPage <= 1">Previous</button>
-          <span class="text-xs tabular-nums" style="color:var(--txt-mut)" x-text="operationPageLabel"></span>
-          <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setOperationPage(safeOperationPage + 1)" :disabled="safeOperationPage >= operationPageCount">Next</button>
+          <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" @click="setOperationPage(safeOperationPage - 1)" :disabled="safeOperationPage <= 1"></button>
+          <span class="qeli-page-number" role="status" x-text="operationPageLabel" data-i18n-skip></span>
+          <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" @click="setOperationPage(safeOperationPage + 1)" :disabled="safeOperationPage >= operationPageCount"></button>
           </div>
         </div>
       </div>
@@ -205,7 +205,7 @@ function logsPage() {
       const from = total ? (this.safeOperationPage - 1) * this.operationPageSize + 1 : 0;
       return this.operationPageCount === 1 ? qeliTf('Actions: {}', total) : qeliTf('Showing {}–{} of {} actions', from, Math.min(this.safeOperationPage * this.operationPageSize, total), total);
     },
-    get operationPageLabel() { return 'Page ' + this.safeOperationPage + ' of ' + this.operationPageCount; },
+    get operationPageLabel() { return this.safeOperationPage + ' / ' + this.operationPageCount; },
     setOperationPage(page) { this.operationPage = Math.min(Math.max(1, page), this.operationPageCount); },
     operationChanges(entry) { return window.qeliJournal.changes(entry); },
     operationPreview(entry) { return window.qeliJournal.preview(entry); },

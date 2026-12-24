@@ -220,6 +220,12 @@ set -o noclobber
 qeli_api "$QELI_API_URL/client/profiles/$name/log/download" > qeli-client.log`,
   'POST /api/v1/restore': () => String.raw`qeli_api -X POST -H 'Content-Type: application/gzip' \
   --data-binary "@${'${QELI_BACKUP_FILE:?}'}" "$QELI_API_URL/restore" | qeli_ok`,
+  'GET /api/v1/transport/peers': () => String.raw`qeli_api --get --data-urlencode "profile=${'${QELI_PROFILE:?}'}" "$QELI_API_URL/transport/peers" | qeli_ok`,
+  'DELETE /api/v1/client/profiles/{name}': () => String.raw`name=${'\x24{QELI_NAME:?}'}
+encoded=$(jq -rn --arg name "$name" '$name | @uri')
+snapshot=$(qeli_api "$QELI_API_URL/client/profiles" | qeli_ok)
+revision=$(jq -er --arg name "$name" '.profiles[] | select(.name == $name) | .revision | select(type == "string" and length > 0)' <<< "$snapshot")
+qeli_api -X DELETE -H "X-Qeli-Revision: $revision" "$QELI_API_URL/client/profiles/$encoded" | qeli_ok`,
   'GET /api/v1/transport/tcp': () => String.raw`qeli_api --get --data-urlencode "profile=${'${QELI_PROFILE:?}'}" \
   --data-urlencode "session=${'${QELI_SESSION_ID:?}'}" "$QELI_API_URL/transport/tcp" | qeli_ok`,
   'PUT /api/v1/users/{username}': () => String.raw`user=$(jq -rn --arg name "${'${QELI_USERNAME:?}'}" '$name | @uri')
@@ -240,6 +246,8 @@ const qeliRequestBodies = {
 };
 
 const qeliNoBodyActions = new Set([
+  '/api/v1/usage/{username}/reset', '/api/v1/blocked/{ip}/unblock', '/api/v1/blocked/clear',
+  '/api/v1/identity/{profile}/rotate', '/api/v1/client/profiles/{name}/connect', '/api/v1/client/profiles/{name}/disconnect',
   '/api/v1/server/restart', '/api/v1/server/full-restart',
   '/api/v1/users/{username}/enable', '/api/v1/users/{username}/disable',
 ]);

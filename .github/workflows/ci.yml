@@ -546,6 +546,7 @@ jobs:
           python3 scripts/check_panel.py
           node scripts/test_panel_editors.cjs
           node scripts/test_panel_contracts.cjs
+          node scripts/test_panel_catalog.cjs
       - name: embedded panel CSS is current
         run: |
           cd qeli/web-assets

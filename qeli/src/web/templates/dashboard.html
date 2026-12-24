@@ -63,12 +63,11 @@
             <template x-for="tick in chart.ticks" :key="tick"><span x-text="tick" data-i18n-skip></span></template>
           </div>
           <div class="dash-chart-content">
-            <div class="dash-plot-frame" tabindex="0" role="group" :aria-label="qeliT('Inspect graph points with the arrow keys')"
+            <div class="qeli-chart-plot dash-plot-frame" tabindex="0" role="group" :aria-label="qeliT('Inspect graph points with the arrow keys')"
                  @pointermove="inspectChart($event)" @pointerdown="inspectChart($event)" @pointerleave="leaveChart($event)"
                  @keydown="chartKeyboard($event)" @focus="inspectChartFocus($event)" @blur="clearChartHover()">
+              <div class="qeli-chart-guides" aria-hidden="true" x-effect="syncChartGrid($el, chart.times)"></div>
               <svg viewBox="0 0 640 120" preserveAspectRatio="none" class="dash-plot" role="img" :aria-label="chart.label">
-                <path d="M0 0H640 M0 30H640 M0 60H640 M0 90H640 M0 120H640" class="dash-plot-grid" />
-                <path :d="chart.timeGrid" class="dash-plot-time-grid" />
                 <path :d="chart.primaryPath" :class="chart.primaryClass" vector-effect="non-scaling-stroke" />
                 <path :d="chart.secondaryPath" :class="chart.secondaryClass" vector-effect="non-scaling-stroke" />
               </svg>
@@ -237,9 +236,9 @@
           <option value="50">50 rows</option>
           <option value="100">100 rows</option>
         </select>
-        <div class="qeli-page-nav dash-page-buttons" x-show="pageCount > 1"><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setPage(page - 1)" :disabled="safePage <= 1">Previous</button>
-        <span class="text-xs" x-text="pageLabel"></span>
-        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setPage(page + 1)" :disabled="safePage >= pageCount">Next</button></div>
+        <div class="qeli-page-nav dash-page-buttons" x-show="pageCount > 1"><button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" @click="setPage(page - 1)" :disabled="safePage <= 1"></button>
+        <span class="qeli-page-number" role="status" x-text="pageLabel" data-i18n-skip></span>
+        <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" @click="setPage(page + 1)" :disabled="safePage >= pageCount"></button></div>
       </div>
     </div>
     </div>
@@ -296,7 +295,7 @@
             <td class="tbl-td" role="cell" data-label="Status" x-text="peerPairState(pair)"></td>
           </tr></template></tbody>
         </table>
-        <div class="qeli-pagination dash-pagination"><span class="qeli-page-range" x-text="peerRange"></span><div class="qeli-page-nav dash-page-buttons" x-show="peerHasMultiplePages"><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerOffset" @click="peerPage(-1)">Previous</button><button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="peerLoading || !peerHasNext" @click="peerPage(1)">Next</button></div></div>
+        <div class="qeli-pagination dash-pagination"><span class="qeli-page-range" x-text="peerRange"></span><div class="qeli-page-nav dash-page-buttons" x-show="peerHasMultiplePages"><button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="peerLoading || !peerOffset" @click="peerPage(-1)"></button><span class="qeli-page-number" role="status" x-text="peerPageLabel" data-i18n-skip></span><button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="peerLoading || !peerHasNext" @click="peerPage(1)"></button></div></div>
       </div>
       <p class="qeli-muted">Paths and traffic counters come from the sending client. Pauses expire on worker restart.</p>
     </div>
@@ -903,7 +902,7 @@ function dashboard() {
       if (this.pageCount > 1) return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.matchingCount + ' sessions';
       return this.sessionFilterActive ? qeliTf('Matching sessions: {}',this.matchingCount) : qeliTf('Sessions: {}',this.matchingCount);
     },
-    get pageLabel() { return 'Page ' + this.safePage + ' of ' + this.pageCount; },
+    get pageLabel() { return this.safePage + ' / ' + this.pageCount; },
 
     async init() {
       this.stopEventFit = mountDashboardEventFit(this.$el?.querySelector('.dash-events-section'));
@@ -1159,9 +1158,8 @@ function dashboard() {
           style:'left:'+(f*100)+'%',classes:(f<.04?'dash-time-start':f>.96?'dash-time-end':'')+
             (!edge&&i%2===1&&tickTimes.length>=7&&!dayChanged?' dash-time-minor':'')+(!edge&&i!==middle?' dash-time-extra':'')};
       });
-      const timeGrid=tickTimes.map(t=>'M'+(640*(t-start)/period).toFixed(2)+' 0V120').join(' ');
       const inspectable=points.filter(row=>row.values.some(v=>v.value!==null));
-      return { label:this.qeliT(d.label), series, max, aggregated, peakMode, step, period, start,end,format,y,inspectable,dots,timeGrid,
+      return { label:this.qeliT(d.label), series, max, aggregated, peakMode, step, period, start,end,format,y,inspectable,dots,
         ticks:[1,.75,.5,.25,0].map(f=>format(max*f)),times,
         caption:this.metricsErr ? this.qeliT('Metrics unavailable') : points.length < 2 ? this.qeliT(this.historyPeriod===300?'Collecting metrics…':'No stored history for this period') : qeliTf('History: {}', this.dur(points.at(-1).t-points[0].t)),
         primaryPath:series[0]?.path || '', secondaryPath:series[1]?.path || '',
@@ -1366,6 +1364,7 @@ function dashboard() {
     },
     get peerHasNext() { return this.peerData && this.peerData.offset + this.peerData.page_size < this.peerData.total; },
     get peerHasMultiplePages() { return Boolean(this.peerData && this.peerData.total > this.peerData.page_size); },
+    get peerPageLabel() { const p=this.peerData; return p?.page_size ? (Math.floor(p.offset/p.page_size)+1)+' / '+Math.ceil(p.total/p.page_size) : ''; },
     get peerRange() { return !this.peerData ? '—' : !this.peerHasMultiplePages ? qeliTf('Pairs: {}',this.peerData.total) : qeliTf('Showing {}–{} of {} pairs',this.peerData.offset+1,this.peerData.offset+this.peerRows.length,this.peerData.total); },
     resetPeerPage() { this.peerOffset = 0; this.peerData = null; return this.loadPeers(); },
     peerPage(direction) {

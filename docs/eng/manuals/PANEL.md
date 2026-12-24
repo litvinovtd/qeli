@@ -317,7 +317,7 @@ not billing records. Counter resets are marked as discontinuities. The
 configuration archive excludes the history database; back it up separately
 with a consistent SQLite snapshot.
 
-In **Users → Statistics**, select a relative period, specific calendar month,
+In **Statistics → Users**, select a relative period, specific calendar month,
 or inclusive custom dates (up to 730 calendar days). Leave the user filter
 empty for overall statistics, or select one or several current users for a
 personal or comparative report. The chosen users scope the summary, chart
@@ -351,11 +351,22 @@ pages keep their end time. Background updates do not interrupt CSV export.
 The server-clock end is pinned while paging and exporting. Only current
 account incarnations are included. Session duration is the sum of recorded
 completed sessions' durations, not unique online time. Missing traffic is
-not zero. Completed
-session history shows the worker's observation start, whether recording is
-currently confirmed, known dropped records (across all users), and the latest
-known interruption. These diagnostics are best effort: active sessions at
-enable time, unobserved outages and a process crash can cause unknown losses.
+not zero. The month selector lists recorded months for the current scope.
+Personal history has its own month list and does not change the overall report.
+
+In **Statistics → Profiles**, choose **By profile**, **By period** or **Sessions**.
+The server groups completed sessions by their end time. This differs from
+observed user traffic and excludes active sessions. A profile with no matching
+sessions stays selected and yields an empty report. Both reports support
+sorting by column, paging, and CSV export of all matching rows. Profile CSV
+uses Unix seconds and records the report offset in minutes.
+
+The read-only integration endpoints require an administrator token:
+`GET /api/v1/statistics/users`, `GET /api/v1/statistics/profiles` and their
+`/export` variants, plus `GET /api/v1/statistics/sessions/{username}`.
+Use the returned `until` and `utc_offset_minutes` for subsequent pages and
+exports. The export endpoints return CSV in the JSON field `csv`.
+See [OpenAPI](../../api/openapi.yaml) for query parameters and examples.
 
 **Settings → Diagnostics** shows the actual restart-permission probe timestamp
 and whether the result was cached. A manual recheck becomes available after
