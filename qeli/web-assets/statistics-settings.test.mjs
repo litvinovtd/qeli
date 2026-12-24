@@ -67,6 +67,19 @@ test('database size limit is optional, validated and included in a revisioned sa
   assert.equal(JSON.parse(reads[2][1].body).max_mib,null);
 });
 
+test('report time zone setting is revisioned, validated and omitted for older servers',async()=>{
+  const zone=layout.match(/<section aria-labelledby="statistics-time-zone-label"[\s\S]*?<\/section>/)?.[0];
+  assert.ok(zone);assert.match(zone,/x-model.number="statisticsDraft.report_utc_offset_minutes"/);
+  const {model,reads}=fixture();await model.openSettings();await model.saveStatistics();
+  assert.equal(JSON.parse(reads[1][1].body).report_utc_offset_minutes,undefined);
+  const modern=fixture({ok:true,settings:{...defaults,report_utc_offset_minutes:0},revision:3});await modern.model.openSettings();
+  assert.equal(modern.model.statisticsZoneAvailable,true);assert.equal(modern.model.reportZoneOptions.length,105);
+  for(const invalid of [-735,853,91,3.5]){modern.model.statisticsDraft.report_utc_offset_minutes=invalid;assert.equal(modern.model.statisticsValid,false);await modern.model.saveStatistics();}
+  assert.equal(modern.reads.length,1);
+  modern.model.statisticsDraft.report_utc_offset_minutes=180;await modern.model.saveStatistics();assert.equal(JSON.parse(modern.reads[1][1].body).report_utc_offset_minutes,180);
+  const i18n=read('../src/web/assets/i18n.js');assert.match(i18n,/"Report time zone: \{\}": "Часовой пояс отчётов: \{\}"/);
+});
+
 test('unversioned statistics snapshots remain read-only',async()=>{
   const {model,reads}=fixture({ok:true,settings:defaults});await model.openSettings();
   model.statisticsDraft.enabled=true;await model.saveStatistics();assert.equal(reads.length,1);

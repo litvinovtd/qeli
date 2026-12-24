@@ -12,7 +12,7 @@ test('settings uses a flat layout for both tabs without nested card frames or no
   assert.match(dialog,/class="settings-nav"/);
   assert.doesNotMatch(dialog,/\bsettings-section\b|\bqeli-notice\b|\btransport-detail-nav\b/);
   assert.match(dialog,/class="settings-retention-group"/);
-  assert.equal((dialog.match(/x-model\.number="statisticsDraft\.[a-z_]+"/g)||[]).length,7);
+  assert.equal((dialog.match(/x-model\.number="statisticsDraft\.[a-z_]+"/g)||[]).length,8);
   assert.match(dialog,/aria-label="Maximum database size \(MiB\)"[^>]*min="16" max="4096"/);
   assert.match(dialog,/@click="downloadBackup\(\)"/);
   assert.match(dialog,/@click="chooseRestore\(\)"/);

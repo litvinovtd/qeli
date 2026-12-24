@@ -392,6 +392,12 @@ function qeliRestartProbeAdvice(report) {
   return {label,message,command,exitCode:Number.isInteger(report?.exit_code)?report.exit_code:null};
 }
 
+function qeliReportOffsetValid(value) { return Number.isInteger(value)&&value>=-720&&value<=840&&value%15===0; }
+function qeliReportOffsetLabel(value) {
+  if(!qeliReportOffsetValid(value)||value===0)return 'UTC';
+  const magnitude=Math.abs(value);
+  return 'UTC'+(value<0?'−':'+')+String(Math.floor(magnitude/60)).padStart(2,'0')+':'+String(magnitude%60).padStart(2,'0');
+}
 function qeliRowMenu() {
   return {
     toggleRowMenu(event) {
@@ -787,6 +793,16 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
             </div>
             <button type="button" role="switch" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" :aria-checked="statisticsDraft.enabled" aria-labelledby="statistics-enable-label" :disabled="statisticsSaving" @click="statisticsDraft.enabled=!statisticsDraft.enabled"></button>
           </div>
+          <section aria-labelledby="statistics-time-zone-label" class="settings-retention">
+            <h4 id="statistics-time-zone-label">Report time zone</h4>
+            <div class="settings-size-row" x-show="statisticsZoneAvailable">
+              <select aria-labelledby="statistics-time-zone-label" class="inp inp-fit dui-select dui-select-sm" x-model.number="statisticsDraft.report_utc_offset_minutes" :disabled="statisticsSaving">
+                <template x-for="option in reportZoneOptions" :key="option.value"><option :value="option.value" x-text="option.label" data-i18n-skip></option></template>
+              </select>
+            </div>
+            <p class="settings-note" x-show="statisticsZoneAvailable">The offset determines the calendar boundaries and session times in user statistics. It does not adjust automatically for daylight saving time. Older UTC daily totals remain available in the UTC archive.</p>
+            <p class="settings-note" x-show="!statisticsZoneAvailable">This server reports statistics in UTC only.</p>
+          </section>
           <section aria-labelledby="statistics-size-label" class="settings-retention">
             <h4 id="statistics-size-label">Storage limit</h4>
             <label class="settings-size-row">
@@ -810,7 +826,7 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
               <div class="settings-retention-group" role="group" aria-labelledby="settings-user-retention">
                 <h5 id="settings-user-retention">User statistics</h5>
                 <label class="settings-retention-row"><span>5 minutes</span><input aria-label="User traffic, 5 minutes (days)" type="number" min="1" max="90" class="inp dui-input dui-input-sm" x-model.number="statisticsDraft.user_five_minute_days" :disabled="statisticsSaving"><span class="settings-unit">Days</span></label>
-                <label class="settings-retention-row"><span>Daily</span><input aria-label="User traffic, daily (days)" type="number" min="1" max="730" class="inp dui-input dui-input-sm" x-model.number="statisticsDraft.user_daily_days" :disabled="statisticsSaving"><span class="settings-unit">Days</span></label>
+                <label class="settings-retention-row"><span x-text="qeliT(statisticsZoneAvailable?'Daily / 15-minute history':'Daily')"></span><input aria-label="User traffic, daily (days)" type="number" min="1" max="730" class="inp dui-input dui-input-sm" x-model.number="statisticsDraft.user_daily_days" :disabled="statisticsSaving"><span class="settings-unit">Days</span></label>
                 <label class="settings-retention-row"><span>Completed sessions</span><input aria-label="Completed sessions (days)" type="number" min="1" max="730" class="inp dui-input dui-input-sm" x-model.number="statisticsDraft.session_days" :disabled="statisticsSaving"><span class="settings-unit">Days</span></label>
               </div>
             </div>
@@ -1236,13 +1252,15 @@ function app() {
     },
 
     settingsOpen:false, settingsTab:'statistics',
-    statisticsDraft:{enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30,max_mib:null},
+    statisticsDraft:{enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30,max_mib:null,report_utc_offset_minutes:0},
+    statisticsZoneAvailable:false,
+    get reportZoneOptions(){return Array.from({length:105},(_,i)=>{const value=-720+i*15;return {value,label:qeliReportOffsetLabel(value)};});},
     statisticsStorage:{},
     statisticsLoaded:false,statisticsLoading:false,statisticsSaving:false,statisticsError:'',statisticsSaved:false,statisticsSequence:0,statisticsBaseline:null,
     statisticsRevision:null,statisticsNeedsReload:false,
     get statisticsValid(){
       const d=this.statisticsDraft, limites={raw_hours:24,minute_days:90,five_minute_days:730,user_five_minute_days:90,user_daily_days:730,session_days:730};
-      return typeof d.enabled==='boolean' && Object.entries(limites).every(([key,max])=>Number.isInteger(d[key])&&d[key]>=1&&d[key]<=max) && (d.max_mib==null||d.max_mib===''||Number.isInteger(d.max_mib)&&d.max_mib>=16&&d.max_mib<=4096);
+      return typeof d.enabled==='boolean' && Object.entries(limites).every(([key,max])=>Number.isInteger(d[key])&&d[key]>=1&&d[key]<=max) && (d.max_mib==null||d.max_mib===''||Number.isInteger(d.max_mib)&&d.max_mib>=16&&d.max_mib<=4096) && (!this.statisticsZoneAvailable||qeliReportOffsetValid(d.report_utc_offset_minutes));
     },
     get statisticsStorageLabel(){
       const s=this.statisticsStorage, mib=b=>Number.isFinite(b)?(b/1048576).toFixed(1):'—';
@@ -1259,7 +1277,8 @@ function app() {
         const r=await apiFetch('api/statistics/settings');
         if(this.destroyed||sequence!==this.statisticsSequence)return;
         if(!r.ok||!r.settings){this.statisticsError='Statistics settings unavailable on this server';return;}
-        this.statisticsDraft={...this.statisticsDraft,max_mib:null,...r.settings};
+        this.statisticsZoneAvailable=qeliReportOffsetValid(r.settings.report_utc_offset_minutes);
+        this.statisticsDraft={...this.statisticsDraft,max_mib:null,report_utc_offset_minutes:0,...r.settings};
         this.statisticsStorage={...r.storage,...r.capacity_eviction};
         this.statisticsLoaded=true;this.statisticsBaseline=qeliStamp(this.statisticsDraft);
         this.statisticsRevision=Number.isSafeInteger(r.revision)&&r.revision>=0?r.revision:null;
@@ -1286,9 +1305,10 @@ function app() {
       this.statisticsSaving=true;this.statisticsError='';this.statisticsSaved=false;
       try{
         const draft={...this.statisticsDraft,max_mib:this.statisticsDraft.max_mib===''?null:this.statisticsDraft.max_mib};
+        if(!this.statisticsZoneAvailable)delete draft.report_utc_offset_minutes;
         const r=await apiFetch('api/statistics/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Qeli-Revision':String(this.statisticsRevision)},body:JSON.stringify(draft)});
         if(this.destroyed)return;
-        if(r.ok&&r.settings&&Number.isSafeInteger(r.revision)&&r.revision>=0){this.statisticsDraft={max_mib:null,...r.settings};this.statisticsStorage={...this.statisticsStorage,...r.storage,...r.capacity_eviction};this.statisticsRevision=r.revision;this.statisticsBaseline=qeliStamp(this.statisticsDraft);this.statisticsSaved=true;this.statisticsError=r.error?'Statistics storage unavailable':'';this.$dispatch('qeli-statistics-change');this.$dispatch('notify',{msg:'Statistics settings saved',type:'success'});}
+        if(r.ok&&r.settings&&Number.isSafeInteger(r.revision)&&r.revision>=0){this.statisticsZoneAvailable=qeliReportOffsetValid(r.settings.report_utc_offset_minutes);this.statisticsDraft={max_mib:null,report_utc_offset_minutes:0,...r.settings};this.statisticsStorage={...this.statisticsStorage,...r.storage,...r.capacity_eviction};this.statisticsRevision=r.revision;this.statisticsBaseline=qeliStamp(this.statisticsDraft);this.statisticsSaved=true;this.statisticsError=r.error?'Statistics storage unavailable':'';this.$dispatch('qeli-statistics-change',{offset:this.statisticsDraft.report_utc_offset_minutes});this.$dispatch('notify',{msg:'Statistics settings saved',type:'success'});}
         else{this.statisticsError=r.error||'Could not save statistics settings';if(r.kind==='statistics_revision_conflict'||r.kind==='statistics_revision_required'||r.confirmation_unknown||r.ok){this.statisticsRevision=null;this.statisticsNeedsReload=true;}}
       }catch{this.statisticsError='Statistics settings unavailable';this.statisticsRevision=null;this.statisticsNeedsReload=true;}
       finally{this.statisticsSaving=false;}

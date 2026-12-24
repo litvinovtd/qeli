@@ -86,6 +86,11 @@
 
 #### Веб-панель, API и история статистики
 
+- **Статистика пользователей:** настраиваемое смещение UTC для календарных
+  отчётов и времени сессий, единая подпись часового пояса в заголовке. Новые
+  15-минутные агрегаты позволяют менять границы суток; старые суточные
+  итоги сохранены в архиве UTC без приближённого перерасчёта.
+
 - **Статистика пользователей:** удалена отдельная кнопка обновления; отчёты
   используют общий интервал из шапки панели без сброса фильтров и страницы
   и без прерывания выгрузки CSV.
@@ -346,6 +351,11 @@
   text is retained in the catalogue and the global allow list is unchanged.
 
 #### Web panel, API and statistics history
+
+- **User statistics:** configurable UTC offset for calendar reports and session
+  timestamps, displayed once in the report heading. New quarter-hour rollups
+  support regrouping; legacy daily totals remain separately available in the
+  UTC archive without estimated redistribution.
 
 - **User statistics:** removed the separate refresh button; reports follow the
   shared header cadence without resetting filters or pagination or interrupting

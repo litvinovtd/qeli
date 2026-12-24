@@ -21,7 +21,7 @@ const transportProfile = {...profile,endpoint:{transport:'udp',address:'127.0.0.
 const account = {username:'fixture-user',enabled:true,revision,profiles:['fixture-udp'],group:'',created_at:now-86400,max_sessions:1,data_limit_gb:0,expire_at:null};
 const outbound = {name:'fixture-out',server:'192.0.2.1:443',proto:'udp',mode:'fake-tls',dev:'vpn1',autostart:true,connected:true,config_available:true,revision,state:'up',running_wire:{proto:'udp',mode:'fake-tls'},tun_ip:'10.0.0.2',diagnostics:{state:'up',ts_ms:Date.now(),stats:{tx_bytes:10,rx_bytes:20},plan:{tunnel_address:'10.0.0.2'}}};
 const block = {ip:'192.0.2.99',unblock_in_secs:120,attempts:5};
-const settings = {enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30,max_mib:null};
+const settings = {enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30,max_mib:null,report_utc_offset_minutes:0};
 const healthyRestart={ok:true,capability:'authorized',unit:'qeli.service',checked_at:now-5,cached:true,retry_after_secs:2};
 let restartFixture=healthyRestart;
 const lockout = {enabled:true,max_attempts:5,window_secs:60,lockout_secs:300};
@@ -82,27 +82,28 @@ function response(url,method) {
     const month=url.searchParams.get('month'),days=Number(url.searchParams.get('days')||30),pin=url.searchParams.get('until');
     const from=url.searchParams.get('from'),to=url.searchParams.get('to');
     const mode=url.searchParams.get('mode')||'users',group=url.searchParams.get('group')||'auto',selected=JSON.parse(url.searchParams.get('selected')||'[]');
+    const utcOffset=Number(url.searchParams.get('utc_offset_minutes')??settings.report_utc_offset_minutes),shift=utcOffset*60;
     const day=86400,startMonth=month?Date.parse(month+'-01T00:00:00Z')/1000:0;
     const m=month?new Date(startMonth*1000):null;
-    const until=pin?Number(pin):from?Math.min(now,Date.parse(to+'T00:00:00Z')/1000+day-1):month?Math.min(now,Date.UTC(m.getUTCFullYear(),m.getUTCMonth()+1,1)/1000-1):now;
-    const since=from?Date.parse(from+'T00:00:00Z')/1000:month?startMonth:days===1?until-day:Math.floor(until/day)*day-(days-1)*day;
+    const until=pin?Number(pin):from?Math.min(now,Date.parse(to+'T00:00:00Z')/1000+day-1-shift):month?Math.min(now,Date.UTC(m.getUTCFullYear(),m.getUTCMonth()+1,1)/1000-1-shift):now;
+    const since=from?Date.parse(from+'T00:00:00Z')/1000-shift:month?startMonth-shift:days===1?until-day:Math.floor((until+shift)/day)*day-(days-1)*day-shift;
     const limit=Number(url.searchParams.get('limit')||50),page=Number(url.searchParams.get('page')||1);
     const desired=url.searchParams.get('chart_group'),automatic=(until-since)>90*day?'month':days===1&&!month&&!from?'hour':'day';
     const bucket=desired&&desired!=='auto'&&!(desired==='day'&&(until-since)>100*day)?desired:automatic;
     const reportBucket=group==='auto'?automatic:group;
-    const timeFor=b=>b==='month'?Date.UTC(new Date(until*1000).getUTCFullYear(),new Date(until*1000).getUTCMonth(),1)/1000:b==='week'?Math.floor((until+259200)/604800)*604800-259200:b==='hour'?Math.floor(until/3600)*3600:Math.floor(until/day)*day;
+    const local=until+shift;const timeFor=b=>(b==='month'?Date.UTC(new Date(local*1000).getUTCFullYear(),new Date(local*1000).getUTCMonth(),1)/1000:b==='week'?Math.floor((local+259200)/604800)*604800-259200:b==='hour'?Math.floor(local/3600)*3600:Math.floor(local/day)*day)-shift;
     const t=timeFor(bucket),rt=timeFor(reportBucket);
     const samples=from&&selected.length?[{t:since,down_bytes:1073741824,up_bytes:268435456},{t:since+2*day,down_bytes:2147483648,up_bytes:536870912},{t:since+4*day,down_bytes:1610612736,up_bytes:134217728}].filter(p=>p.t<=until):null;
     const totals=samples?samples.reduce((a,p)=>({down_bytes:a.down_bytes+p.down_bytes,up_bytes:a.up_bytes+p.up_bytes}),{down_bytes:0,up_bytes:0}):{down_bytes:100,up_bytes:50};
-    if(p.endsWith('/export'))return {ok:true,since,until,rows:1,csv:'\ufefffrom_utc,to_utc,username,total_bytes,to_clients_bytes,from_clients_bytes\r\n'+new Date(since*1000).toISOString()+','+new Date(until*1000).toISOString()+',fixture-user,'+(totals.down_bytes+totals.up_bytes)+','+totals.down_bytes+','+totals.up_bytes+'\r\n'};
+    if(p.endsWith('/export'))return {ok:true,since,until,utc_offset_minutes:utcOffset,rows:1,csv:'\ufefffrom_utc,to_utc,username,total_bytes,to_clients_bytes,from_clients_bytes\r\n'+new Date(since*1000).toISOString()+','+new Date(until*1000).toISOString()+',fixture-user,'+(totals.down_bytes+totals.up_bytes)+','+totals.down_bytes+','+totals.up_bytes+'\r\n'};
     const reportRows=samples&&mode!=='users'&&reportBucket==='day'?samples.map(p=>({username:mode==='periods'?'':account.username,t:p.t,since:p.t,until:Math.min(p.t+day-1,until),down_bytes:p.down_bytes,up_bytes:p.up_bytes,completed_sessions:1,duration_secs:60})):
       [{username:mode==='periods'?'':account.username,t:rt,since:Math.max(since,rt),until,...totals,completed_sessions:samples?.length||1,duration_secs:60*(samples?.length||1)}];
     const matching=selected.length||mode!=='users'?reportRows.length:80;
-    return {ok:true,since,until,server_time:now,recording:false,database_exists:true,storage_error:null,
+    return {ok:true,since,until,server_time:now,utc_offset_minutes:utcOffset,configured_utc_offset_minutes:settings.report_utc_offset_minutes,recording:false,database_exists:true,storage_error:null,
       capacity_eviction:{last_eviction:now-60,deleted_rows:5},summary:{accounts:selected.length||80,recorded_users:1,...totals,completed_sessions:samples?.length||1,duration_secs:60*(samples?.length||1),traffic_first:samples?.[0]?.t??t,traffic_last:samples?.at(-1)?.t??t},
       chart:{bucket,points:samples&&bucket==='day'?samples:[{t,...totals}]},report:{mode,bucket:reportBucket},rows:reportRows,page:Math.min(page,Math.ceil(matching/limit)),page_size:limit,pages:Math.ceil(matching/limit),matching_count:matching};
   }
-  if(p.startsWith('/api/statistics/sessions/'))return {ok:true,since:Number(url.searchParams.get('since')||now-7*86400),until:Number(url.searchParams.get('until')||now),recording:false,has_more:false,sessions:[{session_id:'fixture',profile:profile.name,started:now-60,ended:now,down_bytes:10,up_bytes:20}],traffic:{points:[]}};
+  if(p.startsWith('/api/statistics/sessions/'))return {ok:true,since:Number(url.searchParams.get('since')||now-7*86400),until:Number(url.searchParams.get('until')||now),utc_offset_minutes:Number(url.searchParams.get('utc_offset_minutes')??settings.report_utc_offset_minutes),recording:false,has_more:false,sessions:[{session_id:'fixture',profile:profile.name,started:now-60,ended:now,down_bytes:10,up_bytes:20}],traffic:{points:[]}};
   if(p==='/api/ready')return {ok:true,worker_ok:true,worker_pid:123,enabled_profiles:true};
   if(p==='/api/server/restart-advisory')return restartFixture;
   if(p==='/api/notify')return {ok:true,revision,config:{server_name:'fixture',telegram_enabled:false,telegram_token_set:false,telegram_chat_id:'',webhook_enabled:false,webhook_url:''}};
@@ -353,6 +354,11 @@ async function interact(page,name) {
     await click(page,'loadPanelDiagnostics(true)');await restartCheck.getByText('Restart permitted',{exact:true}).waitFor();
     assert.equal(await restartCheck.locator('code').count(),0);
     await click(page,"setSettingsTab('backup')");await click(page,"setSettingsTab('statistics')");
+    const reportZone=modal.locator('#statistics-time-zone-label');
+    await reportZone.waitFor({state:'visible'});
+    assert.equal(await reportZone.innerText(),'Report time zone');
+    const zoneSelect=modal.locator('select[aria-labelledby="statistics-time-zone-label"]');
+    await zoneSelect.selectOption('180');assert.equal(await zoneSelect.locator('option:checked').innerText(),'UTC+03:00');await zoneSelect.selectOption('0');
     if(process.env.QELI_CLOSE_GLYPH_SCREENSHOT){
       const close=modal.locator('button.modal-close');
       await close.hover();
@@ -424,6 +430,17 @@ async function interact(page,name) {
     assert.equal(new URL((await statsPoll).url()).searchParams.has('until'),false,'live report follows header polling');
     await page.locator('select[aria-label="Status refresh"]').selectOption('15');
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsAutoLoading&&!m.statsLoading;});
+    settings.report_utc_offset_minutes=345;
+    await page.evaluate(()=>window.dispatchEvent(new CustomEvent('qeli-statistics-change',{detail:{offset:345}})));
+    await overview.getByText('Report time zone: UTC+05:45',{exact:true}).waitFor();
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).statsData?.utc_offset_minutes===345);
+    await overview.getByText('Show UTC archive',{exact:true}).click();
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).statsData?.utc_offset_minutes===0);
+    await overview.getByText('Return to configured time zone',{exact:true}).click();
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).statsData?.utc_offset_minutes===345);
+    settings.report_utc_offset_minutes=0;
+    await page.evaluate(()=>window.dispatchEvent(new CustomEvent('qeli-statistics-change',{detail:{offset:0}})));
+    await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).statsData?.utc_offset_minutes===0);
     await overview.locator('[aria-label="History period"]').selectOption('730');
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.chart.bucket==='month';});
     assert.equal(await overview.locator('.user-stats-bar').count(),1);
@@ -439,6 +456,7 @@ async function interact(page,name) {
     await overview.locator('.user-stats-table button.qeli-cell-link').click();
     const history=await dialog(page,'qeli-user-history-title');
     await page.waitForFunction(()=>!Alpine.$data(document.querySelector('[x-data="usersPage"]')).historyLoading);
+    assert.equal(await history.locator('#user-history-time-zone').innerText(),'Report time zone: UTC');
     assert.equal(await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).historySessions.length),1);
     assert.equal(await history.locator('select').first().isVisible(),false);
     assert.deepEqual(await page.evaluate(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return [m.historyData.since,m.historyData.until];}),range);
@@ -455,6 +473,16 @@ async function interact(page,name) {
     await overview.locator('[aria-label="Report grouping"]').selectOption('day');
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.report.mode==='user_periods'&&m.statsData.report.bucket==='day';});
     assert.equal(await overview.locator('.user-stats-table tbody tr').count(),3);
+    assert.equal((await overview.innerText()).match(/UTC/g)?.length,1,'UTC is stated once in the report heading');
+    const reportPeriods=overview.locator('.user-stats-table tbody td[data-label="Period"]');
+    assert.equal(await reportPeriods.count(),3);
+    for(const cell of await reportPeriods.all()){
+      assert.doesNotMatch(await cell.innerText(),/UTC/);assert.doesNotMatch(await cell.getAttribute('title'),/UTC/);
+    }
+    await page.evaluate(()=>setQeliLang('ru'));
+    await overview.getByText('Часовой пояс отчётов: UTC',{exact:true}).waitFor({state:'visible'});
+    await page.evaluate(()=>setQeliLang('en'));
+    await overview.getByText('Report time zone: UTC',{exact:true}).waitFor({state:'visible'});
     if(process.env.QELI_STATS_SCREENSHOT){
       await page.evaluate(()=>{const app=Alpine.$data(document.body);app.toastQueue=[];app.dismissToast();qeliTheme.setPreference('light');setQeliLang('ru');});
       await overview.getByText('Статистика fixture-user',{exact:true}).waitFor({state:'visible'});
@@ -464,6 +492,7 @@ async function interact(page,name) {
     await overview.locator('[aria-label="Report grouping"]').selectOption('month');
     await overview.locator('[aria-label="Chart grouping"]').selectOption('day');
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="usersPage"]'));return !m.statsLoading&&m.statsData?.report.bucket==='month'&&m.statsData.chart.bucket==='day';});
+    assert.doesNotMatch(await reportPeriods.first().innerText(),/UTC/);
     const download=page.waitForEvent('download');
     await click(page,'exportUserStatistics()');
     const file=await download;

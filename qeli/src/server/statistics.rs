@@ -17,6 +17,9 @@ pub(crate) mod user_overview;
 
 const DB_PATH: &str = "/var/lib/qeli/statistics.sqlite3";
 const DAY: u64 = 86400;
+// Quarter-hour UTC observations permit regrouping into any supported UTC offset
+// while keeping the legacy UTC daily archive compact and independently readable.
+const CALENDAR_DETAIL: u64 = 900;
 const MIB: u64 = 1024 * 1024;
 const DEFAULT_MAX_MIB: u64 = 256;
 const RESERVE_BYTES: u64 = 64 * MIB;
@@ -120,12 +123,13 @@ fn reclaim_capacity(tx: &Transaction<'_>, limit: u64, now: u64, force: bool) -> 
         if room(tx)? >= reserve && !(force && pass == 0) {
             break;
         }
-        let mut candidates = Vec::with_capacity(6);
+        let mut candidates = Vec::with_capacity(7);
         for (table, resolution) in [
             ("host", 1),
             ("host", 60),
             ("host", 300),
             ("users", 300),
+            ("users", CALENDAR_DETAIL),
             ("users", DAY),
             ("sessions", 0),
         ] {
@@ -238,6 +242,8 @@ pub(crate) struct Settings {
     /// None uses the administrator's environment default (256 MiB otherwise).
     #[serde(default)]
     pub max_mib: Option<u32>,
+    #[serde(default)]
+    pub report_utc_offset_minutes: i16,
 }
 
 impl Default for Settings {
@@ -251,6 +257,7 @@ impl Default for Settings {
             user_daily_days: 365,
             session_days: 30,
             max_mib: None,
+            report_utc_offset_minutes: 0,
         }
     }
 }
@@ -271,6 +278,7 @@ impl Settings {
 
     fn validate(self) -> Result<Self> {
         self.storage_limit()?;
+        user_overview::validate_report_offset(self.report_utc_offset_minutes)?;
         anyhow::ensure!(
             (1..=24).contains(&self.raw_hours),
             "Raw retention must be 1–24 hours"
@@ -625,12 +633,9 @@ impl Statistics {
                                 .and_then(|v| v.rsplit_once(':'))
                                 .map(|(name, _)| name)
                                 .unwrap_or(account);
-                            for step in [300, DAY] {
-                                tx.execute("INSERT INTO users VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
-                          ON CONFLICT(resolution,t,account_key) DO UPDATE SET down=down+excluded.down,up=up+excluded.up,
-                          sessions=sessions+excluded.sessions,discontinuities=discontinuities+excluded.discontinuities",
-                          params![step,bucket(t,step),account,user,sql_count(*down),sql_count(*up),sql_count(*sessions),*gap])?;
-                            }
+                            write_user_observation(
+                                &tx, t, account, user, *down, *up, *sessions, *gap,
+                            )?;
                         }
                     }
                     tx.commit()?;
@@ -1134,6 +1139,42 @@ fn usage_deltas(
         .collect()
 }
 
+fn write_user_observation(
+    tx: &Transaction<'_>,
+    t: u64,
+    account: &str,
+    user: &str,
+    down: u64,
+    up: u64,
+    sessions: u64,
+    gap: u32,
+) -> Result<()> {
+    // Bootstrap the current quarter-hour from any existing five-minute
+    // observations (including a partial interval during upgrade), once.
+    let detail_t = bucket(t, CALENDAR_DETAIL);
+    tx.execute(
+        "INSERT OR IGNORE INTO users
+        SELECT ?1,?2,account_key,username,CAST(TOTAL(down) AS INTEGER),CAST(TOTAL(up) AS INTEGER),
+        CAST(TOTAL(sessions) AS INTEGER),CAST(TOTAL(discontinuities) AS INTEGER)
+        FROM users WHERE resolution=300 AND account_key=?3 AND t>=?2 AND t<?4
+        AND NOT EXISTS(SELECT 1 FROM users d WHERE d.resolution=?1 AND d.t=?2 AND d.account_key=?3)
+        GROUP BY account_key",
+        params![
+            CALENDAR_DETAIL,
+            detail_t,
+            account,
+            detail_t + CALENDAR_DETAIL
+        ],
+    )?;
+    for step in [300, CALENDAR_DETAIL, DAY] {
+        tx.execute("INSERT INTO users VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+          ON CONFLICT(resolution,t,account_key) DO UPDATE SET down=down+excluded.down,up=up+excluded.up,
+          sessions=sessions+excluded.sessions,discontinuities=discontinuities+excluded.discontinuities",
+          params![step,bucket(t,step),account,user,sql_count(down),sql_count(up),sql_count(sessions),gap])?;
+    }
+    Ok(())
+}
+
 fn write_point(tx: &Transaction<'_>, p: &Point) -> Result<()> {
     let vals = [
         ("up_mbps", p.tunnel_available.then_some(p.up_mbps)),
@@ -1183,6 +1224,7 @@ fn prune_history(tx: &Transaction<'_>, s: Settings, t: u64) -> Result<()> {
     }
     for (step, window) in [
         (300, u64::from(s.user_five_minute_days) * DAY),
+        (CALENDAR_DETAIL, u64::from(s.user_daily_days) * DAY),
         (DAY, u64::from(s.user_daily_days) * DAY),
     ] {
         tx.execute(
@@ -1740,6 +1782,80 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(history.user_traffic_history("a", t, t + 731 * DAY).is_err());
+    }
+
+    #[test]
+    fn report_offset_validates_and_defaults_to_utc_for_legacy_settings() {
+        assert_eq!(Settings::default().report_utc_offset_minutes, 0);
+        for minutes in [-735, 841, 1, 347] {
+            assert!(Settings {
+                report_utc_offset_minutes: minutes,
+                ..Settings::default()
+            }
+            .validate()
+            .is_err());
+        }
+        for minutes in [-720, -210, 0, 180, 345, 840] {
+            assert!(Settings {
+                report_utc_offset_minutes: minutes,
+                ..Settings::default()
+            }
+            .validate()
+            .is_ok());
+        }
+    }
+
+    #[test]
+    fn quarter_hour_upgrade_bootstraps_old_detail_once_and_retains_utc_totals() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let start = 100 * DAY;
+        c.execute(
+            "INSERT INTO users VALUES(300,?1,'alice','alice',10,1,1,0)",
+            [start],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO users VALUES(86400,?1,'alice','alice',10,1,1,0)",
+            [start],
+        )
+        .unwrap();
+        {
+            let tx = c.transaction().unwrap();
+            write_user_observation(&tx, start + 300, "alice", "alice", 20, 2, 1, 0).unwrap();
+            write_user_observation(&tx, start + 600, "alice", "alice", 30, 3, 1, 1).unwrap();
+            tx.commit().unwrap();
+        }
+        for resolution in [300, CALENDAR_DETAIL, DAY] {
+            let result:(u64,u64,u64,u64)=c.query_row("SELECT SUM(down),SUM(up),SUM(sessions),SUM(discontinuities) FROM users WHERE resolution=?1",[resolution],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            assert_eq!(result, (60, 6, 3, 1));
+        }
+        {
+            let tx = c.transaction().unwrap();
+            prune_history(
+                &tx,
+                Settings {
+                    user_five_minute_days: 1,
+                    user_daily_days: 5,
+                    ..Settings::default()
+                },
+                start + 2 * DAY,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM users WHERE resolution=300", [], |r| r
+                .get::<_, u64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM users WHERE resolution=900", [], |r| r
+                .get::<_, u64>(0))
+                .unwrap(),
+            1
+        );
     }
 
     #[test]

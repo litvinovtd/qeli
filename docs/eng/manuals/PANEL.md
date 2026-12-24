@@ -318,18 +318,26 @@ configuration archive excludes the history database; back it up separately
 with a consistent SQLite snapshot.
 
 In **Users → Statistics**, select a relative period, specific calendar month,
-or inclusive custom UTC dates (up to 730 calendar days). Leave the user filter
+or inclusive custom dates (up to 730 calendar days). Leave the user filter
 empty for overall statistics, or select one or several current users for a
 personal or comparative report. The chosen users scope the summary, chart
 and report. The chart can show either direction or total traffic, the entire
 range or just recorded intervals, and can group observations independently
 of the report. Chart granularity is reduced automatically for long ranges.
+In **Settings → Statistics → Report time zone**, select a UTC offset from
+−12:00 to +14:00 in 15-minute increments (UTC by default). Reports use that
+offset for calendar boundaries and session timestamps, with no automatic
+daylight-saving changes. The report heading shows the active offset once.
 
 Choose **By user**, **By period** or **Users by period**. Explicit daily,
 weekly or monthly report grouping is not reduced on long ranges; the server
 paginates the rows instead. For rolling 24-hour history, hourly grouping is
-also available. Calendar reports read daily observations; rolling 24-hour
-reports read five-minute observations. Search and table sorting only affect
+also available. UTC calendar reports use the original daily archive; other
+offsets use new quarter-hour and still available five-minute observations.
+Quarter-hour records have the same maximum retention as daily history and
+are subject to the same storage cap. Older UTC-only daily totals cannot be
+reconstructed exactly; choose **Show UTC archive** to view those records.
+Rolling 24-hour reports read five-minute observations. Search and table sorting only affect
 the rows. Select a username to open its traffic and completed sessions; a
 user/period row opens precisely that interval.
 

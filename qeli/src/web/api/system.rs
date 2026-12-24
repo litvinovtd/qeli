@@ -132,6 +132,7 @@ pub struct SessionHistoryQuery {
     traffic: Option<bool>,
     rollup: Option<bool>,
     calendar: Option<bool>,
+    utc_offset_minutes: Option<i16>,
 }
 
 /// One bounded aggregation for all current account incarnations, not a series
@@ -142,11 +143,6 @@ pub async fn statistics_users(
     Query(query): Query<OverviewQuery>,
 ) -> Result<Json<Value>, AuthError> {
     let now = crate::server::usage::now_unix().max(0) as u64;
-    if query.window(now).is_err() {
-        return Ok(Json(
-            json!({"ok":false,"error":"Invalid statistics period"}),
-        ));
-    }
     let Ok(permit) = HISTORY_IO.try_acquire() else {
         return Ok(Json(
             json!({"ok":false,"error":"Statistics history is busy"}),
@@ -172,6 +168,9 @@ pub async fn statistics_users(
     .await;
     Ok(Json(match result {
         Ok(Ok(value)) => value,
+        Ok(Err(error)) if error.to_string() == "Invalid statistics period" => {
+            json!({"ok":false,"error":"Invalid statistics period"})
+        }
         _ => json!({"ok":false,"error":"User statistics unavailable or invalid filters"}),
     }))
 }
@@ -182,11 +181,6 @@ pub async fn statistics_users_export(
     Query(query): Query<OverviewQuery>,
 ) -> Result<Json<Value>, AuthError> {
     let now = crate::server::usage::now_unix().max(0) as u64;
-    if query.window(now).is_err() {
-        return Ok(Json(
-            json!({"ok":false,"error":"Invalid statistics period"}),
-        ));
-    }
     let Ok(permit) = HISTORY_IO.try_acquire() else {
         return Ok(Json(
             json!({"ok":false,"error":"Statistics history is busy"}),
@@ -212,6 +206,9 @@ pub async fn statistics_users_export(
     .await;
     Ok(Json(match result {
         Ok(Ok(value)) => value,
+        Ok(Err(error)) if error.to_string() == "Invalid statistics period" => {
+            json!({"ok":false,"error":"Invalid statistics period"})
+        }
         Ok(Err(err))
             if err.to_string()
                 == "Report is too large. Narrow the date range or select fewer users." =>
@@ -294,6 +291,11 @@ pub async fn statistics_sessions(
         let server_time = crate::server::usage::now_unix().max(0) as u64;
         let (since, until) = history_range(&q, server_time)
             .ok_or_else(|| anyhow::anyhow!("Invalid session history range"))?;
+        let report_offset = if q.rollup == Some(true) {
+            stats.report_offset_minutes(q.utc_offset_minutes)?
+        } else {
+            0
+        };
         let mut value = stats.session_history(
             &account,
             since,
@@ -303,15 +305,12 @@ pub async fn statistics_sessions(
         )?;
         if q.traffic == Some(true) {
             value["traffic"] = if q.rollup == Some(true) {
-                if q.calendar == Some(true) {
-                    stats.user_traffic_rollup_source(
-                        &account,
-                        HistoryWindow::new(since, until)?,
-                        true,
-                    )?
-                } else {
-                    stats.user_traffic_rollup(&account, HistoryWindow::new(since, until)?)?
-                }
+                stats.user_traffic_rollup_source(
+                    &account,
+                    HistoryWindow::new(since, until)?,
+                    q.calendar == Some(true),
+                    report_offset,
+                )?
             } else {
                 stats.user_traffic_history(&account, since, until)?
             };
@@ -319,6 +318,7 @@ pub async fn statistics_sessions(
         value["since"] = json!(since);
         value["until"] = json!(until);
         value["server_time"] = json!(server_time);
+        value["utc_offset_minutes"] = json!(report_offset);
         Ok::<Value, anyhow::Error>(value)
     })
     .await;

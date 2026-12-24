@@ -5147,7 +5147,7 @@ paths:
         requestEn: qpanel GET /statistics/settings
         requestRu: qpanel GET /statistics/settings
         response: |-
-          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null},"revision":0,"database_exists":false,"error":null,"storage":{"default_max_mib":256,"max_mib":256,"database_bytes":0,"wal_bytes":0},"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null}}
+          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null,"report_utc_offset_minutes":0},"revision":0,"database_exists":false,"error":null,"storage":{"default_max_mib":256,"max_mib":256,"database_bytes":0,"wal_bytes":0},"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null}}
         responseLanguage: json
       security:
       - panelSession: []
@@ -5181,12 +5181,12 @@ paths:
       x-qeli-examples:
         requestEn: |-
           rev=$(qpanel GET /statistics/settings | jq -er .revision)
-          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null}'
+          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null,"report_utc_offset_minutes":0}'
         requestRu: |-
           rev=$(qpanel GET /statistics/settings | jq -er .revision)
-          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null}'
+          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null,"report_utc_offset_minutes":0}'
         response: |-
-          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null},"revision":0,"database_exists":false,"storage":{"default_max_mib":256,"max_mib":256,"database_bytes":0,"wal_bytes":0}}
+          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null,"report_utc_offset_minutes":0},"revision":0,"database_exists":false,"storage":{"default_max_mib":256,"max_mib":256,"database_bytes":0,"wal_bytes":0}}
         responseLanguage: json
       security:
       - panelSession: []
@@ -5226,15 +5226,15 @@ paths:
       operationId: get-api-statistics-users
       tags: ['Catalog, status and metrics']
       summary: Aggregate recorded user statistics
-      description: Panel-only overview of current account incarnations. Use relative days, an exact UTC month, or inclusive UTC from/to dates. A JSON-encoded list of up to 50 selected usernames scopes the summary, chart and report; searching and sorting affect only the table. The chart adapts to at most 100 buckets, independently of explicit detailed report grouping. Mode users summarizes each user, periods groups selected users by time, and user_periods returns individual user/period rows. Calendar reports use daily aggregates; rolling 24-hour reports use five-minute observations. Missing traffic is null. Session totals include only recorded sessions ending in the interval.
+      description: Panel-only overview of current account incarnations. Calendar dates follow the configured or requested UTC offset. A JSON-encoded list of up to 50 selected usernames scopes the summary, chart and report; searching and sorting affect only the table. The chart adapts to at most 100 buckets, independently of explicit detailed report grouping. Mode users summarizes each user, periods groups selected users by time, and user_periods returns individual user/period rows. Non-UTC calendar reports use quarter-hour or available five-minute observations; older UTC daily totals remain accessible with utc_offset_minutes=0. Rolling 24-hour reports use five-minute observations. Missing traffic is null. Session totals include only recorded sessions ending in the interval. Timestamps remain Unix seconds.
       x-qeli-ru:
         summary: Сводка записанной статистики пользователей
-        description: Только существующие учётные записи. Относительные дни, календарный месяц или диапазон дат UTC включительно. Список selected из 50 имён ограничивает сводку, график и отчёт. Режимы — по пользователям, по периодам и по сочетанию пользователя с периодом. График независимо ограничен 100 точками. Календарные отчёты используют суточные агрегаты, скользящие 24 часа — пятиминутные. Отсутствие наблюдения обозначается null.
+        description: Только существующие учётные записи. Даты определяются по заданному смещению UTC. Список selected из 50 имён ограничивает сводку, график и отчёт. Режимы — по пользователям, по периодам и по сочетанию пользователя с периодом. График независимо ограничен 100 точками. При ненулевом смещении используются 15-минутные или доступные пятиминутные наблюдения; старые суточные итоги доступны при utc_offset_minutes=0. Скользящие 24 часа используют пятиминутные наблюдения. Отсутствие наблюдения обозначается null.
       x-qeli-examples:
         requestEn: qpanel GET '/statistics/users?month=2026-11&limit=50'
         requestRu: qpanel GET '/statistics/users?month=2026-11&limit=50'
         response: |-
-          {"ok":true,"since":1793491200,"until":1796083199,"server_time":1796724100,"recording":false,"database_exists":false,"storage_error":null,"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null},"summary":{"accounts":0,"recorded_users":0,"down_bytes":null,"up_bytes":null,"connections":null,"discontinuities":0,"completed_sessions":0,"duration_secs":0,"traffic_first":null,"traffic_last":null},"chart":{"bucket":"day","step_secs":86400,"points":[]},"report":{"mode":"users","bucket":"day"},"rows":[],"page":1,"page_size":50,"pages":1,"matching_count":0}
+          {"ok":true,"since":1793491200,"until":1796083199,"server_time":1796724100,"utc_offset_minutes":0,"configured_utc_offset_minutes":0,"recording":false,"database_exists":false,"storage_error":null,"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null},"summary":{"accounts":0,"recorded_users":0,"down_bytes":null,"up_bytes":null,"connections":null,"discontinuities":0,"completed_sessions":0,"duration_secs":0,"traffic_first":null,"traffic_last":null},"chart":{"bucket":"day","step_secs":86400,"points":[]},"report":{"mode":"users","bucket":"day"},"rows":[],"page":1,"page_size":50,"pages":1,"matching_count":0}
         responseLanguage: json
       security:
       - panelSession: []
@@ -5247,15 +5247,19 @@ paths:
       - name: month
         in: query
         schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
-        description: UTC calendar month intersecting the last 730 days.
+        description: Calendar month in the report time zone intersecting the last 730 days.
       - name: from
         in: query
         schema: {type: string, format: date}
-        description: Inclusive UTC start date, paired with to.
+        description: Inclusive calendar start date in the report time zone, paired with to.
       - name: to
         in: query
         schema: {type: string, format: date}
-        description: Inclusive UTC end date; maximum 730 calendar days.
+        description: Inclusive calendar end date; maximum 730 calendar days.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: Override the configured fixed report offset; 0 selects the UTC archive. Repeat on paging and export.
       - name: selected
         in: query
         schema: {type: string, maxLength: 8192}
@@ -5302,6 +5306,8 @@ paths:
                   since: {type: integer, minimum: 0}
                   until: {type: integer, minimum: 0}
                   server_time: {type: integer, minimum: 0}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  configured_utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
                   recording: {type: boolean}
                   database_exists: {type: boolean}
                   storage_error: {type: [string, 'null']}
@@ -5371,7 +5377,7 @@ paths:
         requestEn: qpanel GET '/statistics/users/export?from=2026-11-01&to=2026-11-30&mode=user_periods&group=day'
         requestRu: qpanel GET '/statistics/users/export?from=2026-11-01&to=2026-11-30&mode=user_periods&group=day'
         response: |-
-          {"ok":true,"rows":0,"since":1793491200,"until":1796083199,"csv":"\ufefffrom_utc,to_utc,username,total_bytes,to_clients_bytes,from_clients_bytes,connections,completed_sessions,duration_seconds,counter_discontinuities\r\n"}
+          {"ok":true,"rows":0,"since":1793491200,"until":1796083199,"utc_offset_minutes":0,"csv":"\ufefffrom_utc,to_utc,username,total_bytes,to_clients_bytes,from_clients_bytes,connections,completed_sessions,duration_seconds,counter_discontinuities\r\n"}
         responseLanguage: json
       security:
       - panelSession: []
@@ -5393,6 +5399,10 @@ paths:
         in: query
         schema: {type: integer, minimum: 0}
         description: Pin the end returned by the overview.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: Pin the report offset returned by the overview. CSV timestamps are absolute UTC instants.
       - name: selected
         in: query
         schema: {type: string, maxLength: 8192}
@@ -5422,6 +5432,7 @@ paths:
                   ok: {type: boolean}
                   csv: {type: string, maxLength: 16777216}
                   rows: {type: integer, minimum: 0, maximum: 100000}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
                   since: {type: integer, minimum: 0}
                   until: {type: integer, minimum: 0}
                   error: {type: string}
@@ -5440,7 +5451,7 @@ paths:
         requestEn: qpanel GET '/statistics/sessions/alice?days=30&limit=50&traffic=true'
         requestRu: qpanel GET '/statistics/sessions/alice?days=30&limit=50&traffic=true'
         response: |-
-          {"ok":true,"has_more":false,"recording":true,"since":1794132100,"until":1796724100,"server_time":1796724100,"session_quality":{"recording_since":1796720000,"worker_current":true,"observing_since":1796720005,"last_seen":1796724100,"dropped_sessions":0,"gap_from":1796720000,"gap_to":1796720005},"sessions":[{"session_id":"0011223344556677","profile":"main","started":1796724000,"ended":1796724100,"down_bytes":1024,"up_bytes":512}],"traffic":{"points":[],"step_secs":86400,"recording":true}}
+          {"ok":true,"has_more":false,"recording":true,"since":1794132100,"until":1796724100,"server_time":1796724100,"utc_offset_minutes":0,"session_quality":{"recording_since":1796720000,"worker_current":true,"observing_since":1796720005,"last_seen":1796724100,"dropped_sessions":0,"gap_from":1796720000,"gap_to":1796720005},"sessions":[{"session_id":"0011223344556677","profile":"main","started":1796724000,"ended":1796724100,"down_bytes":1024,"up_bytes":512}],"traffic":{"points":[],"step_secs":86400,"recording":true}}
         responseLanguage: json
       security:
       - panelSession: []
@@ -5481,8 +5492,12 @@ paths:
       - name: calendar
         in: query
         schema: {type: boolean, default: false}
-        description: With rollup=true use daily observations for a calendar-based report, including a single calendar day.
-        x-qeli-ru: При rollup=true использовать суточные агрегаты для календарного отчёта, включая один день.
+        description: With rollup=true use calendar observations in the report offset, including a single calendar day.
+        x-qeli-ru: При rollup=true использовать календарные агрегаты в выбранном часовом поясе, включая один день.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: With rollup=true use this fixed UTC offset; repeat the value returned by the overview.
       responses:
         '200':
           description: Completed session records or an API error.
@@ -5497,6 +5512,7 @@ paths:
                   since: {type: integer, minimum: 0}
                   until: {type: integer, minimum: 0}
                   server_time: {type: integer, minimum: 0}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
                   session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
                   capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
                   sessions:
@@ -8307,6 +8323,7 @@ components:
         user_daily_days: {type: integer, minimum: 1, maximum: 730, default: 365}
         session_days: {type: integer, minimum: 1, maximum: 730, default: 30}
         max_mib: {type: [integer, 'null'], minimum: 16, maximum: 4096, default: null, description: Explicit SQLite main database cap in MiB; null inherits QELI_STATISTICS_MAX_MIB or 256 MiB.}
+        report_utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15, default: 0, description: Fixed calendar report UTC offset in minutes; no automatic daylight-saving adjustment.}
     StatisticsStorage:
       type: object
       properties:

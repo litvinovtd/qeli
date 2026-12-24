@@ -1,6 +1,6 @@
 //! Read-only, bounded aggregations of optional statistics. Never use these
 //! observations to calculate authoritative accounting or enforce quotas.
-use super::{capacity_status, session_quality, Statistics, DAY};
+use super::{capacity_status, session_quality, Statistics, CALENDAR_DETAIL, DAY};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Deserialize;
@@ -11,6 +11,65 @@ use std::path::Path;
 use std::time::Duration;
 
 mod report;
+
+pub(crate) fn validate_report_offset(minutes: i16) -> Result<()> {
+    anyhow::ensure!(
+        (-720..=840).contains(&minutes) && minutes % 15 == 0,
+        "Report UTC offset must be -12:00 to +14:00 in 15-minute increments"
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy, Default)]
+struct CalendarZone(i16);
+impl CalendarZone {
+    fn new(minutes: i16) -> Result<Self> {
+        validate_report_offset(minutes)?;
+        Ok(Self(minutes))
+    }
+    fn seconds(self) -> i64 {
+        i64::from(self.0) * 60
+    }
+    fn local(self, t: u64) -> i64 {
+        (t.min(i64::MAX as u64) as i64).saturating_add(self.seconds())
+    }
+    fn utc(self, t: i64) -> u64 {
+        t.saturating_sub(self.seconds()).max(0) as u64
+    }
+    fn day_start(self, t: u64) -> u64 {
+        self.utc(self.local(t).div_euclid(DAY as i64) * DAY as i64)
+    }
+    fn period_sql(self, bucket: Bucket, column: &str) -> String {
+        let shift = self.seconds();
+        let local = format!("({column}+({shift}))");
+        let start = match bucket {
+            Bucket::Hour => format!("({local}/3600)*3600"),
+            Bucket::Day => format!("({local}/86400)*86400"),
+            Bucket::Week => format!("(({local}+259200)/604800)*604800-259200"),
+            Bucket::Month => {
+                format!("CAST(strftime('%s',{local},'unixepoch','start of month') AS INTEGER)")
+            }
+        };
+        format!("MAX(0,({start})-({shift}))")
+    }
+    fn month_end_sql(self, column: &str) -> String {
+        let shift = self.seconds();
+        format!("CAST(strftime('%s',({column}+({shift})),'unixepoch','start of month','+1 month') AS INTEGER)-({shift})-1")
+    }
+}
+
+/// A quarter-hour bucket wins over its constituent five-minute rows. Older
+/// detailed data remains usable until its retention expires; UTC daily totals
+/// cannot be split and are deliberately never mixed into non-UTC reports.
+fn traffic_source(resolution: u64) -> &'static str {
+    if resolution == CALENDAR_DETAIL {
+        "(SELECT resolution,t,account_key,username,down,up,sessions,discontinuities FROM users WHERE resolution=900
+          UNION ALL SELECT 900,t,account_key,username,down,up,sessions,discontinuities FROM users f
+          WHERE f.resolution=300 AND NOT EXISTS(SELECT 1 FROM users d WHERE d.resolution=900 AND d.account_key=f.account_key AND d.t=(f.t/900)*900))"
+    } else {
+        "users"
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HistoryWindow {
@@ -52,28 +111,12 @@ impl Bucket {
             Self::Month => "month",
         }
     }
-    fn resolution(self) -> u64 {
-        if matches!(self, Self::Hour) {
-            300
-        } else {
-            DAY
-        }
-    }
     fn step(self) -> Option<u64> {
         match self {
             Self::Hour => Some(3600),
             Self::Day => Some(DAY),
             Self::Week => Some(7 * DAY),
             Self::Month => None,
-        }
-    }
-    fn sql(self) -> &'static str {
-        match self {
-            Self::Hour => "(t / 3600) * 3600",
-            Self::Day => "t",
-            // UTC calendar weeks start Monday (Unix epoch was Thursday).
-            Self::Week => "MAX(0, ((t + 259200) / 604800) * 604800 - 259200)",
-            Self::Month => "CAST(strftime('%s',t,'unixepoch','start of month') AS INTEGER)",
         }
     }
 }
@@ -146,12 +189,19 @@ pub(crate) struct OverviewQuery {
     pub mode: Option<String>,
     pub group: Option<String>,
     pub chart_group: Option<String>,
+    pub utc_offset_minutes: Option<i16>,
 }
 
 impl OverviewQuery {
-    /// A calendar month is exact UTC. Longer relative periods comprise the
-    /// last N UTC calendar days (including today), matching daily rollups.
+    /// Month, custom and multi-day windows use the chosen civil calendar.
+    #[cfg(test)]
     pub fn window(&self, now: u64) -> Result<HistoryWindow> {
+        self.window_in_zone(
+            now,
+            CalendarZone::new(self.utc_offset_minutes.unwrap_or(0))?,
+        )
+    }
+    fn window_in_zone(&self, now: u64, zone: CalendarZone) -> Result<HistoryWindow> {
         let end = self.until.unwrap_or(now);
         anyhow::ensure!(end <= now, "Future history window");
         if self.from.is_some() || self.to.is_some() {
@@ -159,16 +209,21 @@ impl OverviewQuery {
                 self.days.is_none() && self.month.is_none(),
                 "Conflicting history windows"
             );
-            let (start, _) = day_bounds(self.from.as_deref().context("Start date required")?)
+            let (local_start, _) = day_bounds(self.from.as_deref().context("Start date required")?)
                 .context("Invalid start date")?;
-            let (last_start, last_end) =
+            let (local_last_start, local_last_end) =
                 day_bounds(self.to.as_deref().context("End date required")?)
                     .context("Invalid end date")?;
+            let (start, last_start, last_end) = (
+                zone.utc(local_start as i64),
+                zone.utc(local_last_start as i64),
+                zone.utc(local_last_end as i64),
+            );
             anyhow::ensure!(
                 start <= last_start
                     && last_start - start <= 729 * DAY
                     && last_start <= now
-                    && start >= (now / DAY * DAY).saturating_sub(730 * DAY)
+                    && start >= zone.day_start(now).saturating_sub(730 * DAY)
                     && self.until.is_none_or(|t| t <= last_end),
                 "Date range outside available history"
             );
@@ -176,7 +231,8 @@ impl OverviewQuery {
         }
         if let Some(month) = &self.month {
             anyhow::ensure!(self.days.is_none(), "Conflicting history windows");
-            let (start, month_end) = month_bounds(month).context("Invalid calendar month")?;
+            let (local_start, local_end) = month_bounds(month).context("Invalid calendar month")?;
+            let (start, month_end) = (zone.utc(local_start as i64), zone.utc(local_end as i64));
             anyhow::ensure!(
                 start <= now && month_end >= now.saturating_sub(730 * DAY),
                 "Calendar month outside history range"
@@ -192,7 +248,7 @@ impl OverviewQuery {
         let start = if days == 1 {
             end.saturating_sub(DAY)
         } else {
-            (end / DAY * DAY).saturating_sub((days - 1) * DAY)
+            zone.day_start(end).saturating_sub((days - 1) * DAY)
         };
         HistoryWindow::new(start, end)
     }
@@ -230,16 +286,18 @@ impl OverviewQuery {
         Ok(mode)
     }
 
-    fn source_resolution(&self) -> u64 {
+    fn source_resolution(&self, zone: CalendarZone) -> u64 {
         if self.days == Some(1) {
             300
+        } else if zone.0 != 0 {
+            CALENDAR_DETAIL
         } else {
             DAY
         }
     }
 
     fn group_bucket(&self, window: HistoryWindow, chart: bool) -> Result<Bucket> {
-        let adaptive = if self.source_resolution() == 300 {
+        let adaptive = if self.days == Some(1) {
             Bucket::Hour
         } else if window.until - window.since <= 31 * DAY {
             Bucket::Day
@@ -255,7 +313,7 @@ impl OverviewQuery {
         };
         let bucket = match name.unwrap_or("auto") {
             "auto" => adaptive,
-            "hour" if self.source_resolution() == 300 => Bucket::Hour,
+            "hour" if self.days == Some(1) => Bucket::Hour,
             "day" => Bucket::Day,
             "week" => Bucket::Week,
             "month" => Bucket::Month,
@@ -325,6 +383,7 @@ fn traffic_rows(
     window: HistoryWindow,
     bucket: Bucket,
     resolution: u64,
+    zone: CalendarZone,
     account: Option<&str>,
     mut take: impl FnMut(String, u64, Traffic, u64, u64),
 ) -> Result<()> {
@@ -334,7 +393,7 @@ fn traffic_rows(
         ""
     };
     let sql=format!("SELECT account_key, {} AS period, TOTAL(down), TOTAL(up), TOTAL(sessions), TOTAL(discontinuities), MIN(t), MAX(t)
-        FROM users WHERE resolution=?1 AND t>=?2 AND t<=?3{} GROUP BY account_key,period",bucket.sql(),filter);
+        FROM {} WHERE resolution=?1 AND t>=?2 AND t<=?3{} GROUP BY account_key,period",zone.period_sql(bucket,"t"),traffic_source(resolution),filter);
     let mut statement = c.prepare(&sql)?;
     let mut rows = if let Some(key) = account {
         statement.query(params![resolution, window.since, window.until, key])?
@@ -417,23 +476,37 @@ fn open_report_reader(path: &Path) -> Result<Connection> {
 }
 
 impl Statistics {
+    pub(crate) fn report_offset_minutes(&self, requested: Option<i16>) -> Result<i16> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
+        let offset = requested.unwrap_or(inner.settings.report_utc_offset_minutes);
+        validate_report_offset(offset)?;
+        Ok(offset)
+    }
     pub(crate) fn users_overview(
         &self,
         accounts: HashMap<String, String>,
         query: OverviewQuery,
         now: u64,
     ) -> Result<Value> {
-        let window = query.window(now)?;
         let (page, limit, field, descending, search) = query.options()?;
         let mode = query.mode()?;
-        let bucket = query.group_bucket(window, true)?;
-        let report_bucket = query.group_bucket(window, false)?;
-        let resolution = query.source_resolution();
         let accounts = query.scoped_accounts(accounts)?;
         let inner = self
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
+        let configured_offset = inner.settings.report_utc_offset_minutes;
+        let zone = CalendarZone::new(query.utc_offset_minutes.unwrap_or(configured_offset))
+            .context("Invalid statistics period")?;
+        let window = query
+            .window_in_zone(now, zone)
+            .context("Invalid statistics period")?;
+        let bucket = query.group_bucket(window, true)?;
+        let report_bucket = query.group_bucket(window, false)?;
+        let resolution = query.source_resolution(zone);
         let recording = inner.settings.enabled;
         let database_exists = inner.connection.is_some();
         let storage_error = inner.error.clone();
@@ -480,6 +553,7 @@ impl Statistics {
                 window,
                 bucket,
                 resolution,
+                zone,
                 None,
                 |key, t, traffic, from, to| {
                     if let Some(user) = users.get_mut(&key) {
@@ -540,13 +614,23 @@ impl Statistics {
                 .collect();
             (rows, matching, page, pages)
         } else if let Some(c) = connection {
-            report::page(c, &accounts, &query, window, report_bucket, page, limit)?
+            report::page(
+                c,
+                &accounts,
+                &query,
+                window,
+                report_bucket,
+                zone,
+                page,
+                limit,
+            )?
         } else {
             (Vec::new(), 0, 1, 1)
         };
         let points: Vec<_> = series.into_iter().map(|(t, p)| p.point(t)).collect();
         Ok(
             json!({"ok":true,"since":window.since,"until":window.until,"server_time":now,
+            "utc_offset_minutes":zone.0,"configured_utc_offset_minutes":configured_offset,
             "recording":recording,"database_exists":database_exists,"storage_error":storage_error,
             "capacity_eviction":capacity_eviction,
             "session_quality":session_quality,"summary":{"accounts":accounts_total,"recorded_users":recorded_users,
@@ -560,12 +644,13 @@ impl Statistics {
 
     /// New opt-in response for the detailed user dialog. Long periods never
     /// return hundreds of daily observations. Legacy callers keep their API.
+    #[cfg(test)]
     pub(crate) fn user_traffic_rollup(
         &self,
         account: &str,
         window: HistoryWindow,
     ) -> Result<Value> {
-        self.user_traffic_rollup_source(account, window, false)
+        self.user_traffic_rollup_source(account, window, false, 0)
     }
 
     pub(crate) fn user_traffic_rollup_source(
@@ -573,13 +658,21 @@ impl Statistics {
         account: &str,
         window: HistoryWindow,
         calendar: bool,
+        offset: i16,
     ) -> Result<Value> {
+        let zone = CalendarZone::new(offset)?;
         let bucket = if calendar && window.until - window.since <= DAY {
             Bucket::Day
         } else {
             window.bucket()
         };
-        let resolution = if calendar { DAY } else { bucket.resolution() };
+        let resolution = if !calendar && matches!(bucket, Bucket::Hour) {
+            300
+        } else if zone.0 != 0 {
+            CALENDAR_DETAIL
+        } else {
+            DAY
+        };
         let inner = self
             .inner
             .lock()
@@ -591,6 +684,7 @@ impl Statistics {
                 window,
                 bucket,
                 resolution,
+                zone,
                 Some(account),
                 |_, t, p, _, _| {
                     series.entry(t).or_default().add(p);
@@ -609,26 +703,34 @@ impl Statistics {
         query: OverviewQuery,
         now: u64,
     ) -> Result<Value> {
-        let window = query.window(now)?;
-        let bucket = query.group_bucket(window, false)?;
         let accounts = query.scoped_accounts(accounts)?;
         let inner = self
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
+        let zone = CalendarZone::new(
+            query
+                .utc_offset_minutes
+                .unwrap_or(inner.settings.report_utc_offset_minutes),
+        )
+        .context("Invalid statistics period")?;
+        let window = query
+            .window_in_zone(now, zone)
+            .context("Invalid statistics period")?;
+        let bucket = query.group_bucket(window, false)?;
         if inner.connection.is_some() {
             if let Some(path) = inner.path.clone() {
                 let reader = open_report_reader(&path)?;
                 drop(inner);
-                return report::csv(&reader, &accounts, &query, window, bucket);
+                return report::csv(&reader, &accounts, &query, window, bucket, zone);
             }
         }
         if let Some(c) = &inner.connection {
-            report::csv(c, &accounts, &query, window, bucket)
+            report::csv(c, &accounts, &query, window, bucket, zone)
         } else {
             let c = Connection::open_in_memory()?;
             c.execute_batch(super::SCHEMA)?;
-            report::csv(&c, &accounts, &query, window, bucket)
+            report::csv(&c, &accounts, &query, window, bucket, zone)
         }
     }
 }

@@ -192,6 +192,54 @@ test('personal report keeps calendar dates, table grouping, chart grouping and e
   m.closeUserHistory();await m.clearStatsUsers();assert.equal(calls.at(-1).has('selected'),false);
 });
 
+test('statistics dates and drill-down use UTC without repeating the time zone in report rows',()=>{
+  const {c}=fixture(),m=reactive(model('users','usersPage',c));
+  const start=Date.UTC(2026,11,1,0,15)/1000,end=start+3600,zone=process.env.TZ;
+  // The local date is still November in this time zone; report buckets must not shift.
+  process.env.TZ='America/Los_Angeles';
+  try{
+    assert.equal(new Date(start*1000).getMonth(),10);
+    for(const lang of ['ru','en']){
+      c.window.qeliLang=()=>lang;
+      const format=(t,options={})=>new Date(t*1000).toLocaleString(lang,{timeZone:'UTC',...options});
+      const row={t:start,since:start,until:end};
+      const expected={month:format(start,{month:'long',year:'numeric'}),week:format(start,{dateStyle:'short'})+' – '+format(start+6*86400,{dateStyle:'short'}),day:format(start,{dateStyle:'short'}),hour:format(start,{dateStyle:'short',timeStyle:'short'})};
+      for(const bucket of Object.keys(expected)){
+        m.statsData={since:start,until:end,report:{bucket},summary:{traffic_first:start,traffic_last:end}};
+        assert.equal(m.statsReportPeriod(row),expected[bucket]);
+        assert.doesNotMatch(m.statsReportPeriod(row),/UTC/);
+        assert.doesNotMatch(m.statsReportRange(row),/UTC/);
+        assert.doesNotMatch(m.statsRangeLabel,/UTC/);assert.doesNotMatch(m.statsCoverageLabel,/UTC/);
+        m.historyData={since:start,until:end,traffic:{bucket}};
+        assert.equal(m.historyBucketTime(start),expected[bucket]);
+        assert.doesNotMatch(m.historyRangeLabel,/UTC/);
+      }
+      assert.equal(m.historyTime(start),format(start));
+      m.historyData={traffic:{step_secs:86400}};assert.equal(m.historyBucketTime(start),expected.day);
+      m.historyData={traffic:{step_secs:3600}};
+      assert.equal(m.historyBucketTime(start),format(start)+' – '+new Date(end*1000).toLocaleTimeString(lang,{timeZone:'UTC',hour:'2-digit',minute:'2-digit'}));
+    }
+  }finally{if(zone===undefined)delete process.env.TZ;else process.env.TZ=zone;}
+  const users=read('users'),report=users.slice(users.indexOf('class="user-stats-dashboard"'),users.indexOf('id="qeli-user-history-dialog"'));
+  assert.equal((report.match(/id="user-stats-time-zone"/g)||[]).length,1);
+  assert.match(report,/class="qeli-section-head user-stats-heading"[\s\S]*?id="user-stats-time-zone"/);
+  assert.match(report,/aria-describedby="user-stats-time-zone"/);
+});
+
+test('configured report offset shifts dates, chart boundaries and drill-down, while UTC archive is explicit',async()=>{
+  const {c}=fixture(),m=reactive(model('users','usersPage',c));
+  const localMidnight=Date.UTC(2026,10,30,18,15)/1000;
+  m.statsLoadedOffset=345;m.statsConfiguredOffset=345;m.statsZoneKnown=true;m.statsServerTime=localMidnight;
+  assert.equal(m.statsDateMax,'2026-12-01');assert.equal(m.statsMonths[0].value,'2026-12');
+  assert.equal(m.statsZoneLabel,'Report time zone: UTC+05:45');assert.equal(m.statsBucketEnd(localMidnight,'month'),Date.UTC(2026,11,31,18,15)/1000);
+  assert.equal(m.statsParsedDate('2026-12-01'),Date.UTC(2026,11,1)/1000);
+  m.statsUntil=localMidnight+3600;assert.equal(m.statsParams().get('utc_offset_minutes'),'345');
+  m.historyZoneOffset=345;c.window.qeliLang=()=> 'en';
+  assert.equal(m.historyTime(localMidnight),new Date(Date.UTC(2026,11,1)).toLocaleString('en',{timeZone:'UTC'}));
+  // Archive is an actual UTC query, not formatting the local totals as UTC.
+  m.usersView='accounts';await m.toggleStatsArchive();assert.equal(m.statsParams().get('utc_offset_minutes'),'0');assert.equal(m.statsDateMax,'2026-11-30');
+});
+
 test('diagnostic tab reads readiness, restart capability and storage without performing any writes',async()=>{
   const calls=[];
   const {c}=fixture({apiFetch:async(url,opts)=>{calls.push([url,opts?.method]);if(url.includes('restart-advisory'))return {ok:true,capability:'denied',install_cmd:'fixture manual advice'};

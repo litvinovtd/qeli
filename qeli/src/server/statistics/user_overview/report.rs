@@ -1,6 +1,6 @@
 //! Paginated historical reports and bounded CSV extraction. All account
 //! identities come from the current configuration; never join only by name.
-use super::{Bucket, HistoryWindow, OverviewQuery};
+use super::{traffic_source, Bucket, CalendarZone, HistoryWindow, OverviewQuery};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, Row, Transaction};
 use serde_json::{json, Value};
@@ -9,17 +9,6 @@ use std::collections::HashMap;
 const EXPORT_ROWS: usize = 100_000;
 const EXPORT_BYTES: usize = 16 * 1024 * 1024;
 const EXPORT_ERROR: &str = "Report is too large. Narrow the date range or select fewer users.";
-
-fn period_expr(bucket: Bucket, column: &str) -> String {
-    match bucket {
-        Bucket::Hour => format!("({column}/3600)*3600"),
-        Bucket::Day => format!("({column}/86400)*86400"),
-        Bucket::Week => format!("MAX(0, (({column}+259200)/604800)*604800-259200)"),
-        Bucket::Month => {
-            format!("CAST(strftime('%s',{column},'unixepoch','start of month') AS INTEGER)")
-        }
-    }
-}
 
 /// A temporary account table avoids SQLite parameter-count limits and keeps
 /// embedded NULs in incarnation keys intact. Dropping this transaction rolls
@@ -44,7 +33,7 @@ struct Plan {
     resolution: u64,
 }
 
-fn plan(query: &OverviewQuery, bucket: Bucket) -> Result<Plan> {
+fn plan(query: &OverviewQuery, bucket: Bucket, zone: CalendarZone) -> Result<Plan> {
     let (_, _, field, descending, search) = query.options()?;
     let mode = query.mode()?;
     let name = if mode == "periods" {
@@ -55,12 +44,12 @@ fn plan(query: &OverviewQuery, bucket: Bucket) -> Result<Plan> {
     let traffic_period = if mode == "users" {
         "0".into()
     } else {
-        period_expr(bucket, "u.t")
+        zone.period_sql(bucket, "u.t")
     };
     let session_period = if mode == "users" {
         "0".into()
     } else {
-        period_expr(bucket, "s.ended")
+        zone.period_sql(bucket, "s.ended")
     };
     let keys = if mode == "users" {
         "SELECT username,0 AS t FROM temp.report_accounts"
@@ -71,15 +60,17 @@ fn plan(query: &OverviewQuery, bucket: Bucket) -> Result<Plan> {
         ("?2", "?3".into())
     } else {
         let end = match bucket.step() {
-            Some(step) => format!("MIN(?3,k.t+{}-1)",step),
-            None => "MIN(?3,CAST(strftime('%s',k.t,'unixepoch','start of month','+1 month') AS INTEGER)-1)".into(),
+            Some(step) => format!("MIN(?3,k.t+{}-1)", step),
+            None => format!("MIN(?3,{})", zone.month_end_sql("k.t")),
         };
         ("MAX(?2,k.t)", end)
     };
+    let resolution = query.source_resolution(zone);
+    let source = traffic_source(resolution);
     let sql = format!("WITH traffic AS (
         SELECT {name} AS username,{traffic_period} AS t,TOTAL(u.down) AS down,TOTAL(u.up) AS up,
             TOTAL(u.sessions) AS starts,TOTAL(u.discontinuities) AS gaps
-        FROM users u JOIN temp.report_accounts a ON a.account_key=u.account_key
+        FROM {source} u JOIN temp.report_accounts a ON a.account_key=u.account_key
         WHERE u.resolution=?1 AND u.t>=?2 AND u.t<=?3 GROUP BY 1,2
     ), finished AS (
         SELECT {name} AS username,{session_period} AS t,COUNT(*) AS completed,TOTAL(MAX(0,s.ended-s.started)) AS duration
@@ -110,7 +101,7 @@ fn plan(query: &OverviewQuery, bucket: Bucket) -> Result<Plan> {
         order:format!("({field}) IS NULL ASC,{field} {direction},username COLLATE NOCASE ASC,username ASC,t ASC"),
         search:if mode=="periods"{String::new()}else{search},
         recorded:query.recorded_only.unwrap_or(false),
-        resolution:query.source_resolution(),
+        resolution,
     })
 }
 
@@ -166,10 +157,11 @@ pub(super) fn page(
     query: &OverviewQuery,
     window: HistoryWindow,
     bucket: Bucket,
+    zone: CalendarZone,
     page: u32,
     limit: u32,
 ) -> Result<(Vec<Value>, usize, usize, usize)> {
-    let plan = plan(query, bucket)?;
+    let plan = plan(query, bucket, zone)?;
     let tx = scoped(c, accounts)?;
     // COUNT OVER avoids a second full aggregation on ordinary pages. Count
     // separately only when a previously valid page vanished due to retention.
@@ -247,8 +239,9 @@ pub(super) fn csv(
     query: &OverviewQuery,
     window: HistoryWindow,
     bucket: Bucket,
+    zone: CalendarZone,
 ) -> Result<Value> {
-    let plan = plan(query, bucket)?;
+    let plan = plan(query, bucket, zone)?;
     let tx = scoped(c, accounts)?;
     let mut statement = tx.prepare(&format!(
         "{} SELECT {COLUMNS} FROM report ORDER BY {} LIMIT ?6",
@@ -287,7 +280,9 @@ pub(super) fn csv(
         csv.push_str(&line);
         count += 1;
     }
-    Ok(json!({"ok":true,"csv":csv,"rows":count,"since":window.since,"until":window.until}))
+    Ok(
+        json!({"ok":true,"csv":csv,"rows":count,"since":window.since,"until":window.until,"utc_offset_minutes":zone.0}),
+    )
 }
 
 #[cfg(test)]
@@ -396,6 +391,87 @@ mod tests {
             .unwrap();
         assert_eq!(result["summary"]["down_bytes"], 170);
         assert!(query("periods", "day").window(start - 1).is_err());
+    }
+
+    #[test]
+    fn configured_offset_groups_local_calendar_and_keeps_utc_archive_separate() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let utc_start = day_bounds("2024-02-01").unwrap().0;
+        let start = utc_start - 345 * 60;
+        for (res, t, down) in [
+            (300, start - 300, 500),
+            (900, start, 100),
+            (300, start, 40),
+            (300, start + 900, 30),
+            (900, start + DAY, 70),
+            (DAY, utc_start, 999),
+        ] {
+            c.execute(
+                "INSERT INTO users VALUES (?1,?2,'alice','alice',?3,1,1,0)",
+                params![res, t, down],
+            )
+            .unwrap();
+        }
+        for (id, ended) in [("before", start - 1), ("inside", start + 60)] {
+            c.execute(
+                "INSERT INTO sessions VALUES(?1,?2,?3,'alice','alice','p',500,500)",
+                params![id, ended - 30, ended],
+            )
+            .unwrap();
+        }
+        let stats = Statistics::default();
+        {
+            let mut i = stats.inner.lock().unwrap();
+            i.connection = Some(c);
+            i.settings.report_utc_offset_minutes = 345;
+        }
+        let accounts = || HashMap::from([("alice".into(), "alice".into())]);
+        let make = |offset| OverviewQuery {
+            from: Some("2024-02-01".into()),
+            to: Some("2024-02-01".into()),
+            mode: Some("user_periods".into()),
+            group: Some("day".into()),
+            chart_group: Some("day".into()),
+            utc_offset_minutes: offset,
+            ..Default::default()
+        };
+        let now = utc_start + 2 * DAY;
+        let result = stats.users_overview(accounts(), make(None), now).unwrap();
+        assert_eq!(result["since"], start);
+        assert_eq!(result["until"], start + DAY - 1);
+        assert_eq!(result["utc_offset_minutes"], 345);
+        assert_eq!(result["summary"]["down_bytes"], 130);
+        assert_eq!(result["summary"]["completed_sessions"], 1);
+        assert_eq!(result["rows"][0]["t"], start);
+        assert_eq!(result["rows"][0]["down_bytes"], 130);
+        assert_eq!(result["chart"]["points"][0]["down_bytes"], 130);
+        let archive = stats
+            .users_overview(accounts(), make(Some(0)), now)
+            .unwrap();
+        assert_eq!(archive["since"], utc_start);
+        assert_eq!(archive["summary"]["down_bytes"], 999);
+        assert_eq!(archive["configured_utc_offset_minutes"], 345);
+        let export = stats
+            .users_report_csv(accounts(), make(Some(345)), now)
+            .unwrap();
+        assert_eq!(export["utc_offset_minutes"], 345);
+        assert!(export["csv"]
+            .as_str()
+            .unwrap()
+            .contains("2024-01-31T18:15:00Z"));
+        let personal = stats
+            .user_traffic_rollup_source(
+                "alice",
+                HistoryWindow::new(start, start + DAY - 1).unwrap(),
+                true,
+                345,
+            )
+            .unwrap();
+        assert_eq!(personal["points"][0]["down_bytes"], 130);
+        assert!(stats
+            .users_overview(accounts(), make(Some(17)), now)
+            .is_err());
     }
 
     #[test]
