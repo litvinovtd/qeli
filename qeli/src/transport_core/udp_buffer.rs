@@ -118,6 +118,7 @@ pub(crate) struct UdpBufferCounters {
     pub path: UdpPathCounters,
     pub recordizer: Arc<crate::protocol::recordizer::ReassemblyCounters>,
     pub kernel_drops: AtomicU64,
+    pub mux_inplace_records: AtomicU64,
     /// Sum of the five reason counters below; kept as-is so existing consumers (FFI, JNI,
     /// the mobile UIs) keep reporting the same total.
     pub internal_drops: AtomicU64,
@@ -160,6 +161,7 @@ pub(crate) struct UdpBufferSnapshot {
     pub path: UdpPathSnapshot,
     pub recordizer: crate::protocol::recordizer::ReassemblySnapshot,
     pub kernel_drops: u64,
+    pub mux_inplace_records: u64,
     pub internal_drops: u64,
     pub pool_exhausted_drops: u64,
     pub queue_full_drops: u64,
@@ -191,6 +193,7 @@ impl UdpBufferCounters {
             path: self.path.snapshot(),
             recordizer: self.recordizer.snapshot(),
             kernel_drops: self.kernel_drops.load(Ordering::Relaxed),
+            mux_inplace_records: self.mux_inplace_records.load(Ordering::Relaxed),
             internal_drops: self.internal_drops.load(Ordering::Relaxed),
             pool_exhausted_drops: self.pool_exhausted_drops.load(Ordering::Relaxed),
             queue_full_drops: self.queue_full_drops.load(Ordering::Relaxed),
@@ -329,6 +332,7 @@ pub(crate) struct UdpBufferController {
     last_kernel_drops: Option<u64>,
     socket_id: u64,
     receive_request: ReceiveBufferRequest,
+    retry_growth_until: Option<Instant>,
 }
 
 impl UdpBufferController {
@@ -421,6 +425,7 @@ impl UdpBufferController {
             last_kernel_drops,
             socket_id,
             receive_request,
+            retry_growth_until: None,
         };
         controller.refresh_diagnostics(&socket_ref);
         controller
@@ -533,11 +538,16 @@ impl UdpBufferController {
         let required = required.min(u128::from(u32::MAX)) as u32;
 
         let granted = self.granted_recv_bytes;
+        if kernel_drop_delta > 0 && self.policy.client && self.policy.automatic_receive {
+            self.retry_growth_until = Some(now + Duration::from_secs(10));
+        }
+        let retry = self.retry_growth_until.is_some_and(|until| now < until);
+        let rung = self.requested_recv_bytes.min(granted);
         if !growth_needed(
             self.policy.automatic_receive,
-            self.requested_recv_bytes,
+            rung,
             self.policy.max_receive_bytes,
-            kernel_drop_delta,
+            kernel_drop_delta.max(u64::from(retry)),
             high_occupancy,
             required,
             granted,
@@ -545,8 +555,8 @@ impl UdpBufferController {
             return;
         }
 
-        let next = next_rung(self.requested_recv_bytes, self.policy.max_receive_bytes);
-        if next <= self.requested_recv_bytes {
+        let next = next_rung(rung, self.policy.max_receive_bytes);
+        if next <= rung {
             return;
         }
         let socket_ref = socket2::SockRef::from(socket);
@@ -555,6 +565,9 @@ impl UdpBufferController {
             self.requested_recv_bytes = requested;
         }
         self.refresh_diagnostics(&socket_ref);
+        if self.granted_recv_bytes >= next {
+            self.retry_growth_until = None;
+        }
         if attempted.is_none() {
             return;
         }
@@ -569,6 +582,8 @@ impl UdpBufferController {
             if effective > 0 { format!("{} KiB", effective / 1024) } else { "unknown".to_string() },
             if kernel_drop_delta > 0 {
                 "kernel overflow"
+            } else if retry {
+                "recent kernel overflow"
             } else if high_occupancy {
                 "kernel receive queue near capacity"
             } else {
@@ -605,6 +620,11 @@ impl UdpBufferController {
                 .granted_recv_bytes
                 .fetch_sub(u64::from(old - actual), Ordering::Relaxed);
         }
+        self.receive_request.observe_grant(
+            state
+                .receive_normalized_bytes
+                .map(|n| n.min(u32::MAX as usize) as u32),
+        );
         self.granted_recv_bytes = actual;
         let mut sockets = self
             .counters

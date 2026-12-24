@@ -1,6 +1,8 @@
 //! Per-socket receive requests. Linux auto clients can bypass an undersized host limit,
 //! but all their live controllers share a memory budget; fixed/zero/server policy is unchanged.
 use std::io;
+#[cfg(target_os = "linux")]
+mod shared;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // Do not issue repeated FORCE requests for tiny MemAvailable fluctuations.
@@ -102,9 +104,13 @@ fn available_memory_bytes() -> Option<u64> {
 }
 
 fn parse_available_memory(text: &str) -> Option<u64> {
+    parse_memory_field(text, "MemAvailable:")
+}
+
+fn parse_memory_field(text: &str, name: &str) -> Option<u64> {
     text.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
-        if fields.next()? != "MemAvailable:" {
+        if fields.next()? != name {
             return None;
         }
         let kib = fields.next()?.parse::<u64>().ok()?;
@@ -119,6 +125,8 @@ struct ClientReservation {
     budget: Arc<Mutex<ClientMemoryBudget>>,
     reserved: u64,
     send_kernel_bytes: u64,
+    #[cfg(target_os = "linux")]
+    lease: Option<shared::Lease>,
 }
 
 impl ClientReservation {
@@ -134,6 +142,8 @@ impl ClientReservation {
             budget,
             reserved,
             send_kernel_bytes,
+            #[cfg(target_os = "linux")]
+            lease: None,
         }
     }
 
@@ -155,7 +165,17 @@ impl ClientReservation {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let others = budget.reserved_kernel_bytes.saturating_sub(self.reserved);
-        let receive_allowance = (available / divisor)
+        let ceiling = available / divisor;
+        #[cfg(target_os = "linux")]
+        let ceiling = if let Some(lease) = self.lease.as_ref() {
+            let desired_raw = u64::from(desired) * 2 + self.send_kernel_bytes;
+            lease
+                .grow(desired_raw, available, divisor == 4)?
+                .saturating_add(others)
+        } else {
+            ceiling
+        };
+        let receive_allowance = ceiling
             .saturating_sub(others)
             .saturating_sub(self.send_kernel_bytes)
             / 2;
@@ -187,6 +207,10 @@ impl ClientReservation {
             .saturating_sub(self.reserved)
             .saturating_add(actual);
         self.reserved = actual;
+        #[cfg(target_os = "linux")]
+        if let Some(lease) = self.lease.as_ref() {
+            lease.reconcile(actual);
+        }
     }
 }
 
@@ -212,14 +236,20 @@ pub(super) struct ReceiveBufferRequest {
 
 impl ReceiveBufferRequest {
     pub(super) fn new(socket: &socket2::SockRef<'_>, client: bool, automatic: bool) -> Self {
-        let reservation = if cfg!(target_os = "linux") && client && automatic {
+        let reservation = if cfg!(target_os = "linux") && client {
             // Missing readback does not authorize bypassing a host memory limit.
             socket
                 .receive_bytes()
                 .ok()
                 .zip(socket.send_buffer_size().ok())
                 .map(|(receive, send)| {
-                    ClientReservation::new(process_budget(), receive, send as u64)
+                    let mut reservation =
+                        ClientReservation::new(process_budget(), receive, send as u64);
+                    #[cfg(target_os = "linux")]
+                    {
+                        reservation.lease = shared::Lease::open(reservation.reserved);
+                    }
+                    reservation
                 })
         } else {
             None
@@ -247,6 +277,12 @@ impl ReceiveBufferRequest {
     pub(super) fn force_error(&self) -> Option<i32> {
         self.force_error
     }
+    pub(super) fn observe_grant(&mut self, actual: Option<u32>) {
+        if let Some(reservation) = self.reservation.as_mut() {
+            reservation.reconcile(actual);
+        }
+    }
+
     pub(super) fn budget_limited(&self) -> bool {
         self.budget_limited
     }
@@ -314,7 +350,15 @@ impl ReceiveBufferRequest {
             return None;
         }
         let before = socket.receive_bytes().ok();
+        if !self.automatic {
+            if let Some(reservation) = self.reservation.as_mut() {
+                reservation.reconcile(Some(desired));
+            }
+        }
         if self.automatic && before.is_some_and(|bytes| bytes >= desired) {
+            if let Some(reservation) = self.reservation.as_mut() {
+                reservation.reconcile(before);
+            }
             // Advance the controller's rung even if the socket already has this much memory.
             return Some(desired);
         }
@@ -323,7 +367,8 @@ impl ReceiveBufferRequest {
         if self.forced && self.force_blocked {
             return Some(desired);
         }
-        let target = if let Some(reservation) = self.reservation.as_mut() {
+        let target = if let Some(reservation) = self.reservation.as_mut().filter(|_| self.automatic)
+        {
             let reserved = if divisor == 8 {
                 reservation.reserve_growth(desired, available)
             } else {
@@ -348,7 +393,7 @@ impl ReceiveBufferRequest {
                 .zip(socket.standard_limit())
                 .is_some_and(|(current, limit)| current > limit);
         if self.forced || standard_would_shrink {
-            if self.reservation.is_some() && !self.force_blocked {
+            if self.automatic && self.reservation.is_some() && !self.force_blocked {
                 self.try_force(socket, target, label);
             }
         } else {
@@ -356,7 +401,8 @@ impl ReceiveBufferRequest {
                 log::warn!("{label}: could not request UDP SO_RCVBUF={target}: {error}; using kernel value");
             }
             let granted = socket.receive_bytes().ok();
-            if self.reservation.is_some()
+            if self.automatic
+                && self.reservation.is_some()
                 && !self.force_blocked
                 && granted.is_some_and(|bytes| bytes < target)
             {
