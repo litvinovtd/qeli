@@ -631,7 +631,7 @@
           </div>
           <!-- Extra listeners (#12): same profile reachable on more ports/addresses -->
           <div>
-            <label class="field-label">Extra listeners <span class="text-slate-600">(same profile on more ports/addresses)</span></label>
+            <label class="field-label">Extra listeners <span class="field-desc font-normal">(same profile on more ports/addresses)</span></label>
             <p class="field-desc">One <span class="font-mono">addr:port</span> per line — the SAME transport as the profile above. All share this profile's TUN / pool / identity / users. (A profile is one transport; use a separate profile for the other.)</p>
             <div class="space-y-2 mt-1.5">
               <template x-for="(l, i) in (cfg.profiles[activeTab].bind.listen || [])" :key="i">
@@ -1270,7 +1270,7 @@
 
                 <!-- short_ids -->
                 <div class="pt-1">
-                  <label class="field-label">Accepted short_ids <span class="text-slate-600">(hex, ≤8 bytes / 16 chars)</span></label>
+                  <label class="field-label">Accepted short_ids <span class="field-desc font-normal">(hex, ≤8 bytes / 16 chars)</span></label>
                   <p class="field-desc">REALITY tokens that mark a connection as one of our clients. Each client sets a matching <span class="font-mono">reality_sid</span>. Empty = fall back to ALPN-absence detection.</p>
                   <div class="space-y-2 mt-1.5">
                     <template x-for="(sid, i) in (cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids || [])" :key="i">

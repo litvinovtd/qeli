@@ -233,6 +233,7 @@ x-qeli-guide:
       | `username`, `created_at` | String account key and a creation timestamp assigned by the server. PUT takes the name from the path. |
       | `password`, `password_hash` | Request strings. A nonempty password takes precedence. An empty field leaves the password unchanged on PUT. Argon2 hashes are validated. |
       | `enabled`, `peer_direct_disabled` | Booleans with creation defaults `true` and `false`. Disabling Direct Peer still permits VPN access under normal profile policy. |
+      | `access_schedule` | Optional weekly login policy. Omit to keep the current policy on update, or send `null` to remove it. |
       | `static_ip`, `static_ipv6` | String or `null`. IPv4 and IPv6 values are validated for duplicate assignments and profile compatibility. |
       | `group` | Group name or `null`. |
       | `max_sessions`, `bandwidth.limit_mbps`, `bandwidth.burst_mbps` | Integers from 0 to 4,294,967,295. Zero for sessions or speed allows profile or group policy to take effect. `burst_mbps` is stored for compatibility. |
@@ -500,6 +501,7 @@ x-qeli-guide:
       | `username`, `created_at` | Строковый ключ учётной записи, дата выдаётся при создании. В запросе PUT имя берётся из пути. |
       | `password`, `password_hash` | Входные строки, пароль имеет приоритет при наличии обоих. Для PUT пустое значение не меняет пароль. Argon2-хеш проверяется. |
       | `enabled`, `peer_direct_disabled` | Булевы, новые учётные записи получают `true` и `false`. Запрет Direct Peer оставляет обычный доступ по правилам профиля. |
+      | `access_schedule` | Необязательное расписание входа. При обновлении пропустите поле, чтобы сохранить правила, или передайте `null` для удаления. |
       | `static_ip`, `static_ipv6` | Строка или `null`. IPv4 и IPv6 проверяются на совпадения и совместимость с профилями. |
       | `group` | Имя группы или `null`. |
       | `max_sessions`, `bandwidth.limit_mbps`, `bandwidth.burst_mbps` | Целые от 0 до 4 294 967 295. Ноль для числа сессий или скорости позволяет действовать профилю или группе. `burst_mbps` хранится для совместимости. |
@@ -9463,6 +9465,54 @@ components:
             minimum: 0
             maximum: 4294967295
           - type: 'null'
+    AccessSchedule:
+      type: object
+      additionalProperties: false
+      required: [utc_offset_minutes, mode, windows]
+      description: Weekly login policy. Deny blocks matching windows, allow requires a match. A temporary block takes precedence. Without windows only deny with blocked_until is valid.
+      x-qeli-ru:
+        description: Недельное расписание. deny запрещает вход в заданные интервалы, allow разрешает только в них. Временный запрет имеет приоритет. Без интервалов допустим только deny с blocked_until.
+      properties:
+        utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        mode: {type: string, enum: [allow, deny]}
+        blocked_until:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 253402300799
+          description: Unix seconds. New connections are blocked strictly before this instant.
+          x-qeli-ru: Секунды Unix. Новые подключения запрещены до указанного момента.
+        disconnect_active:
+          type: boolean
+          default: false
+          description: Recheck active sessions on reload and in the periodic sweep.
+          x-qeli-ru: Проверять активные сессии при обновлении правил и в периодическом обходе.
+        windows:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            additionalProperties: false
+            required: [days, start_minute, end_minute]
+            properties:
+              days:
+                type: array
+                minItems: 1
+                maxItems: 7
+                uniqueItems: true
+                items: {type: integer, minimum: 1, maximum: 7}
+                description: ISO weekdays of the start, Monday is 1.
+                x-qeli-ru: Дни начала интервала, понедельник — 1.
+              start_minute: {type: integer, minimum: 0, maximum: 1439}
+              end_minute: {type: integer, minimum: 0, maximum: 1440}
+            description: Half-open interval. End before start means the following day. Equal times are invalid. Use 0 to 1440 for a full day.
+            x-qeli-ru: Начало включено, конец исключён. Конец раньше начала означает следующий день. Равные границы недопустимы. Весь день — от 0 до 1440.
+      allOf:
+      - if: {properties: {windows: {maxItems: 0}}}
+        then:
+          required: [blocked_until]
+          properties:
+            blocked_until: {type: integer}
+            mode: {const: deny}
     User:
       type: object
       properties:
@@ -9481,6 +9531,12 @@ components:
           type: boolean
         peer_direct_disabled:
           type: boolean
+        access_schedule:
+          anyOf:
+          - $ref: '#/components/schemas/AccessSchedule'
+          - type: 'null'
+          description: Absent means unchanged in a partial update. Null clears the policy.
+          x-qeli-ru: При частичном обновлении отсутствие поля сохраняет правила, null удаляет их.
         static_ip:
           type:
           - string
@@ -9550,6 +9606,12 @@ components:
           type: boolean
         peer_direct_disabled:
           type: boolean
+        access_schedule:
+          anyOf:
+          - $ref: '#/components/schemas/AccessSchedule'
+          - type: 'null'
+          description: Absent means unchanged in a partial update. Null clears the policy.
+          x-qeli-ru: При частичном обновлении отсутствие поля сохраняет правила, null удаляет их.
         static_ip:
           type:
           - string
@@ -9606,6 +9668,12 @@ components:
           type: boolean
         peer_direct_disabled:
           type: boolean
+        access_schedule:
+          anyOf:
+          - $ref: '#/components/schemas/AccessSchedule'
+          - type: 'null'
+          description: Absent means unchanged in a partial update. Null clears the policy.
+          x-qeli-ru: При частичном обновлении отсутствие поля сохраняет правила, null удаляет их.
         static_ip:
           type:
           - string
@@ -11120,6 +11188,12 @@ components:
           type: boolean
         peer_direct_disabled:
           type: boolean
+        access_schedule:
+          anyOf:
+          - $ref: '#/components/schemas/AccessSchedule'
+          - type: 'null'
+          description: Absent means unchanged in a partial update. Null clears the policy.
+          x-qeli-ru: При частичном обновлении отсутствие поля сохраняет правила, null удаляет их.
         allowed_networks:
           type: array
           items:
@@ -13129,6 +13203,7 @@ components:
             oneOf:
             - type: object
               properties:
+                access_schedule_supported: {type: boolean}
                 pagination:
                   $ref: '#/components/schemas/Pagination'
                 ok:
@@ -13206,6 +13281,7 @@ components:
             oneOf:
             - type: object
               properties:
+                access_schedule_supported: {type: boolean}
                 revision:
                   $ref: '#/components/schemas/UserRevision'
                 ok:

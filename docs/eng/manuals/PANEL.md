@@ -891,6 +891,23 @@ direct subnet routing and configure both gateways using the
 
 ### Users & groups
 
+The **Restrictions** tab in the user editor controls VPN logins across all
+permitted profiles. By default there is no schedule. Block or allow only
+during up to 32 weekly periods. The start is inclusive and the end exclusive:
+Friday 22:00–06:00 extends into Saturday morning. Select **All day** for a
+full day. The fixed UTC offset is independent of the statistics time zone.
+
+**Block connections until** overrides the schedule. Existing sessions continue
+unless you opt in to disconnect them when access is blocked. The worker checks
+those sessions on policy reload and approximately every 10 seconds. Quotas,
+account expiry and profile permissions still apply independently.
+
+The `access_schedule` key in `[user:name]` holds a single JSON object, e.g.
+`access_schedule = {"mode":"deny","utc_offset_minutes":180,"windows":[{"days":[6,7],"start_minute":0,"end_minute":1440}]}`.
+Use the same field in POST /users or PUT /users/{username}. Omission on update
+preserves the policy; `null` clears it. Upgrade the server and worker before
+using this feature on older deployments.
+
 - **IP reservations.** Create the account, then open its **IP reservations** tab. Set
   an IPv4 and/or IPv6 address from each server profile's pool. An empty field uses
   dynamic assignment for that family unless a legacy account address is set.

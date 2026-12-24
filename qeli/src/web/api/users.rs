@@ -96,6 +96,43 @@ fn validate_static_ipv6(ip: &str) -> Result<(), String> {
 
 /// Validate fields whose permissive `as_*` fallback could report a successful no-op
 /// or enable a newly created account after a type error. Do this before hashing or locks.
+fn access_schedule_patch(
+    body: &Value,
+) -> Result<Option<Option<crate::config::users::AccessSchedule>>, String> {
+    let Some(value) = body.get("access_schedule") else { return Ok(None) };
+    if value.is_null() {
+        return Ok(Some(None));
+    }
+    let policy: crate::config::users::AccessSchedule = serde_json::from_value(value.clone())
+        .map_err(|_| "Invalid access schedule".to_string())?;
+    policy.validate().map_err(|error| error.to_string())?;
+    Ok(Some(Some(policy)))
+}
+
+#[test]
+fn access_schedule_patch_distinguishes_omission_clear_and_invalid_policy() {
+    assert_eq!(access_schedule_patch(&json!({})).unwrap(), None);
+    assert_eq!(access_schedule_patch(&json!({"access_schedule":null})).unwrap(), Some(None));
+    let body = json!({"access_schedule":{
+        "mode":"allow","utc_offset_minutes":345,
+        "windows":[{"days":[1,2],"start_minute":540,"end_minute":1080}]
+    }});
+    let mut before = UserEntry::default();
+    before.username = "alice".into();
+    let mut after = before.clone();
+    after.access_schedule = access_schedule_patch(&body).unwrap().flatten();
+    assert_ne!(user_revision(&before), user_revision(&after));
+    let mut fresh = before.clone();
+    merge_changed_fields(&before, &after, &mut fresh);
+    assert_eq!(fresh.access_schedule, after.access_schedule);
+    assert_eq!(listed_users(vec![fresh])[0]["access_schedule"]["mode"], "allow");
+    for bad in [json!({"mode":"allow","utc_offset_minutes":0,"windows":[]}),
+        json!({"mode":"deny","utc_offset_minutes":1,"windows":[],"blocked_until":120}),
+        json!({"mode":"deny","utc_offset_minutes":0,"windows":[],"blocked_until":120,"extra":false})] {
+        assert!(access_schedule_patch(&json!({"access_schedule":bad})).is_err());
+    }
+}
+
 fn validate_user_body(body: &Value) -> Result<(), String> {
     if body
         .get("peer_direct_disabled")
@@ -467,6 +504,7 @@ fn listed_users(rows: Vec<UserEntry>) -> Vec<Value> {
     rows.into_iter()
         .map(|user| {
             let mut item = json!(user);
+            item["access_schedule"] = json!(user.access_schedule);
             item["revision"] = json!(user_revision(&user));
             item
         })
@@ -490,11 +528,11 @@ pub async fn list_users(
         users.users.sort_by(|a, b| a.username.cmp(&b.username));
         let (rows, page) = pagination.apply(users.users);
         return Ok(Json(
-            json!({ "ok": true, "users": listed_users(rows), "groups": users.groups, "pagination": page }),
+            json!({ "ok": true, "users": listed_users(rows), "groups": users.groups, "pagination": page, "access_schedule_supported": true }),
         ));
     }
     Ok(Json(
-        json!({ "ok": true, "users": listed_users(users.users), "groups": users.groups }),
+        json!({ "ok": true, "users": listed_users(users.users), "groups": users.groups, "access_schedule_supported": true }),
     ))
 }
 
@@ -509,7 +547,7 @@ pub async fn get_user(
     };
     match users.users.iter().find(|u| u.username == username) {
         Some(user) => Ok(Json(
-            json!({ "ok": true, "user": user, "revision": user_revision(user) }),
+            json!({ "ok": true, "user": user, "revision": user_revision(user), "access_schedule_supported": true }),
         )),
         None => Ok(Json(super::err_json(format!(
             "user '{}' not found",
@@ -565,6 +603,10 @@ async fn create_user_transaction(
         return Ok(Json(super::err_json(error)));
     }
     let username = body["username"].as_str().unwrap_or("").to_string();
+    let access_schedule = match access_schedule_patch(&body) {
+        Ok(value) => value.flatten(),
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
     if username.is_empty() {
         return Ok(Json(super::err_json("username required")));
     }
@@ -702,6 +744,7 @@ async fn create_user_transaction(
         password_enc,
         enabled: body["enabled"].as_bool().unwrap_or(true),
         peer_direct_disabled: body["peer_direct_disabled"].as_bool().unwrap_or(false),
+        access_schedule,
         static_ip,
         static_ipv6,
         bandwidth: crate::config::users::BandwidthLimit {
@@ -824,6 +867,9 @@ fn merge_changed_fields(
     }
     if after.peer_direct_disabled != before.peer_direct_disabled {
         slot.peer_direct_disabled = after.peer_direct_disabled;
+    }
+    if after.access_schedule != before.access_schedule {
+        slot.access_schedule = after.access_schedule.clone();
     }
     if after.client_subnets != before.client_subnets {
         slot.client_subnets = after.client_subnets.clone();
@@ -997,6 +1043,11 @@ async fn update_user_transaction(
             }
             if let Some(value) = body["peer_direct_disabled"].as_bool() {
                 edited.peer_direct_disabled = value;
+            }
+            match access_schedule_patch(&body) {
+                Ok(Some(value)) => edited.access_schedule = value,
+                Ok(None) => {}
+                Err(error) => return Ok(Json(super::err_json(error))),
             }
             if body.get("client_subnets").is_some() {
                 edited.client_subnets = match strings_from_json(&body, "client_subnets") {

@@ -86,6 +86,11 @@
 
 #### Веб-панель, API и история статистики
 
+- **Пользователи:** вкладка «Ограничения» с недельным расписанием входа,
+  временной блокировкой и опциональным отключением активных сессий.
+  Настройки сохраняются в `access_schedule` и действуют для TCP и UDP.
+  Пояснения в формах пользователей, клиента и конфигурации отделены от заголовков.
+
 - **Статистика:** отдельная страница `/statistics` для пользователей и профилей.
   Отчёт по завершённым сессиям рассчитывается в SQLite с сортировкой, пагинацией
   и CSV. При смене периода сохраняется выбранный профиль, личная история не меняет
@@ -361,6 +366,10 @@
   text is retained in the catalogue and the global allow list is unchanged.
 
 #### Web panel, API and statistics history
+
+- **Users:** the Restrictions tab supports weekly login schedules, temporary
+  blocks and optional disconnection of active sessions. The `access_schedule`
+  policy applies to TCP and UDP. Form hints now use regular-weight text.
 
 - **Statistics:** dedicated `/statistics` page for users and profiles. SQLite
   aggregates completed sessions with sorting, pagination and CSV export.

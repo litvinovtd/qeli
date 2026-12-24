@@ -4818,6 +4818,7 @@ pub(super) async fn handshake_until<T>(
 pub(crate) struct VerifiedAuth {
     pub(crate) usage_key: String,
     revision: String,
+    access_schedule: Option<crate::config::users::AccessSchedule>,
     group: Option<crate::config::users::GroupTemplate>,
 }
 
@@ -4826,6 +4827,7 @@ impl VerifiedAuth {
         Self {
             usage_key: user.usage_account_key().into_owned(),
             revision: crate::web::api::user_revision(user),
+            access_schedule: user.access_schedule.clone(),
             group: user
                 .group
                 .as_ref()
@@ -4837,6 +4839,7 @@ impl VerifiedAuth {
     fn matches(&self, db: &crate::config::users::UsersDb, username: &str, profile: &str) -> bool {
         db.find_user(username).is_some_and(|user| {
             user.allowed_on_profile(profile)
+                && user.permits_login_at(crate::server::usage::now_unix())
                 && crate::web::api::user_revision(user) == self.revision
                 && user.group.as_ref().and_then(|name| db.groups.get(name)) == self.group.as_ref()
                 && user
@@ -5094,6 +5097,11 @@ pub(crate) async fn verify_client_auth(
     // Tier-2: data-cap / expiry enforcement. A rejection here is an ordinary auth
     // failure on the wire (same as a disabled account / wrong password), so every
     // client handles it unchanged — no protocol change, no client rebuild.
+    // Both transports share this check. Do not count a scheduled denial as a
+    // failed password attempt, and re-check the boundary when committing auth.
+    if verified.access_schedule.as_ref().is_some_and(|policy| !policy.permits(crate::server::usage::now_unix())) {
+        return Err(anyhow::anyhow!("outside the account access schedule"));
+    }
     if let Some(exp) = expire_at {
         if crate::server::usage::now_unix() >= exp {
             log::warn!(
@@ -6671,6 +6679,16 @@ mod handshake_deadline_tests {
         let guard = verified.revalidate(&state, "fixture", "vpn").await.unwrap();
         assert!(state.users_db.try_write().is_err());
         drop(guard);
+
+        let mut restricted = account.clone();
+        restricted.access_schedule = Some(serde_json::from_value(serde_json::json!({
+            "mode":"deny","utc_offset_minutes":0,"windows":[],
+            "blocked_until":253402300799_i64
+        })).unwrap());
+        let mut blocked_db = db.clone();
+        blocked_db.users[0] = restricted.clone();
+        // The policy has not changed, but the account is still outside its window.
+        assert!(!VerifiedAuth::new(&restricted, &blocked_db).matches(&blocked_db, "fixture", "vpn"));
 
         for update in [
             UserEntry {

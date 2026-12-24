@@ -331,6 +331,21 @@ qapi() {
                     outcome = self.run_example(command, fixture, result, status)
                     self.assertEqual(outcome.returncode == 0, ready, outcome.stderr)
 
+    def test_access_schedule_is_available_in_user_read_write_and_inline_config(self):
+        schemas = self.spec["components"]["schemas"]
+        for name in ("User", "UserPatch", "UserCreate", "UserEntryInput"):
+            field = schemas[name]["properties"]["access_schedule"]
+            self.validator(field).validate(None)
+            self.validator(field).validate({
+                "mode": "deny", "utc_offset_minutes": 180, "disconnect_active": True,
+                "windows": [{"days": [6, 7], "start_minute": 0, "end_minute": 1440}],
+            })
+        validator = self.validator(schemas["AccessSchedule"])
+        self.assertFalse(validator.is_valid({"mode": "allow", "windows": [], "utc_offset_minutes": 0}))
+        self.assertTrue(validator.is_valid({
+            "mode": "deny", "windows": [], "utc_offset_minutes": 0, "blocked_until": 1800000000
+        }))
+
     def test_user_update_documents_saved_revision_without_worker_confirmation(self):
         operation = self.methods["put", "/api/v1/users/{username}"]
         response = self.dereference(operation["responses"]["200"])

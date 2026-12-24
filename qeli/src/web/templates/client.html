@@ -242,7 +242,7 @@
           <textarea x-model="importLink" rows="3" class="inp font-mono text-xs dui-textarea dui-textarea-sm" placeholder="qeli://user:pass@host:443?mode=reality-tls&key=…&sni=…&rsid=…"></textarea>
         </div>
         <div>
-          <label class="field-label">Profile name <span class="text-slate-600">(optional)</span></label>
+          <label class="field-label">Profile name <span class="field-desc font-normal">(optional)</span></label>
           <input x-model="importName" class="inp dui-input dui-input-sm" placeholder="auto from the link">
         </div>
         <label class="flex items-start gap-2 text-sm"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="importGateway"><span>Full tunnel for this server</span></label>
@@ -300,7 +300,7 @@
                 <input x-model="form.pass" type="password" class="inp dui-input dui-input-sm">
               </div>
               <div>
-                <label class="field-label">TUN device <span class="text-slate-600">(optional — auto vpnN if blank)</span></label>
+                <label class="field-label">TUN device <span class="field-desc font-normal">(optional — auto vpnN if blank)</span></label>
                 <input x-model="form.dev" class="inp font-mono dui-input dui-input-sm" placeholder="vpn0" maxlength="15">
               </div>
               <div x-show="form.mode === 'fake-tls' || (form.proto === 'tcp' && (form.mode === 'reality-tls' || (form.mode === 'obfs' && form.front === 'websocket')))">
@@ -309,7 +309,7 @@
                 <input x-model="form.sni" class="inp dui-input dui-input-sm" placeholder="www.microsoft.com">
               </div>
               <div class="col-span-2">
-                <label class="field-label">Pinned server key (hex) <span class="text-slate-600">(required for reality-tls)</span></label>
+                <label class="field-label">Pinned server key (hex) <span class="field-desc font-normal">(required for reality-tls)</span></label>
                 <input x-model="form.key" class="inp font-mono text-xs dui-input dui-input-sm" placeholder="from qeli show-identity">
               </div>
               <div x-show="form.proto === 'tcp' && ['fake-tls', 'reality-tls'].includes(form.mode)" class="col-span-2">

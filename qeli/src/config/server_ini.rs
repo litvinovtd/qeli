@@ -1475,6 +1475,10 @@ fn user_to(u: &UserEntry) -> Section {
     if u.peer_direct_disabled {
         put(&mut s, "peer_direct_disabled", true);
     }
+    if let Some(schedule) = &u.access_schedule {
+        let value = serde_json::to_string(schedule).expect("access schedule contains only JSON primitives");
+        put_str(&mut s, "access_schedule", &value);
+    }
     put_list(&mut s, "allowed_networks", &u.allowed_networks);
     if let Some(g) = &u.group {
         put_str(&mut s, "group", g);
@@ -1518,6 +1522,30 @@ fn user_to(u: &UserEntry) -> Section {
     s
 }
 
+fn access_schedule_from(s: &Section) -> Option<crate::config::users::AccessSchedule> {
+    use crate::config::users::AccessSchedule;
+    let values = s.all("access_schedule");
+    match values.as_slice() {
+        [] => None,
+        [value] => {
+            if let Ok(policy) = serde_json::from_str::<AccessSchedule>(value) {
+                if policy.validate().is_ok() {
+                    return Some(policy);
+                }
+            }
+            invalid_schedule(s)
+        }
+        _ => invalid_schedule(s),
+    }
+}
+
+fn invalid_schedule(s: &Section) -> Option<crate::config::users::AccessSchedule> {
+    s.record_bad_value("invalid or repeated access_schedule".to_string());
+    // Even non-strict readers must never turn malformed restrictions into unrestricted access.
+    Some(serde_json::from_str(r#"{"mode":"allow","utc_offset_minutes":0,"windows":[],"disconnect_active":true}"#)
+        .expect("deny-all sentinel"))
+}
+
 fn user_from(s: &Section) -> UserEntry {
     let mut metadata = HashMap::new();
     for (name, v) in s.entries_with_prefix("metadata.") {
@@ -1550,6 +1578,7 @@ fn user_from(s: &Section) -> UserEntry {
             .map(str::to_string),
         enabled: s.bool_or("enabled", true),
         peer_direct_disabled: s.bool_or("peer_direct_disabled", false),
+        access_schedule: access_schedule_from(s),
         allowed_networks: s.list("allowed_networks"),
         group: s.get("group").filter(|v| !v.is_empty()).map(str::to_string),
         max_sessions: s.parse_or("max_sessions", 0),

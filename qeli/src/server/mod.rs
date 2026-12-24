@@ -5212,6 +5212,7 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
         // The snapshot is used for warning notices and to find candidates.
         // Revalidate the policy and fresh bytes when taking a session offline.
         let mut authorized_profiles = HashMap::new();
+        let now = usage::now_unix();
         // Per-user caps snapshot from the (hot-reloadable) users DB.
         let (limit_gb, expire): (HashMap<String, u64>, HashMap<String, Option<i64>>) = {
             let db = state.users_db.read().await;
@@ -5221,14 +5222,12 @@ async fn usage_sweep(state: Arc<ServerState>, mut shutdown: tokio::sync::watch::
                 let key = u.usage_account_key().into_owned();
                 l.insert(key.clone(), u.data_limit_gb);
                 e.insert(key.clone(), u.expire_at);
-                if u.enabled {
+                if u.enabled && u.permits_session_at(now) {
                     authorized_profiles.insert(key, u.profiles.clone());
                 }
             }
             (l, e)
         };
-        let now = usage::now_unix();
-
         let mut live: HashSet<u64> = HashSet::new();
         let mut to_kick: HashMap<String, Vec<_>> = HashMap::new();
         #[cfg(feature = "experimental-roaming")]
@@ -5362,7 +5361,9 @@ fn usage_disconnect_reason(
     used_down: u64,
     now: i64,
 ) -> Option<notify::AccountDisconnect> {
-    let allowed = user.is_some_and(|user| user.enabled && user.allowed_on_profile(profile));
+    let allowed = user.is_some_and(|user| {
+        user.enabled && user.allowed_on_profile(profile) && user.permits_session_at(now)
+    });
     let over = user.is_some_and(|user| {
         user.data_limit_gb > 0 && used_down >= user.data_limit_gb.saturating_mul(1_000_000_000)
     });
@@ -5579,6 +5580,19 @@ mod usage_policy_tests {
         .await
         .unwrap();
         delivery.await.unwrap();
+    }
+
+    #[test]
+    fn schedule_only_disconnects_existing_sessions_when_requested() {
+        let mut user = crate::config::users::UserEntry { enabled:true, ..Default::default() };
+        user.access_schedule = Some(serde_json::from_value(serde_json::json!({
+            "mode":"deny","utc_offset_minutes":0,"blocked_until":60,"windows":[]
+        })).unwrap());
+        assert!(!user.permits_login_at(30));
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", 0, 30), None);
+        user.access_schedule.as_mut().unwrap().disconnect_active = true;
+        assert!(usage_disconnect_reason(Some(&user), "tcp", 0, 30).is_some());
+        assert_eq!(usage_disconnect_reason(Some(&user), "tcp", 0, 60), None);
     }
 
     #[test]

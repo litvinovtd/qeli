@@ -307,6 +307,8 @@
                   :aria-pressed="userEditorView === 'reservations'" @click="setUserEditorView('reservations')">IP reservations</button>
           <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" aria-controls="user-editor-networks" :aria-pressed="userEditorView === 'networks'"
                   @click="setUserEditorView('networks')">Networks and routes</button>
+          <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" aria-controls="user-editor-restrictions" :aria-pressed="userEditorView === 'restrictions'"
+                  @click="setUserEditorView('restrictions')">Restrictions</button>
         </div>
       </div>
       <div class="qeli-dialog-body users-form-body" x-ref="userEditorBody">
@@ -323,8 +325,8 @@
                config/QR can be re-issued later without re-typing it. -->
           <div>
             <label for="user-form-password" class="field-label">
-              <span x-show="modal === 'create'">Password <span class="text-slate-500">(plaintext)</span> <span class="text-red-400">*</span></span>
-              <span x-show="modal === 'edit'">New Password <span class="text-slate-600">(leave empty to keep current)</span></span>
+              <span x-show="modal === 'create'">Password <span class="field-desc font-normal">(plaintext)</span> <span class="text-red-400">*</span></span>
+              <span x-show="modal === 'edit'">New Password <span class="field-desc font-normal">(leave empty to keep current)</span></span>
             </label>
             <input id="user-form-password" class="inp dui-input dui-input-sm" type="password" x-model="form.plainPassword" placeholder="enter password" autocomplete="new-password">
           </div>
@@ -337,17 +339,17 @@
             <datalist id="group-names">
               <template x-for="g in groups" :key="g.name"><option :value="g.name"></option></template>
             </datalist>
-            <p id="user-form-group-hint" class="mt-1 text-xs text-slate-500">Optional</p>
+            <p id="user-form-group-hint" class="mt-1 field-desc">Optional</p>
           </div>
           <div>
             <label for="user-form-bandwidth" class="field-label">Bandwidth limit (Mbps)</label>
             <input id="user-form-bandwidth" class="inp dui-input dui-input-sm" type="number" min="0" x-model.number="form.bandwidth_limit" aria-describedby="user-form-bandwidth-hint">
-            <p id="user-form-bandwidth-hint" class="mt-1 text-xs text-slate-500">0 = inherit group or unlimited</p>
+            <p id="user-form-bandwidth-hint" class="mt-1 field-desc">0 = inherit group or unlimited</p>
           </div>
           <div>
             <label for="user-form-max-sessions" class="field-label">Max simultaneous sessions</label>
             <input id="user-form-max-sessions" class="inp dui-input dui-input-sm" type="number" min="0" x-model.number="form.max_sessions" aria-describedby="user-form-sessions-hint">
-            <p id="user-form-sessions-hint" class="mt-1 text-xs text-slate-500">0 = from group</p>
+            <p id="user-form-sessions-hint" class="mt-1 field-desc">0 = from group</p>
           </div>
         </div>
 
@@ -358,13 +360,13 @@
               <input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.peer_direct_disabled" aria-describedby="user-form-peer-policy-hint">
               <span>Disable direct peer connections</span>
             </label>
-            <p id="user-form-peer-policy-hint" class="mt-1 text-xs text-slate-500">When enabled, permitted traffic to other Qeli clients goes through the server.</p>
+            <p id="user-form-peer-policy-hint" class="mt-1 field-desc">When enabled, permitted traffic to other Qeli clients goes through the server.</p>
           </div>
           <div class="text-xs text-slate-400 mb-3" x-show="modal === 'edit' && workerPeerPolicy">
             <span x-text="qeliT('Saved peer policy') + ' · ' + peerPolicyLabel('saved_disabled')"></span>
             <span x-text="qeliT('Worker peer policy') + ' · ' + peerPolicyLabel('effective_disabled')"></span>
           </div>
-          <label class="field-label">Allowed profiles <span class="text-slate-600">(interfaces; none checked = all)</span></label>
+          <label class="field-label">Allowed profiles <span class="field-desc font-normal">(interfaces; none checked = all)</span></label>
           <div class="flex flex-wrap gap-2">
             <template x-for="p in profiles" :key="p.name">
               <label class="qeli-choice-chip">
@@ -423,7 +425,7 @@
         <!-- Allowed networks -->
         <div>
           <label class="field-label">Allowed networks</label>
-          <p class="text-xs text-slate-500 mb-2">Empty inherits the group networks. Access is unrestricted only if neither the user nor the group restricts it.</p>
+          <p class="field-desc mb-2">Empty inherits the group networks. Access is unrestricted only if neither the user nor the group restricts it.</p>
           <div class="space-y-2">
             <template x-for="(net, i) in form.allowed_networks" :key="i">
               <div class="flex gap-2">
@@ -438,7 +440,8 @@
 
         <!-- Per-user routes -->
         <div>
-          <label class="field-label">Per-user routes <span class="text-slate-600">(overrides the profile's pushed routes)</span></label>
+          <h4 class="field-label">Per-user routes</h4>
+          <p class="field-desc">These routes replace the routes advertised by the profile.</p>
           <div class="space-y-2">
             <template x-for="(r, i) in form.routes" :key="i">
               <div class="users-form-route">
@@ -458,7 +461,8 @@
 
         <!-- Client subnets behind this client (iroute — INBOUND routing) -->
         <div>
-          <label class="field-label">Client subnets <span class="text-slate-600">(iroute — subnets/addresses BEHIND this client; with profile NDP proxy they also become live upstream IPv6 ownership)</span></label>
+          <h4 class="field-label">Client subnets</h4>
+          <p class="field-desc">Networks behind this client (iroute). With NDP proxy, the server also advertises these IPv6 addresses upstream.</p>
           <div class="space-y-2">
             <template x-for="(s, i) in (form.client_subnets || [])" :key="i">
               <div class="flex gap-2 items-center">
@@ -471,6 +475,74 @@
           </div>
         </div>
 
+        </section>
+        <section id="user-editor-restrictions" x-show="userEditorView === 'restrictions'" class="space-y-4"
+                 :aria-label="qeliT('Restrictions')">
+          <p x-show="!scheduleSupported" class="field-desc" role="status">Update the server to use connection restrictions.</p>
+          <div x-show="scheduleSupported" class="space-y-4">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label class="field-label" for="user-schedule-mode">Weekly schedule</label>
+                <select id="user-schedule-mode" class="inp dui-select dui-select-sm" x-model="form.schedule.mode" @change="changeScheduleMode()">
+                  <option value="off">No schedule</option>
+                  <option value="deny">Block during these periods</option>
+                  <option value="allow">Allow only during these periods</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="user-schedule-zone">Time zone</label>
+                <select id="user-schedule-zone" class="inp dui-select dui-select-sm" x-model.number="form.schedule.offset" aria-describedby="user-schedule-zone-hint">
+                  <template x-for="zone in scheduleZones" :key="zone.value">
+                    <option :value="zone.value" :selected="zone.value === form.schedule.offset" x-text="zone.label" data-i18n-skip></option>
+                  </template>
+                </select>
+              </div>
+            </div>
+            <p class="field-desc" id="user-schedule-zone-hint">Fixed UTC offset for the schedule and temporary block. No daylight saving changes.</p>
+            <div x-show="form.schedule.mode !== 'off'" class="space-y-3">
+              <template x-for="(rule, index) in form.schedule.rules" :key="rule.id">
+                <div class="space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="field-label" x-text="qeliTf('Period {}',index+1)" data-i18n-skip></span>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="removeScheduleRule(index)" :aria-label="qeliTf('Remove period {}',index+1)"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
+                  </div>
+                  <div class="flex flex-wrap gap-2" role="group" :aria-label="qeliT('Weekdays')">
+                    <template x-for="day in scheduleDays" :key="day.value">
+                      <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost qeli-segment" :aria-pressed="rule.days.includes(day.value)" :aria-label="qeliT(day.name)" @click="toggleScheduleDay(rule,day.value)" x-text="qeliT(day.short)" data-i18n-skip></button>
+                    </template>
+                  </div>
+                  <div class="flex flex-wrap gap-2">
+                    <button type="button" class="qeli-link" @click="setScheduleDays(rule,'work')">Workdays</button>
+                    <button type="button" class="qeli-link" @click="setScheduleDays(rule,'weekend')">Weekends</button>
+                    <button type="button" class="qeli-link" @click="setScheduleDays(rule,'all')">Every day</button>
+                  </div>
+                  <label class="flex items-center gap-2 text-xs font-medium">
+                    <input type="checkbox" class="dui-checkbox dui-checkbox-xs" x-model="rule.allDay">
+                    <span>All day</span>
+                  </label>
+                  <div x-show="!rule.allDay" class="grid grid-cols-2 gap-3">
+                    <label class="field-label">From<input type="time" class="inp dui-input dui-input-sm" x-model="rule.start"></label>
+                    <label class="field-label">Until<input type="time" class="inp dui-input dui-input-sm" x-model="rule.end"></label>
+                  </div>
+                  <p x-show="!rule.allDay && rule.end < rule.start" class="field-desc">Ends the next day.</p>
+                </div>
+              </template>
+              <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="addScheduleRule()" :disabled="form.schedule.rules.length >= 32">+ Add period</button>
+            </div>
+            <div>
+              <label class="field-label" for="user-block-until">Block connections until</label>
+              <div class="flex items-center gap-2">
+                <input id="user-block-until" type="datetime-local" class="inp dui-input dui-input-sm" x-model="form.schedule.until" aria-describedby="user-block-hint">
+                <button type="button" x-show="form.schedule.until" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="form.schedule.until = ''">Clear</button>
+              </div>
+              <p id="user-block-hint" class="field-desc">Optional. Overrides the weekly schedule until the selected time.</p>
+            </div>
+            <label class="flex items-center gap-2 text-xs font-medium" x-show="form.schedule.mode !== 'off' || form.schedule.until">
+              <input type="checkbox" class="dui-checkbox dui-checkbox-xs" x-model="form.schedule.disconnect" aria-describedby="user-disconnect-hint">
+              <span>Disconnect active sessions when access is blocked</span>
+            </label>
+            <p class="field-desc" id="user-disconnect-hint">By default, restrictions apply only to new connections. Active sessions are checked every 10 seconds when enabled.</p>
+          </div>
         </section>
         <div x-show="modalError" role="alert" class="qeli-notice" data-kind="error" x-text="modalError"></div>
       </div>
@@ -511,11 +583,11 @@
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="field-label">Bandwidth limit (Mbps) <span class="text-slate-600">(blank = unset)</span></label>
+            <label class="field-label">Bandwidth limit (Mbps) <span class="field-desc font-normal">(blank = unset)</span></label>
             <input class="inp dui-input dui-input-sm" type="number" min="0" x-model="groupForm.bandwidth_limit_mbps" placeholder="—">
           </div>
           <div>
-            <label class="field-label">Max sessions <span class="text-slate-600">(blank = unset)</span></label>
+            <label class="field-label">Max sessions <span class="field-desc font-normal">(blank = unset)</span></label>
             <input class="inp dui-input dui-input-sm" type="number" min="0" x-model="groupForm.max_sessions" placeholder="—">
           </div>
         </div>
@@ -558,11 +630,11 @@
         <template x-if="usageForm.mode === 'limit'">
           <div class="space-y-4">
             <div>
-              <label class="field-label">Download cap (GB) <span class="text-slate-600">— 0 = unlimited · counts download only</span></label>
+              <label class="field-label">Download cap (GB) <span class="field-desc font-normal">— 0 = unlimited · counts download only</span></label>
               <input class="inp dui-input dui-input-sm" type="number" min="0" x-model.number="usageForm.data_limit_gb" placeholder="0">
             </div>
             <div>
-              <label class="field-label">Expire in (days) <span class="text-slate-600">— 0 = never</span></label>
+              <label class="field-label">Expire in (days) <span class="field-desc font-normal">— 0 = never</span></label>
               <input class="inp dui-input dui-input-sm" type="number" min="0" x-model.number="usageForm.expire_days" @input="syncFromDays()" placeholder="0">
             </div>
             <div>
@@ -620,7 +692,7 @@
         <p x-show="!shareProfiles.length" class="text-xs text-amber-400">No allowed profiles are configured for this user.</p>
         <p x-show="shareProfileDisabled" class="text-xs text-amber-400">This profile is disabled. Enable it and restart the VPN worker before using the link.</p>
         <div>
-          <label class="field-label">Label <span class="text-slate-600">(optional, shown in the app)</span></label>
+          <label class="field-label">Label <span class="field-desc font-normal">(optional, shown in the app)</span></label>
           <input class="inp dui-input dui-input-sm" type="text" x-model="share.label" @input="invalidateShare()" :disabled="!!share.resetting" placeholder="My VPN">
         </div>
 
@@ -691,12 +763,81 @@ function usersPage() {
     saving: null,  // username of user being enabled/disabled
     bulkBusy: false, usageFresh: false, presenceAvailable: false, presenceError: '', groupUnconfirmed: false,
     modal: null,   // 'create' | 'edit' | 'group' | 'share' | null
+    scheduleSupported: false,
+    scheduleRuleId: 0,
+    get scheduleDays() {
+      const names = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+      const short = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+      return names.map((name,i)=>({name,short:short[i],value:i+1}));
+    },
+    get scheduleZones() {
+      return Array.from({length:105},(_,i)=>{
+        const value = -720+i*15;
+        return {value,label:qeliReportOffsetLabel(value)};
+      });
+    },
+    scheduleTime(minutes) {
+      return String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+    },
+    scheduleDraft(policy) {
+      const offset=policy?.utc_offset_minutes ?? 0;
+      const rules=(policy?.windows || []).map(w=>({
+        id:++this.scheduleRuleId,days:[...w.days],allDay:w.start_minute===0 && w.end_minute===1440,
+        start:this.scheduleTime(w.start_minute),end:this.scheduleTime(w.end_minute%1440)
+      }));
+      const until=policy?.blocked_until ? new Date((policy.blocked_until+offset*60)*1000).toISOString().slice(0,16) : '';
+      return {offset,mode:rules.length?policy.mode:'off',rules,until,disconnect:!!policy?.disconnect_active};
+    },
+    addScheduleRule() {
+      const rules=this.form.schedule.rules;
+      if(rules.length<32) rules.push({id:++this.scheduleRuleId,days:[],allDay:true,start:'09:00',end:'18:00'});
+    },
+    removeScheduleRule(index) {
+      const draft=this.form.schedule;
+      draft.rules.splice(index,1);
+      if(!draft.rules.length)draft.mode='off';
+    },
+    changeScheduleMode() {
+      if(this.form.schedule.mode!=='off'&&!this.form.schedule.rules.length)this.addScheduleRule();
+    },
+    setScheduleDays(rule,kind) {
+      rule.days=kind==='work'?[1,2,3,4,5]:kind==='weekend'?[6,7]:[1,2,3,4,5,6,7];
+    },
+    toggleScheduleDay(rule,day) {
+      rule.days=rule.days.includes(day)?rule.days.filter(d=>d!==day):[...rule.days,day].sort((a,b)=>a-b);
+    },
+    prepareSchedule() {
+      const draft=this.form.schedule;
+      if (!draft || (draft.mode==='off' && !draft.until)) return null;
+      const fail=message=>{this.setUserEditorView('restrictions');this.modalError=this.qeliT(message);return undefined;};
+      if(!this.scheduleSupported)return fail('Update the server to use connection restrictions.');
+      if(!qeliReportOffsetValid(draft.offset))return fail('Choose a valid time zone.');
+      const windows=[];
+      const minutes=value=>/^([01]\d|2[0-3]):[0-5]\d$/.test(value)?Number(value.slice(0,2))*60+Number(value.slice(3)):NaN;
+      if(draft.mode!=='off'){
+        if(!draft.rules.length||draft.rules.length>32)return fail('Add between 1 and 32 periods.');
+        for(const rule of draft.rules){
+          if(!rule.days.length)return fail('Select at least one day for each period.');
+          const start=rule.allDay?0:minutes(rule.start),end=rule.allDay?1440:minutes(rule.end);
+          if(!Number.isInteger(start)||!Number.isInteger(end)||start===end)return fail('Choose different start and end times or select All day.');
+          windows.push({days:[...rule.days],start_minute:start,end_minute:end||1440});
+        }
+      }
+      let blocked_until=null;
+      if(draft.until){
+        const date=new Date(draft.until+'Z');
+        if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,16)!==draft.until)return fail('Choose a valid block end time.');
+        blocked_until=date.getTime()/1000-draft.offset*60;
+        if(blocked_until<=0||blocked_until>253402300799)return fail('Choose a valid block end time.');
+      }
+      return {utc_offset_minutes:draft.offset,mode:draft.mode==='off'?'deny':draft.mode,windows,blocked_until,disconnect_active:draft.disconnect};
+    },
     userEditorView: 'general',
     modalSaving: false,
     modalError: '',
     workerPeerPolicy: null,
     peerPolicySequence: 0,
-    form: {}, modalBaseline: null,
+    form: {schedule:{mode:'off',offset:0,rules:[],until:'',disconnect:false}}, modalBaseline: null,
     reservationConfig: null,
     reservationForm: {},
     groupForm: {},
@@ -1137,6 +1278,7 @@ function usersPage() {
       try {
         await this.readSection('users', true, () => apiFetch('api/users', {cache:'no-store'}), d => {
           if (this.modal) return;
+          this.scheduleSupported = d.access_schedule_supported === true;
           this.applyUserList(d.users);
         });
       } finally { this.refreshingUsers = false; }
@@ -1148,6 +1290,7 @@ function usersPage() {
       try {
         await Promise.all([
           this.readSection('users', false, () => apiFetch('api/users', {cache:'no-store'}), d => {
+            this.scheduleSupported = d.access_schedule_supported === true;
             this.applyUserList(d.users);
           }), this.loadGroups(background), this.loadProfiles(background), this.loadUsage(background),
         ]);
@@ -1178,7 +1321,7 @@ function usersPage() {
       this.userEditorView = 'general';
       this.modalError = '';
       this.modalSaving = false;
-      this.form = {};
+      this.form = {schedule:this.scheduleDraft(null)};
       this.reservationForm = {};
       this.groupForm = {};
       this.share = {};
@@ -1208,7 +1351,7 @@ function usersPage() {
 
     setUserEditorView(view) {
       if (this.modal !== 'create' && this.modal !== 'edit') return;
-      if (!['general', 'reservations', 'networks'].includes(view)) return;
+      if (!['general', 'reservations', 'networks', 'restrictions'].includes(view)) return;
       if (view === 'reservations' && this.modal !== 'edit') return;
       if (view === this.userEditorView) return;
       this.userEditorView = view;
@@ -1336,6 +1479,7 @@ function usersPage() {
       this.userEditorView = 'general';
       this.form = {
         username: '', plainPassword: '',
+        schedule: this.scheduleDraft(null),
         bandwidth_limit: 0,
         group: '', max_sessions: 0,
         profiles: [], allowed_networks: [], routes: [], client_subnets: [], peer_direct_disabled: false,
@@ -1359,6 +1503,7 @@ function usersPage() {
         allowed_networks: Array.isArray(u.allowed_networks) ? [...u.allowed_networks] : [],
         routes: Array.isArray(u.routes) ? u.routes.map(r => ({ cidr: r.cidr, gateway: r.gateway || '', metric: (r.metric != null ? r.metric : null) })) : [],
         peer_direct_disabled: !!u.peer_direct_disabled,
+        schedule: this.scheduleDraft(u.access_schedule),
         client_subnets: Array.isArray(u.client_subnets) ? [...u.client_subnets] : [],
       };
       this.modalError = '';
@@ -1540,6 +1685,8 @@ function usersPage() {
       this.modalError = '';
       if (!this.form.username.trim()) { this.modalError = 'Username is required'; return; }
       if (!this.form.plainPassword) { this.modalError = 'Password is required'; return; }
+      const schedule = this.prepareSchedule();
+      if (schedule === undefined) return;
       this.modalSaving = true;
       try {
         const r = await apiFetch('api/users', {
@@ -1550,6 +1697,7 @@ function usersPage() {
             password: this.form.plainPassword,
             enabled: true,
             peer_direct_disabled: this.form.peer_direct_disabled,
+            ...(schedule ? {access_schedule:schedule} : {}),
             group: this.form.group.trim() || null,
             max_sessions: this.form.max_sessions || 0,
             bandwidth: { limit_mbps: this.form.bandwidth_limit || 0 },
@@ -1590,11 +1738,14 @@ function usersPage() {
         this.modalError = qeliT('The user changed or was removed. Reload and review before retrying.');
         return;
       }
+      const schedule = this.prepareSchedule();
+      if (schedule === undefined) return;
       this.modalSaving = true;
       try {
         const body = {
           expected_revision: owner.revision,
           peer_direct_disabled: this.form.peer_direct_disabled,
+          ...(this.scheduleSupported ? {access_schedule:schedule} : {}),
           group: this.form.group.trim() || null,
           max_sessions: this.form.max_sessions || 0,
           bandwidth: { limit_mbps: this.form.bandwidth_limit || 0 },

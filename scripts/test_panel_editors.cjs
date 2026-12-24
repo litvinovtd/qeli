@@ -229,14 +229,14 @@ async function main() {
   });
 
   await check('inline remove buttons share the DNS field size and an accessible name', () => {
-    for (const [file, count] of [['config.html', 14], ['users.html', 4]]) {
+    for (const [file, count] of [['config.html', 14], ['users.html', 5]]) {
       const html = fs.readFileSync(path.join(templates, file), 'utf8');
       const buttons = [...html.matchAll(/<button\b([^>]*\bbtn-remove-field\b[^>]*)>\s*<span class="qeli-icon qeli-icon-close" aria-hidden="true"><\/span>\s*<\/button>/g)];
       assert.equal(buttons.length, count, file);
       for (const [, attrs] of buttons) {
         assert.match(attrs, /class="[^"\n]*\bbtn-remove-field\b[^"\n]*"/, file);
         assert.match(attrs, /type="button"/, file);
-        assert.match(attrs, /aria-label="Remove item"/, file);
+        assert.match(attrs, /aria-label="Remove item"|:aria-label="qeliTf\('Remove period \{\}',index\+1\)"/, file);
       }
     }
     const css = fs.readFileSync(path.join(templates, '../assets/app.css'), 'utf8');
@@ -270,7 +270,7 @@ async function main() {
   await check('user editor uses the shared segmented tabs and keeps drafts when switching', () => {
     const {model,html} = component('users.html','usersPage');
     assert.match(html, /class="transport-detail-nav shrink-0">\s*<div class="segmented\b[^"]*" role="group"/);
-    for (const [view, label] of [['general','General'],['reservations','IP reservations'],['networks','Networks and routes']]) {
+    for (const [view, label] of [['general','General'],['reservations','IP reservations'],['networks','Networks and routes'],['restrictions','Restrictions']]) {
       assert.match(html, new RegExp('aria-controls="user-editor-' + view + '"[\\s\\S]*?@click="setUserEditorView\\(\\x27' + view + '\\x27\\)">' + label));
     }
     model.openCreate();
@@ -294,6 +294,39 @@ async function main() {
     assert.equal(model.form.client_subnets[0],'fd42:10::/64');
     model.closeModal();
     assert.equal(model.userEditorView,'general');
+  });
+  await check('access windows survive tab switches and serialize in the selected offset', async () => {
+    const writes=[];
+    const {model}=component('users.html','usersPage',{apiFetch:async(url,opts)=>{
+      if(opts?.method==='PUT'||opts?.method==='POST')writes.push(JSON.parse(opts.body));
+      return {ok:true,revision:userRevision};
+    }});
+    model.load=async()=>{};
+    model.scheduleSupported=true;
+    model.openCreate();
+    model.form.username='alice';model.form.plainPassword='fixture-only';
+    model.setUserEditorView('restrictions');
+    const draft=model.form.schedule;
+    draft.mode='deny';model.changeScheduleMode();
+    await model.create();
+    assert.equal(writes.length,0,'empty weekday set must not be sent');
+    const rule=draft.rules[0];
+    model.setScheduleDays(rule,'weekend');
+    rule.allDay=false;rule.start='22:00';rule.end='06:00';
+    draft.offset=345;draft.until='2027-01-02T10:00';draft.disconnect=true;
+    model.setUserEditorView('general');await model.create();
+    const schedule=writes[0].access_schedule;
+    assert.deepEqual(schedule.windows,[{days:[6,7],start_minute:1320,end_minute:360}]);
+    assert.equal(schedule.blocked_until,Date.UTC(2027,0,2,4,15)/1000);
+    assert.equal(schedule.disconnect_active,true);
+    model.openEdit({username:'alice',revision:userRevision,access_schedule:schedule});
+    assert.equal(model.form.schedule.until,'2027-01-02T10:00');
+    assert.equal(model.form.schedule.rules[0].end,'06:00');
+    model.form.schedule.mode='off';model.form.schedule.until='';await model.save();
+    assert.equal(writes[1].access_schedule,null);
+    model.scheduleSupported=false;model.openEdit({username:'alice',revision:userRevision});
+    model.form.schedule.mode='allow';model.changeScheduleMode();await model.save();
+    assert.equal(writes.length,2,'old servers must not silently accept unsupported schedules');
   });
   await check('user IP reservations share profile data and save separately with both revisions', async () => {
     const snapshot = {ok:true, revision:'config-a', config:{profiles:[

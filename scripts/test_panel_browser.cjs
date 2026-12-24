@@ -69,7 +69,7 @@ function response(url,method) {
   if(p==='/api/config/history')return {ok:true,entries:[]};
   if(p.startsWith('/api/config/quickstart/'))return {ok:true,revision,profile:{name:p.split('/').at(-1),bind:{address:'127.0.0.1',port:Number(url.searchParams.get('port')||8449),transport:'udp'}}};
   if(p==='/api/identity')return {ok:true,profiles:[{name:profile.name,listen:'udp://127.0.0.1:8449',public_key:'b'.repeat(64),active_state:'active',active_public_key:'b'.repeat(64)}]};
-  if(p==='/api/users'&&method==='GET')return {ok:true,users:[account],revision};
+  if(p==='/api/users'&&method==='GET')return {ok:true,users:[account],revision,access_schedule_supported:true};
   if(p==='/api/users/fixture-user'&&method==='GET')return {ok:true,user:account,revision};
   if(p==='/api/users/fixture-user/disable'&&method==='POST')return {ok:true,message:'Fixture disabled'};
   if(p==='/api/users/fixture-user'&&method==='DELETE')return {ok:false,kind:'user_revision_conflict',error:'Fixture revision conflict'};
@@ -472,7 +472,28 @@ async function interact(page,name) {
     await closeDialog(page,modal);
   }else if(name==='users'){
     await checkCadence(page,'usersPage','refreshTimer');
-    await click(page,'openEdit(u)');await closeDialog(page,await dialog(page,'qeli-user-editor-title'));
+    await click(page,'openEdit(u)');
+    const editor=await dialog(page,'qeli-user-editor-title');
+    await click(page,"setUserEditorView('networks')");
+    const hint=editor.locator('#user-editor-networks .field-desc').last();
+    assert.equal(await hint.evaluate(el=>getComputedStyle(el).fontWeight),'400');
+    await click(page,"setUserEditorView('restrictions')");
+    await editor.locator('#user-schedule-mode').selectOption('deny');
+    await click(page,"setScheduleDays(rule,'weekend')");
+    await editor.locator('#user-editor-restrictions input[type=checkbox]').first().uncheck();
+    await editor.locator('input[type=time]').first().fill('22:00');
+    await editor.locator('input[type=time]').last().fill('06:00');
+    await page.evaluate(()=>setQeliLang('ru'));
+    await editor.getByText('Период заканчивается на следующий день.',{exact:true}).waitFor();
+    await page.setViewportSize({width:390,height:844});
+    assert.ok(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'restriction editor fits on a phone');
+    await page.setViewportSize({width:1440,height:940});
+    await page.evaluate(()=>setQeliLang('en'));
+    await click(page,"setUserEditorView('general')");
+    await click(page,"setUserEditorView('restrictions')");
+    assert.equal(await editor.locator('input[type=time]').first().inputValue(),'22:00');
+    await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).closeModal());
+    await editor.waitFor({state:'hidden'});
     await click(page,'openShare(u)');await closeDialog(page,await dialog(page,'qeli-share-title'));
     await page.locator('.row-menu-trigger').first().click();
     const menu=page.locator('[popover]:popover-open');await menu.waitFor({state:'visible'});

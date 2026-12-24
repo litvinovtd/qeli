@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
+mod access;
+pub use access::AccessSchedule;
+
 /// Bound the routing configuration and batch work per account by its input size.
 const CLIENT_SUBNET_BUDGET_BYTES: usize = 16 * 1024;
 
@@ -71,6 +74,9 @@ pub struct UserEntry {
     /// Keep this account on server forwarding while preserving VPN access.
     #[serde(default)]
     pub peer_direct_disabled: bool,
+    /// Optional server-side policy. Omission preserves legacy unrestricted access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_schedule: Option<AccessSchedule>,
     #[serde(default)]
     pub allowed_networks: Vec<String>,
     #[serde(default)]
@@ -204,6 +210,9 @@ impl UsersDb {
     /// than reach the runtime's deny-all fallback and unexpectedly lock a user out.
     pub fn validate_access_controls(&self) -> anyhow::Result<()> {
         for user in &self.users {
+            if let Some(schedule) = &user.access_schedule {
+                schedule.validate()?;
+            }
             if let Some(id) = &user.usage_id {
                 anyhow::ensure!(
                     id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
@@ -399,6 +408,9 @@ impl UsersDb {
             if !crate::util::is_valid_ident(&user.username) {
                 anyhow::bail!("username {:?} is invalid", user.username);
             }
+            if let Some(schedule) = &user.access_schedule {
+                schedule.validate()?;
+            }
             for profile in &user.profiles {
                 if !crate::util::is_valid_profile_name(profile) {
                     anyhow::bail!("user {:?}: invalid profile name {:?}; commas and path separators are not allowed in profile names", user.username, profile);
@@ -543,6 +555,16 @@ fn default_enabled() -> bool {
 }
 
 impl UserEntry {
+    pub fn permits_login_at(&self, now: i64) -> bool {
+        self.access_schedule.as_ref().is_none_or(|policy| policy.permits(now))
+    }
+
+    pub fn permits_session_at(&self, now: i64) -> bool {
+        self.access_schedule.as_ref().is_none_or(|policy| {
+            !policy.disconnect_active || policy.permits(now)
+        })
+    }
+
     pub fn new_usage_id() -> String {
         format!("{:032x}", rand::random::<u128>())
     }
@@ -605,6 +627,26 @@ impl UserEntry {
 #[cfg(test)]
 mod load_tests {
     use super::*;
+
+    #[test]
+    fn schedule_survives_ini_and_invalid_values_never_open_access() {
+        let value = r#"{"utc_offset_minutes":180,"mode":"deny","windows":[{"days":[1,5],"start_minute":1320,"end_minute":420}],"disconnect_active":true}"#;
+        let input = format!("[user:alice]\naccess_schedule = {value}\n");
+        let db = UsersDb::parse_strict(&input, "users.conf").unwrap();
+        let saved = db.to_ini_string();
+        let again = UsersDb::parse_strict(&saved, "users.conf").unwrap();
+        assert_eq!(again.users[0].access_schedule, db.users[0].access_schedule);
+        assert!(UsersDb::parse_strict(&format!("{input}access_schedule = {value}\n"), "users.conf").is_err());
+        for bad in ["null", "{}", "{broken", &value.replace("1320", "420")] {
+            let bad_input = format!("[user:alice]\naccess_schedule={bad}\n");
+            assert!(UsersDb::parse_strict(&bad_input, "users.conf").is_err());
+            let raw = UsersDb::from_ini(&crate::config::format::IniDoc::parse(&bad_input).unwrap());
+            assert!(!raw.users[0].permits_login_at(0));
+        }
+        let old = UsersDb::parse_strict("[user:alice]\nenabled=true\n", "users.conf").unwrap();
+        assert!(old.users[0].permits_login_at(0));
+        assert!(!old.to_ini_string().contains("access_schedule"));
+    }
 
     #[test]
     fn creation_dates_survive_ini_json_and_unrelated_edits() {

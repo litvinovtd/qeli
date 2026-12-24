@@ -399,7 +399,7 @@
         <p x-show="bwModal.loading" role="status">Loading…</p>
         <p x-show="bwModal.error" role="alert" class="qeli-notice-inline" x-text="qeliT(bwModal.error)"></p>
         <button x-show="!bwModal.loaded && !bwModal.loading" type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="reloadBw()">Reload</button>
-        <label class="field-label">Individual limit (Mbps) — 0 = inherit group or unlimited</label>
+        <label class="field-label">Individual limit (Mbps) <span class="field-desc font-normal">— 0 = inherit group or unlimited</span></label>
         <input class="inp dui-input dui-input-sm" type="number" min="0" max="4294967295" step="1" x-model.number="bwModal.mbps" @keyup.enter="saveBw()" :disabled="!bwModal.loaded || bwModal.saving">
         <p x-show="bwModal.loaded && !bwValid" class="qeli-caption">Enter a whole number from 0 to 4294967295.</p>
       </div>
