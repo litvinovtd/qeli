@@ -37,8 +37,11 @@
         <span class="qeli-section-meta" x-show="loaded && profiles.length" x-text="profileCount()" data-i18n-skip></span>
       </div>
       <div class="panel-toolbar panel-filter-fields transport-filters" x-show="loaded && profiles.length">
-        <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp inp-compact panel-search dui-input dui-input-sm" type="search"
-               placeholder="Search profiles" aria-label="Search profiles">
+        <div class="qeli-search panel-search">
+          <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp inp-compact dui-input dui-input-sm" type="search"
+                 placeholder="Search profiles" aria-label="Search profiles">
+          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+        </div>
         <select x-model="statusFilter" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by state">
           <option value="all">All states</option>
           <option value="attention">Needs attention</option>
@@ -368,17 +371,17 @@
                       <div class="transport-pair-accounts">
                         <label class="transport-pair-field" for="transport-peer-first">
                           <span>First account</span>
-                          <input id="transport-peer-first" class="inp dui-input dui-input-sm" x-model.trim="peerFirst" autocomplete="off" required maxlength="64">
+                          <input id="transport-peer-first" class="inp inp-compact dui-input dui-input-sm" x-model.trim="peerFirst" autocomplete="off" required maxlength="64">
                         </label>
                         <label class="transport-pair-field" for="transport-peer-second">
                           <span>Second account</span>
-                          <input id="transport-peer-second" class="inp dui-input dui-input-sm" x-model.trim="peerSecond" autocomplete="off" required maxlength="64">
+                          <input id="transport-peer-second" class="inp inp-compact dui-input dui-input-sm" x-model.trim="peerSecond" autocomplete="off" required maxlength="64">
                         </label>
                       </div>
                       <div class="transport-pair-action">
                         <label class="transport-pair-field" for="transport-peer-minutes">
                           <span>Pause (min)</span>
-                          <input id="transport-peer-minutes" type="number" class="inp dui-input dui-input-sm" x-model.number="peerMinutes" min="1" max="1440" required>
+                          <input id="transport-peer-minutes" type="number" class="inp inp-compact dui-input dui-input-sm" x-model.number="peerMinutes" min="1" max="1440" required>
                         </label>
                         <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" type="submit" :disabled="!peerFirst || !peerSecond">Use server</button>
                       </div>
@@ -402,8 +405,11 @@
                   </dl>
                   <p class="transport-detail-note" x-show="peers.paths">The totals count directions. One pair can use different paths in each direction.</p>
                   <div class="panel-toolbar">
-                    <input type="search" class="inp inp-compact dui-input dui-input-sm" maxlength="64" x-model="peerSearch"
-                           @input.debounce.250ms="filterPeers()" placeholder="Find user, VPN IP or subnet" aria-label="Find user, VPN IP or subnet">
+                    <div class="qeli-search">
+                      <input type="search" class="inp inp-compact dui-input dui-input-sm" maxlength="64" x-model="peerSearch"
+                             @input.debounce.250ms="filterPeers()" placeholder="Find user, VPN IP or subnet" aria-label="Find user, VPN IP or subnet">
+                      <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+                    </div>
                     <select class="inp inp-compact dui-select dui-select-sm" x-model="peerPath" @change="filterPeers()" aria-label="Direct peer path">
                       <option value="">All paths</option>
                       <option value="udp">Direct UDP</option>
@@ -415,12 +421,6 @@
                   </div>
                   <p class="transport-detail-note" x-show="!peers.total && (peerSearch || peerPath)">No matching direct peers</p>
                   <p class="transport-detail-note" x-show="!peers.total && !peerSearch && !peerPath">No direct peer grants or invitations</p>
-                  <nav class="qeli-page-nav" aria-label="Direct peer pages"
-                       x-show="peers.total > peers.page_size || peers.offset">
-                    <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="peerLoading || !peers.offset" @click="peerPage(-1)"></button>
-                    <span class="qeli-page-number" role="status" x-text="peerPageRange()" data-i18n-skip></span>
-                    <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="peerLoading || peers.offset + peers.page_size >= peers.total" @click="peerPage(1)"></button>
-                  </nav>
                   <template x-for="pair in peers.pairs" :key="pair.id">
                     <article class="transport-peer-pair" :aria-label="pairAccounts(pair)">
                       <header class="transport-peer-header">
@@ -469,6 +469,12 @@
                       </div>
                     </article>
                   </template>
+                  <nav class="qeli-page-nav transport-peer-pagination" aria-label="Direct peer pages"
+                       x-show="peers.total > peers.page_size || peers.offset">
+                    <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="peerLoading || !peers.offset" @click="peerPage(-1)"></button>
+                    <span class="qeli-page-number" role="status" x-text="peerPageRange()" data-i18n-skip></span>
+                    <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="peerLoading || peers.offset + peers.page_size >= peers.total" @click="peerPage(1)"></button>
+                  </nav>
                 </div>
               </template>
             </section>

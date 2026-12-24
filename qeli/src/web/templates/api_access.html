@@ -112,7 +112,10 @@
         <span class="api-count" x-text="methodCount()" aria-live="polite" data-i18n-skip></span>
       </header>
       <div class="api-search">
-        <input x-ref="methodSearch" class="inp inp-compact dui-input dui-input-sm" type="search" x-model="filter" placeholder="Search API methods" aria-label="Search API methods">
+        <div class="qeli-search">
+          <input x-ref="methodSearch" class="inp inp-compact dui-input dui-input-sm" type="search" x-model="filter" placeholder="Search API methods" aria-label="Search API methods">
+          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+        </div>
         <select class="inp inp-compact dui-select dui-select-sm" x-model="verb" aria-label="Filter by HTTP method">
           <option value="">All methods</option>
           <option value="GET">GET</option><option value="POST">POST</option>

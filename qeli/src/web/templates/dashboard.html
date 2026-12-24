@@ -139,9 +139,12 @@
       <button type="button" class="qeli-tab" title="Total direct pairs across profiles" :aria-pressed="connectionView === 'peers'" @click="selectConnections('peers')"><span>Direct pairs</span> <strong x-text="directPairsLabel"></strong></button>
     </div>
     <div class="dash-filters" x-show="connectionView === 'inbound'">
-        <input class="inp inp-compact panel-search dui-input dui-input-sm" type="search"
-               placeholder="Search clients…" aria-label="Search clients…" x-model="search" maxlength="256"
-               @input.debounce.200ms="resetPage()">
+        <div class="qeli-search panel-search">
+          <input class="inp inp-compact dui-input dui-input-sm" type="search"
+                 placeholder="Search clients…" aria-label="Search clients…" x-model="search" maxlength="256"
+                 @input.debounce.200ms="resetPage()">
+          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+        </div>
         <select class="inp inp-compact inp-fit dui-select dui-select-sm"
                 aria-label="Filter by profile" x-model="filterProfile" @change="resetPage()">
           <option value="">All profiles</option>
@@ -152,13 +155,25 @@
         <select class="inp inp-compact inp-fit dui-select dui-select-sm dash-mobile-sort" aria-label="Sort by" x-model="sortMode" @change="resetPage()">
           <option value="uptime_desc">Longest online</option><option value="username_asc">Username A–Z</option><option value="profile_asc">Profile A–Z</option><option value="traffic_desc">Most traffic</option><option value="drops_desc">Most drops</option>
         </select>
+        <select class="qeli-page-size inp inp-compact inp-fit dui-select dui-select-sm"
+                x-show="matchingCount > 25" aria-label="Rows per page" x-model.number="pageSize" @change="resetPage()">
+          <option value="25">25 rows</option>
+          <option value="50">50 rows</option>
+          <option value="100">100 rows</option>
+        </select>
     </div>
     <div class="dash-filters" x-show="connectionView === 'outbound'" x-cloak>
-        <input type="search" class="inp inp-compact panel-search dui-input dui-input-sm" maxlength="256" placeholder="Search clients…" aria-label="Search clients…" x-model="outboundSearch">
+        <div class="qeli-search panel-search">
+          <input type="search" class="inp inp-compact dui-input dui-input-sm" maxlength="256" placeholder="Search clients…" aria-label="Search clients…" x-model="outboundSearch">
+          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+        </div>
     </div>
     <div class="dash-filters dash-peer-filters" x-show="connectionView === 'peers'" x-cloak>
         <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by profile" x-model="peerProfile" @change="changePeerProfile()"><option value="">Automatic profile selection</option><template x-for="p in peerProfiles" :key="p.name"><option :value="p.name" x-text="peerProfileLabel(p)" data-i18n-skip></option></template></select>
-        <input type="search" class="inp inp-compact panel-search dui-input dui-input-sm" maxlength="64" x-model="peerSearch" @input.debounce.250ms="resetPeerPage()" placeholder="User, IP or subnet" aria-label="Find user, VPN IP or subnet">
+        <div class="qeli-search panel-search">
+          <input type="search" class="inp inp-compact dui-input dui-input-sm" maxlength="64" x-model="peerSearch" @input.debounce.250ms="resetPeerPage()" placeholder="User, IP or subnet" aria-label="Find user, VPN IP or subnet">
+          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+        </div>
         <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Direct peer path" x-model="peerPath" @change="resetPeerPage()"><option value="">All paths</option><option value="udp">Direct UDP</option><option value="tcp">Direct TCP</option><option value="server">Via server</option><option value="stale">Outdated reports</option><option value="unreported">No reports</option></select>
     </div>
     </div>
@@ -187,9 +202,8 @@
         <template x-for="c in clients" :key="clientKey(c)">
           <tr role="row">
             <td class="tbl-td record-title record-wide font-medium text-white" role="cell" data-label="Username">
-              <button type="button" class="qeli-link qeli-cell-link" x-show="hasTcpDetails(c)" @click="openTcpDetails(c)"
-                      :aria-label="qeliTf('TCP diagnostics for {}', c.username)" x-text="c.username" data-i18n-skip></button>
-              <span x-show="!hasTcpDetails(c)" x-text="c.username" data-i18n-skip></span>
+              <a class="qeli-link qeli-cell-link" :href="userStatisticsLink(c.username)"
+                 :title="qeliTf('Statistics for {}', c.username)" x-text="c.username" data-i18n-skip></a>
               <button type="button" x-show="c.bandwidth_limit_mbps > 0" class="dash-limit" @click="openBw(c)" :disabled="!canOpenBw(c)" :title="limitLabel(c)" :aria-label="limitLabel(c)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="M4 17a8 8 0 1 1 16 0M12 17l4-5M4 17h2m12 0h2"/></svg>
               </button>
@@ -213,6 +227,12 @@
             <td class="tbl-td text-right text-xs" :class="(c.dropped||0) > 0 ? 'text-amber-400' : 'text-slate-600'" x-text="c.dropped || 0" role="cell" data-label="Drop"></td>
             <td class="tbl-td record-actions record-icon-actions text-right" role="cell" data-label="Actions">
               <div class="row-action-buttons flex items-center justify-end gap-1.5">
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost qeli-row-icon"
+                        x-show="hasTcpDetails(c)" @click="openTcpDetails(c)" aria-haspopup="dialog"
+                        :title="qeliTf('TCP diagnostics for {}', c.username)" :aria-label="qeliTf('TCP diagnostics for {}', c.username)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
+                  <span class="record-action-text" aria-hidden="true">TCP session diagnostics</span>
+                </button>
                 <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning qeli-row-icon" @click="openBw(c)" :disabled="!canOpenBw(c)" title="Set bandwidth" aria-label="Set bandwidth">
                   <span class="qeli-icon qeli-icon-bolt w-3 h-3" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">Set bandwidth</span>
                 </button>
@@ -229,17 +249,9 @@
 
     <div x-show="showSessionFooter" x-cloak class="qeli-pagination dash-pagination">
       <span x-show="showSessionRange" class="qeli-page-range" x-text="pageRangeLabel"></span>
-      <div class="qeli-pagination-controls ml-auto">
-        <select class="inp inp-compact inp-fit dui-select dui-select-sm"
-                x-show="matchingCount > 25" aria-label="Rows per page" x-model.number="pageSize" @change="resetPage()">
-          <option value="25">25 rows</option>
-          <option value="50">50 rows</option>
-          <option value="100">100 rows</option>
-        </select>
-        <div class="qeli-page-nav dash-page-buttons" x-show="pageCount > 1"><button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" @click="setPage(page - 1)" :disabled="safePage <= 1"></button>
-        <span class="qeli-page-number" role="status" x-text="pageLabel" data-i18n-skip></span>
-        <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" @click="setPage(page + 1)" :disabled="safePage >= pageCount"></button></div>
-      </div>
+      <div class="qeli-page-nav dash-page-buttons" x-show="pageCount > 1"><button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" @click="setPage(page - 1)" :disabled="safePage <= 1"></button>
+      <span class="qeli-page-number" role="status" x-text="pageLabel" data-i18n-skip></span>
+      <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" @click="setPage(page + 1)" :disabled="safePage >= pageCount"></button></div>
     </div>
     </div>
     <div x-show="connectionView === 'outbound'" :aria-busy="outboundLoading" x-cloak>
@@ -897,7 +909,7 @@ function dashboard() {
       return this.pageCount > 1 || (this.inboundFresh && (this.sessionCountLabel === '—' && !this.loading ||
         (this.sessionFilterActive && this.matchingCount !== this.totalClients)));
     },
-    get showSessionFooter() { return this.loaded && this.matchingCount > 0 && (this.showSessionRange || this.matchingCount > 25); },
+    get showSessionFooter() { return this.loaded && this.matchingCount > 0 && this.showSessionRange; },
     get pageRangeLabel() {
       if (this.pageCount > 1) return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.matchingCount + ' sessions';
       return this.sessionFilterActive ? qeliTf('Matching sessions: {}',this.matchingCount) : qeliTf('Sessions: {}',this.matchingCount);

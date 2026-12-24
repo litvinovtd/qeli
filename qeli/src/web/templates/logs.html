@@ -9,8 +9,12 @@
     <div class="qeli-section-head mb-3">
       <h2 id="operations-title">Journal entries</h2>
       <div class="panel-toolbar panel-filters operations-toolbar">
-        <input type="search" class="inp inp-compact panel-search dui-input dui-input-sm" x-model="operationFilter" @input="operationPage = 1"
-               placeholder="Search actions…" aria-label="Search actions…">
+        <div class="qeli-search panel-search">
+          <input type="search" class="inp inp-compact dui-input dui-input-sm" x-model="operationFilter" @input="operationPage = 1"
+                 placeholder="Search actions…" aria-label="Search actions…">
+          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+        </div>
+        <select x-show="filteredOperations.length > 25" class="qeli-page-size inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="operationPageSize" @change="operationPage = 1"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
       <button type="button" class="btn btn-ghost btn-sm ml-auto dui-btn dui-btn-sm dui-btn-ghost" @click="loadOperations()" :disabled="operationsLoading">
         <div x-show="operationsLoading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
         <span x-show="!operationsLoading" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
@@ -58,13 +62,10 @@
       </ul>
       <div x-show="filteredOperations.length > 0" class="qeli-pagination qeli-list-pagination">
         <span class="qeli-page-range" x-text="operationRangeLabel" data-i18n-skip></span>
-        <div class="qeli-pagination-controls">
-          <select x-show="filteredOperations.length > 25" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="operationPageSize" @change="operationPage = 1"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
-          <div class="qeli-page-nav" x-show="operationPageCount > 1" role="navigation" aria-label="Administrative actions pages">
+        <div class="qeli-page-nav" x-show="operationPageCount > 1" role="navigation" aria-label="Administrative actions pages">
           <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" @click="setOperationPage(safeOperationPage - 1)" :disabled="safeOperationPage <= 1"></button>
           <span class="qeli-page-number" role="status" x-text="operationPageLabel" data-i18n-skip></span>
           <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" @click="setOperationPage(safeOperationPage + 1)" :disabled="safeOperationPage >= operationPageCount"></button>
-          </div>
         </div>
       </div>
       <p class="qeli-context-note px-2 pb-2">The journal keeps up to 200 recent actions. Details are available for newly recorded changes.</p>
@@ -75,8 +76,11 @@
   <!-- Toolbar -->
   <div class="panel-toolbar panel-filters mb-4">
     <div class="panel-filter-fields">
-      <input class="inp inp-compact panel-search dui-input dui-input-sm" type="search" x-model="search"
-             @input="applyFilter()" placeholder="Search logs…" aria-label="Search logs…">
+      <div class="qeli-search panel-search">
+        <input class="inp inp-compact dui-input dui-input-sm" type="search" x-model="search"
+               @input="applyFilter()" placeholder="Search logs…" aria-label="Search logs…">
+        <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+      </div>
       <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Line limit" x-model.number="maxLines" @change="load()">
         <option value="100">100 lines</option>
         <option value="200">200 lines</option>
@@ -90,7 +94,7 @@
           @click="[autoRefresh = !autoRefresh, handleAutoRefresh()]"></button>
         Auto-refresh
       </label>
-      <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
+      <button type="button" x-show="!autoRefresh" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
         <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
         <span x-show="!loading" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
         Refresh

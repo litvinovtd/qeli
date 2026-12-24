@@ -27,9 +27,12 @@
   </div>
 
   <div class="panel-toolbar panel-filters mb-3">
-    <input class="inp inp-compact panel-search dui-input dui-input-sm" type="search"
-           placeholder="Search users…" aria-label="Search users…" x-model="search"
-           @input.debounce.200ms="[page = 1, refreshUserView()]">
+    <div class="qeli-search panel-search">
+      <input class="inp inp-compact dui-input dui-input-sm" type="search"
+             placeholder="Search users…" aria-label="Search users…" x-model="search"
+             @input.debounce.200ms="[page = 1, refreshUserView()]">
+      <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+    </div>
     <select class="inp inp-compact inp-fit dui-select dui-select-sm"
             aria-label="Filter by state" x-model="statusFilter" @change="[page = 1, refreshUserView()]">
       <option value="">All statuses</option>
@@ -79,6 +82,7 @@
       <option value="created_desc">Newest users</option>
       <option value="created_asc">Oldest users</option>
     </select>
+    <select x-show="filteredUsers.length > 25" class="qeli-page-size inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="pageSize" @change="page = 1"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
     <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost users-recent-sort" :aria-pressed="sortMode === 'lastseen_desc'" @click="sortRecentlySeen()"><span aria-hidden="true">⇅</span><span>Recently seen</span></button>
   </div>
 
@@ -123,7 +127,8 @@
           <tr role="row">
             <td class="tbl-td record-selection" role="cell"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" :aria-label="qeliTf('Select user {}', u.username)" :checked="selected.includes(u.username)" @change="toggleSel(u.username)"></td>
             <td class="tbl-td record-title" role="cell" data-label="Username">
-              <div class="font-semibold text-white" x-text="u.username"></div>
+              <a class="qeli-link qeli-cell-link" :href="userStatisticsLink(u.username)"
+                 :title="qeliTf('Statistics for {}', u.username)" x-text="u.username" data-i18n-skip></a>
             </td>
             <td class="tbl-td" role="cell" data-label="Status">
               <span class="badge users-status-badge dui-badge dui-badge-sm"
@@ -230,13 +235,10 @@
 
     <div x-show="filteredUsers.length > 0" class="qeli-pagination qeli-list-pagination">
       <span class="qeli-page-range" x-text="pageRangeLabel"></span>
-      <div class="qeli-pagination-controls">
-        <select x-show="filteredUsers.length > 25" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="pageSize" @change="page = 1"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
-        <div x-show="pageCount > 1" class="qeli-page-nav">
+      <div x-show="pageCount > 1" class="qeli-page-nav">
         <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" @click="setPage(page - 1)" :disabled="safePage <= 1"></button>
         <span class="qeli-page-number" role="status" x-text="pageLabel" data-i18n-skip></span>
         <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" @click="setPage(page + 1)" :disabled="safePage >= pageCount"></button>
-        </div>
       </div>
     </div>
   </div>
@@ -718,7 +720,7 @@
           <div>
             <label for="share-uri" class="field-label">qeli:// link</label>
             <div class="flex gap-2">
-              <input id="share-uri" class="inp flex-1 min-w-0 font-mono text-xs dui-input dui-input-sm" type="text" readonly x-ref="shareUri" :value="share.uri" @focus="$event.target.select()">
+              <input id="share-uri" class="inp inp-compact flex-1 min-w-0 font-mono text-xs dui-input dui-input-sm" type="text" readonly x-ref="shareUri" :value="share.uri" @focus="$event.target.select()">
               <button type="button" class="btn btn-ghost btn-copy btn-copy-field dui-btn dui-btn-sm dui-btn-ghost" @click="copyUri()" title="Copy link" aria-label="Copy link"></button>
             </div>
             <p x-show="share.qr" class="text-xs text-slate-500 mt-1.5">Scan the QR with the qeli app, or paste the link to import the profile.</p>

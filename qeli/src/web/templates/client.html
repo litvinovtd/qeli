@@ -245,7 +245,7 @@
           <label class="field-label">Profile name <span class="field-desc font-normal">(optional)</span></label>
           <input x-model="importName" class="inp dui-input dui-input-sm" placeholder="auto from the link">
         </div>
-        <label class="flex items-start gap-2 text-sm"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="importGateway"><span>Full tunnel for this server</span></label>
+        <label class="flex items-center gap-2 text-sm"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="importGateway"><span>Full tunnel for this server</span></label>
         <p class="text-xs text-amber-400" x-show="importGateway">All traffic from this host will use the VPN. Connecting can interrupt SSH and access to this panel.</p>
         <p class="text-xs text-slate-400" x-show="!importGateway">Split tunnel: no default route is added. Server routes may still be accepted.</p>
       </div>

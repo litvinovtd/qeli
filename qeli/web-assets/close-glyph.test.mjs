@@ -48,12 +48,12 @@ test('all panel close and field-removal controls use the shared icon without siz
   assert.match(read('../src/web/templates/dashboard.html'),/x-text="'×' \+ c\.streams"/);
 });
 
-test('native search clearing and toast errors reuse the same silhouette',()=>{
+test('search clearing and toast errors reuse the same silhouette',()=>{
   for(const css of [read('./input.css'),read('../src/web/assets/app.css')]){
-    const rule=css.match(/\.inp\[type=search\]::-webkit-search-cancel-button\s*\{([^}]+)\}/);
+    const rule=css.match(/\.qeli-search-clear::?before\s*\{([^}]+)\}/);
     assert.ok(rule);
     assert.match(rule[1],/mask:\s*var\(--qeli-close-glyph\)/);
-    assert.match(rule[1],/background-color:\s*var\(--txt-mut\)/);
+    assert.match(css,/::-webkit-search-cancel-button\s*\{\s*display:\s*none/);
   }
   const layout=read('../src/web/templates/layout.html');
   assert.match(layout,/x-show="toast.type === 'error'" class="qeli-icon qeli-icon-close"/);

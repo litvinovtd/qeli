@@ -189,6 +189,7 @@
   <section x-show="reportTab==='users' && !historyOpen && statsData" x-cloak>
     <div>
       <div class="qeli-section-head user-stats-table-heading">
+
         <div class="qeli-section-title"><h3>Traffic report</h3><span class="qeli-section-meta" x-text="statsTableCount" data-i18n-skip></span><span x-show="statsLoadedMode!=='users'" class="qeli-section-meta" x-text="statsReportBucketLabel"></span></div>
         <button type="button" class="qeli-report-download" :aria-busy="statsExportLoading" :disabled="statsLoading || statsExportLoading || statsCustomDirty || !!statsError" @click="exportUserStatistics()">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
@@ -203,9 +204,13 @@
         </div>
         <div class="panel-toolbar panel-filters user-stats-filters">
           <select x-show="statsMode!=='users'" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Report grouping" x-model="statsGroup" @change="changeStatsTable()"><option value="auto">Automatic grouping</option><option value="hour" :disabled="statsPeriod!=='1'">Hourly</option><option value="day">Daily</option><option value="week">Weekly</option><option value="month">Monthly</option></select>
-          <input x-show="statsMode!=='periods'" type="search" class="inp inp-compact panel-search dui-input dui-input-sm" placeholder="Search users…" aria-label="Search users…" maxlength="256" x-model="statsSearch" @input.debounce.250ms="changeStatsTable()">
+          <div class="qeli-search panel-search" x-show="statsMode!=='periods'">
+            <input type="search" class="inp inp-compact dui-input dui-input-sm" placeholder="Search users…" aria-label="Search users…" maxlength="256" x-model="statsSearch" @input.debounce.250ms="changeStatsTable()">
+            <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+          </div>
           <select x-show="statsMode==='users'" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter recorded activity" x-model="statsFilter" @change="changeStatsTable()"><option value="all">All users</option><option value="recorded">Recorded activity</option></select>
           <select class="inp inp-compact inp-fit dui-select dui-select-sm users-mobile-sort" aria-label="Sort by" x-model="statsSort" @change="changeStatsTable()"><option value="period_desc" :disabled="statsMode==='users'">Newest period first</option><option value="period_asc" :disabled="statsMode==='users'">Oldest period first</option><option value="traffic_desc">Most traffic</option><option value="traffic_asc">Least traffic</option><option value="username_asc" :disabled="statsMode==='periods'">Username A–Z</option><option value="username_desc" :disabled="statsMode==='periods'">Username Z–A</option><option value="sessions_desc">Most sessions</option><option value="sessions_asc">Fewest sessions</option><option value="duration_desc">Longest session duration</option><option value="duration_asc">Shortest session duration</option><option value="down_desc">Most sent to clients</option><option value="up_desc">Most received from clients</option></select>
+          <select x-show="statsPagination" class="qeli-page-size inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="statsPageSize" @change="changeStatsTable()"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
         </div>
       </div>
       <p x-show="statsExportError" class="qeli-caption qeli-tone-warning" role="alert" x-text="qeliT(statsExportError)"></p>
@@ -231,10 +236,8 @@
             <td class="tbl-td text-right" role="cell" data-label="Session duration" x-text="statsDuration(row.duration_secs)"></td>
           </tr></template></tbody>
         </table></div>
-        <div class="qeli-pagination" x-show="statsPagination"><span class="qeli-page-range" x-text="statsPageRange" data-i18n-skip></span>
-          <div class="qeli-pagination-controls"><select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="statsPageSize" @change="changeStatsTable()"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
-            <div class="qeli-page-nav" x-show="statsPages > 1"><button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="statsLoading || statsPage<=1" @click="setStatsPage(-1)"></button><span class="qeli-page-number" role="status" x-text="statsPageLabel" data-i18n-skip></span><button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="statsLoading || statsPage>=statsPages" @click="setStatsPage(1)"></button></div>
-          </div>
+        <div class="qeli-pagination" x-show="statsPages > 1"><span class="qeli-page-range" x-text="statsPageRange" data-i18n-skip></span>
+        <div class="qeli-page-nav"><button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="statsLoading || statsPage<=1" @click="setStatsPage(-1)"></button><span class="qeli-page-number" role="status" x-text="statsPageLabel" data-i18n-skip></span><button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="statsLoading || statsPage>=statsPages" @click="setStatsPage(1)"></button></div>
         </div>
       </div>
     </div>
@@ -253,7 +256,8 @@
         <button type="button" class="qeli-tab" :aria-pressed="profileMode==='periods'" @click="setProfileMode('periods')">By period</button>
         <button type="button" class="qeli-tab" :aria-pressed="profileMode==='sessions'" @click="setProfileMode('sessions')">Sessions</button>
       </div>
-        </div>
+      <select x-show="statsPagination" class="qeli-page-size inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="profilePageSize" @change="filterProfiles()"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
+    </div>
     <p x-show="statsExportError" role="alert" class="qeli-caption qeli-tone-warning" x-text="qeliT(statsExportError)"></p>
     <p x-show="!profileRows.length" class="qeli-empty">No recorded completed sessions for this period.</p>
     <div class="qeli-list-surface" x-show="profileRows.length">
@@ -288,15 +292,12 @@
           </tr></template></tbody>
         </table>
       </div>
-      <div class="qeli-pagination" x-show="statsPagination">
+      <div class="qeli-pagination" x-show="statsPages > 1">
         <span class="qeli-page-range" x-text="statsPageRange"></span>
-        <div class="qeli-pagination-controls">
-          <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="profilePageSize" @change="filterProfiles()"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
-          <div class="qeli-page-nav" x-show="statsPages>1">
-            <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="profilePage<=1" @click="setProfilePage(-1)"></button>
-            <span class="qeli-page-number" role="status" x-text="profilePage+' / '+statsPages" data-i18n-skip></span>
-            <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="profilePage>=statsPages" @click="setProfilePage(1)"></button>
-          </div>
+        <div class="qeli-page-nav">
+          <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="profilePage<=1" @click="setProfilePage(-1)"></button>
+          <span class="qeli-page-number" role="status" x-text="profilePage+' / '+statsPages" data-i18n-skip></span>
+          <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="profilePage>=statsPages" @click="setProfilePage(1)"></button>
         </div>
       </div>
     </div>
@@ -306,6 +307,7 @@
       <div class="qeli-section-head user-stats-table-heading">
         <div class="qeli-section-title"><h3>Completed sessions</h3><span class="qeli-section-meta" x-show="historyIndex" x-text="qeliTf('Records: {}',historyResults.length)"></span></div>
         <span class="qeli-caption" x-show="historyIndex" x-text="historyDurationLabel"></span>
+        <select x-show="historyTotal===null || historyTotal>25" class="qeli-page-size inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="historyPageSize" @change="changeHistoryPageSize()" :disabled="historyLoading || historyIndexLoading"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
       </div>
       <p x-show="!historySessions.length" class="qeli-empty" x-text="qeliT(historyFiltered?'No matching sessions.':'No recorded completed sessions for this period.')"></p>
       <div class="overflow-x-auto" x-show="historySessions.length">
@@ -329,6 +331,7 @@
         <select id="history-traffic-sort" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Sort by" x-model="historyTrafficSort" @change="historyTrafficOffset=0">
           <option value="newest">Newest period first</option><option value="oldest">Oldest period first</option><option value="traffic">Most traffic first</option>
         </select>
+        <select x-show="historyTraffic.length>25" class="qeli-page-size inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="historyTrafficPageSize" @change="historyTrafficOffset=0" :disabled="historyLoading || historyIndexLoading"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
       </div>
       <div class="overflow-x-auto">
         <table class="qeli-table w-full responsive-table responsive-users dui-table dui-table-sm history-table" role="table" aria-label="Sessions" aria-describedby="user-history-time-zone">
@@ -694,7 +697,7 @@ function statisticsPage() {
     get statsHoverLabel(){return this.statsHover?.label||'';},get statsHoverDown(){return this.statsHover?.down||'—';},get statsHoverUp(){return this.statsHover?.up||'—';},
     openStatsUser(row){if(!this.statsData||!row.username)return;const from=this.statsLoadedMode==='user_periods'?row.since:this.statsData.since,to=this.statsLoadedMode==='user_periods'?row.until:this.statsData.until;return this.openUserHistory(row.username,{since:from,until:to,calendar:new URLSearchParams(this.statsAppliedQuery).get('days')!=='1',utcOffset:this.statsZoneKnown?this.statsLoadedOffset:null});},
     historyOpen:false, historyUser:'', historyTab:'traffic', historyDays:7, historyData:null, historySelectedRange:null, historyZoneOffset:null,
-    historyLoading:false, historyError:'', historyOffset:0, historyUntil:null, historyReader:null, historySequence:0,
+    historyLoading:false, historyError:'', historyPageSize:50, historyTrafficPageSize:50, historyOffset:0, historyUntil:null, historyReader:null, historySequence:0,
     get historyRangeLocked(){return !!this.historySelectedRange;},
     historyOriginRange:null, historyPeriod:'7', historyFrom:'', historyTo:'', historyMonth:'', historyClock:null,
     historyProfile:'', historyDuration:'', historySort:'newest', historyTrafficSort:'newest', historyTrafficOffset:0,
@@ -730,17 +733,18 @@ function statisticsPage() {
       if(this.historySort==='traffic')rows.sort((a,b)=>(b.down_bytes+b.up_bytes)-(a.down_bytes+a.up_bytes));
       return rows;
     },
-    get historySessions(){return this.historyIndex?this.historyResults.slice(this.historyOffset,this.historyOffset+50):this.historyData?.sessions||[];},
+    get historySessions(){return this.historyIndex?this.historyResults.slice(this.historyOffset,this.historyOffset+this.historyPageSize):this.historyData?.sessions||[];},
     get historyTrafficAvailable(){return !!this.historyData?.traffic;},
     get historyTrafficRows(){
       const rows=[...this.historyTraffic];
       rows.sort((a,b)=>this.historyTrafficSort==='traffic'?(b.down_bytes+b.up_bytes)-(a.down_bytes+a.up_bytes):this.historyTrafficSort==='oldest'?a.t-b.t:b.t-a.t);
-      return rows.slice(this.historyTrafficOffset,this.historyTrafficOffset+50);
+      return rows.slice(this.historyTrafficOffset,this.historyTrafficOffset+this.historyTrafficPageSize);
     },
     get historyPageOffset(){return this.historyTab==='traffic'?this.historyTrafficOffset:this.historyOffset;},
+    get historyRowsPerPage(){return this.historyTab==='traffic'?this.historyTrafficPageSize:this.historyPageSize;},
     get historyTotal(){return this.historyTab==='traffic'&&this.historyTraffic.length?this.historyTraffic.length:this.historyIndex?this.historyResults.length:null;},
-    get historyHasMore(){return this.historyTotal===null?this.historyData?.has_more===true:this.historyPageOffset+50<this.historyTotal;},
-    get historyPageLabel(){const page=1+Math.floor(this.historyPageOffset/50);return this.historyTotal===null?qeliTf('Page {}',page):page+' / '+Math.ceil(this.historyTotal/50);},
+    get historyHasMore(){return this.historyTotal===null?this.historyData?.has_more===true:this.historyPageOffset+this.historyRowsPerPage<this.historyTotal;},
+    get historyPageLabel(){const page=1+Math.floor(this.historyPageOffset/this.historyRowsPerPage);return this.historyTotal===null?qeliTf('Page {}',page):page+' / '+Math.ceil(this.historyTotal/this.historyRowsPerPage);},
     get historyRecording(){return this.historyData?.recording===true;},
     get historyDurationLabel(){return qeliTf('Session duration: {}',this.statsDuration(this.historyResults.reduce((n,s)=>n+s.ended-s.started,0)));},
     get historyBucket(){const t=this.historyData?.traffic;return t?.bucket||({3600:'hour',86400:'day',604800:'week'}[t?.step_secs]||'day');},
@@ -829,9 +833,13 @@ function statisticsPage() {
       this.historyUntil=this.historySelectedRange?.until??null;this.historyOffset=0;
       return this.loadUserHistory(0);
     },
+    changeHistoryPageSize(){
+      if(this.historyIndex){this.historyOffset=0;return;}
+      return this.loadUserHistory(0);
+    },
     historyPage(direction){
       if(this.historyLoading||this.historyIndexLoading||(direction<0&&this.historyPageOffset===0)||(direction>0&&!this.historyHasMore))return;
-      const offset=Math.max(0,this.historyPageOffset+direction*50);
+      const offset=Math.max(0,this.historyPageOffset+direction*this.historyRowsPerPage);
       if(this.historyTab==='traffic'&&this.historyTraffic.length){this.historyTrafficOffset=offset;return;}
       if(this.historyIndex){this.historyOffset=offset;return;}
       return this.loadUserHistory(offset);
@@ -889,7 +897,7 @@ function statisticsPage() {
       const sequence=++this.historySequence;
       this.historyLoading=true;this.historyError='';if(!offset)this.historyData=null;
       const current=()=>this.historyOpen&&!this.destroyed&&this.historySequence===sequence&&this.historyUser===owner&&this.historyDays===days&&this.historyUntil===until;
-      const query=new URLSearchParams({limit:'50',offset:String(offset),traffic:offset?'false':'true',rollup:'true'});
+      const query=new URLSearchParams({limit:String(this.historyPageSize),offset:String(offset),traffic:offset?'false':'true',rollup:'true'});
       if(this.historySelectedRange){query.set('since',String(this.historySelectedRange.since));if(this.historySelectedRange.calendar)query.set('calendar','true');}else query.set('days',String(days));
       if(until!==null)query.set('until',String(until));
       if(qeliReportOffsetValid(this.historyZoneOffset))query.set('utc_offset_minutes',String(this.historyZoneOffset));

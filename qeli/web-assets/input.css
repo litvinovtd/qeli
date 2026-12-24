@@ -299,10 +299,22 @@ select.inp.inp-fit{ width:var(--qeli-select-fit-width,auto); max-width:100%; fle
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b7a9b' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6'/%3E%3Cpath d='m20 20-4.2-4.2'/%3E%3C/svg%3E");
   background-repeat:no-repeat; background-position:left .6rem center; background-size:.9rem;
 }
-.inp[type=search]::-webkit-search-cancel-button{
-  -webkit-appearance:none; appearance:none; width:1rem; height:1rem; cursor:pointer; opacity:.75;
-  background-color:var(--txt-mut); mask:var(--qeli-close-glyph) center/contain no-repeat;
+.qeli-search{ position:relative; min-width:0; max-width:100%; }
+.qeli-search > .inp[type=search]{ width:100%; padding-inline-end:2rem; }
+.qeli-search > .inp[type=search]::-webkit-search-cancel-button{ display:none; }
+.qeli-search-clear{
+  position:absolute; inset-block:0; inset-inline-end:1px; width:1.9rem;
+  display:grid; place-items:center; background:transparent; color:var(--txt-mut);
+  border:0; padding:0; cursor:pointer;
 }
+.qeli-search-clear::before{
+  content:""; width:1rem; height:1rem; background:currentColor;
+  mask:var(--qeli-close-glyph) center/contain no-repeat;
+}
+.qeli-search-clear:hover{ color:var(--blue-2); }
+.qeli-search-clear:focus-visible{ outline:2px solid var(--blue); outline-offset:-3px; border-radius:var(--qeli-field-radius); }
+.qeli-search > input:is(:placeholder-shown,:disabled,:read-only) + .qeli-search-clear{ display:none; }
+.panel-toolbar > .qeli-search:not(.panel-search){ flex:1 1 14rem; }
 .code-editor{ width:100%; min-height:calc(100vh - 300px); padding:16px; display:block; resize:vertical; tab-size:2;
   background:var(--log-bg); color:var(--txt); border:1px solid var(--line); outline:none;
   font-family:'JetBrains Mono','Fira Code',monospace; font-size:12.5px; line-height:1.6; }
@@ -404,14 +416,12 @@ select.inp.inp-fit{ width:var(--qeli-select-fit-width,auto); max-width:100%; fle
 /* ── badges ── */
 .badge{ gap:4px; font-size:.7rem; font-weight:600; }
 .log-level-filter{
-  border:1px solid transparent; opacity:.72; cursor:pointer;
-  transition:opacity .15s,border-color .15s,box-shadow .15s,transform .15s;
+  cursor:pointer;
+  transition:border-color .15s,box-shadow .15s,transform .15s;
 }
-.log-level-filter:hover:not(:disabled){ opacity:1; transform:translateY(-1px); }
-.log-level-filter[aria-pressed=true]{ opacity:1; border-color:currentColor; box-shadow:inset 0 0 0 1px currentColor; }
+.log-level-filter:hover:not(:disabled){ transform:translateY(-1px); }
 .log-level-filter:focus-visible{ outline:2px solid var(--blue); outline-offset:2px; }
-.log-level-filter:disabled{ opacity:.32; cursor:default; }
-.log-level-filter-all{ background:rgba(120,150,210,.1); color:var(--txt-mut); }
+.log-level-filter:disabled{ cursor:default; }
 
 /* Persistent server identity in the shared topbar. Truncation keeps long FQDNs
    from displacing the right-hand status controls; the full value remains in the
@@ -834,7 +844,8 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
   display:flex; align-items:center; justify-content:space-between;
   flex-wrap:wrap; gap:.75rem 1rem; margin-bottom:1rem;
 }
-.api-base{ display:flex; align-items:center; flex-wrap:wrap; gap:.45rem .6rem; min-width:0; color:var(--txt-mut); }
+.api-base{ display:flex; align-items:baseline; flex-wrap:wrap; gap:.45rem .6rem; min-width:0; color:var(--txt-mut); }
+.api-base .btn-copy{ align-self:center; }
 .api-base code{ color:var(--txt); font-size:.8125rem; }
 .api-path{ font-family:var(--api-code-font); overflow-wrap:anywhere; }
 .api-card-head{

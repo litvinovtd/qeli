@@ -331,6 +331,18 @@ async function qeliMayDiscard(dirty, message='Discard unsaved changes?') {
   return !dirty || await qeliConfirm('Discard unsaved changes', message, {danger:true,label:'Discard'});
 }
 function qeliManagedPage(name, model) {
+  // Follow the same filtering and pagination path as keyboard input.
+  function clearSearch(event) {
+    const input = event.currentTarget.previousElementSibling;
+    if (!input?.matches('input[type="search"]') || input.disabled || input.readOnly || !input.value) return;
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+  }
+  model.clearSearch = clearSearch;
+  model.userStatisticsLink = username => 'statistics#history?' + new URLSearchParams({
+    user: username, tab: 'traffic', days: '7'
+  });
   const init=model.init, destroy=model.destroy;
   let unregister=null;
   model.init=function(){

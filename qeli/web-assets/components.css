@@ -36,7 +36,7 @@
 }
 :root :is(.dui-input,.dui-select,.dui-file-input) { height:var(--qeli-field-height); min-height:var(--qeli-field-height); padding-block:0; }
 :root :is(.dui-input.inp-compact,.dui-select.inp-compact),
-:root :is(.panel-filters,.panel-filter-fields,.qeli-pagination-controls) :is(.dui-input,.dui-select) { height:var(--qeli-field-compact-height); min-height:var(--qeli-field-compact-height); padding-block:0; }
+:root :is(.panel-filters,.panel-filter-fields) :is(.dui-input,.dui-select) { height:var(--qeli-field-compact-height); min-height:var(--qeli-field-compact-height); padding-block:0; }
 :root select.dui-select { padding-inline:.65rem 1.8rem; text-align:left; text-align-last:left; }
 :root .dui-input[type=search] { padding-inline-start:1.9rem; }
 :root .dui-textarea { min-height:5rem; height:auto; padding:.55rem .75rem; line-height:1.5; }
@@ -124,8 +124,12 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 :root .dui-badge.log-level-filter {
   --log-level-color:var(--txt-mut);
   height:1.375rem; min-height:1.375rem; padding:0 .5rem; border:1px solid transparent;
-  color:var(--log-level-color); background:color-mix(in srgb,var(--log-level-color) 12%,var(--bg-card));
-  font-size:.7rem; font-weight:600; line-height:1.2; white-space:nowrap;
+  color:color-mix(in srgb,var(--log-level-color) 70%,var(--txt)); background:color-mix(in srgb,var(--log-level-color) 12%,var(--bg-card));
+  font-size:.75rem; font-weight:600; line-height:1.2; white-space:nowrap;
+}
+:root .dui-badge.log-level-filter:disabled {
+  background:color-mix(in srgb,var(--log-level-color) 5%,var(--bg-card));
+  border-color:color-mix(in srgb,var(--log-level-color) 20%,var(--bg-card));
 }
 :root .dui-badge.log-level-filter[data-level=ERROR] { --log-level-color:var(--red); }
 :root .dui-badge.log-level-filter[data-level=WARN] { --log-level-color:var(--amber); }

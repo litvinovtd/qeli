@@ -718,6 +718,10 @@ leak verification are documented in the [IPv6 guide](IPV6.md).
   private rollback snapshot in `/etc/qeli/.config-history` (`0700` directory, `0600` files;
   newest ten retained); **History** validates and restores one while first preserving the
   current file as another snapshot. A restart is still required for data-plane changes.
+  History compares each snapshot to the current INI on disk, showing the current value
+  on the left and the restored value on the right. Secrets are hidden. Expand the first
+  two changes to see the rest of the preview, limited to 32 changes and 12 KiB. Restore
+  replaces the entire file. Reopen history if the file or snapshot changed after review.
 
 Save/restart network preflight runs asynchronously before acquiring the write lock.
 Probes share 15 seconds; after observation, five seconds remain for config-lock admission

@@ -739,7 +739,7 @@ async function main() {
     model.selectedName = 'udp-quic';
     model.workerOk = true;
     const pager = html.indexOf('aria-label="Direct peer pages"');
-    assert(pager >= 0 && pager < html.indexOf('pair in peers.pairs'));
+    assert(pager > html.indexOf('pair in peers.pairs'), 'direct peer navigation follows the list');
     await model.selectPeers();
     assert.equal(model.peerPageRange(), '1–24 / 50');
     await model.peerPage(1);
@@ -2612,9 +2612,29 @@ async function main() {
       let confirm,reply,writes=0,sent;const {model}=readyEditor(false,{qeliConfirm:()=>new Promise(r=>confirm=r),apiFetch:(url,opts)=>{writes++;sent=JSON.parse(opts.body);return new Promise(r=>reply=r);}});const entry={id:'snapshot',revision:'r0',created:1};model.history=[entry];model.historyOpen=true;
       const p=model.restoreHistory(entry);await model.restoreHistory(entry);model.closeHistory();assert(model.historyOpen);assert.equal(model.action,'restore');
       if(when==='review'){model.cfg.logging.level='later';model.dirty=true;}confirm(true);if(when==='POST'){for(let n=0;n<100&&!reply;n++)await Promise.resolve();assert(reply,'fixture request did not start');model.cfg.logging.level='later';model.dirty=true;reply({ok:true,revision:'r2'});}await p;
-      assert.equal(writes,when==='review'?0:1);if(sent)assert.equal(sent.expected_revision,'r1');assert.equal(model.cfg.logging.level,'later');assert(model.dirty);assert.equal(model.action,null);assert.equal(model.historyRestoring,null);
+      assert.equal(writes,when==='review'?0:1);if(sent){assert.equal(sent.expected_revision,'r1');assert.equal(sent.expected_snapshot_revision,'r0');}assert.equal(model.cfg.logging.level,'later');assert(model.dirty);assert.equal(model.action,null);assert.equal(model.historyRestoring,null);
       if(when==='POST')assert(!model.loaded);
     }
+  });
+  await check('history checks the compared revision and distinguishes older servers from identical files',async()=>{
+    const {model,context}=readyEditor();
+    const entry={id:'old.conf',revision:'r0',created:1};
+    context.apiFetch=async()=>({ok:true,current_revision:'other',entries:[entry]});
+    assert.equal(await model.openHistory(),false);
+    assert(model.historyError);
+    assert(model.historyStale);
+    context.apiFetch=async url=>url==='api/config/history'
+      ? {ok:true,current_revision:'other',entries:[entry]} : configRead('other');
+    assert(await model.reloadHistory());
+    assert.equal(model.revision,'other');
+    assert(!model.historyStale);
+    context.apiFetch=async()=>({ok:true,entries:[entry]});
+    assert(await model.openHistory());
+    assert.equal(model.historyNotice(entry),'Comparison unavailable');
+    assert.equal(model.historyNotice({details:{changes:[]}}),'File differs, but no parameter changes were detected');
+    model.history[0].identical=true;
+    assert.equal(await model.restoreHistory(model.history[0]),false);
+    assert.equal(model.historyNotice(model.history[0]),'Matches the current file');
   });
   await check('history clean restore refreshes canonical config and preserves restart requirement',async()=>{
     const {model,context}=readyEditor(false);const entry={id:'snapshot',revision:'r0',created:1};model.history=[entry];model.historyOpen=true;

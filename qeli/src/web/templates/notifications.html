@@ -1,4 +1,4 @@
-<div class="notify-page" x-data="notificationsPage" @qeli-language-change.window="languageChanged()" x-cloak>
+<div class="notify-page" x-data="notificationsPage" @qeli-language-change.window="languageChanged()" @qeli-status-refresh-change.window="deliveryCadenceChanged($event.detail)" x-cloak>
   <p class="qeli-empty" x-show="loading && !loaded" role="status">Loading notification settings…</p>
   <div class="qeli-notice notify-notice" data-kind="error" x-show="loadFailed" role="alert">
     <div>
@@ -165,7 +165,7 @@
     <p class="notify-save-error" role="alert" x-show="saveError && !loadFailed" x-text="translate(saveError)" data-i18n-skip></p>
   </div>
 
-  <section class="qeli-list-surface notify-history" aria-labelledby="delivery-status-title" x-init="loadDeliveryHistory()">
+  <section class="qeli-list-surface notify-history" aria-labelledby="delivery-status-title" x-init="startDeliveryHistory()">
     <header class="notify-history-head qeli-section-head">
       <h2 id="delivery-status-title">Delivery history</h2>
       <div class="panel-toolbar">
@@ -174,11 +174,10 @@
           <option value="telegram">Telegram</option>
           <option value="webhook">Webhook</option>
         </select>
-        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="loadDeliveryHistory()" :disabled="deliveryLoading">Refresh</button>
       </div>
     </header>
     <div class="notify-history-info">
-      <p x-show="deliveryLoading" role="status">Loading…</p>
+      <p x-show="deliveryLoading && !deliveryHistory" role="status">Loading…</p>
       <p class="text-red-400" x-show="deliveryError" role="alert" x-text="translate(deliveryError)" data-i18n-skip></p>
       <p x-show="deliveryUpdatedAt" class="qeli-caption qeli-muted" x-text="deliverySnapshotLabel()" data-i18n-skip></p>
       <p x-show="workerHistoryUnavailable">Worker delivery history is unavailable.</p>
@@ -189,7 +188,7 @@
       <p x-show="discardedLogMessages()">
         <span>Dropped log messages</span> <strong x-text="discardedLogMessages()" data-i18n-skip></strong>
       </p>
-      <p x-show="deliveryHistory && !deliveryLoading && !deliveryError && !workerHistoryUnavailable && !deliveryRows.length">No deliveries recorded for this selection.</p>
+      <p x-show="deliveryHistory && !deliveryError && !workerHistoryUnavailable && !deliveryRows.length">No deliveries recorded for this selection.</p>
     </div>
     <table class="qeli-table notify-history-table responsive-table dui-table dui-table-sm" role="table" aria-labelledby="delivery-status-title" x-show="deliveryRows.length">
       <thead>
@@ -241,7 +240,7 @@ function notificationsPage() {
     destroyed: false,
     busy: false,
     deliveryHistory: null, deliveryLoading: false, deliveryRefreshPending: false, deliveryError: '', deliveryChannel: 'all',
-    deliveryUpdatedAt: 0,
+    deliveryUpdatedAt: 0, deliveryTimer: null,
     testingTg: false,
     testingWh: false,
     resultTg: null,
@@ -261,6 +260,8 @@ function notificationsPage() {
 
     destroy() {
       this.destroyed = true;
+      qeliStopPoll(this.deliveryTimer);
+      this.deliveryTimer = null;
     },
     hasUnsavedChanges() { return this.dirty || this.busy; },
     canEdit() { return this.loaded && !this.loading && !this.loadFailed && !this.destroyed; },
@@ -312,6 +313,15 @@ function notificationsPage() {
     deliveryBadge(result) {
       return result === 'delivered' ? 'badge-on' : result === 'discarded' ? 'badge-off' : 'badge-red';
     },
+    startDeliveryHistory() {
+      if (this.destroyed || this.deliveryTimer) return;
+      this.deliveryTimer = qeliPoll(async () => {
+        await this.loadDeliveryHistory();
+        return !this.deliveryError;
+      }, qeliStatusRefreshMs());
+      return this.loadDeliveryHistory();
+    },
+    deliveryCadenceChanged(ms) { this.deliveryTimer?.setCadence(ms); },
     async loadDeliveryHistory(afterDelivery = false) {
       if (this.destroyed) return;
       if (this.deliveryLoading) {

@@ -1105,12 +1105,9 @@
       "Time online": "В сети",
       "History refresh failed. Showing previously loaded data.": "Не удалось обновить историю. Показаны ранее загруженные данные.",
       "History range: {} – {}": "Период: {} – {}",
-      "Recorded completed sessions only. Sessions already active when recording starts and interruptions may be missing.": "Только записанные завершённые сессии. Подключения, активные при включении записи, и данные за время сбоев могут отсутствовать.",
       "Session recording is not confirmed. History may be incomplete.": "Запись сессий не подтверждена. История может быть неполной.",
-      "Session recording observed since: {}": "Запись сессий наблюдается с: {}",
       "Known missed sessions (all users): {}": "Известные пропущенные сессии (все пользователи): {}",
       "Known missed sessions: {}": "Известные пропущенные сессии: {}",
-      "Last recording interruption: {} – {}": "Последний перерыв записи: {} – {}",
       "No recorded completed sessions for this period.": "Нет записанных завершённых сессий за этот период.",
       "Statistics settings changed. Reload before saving.": "Настройки статистики изменены другим администратором. Загрузите актуальные настройки и проверьте их перед сохранением.",
       "Statistics settings revision required. Reload before saving.": "Не удалось подтвердить версию настроек статистики. Загрузите настройки заново.",
@@ -1125,7 +1122,6 @@
       "Recording is disabled. Previously recorded history remains available.": "Запись выключена. Ранее сохранённая история остаётся доступной.",
       "Traffic rollups are not available on this server.": "Агрегированная статистика трафика недоступна на этом сервере.",
       "No recorded traffic for this period.": "Нет записей трафика за этот период.",
-      "Observed traffic only. Missing intervals and counter resets may make history incomplete. Accounting and quotas are unchanged.": "Только зафиксированный трафик. Пропуски и сбросы счётчиков могут делать историю неполной. Учёт и квоты не изменяются.",
       "Counter discontinuities: {}": "Разрывы счётчиков: {}",
       "Completed sessions only. Active sessions are shown on the dashboard.": "Только завершённые сессии. Активные подключения показаны на дашборде.",
       "No completed sessions for this period.": "Нет завершённых сессий за этот период.",
@@ -1712,6 +1708,18 @@
       'Planned — has no effect yet': 'Запланировано — пока не действует',
       'Restore a private snapshot created before a panel save': 'Восстановить приватный снимок, созданный перед сохранением панели',
       'Configuration history': 'История конфигурации',
+      'The last ten snapshots are saved before panel writes. Values show the current file → the selected snapshot.':
+        'Сохраняются десять последних снимков перед записью из панели. Значения: сейчас → после восстановления.',
+      'Matches the current file': 'Совпадает с текущей конфигурацией',
+      'Comparison unavailable': 'Сравнение недоступно',
+      'File differs, but no parameter changes were detected': 'Файл отличается, но изменений параметров не обнаружено',
+      'Only part of the changes is shown. Restoring replaces the entire file.':
+        'Показана только часть изменений. При восстановлении файл заменяется целиком.',
+      'The configuration has changed. Reload it before restoring a snapshot.':
+        'Конфигурация изменилась. Перезагрузите её перед восстановлением снимка.',
+      'The snapshot changed. Reopen configuration history before restoring.':
+        'Снимок изменился. Откройте историю конфигурации заново перед восстановлением.',
+      'Show less': 'Свернуть',
       'Private snapshots created before panel writes; newest ten are retained.':
         'Приватные снимки создаются перед записью из панели; сохраняются десять последних.',
       'Loading history…': 'Загрузка истории…',
@@ -2263,7 +2271,7 @@
       'Paste INI config': 'Вставить INI-конфиг',
       'Add manually': 'Добавить вручную',
       'Outbound connections: this box dials out to other qeli servers (a client role). Add one by importing a qeli:// link, filling the form, or pasting a full INI config, then Connect.':
-        'Исходящие подключения: этот узел сам дозванивается до других qeli-серверов (роль клиента). Добавьте профиль импортом qeli://-ссылки, через форму или вставкой полного INI-конфига, затем нажмите «Подключить».',
+        'Исходящие подключения: этот узел сам соединяется с другими qeli-серверов (роль клиента). Добавьте профиль импортом qeli://-ссылки, через форму или вставкой полного INI-конфига, затем нажмите «Подключить».',
       'No client profiles yet — Import a qeli:// link or Add one manually.':
         'Профилей пока нет — импортируйте qeli://-ссылку или добавьте вручную.',
       'Server': 'Сервер',
@@ -2387,6 +2395,7 @@
       '500 lines': '500 строк',
       '1000 lines': '1000 строк',
       'Clear': 'Очистить',
+      'Clear search': 'Очистить поиск',
       'Set data cap / expiry': 'Задать лимит / срок',
       'Reset usage counter': 'Сбросить счётчик',
       'Reset usage': 'Сброс счётчика',

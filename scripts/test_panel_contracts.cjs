@@ -20,7 +20,8 @@ async function main() {
     assert.equal(model.showSessionRange,true);assert.equal(model.showSessionFooter,true);assert.equal(model.pageRangeLabel,'Matching sessions: 1');
     model.clientCount=1;assert.equal(model.showSessionFooter,false);
     model.search='';model.clientCount=30;model.matchingCount=30;
-    assert.equal(model.showSessionRange,false);assert.equal(model.showSessionFooter,true,'keep page-size selector');
+    assert.equal(model.showSessionRange,false);assert.equal(model.showSessionFooter,false,'page-size selector belongs above the table');
+    assert(html.indexOf('aria-label="Rows per page"')<html.indexOf('class="qeli-pagination dash-pagination"'));
     model.loadedPageSize=25;model.clients=Array(25).fill({});
     assert.equal(model.showSessionRange,true);assert.equal(model.pageRangeLabel,'Showing 1–25 of 30 sessions');
     model.matchingCount=1;model.clientCount=1;model.loadedPageSize=50;model.statusFresh=false;
@@ -251,6 +252,29 @@ async function main() {
     const container={scrollTop:100,scrollHeight:1000,clientHeight:250};
     context.document.getElementById=()=>container;
     assert(!model.isFollowingLog());container.scrollTop=740;assert(model.isFollowingLog());
+  });
+  await check('notification history polls independently of settings and stops when the page closes', async () => {
+    const reads=[];
+    let tick,delay,stopped=false;
+    const {model,context,html}=component('notifications.html','notificationsPage',{
+      apiFetch:async url=>{reads.push(url);return {ok:true,supervisor:{},worker:{}};},
+    });
+    context.qeliPoll=(read,ms)=>{
+      tick=read;delay=ms;
+      return {setCadence(next){delay=next;},stop(){stopped=true;}};
+    };
+    model.cfg.server_name='unsaved draft';
+    await model.startDeliveryHistory();
+    assert.equal(delay,context.qeliStatusRefreshMs());
+    model.deliveryCadenceChanged(15000);
+    assert.equal(delay,15000);
+    assert.equal(await tick(),true);
+    assert.deepEqual(reads,['api/notify/deliveries','api/notify/deliveries']);
+    assert.equal(model.cfg.server_name,'unsaved draft');
+    assert(!html.includes('@click="loadDeliveryHistory()"'));
+    model.destroy();
+    assert(stopped);
+    assert.equal(model.deliveryTimer,null);
   });
   await check('notification delivery failure keeps the last snapshot explicitly outdated', async () => {
     const {model,context,html}=component('notifications.html','notificationsPage',{apiFetch:async()=>({ok:true,supervisor:{telegram:{recent:[]}},worker:null})});

@@ -124,7 +124,7 @@
           <div>
             <label class="block text-xs font-medium mb-1" style="color:var(--txt-mut)">REALITY short_id <span style="color:var(--txt-dim)">— set reality_sid to this on every client</span></label>
             <div class="flex gap-2">
-              <input class="inp flex-1 font-mono text-xs dui-input dui-input-sm" readonly :value="qs.done.sid" @focus="$event.target.select()">
+              <input class="inp inp-compact flex-1 font-mono text-xs dui-input dui-input-sm" readonly :value="qs.done.sid" @focus="$event.target.select()">
               <button type="button" class="btn btn-ghost btn-copy qeli-field-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copy(qs.done.sid)" title="Copy short ID" aria-label="Copy short ID"></button>
             </div>
           </div>
@@ -133,7 +133,7 @@
           <div>
             <label class="block text-xs font-medium mb-1" style="color:var(--txt-mut)">obfs pre-shared key <span style="color:var(--txt-dim)">— set obfs_key to this on every client</span></label>
             <div class="flex gap-2">
-              <input class="inp flex-1 font-mono text-xs dui-input dui-input-sm" readonly :value="qs.done.obfsKey" @focus="$event.target.select()">
+              <input class="inp inp-compact flex-1 font-mono text-xs dui-input dui-input-sm" readonly :value="qs.done.obfsKey" @focus="$event.target.select()">
               <button type="button" class="btn btn-ghost btn-copy qeli-field-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copy(qs.done.obfsKey)" title="Copy obfuscation key" aria-label="Copy obfuscation key"></button>
             </div>
           </div>

@@ -3036,7 +3036,7 @@ fn valid_history_id(id: &str) -> bool {
         && id != ".conf"
 }
 
-fn read_config_history_entries(dir: &FsPath) -> Result<Vec<Value>, String> {
+fn read_config_history_entries(dir: &FsPath, current: &str) -> Result<Vec<Value>, String> {
     match std::fs::symlink_metadata(dir) {
         Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
             return Err("config history path is not a real directory".to_string());
@@ -3045,7 +3045,7 @@ fn read_config_history_entries(dir: &FsPath) -> Result<Vec<Value>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(format!("inspect config history {}: {error}", dir.display())),
     }
-    let mut entries = Vec::new();
+    let mut snapshots = Vec::new();
     for entry in std::fs::read_dir(dir)
         .map_err(|error| format!("read config history {}: {error}", dir.display()))?
     {
@@ -3061,21 +3061,35 @@ fn read_config_history_entries(dir: &FsPath) -> Result<Vec<Value>, String> {
         if !kind.is_file() || kind.is_symlink() {
             continue;
         }
-        let raw = read_config_text(entry.path())
-            .map_err(|error| format!("read config history entry {id}: {error}"))?;
         let created = id
             .split('-')
             .next()
             .and_then(|part| part.parse::<u64>().ok())
             .unwrap_or(0);
+        snapshots.push((created, id, entry.path()));
+    }
+    snapshots.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut entries = Vec::new();
+    for (created, id, path) in snapshots.into_iter().take(CONFIG_HISTORY_KEEP) {
+        let raw = read_config_text(path)
+            .map_err(|error| format!("read config history entry {id}: {error}"))?;
+        // Compare the actual files, not the next snapshot: pre-save snapshots can
+        // be missing, and several writes can share the same timestamp.
+        let identical = raw == current;
+        let details = if identical {
+            Default::default()
+        } else {
+            super::super::audit::changes::diff(current, &raw)
+        };
         entries.push(json!({
             "id": id,
             "created": created,
             "bytes": raw.len(),
             "revision": config_revision(&raw),
+            "identical": identical,
+            "details": details,
         }));
     }
-    entries.sort_by(|a, b| b["created"].as_u64().cmp(&a["created"].as_u64()));
     Ok(entries)
 }
 
@@ -3096,11 +3110,26 @@ pub async fn list_config_history(
         Ok(dir) => dir,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    let entries = match read_config_history_entries(&dir) {
+    let current = match read_trusted_config_text(FsPath::new(&target), "panel config history") {
+        Ok(raw) => raw,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
+    let entries = match read_config_history_entries(&dir, &current) {
         Ok(entries) => entries,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    Ok(Json(json!({ "ok": true, "entries": entries })))
+    Ok(Json(json!({
+        "ok": true, "entries": entries, "current_revision": config_revision(&current)
+    })))
+}
+
+fn snapshot_revision_matches(body: &Value, raw: &str) -> bool {
+    // Older API clients only send expected_revision for the current file.
+    body.get("expected_snapshot_revision").is_none_or(|value| {
+        value
+            .as_str()
+            .is_some_and(|expected| expected == config_revision(raw))
+    })
 }
 
 pub async fn restore_config_history(
@@ -3176,6 +3205,11 @@ pub async fn restore_config_history(
         Ok(raw) => raw,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    if !snapshot_revision_matches(&body, &raw) {
+        return Ok(Json(super::err_json(
+            "The snapshot changed. Reopen configuration history before restoring.",
+        )));
+    }
     let (parsed, findings) = match crate::config::parse_server_config_reporting(&raw) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -3462,19 +3496,47 @@ mod raw_secret_tests {
             std::process::id(),
             rand::random::<u64>()
         ));
-        assert!(read_config_history_entries(&dir).unwrap().is_empty());
+        assert!(read_config_history_entries(&dir, "").unwrap().is_empty());
         std::fs::create_dir(&dir).unwrap();
         let entry = dir.join("1780000000-aabbccddeeff.conf");
         std::fs::write(&entry, b"[web]\n").unwrap();
-        let listed = read_config_history_entries(&dir).unwrap();
+        let listed = read_config_history_entries(&dir, "[web]\n").unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["id"], "1780000000-aabbccddeeff.conf");
         std::fs::write(&entry, [0xff]).unwrap();
-        assert!(read_config_history_entries(&dir)
+        assert_eq!(listed[0]["identical"], true);
+        assert!(read_config_history_entries(&dir, "")
             .unwrap_err()
             .contains("read config history entry"));
         std::fs::remove_file(&entry).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn config_history_compares_current_to_snapshot_without_exposing_credentials() {
+        let dir = std::env::temp_dir().join(format!("qeli-preview-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("1780000000-aabbccddeeff.conf");
+        let snapshot = "[web]\nport = 8080\npassword_hash = old-secret\n";
+        let current = "[web]\nport = 9080\npassword_hash = new-secret\n";
+        std::fs::write(&path, snapshot).unwrap();
+        let listed = read_config_history_entries(&dir, current).unwrap();
+        let changes = listed[0]["details"]["changes"].as_array().unwrap();
+        let port = changes.iter().find(|c| c["field"] == "[web] port").unwrap();
+        assert_eq!(port["before"], "9080");
+        assert_eq!(port["after"], "8080");
+        assert!(changes.iter().any(|c| c["redacted"] == true));
+        assert!(!listed[0].to_string().contains("secret"));
+        let request = json!({"expected_snapshot_revision": listed[0]["revision"]});
+        assert!(snapshot_revision_matches(&request, snapshot));
+        assert!(!snapshot_revision_matches(&request, current));
+        assert!(!snapshot_revision_matches(
+            &json!({"expected_snapshot_revision":null}),
+            snapshot
+        ));
+        assert!(snapshot_revision_matches(&json!({}), snapshot));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

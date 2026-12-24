@@ -175,6 +175,10 @@ test('shared state persists only allowlisted display preferences and isolates pa
 test('one managed draft guard protects multiple editors and unregisters on destroy',()=>{
   const {c,listeners}=fixture();const x=c.qeliManagedPage('client',{dirty:false,hasUnsavedChanges(){return this.dirty;}});
   const y=c.qeliManagedPage('config',{dirty:false,hasUnsavedChanges(){return this.dirty;}});
+  const username='user+name & #1';
+  const link=new URL(x.userStatisticsLink(username),'https://fixture.invalid/qeli/');
+  assert.equal(link.pathname,'/qeli/statistics');
+  assert.equal(new URLSearchParams(link.hash.slice(9)).get('user'),username);
   x.init();y.init();assert.equal(listeners.size,1);let prevented=0;const ev={preventDefault(){prevented++;}};
   listeners.get('beforeunload')(ev);assert.equal(prevented,0);
   y.dirty=true;listeners.get('beforeunload')(ev);assert.equal(prevented,1);
@@ -240,10 +244,19 @@ test('personal history page filters the full pinned period and keeps traffic ind
   const m=reactive(model('statistics','statisticsPage',c));await m.openUserHistory('alice',{since,until,utcOffset:180,calendar:true});
   assert.equal(m.historyOpen,true);assert.equal(m.statsChart.bars.length,1);m.setHistoryTab('sessions');
   await m.historyPage(1);assert.equal(m.historySessions[0].session_id,'50');
+  m.historyPageSize=25;await m.changeHistoryPageSize();
+  assert.equal(m.historyOffset,0);assert.equal(m.historySessions.length,25);
+  assert.equal(calls.at(-1).get('limit'),'25');assert.equal(calls.at(-1).get('until'),String(until));
+  await m.historyPage(1);assert.equal(m.historySessions[0].session_id,'25');
   m.historyDuration='long';await m.filterHistory();assert.equal(m.historySessions.length,1);assert.equal(m.historySessions[0].profile,'last');
-  assert.ok(calls.slice(1).every(q=>q.get('until')===String(until)&&q.get('traffic')==='false'&&q.get('rollup')==='true'&&q.get('utc_offset_minutes')==='180'));
+  assert.ok(calls.slice(1).every(q=>q.get('until')===String(until)&&q.get('rollup')==='true'&&q.get('utc_offset_minutes')==='180'));
+  assert.equal(calls[2].get('traffic'),'true','changing size reloads the first page with its traffic data');
+  assert.ok(calls.slice(3).every(q=>q.get('traffic')==='false'),'paging and building the filter index reuse traffic data');
   m.resetHistoryFilters();m.historySort='traffic';await m.filterHistory();assert.equal(m.historySessions[0].session_id,'150');
   m.setHistoryTab('traffic');assert.equal(m.historyTrafficTotals.down,50);
+  m.historyData.traffic.points=Array.from({length:75},(_,i)=>({t:i,down_bytes:1,up_bytes:1}));
+  m.historyTrafficPageSize=25;assert.equal(m.historyTrafficRows.length,25);
+  await m.historyPage(1);assert.equal(m.historyTrafficOffset,25);assert.equal(m.historyPageLabel,'2 / 3');
   m.historyPeriod='month';m.historyMonth='2024-02';assert.equal(m.historyDraftRange.until-m.historyDraftRange.since+1,29*86400);
   assert.equal(m.historyDraftRange.since,Date.UTC(2024,0,31,21)/1000);
   m.closeUserHistory();assert.equal(m.historyIndex,null);

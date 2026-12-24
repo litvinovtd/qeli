@@ -207,8 +207,7 @@ function blockedPage() {
     },
     statusCadenceChanged(ms) { this.refreshTimer?.setCadence(ms); },
 
-    // Background polls pass silent=true so the refresh spinner / empty-state
-    // don't flicker on polls; the manual Refresh button still shows progress.
+    // Keep the last snapshot visible during background polls.
     async load(silent = false) {
       if (this.destroyed || (silent && this.pendingLoads)) return;
       const sequence = ++this.loadSequence;

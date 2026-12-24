@@ -26,7 +26,7 @@ const settings = {enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,
 const healthyRestart={ok:true,capability:'authorized',unit:'qeli.service',checked_at:now-5,cached:true,retry_after_secs:2};
 let restartFixture=healthyRestart;
 const lockout = {enabled:true,max_attempts:5,window_secs:60,lockout_secs:300};
-const config = {profiles:[profile],auth:{},web:{},logging:{level:'info'},firewall:'managed'};
+const config = {profiles:[profile],auth:{},web:{enabled:true},logging:{level:'info'},firewall:'managed'};
 const pages = new Map([
   ['/', ['dashboard','Dashboard']], ['/transport',['transport','Status']], ['/quickstart',['quickstart','Quick start']],
   ['/users',['users','Users']], ['/statistics',['statistics','Statistics']], ['/config',['config','Configuration']], ['/client',['client','Client connections']],
@@ -41,6 +41,7 @@ function render(route) {
     .replaceAll('{{page}}',name==='api_access'?'api-access':name).replaceAll('{{title}}',title)
     .replaceAll('{{assetver}}','fixture').replaceAll('{{version}}','0.8.8').replaceAll('{{basehref}}','/').replaceAll('{{baseroot}}','/')
     .replaceAll('{{transportPeerSupported}}','true').replaceAll('{{client_peer_direct_supported}}','true').replaceAll('{{client_gateway_default}}','false')
+    .replaceAll('{{peerDirectSupported}}','true')
     .replace(/<script(?=\s|>)/g,'<script nonce="'+nonce+'"');
   return {body,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store',
     'content-security-policy':`default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`}};
@@ -59,14 +60,22 @@ function response(url,method) {
   }
   if(p==='/api/clients')return {ok:true,clients:[{username:account.username,profile:profile.name,ip:'10.0.0.2',addresses:['10.0.0.2','2001:0db8:1234:5678:9abc:def0:1234:5678'],peer:'[2001:0db8:abcd:ef01:2345:6789:abcd:ef01]:65535',connected_secs:120,bytes_sent:10,bytes_recv:20,bandwidth_limit_mbps:12}],pagination:{page:Number(url.searchParams.get('page')||1),per_page:Number(url.searchParams.get('per_page')||50),total:1,pages:1}};
   if(p==='/api/transport/health')return {ok:true,worker_ok:true,generated_at_ms:Date.now(),profiles:[transportProfile,{...profile,name:'fixture-partial',transport:'udp',listeners_ready:true,runtime_available:true,status:'active',sessions:0,alerts:[],direct_pairs:0}],summary:{sessions:1,dropped_last_60s:0}};
-  if(p==='/api/transport/peers')return {ok:true,status:{offset:0,total:0,page_size:50,pairs:[]}};
+  if(p==='/api/transport/peers')return {ok:true,status:{offset:0,total:0,page_size:50,pairs:[],paused:[]}};
+  if(p==='/api/transport/tcp')return {ok:true,diagnostics:{slots:[],outcome:'ok'}};
   if(p==='/api/client/profiles'&&method==='GET')return {ok:true,profiles:[outbound],listing_error:null};
   if(p==='/api/client/profiles/fixture-out'&&method==='GET')return {ok:true,revision,raw:'[qeli]\nserver = 192.0.2.1:443\nproto = udp\nuser = fixture-user\n'};
   if(p==='/api/client/profiles/fixture-out/log')return {ok:true,log:'fixture log',lines:['fixture log']};
   if(p==='/api/config')return {ok:true,revision,config};
   if(p==='/api/config/defaults')return {ok:true,profile};
   if(p==='/api/config/raw')return {ok:true,revision,raw:'[server]\n',path:'/fixture/server.conf'};
-  if(p==='/api/config/history')return {ok:true,entries:[]};
+  if(p==='/api/config/history')return {ok:true,current_revision:revision,entries:[
+    {id:'older.conf',created:now-120,revision:'b'.repeat(64),bytes:900,identical:false,details:{changes:[
+      {field:'[web] port',before:'9080',after:'8080',redacted:false},
+      {field:'[web] password_hash',before:'Hidden',after:'Hidden',redacted:true},
+      {field:'[profile:udp] enabled',before:'false',after:'true',redacted:false},
+    ]}},
+    {id:'same.conf',created:now-180,revision,bytes:900,identical:true,details:{changes:[]}},
+  ]};
   if(p.startsWith('/api/config/quickstart/'))return {ok:true,revision,profile:{name:p.split('/').at(-1),bind:{address:'127.0.0.1',port:Number(url.searchParams.get('port')||8449),transport:'udp'}}};
   if(p==='/api/identity')return {ok:true,profiles:[{name:profile.name,listen:'udp://127.0.0.1:8449',public_key:'b'.repeat(64),active_state:'active',active_public_key:'b'.repeat(64)}]};
   if(p==='/api/users'&&method==='GET')return {ok:true,users:[account],revision,access_schedule_supported:true};
@@ -126,7 +135,7 @@ function response(url,method) {
   if(p==='/api/ready')return {ok:true,worker_ok:true,worker_pid:123,enabled_profiles:true};
   if(p==='/api/server/restart-advisory')return restartFixture;
   if(p==='/api/notify')return {ok:true,revision,config:{server_name:'fixture',telegram_enabled:false,telegram_token_set:false,telegram_chat_id:'',webhook_enabled:false,webhook_url:''}};
-  if(p==='/api/notify/deliveries')return {ok:true,entries:[]};
+  if(p==='/api/notify/deliveries')return {ok:true,supervisor:{telegram:{recent:[]}},worker:{telegram:{recent:[]}}};
   if(p==='/api/tokens')return {ok:true,tokens:[{name:'fixture-token',scope:'admin',revision,issued_at:now-60,expires_at:now+3600},{name:'fixture-malformed-time',scope:'admin',revision,issued_at:9007199254740991,expires_at:null}]};
   if(p==='/api/tokens/methods')return {ok:true,version:1,methods:catalog};
   if(p==='/api/logs')return {ok:true,lines:['INFO fixture log'],text:'INFO fixture log',total:1};
@@ -156,6 +165,40 @@ async function dialog(page,label){
   await modal.waitFor({state:'visible'});assert(await modal.evaluate(el=>el.open&&el.matches(':modal')),label+' must be modal');
   await checkDisabledBindings(page);
   return modal;
+}
+async function checkReportPagination(page,table){
+  const size=page.locator('.qeli-page-size:visible');
+  const nav=page.locator('.qeli-page-nav:visible');
+  await size.waitFor();
+  await nav.waitFor();
+  assert.equal(await size.count(),1);
+  assert.equal(await page.locator('.qeli-pagination select').count(),0);
+  const field=await size.boundingBox(),rows=await table.boundingBox(),buttons=await nav.boundingBox();
+  assert.ok(field.y+field.height<=rows.y+1,'row count must be above the table');
+  assert.ok(buttons.y>=rows.y+rows.height-1,'navigation must be below the table');
+  assert.ok(Math.abs(buttons.x+buttons.width-rows.x-rows.width)<2,'navigation must align to the right');
+}
+async function checkSearchClear(input, value='fixture'){
+  await input.waitFor({state:'visible'});
+  const clear=input.locator('..').locator('button.qeli-search-clear');
+  assert.equal(await clear.count(),1);
+  assert.equal(await clear.isVisible(),false);
+  await input.fill(value);
+  await clear.waitFor({state:'visible'});
+  const field=await input.boundingBox(),button=await clear.boundingBox();
+  assert.ok(button.x>field.x+field.width/2 && button.x+button.width<=field.x+field.width+1);
+  assert.ok(Math.abs(field.y+field.height/2-button.y-button.height/2)<1);
+  assert.equal(await clear.getAttribute('aria-label'),'Clear search');
+  await clear.click();
+  assert.equal(await input.inputValue(),'');
+  assert(await input.evaluate(el=>document.activeElement===el));
+  assert.equal(await clear.isVisible(),false);
+}
+async function checkCompactControls(container,count){
+  const controls=container.locator(':is(input, select, button):visible');
+  await controls.first().waitFor({state:'visible'});
+  const heights=await controls.evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().height));
+  assert.deepEqual(heights,Array(count).fill(32),'Inline fields and actions must use the compact panel height');
 }
 async function checkCloseGlyph(control){
   const icon=control.locator('.qeli-icon-close');
@@ -340,23 +383,48 @@ async function interact(page,name) {
     await page.locator('select[aria-label="History period"]').selectOption('300');
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="dashboard"]'));return m.historyValid&&m.historyStep===1;});
     await click(page,"selectConnections('outbound')");
+    await checkSearchClear(page.locator('input[x-model="outboundSearch"]'));
     await checkValueLink('table[aria-label="Outgoing"] .qeli-profile-link');
     assert(await action(page,'changeOutbound(p)').isEnabled());
     await click(page,"selectConnections('inbound')");
     await checkTrafficHeaderAlignment(page);
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="dashboard"]'));return m.loaded&&m.inboundFresh&&m.sessionCountLabel==='1'&&m.matchingCount===1;});
     assert.equal(await page.locator('.dash-pagination').first().isVisible(),false,'single unfiltered session needs no duplicate footer');
-    const search=page.locator('input[type="search"][x-model="search"]');
-    await search.waitFor({state:'visible'});
-    await search.fill('fixture');
-    const clearPosition=await search.evaluate(el=>{
-      const style=getComputedStyle(el),r=el.getBoundingClientRect();
-      return {x:r.width-parseFloat(style.paddingRight)-parseFloat(style.borderRightWidth)-8,y:r.height/2};
+    const userLink='.responsive-sessions a.qeli-cell-link';
+    await checkValueLink(userLink);
+    const href=await page.locator(userLink).evaluate(a=>a.href);
+    const report=await page.context().newPage();
+    try{
+      await report.goto(href);
+      await report.locator('#qeli-user-history-page').waitFor({state:'visible',timeout:5000});
+      assert.equal(await report.locator('#qeli-user-history-title').innerText(),account.username);
+      await report.locator('.history-table:visible tbody tr').first().waitFor({timeout:5000});
+      assert.equal(await report.evaluate(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyTab),'traffic');
+    }finally{await report.close();}
+    await page.evaluate(()=>{
+      const m=Alpine.$data(document.querySelector('[x-data="dashboard"]'));
+      m.profiles[0].bind.transport='tcp';m.clients[0].session_id='fixture-tcp';
     });
-    await search.click({position:clearPosition});
-    await page.waitForFunction(()=>document.querySelector('input[type="search"][x-model="search"]').value==='');
+    await click(page,'openTcpDetails(c)');
+    await closeDialog(page,await dialog(page,'tcp-details-title'));
+    assert.equal(await page.locator(userLink).evaluate(a=>a.href),href);
+    await page.evaluate(()=>{
+      const m=Alpine.$data(document.querySelector('[x-data="dashboard"]'));
+      m.profiles[0].bind.transport='udp';delete m.clients[0].session_id;
+    });
+    const search=page.locator('input[type="search"][x-model="search"]');
+    await checkSearchClear(search);
+    await page.evaluate(()=>setQeliLang('ru'));
+    await search.fill('fixture');
+    const reset=page.getByRole('button',{name:'Очистить поиск',exact:true});
+    await reset.waitFor({state:'visible'});
+    await reset.press('Enter');
+    assert.equal(await search.inputValue(),'');
+    await page.evaluate(()=>setQeliLang('en'));
     await click(page,'openBw(c)');await closeDialog(page,await dialog(page,'qeli-bandwidth-title'));
-    await click(page,"selectConnections('peers')");await click(page,"selectConnections('inbound')");
+    await click(page,"selectConnections('peers')");
+    await checkSearchClear(page.locator('input[x-model="peerSearch"]'));
+    await click(page,"selectConnections('inbound')");
     await click(page,'openSettings()');
     const modal=await dialog(page,'qeli-settings-title');
     const limitInput=modal.getByRole('spinbutton',{name:'Maximum database size (MiB)'});
@@ -454,11 +522,15 @@ async function interact(page,name) {
     assert.equal(await uptime.evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
   }else if(name==='transport'){
     await checkCadence(page,'transportHealthPage','timer');
+    await checkSearchClear(page.locator('input[x-ref="profileSearch"]'));
     await checkValueLink('.transport-table .qeli-profile-link');
     await page.getByText('fixture-udp',{exact:true}).first().click();
     const modal=await dialog(page,'transport-details-title');await click(page,"showDetailView('configuration')");
     assert.match(await modal.innerText(),/1400/);
-    await click(page,'selectPeers()');await closeDialog(page,modal);
+    await click(page,'selectPeers()');
+    await checkCompactControls(modal.locator('.transport-pair-form'),4);
+    await checkSearchClear(modal.locator('input[x-model="peerSearch"]'));
+    await closeDialog(page,modal);
     await page.getByText('fixture-partial',{exact:true}).first().click();
     const partial=await dialog(page,'transport-details-title');await click(page,"showDetailView('configuration')");
     await partial.getByText('Configuration unavailable',{exact:true}).waitFor({state:'visible'});
@@ -470,8 +542,16 @@ async function interact(page,name) {
     await page.locator('#quickstart-port').fill('24000');
     await page.waitForFunction(()=>{const model=Alpine.$data(document.querySelector('[x-data="quickstartPage"]'));return model.canConfirmLaunch&&model.launch.preview.port===24000});
     await closeDialog(page,modal);
+    await page.evaluate(()=>{Alpine.$data(document.querySelector('[x-data="quickstartPage"]')).qs.done={name:'fixture',sid:'fixture',obfsKey:'fixture',ok:true};});
+    const result=await dialog(page,'qeli-quickstart-result-title');
+    await checkCompactControls(result.locator('.flex:has(> .qeli-field-copy)'),4);
+    await closeDialog(page,result);
   }else if(name==='users'){
     await checkCadence(page,'usersPage','refreshTimer');
+    await checkValueLink('.responsive-users a.qeli-cell-link');
+    assert.equal(await page.locator('.responsive-users a.qeli-cell-link').first().getAttribute('href'),
+      'statistics#history?user=fixture-user&tab=traffic&days=7');
+    await checkSearchClear(page.locator('input[type=search]'));
     await click(page,'openEdit(u)');
     const editor=await dialog(page,'qeli-user-editor-title');
     await click(page,"setUserEditorView('networks')");
@@ -494,7 +574,11 @@ async function interact(page,name) {
     assert.equal(await editor.locator('input[type=time]').first().inputValue(),'22:00');
     await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="usersPage"]')).closeModal());
     await editor.waitFor({state:'hidden'});
-    await click(page,'openShare(u)');await closeDialog(page,await dialog(page,'qeli-share-title'));
+    await click(page,'openShare(u)');
+    const share=await dialog(page,'qeli-share-title');
+    await page.evaluate(()=>{Alpine.$data(document.querySelector('[x-data="usersPage"]')).share.uri='qeli://fixture';});
+    await checkCompactControls(share.locator('.flex:has(> #share-uri)'),2);
+    await closeDialog(page,share);
     await page.locator('.row-menu-trigger').first().click();
     const menu=page.locator('[popover]:popover-open');await menu.waitFor({state:'visible'});
     for(const expression of ["runUserMenuAction(u, 'toggle', $event)","runUserMenuAction(u, 'delete', $event)"])assert(await action(page,expression).isEnabled());
@@ -526,6 +610,12 @@ async function interact(page,name) {
     await click(page,'openCreate()');await closeDialog(page,await dialog(page,'qeli-user-editor-title'));
   }else if(name==='statistics'){
     await checkCadence(page,'statisticsPage','refreshTimer');
+    const beforeSearch=await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsSequence);
+    await checkSearchClear(page.locator('input[x-model="statsSearch"]'));
+    await page.waitForFunction(before=>{
+      const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));
+      return m.statsSequence>before && !m.statsLoading && !m.statsSearch && new URLSearchParams(m.statsAppliedQuery).get('search')==='';
+    },beforeSearch);
     const overview=page.locator('.user-stats-dashboard');
     await overview.locator('.user-stats-table button.qeli-cell-link').waitFor({state:'visible'});
     await checkValueLink('.user-stats-table button.qeli-cell-link');
@@ -623,6 +713,7 @@ async function interact(page,name) {
     await page.waitForFunction(month=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsData&&new Date(m.statsData.since*1000).toISOString().slice(0,7)===month;},previousMonth);
     const range=await page.evaluate(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return [m.statsData.since,m.statsData.until];});
     const pager=overview.locator('.qeli-page-nav:visible');
+    await checkReportPagination(page,overview.locator('.user-stats-table:visible'));
     assert.equal(await pager.locator('.qeli-page-prev').isDisabled(),true);
     assert.match(await pager.locator('.qeli-page-number').innerText(),/^1 \/ \d+$/);
     assert.equal(await pager.locator('.qeli-page-next').getAttribute('aria-label'),'Next');
@@ -643,11 +734,21 @@ async function interact(page,name) {
     await page.evaluate(()=>setQeliLang('ru'));
     const interval=page.locator('.history-table:visible');
     await interval.locator('th').first().waitFor();
+    const historyNotes=/Только зафиксированный трафик|Только записанные завершённые сессии|Запись сессий наблюдается с:|Последний перерыв записи:/;
+    assert.doesNotMatch(await page.locator('.panel-main').innerText(),historyNotes);
     assert.equal(await interval.locator('th').first().innerText().then(s=>s.toLowerCase()),'интервал');
     assert.equal(await interval.locator('td').first().getAttribute('data-label'),'Интервал');
-    await page.evaluate(()=>setQeliLang('en'));
     await page.locator('.user-stats-bar:visible').first().waitFor();
     await click(page,"setHistoryTab('sessions')");
+    await checkReportPagination(page,page.locator('.history-table:visible'));
+    const historySize=page.locator('.qeli-page-size:visible');
+    await historySize.selectOption('25');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.historyLoading&&m.historySessions.length===25;});
+    await historySize.selectOption('50');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.historyLoading&&m.historySessions.length===50;});
+    await page.locator('.history-table:visible tbody tr').first().waitFor();
+    assert.doesNotMatch(await page.locator('.panel-main').innerText(),historyNotes);
+    await page.evaluate(()=>setQeliLang('en'));
     await page.locator('#history-duration').selectOption('long');
     await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyIndex?.length===125);
     assert.equal(await page.locator('.history-table:visible tbody tr').count(),1);
@@ -732,8 +833,10 @@ async function interact(page,name) {
     const profileDownload=page.waitForEvent('download');
     await page.locator('.qeli-report-download:visible').click();
     assert.match((await profileDownload).suggestedFilename(),/^qeli-statistics-profiles-.*\.csv$/);
+    await page.locator('#qeli-toast').waitFor({state:'hidden',timeout:8000});
     await click(page,"setProfileMode('sessions')");
     await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.report.mode==='sessions');
+    await checkReportPagination(page,page.locator('.profile-stats-table:visible'));
     await click(page,'setProfilePage(1)');
     await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.page===2);
     assert.equal(await page.locator('.qeli-page-number:visible').innerText(),'2 / 3');
@@ -767,7 +870,18 @@ async function interact(page,name) {
     await click(page,'openDiagnostics(p)');const diagnostics=await dialog(page,'client-diag-title');
     await click(page,"showDiagnosticView('network')");await click(page,"showDiagnosticView('log')");
     await checkDisabledBindings(page);await closeDialog(page,diagnostics);
-    await click(page,'openImport()');await closeDialog(page,await dialog(page,'qeli-client-import-title'));
+    await click(page,'openImport()');
+    const importDialog=await dialog(page,'qeli-client-import-title');
+    await page.evaluate(()=>setQeliLang('ru'));
+    const gateway=importDialog.locator('input[x-model="importGateway"]');
+    const offset=await gateway.evaluate(input=>{
+      const box=input.getBoundingClientRect();
+      const text=input.nextElementSibling.getBoundingClientRect();
+      return Math.abs(box.top+box.height/2-text.top-text.height/2);
+    });
+    assert.ok(offset<1,'Full tunnel checkbox must align with its label');
+    await page.evaluate(()=>setQeliLang('en'));
+    await closeDialog(page,importDialog);
     await click(page,'openCreate()');await closeDialog(page,await dialog(page,'qeli-client-editor-title'));
     await page.locator('.row-menu-trigger').first().click();
     const menu=page.locator('[popover]:popover-open');await menu.waitFor({state:'visible'});
@@ -781,22 +895,84 @@ async function interact(page,name) {
     await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="configPage"]')).loaded);
     await action(page,'rotateIdentity(id.name)').waitFor({state:'visible'});
     await click(page,'rotateIdentity(id.name)');await cancelConfirmation(page);
-    await click(page,'openHistory()');await closeDialog(page,await dialog(page,'config-history-title'));
+    await click(page,'openHistory()');
+    const history=await dialog(page,'config-history-title');
+    await page.evaluate(()=>setQeliLang('ru'));
+    const rows=history.locator('.qeli-dialog-list-row');
+    const changes=rows.first().locator('.qeli-change-line:visible');
+    await changes.first().waitFor();
+    assert.equal(await changes.count(),2);
+    assert.match(await changes.first().innerText(),/9080\s*→\s*8080/);
+    assert.match(await changes.last().innerText(),/Скрыто/);
+    await click(page,'toggleHistoryPreview(entry)');
+    await changes.nth(2).waitFor();
+    assert.match(await changes.last().innerText(),/Выключено.*Включено/s);
+    assert(await rows.last().locator('button').first().isDisabled());
+    await page.setViewportSize({width:390,height:844});
+    assert(await history.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'history fits on a phone');
+    await page.setViewportSize({width:1600,height:1000});
+    await page.evaluate(()=>setQeliLang('en'));
+    await closeDialog(page,history);
+    await checkCompactControls(page.locator('.config-inline-fields:has(> #config-adminpw)'),2);
+    await click(page,'selectProfileTab(i)');
+    await page.locator('#config-profile-obfuscation-mode').selectOption('obfs');
+    await checkCompactControls(page.locator('.config-inline-fields:has(> #config-profile-obfuscation-obfs-key)'),2);
   }else if(name==='logs'){
-    await click(page,'showOperations()');await click(page,'showLogs()');
+    await click(page,'showOperations()');
+    await checkSearchClear(page.locator('input[x-model="operationFilter"]'));
+    await click(page,'showLogs()');
+    await checkSearchClear(page.locator('input[x-model="search"]'));
+    const levels=page.locator('.log-level-filter');
+    await levels.locator('visible=true').first().waitFor({state:'visible'});
+    for(const theme of ['light','dark']){
+      await page.evaluate(value=>qeliTheme.setPreference(value),theme);
+      const filters=await levels.evaluateAll(nodes=>{
+        const ctx=document.createElement('canvas').getContext('2d');
+        const luminance=color=>{
+          ctx.fillStyle=color;
+          ctx.fillRect(0,0,1,1);
+          const rgb=Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3),v=>v/255)
+            .map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+          return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
+        };
+        return nodes.map(node=>{
+          const style=getComputedStyle(node);
+          const a=luminance(style.color),b=luminance(style.backgroundColor);
+          return {label:node.textContent.trim(),opacity:style.opacity,disabled:node.disabled,contrast:(Math.max(a,b)+.05)/(Math.min(a,b)+.05)};
+        });
+      });
+      assert.equal(filters.length,6);
+      assert.ok(filters.some(filter=>filter.disabled),'zero counts must remain disabled');
+      for(const filter of filters){
+        assert.equal(filter.opacity,'1',theme+' '+filter.label);
+        assert.ok(filter.contrast>=4.5,theme+' '+filter.label+' contrast '+filter.contrast);
+      }
+    }
     const auto=page.getByRole('switch',{name:'Auto-refresh'});
-    await auto.click();await auto.click();
+    const manual=action(page,'load()');
+    await manual.waitFor({state:'visible'});
+    await auto.click();await manual.waitFor({state:'hidden'});
+    await auto.click();await manual.waitFor({state:'visible'});
   }else if(name==='blocked'){
     await checkCadence(page,'blockedPage','refreshTimer');
+    assert.equal(await action(page,'load()').isVisible(),false,'Healthy block lists already refresh automatically');
     await click(page,"clearAll('vpn')");await cancelConfirmation(page);
     await click(page,"view = 'policy'");await click(page,"view = 'blocks'");
   }else if(name==='api_access'){
+    const baselines=await page.locator('.api-base > :is(span,code)').evaluateAll(nodes=>nodes.map(node=>{
+      const marker=document.createElement('span');
+      marker.style.cssText='display:inline-block;width:0;height:0;vertical-align:baseline';
+      node.prepend(marker);
+      const y=marker.getBoundingClientRect().top;
+      marker.remove();
+      return y;
+    }));
+    assert.equal(baselines.length,2);
+    assert.ok(Math.abs(baselines[0]-baselines[1])<1,'Base URL label and address must share a text baseline');
     assert.match(await page.locator('time').last().innerText(),/Unknown time/);
     await click(page,'openCreate()');
     await page.locator('.api-token-form input[type="date"]').waitFor({state:'visible'});
-    const tokenControls=page.locator('.api-token-form :is(input, select, button):visible');
-    const heights=await tokenControls.evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().height));
-    assert.deepEqual(heights,Array(6).fill(32),'Token fields and actions must use the compact panel height');
+    await checkCompactControls(page.locator('.api-token-form'),6);
     await click(page,'cancelCreate()');
     await click(page,'showMethods()');
     await page.waitForFunction(count=>document.querySelectorAll('.api-method-button').length===count,catalog.length);
@@ -820,7 +996,9 @@ async function interact(page,name) {
     await filter.selectOption('');
     await page.locator('input[aria-label="Search API methods"]').fill('transport/tcp');
     assert.equal(await apiList.count(),1);
-    await page.locator('input[aria-label="Search API methods"]').fill('');
+    await page.locator('.api-search .qeli-search-clear').click();
+    assert.equal(await apiList.count(),catalog.length);
+    await checkSearchClear(page.locator('input[aria-label="Search API methods"]'));
     await page.setViewportSize({width:390,height:844});
     await apiList.first().click();
     await page.locator('.api-detail').waitFor();
@@ -831,6 +1009,9 @@ async function interact(page,name) {
     await click(page,'openCreate()');
     assert.equal(await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="apiAccessPage"]')).busy),false);
   }else if(name==='notifications'){
+    await checkCadence(page,'notificationsPage','deliveryTimer');
+    await page.locator('.notify-history .qeli-caption').waitFor({state:'visible'});
+    assert.equal(await page.locator('.notify-history-head button').count(),0);
     await click(page,"selectChannel('webhook')"); await click(page,"selectChannel('telegram')");
     assert(await action(page,'toggleChannel()').isEnabled());
     await click(page,'toggleChannel()');await click(page,'toggleChannel()');

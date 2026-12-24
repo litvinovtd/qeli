@@ -3845,24 +3845,33 @@ paths:
       summary: List configuration rollback snapshots
       description: Lists up to 10 normally retained snapshots, newest first. Use `id` for rollback. `bytes` is original
         INI size, `created` is Unix seconds from the name, and `revision` is the snapshot hash. The snapshot contents
-        are omitted.
+        are omitted. Each entry compares the current file at `current_revision` to the snapshot. `details.changes`
+        contains up to 32 redacted field differences in restore order. An empty list need not mean identical bytes.
       x-qeli-ru:
         summary: Список снимков для отката конфигурации
         description: Читает до 10 штатно сохраняемых снимков, новые выше. `id` используется для отката, `bytes`
           — размер исходного INI, `created` — Unix-секунды из имени, `revision` — хеш снимка. Тело снимка этим методом
-          не передаётся.
+          не передаётся. Для каждого снимка `details.changes` показывает до 32 изменений от текущей ревизии
+          `current_revision` к снимку. Секреты скрыты. Пустой список не означает побайтового совпадения.
       x-qeli-examples:
         requestEn: qapi GET /config/history
         requestRu: qapi GET /config/history
         response: |-
           {
             "ok": true,
+            "current_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "entries": [
               {
                 "id": "1796724000-aaaaaaaaaaaa.conf",
                 "created": 1796724000,
                 "bytes": 5418,
-                "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "identical": false,
+                "details": {
+                  "changes": [
+                    {"field":"[web] port","before":"9080","after":"8080","redacted":false}
+                  ]
+                }
               }
             ]
           }
@@ -3885,12 +3894,14 @@ paths:
       description: Restores snapshot `id`. Pass `rev` from current GET `/config`, since revision checking applies
         to the file being replaced. The current INI is captured in `rollback_snapshot` if it changes. Old snapshots
         must pass current config and host-network checks. Compatible settings can apply immediately. Check `requires_restart` before restarting.
+        Send the snapshot revision as `expected_snapshot_revision` to reject a changed snapshot after review.
       x-qeli-ru:
         summary: 'Восстановить снимок. JSON: expected_revision. Применение выполняется отдельно'
         description: Восстанавливает снимок `id`. Передайте `rev` из текущего GET `/config`, поскольку проверяется
           ревизия заменяемого файла. Текущий INI сохраняется в `rollback_snapshot`, если меняется. Старый снимок
           проходит текущую проверку конфигурации и сети, иначе возвращается ошибка. Совместимые настройки могут примениться
-          сразу. Необходимость перезапуска показывает `requires_restart`.
+          сразу. Необходимость перезапуска показывает `requires_restart`. Чтобы исключить подмену после просмотра,
+          передайте ревизию самого снимка в `expected_snapshot_revision`.
       x-qeli-examples:
         requestEn: |-
           qapi POST /config/history/1796724000-aaaaaaaaaaaa.conf/restore \
@@ -3926,7 +3937,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RevisionRequired'
+              $ref: '#/components/schemas/ConfigHistoryRestore'
             example:
               expected_revision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
       responses:
@@ -10117,6 +10128,16 @@ components:
       - user
       additionalProperties:
         type: string
+    ConfigHistoryRestore:
+      type: object
+      properties:
+        expected_revision:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        expected_snapshot_revision:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      required: [expected_revision]
     RevisionRequired:
       type: object
       properties:
@@ -13956,8 +13977,12 @@ components:
               properties:
                 ok:
                   const: true
+                current_revision:
+                  type: string
+                  pattern: ^[0-9a-f]{64}$
                 entries:
                   type: array
+                  maxItems: 10
                   items:
                     type: object
                     properties:
@@ -13972,17 +13997,44 @@ components:
                       revision:
                         type: string
                         pattern: ^[0-9a-f]{64}$
+                      identical:
+                        type: boolean
+                      details:
+                        type: object
+                        properties:
+                          changes:
+                            type: array
+                            maxItems: 32
+                            items:
+                              type: object
+                              properties:
+                                field: {type: string}
+                                before: {type: [string, 'null']}
+                                after: {type: [string, 'null']}
+                                redacted: {type: boolean}
+                              required: [field, before, after, redacted]
+                          truncated: {type: boolean}
+                          unavailable: {type: boolean}
+                          target: {type: string}
+                        required: [changes]
+                    required: [id, created, bytes, revision, identical, details]
               required:
               - ok
               - entries
+              - current_revision
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            current_revision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
             entries:
             - id: 1796724000-aaaaaaaaaaaa.conf
               created: 1796724000
               bytes: 5418
               revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              identical: false
+              details:
+                changes:
+                - {field: '[web] port', before: '9080', after: '8080', redacted: false}
     PostApiV1ConfigHistoryIdRestore:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.

@@ -100,8 +100,7 @@ html[data-theme=light] .badge-udp { background:rgba(109,40,217,.12); color:#5b21
 .qeli-summary button { cursor:pointer; }
 .qeli-summary button:hover { color:var(--blue-2); }
 .qeli-pagination { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.4rem; color:var(--txt-mut); font-size:var(--qeli-caption); padding:.65rem 0; border-top:1px solid var(--line-soft); }
-.qeli-pagination-controls { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem; }
-.qeli-pagination-controls :is(.inp,.btn,.dui-btn) { min-height:1.85rem; height:1.85rem; font-size:var(--qeli-caption); }
+.qeli-page-size { margin-inline-start:auto; }
 .qeli-section-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:.45rem .8rem; min-width:0; }
 .qeli-section-head :is(h2,h3),.qeli-section-title :is(h2,h3),.qeli-section-heading { color:var(--txt); font-size:var(--qeli-heading); font-weight:600; line-height:1.3; letter-spacing:-.012em; margin:0; }
 /* Configuration is a long form, not a flat dashboard. Keep its canvas white
@@ -162,7 +161,8 @@ html[data-theme=light] .config-page {
 .qeli-list-heading { padding:.7rem 0; border-bottom:1px solid var(--line); }
 .qeli-list-pagination { padding:.65rem .35rem; }
 .qeli-page-range { color:var(--txt-mut); font-size:.75rem; }
-.qeli-page-nav { display:inline-flex; align-items:center; gap:.15rem; flex:none; }
+.qeli-page-nav { display:inline-flex; align-items:center; gap:.15rem; flex:none; margin-inline-start:auto; }
+.transport-peer-pagination { display:flex; justify-content:flex-end; }
 .qeli-page-step,.qeli-report-download {
   display:inline-flex; align-items:center; justify-content:center; padding:0; border:0;
   border-radius:var(--qeli-field-radius); background:transparent; color:var(--blue-2);
@@ -228,7 +228,6 @@ html[data-theme=light] .config-page {
    page toolbar. Only allow extra height if a very long translated label wraps. */
 :root .qeli-dialog .dui-btn:not(.qeli-segment,.modal-close,.qeli-inline-action,.qeli-row-icon,.btn-copy,.btn-remove-field) { max-width:100%; height:auto; min-height:var(--qeli-control); white-space:normal; }
 :root .qeli-dialog-body :is(.btn-copy-field,.qeli-field-copy) { width:var(--qeli-control); min-width:var(--qeli-control); height:var(--qeli-control); min-height:var(--qeli-control); padding:0; align-self:center; }
-.qeli-dialog-body .transport-pair-action .dui-btn { align-self:end; margin-block-end:calc((var(--qeli-field-height) - var(--qeli-control)) / 2); }
 .qeli-dialog .transport-detail-nav { flex:none; padding:.65rem var(--qeli-dialog-gutter); border-bottom:1px solid var(--line-soft); }
 .qeli-dialog .transport-detail-nav .segmented { border-radius:var(--qeli-field-radius); background:var(--bg-card); }
 :root .qeli-dialog .transport-detail-nav .qeli-segment { font-size:var(--qeli-field-font); min-height:var(--qeli-field-compact-height); height:auto; padding:.3rem .7rem; white-space:normal; }
@@ -240,6 +239,10 @@ html[data-theme=light] .config-page {
 .qeli-dialog .qeli-choice-chip:has(input:checked) { border-color:var(--blue-2); background:color-mix(in srgb,var(--blue-2) 7%,var(--qeli-field-bg)); }
 .qeli-dialog .qeli-dialog-list-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem .75rem; padding:.6rem 0; border-bottom:1px solid var(--line-soft); }
 .qeli-dialog .qeli-dialog-list-row:last-child { border-bottom:0; }
+.config-history-preview { flex:1 1 100%; min-width:0; overflow-wrap:anywhere; }
+.config-history-preview .qeli-change-preview { margin-top:0; }
+.config-history-preview .qeli-change-line { font-size:var(--qeli-small); }
+.config-history-preview .qeli-change-values > :is(span,strong) { white-space:pre-wrap; min-width:0; }
 .qeli-switch-row { display:flex; align-items:flex-start; gap:.65rem; }
 .qeli-status-refresh .inp { min-height:var(--qeli-field-compact-height); height:var(--qeli-field-compact-height); padding-block:0; font-size:var(--qeli-field-font); }
 .row-action-menu,.dash-actions-popover { padding:.3rem; border:1px solid var(--line); border-radius:var(--qeli-radius-sm); background:var(--bg-card); color:var(--txt); box-shadow:0 12px 28px rgba(0,0,0,.2); }

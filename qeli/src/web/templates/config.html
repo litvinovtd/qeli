@@ -296,7 +296,7 @@
               <label for="config-adminpw" class="field-label">Set admin password</label>
               <p class="field-desc">Enter a plaintext password to hash (argon2id) into the field above. <strong class="text-amber-400">Required</strong> for a non-loopback bind — without it the panel refuses to start.</p>
               <div class="config-inline-fields flex gap-2">
-                <input id="config-adminpw" class="inp flex-1 dui-input dui-input-sm" type="password" x-model="adminPw" placeholder="new admin password" autocomplete="new-password">
+                <input id="config-adminpw" class="inp inp-compact flex-1 dui-input dui-input-sm" type="password" x-model="adminPw" placeholder="new admin password" autocomplete="new-password">
                 <button class="btn btn-primary flex-shrink-0 dui-btn dui-btn-sm dui-btn-primary" @click="hashAdminPw()" :disabled="action || adminPwHashing || !adminPw">
                   <div x-show="adminPwHashing" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
                   Hash &amp; set
@@ -1178,7 +1178,7 @@
               <label for="config-profile-obfuscation-obfs-key" class="field-label">obfs pre-shared key</label>
               <p class="field-desc">Required for obfs mode — must match the client exactly</p>
               <div class="config-inline-fields flex gap-2">
-                <input id="config-profile-obfuscation-obfs-key" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" x-model="cfg.profiles[activeTab].obfuscation.obfs_key" @input="markDirty()" placeholder="shared-secret">
+                <input id="config-profile-obfuscation-obfs-key" class="inp inp-compact font-mono flex-1 dui-input dui-input-sm" type="text" x-model="cfg.profiles[activeTab].obfuscation.obfs_key" @input="markDirty()" placeholder="shared-secret">
                 <button class="btn btn-ghost btn-sm flex-shrink-0 dui-btn dui-btn-sm dui-btn-ghost" @click="[cfg.profiles[activeTab].obfuscation.obfs_key = randomHex(32), markDirty()]">Generate</button>
               </div>
             </div>
@@ -1732,15 +1732,15 @@
       <div class="qeli-dialog-header">
         <div>
           <h3 id="config-history-title" class="text-base font-semibold text-white">Configuration history</h3>
-          <p class="text-xs mt-1" style="color:var(--txt-dim)">Private snapshots created before panel writes; newest ten are retained.</p>
+          <p class="field-desc mt-1">The last ten snapshots are saved before panel writes. Values show the current file → the selected snapshot.</p>
         </div>
         <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeHistory()" :disabled="action" :aria-label="qeliT('Close')">
           <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
         </button>
       </div>
       <div class="qeli-dialog-body">
-        <div x-show="historyError" role="alert" class="text-sm text-red-300 mb-3" x-text="historyError"></div>
-        <button x-show="historyError" class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" @click="openHistory()" :disabled="action || historyLoading">Reload</button>
+        <div x-show="historyError" role="alert" class="text-sm text-red-300 mb-3" x-text="qeliT(historyError)" data-i18n-skip></div>
+        <button x-show="historyError" class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" @click="reloadHistory()" :disabled="action || historyLoading">Reload</button>
         <div x-show="historyLoading" class="text-sm" style="color:var(--txt-mut)">Loading history…</div>
         <div x-show="historyLoaded && !historyLoading && !historyError && history.length===0" class="text-sm py-8 text-center" style="color:var(--txt-dim)">No snapshots yet.</div>
         <div class="space-y-2" x-show="!historyLoading && history.length">
@@ -1750,9 +1750,27 @@
                 <div class="text-sm text-white" x-text="historyTime(entry.created)"></div>
                 <div class="qeli-caption font-mono truncate" style="color:var(--txt-dim)" x-text="entry.revision.slice(0,12) + ' · ' + fmt(entry.bytes)"></div>
               </div>
-              <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="restoreHistory(entry)" :disabled="action || !loaded || !!historyError || historyLoading || dirty || hasReservationDraft() || historyRestoring===entry.id">
+              <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="restoreHistory(entry)" :disabled="entry.identical || action || !loaded || !!historyError || historyLoading || dirty || hasReservationDraft() || historyRestoring===entry.id">
                 <span x-text="qeliT(historyRestoring===entry.id ? 'Restoring…' : 'Restore')"></span>
               </button>
+              <div class="config-history-preview">
+                <p class="qeli-caption qeli-muted" x-show="historyNotice(entry)" x-text="historyNotice(entry)" data-i18n-skip></p>
+                <div class="qeli-change-preview" x-show="historyChanges(entry).length">
+                  <template x-for="(change, i) in historyChanges(entry)" :key="i">
+                    <div class="qeli-change-line" x-show="i < 2 || historyExpanded === entry.id">
+                      <span class="qeli-change-label" x-text="change.field" data-i18n-skip></span>
+                      <span class="qeli-change-values" data-i18n-skip>
+                        <span x-text="historyValue(change, 'before')"></span><span aria-hidden="true">→</span>
+                        <strong x-text="historyValue(change, 'after')"></strong>
+                      </span>
+                    </div>
+                  </template>
+                </div>
+                <button type="button" class="qeli-link mt-1" x-show="historyChanges(entry).length > 2"
+                  :aria-expanded="historyExpanded === entry.id" @click="toggleHistoryPreview(entry)"
+                  x-text="historyExpanded === entry.id ? qeliT('Show less') : qeliTf('More changes: {}', historyChanges(entry).length - 2)" data-i18n-skip></button>
+                <p class="qeli-caption mt-1" x-show="entry.details && entry.details.truncated">Only part of the changes is shown. Restoring replaces the entire file.</p>
+              </div>
             </div>
           </template>
         </div>
@@ -1797,6 +1815,8 @@ function configPage() {
     historyOpen: false,
     historyLoading: false,
     historyRestoring: null,
+    historyExpanded: null,
+    historyStale: false,
     history: [],
     destroyed: false, action: null, readSequence: 0, identitySequence: 0, historySequence: 0,
     identityLoaded: false, identityError: '', historyLoaded: false, historyError: '',
@@ -2348,11 +2368,23 @@ function configPage() {
         if (this.destroyed || sequence !== this.historySequence || !this.historyOpen) return false;
         if (!r || r.ok !== true) throw new Error(r?.error || 'Failed to load history');
         if (!Array.isArray(r.entries) || r.entries.some(e => !e || typeof e.id !== 'string' || typeof e.revision !== 'string')) throw new Error('Invalid configuration response');
-        this.history = r.entries; this.historyLoaded = true; this.historyError = ''; return true;
+        this.historyStale = !!r.current_revision && r.current_revision !== this.revision;
+        if (this.historyStale) {
+          throw new Error('The configuration has changed. Reload it before restoring a snapshot.');
+        }
+        this.history = r.entries; this.historyExpanded = null;
+        this.historyLoaded = true; this.historyError = ''; return true;
       } catch (e) {
         if (!this.destroyed && sequence === this.historySequence) this.historyError = e.message;
         return false;
       } finally { if (sequence === this.historySequence) this.historyLoading = false; }
+    },
+    async reloadHistory() {
+      if (!this.historyStale) return this.openHistory();
+      if (this.action || this.historyLoading || this.dirty || this.hasReservationDraft()) return false;
+      this.closeHistory();
+      if (!await this.reloadCurrent()) return false;
+      return this.openHistory();
     },
     closeHistory() {
       if (this.action === 'restore') return;
@@ -2362,8 +2394,22 @@ function configPage() {
       if (!seconds) return qeliT('Unknown time');
       return new Date(seconds*1000).toLocaleString(window.qeliLang?.()==='ru' ? 'ru-RU' : 'en-US');
     },
+    historyChanges(entry) { return window.qeliJournal.changes(entry); },
+    historyValue(change, side) {
+      const value = window.qeliJournal.value(change, side);
+      if (value === 'true') return qeliT('On');
+      if (value === 'false') return qeliT('Off');
+      return value;
+    },
+    historyNotice(entry) {
+      if (entry.identical) return qeliT('Matches the current file');
+      if (!entry.details || entry.details.unavailable) return qeliT('Comparison unavailable');
+      if (!this.historyChanges(entry).length) return qeliT('File differs, but no parameter changes were detected');
+      return '';
+    },
+    toggleHistoryPreview(entry) { this.historyExpanded = this.historyExpanded === entry.id ? null : entry.id; },
     async restoreHistory(entry) {
-      if (!this.loaded || this.dirty || this.hasReservationDraft() || this.historyError || this.historyLoading || !this.historyOpen || !this.history.includes(entry) || !this.beginAction('restore')) return false;
+      if (entry.identical || !this.loaded || this.dirty || this.hasReservationDraft() || this.historyError || this.historyLoading || !this.historyOpen || !this.history.includes(entry) || !this.beginAction('restore')) return false;
       const stamp = this.editorStamp(), revision = this.revision, sequence = this.historySequence, id = entry.id;
       try {
         if (typeof revision !== 'string' || !revision.trim()) throw new Error('Settings revision unavailable. Reload before saving.');
@@ -2372,7 +2418,8 @@ function configPage() {
             {danger:true,label:'Restore snapshot'})) return false;
         if (this.destroyed || this.editorStamp() !== stamp || sequence !== this.historySequence || entry.id !== id) return false;
         this.historyRestoring = id;
-        const r = await this.sendConfigWrite(`api/config/history/${encodeURIComponent(id)}/restore`, 'POST', {expected_revision:revision});
+        const r = await this.sendConfigWrite(`api/config/history/${encodeURIComponent(id)}/restore`, 'POST',
+          {expected_revision:revision, expected_snapshot_revision:entry.revision});
         if (this.destroyed) return false;
         if (r?.confirmation_unknown) {
           this.loaded = false;
